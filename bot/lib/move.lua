@@ -260,7 +260,7 @@ local function step(mover, ctx, world)
                 if type(rope) == "table" and type(rope.y1) == "number" and type(rope.y2) == "number" then
                     local top = math.min(rope.y1, rope.y2)
                     -- 靠近绳顶时继续按上，让原版顶端退出把角色放到上层平台。
-                    mover.climb_top_exit = math.abs(edge.target_y - top) <= 10
+                    mover.climb_top_exit = edge.target_y < character.y and math.abs(edge.target_y - top) <= 10
                 else
                     mover.climb_top_exit = nil
                 end
@@ -570,7 +570,7 @@ local function step(mover, ctx, world)
                 failure = "runup_unavailable"
             else
                 local target
-                for _, distance in ipairs({32, 20, 12}) do
+                for _, distance in ipairs({100, 80, 32, 20, 12}) do
                     local candidate = edge.x - sign * distance
                     if candidate >= left + 8 and candidate <= right - 8 then target = candidate; break end
                 end
@@ -579,10 +579,13 @@ local function step(mover, ctx, world)
                     mover.runup_sign, mover.runup_target = sign, target
                     local movement = ctx.game.character and ctx.game.character.movement
                     local speed = movement and movement.max_speed
-                    if type(speed) ~= "number" or speed <= 0 or speed ~= speed or speed == math.huge then speed = 100 end
+                    local speed_known = type(speed) == "number" and speed > 0 and speed == speed and speed < math.huge
+                    mover.runup_min_speed = speed_known and 0.8 * speed or 40
+                    if not speed_known then speed = 100 end
                     mover.runup_left, mover.runup_right = left, right
                     mover.phase, mover.phase_time = "to_runup_start", now
                     mover.runup_timeout = 2 + 2 * math.abs(character.x - target) / speed
+                    mover.runup_duration = 2 + 2 * math.abs(edge.x - target) / speed
                 end
             end
         elseif not failure and mover.phase == "to_runup_start" then
@@ -621,15 +624,18 @@ local function step(mover, ctx, world)
         elseif not failure and mover.phase == "runup" then
             local dt = now - mover.runup_time
             local speed = dt > 0 and (character.x - mover.runup_x) * mover.runup_sign / dt or 0
+            local physics = ctx.game.character and ctx.game.character.physics
+            local vx = physics and physics.velocity and physics.velocity.x
+            if type(vx) == "number" then speed = vx * mover.runup_sign end
             if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
-                or now - mover.phase_time >= 1.5 or (character.x - edge.x) * mover.runup_sign > 12 then
+                or now - mover.phase_time >= mover.runup_duration or (character.x - edge.x) * mover.runup_sign > 12 then
                 mover.runup_failure_detail = not character.on_ground and "runup_airborne"
                     or (character.x < mover.runup_left or character.x > mover.runup_right) and "runup_outside_source"
-                    or now - mover.phase_time >= 1.5 and "runup_timeout" or "launch_overshoot"
+                    or now - mover.phase_time >= mover.runup_duration and "runup_timeout" or "launch_overshoot"
                 failure = "runup_unavailable"
             elseif not p.move(mover.runup_direction) then
                 failure = "unsupported_edge"
-            elseif math.abs(character.x - edge.x) <= 12 and speed >= 40 then
+            elseif math.abs(character.x - edge.x) <= 12 and speed >= mover.runup_min_speed then
                 if not p.jump() then failure = "unsupported_edge" else
                     mover.phase, mover.phase_time, mover.start_y, mover.jump_held = "launch", now, character.y, true
                 end
@@ -877,7 +883,8 @@ function M.step(mover, ctx, world)
             x = type(edge) == "table" and edge.x or nil, destination = type(edge) == "table" and edge.destination or nil,
             rise = type(edge) == "table" and edge.rise or nil, landing_platform = platform,
             landing_x = character and character.x, landing_y = character and character.y,
-            phase = mover.phase, detail = reason == "runup_unavailable" and mover.runup_failure_detail or nil,
+            phase = mover.phase, attempts = (mover.retries or 0) + 1,
+            detail = reason == "runup_unavailable" and mover.runup_failure_detail or nil,
             on_ground = character and character.on_ground,
             velocity_x = ctx and ctx.game and ctx.game.character and ctx.game.character.physics
                 and ctx.game.character.physics.velocity and ctx.game.character.physics.velocity.x,

@@ -593,13 +593,15 @@ terrain.platform_at = function(_, _, y) return y < -5 and 2 or 1 end
 game.player.move = function(value) direction = value; return true end
 game.player.jump = function() action = "jump"; return true end
 game.player.skill = function() action = nil; return true end
-local function runup(sign, distance)
+local function runup(sign, distance, max_speed)
+    game.character = max_speed and {movement={max_speed=max_speed}} or nil
     local extent = distance + 8
     mover = move.new({platforms={{left=sign == 1 and -extent or -100,
         right=sign == 1 and 100 or extent, segments={-100,100,0,0}}}})
     begin({kind="jumpup",from=1,to=2,x=0,destination=sign*40})
     action, direction = nil, nil
     assert(step(mover,ctx,world)=="running" and action==nil)
+    assert(mover.runup_target == -sign*distance, "select the longest safe runup candidate")
     assert(step(mover,ctx,world)=="running" and direction==(sign==1 and "left" or "right") and action==nil)
     world.character.x=-sign*distance; ctx.tick.time=0.5
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
@@ -608,9 +610,10 @@ local function runup(sign, distance)
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
     ctx.tick.time=0.52
     assert(step(mover,ctx,world)=="running" and direction==(sign==1 and "right" or "left") and action==nil)
+    game.character.physics.velocity = nil -- exercise the sampled-position fallback
 end
 for _, sign in ipairs({1,-1}) do
-    for _, distance in ipairs({32,20,12}) do
+    for _, distance in ipairs({100,80,32,20,12}) do
         runup(sign,distance)
         -- A large displacement outside the launch window is insufficient.
         if distance == 32 then
@@ -634,6 +637,49 @@ assert(step(mover,ctx,world)=="running" and action==nil)
 world.character.x=-7; ctx.tick.time=1.125
 assert(step(mover,ctx,world)=="running" and action=="jump")
 move.stop(mover)
+-- With a known maximum speed, reaching the old 40px/s threshold is not enough.
+runup(1,20,125)
+world.character.x=-8; ctx.tick.time=0.72 -- 60px/s, below 80% of 125
+assert(step(mover,ctx,world)=="running" and action==nil,
+    "do not launch below 80% of the known maximum speed")
+world.character.x=-2; ctx.tick.time=0.77 -- 120px/s
+assert(step(mover,ctx,world)=="running" and action=="jump",
+    "launch once the measured speed exceeds 80% of maximum")
+move.stop(mover)
+-- A slow short runup must fail with a useful diagnostic after both attempts.
+runup(1,12,125)
+game.character.movement = {max_speed=125}
+for attempt=1,2 do
+    world.character.x=-8; ctx.tick.time=ctx.tick.time+0.2
+    assert(step(mover,ctx,world)=="running" and action==nil)
+    world.character.x=13; ctx.tick.time=ctx.tick.time+0.5
+    status,reason=step(mover,ctx,world)
+    if attempt==1 then
+        assert(status=="running" and action==nil)
+        world.character.x=0; ctx.tick.time=ctx.tick.time+0.01
+        assert(step(mover,ctx,world)=="running")
+        world.character.x=-12; ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=ctx.tick.time+0.01
+        assert(step(mover,ctx,world)=="running")
+    end
+end
+assert(status=="failed" and reason=="runup_unavailable" and action==nil
+    and mover.last_failure.detail=="launch_overshoot" and mover.last_failure.attempts==2,
+    "insufficient speed must never jump and the final failure identifies the overshoot")
+-- A long runup at low max_speed needs more than the old fixed 1.5 seconds.
+runup(1,100,40)
+for i=1,8 do
+    world.character.x=-100+i*10; ctx.tick.time=0.52+i*0.3
+    assert(step(mover,ctx,world)=="running" and action==nil and mover.retries==0,
+        "distance-scaled runup timeout must allow a slow long approach")
+end
+world.character.x=-8; ctx.tick.time=3.22
+assert(step(mover,ctx,world)=="running" and action=="jump",
+    "a long runup can launch after the former fixed timeout")
+move.stop(mover)
 -- A path may be planned while descending inside platform_at's tolerance.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
 begin({kind="jumpup",from=1,to=2,x=0,destination=40})
@@ -644,11 +690,11 @@ assert(step(mover,ctx,world)=="running" and mover.phase=="prepare_runup" and dir
     "airborne start must wait instead of failing")
 ctx.tick.time=0.1; world.character.y=0; world.character.on_ground=true
 assert(step(mover,ctx,world)=="running" and mover.phase=="to_runup_start")
-assert(step(mover,ctx,world)=="running" and direction=="right")
-world.character.x=-32; ctx.tick.time=0.2
+assert(step(mover,ctx,world)=="running" and direction=="left")
+world.character.x=-80; ctx.tick.time=0.2
 assert(step(mover,ctx,world)=="running" and mover.phase=="runup_settle")
 ctx.tick.time=0.23; assert(step(mover,ctx,world)=="running" and mover.phase=="runup")
-ctx.tick.time=0.3; world.character.x=-8
+ctx.tick.time=0.3; world.character.x=-8; game.character.physics.velocity.x=125
 assert(step(mover,ctx,world)=="running" and action=="jump", "runup launches after landing")
 move.stop(mover)
 -- An actor that never lands remains bounded by the existing edge deadline.
@@ -669,16 +715,16 @@ assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.ph
     "runup failure identifies the exact branch without changing its public reason")
 -- A stalled approach times out, retries, and can subsequently succeed.
 runup(1,32)
-ctx.tick.time=2.1
+ctx.tick.time=3.2
 assert(step(mover,ctx,world)=="running" and action==nil)
 assert(step(mover,ctx,world)=="running")
-world.character.x=-32; ctx.tick.time=2.2
+world.character.x=-32; ctx.tick.time=3.3
 assert(step(mover,ctx,world)=="running" and direction==nil)
-ctx.tick.time=2.3
+game.character.physics.velocity={x=0}; ctx.tick.time=3.4
 assert(step(mover,ctx,world)=="running" and direction==nil)
-world.character.x=-8; ctx.tick.time=2.4
+world.character.x=-8; game.character.physics.velocity.x=100; ctx.tick.time=3.5
 assert(step(mover,ctx,world)=="running" and action=="jump")
-world.character.on_ground=false; world.character.y=-11; ctx.tick.time=2.5
+world.character.on_ground=false; world.character.y=-11; ctx.tick.time=3.6
 step(mover,ctx,world)
 world.character.on_ground=true; world.character.y=0
 status,reason=step(mover,ctx,world)
@@ -691,7 +737,7 @@ world.character.x = 3398
 game.character = {physics={x=3398,velocity={x=0}}}
 action, direction = nil, nil
 assert(step(mover,ctx,world)=="running" and action==nil)
-for i, x in ipairs({3298,2798,2298,1798,1298,1000}) do
+for i, x in ipairs({3298,2798,2298,1798,1298,1100}) do
     ctx.tick.time = i
     world.character.x = x
     game.character.physics.x = x
@@ -700,7 +746,7 @@ for i, x in ipairs({3298,2798,2298,1798,1298,1000}) do
     assert(status=="running" and direction=="left" and action==nil and mover.retries==0,
         "far approach must walk left without failing, jumping or retrying")
 end
-world.character.x = 976; game.character.physics.x = 976; ctx.tick.time = 6.25
+world.character.x = 1044; game.character.physics.x = 1044; ctx.tick.time = 6.25
 status, reason = step(mover,ctx,world)
 assert(status=="running" and direction==nil and action==nil and mover.retries==0,
     "stop at the safe run-up point before settling")
@@ -712,7 +758,7 @@ ctx.tick.time = 6.45
 status, reason = step(mover,ctx,world)
 assert(status=="running" and direction=="left" and action==nil and mover.retries==0,
     "run up left after settling")
-world.character.x = 952; game.character.physics.x = 952; ctx.tick.time = 6.65
+world.character.x = 952; game.character.physics.x = 952; game.character.physics.velocity.x = -100; ctx.tick.time = 6.65
 assert(step(mover,ctx,world)=="running" and direction=="left" and action=="jump" and mover.retries==0,
     "jump left inside the launch window")
 world.character.on_ground=false; world.character.y=-11; ctx.tick.time=6.75
@@ -732,13 +778,13 @@ action, direction = nil, nil
 assert(step(mover,ctx,world)=="running" and action==nil and mover.retries==0)
 assert(step(mover,ctx,world)=="running" and direction=="right" and action==nil and mover.retries==0,
     "move inward from the source platform edge")
-world.character.x=3496; ctx.tick.time=0.4
+world.character.x=3564; ctx.tick.time=0.4
 assert(step(mover,ctx,world)=="running" and direction==nil and action==nil and mover.retries==0)
 ctx.tick.time=0.5
 assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
 ctx.tick.time=0.6
 assert(step(mover,ctx,world)=="running" and direction=="left" and action==nil)
-world.character.x=3472; ctx.tick.time=0.8
+world.character.x=3472; game.character.physics.velocity.x=-100; ctx.tick.time=0.8
 assert(step(mover,ctx,world)=="running" and direction=="left" and action=="jump" and mover.retries==0)
 world.character.on_ground=false; world.character.y=380; ctx.tick.time=0.9
 assert(step(mover,ctx,world)=="running")
@@ -1013,6 +1059,13 @@ assert(step(mover, ctx, world) == "running" and direction == "down" and mover.ph
 assert(rope_tick(0.55, 100, 180, false) == "running" and direction == "down")
 assert(rope_tick(0.58, 100, 189, false) == "done" and direction == nil and mover.status == "done",
     "downward rope_climb completes within 6px of the target height")
+-- Downward movement near the top must not trigger the upward top-exit path.
+mover = move.new(rope_graph)
+rope_reset({{kind="rope_climb",from=3,to=4,x=100,destination=100,rise=9,target_y=9,rope_index=1}})
+mover.on_rope, mover.rope_index = true, 1
+world.character = {x=100,y=0,on_ground=false}
+assert(step(mover,ctx,world)=="running" and direction=="down" and not mover.climb_top_exit)
+assert(rope_tick(0.1,100,9,false)=="done" and direction==nil)
 -- 目标接近绳顶：继续按上直到原版顶端退出把角色放到上层平台。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
