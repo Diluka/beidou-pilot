@@ -26,6 +26,7 @@ end
 function M.stop(s, context)
     context.game.player.stop()
     s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
+    s.rope_portal, s.rope_portal_armed = nil, nil
 end
 
 -- Route state is owned by the caller and persists across ticks.
@@ -46,13 +47,13 @@ function M.step(s, context, world)
     s.started = s.started or now
     local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
     if world.map_id ~= leg.map then
-        if s.portal_wait and world.map_id == expected then
+        if (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
             s.index, s.retries, s.started = s.index + 1, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
-            s.platform_wait = nil
+            s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
             return "running", nil, event
         end
         return fail("unexpected_map")
@@ -75,11 +76,15 @@ function M.step(s, context, world)
     if now - s.started > 120 then return retry("timeout") end
     if s.portal_wait then
         if now - s.portal_wait >= 0.2 then p.stop() end
-        if now - s.portal_wait >= 3 then return retry("portal_timeout") end
+        if now - s.portal_wait >= 3 then
+            if s.rope_portal then return fail("rope_portal_timeout") end
+            return retry("portal_timeout")
+        end
         return "running"
     end
     if s.generation and s.generation ~= world.scene_generation then
         s.graph, s.mover, s.path, s.blocked = nil, nil, nil, nil
+        s.rope_portal, s.rope_portal_armed = nil, nil
     end
     if not s.graph then
         if context.scene.terrain.status ~= "available" then return retry("terrain_unavailable") end
@@ -89,20 +94,55 @@ function M.step(s, context, world)
     end
     -- 已规划的跳跃、下落和攀绳途中可能不命中任何平台；继续由移动器完成该边。
     if s.path then
+        local edge = s.mover.edges[s.mover.index]
+        local c = world.character
+        if s.rope_portal and s.mover.on_rope and edge and edge.kind == "rope_climb"
+            and edge.rope_index == s.rope_portal.index and math.abs(c.x - leg.x) <= 25
+            and c.y - leg.y >= -100 and c.y - leg.y <= 60 then
+            -- Climbing up through the hidden portal may transition before the
+            -- final rope edge completes; only the expected destination counts.
+            s.rope_portal_armed = true
+        end
         local status, reason = move.step(s.mover, context, world)
-        if status == "failed" then return retry(reason or "move_failed") end
-        if status == "done" then s.path = nil end
+        if status == "failed" then
+            if s.rope_portal then return fail(reason or "rope_portal_move_failed") end
+            return retry(reason or "move_failed")
+        end
+        if status == "done" then
+            s.path = nil
+            if s.rope_portal then
+                if not s.mover.on_rope or s.mover.rope_index ~= s.rope_portal.index
+                    or c.on_ground ~= false or math.abs(c.x - leg.x) > 10 or math.abs(c.y - leg.y) > 6 then
+                    return fail("rope_portal_position_unconfirmed")
+                end
+                p.stop()
+                if not p.move("up") then return fail("rope_portal_input_failed") end
+                s.rope_portal_armed, s.portal_wait = true, now
+            end
+        end
         return "running"
     end
     local c = world.character
     local platform = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
     local target = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height)
-    if not target then return retry("platform_unavailable") end
-    if not platform then
+    if not target then
+        local matched
+        for _, rope in ipairs(s.graph.ropes or {}) do
+            if math.abs(rope.x - leg.x) <= 10 and leg.y >= math.min(rope.y1, rope.y2)
+                and leg.y <= math.max(rope.y1, rope.y2) then
+                if matched then return fail("rope_portal_ambiguous") end
+                matched = rope
+            end
+        end
+        if not matched then return retry("platform_unavailable") end
+        s.rope_portal = matched
+    end
+    if not platform or (s.rope_portal and c.on_ground ~= true) then
         p.stop()
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
             s.platform_wait = nil
+            if s.rope_portal then return fail("rope_portal_start_not_grounded") end
             return retry("platform_unavailable")
         end
         return "running"
@@ -124,8 +164,12 @@ function M.step(s, context, world)
     if not s.path then
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
         local edges, reason = terrain.plan(s.graph, platform, target,
-            { speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {} })
-        if not edges or #edges == 0 then return retry(reason or "no_path") end
+            { speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
+                rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil })
+        if not edges or #edges == 0 then
+            if s.rope_portal then return fail(reason == "no_path" and "rope_portal_no_path" or reason or "rope_portal_no_path") end
+            return retry(reason or "no_path")
+        end
         local ok, set_reason = move.set_path(s.mover, edges)
         if not ok then return retry(set_reason or "no_path") end
         s.path = true
