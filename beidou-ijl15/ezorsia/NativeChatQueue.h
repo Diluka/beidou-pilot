@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <functional>
 
 namespace BeiDouBridge {
 namespace NativeChatQueue {
@@ -19,7 +20,8 @@ enum class Channel { Public, Party, Whisper, Find };
 // Channel::Find sends a whisper-protocol location query for the name in cp936Text
 // (the server answers through the same whisper opcode with a location result).
 // Returns false when the text is too long or the queue is full.
-bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget = {});
+bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget = {},
+             std::function<bool()> stillValid = {});
 
 // Drains at most one queued line per call when the throttle window has passed.
 // Must be called from the game update thread.

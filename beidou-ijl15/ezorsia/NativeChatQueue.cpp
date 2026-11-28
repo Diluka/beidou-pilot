@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Outgoing chat queue.
 //
@@ -62,6 +62,7 @@ struct Entry {
     Channel channel = Channel::Public;
     std::string text;
     std::string target;
+    std::function<bool()> stillValid;
 };
 
 std::deque<Entry> queue;
@@ -176,7 +177,8 @@ bool SendEntry(const Entry& entry) {
 
 } // namespace
 
-bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget) {
+bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget,
+             std::function<bool()> stillValid) {
     if (cp936Text.empty() || cp936Text.size() > kMaxTextBytes) return false;
     if (channel == Channel::Whisper && cp936WhisperTarget.empty()) return false;
     if (queue.size() >= kMaxQueueLength) return false;
@@ -184,6 +186,7 @@ bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& c
     entry.channel = channel;
     entry.text = cp936Text;
     entry.target = cp936WhisperTarget;
+    entry.stillValid = std::move(stillValid);
     queue.push_back(std::move(entry));
     return true;
 }
@@ -194,6 +197,7 @@ void Tick() {
     if (lastSendAt != 0 && now - lastSendAt < kSendIntervalMs) return;
     Entry entry = std::move(queue.front());
     queue.pop_front();
+    if (entry.stillValid && !entry.stillValid()) return;
     if (SendEntry(entry)) {
         lastSendAt = now;
         AppendLog(Timestamp() + " chat sent: " + ChannelName(entry.channel));
