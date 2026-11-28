@@ -960,15 +960,18 @@ for _, sign in ipairs({1, -1}) do
         game.character.physics.velocity.x=sign*100; ctx.tick.time=0.61
         assert(step(mover,ctx,world)=="running" and action=="jump" and mover.phase=="grab"
             and direction==(sign==1 and "right" or "left"), "runup launches in the rope direction")
-        assert(rope_tick(0.7,sign*20,185,false)=="running" and direction=="up")
+        assert(rope_tick(0.7,sign*20,185,false)=="running" and direction==(sign==1 and "right" or "left"),
+            "keep steering until close to the rope")
+        assert(rope_tick(0.8,sign*35,175,false)=="running" and direction=="up",
+            "hold up once within the grab window")
         move.stop(mover)
     end
 end
--- Observed 2482→2524 edge; source platform bounds here are synthetic, not captured geometry.
+-- GUI-observed 2482→2524 edge; the platform segment height is a flat test approximation.
 local instance_platforms = {}
-instance_platforms[11] = {left=2300,right=2490,segments={2300,2490,211,211}}
-mover=move.new({platforms=instance_platforms,ropes={{x=2524,y1=0,y2=170}}})
-rope_reset({{kind="rope_grab",from=11,to=12,x=2482,destination=2524,grab_y=200,rope_index=1}})
+instance_platforms[11] = {left=1208,right=2482,segments={1208,2482,211,211}}
+mover=move.new({platforms=instance_platforms,ropes={{index=3,x=2524,y1=-54,y2=152}}})
+rope_reset({{kind="rope_grab",from=11,to=36,x=2482,destination=2524,rise=-62,grab_y=152,rope_index=3}})
 world.character={x=2482,y=211,on_ground=true}; game.character=nil
 assert(step(mover,ctx,world)=="running" and mover.runup_target==2382 and action==nil)
 assert(step(mover,ctx,world)=="running" and direction=="left")

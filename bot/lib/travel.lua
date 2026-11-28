@@ -37,10 +37,12 @@ function M.step(s, context, world)
         p.stop()
         local edge = s.mover and s.mover.last_failure
         context.game.log("travel failed: " .. reason .. (edge and string.format(
-            " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s",
+            " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s",
             tostring(edge.kind), tostring(edge.from), tostring(edge.to), tostring(edge.x),
             tostring(edge.destination), tostring(edge.rise), tostring(edge.landing_x),
-            tostring(edge.landing_y), tostring(edge.landing_platform)) or ""))
+            tostring(edge.landing_y), tostring(edge.landing_platform), tostring(edge.phase),
+            tostring(edge.grab_start_phase), tostring(edge.attempts), tostring(edge.grab_y),
+            tostring(edge.runup_target), tostring(edge.runup_speed), tostring(edge.runup_min_speed), tostring(edge.detail)) or ""))
         return "failed", reason, {kind = "failed", reason = reason, index = s.index, edge = edge}
     end
     s.index = s.index or 1

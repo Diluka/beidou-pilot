@@ -238,6 +238,7 @@ local function step(mover, ctx, world)
             mover.rope_last_y, mover.rope_step_streak = nil, 0
             mover.leave_preheld, mover.rope_align_wait = nil, nil
             if edge.kind == "rope_grab" then
+                mover.rope_grab_start_phase, mover.runup_target, mover.runup_observed_speed, mover.rope_grab_steer = nil, nil, nil, nil
                 local rope = rope_at(mover.graph, edge.rope_index)
                 local top, bottom
                 if type(rope) == "table" and type(rope.y1) == "number" and type(rope.y2) == "number" then
@@ -255,6 +256,7 @@ local function step(mover, ctx, world)
                 else
                     mover.phase = "align"
                 end
+                mover.rope_grab_start_phase = mover.phase
             elseif edge.kind == "rope_climb" then
                 mover.phase = "climb"
                 mover.progress_time, mover.progress_y = now, character.y
@@ -371,6 +373,7 @@ local function step(mover, ctx, world)
             local physics = ctx.game.character and ctx.game.character.physics
             local vx = physics and physics.velocity and physics.velocity.x
             if type(vx) == "number" then speed = vx * mover.runup_sign end
+            mover.runup_observed_speed = speed
             if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
                 or now - mover.phase_time >= mover.runup_duration or (character.x - edge.x) * mover.runup_sign > 8 then
                 mover.runup_failure_detail = "launch_unavailable"; failure = "runup_unavailable"
@@ -378,7 +381,7 @@ local function step(mover, ctx, world)
             elseif math.abs(character.x - edge.x) <= 8 and speed >= mover.runup_min_speed then
                 if not p.jump() then failure = "unsupported_edge" else
                     mover.phase, mover.phase_time, mover.jump_held = "grab", now, true
-                    mover.airborne = nil
+                    mover.airborne, mover.rope_grab_steer = nil, mover.runup_direction
                 end
             end
             mover.runup_x, mover.runup_time = character.x, now
@@ -425,7 +428,11 @@ local function step(mover, ctx, world)
                 if not p.move(direction) then failure = "unsupported_edge" end
             end
         elseif not failure and mover.phase == "grab" then
-            if not p.move("up") then failure = "unsupported_edge" end
+            if mover.rope_grab_steer then
+                local remaining = (edge.destination - character.x) * mover.runup_sign
+                if remaining <= 8 then mover.rope_grab_steer = nil end
+            end
+            if not p.move(mover.rope_grab_steer or "up") then failure = "unsupported_edge" end
             if not failure and mover.jump_held and now - mover.phase_time >= 0.3 then
                 p.skill(nil)
                 mover.jump_held, mover.release_tick = nil, ctx.tick.index
@@ -974,6 +981,9 @@ function M.step(mover, ctx, world)
             rise = type(edge) == "table" and edge.rise or nil, landing_platform = platform,
             landing_x = character and character.x, landing_y = character and character.y,
             phase = mover.phase, attempts = (mover.retries or 0) + 1,
+            grab_start_phase = mover.rope_grab_start_phase, grab_y = type(edge) == "table" and edge.grab_y or nil,
+            runup_target = mover.runup_target, runup_speed = mover.runup_observed_speed,
+            runup_min_speed = mover.runup_min_speed,
             detail = reason == "runup_unavailable" and mover.runup_failure_detail or nil,
             on_ground = character and character.on_ground,
             velocity_x = ctx and ctx.game and ctx.game.character and ctx.game.character.physics
