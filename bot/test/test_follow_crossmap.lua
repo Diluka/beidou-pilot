@@ -44,6 +44,7 @@ ctx.tick.time = 29; crossmap.step(ctx, world); assert(not files["/cross/follow-f
 local id = request(0)
 result("old", "route_ready"); crossmap.step(ctx, world); assert(steps == 0)
 files["/cross/route.follow.json"] = '{"request_id":"' .. id .. '"}'
+ctx.tick.time = 44.999
 result(id, "route_ready"); assert(crossmap.step(ctx, world) and steps == 1)
 assert(not files["/cross/follow-find.active"] and not files["/cross/follow-find.result"])
 world.owner = {present = true}; crossmap.step(ctx, world); assert(not ctx.state.follow_crossmap and stops >= 2)
@@ -78,6 +79,58 @@ world.owner = {present = true}; crossmap.step(ctx, world); assert(ctx.state.bot.
 world.owner = {present = false}; ctx.tick.script_id = nil
 ctx.tick.time = 725; crossmap.step(ctx, world); ctx.tick.time = 755; crossmap.step(ctx, world)
 assert(ctx.state.bot.last_error == "follow_find_session_unavailable" and not files["/cross/follow-find.active"])
+-- A matching route result at the deadline is expired before it can produce input.
+ctx.tick.script_id = "deadline"
+ctx.state.follow_crossmap_defer = true; crossmap.step(ctx, world)
+world.map_id = 1
+local deadline_id = request(800)
+files["/cross/route.follow.json"] = '{"request_id":"' .. deadline_id .. '"}'
+result(deadline_id, "route_ready")
+local before_steps, before_stops = steps, stops
+ctx.tick.time = 845; crossmap.step(ctx, world)
+assert(ctx.state.bot.last_error == "follow_find_response_timeout" and steps == before_steps and stops == before_stops)
+assert(not files["/cross/follow-find.active"])
+-- Default follow may select the configured owner by character id, but Find always uses the name.
+ctx.state.follow_crossmap_defer = true; crossmap.step(ctx, world)
+ctx.state.bot.config.owner_character_id = 123
+ctx.state.bot.target = "123"
+ctx.game.scene = {players_complete = false, players = {{character_id = 123, name = "Alice"}}}
+world.owner = {present = true}; crossmap.step(ctx, world)
+world.owner = {present = false}; ctx.tick.time = 860; crossmap.step(ctx, world)
+assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
+ctx.game.scene = {players_complete = true, players = {{character_id = 123, name = "Other"}}}
+world.owner = {present = true}; crossmap.step(ctx, world)
+world.owner = {present = false}; ctx.tick.time = 861; crossmap.step(ctx, world)
+assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
+ctx.game.scene.players = {{character_id = 123, name = "Alice"}}
+world.owner = {present = true}; crossmap.step(ctx, world)
+ctx.game.scene.players = {}; world.owner = {present = false}
+local numeric_id = request(900)
+assert(files["/cross/follow-find.request"]:match("target=Alice\n"))
+files["/cross/route.follow.json"] = '{"request_id":"' .. numeric_id .. '"}'
+travel_status, travel_reason = "running", nil
+result(numeric_id, "route_ready")
+before_steps = steps
+assert(crossmap.step(ctx, world) and steps == before_steps + 1)
+ctx.state.bot.target = "124"; crossmap.step(ctx, world)
+assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.active"])
+ctx.state.bot.target = "123"; ctx.tick.time = 931; crossmap.step(ctx, world)
+assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
+-- A new matching observation binds again; changing either configured identity invalidates it.
+ctx.game.scene.players = {{character_id = 123, name = "Alice"}}
+world.owner = {present = true}; crossmap.step(ctx, world)
+ctx.game.scene.players = {}; world.owner = {present = false}
+ctx.state.bot.config.owner_character_id = 124; ctx.state.bot.target = "124"; crossmap.step(ctx, world)
+assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
+ctx.state.bot.target = "124"
+ctx.tick.time = 1000; crossmap.step(ctx, world); ctx.tick.time = 1030; crossmap.step(ctx, world)
+assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"])
+ctx.state.bot.config.owner_character_id, ctx.state.bot.target = 0, "0"
+ctx.tick.time = 1040; crossmap.step(ctx, world); ctx.tick.time = 1070; crossmap.step(ctx, world)
+assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"])
+ctx.state.bot.config.owner_character_id, ctx.state.bot.config.owner_name, ctx.state.bot.target = 123, "", "123"
+ctx.tick.time = 1080; crossmap.step(ctx, world); ctx.tick.time = 1110; crossmap.step(ctx, world)
+assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"])
 -- Exercise the real main command loop, including stale observation after a command.
 local old_poll, old_publish = bot_io.poll, bot_io.publish
 local commands = {}

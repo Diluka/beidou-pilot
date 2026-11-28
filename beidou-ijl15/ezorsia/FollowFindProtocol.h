@@ -2,6 +2,8 @@
 #pragma once
 #include <string>
 #include <sstream>
+#include <cstdint>
+#include <unordered_set>
 
 namespace BeiDouBridge { namespace FollowFindProtocol {
 struct Identity { std::string id; std::string target; };
@@ -35,4 +37,36 @@ inline bool CanSend(const Identity& request, const Identity& active, bool pendin
                     unsigned long long elapsed, unsigned int from, unsigned int current) {
     return pending && elapsed <= 8000 && from != 0 && from == current && Matches(request, active);
 }
+// The wire response has a name but no request ID. A sent request that times
+// out poisons that name for this process lifetime, even if its reply arrives later.
+struct FindFlight {
+    std::uint64_t generation = 0;
+    std::uint64_t started = 0;
+    bool pending = false;
+    bool sent = false;
+    std::string target;
+    std::unordered_set<std::string> uncertain;
+
+    bool Begin(const std::string& name, std::uint64_t now) {
+        if (pending || uncertain.count(name)) return false;
+        ++generation;
+        started = now;
+        pending = true;
+        sent = false;
+        target = name;
+        return true;
+    }
+    bool Current(std::uint64_t token, std::uint64_t now) const {
+        return pending && generation == token && now - started <= 8000;
+    }
+    bool Accept(const std::string& name, std::uint64_t now) const {
+        return Current(generation, now) && sent && target == name;
+    }
+    bool Expired(std::uint64_t now) const { return pending && now - started > 8000; }
+    void Finish(bool timedOut) {
+        if (pending && sent && timedOut) uncertain.insert(target);
+        pending = false;
+        sent = false;
+    }
+};
 } }

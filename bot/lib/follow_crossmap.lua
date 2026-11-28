@@ -39,10 +39,33 @@ function M.step(ctx, world)
         end
         memory.follow_crossmap_initialized = true
     end
-    local owner_name = (bot.config or {}).owner_name
-    local eligible = bot.mode == "follow" and owner_name and owner_name ~= "" and bot.target == owner_name
+    local config = bot.config or {}
+    local owner_name, owner_id = config.owner_name, config.owner_character_id
+    local eligible = bot.mode == "follow" and owner_name and owner_name ~= ""
+        and (bot.target == owner_name or (owner_id and owner_id > 0 and bot.target == tostring(owner_id)))
     local cross = memory.follow_crossmap
-    if memory.follow_crossmap_defer or not eligible or (cross and cross.target ~= bot.target)
+    local binding = memory.follow_owner_binding
+    if not eligible or memory.follow_crossmap_defer or (binding and
+        (binding.target ~= bot.target or binding.name ~= owner_name or binding.id ~= owner_id)) then
+        memory.follow_owner_binding, binding = nil, nil
+    end
+    if eligible and not memory.follow_crossmap_defer and owner_id and owner_id > 0 then
+        local scene = ctx.game.scene
+        if world.ready and scene and scene.players_complete == true and type(scene.players) == "table" then
+            for _, player in ipairs(scene.players) do
+                local player_id = player.character_id or player.id
+                if player_id == owner_id and player.name == owner_name then
+                    binding = {target = bot.target, name = owner_name, id = owner_id}
+                    memory.follow_owner_binding = binding
+                    break
+                elseif player_id == owner_id or player.name == owner_name then
+                    binding, memory.follow_owner_binding = nil, nil
+                end
+            end
+        end
+    end
+    if memory.follow_crossmap_defer or not eligible or (cross and
+        (cross.target ~= bot.target or cross.name ~= owner_name or cross.owner_id ~= owner_id))
         or (world.owner and world.owner.present) then
         if cross and cross.travel then travel.stop(cross.travel, ctx) end
         if world.owner and world.owner.present and bot.last_error
@@ -73,7 +96,7 @@ function M.step(ctx, world)
         if memory.mover then require("lib.move").stop(memory.mover) end
         ctx.game.player.stop()
         memory.path_target = nil
-        cross = {target = bot.target, absent_since = now}
+        cross = {target = bot.target, name = owner_name, owner_id = owner_id, absent_since = now}
         memory.follow_crossmap = cross
     end
     local function fail(reason)
@@ -83,7 +106,11 @@ function M.step(ctx, world)
         bot_io.event(ctx, "follow/find", {status = reason, target = cross.target})
         memory.force_publish = true
     end
-    if not cross.requested and now - cross.absent_since >= ABSENCE_DELAY then
+    if owner_id and owner_id > 0 and not binding and not cross.failed then
+        if cross.travel then travel.stop(cross.travel, ctx); cross.travel = nil end
+        fail("owner_identity_unverified")
+    end
+    if not cross.requested and not cross.failed and now - cross.absent_since >= ABSENCE_DELAY then
         cross.requested, cross.map_id, cross.requested_at = true, world.map_id, now
         -- script_id uniquely identifies this runtime session; hex encoding is injective.
         local session = ctx.tick.script_id
@@ -92,8 +119,8 @@ function M.step(ctx, world)
         else
             request_sequence = request_sequence + 1
             cross.id = session:gsub(".", function(c) return string.format("%02x", c:byte()) end) .. "_" .. request_sequence
-            local content = "id=" .. cross.id .. "\ntarget=" .. cross.target .. "\n"
-            if #cross.id > 128 or #cross.target > 64 or cross.target:find("[%z\1-\31\127]")
+            local content = "id=" .. cross.id .. "\ntarget=" .. cross.name .. "\n"
+            if #cross.id > 128 or #cross.name > 64 or cross.name:find("[%z\1-\31\127]")
                 or not publish(root .. "/follow-find.active", content)
                 or not publish(root .. "/follow-find.request", content) then
                 fail("request_write_failed")
@@ -101,6 +128,10 @@ function M.step(ctx, world)
                 bot_io.event(ctx, "follow/find", {status = "requested", target = cross.target, id = cross.id})
             end
         end
+    end
+    if cross.requested and not cross.failed and not cross.travel and not cross.arrived_at
+        and now - cross.requested_at >= RESPONSE_TIMEOUT then
+        fail("response_timeout")
     end
     if cross.requested and not cross.failed and not cross.travel and not cross.arrived_at then
         local path = root .. "/follow-find.result"
@@ -112,7 +143,7 @@ function M.step(ctx, world)
                 if key then result[key] = value end
             end
             file:close()
-            if result.id == cross.id and result.target == cross.target then
+            if result.id == cross.id and result.target == cross.name then
                 os.remove(path)
                 invalidate(root, cross)
                 if world.map_id ~= cross.map_id then
@@ -138,9 +169,6 @@ function M.step(ctx, world)
                     fail(result.status or "invalid_result")
                 end
             end
-        end
-        if not cross.failed and not cross.travel and now - cross.requested_at >= RESPONSE_TIMEOUT then
-            fail("response_timeout")
         end
     end
     if cross.travel then

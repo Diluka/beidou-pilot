@@ -65,6 +65,7 @@ bool repliedOnce = false;
 // Summon flow: @过来 queues a location lookup, then the result is turned into a
 // follow (same map) or a travel route (same channel, other map) on the next tick.
 bool summonPending = false;
+FollowFindProtocol::FindFlight findFlight;
 bool summonResultReady = false;
 unsigned char summonResultType = 0;
 std::uint32_t summonResultField = 0;
@@ -685,12 +686,24 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
             reply("正在处理上一个召唤请求");
             return true;
         }
-        if (!NativeChatQueue::Enqueue(NativeChatQueue::Channel::Find, sender)) {
+        const auto now = GetTickCount64();
+        if (!findFlight.Begin(sender, now)) {
+            reply("之前的位置查询结果不确定，本次运行无法再次查询该角色");
+            return true;
+        }
+        const auto generation = findFlight.generation;
+        if (!NativeChatQueue::Enqueue(
+                NativeChatQueue::Channel::Find, sender, {},
+                [generation]() { return findFlight.Current(generation, GetTickCount64()); },
+                [generation]() {
+                    if (findFlight.pending && findFlight.generation == generation) findFlight.sent = true;
+                })) {
+            findFlight.Finish(false);
             reply("召唤请求排队失败");
             return true;
         }
         summonPending = true;
-        summonRequestAt = GetTickCount64();
+        summonRequestAt = now;
         summonRequesterGbk = sender;
         summonRequesterUtf8 = senderUtf8;
         AppendLog(Timestamp() + " summon: location lookup for " + senderUtf8);
@@ -808,7 +821,7 @@ void HandleLocationResult(const unsigned char* data, std::size_t size) {
     std::size_t offset = 7;
     std::string name;
     if (!ReadString(data, size, offset, name)) return;
-    if (name != summonRequesterGbk) return;
+    if (!findFlight.Accept(name, GetTickCount64())) return;
     if (offset + 5 > size) return;
     const unsigned char type = data[offset];
     offset += 1;
@@ -944,30 +957,53 @@ void PollFollowRequest() {
         if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "busy");
     } else if (!FollowRequestActive(id, target)) {
         return;
-    } else if (!NativeChatQueue::Enqueue(NativeChatQueue::Channel::Find, targetGbk, {}, [id, target, map]() {
-                   FollowFindProtocol::Identity active;
-                   if (!FollowFindProtocol::ParseIdentity(ReadFileText("Z:\\work\\bot\\follow-find.active"), active))
-                       return false;
-                   return FollowFindProtocol::CanSend(
-                       {id, target}, active, summonPending && followRequestId == id && summonRequesterUtf8 == target,
-                       GetTickCount64() - summonRequestAt, map, AgentBridge::CurrentMapId());
-               })) {
-        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "send_failed");
+    } else if (!findFlight.Begin(targetGbk, now)) {
+        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "uncertain");
     } else {
-        followRequestId = id;
-        followRequestMap = map;
-        summonRequesterGbk = targetGbk;
-        summonRequesterUtf8 = target;
-        summonPending = true;
-        summonRequestAt = now;
+        const auto generation = findFlight.generation;
+        if (!NativeChatQueue::Enqueue(
+                NativeChatQueue::Channel::Find, targetGbk, {},
+                [id, target, map, generation]() {
+                    FollowFindProtocol::Identity active;
+                    if (!FollowFindProtocol::ParseIdentity(ReadFileText("Z:\\work\\bot\\follow-find.active"), active))
+                        return false;
+                    return FollowFindProtocol::CanSend(
+                        {id, target}, active,
+                        summonPending && followRequestId == id && summonRequesterUtf8 == target
+                            && findFlight.Current(generation, GetTickCount64()),
+                        GetTickCount64() - summonRequestAt, map, AgentBridge::CurrentMapId());
+                },
+                [generation]() {
+                    if (findFlight.pending && findFlight.generation == generation) findFlight.sent = true;
+                })) {
+            findFlight.Finish(false);
+            if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "send_failed");
+        } else {
+            followRequestId = id;
+            followRequestMap = map;
+            summonRequesterGbk = targetGbk;
+            summonRequesterUtf8 = target;
+            summonPending = true;
+            summonRequestAt = now;
+        }
     }
 }
 
 void Tick() {
     ReportSummonOutcome();
-    PollFollowRequest();
-    if (summonPending && !summonResultReady && GetTickCount64() - summonRequestAt > 8000) {
+    if (summonPending && !followRequestId.empty() && !FollowRequestActive(followRequestId, summonRequesterUtf8)) {
+        findFlight.Finish(true);
         summonPending = false;
+        summonResultReady = false;
+        followRequestId.clear();
+        summonRequesterGbk.clear();
+        summonRequesterUtf8.clear();
+    }
+    PollFollowRequest();
+    if (summonPending && findFlight.Expired(GetTickCount64())) {
+        findFlight.Finish(true);
+        summonPending = false;
+        summonResultReady = false;
         if (!followRequestId.empty()) {
             if (FollowRequestActive(followRequestId, summonRequesterUtf8))
                 WriteFollowResult(followRequestId, summonRequesterUtf8, "timeout_or_offline");
@@ -980,7 +1016,8 @@ void Tick() {
         summonRequesterUtf8.clear();
         return;
     }
-    if (!summonResultReady) return;
+    if (!summonResultReady || !findFlight.Accept(summonRequesterGbk, GetTickCount64())) return;
+    findFlight.Finish(false);
     summonResultReady = false;
     summonPending = false;
     const std::string requesterGbk = summonRequesterGbk;

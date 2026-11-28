@@ -63,6 +63,7 @@ struct Entry {
     std::string text;
     std::string target;
     std::function<bool()> stillValid;
+    std::function<void()> onSent;
 };
 
 std::deque<Entry> queue;
@@ -178,7 +179,7 @@ bool SendEntry(const Entry& entry) {
 } // namespace
 
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget,
-             std::function<bool()> stillValid) {
+             std::function<bool()> stillValid, std::function<void()> onSent) {
     if (cp936Text.empty() || cp936Text.size() > kMaxTextBytes) return false;
     if (channel == Channel::Whisper && cp936WhisperTarget.empty()) return false;
     if (queue.size() >= kMaxQueueLength) return false;
@@ -187,6 +188,7 @@ bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& c
     entry.text = cp936Text;
     entry.target = cp936WhisperTarget;
     entry.stillValid = std::move(stillValid);
+    entry.onSent = std::move(onSent);
     queue.push_back(std::move(entry));
     return true;
 }
@@ -199,6 +201,7 @@ void Tick() {
     queue.pop_front();
     if (entry.stillValid && !entry.stillValid()) return;
     if (SendEntry(entry)) {
+        if (entry.onSent) entry.onSent();
         lastSendAt = now;
         AppendLog(Timestamp() + " chat sent: " + ChannelName(entry.channel));
     }
