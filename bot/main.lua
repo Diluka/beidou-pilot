@@ -7,6 +7,7 @@ local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local move = require("lib.move")
 local follow = require("lib.follow")
+local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
 local sustain = require("lib.sustain")
@@ -107,6 +108,9 @@ local function main(context)
                         bot.last_error = apply_error
                     end
                 end
+                if command._ok and command.kind == "follow" then
+                    memory.follow_crossmap_defer = true
+                end
                 if command._ok then
                     bot.last_command = command.kind
                     bot.last_error = nil
@@ -156,6 +160,11 @@ local function main(context)
     elseif bot.mode == "dead" and character.hp ~= nil and character.hp > 0 then
         state_module.transition(bot, "recover", "revived")
         io_module.event(context, "mode", {from = "dead", mode = "recover", reason = "revived"})
+    end
+
+    if follow_crossmap.step(context, world) then
+        io_module.publish(context, world, now)
+        return
     end
 
     if bot.mode == "travel" then
