@@ -8,7 +8,8 @@ function M.set_path(mover, edges)
     if type(edges) ~= "table" then return false, "invalid_edge" end
     mover.edges, mover.index, mover.status = edges, 1, "running"
     mover.started, mover.retries, mover.reason, mover.downjump_preheld, mover.last_failure = nil, 0, nil, nil, nil
-    mover.runup_failure_detail = nil
+    mover.runup_failure_detail, mover.runup_launch_speed, mover.runup_launch_at = nil, nil, nil
+    mover.runup_lead, mover.runup_wall_x, mover.runup_wall_hit = nil, nil, nil
     mover.on_rope, mover.rope_index = nil, nil
     return true
 end
@@ -631,6 +632,14 @@ local function step(mover, ctx, world)
             end
         end
         local failure
+        if edge.kind == "jumpup" and mover.runup_wall_x and character.on_ground == false then
+            local physics = ctx.game.character and ctx.game.character.physics
+            local velocity = physics and physics.velocity
+            if velocity and type(velocity.x) == "number" and math.abs(velocity.x) < 1
+                and math.abs(character.x - mover.runup_wall_x) <= 4 then
+                mover.runup_wall_hit = {x=character.x, y=character.y, vx=velocity.x, vy=velocity.y}
+            end
+        end
         if (edge.kind == "jumpup" or edge.kind == "downjump" or edge.kind == "drop") and mover.phase ~= "align" and character.on_ground == false then mover.airborne = true end
         if now - mover.edge_started >= mover.edge_timeout then failure = "timeout" end
         if not failure and mover.phase == "prepare_runup" and character.on_ground == false then
@@ -680,6 +689,37 @@ local function step(mover, ctx, world)
                     mover.runup_min_speed = speed_known and 0.8 * speed or 40
                     if not speed_known then speed = 100 end
                     mover.runup_left, mover.runup_right = left, right
+                    -- Adjacent high ledges block horizontal speed when reached
+                    -- before the actor rises above them. Launch earlier within
+                    -- the source, rather than at the native probe coordinate.
+                    local destination_platform = platforms[edge.to]
+                    local adjacent = destination_platform and type(edge.rise) == "number" and edge.rise >= 40
+                        and ((sign > 0 and math.abs(destination_platform.left - right) <= 2)
+                            or (sign < 0 and math.abs(destination_platform.right - left) <= 2))
+                    mover.runup_launch_x = edge.x
+                    if adjacent then
+                        local height = movement and movement.max_jump_height
+                        if not speed_known or not finite(height) or height <= edge.rise then
+                            mover.runup_failure_detail = "launch_model_unavailable"; failure = "runup_unavailable"
+                        else
+                            -- Empirical normal-profile apex time, not a guarantee for other fields.
+                            -- Two 30ms steps of extra distance account for input/update phase.
+                            local ascent = 0.2775 * (1 - math.sqrt(1 - edge.rise / height))
+                            local boundary = sign > 0 and destination_platform.left or destination_platform.right
+                            for i=1,#(mover.graph.walls or {}),3 do
+                                local wx, top, bottom = mover.graph.walls[i], mover.graph.walls[i+1], mover.graph.walls[i+2]
+                                if (wx-edge.x)*sign >= 0 and (wx-boundary)*sign <= 0
+                                    and top <= character.y and bottom >= character.y-edge.rise then boundary = wx end
+                            end
+                            mover.runup_wall_x = boundary
+                            mover.runup_lead = speed * (ascent + 0.06)
+                            mover.runup_launch_x = boundary - sign * mover.runup_lead
+                            if mover.runup_launch_x < left + 8 or mover.runup_launch_x > right - 8
+                                or (mover.runup_launch_x - target) * sign < 12 then
+                                mover.runup_failure_detail = "insufficient_launch_space"; failure = "runup_unavailable"
+                            end
+                        end
+                    end
                     mover.phase, mover.phase_time = "to_runup_start", now
                     mover.runup_timeout = 2 + 2 * math.abs(character.x - target) / speed
                     mover.runup_duration = 2 + 2 * math.abs(edge.x - target) / speed
@@ -724,17 +764,24 @@ local function step(mover, ctx, world)
             local physics = ctx.game.character and ctx.game.character.physics
             local vx = physics and physics.velocity and physics.velocity.x
             if type(vx) == "number" then speed = vx * mover.runup_sign end
+            local overshot = mover.runup_launch_x ~= edge.x
+                and (character.x - mover.runup_launch_x) * mover.runup_sign > 4
+                or mover.runup_launch_x == edge.x and (character.x - edge.x) * mover.runup_sign > 12
             if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
-                or now - mover.phase_time >= mover.runup_duration or (character.x - edge.x) * mover.runup_sign > 12 then
+                or now - mover.phase_time >= mover.runup_duration or overshot then
                 mover.runup_failure_detail = not character.on_ground and "runup_airborne"
                     or (character.x < mover.runup_left or character.x > mover.runup_right) and "runup_outside_source"
                     or now - mover.phase_time >= mover.runup_duration and "runup_timeout" or "launch_overshoot"
                 failure = "runup_unavailable"
             elseif not p.move(mover.runup_direction) then
                 failure = "unsupported_edge"
-            elseif math.abs(character.x - edge.x) <= 12 and speed >= mover.runup_min_speed then
+            elseif ((mover.runup_launch_x == edge.x and math.abs(character.x - edge.x) <= 12)
+                or (mover.runup_launch_x ~= edge.x and (character.x - mover.runup_launch_x) * mover.runup_sign >= -8
+                    and (character.x - mover.runup_launch_x) * mover.runup_sign <= 4))
+                and speed >= mover.runup_min_speed then
                 if not p.jump() then failure = "unsupported_edge" else
                     mover.phase, mover.phase_time, mover.start_y, mover.jump_held = "launch", now, character.y, true
+                    mover.runup_launch_speed, mover.runup_launch_at = speed, character.x
                 end
             end
             mover.runup_x, mover.runup_time = character.x, now
@@ -984,6 +1031,8 @@ function M.step(mover, ctx, world)
             grab_start_phase = mover.rope_grab_start_phase, grab_y = type(edge) == "table" and edge.grab_y or nil,
             runup_target = mover.runup_target, runup_speed = mover.runup_observed_speed,
             runup_min_speed = mover.runup_min_speed,
+            launch_x = mover.runup_launch_at, launch_speed = mover.runup_launch_speed,
+            launch_lead = mover.runup_lead, wall_x = mover.runup_wall_x, wall_hit = mover.runup_wall_hit,
             detail = reason == "runup_unavailable" and mover.runup_failure_detail or nil,
             on_ground = character and character.on_ground,
             velocity_x = ctx and ctx.game and ctx.game.character and ctx.game.character.physics
