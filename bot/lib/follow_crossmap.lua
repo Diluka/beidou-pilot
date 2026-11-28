@@ -45,6 +45,7 @@ function M.step(ctx, world)
         and (bot.target == owner_name or (owner_id and owner_id > 0 and bot.target == tostring(owner_id)))
     local cross = memory.follow_crossmap
     local binding = memory.follow_owner_binding
+    local identity_mismatch = false
     if not eligible or memory.follow_crossmap_defer or (binding and
         (binding.target ~= bot.target or binding.name ~= owner_name or binding.id ~= owner_id)) then
         memory.follow_owner_binding, binding = nil, nil
@@ -57,12 +58,28 @@ function M.step(ctx, world)
                 if player_id == owner_id and player.name == owner_name then
                     binding = {target = bot.target, name = owner_name, id = owner_id}
                     memory.follow_owner_binding = binding
+                    identity_mismatch = false
                     break
                 elseif player_id == owner_id or player.name == owner_name then
                     binding, memory.follow_owner_binding = nil, nil
+                    identity_mismatch = true
                 end
             end
         end
+    end
+    if identity_mismatch then
+        if cross and cross.travel then travel.stop(cross.travel, ctx) end
+        invalidate(root, cross)
+        if memory.mover then require("lib.move").stop(memory.mover) end
+        ctx.game.player.stop()
+        memory.path_target = nil
+        memory.follow_crossmap = {target = bot.target, name = owner_name, owner_id = owner_id, failed = "owner_identity_unverified"}
+        if bot.last_error ~= "follow_find_owner_identity_unverified" then
+            bot.last_error = "follow_find_owner_identity_unverified"
+            bot_io.event(ctx, "follow/find", {status = "owner_identity_unverified", target = bot.target})
+            memory.force_publish = true
+        end
+        return true
     end
     if memory.follow_crossmap_defer or not eligible or (cross and
         (cross.target ~= bot.target or cross.name ~= owner_name or cross.owner_id ~= owner_id))

@@ -99,7 +99,8 @@ world.owner = {present = true}; crossmap.step(ctx, world)
 world.owner = {present = false}; ctx.tick.time = 860; crossmap.step(ctx, world)
 assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
 ctx.game.scene = {players_complete = true, players = {{character_id = 123, name = "Other"}}}
-world.owner = {present = true}; crossmap.step(ctx, world)
+world.owner = {present = true}; assert(crossmap.step(ctx, world))
+assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified")
 world.owner = {present = false}; ctx.tick.time = 861; crossmap.step(ctx, world)
 assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
 ctx.game.scene.players = {{character_id = 123, name = "Alice"}}
@@ -122,7 +123,7 @@ world.owner = {present = true}; crossmap.step(ctx, world)
 ctx.game.scene.players = {}; world.owner = {present = false}
 ctx.state.bot.config.owner_character_id = 124; ctx.state.bot.target = "124"; crossmap.step(ctx, world)
 assert(ctx.state.bot.last_error == "follow_find_owner_identity_unverified" and not files["/cross/follow-find.request"])
-ctx.state.bot.target = "124"
+ctx.state.bot.target = "125"
 ctx.tick.time = 1000; crossmap.step(ctx, world); ctx.tick.time = 1030; crossmap.step(ctx, world)
 assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"])
 ctx.state.bot.config.owner_character_id, ctx.state.bot.target = 0, "0"
