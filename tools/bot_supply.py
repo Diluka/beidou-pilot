@@ -378,9 +378,8 @@ def restock(
                 sell(workbench_name, int(candidate["item_id"]), min(int(candidate["quantity"]), 1000))
             )
         wallet = read_character(workbench_name).get("mesos")
-        if not isinstance(wallet, int) or wallet < 0:
-            raise SystemExit("金币读数不可用")
-        budget = min(max_cost, wallet)
+        known_wallet = isinstance(wallet, int) and wallet >= 0
+        budget = min(max_cost, wallet) if known_wallet else max_cost
         quantity_left = max_count
         shop_data = read_shop(workbench_name)
         for item_id, needed in needs.items():
@@ -405,6 +404,7 @@ def restock(
                 or type(money_after) is not int
                 or after - before != count
                 or money_before - money_after != price * count
+                or money_after < 0
             ):
                 raise SystemExit(f"购买结果未确认，可能已交易，请勿重放：{transaction}")
             results["buy"].append(transaction)
