@@ -306,12 +306,25 @@ function M.plan(graph, from_index, to_index, options)
     local function valid_platform(index)
         return finite_number(index) and index % 1 == 0 and index >= 1 and index <= platform_count
     end
-    if not valid_platform(from_index) or not valid_platform(to_index) then
+    options = type(options) == "table" and options or {}
+    local rope_target, rope_target_node
+    if options.rope_target then
+        local requested = options.rope_target
+        if type(requested) ~= "table" or not finite_number(requested.index) or not finite_number(requested.y) then
+            return nil, "rope_target_invalid"
+        end
+        for _, rope in ipairs(graph.ropes or {}) do
+            if rope.index == requested.index and requested.y >= math.min(rope.y1, rope.y2)
+                and requested.y <= math.max(rope.y1, rope.y2) then rope_target = rope; break end
+        end
+        if not rope_target then return nil, "rope_target_invalid" end
+        rope_target_node = platform_count + #(graph.rope_nodes or {}) + 1
+        to_index = rope_target_node
+    end
+    if not valid_platform(from_index) or (not rope_target and not valid_platform(to_index)) then
         return nil, "invalid_platform"
     end
     if from_index == to_index then return {}, "same_platform" end
-
-    options = type(options) == "table" and options or {}
     local speed = finite_number(options.speed) and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
@@ -485,7 +498,16 @@ function M.plan(graph, from_index, to_index, options)
     -- Rope nodes are appended after the platform nodes. Each rope is a vertical
     -- channel that can be entered from a platform, climbed, jumped across to
     -- another rope, and left onto a platform.
-    local rope_nodes = type(graph.rope_nodes) == "table" and graph.rope_nodes or {}
+    local rope_nodes = {}
+    for _, entry in ipairs(graph.rope_nodes or {}) do
+        if not (rope_target and entry.rope == rope_target.index and math.abs(entry.y - options.rope_target.y) < 0.001) then
+            rope_nodes[#rope_nodes + 1] = entry
+        end
+    end
+    if rope_target then
+        rope_nodes[#rope_nodes + 1] = {node = rope_target_node, rope = rope_target.index, y = options.rope_target.y}
+        platform_x[rope_target_node] = rope_target.x
+    end
     local ropes = type(graph.ropes) == "table" and graph.ropes or {}
     local rope_by_index, rope_entries = {}, {}
     local node_x = {}
@@ -504,6 +526,10 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
     local function add_edge(edge)
+        -- A portal node must be reached by a confirmed rope climb, not a grab
+        -- that can attach at an arbitrary height along the rope.
+        if rope_target and edge.to == rope_target_node and edge.kind ~= "rope_climb" then return end
+        if rope_target and edge.to == rope_target_node then edge.rope_portal = true end
         if edge_blocked(edge.from, edge.to) then return end
         adjacency[edge.from] = adjacency[edge.from] or {}
         adjacency[edge.from][#adjacency[edge.from] + 1] = edge
@@ -692,7 +718,8 @@ function M.plan(graph, from_index, to_index, options)
     -- Fall back to the full graph only if no such path exists; this avoids a
     -- magic penalty that can be outweighed by map size or walking speed.
     local source_y = height_range(platforms[from_index], platform_x[from_index], platform_x[from_index])
-    local target_y = height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
+    local target_y = rope_target and options.rope_target.y
+        or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     local prefer_fall = source_y and target_y and target_y > source_y
     local function search(avoid_descending_rope)
         local distances = {[from_index] = 0}

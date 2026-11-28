@@ -972,6 +972,19 @@ assert(rope_tick(0.7, 120, 80, false) == "running" and direction == "right" and 
 assert(rope_tick(1.0, 150, 100, true) == "done" and direction == nil and action == nil
     and mover.on_rope == nil and mover.status == "done",
     "landing on the target platform completes the leave and clears the rope state")
+-- A portal endpoint completes on the confirmed rope rather than stepping off.
+mover = move.new(rope_graph)
+rope_reset({grab_edge, {kind="rope_climb",from=3,to=4,x=100,destination=100,rise=-110,
+    target_y=60,rope_index=1,rope_portal=true}})
+step(mover,ctx,world)
+rope_tick(0.1,92,186,false);rope_tick(0.4,98,172,false)
+rope_tick(0.43,100,176,false);rope_tick(0.46,100,179,false)
+rope_tick(0.49,100,176,false);rope_tick(0.52,100,173,false);rope_tick(0.55,100,170,false)
+assert(mover.on_rope==true)
+assert(rope_tick(0.58,100,160,false)=="running" and direction=="up")
+assert(rope_tick(0.61,100,60,false)=="done" and mover.on_rope==true and direction==nil,
+    "portal climb stops attached at the target height")
+
 -- 目标抓点明显低于平台：走出边缘下落抓取，不再按 Jump。
 local walkoff_graph = {
     ropes = {{index = 1, x = 100, y1 = 210, y2 = 320, platforms = {}}},
