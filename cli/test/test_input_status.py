@@ -21,6 +21,17 @@ class InputStatusTest(unittest.TestCase):
         self.assertTrue(result["domains"]["shop"]["available"])
         backend.desktop.assert_not_called()
 
+    def test_partial_domain_marks_unavailable_but_retains_evidence(self):
+        backend = Mock(root="/work", name="beidou", instance="default")
+        backend.read.side_effect = lambda domain: {"unavailable": ["camera"]} if domain == "ui" else {"open": False}
+        bridge = Mock()
+        bridge.snapshot.return_value = {}
+        with patch("beidou_pilot.bridge.BridgeClient", return_value=bridge):
+            result = ui.input_status(backend)
+        self.assertFalse(result["domains"]["ui"]["available"])
+        self.assertEqual(["camera"], result["domains"]["ui"]["data"]["unavailable"])
+        self.assertIsNone(result["input_recovered"])
+
     def test_cli_dispatches_readonly_diagnostic(self):
         from beidou_pilot.cli import dispatch, parser
 

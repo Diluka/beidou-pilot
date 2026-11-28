@@ -45,7 +45,7 @@ def input_status(backend: Backend) -> JsonObject:
         try:
             data = (BridgeClient(backend.root, backend.name, backend.instance).snapshot()
                     if name == "bridge" else backend.read(name))
-            domains[name] = {"available": True, "data": data}
+            domains[name] = {"available": not bool(data.get("unavailable")), "data": data}
         except ClientError as error:
             domains[name] = {"available": False, "error": {"code": error.code, "message": error.message}}
     return result
