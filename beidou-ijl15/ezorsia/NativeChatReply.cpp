@@ -60,7 +60,7 @@ constexpr std::size_t kLogLimitBytes = 1024 * 1024;
 
 std::uint32_t lastReplyAt = 0;
 bool repliedOnce = false;
-// Summon flow: @过来 queues a location lookup, then the result is turned into a
+// Summon flow: #过来 queues a location lookup, then the result is turned into a
 // follow (same map) or a travel route (same channel, other map) on the next tick.
 bool summonPending = false;
 bool summonResultReady = false;
@@ -477,7 +477,7 @@ std::string ExperiencePercent(std::uint32_t level, std::uint32_t experience) {
 // are compared against the raw CP936 message body; English aliases are lowercased.
 bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8,
                        bool fromParty = false) {
-    if (message.size() < 2 || message[0] != '@') return false;
+    if (message.size() < 2 || message[0] != '#') return false;
     if (fromParty) {
         // The party channel is shared with other players; only the configured
         // owner may command the bot through it. Others are ignored silently.
@@ -581,8 +581,8 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     if (verb == "帮助" || lowered == "help") {
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
-        reply("指令：@位置 @状态 @技能 @帮助 @跟随 @过来 @打猎 @停止");
-        reply("用法：@跟随 [玩家名] 省略跟随你；@过来 跨图召唤；组队频道同样可用");
+        reply("指令：#位置 #状态 #技能 #帮助 #跟随 #过来 #打猎 #停止");
+        reply("用法：#跟随 [玩家名] 省略跟随你；#过来 跨图召唤；组队频道同样可用");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
@@ -692,7 +692,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         label = "停止";
     }
     if (kind == nullptr) {
-        reply("未知指令，发送 @帮助 查看");
+        reply("未知指令，发送 #帮助 查看");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + " unknown: " + command);
         return true;
     }
