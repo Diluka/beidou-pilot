@@ -334,17 +334,6 @@ std::string ReadFileText(const std::string& path) {
     return std::string(buffer.data(), read);
 }
 
-std::string ReadBotConfig(const char* key) {
-    const std::string content = ReadFileText("Z:\\work\\bot\\config.conf");
-    const std::string prefix = std::string(key) + "=";
-    std::size_t start = content.find(prefix);
-    if (start == std::string::npos) return {};
-    start += prefix.size();
-    std::size_t end = content.find_first_of("\r\n", start);
-    if (end == std::string::npos) end = content.size();
-    return content.substr(start, end - start);
-}
-
 std::string ReadBotStateText(const char* key) {
     const std::string content = ReadFileText("Z:\\work\\bot\\state.json");
     const std::string prefix = std::string("\"") + key + "\":\"";
@@ -478,15 +467,6 @@ std::string ExperiencePercent(std::uint32_t level, std::uint32_t experience) {
 bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8,
                        bool fromParty = false) {
     if (message.size() < 2 || message[0] != '#') return false;
-    if (fromParty) {
-        // The party channel is shared with other players; only the configured
-        // owner may command the bot through it. Others are ignored silently.
-        const std::string owner = ReadBotConfig("owner_name");
-        if (owner.empty() || owner != senderUtf8) {
-            AppendLog(Timestamp() + " party command ignored from " + senderUtf8);
-            return true;
-        }
-    }
     std::string command = message.substr(1);
     while (!command.empty()
            && (command.back() == ' ' || command.back() == '\r' || command.back() == '\n' || command.back() == '\t'))
@@ -582,7 +562,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
         reply("指令：#位置 #状态 #技能 #帮助 #跟随 #过来 #打猎 #停止");
-        reply("用法：#跟随 [玩家名] 省略跟随你；#过来 跨图召唤；组队频道同样可用");
+        reply("用法：#跟随 [玩家名] 省略跟随你；#过来 跨图召唤；组队频道同样可用；无需配置主人");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
@@ -657,12 +637,6 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     }
 
     if (verb == "过来" || lowered == "come" || lowered == "summon") {
-        const std::string owner = ReadBotConfig("owner_name");
-        if (!owner.empty() && owner != senderUtf8) {
-            reply("只有主人可以召唤我");
-            AppendLog(Timestamp() + " summon rejected from non-owner " + senderUtf8);
-            return true;
-        }
         if (summonPending) {
             reply("正在处理上一个召唤请求");
             return true;
@@ -694,13 +668,6 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     if (kind == nullptr) {
         reply("未知指令，发送 #帮助 查看");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + " unknown: " + command);
-        return true;
-    }
-    const std::string owner = ReadBotConfig("owner_name");
-    // owner_name 为空表示不限制（任何私聊均可触发操作指令）；非空时只接受该角色名。
-    if (!owner.empty() && owner != senderUtf8) {
-        reply("只有主人可以下达操作指令");
-        AppendLog(Timestamp() + " chat command rejected from non-owner " + senderUtf8);
         return true;
     }
     std::string target = senderUtf8;

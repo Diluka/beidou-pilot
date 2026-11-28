@@ -1,6 +1,4 @@
 return {
-    owner_name = "",
-    owner_character_id = 0,
     attack_skill_id = 0,
     attack_mode = "melee", -- melee|ranged|skill
     attack_range = 110, -- 远程基础射程（弓/弩），远程箭加成另计
