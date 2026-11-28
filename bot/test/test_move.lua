@@ -791,6 +791,79 @@ assert(step(mover,ctx,world)=="running")
 world.character.on_ground=true; world.character.x=3448; world.character.y=334
 assert(step(mover,ctx,world)=="done" and direction==nil and mover.retries==0)
 terrain.platform_at = platform_at
+-- Adjacent 60px ledges require a modeled early launch, in both directions.
+for _, sign in ipairs({1, -1}) do
+    local function span(a, b, y)
+        local left, right = math.min(sign*a, sign*b), math.max(sign*a, sign*b)
+        return {left=left,right=right,segments={left,right,y,y}}
+    end
+    local platforms = {}
+    for i=1,12 do platforms[i] = span(0,1,1000+i*50) end
+    platforms[10], platforms[12] = span(2482,2662,154), span(2662,5168,94)
+    local graph = {platforms=platforms}
+    local edge = {kind="jumpup",from=10,to=12,x=sign*2656,destination=sign*2672,rise=60}
+    local function prepare(model)
+        mover=move.new(graph); begin(edge)
+        world.character={x=sign*2600,y=154,on_ground=true}
+        game.character={movement=model,physics={velocity={x=0}}}
+        action,direction=nil,nil
+        return step(mover,ctx,world)
+    end
+    local function start_runup()
+        world.character.x=mover.runup_target; ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running" and action==nil)
+        ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running" and action==nil)
+    end
+    local model={max_speed=125,max_jump_height=77}
+    assert(prepare(model)=="running")
+    local launch=sign*(2662-125*(0.2775*(1-math.sqrt(1-60/77))+0.06))
+    assert(math.abs(mover.runup_launch_x-launch)<0.001 and (edge.x-launch)*sign>0,
+        "the adjacent ledge launch is calculated before the probe")
+    start_runup()
+    game.character.physics.velocity.x=sign*125
+    world.character.x=launch-sign*9; ctx.tick.time=0.3
+    assert(step(mover,ctx,world)=="running" and action==nil, "too early must not jump")
+    world.character.x=launch; ctx.tick.time=0.4
+    assert(step(mover,ctx,world)=="running" and action=="jump", "launch in the modeled window")
+    world.character.x=sign*2660; world.character.y=110; world.character.on_ground=false; ctx.tick.time=0.5
+    assert(step(mover,ctx,world)=="running")
+    world.character.x=sign*2672; world.character.y=94; world.character.on_ground=true
+    assert(step(mover,ctx,world)=="done", "landing on the target completes the jump")
+
+    assert(prepare(model)=="running"); start_runup()
+    game.character.physics.velocity.x=sign*125
+    world.character.x=launch; ctx.tick.time=0.4
+    assert(step(mover,ctx,world)=="running" and action=="jump")
+    world.character.y=110; world.character.on_ground=false; ctx.tick.time=0.5
+    assert(step(mover,ctx,world)=="running")
+    world.character.x=sign*2600; world.character.y=154; world.character.on_ground=true
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="landing_mismatch", "landing on the source is not success")
+
+    assert(prepare(model)=="running"); start_runup()
+    for attempt=1,2 do
+        game.character.physics.velocity.x=sign*125
+        world.character.x=launch+sign*5; ctx.tick.time=ctx.tick.time+0.1
+        status,reason=step(mover,ctx,world)
+        assert(action==nil, "an overshot launch window must not jump")
+        if attempt==1 then
+            assert(status=="running")
+            world.character.x=sign*2600; game.character.physics.velocity.x=0
+            ctx.tick.time=ctx.tick.time+0.1
+            assert(step(mover,ctx,world)=="running")
+            start_runup()
+        end
+    end
+    assert(status=="failed" and reason=="runup_unavailable" and mover.last_failure.detail=="launch_overshoot")
+
+    for _, missing in ipairs({{}, {max_speed=125}, {max_jump_height=100}}) do
+        assert(prepare(missing)=="running" and action==nil)
+        status,reason=step(mover,ctx,world)
+        assert(status=="failed" and reason=="runup_unavailable" and action==nil
+            and mover.last_failure.detail=="launch_model_unavailable", "missing model must fail safely")
+    end
+end
 -- Raised rope: brake before jumping, hold Up, then finish on the target platform.
 local rope_graph = {ropes={{y2=356}}, platforms={
     {left=400,right=600,segments={400,600,395,395}},
@@ -859,7 +932,7 @@ for _, x in ipairs({-3914, -3295}) do
                 skill = function() return true end,
             }
             local fake_context = {tick={time=0,index=0},game={player=fake_player,
-                character={movement={max_speed=125},physics={velocity={x=velocity}}}}}
+                character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=velocity}}}}}
             local fake_mover = move.new(captured)
             move.set_path(fake_mover, {captured_edge})
             local old_game = game
