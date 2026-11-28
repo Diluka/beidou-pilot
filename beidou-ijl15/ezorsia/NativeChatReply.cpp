@@ -49,9 +49,11 @@ struct InPacket {
     void* unknownTail;
 };
 
-// Client V17 receive opcode verified by the existing receive hook.
+// Client V17 receive opcodes verified by the existing receive hook.
 constexpr unsigned short kWhisperReceiveOpcode = 0x0087;
 constexpr unsigned char kWhisperReceiveFlag = 0x02 | 0x10; // whisper | receive
+constexpr unsigned short kMultiChatReceiveOpcode = 0x0086;
+constexpr unsigned char kPartyChatMode = 1;
 
 constexpr std::uint32_t kMinimumReplyIntervalMilliseconds = 1500;
 constexpr std::size_t kLogLimitBytes = 1024 * 1024;
@@ -473,8 +475,18 @@ std::string ExperiencePercent(std::uint32_t level, std::uint32_t experience) {
 // Returns true when the whisper was a chat command and has been handled.
 // Chinese command words below are CP936 literals (bridge execution charset) and
 // are compared against the raw CP936 message body; English aliases are lowercased.
-bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8) {
+bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8,
+                       bool fromParty = false) {
     if (message.size() < 2 || message[0] != '@') return false;
+    if (fromParty) {
+        // The party channel is shared with other players; only the configured
+        // owner may command the bot through it. Others are ignored silently.
+        const std::string owner = ReadBotConfig("owner_name");
+        if (owner.empty() || owner != senderUtf8) {
+            AppendLog(Timestamp() + " party command ignored from " + senderUtf8);
+            return true;
+        }
+    }
     std::string command = message.substr(1);
     while (!command.empty()
            && (command.back() == ' ' || command.back() == '\r' || command.back() == '\n' || command.back() == '\t'))
@@ -570,7 +582,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
         reply("指令：@位置 @状态 @技能 @帮助 @跟随 @过来 @打猎 @停止");
-        reply("用法：@跟随 [玩家名] 省略跟随你；@过来 跨图召唤；动作类仅主人可用");
+        reply("用法：@跟随 [玩家名] 省略跟随你；@过来 跨图召唤；组队频道同样可用");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
@@ -601,25 +613,44 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         }
         std::sort(learned.begin(), learned.end(),
                   [](const LearnedSkill& left, const LearnedSkill& right) { return left.id < right.id; });
-        reply("技能点 " + std::to_string(stats.skillPoints) + " 已学 " + std::to_string(learned.size()) + " 个");
-        if (learned.empty()) {
-            reply("暂无转职技能");
-        } else {
-            std::string line;
-            for (const auto& skill : learned) {
-                std::string name = Utf8ToGbk(ReadSkillName(skill.id));
-                if (name.empty()) name = "技能" + std::to_string(skill.id);
-                const std::string entry = name + " Lv." + std::to_string(skill.level);
-                if (line.empty()) {
-                    line = entry;
-                } else if (line.size() + entry.size() + 3 > 100) {
-                    reply(line);
-                    line = entry;
-                } else {
-                    line += "、" + entry;
-                }
+        // Group by job stage: 1st job skills are in whole-hundred job segments,
+        // 2nd/3rd/4th job skills end with 0/1/2 in the job segment.
+        std::vector<LearnedSkill> stages[5];
+        for (const auto& skill : learned) {
+            const std::uint32_t jobSegment = skill.id / 10000;
+            int stage = 0;
+            if (jobSegment % 100 == 0)
+                stage = 1;
+            else if (jobSegment % 10 == 0)
+                stage = 2;
+            else if (jobSegment % 10 == 1)
+                stage = 3;
+            else if (jobSegment % 10 == 2)
+                stage = 4;
+            if (stage >= 1 && stage <= 4) stages[stage].push_back(skill);
+        }
+        reply("技能点 " + std::to_string(stats.skillPoints));
+        for (int stage = 1; stage <= 4; ++stage) {
+            const std::string prefix = std::to_string(stage) + "转：";
+            if (stages[stage].empty()) {
+                reply(prefix + "无");
+                continue;
             }
-            if (!line.empty()) reply(line);
+            std::string line = prefix;
+            bool firstEntry = true;
+            for (const auto& skill : stages[stage]) {
+                std::string name = Utf8ToGbk(ReadSkillName(skill.id));
+                if (name.empty()) name = std::to_string(skill.id);
+                const std::string entry = (firstEntry ? "" : " ") + name + std::to_string(skill.level);
+                if (line.size() + entry.size() > 100) {
+                    reply(line);
+                    line = std::to_string(stage) + "转续：" + name + std::to_string(skill.level);
+                } else {
+                    line += entry;
+                }
+                firstEntry = false;
+            }
+            reply(line);
         }
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": skills");
         return true;
@@ -688,6 +719,25 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         reply("收到：" + label);
     AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": " + kind);
     return true;
+}
+
+// Party channel messages follow the multi-chat packet: byte mode, then the
+// sender name and text as server strings (CP936). Only the party mode (1) is
+// handled. Commands still reply through whisper so a group of bots does not
+// flood the party channel.
+void HandlePartyChat(const unsigned char* data, std::size_t size) {
+    if (size < 9) return;
+    if (data[6] != kPartyChatMode) return;
+    std::size_t offset = 7;
+    std::string sender;
+    std::string message;
+    if (!ReadString(data, size, offset, sender)) return;
+    if (!ReadString(data, size, offset, message)) return;
+    const std::string senderUtf8 = GbkToUtf8(sender);
+    const std::string messageUtf8 = GbkToUtf8(message);
+    AppendLog(Timestamp() + " party chat from " + (senderUtf8.empty() ? sender : senderUtf8) + ": " + messageUtf8);
+    if (senderUtf8.empty()) return;
+    HandleChatCommand(sender, message, senderUtf8, true);
 }
 
 void HandleReceiveWhisper(const unsigned char* data, std::size_t size) {
@@ -761,6 +811,14 @@ void OnPacket(void* packet) {
     const auto* data = static_cast<const unsigned char*>(incoming->data);
     unsigned short opcode = 0;
     std::memcpy(&opcode, data + 4, sizeof(opcode));
+    if (opcode == kMultiChatReceiveOpcode) {
+        __try {
+            HandlePartyChat(data, static_cast<std::size_t>(incoming->size));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return;
+        }
+        return;
+    }
     if (opcode != kWhisperReceiveOpcode) return;
     if (incoming->size < 7) return;
     if (data[6] == 0x09) {
