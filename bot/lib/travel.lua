@@ -1,5 +1,6 @@
 local terrain = require("lib.terrain")
 local move = require("lib.move")
+local io_module = require("lib.io")
 local M = {}
 
 function M.load_route(path)
@@ -34,8 +35,13 @@ function M.step(s, context, world)
     local p = context.game.player
     local function fail(reason)
         p.stop()
-        context.game.log("travel failed: " .. reason)
-        return "failed", reason, {kind = "failed", reason = reason, index = s.index}
+        local edge = s.mover and s.mover.last_failure
+        context.game.log("travel failed: " .. reason .. (edge and string.format(
+            " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s",
+            tostring(edge.kind), tostring(edge.from), tostring(edge.to), tostring(edge.x),
+            tostring(edge.destination), tostring(edge.rise), tostring(edge.landing_x),
+            tostring(edge.landing_y), tostring(edge.landing_platform)) or ""))
+        return "failed", reason, {kind = "failed", reason = reason, index = s.index, edge = edge}
     end
     s.index = s.index or 1
     local leg = s.legs[s.index]
@@ -104,10 +110,7 @@ function M.step(s, context, world)
             s.rope_portal_armed = true
         end
         local status, reason = move.step(s.mover, context, world)
-        if status == "failed" then
-            if s.rope_portal then return fail(reason or "rope_portal_move_failed") end
-            return retry(reason or "move_failed")
-        end
+        if status == "failed" then return fail(reason or "move_failed") end
         if status == "done" then
             s.path = nil
             if s.rope_portal then
@@ -163,12 +166,18 @@ function M.step(s, context, world)
     end
     if not s.path then
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
+        local rejections = {}
         local edges, reason = terrain.plan(s.graph, platform, target,
             { speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
-                rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil })
+                rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
+                drop_policy = "conservative", drop_rejections = rejections })
+        if rejections.count then
+            io_module.event(context, "drop_rejected_unproven", {map_id = world.map_id,
+                from = platform, to = target, count = rejections.count, first = rejections.first})
+        end
         if not edges or #edges == 0 then
             if s.rope_portal then return fail(reason == "no_path" and "rope_portal_no_path" or reason or "rope_portal_no_path") end
-            return retry(reason or "no_path")
+            return fail(reason == "no_path" and rejections.count and "no_path:drop_rejected_unproven" or reason or "no_path")
         end
         local ok, set_reason = move.set_path(s.mover, edges)
         if not ok then return retry(set_reason or "no_path") end
