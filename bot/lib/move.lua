@@ -250,6 +250,8 @@ local function step(mover, ctx, world)
                 elseif grab_y - character.y > 10 then
                     -- 抓点明显低于平台：走到平台边缘走出后下落抓取。
                     mover.phase = "walkoff"
+                elseif math.abs(edge.destination - edge.x) > 6 then
+                    mover.phase = "rope_runup_prepare"
                 else
                     mover.phase = "align"
                 end
@@ -295,6 +297,91 @@ local function step(mover, ctx, world)
             elseif not p.move("up") then
                 failure = "unsupported_edge"
             end
+        elseif not failure and mover.phase == "rope_runup_prepare" then
+            if not character.on_ground then
+                if not p.move(nil) then failure = "unsupported_edge" end
+            else
+                local source = mover.graph.platforms and mover.graph.platforms[edge.from]
+                local sign = edge.destination > edge.x and 1 or -1
+                local target
+                if source and type(source.left) == "number" and type(source.right) == "number" then
+                    for _, distance in ipairs({100, 80, 32, 20, 12}) do
+                        local candidate = edge.x - sign * distance
+                        if candidate >= source.left + 8 and candidate <= source.right - 8 then target = candidate; break end
+                    end
+                end
+                local covered = target ~= nil and math.min(target, edge.x) or nil
+                local limit = target ~= nil and math.max(target, edge.x) or nil
+                local on_source = false
+                if covered and type(source.segments) == "table" then
+                    for i = 1, #source.segments, 4 do
+                        local left, right, y1, y2 = source.segments[i], source.segments[i+1], source.segments[i+2], source.segments[i+3]
+                        if left <= covered and right >= covered then covered = math.max(covered, right) end
+                        if character.x >= left and character.x <= right then
+                            local y = left == right and y1 or y1 + (character.x - left) * (y2 - y1) / (right - left)
+                            if math.abs(character.y - y) <= 20 then on_source = true end
+                        end
+                    end
+                end
+                if not target or not on_source or covered < limit then
+                    mover.runup_failure_detail = not target and "insufficient_space" or "source_mismatch"
+                    failure = "runup_unavailable"
+                else
+                    local movement = ctx.game.character and ctx.game.character.movement
+                    local speed = movement and movement.max_speed
+                    local known = type(speed) == "number" and speed > 0 and speed == speed and speed < math.huge
+                    mover.runup_min_speed = known and 0.8 * speed or 40
+                    if not known then speed = 100 end
+                    mover.runup_target, mover.runup_sign = target, sign
+                    mover.runup_direction = sign > 0 and "right" or "left"
+                    mover.runup_left, mover.runup_right = source.left, source.right
+                    mover.runup_timeout = 2 + 2 * math.abs(character.x - target) / speed
+                    mover.runup_duration = 2 + 2 * math.abs(edge.x - target) / speed
+                    mover.phase, mover.phase_time = "rope_runup_approach", now
+                end
+            end
+        elseif not failure and mover.phase == "rope_runup_approach" then
+            if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
+                or now - mover.phase_time >= mover.runup_timeout then
+                mover.runup_failure_detail = "approach_unavailable"; failure = "runup_unavailable"
+            elseif math.abs(character.x - mover.runup_target) <= 4 then
+                if not p.move(nil) then failure = "unsupported_edge" else
+                    mover.phase, mover.phase_time = "rope_runup_settle", now
+                    mover.runup_x, mover.runup_time = character.x, now
+                end
+            elseif not p.move(character.x < mover.runup_target and "right" or "left") then failure = "unsupported_edge" end
+        elseif not failure and mover.phase == "rope_runup_settle" then
+            local physics = ctx.game.character and ctx.game.character.physics
+            local vx = physics and physics.velocity and physics.velocity.x
+            local stable = type(vx) == "number" and math.abs(vx) < 1
+                or type(vx) ~= "number" and now > mover.runup_time and character.x == mover.runup_x
+            if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
+                or now - mover.phase_time >= 0.5 then
+                mover.runup_failure_detail = "settle_unavailable"; failure = "runup_unavailable"
+            elseif not p.move(nil) then failure = "unsupported_edge"
+            elseif stable then
+                mover.phase, mover.phase_time = "rope_runup", now
+                mover.runup_x, mover.runup_time = character.x, now
+            else
+                mover.runup_x, mover.runup_time = character.x, now
+            end
+        elseif not failure and mover.phase == "rope_runup" then
+            local dt = now - mover.runup_time
+            local speed = dt > 0 and (character.x - mover.runup_x) * mover.runup_sign / dt or 0
+            local physics = ctx.game.character and ctx.game.character.physics
+            local vx = physics and physics.velocity and physics.velocity.x
+            if type(vx) == "number" then speed = vx * mover.runup_sign end
+            if not character.on_ground or character.x < mover.runup_left or character.x > mover.runup_right
+                or now - mover.phase_time >= mover.runup_duration or (character.x - edge.x) * mover.runup_sign > 8 then
+                mover.runup_failure_detail = "launch_unavailable"; failure = "runup_unavailable"
+            elseif not p.move(mover.runup_direction) then failure = "unsupported_edge"
+            elseif math.abs(character.x - edge.x) <= 8 and speed >= mover.runup_min_speed then
+                if not p.jump() then failure = "unsupported_edge" else
+                    mover.phase, mover.phase_time, mover.jump_held = "grab", now, true
+                    mover.airborne = nil
+                end
+            end
+            mover.runup_x, mover.runup_time = character.x, now
         elseif not failure and mover.phase == "align" then
             if character.on_ground == false then
                 -- 起跳前先落回平台；不在地面时不推进相位，超时兜底。
