@@ -311,11 +311,13 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | --- | --- |
 | `talk TARGET`、`dialog` | 原版 NPC 对话与桌面消费者 |
 | `click REF` | GUI 激活引用或桌面坐标 |
-| `ui read` | 读取已识别窗口；窗口开关与焦点命令不再提供 |
+| `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/buy/sell/close` | 普通商店读取与指定买卖；数量框和关店按实际 UI 收尾 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
+
+`ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
 GUI 的 `inspect skills` 可选返回 `skill_point_books`（原版分册 key 到点数的映射）和 `skill_point_books_complete`。原版相关代码指纹、链表边界与安全字节校验通过时才返回映射；代码指纹不是完整客户端 build 身份认证。失败时为 `null`/`false`，旧桥可能不提供字段。空映射仅代表该次可读取的链为空，缺失 key 不是已确认的零点数。字段没有已核验的职业、技能页对应关系，不能据此直接加点；`complete=true` 只表示链表结构遍历、校验和角色及首指针复核通过；它不是一致快照，不校验节点在采样期间的原地变化，不能用于加点。当前只有静态布局证据，尚无特殊职业实际样本。
 
