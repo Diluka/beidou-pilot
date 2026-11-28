@@ -30,6 +30,7 @@
 ## 设计与路线
 
 - [伴游机器人设计与路线](COMPANION_BOT.md)：常驻运行时、文件控制面、内容包、LLM 参谋、多机器人编队和 P0–P9 阶段。
+- [Bot 协调服务详细设计](BOT_COORDINATION_SERVICE.md)：独立容器 Bot 的分域控制面、文件/网络协议、租约、区域与目标分配、人类/外部玩家策略、故障恢复和开发验收契约。
 - [伴游机器人第一期](PHASE1.md)：第一期能跟能打 MVP 的任务、顺序、共享接口和 GUI 验收边界（历史拆分，后端前提待重新确认）。
 - [Issue 分类与筛选](ISSUE_LABELS.md)：维护者需要建单/筛选时使用；旧单只作历史参考。
 
@@ -41,6 +42,7 @@
 - [V17 其余运动规则与差异](V17_EXTENDED_MOTION_RULES.md)：攀爬、受击、移动技能、场地特例、实体与运动包。
 - [Tick 频率实测](TICK_FREQUENCY.md)：调度档位的成本与限制。
 - [远端玩家验证](REMOTE_PLAYER_VALIDATION.md)：同图其他玩家观察的双客户端试验。
+- [跑图途中清怪代价研究](TRAVEL_COMBAT_STUDY.md)：硬跑与挡路清怪的总耗时/HP 对比、结论与后续方向。
 
 研究记录用于理解原版行为和复核证据；当前契约见 [Tick Lua API](LUA_TICK_API.md) 和 [CLI](CLI.md)。
 

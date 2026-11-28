@@ -3,18 +3,32 @@ local terrain, move = require("lib.terrain"), require("lib.move")
 local travel = require("lib.travel")
 local original_build, original_at, original_plan = terrain.build, terrain.platform_at, terrain.plan
 local original_new, original_set, original_step = move.new, move.set_path, move.step
+local io_module
+for i=1,math.huge do
+    local name,value=debug.getupvalue(travel.step,i)
+    if not name then break end
+    if name=="io_module" then io_module=value;break end
+end
+local original_event = io_module.event
+local captured_events = {}
+io_module.event = function(_,kind,data) captured_events[#captured_events+1]={kind=kind,data=data};return true end
 local graph = {model = {stand_height = 20}}
 local plans, steps, commands = 0, 0, {}
 terrain.build = function() return graph end
 terrain.platform_at = function(_, x) return x < 50 and 1 or 2 end
 terrain.plan = function(_, _, _, options)
+    assert(options.drop_policy == "conservative", "portal travel opts into conservative drop policy")
     plans = plans + 1
     if options.blocked["1:2"] then return nil, "no_path" end
     return {{from = 1, to = 2}}
 end
 move.new = function() return {} end
 move.set_path = function(mover, edges) mover.edges, mover.index = edges, 1; return true end
-move.step = function() steps = steps + 1; return "failed", "move_failed" end
+move.step = function(mover)
+    steps = steps + 1
+    mover.last_failure = {kind="drop", from=1, to=2, x=10, destination=20, landing_x=15, landing_y=100}
+    return "failed", "move_failed"
+end
 local p = {
     stop = function() commands[#commands + 1] = "stop" end,
     move = function(dir) commands[#commands + 1] = dir; return true end,
@@ -27,9 +41,10 @@ local state = {legs = {{map = 1, portal = "out", x = 100, y = 0}}, goal = 2}
 local status, reason, event = travel.step(state, ctx, world)
 assert(status == "running" and event.kind == "plan")
 status, reason, event = travel.step(state, ctx, world)
-assert(status == "running" and event.kind == "retry" and state.retries == 1 and state.blocked["1:2"])
-status, reason = travel.step(state, ctx, world)
-assert(status == "failed" and reason == "no_path" and plans == 2 and steps == 1)
+assert(status == "failed" and reason == "move_failed" and event.edge.kind == "drop"
+    and event.edge.from == 1 and event.edge.to == 2 and event.edge.landing_x == 15
+    and plans == 1 and steps == 1 and commands[#commands] == "stop",
+    "a failed mover edge must stop and report details without retrying")
 
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
@@ -61,6 +76,113 @@ assert(status == "failed" and reason == "portal_timeout")
 travel.stop(state, ctx)
 assert(commands[#commands] == "stop")
 
+local policy_state = {legs={{map=1,portal="out",x=100,y=0}},goal=2}
+world.ready,world.map_id = true,1
+terrain.plan = function(_,_,_,options)
+    assert(options.drop_policy == "conservative")
+    options.drop_rejections.count=1
+    options.drop_rejections.first={kind="drop",from=1,to=2,x=1,destination=100,rise=30}
+    return nil,"no_path"
+end
+status, reason = travel.step(policy_state,ctx,world)
+assert(status=="failed" and reason=="no_path:drop_rejected_unproven" and commands[#commands]=="stop")
+assert(captured_events[#captured_events].kind=="drop_rejected_unproven"
+    and captured_events[#captured_events].data.first.from==1, "rejected drop event identifies an example")
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
 move.new, move.set_path, move.step = original_new, original_set, original_step
+
+-- Use real graph planning with a synthetic rope, and simulate only the mover's
+-- confirmed attachment/position so we can test travel's portal lifecycle.
+local fixture = dofile("bot/test/fixtures/rope_terrain.lua")
+local rope_graph = assert(terrain.build(fixture.navigation))
+local path = assert(terrain.plan(rope_graph, 1, nil, {speed=125, max_jump_height=77,
+    rope_target={index=1,y=-120}}))
+assert(path[#path].kind == "rope_climb" and path[#path].rope_portal and path[#path].target_y == -120)
+assert(path[1].kind == "rope_grab", "plan must establish rope attachment")
+local down_path = assert(terrain.plan(rope_graph, 2, nil, {speed=125, max_jump_height=77,
+    drop_policy="conservative", rope_target={index=1,y=-120}}))
+assert(down_path[#down_path].kind=="rope_climb" and down_path[#down_path].rise>0,
+    "descending-preference search must fall back to the rope when needed")
+assert(not terrain.platform_at(rope_graph,330,-120,70), "portal is not on a platform")
+-- Only the rope and portal coordinates are sourced from 104040000; the
+-- platform below is synthetic, not a claim about the full live map.
+local portal_geometry = {model=fixture.navigation.model,terrain_left=800,terrain_right=1100,
+    platforms={{index=1,left=850,right=1000,open_left=true,open_right=true,segments={850,1000,-668,-668}}},
+    walls={},ropes={{index=8,x=958,y1=-1103,y2=-668,platforms={}}},
+    candidates={walk={},step={},jumpup={},drop={},rope={}}}
+local portal_graph = assert(terrain.build(portal_geometry))
+assert(not terrain.platform_at(portal_graph,958,-851,70))
+local portal_path = assert(terrain.plan(portal_graph,1,nil,{speed=125,max_jump_height=77,
+    rope_target={index=8,y=-851}}))
+assert(portal_path[1].kind=="rope_grab" and portal_path[#portal_path].kind=="rope_climb"
+    and portal_path[#portal_path].target_y==-851 and portal_path[#portal_path].rope_index==8)
+local original_nodes = #portal_graph.rope_nodes
+local same_height_path = assert(terrain.plan(portal_graph,1,nil,{speed=125,max_jump_height=77,
+    rope_target={index=8,y=-863}}))
+assert(same_height_path[#same_height_path].target_y == -863 and #portal_graph.rope_nodes == original_nodes,
+    "target at an existing sample height must not mutate the shared graph")
+local bad, bad_reason = terrain.plan(portal_graph,1,nil,{rope_target={index=8,y=-1200}})
+assert(not bad and bad_reason=="rope_target_invalid")
+ctx.scene.terrain.navigation = fixture.navigation
+ctx.game.character.movement = {max_speed=125,max_jump_height=77}
+ctx.tick.time = 0
+world = {ready=true,map_id=fixture.map_id,scene_generation=1,character={x=260,y=0,on_ground=true}}
+state = travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}}, fixture.map_id+1)
+status, reason, event = travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and state.rope_portal.index==1)
+assert(state.mover.edges[#state.mover.edges].rope_portal)
+move.step = function(mover)
+    mover.on_rope, mover.rope_index = true, 1
+    mover.index = #mover.edges
+    world.character.x,world.character.y,world.character.on_ground=330,-120,false
+    return "done"
+end
+ctx.tick.time=1
+status,reason=travel.step(state,ctx,world)
+assert(status=="running" and state.portal_wait==1 and commands[#commands]=="up")
+ctx.tick.time=1.3; travel.step(state,ctx,world)
+assert(commands[#commands]=="stop", "portal activation releases input while waiting")
+world.map_id=fixture.map_id+1
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed" and state.index==2)
+assert(travel.step(state,ctx,world)=="done")
+
+-- The portal may fire as an already-confirmed rope climb crosses the door.
+world.map_id=fixture.map_id;world.character={x=260,y=0,on_ground=true};ctx.tick.time=2
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+travel.step(state,ctx,world)
+state.mover.index=#state.mover.edges;state.mover.on_rope=true;state.mover.rope_index=1
+world.character={x=330,y=-90,on_ground=false}
+move.step=function() return "running" end
+travel.step(state,ctx,world)
+assert(state.rope_portal_armed and not state.portal_wait)
+world.map_id=fixture.map_id+1
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed")
+
+-- Unreachable rope, failed climb, uncertain attachment, and timeout fail closed.
+world.map_id=fixture.map_id;world.character={x=260,y=0,on_ground=true};ctx.tick.time=3
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+terrain.plan=function() return nil,"no_path" end
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_portal_no_path" and commands[#commands]=="stop")
+terrain.plan=original_plan
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+travel.step(state,ctx,world)
+move.step=function() return "failed","rope_mismatch" end
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_mismatch" and commands[#commands]=="stop" and not state.retries)
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+travel.step(state,ctx,world)
+move.step=function(mover) mover.on_rope=false;return "done" end
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_portal_position_unconfirmed" and commands[#commands]=="stop")
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+travel.step(state,ctx,world)
+move.step=function(mover) mover.on_rope=true;mover.rope_index=1;world.character.x,world.character.y,world.character.on_ground=330,-120,false;return "done" end
+travel.step(state,ctx,world);ctx.tick.time=6.1
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_portal_timeout" and commands[#commands]=="stop")
+move.new, move.set_path, move.step = original_new, original_set, original_step
+io_module.event = original_event
 print("travel tests ok")
