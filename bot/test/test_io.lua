@@ -185,11 +185,11 @@ assert(state.mode == "recover" and state.config.follow_distance == 99)
 assert(state.checkpoint.mode == "hunt" and state.last_error == nil)
 files["/work/bot/checkpoint.conf"] = nil
 assert(state_module.new().last_error == "checkpoint_invalid_or_missing")
-assert(state_module.apply(state, {kind = "follow"}))
+assert(state_module.apply(state, {kind = "follow", target = "12"}))
 assert(state.mode == "follow" and state.target == "12")
 assert(state_module.apply(state, {kind = "status"}) and state.mode == "follow")
 assert(state_module.apply(state, {kind = "hunt"}) and state.mode == "hunt" and state.target == nil)
-assert(state_module.apply(state, {kind = "follow"}) and state.mode == "follow" and state.target == "12")
+assert(state_module.apply(state, {kind = "follow", target = "12"}) and state.mode == "follow" and state.target == "12")
 local stopped = 0
 state.player = {stop = function() stopped = stopped + 1; return true end}
 assert(state_module.apply(state, {kind = "stay"}) and state.mode == "idle" and stopped == 1)
