@@ -36,17 +36,9 @@ function M.new()
     local checkpoint_error
     if not valid_checkpoint then checkpoint_error = "checkpoint_invalid_or_missing" end
 
-    local target
-    if config.owner_character_id > 0 then
-        target = tostring(config.owner_character_id)
-    elseif config.owner_name ~= "" then
-        target = config.owner_name
-    end
-
     return {
         mode = "recover",
         target = nil,
-        owner_target = target,
         config = config,
         last_command = nil,
         last_error = checkpoint_error,
@@ -63,7 +55,7 @@ function M.apply(state, command)
         state.last_command = command.kind
         return true
     elseif command.kind == "follow" then
-        local target = command.target or state.owner_target
+        local target = command.target
         if not target or target == "" then return false, "target_required" end
         state.target = target
         state.mode = "follow"

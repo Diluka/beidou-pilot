@@ -103,8 +103,6 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 
 | 键 | 默认值 |
 | --- | --- |
-| `owner_name` | `""` |
-| `owner_character_id` | `0` |
 | `attack_skill_id` | `0` |
 | `attack_mode` | `"melee"` |
 | `attack_range` | `110` |
@@ -124,7 +122,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `loot_radius` | `150` |
 | `metrics_enabled` | `1` |
 
-将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `owner_name=Owner`、`owner_character_id=123`。缺失或无法解析的值使用表中默认值。
+将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。缺失或无法解析的值使用表中默认值。
 
 ## 指令、状态与事件
 

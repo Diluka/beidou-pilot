@@ -21,9 +21,9 @@
 5. `game.scene.players` 能观察同图玩家；Lua 当前没有可靠的队伍成员、队员 HP、队友地图或通用聊天领域。
 6. 当前怪物观察含本端场景对象引用、`object_id`、`template_id`、位置和活动状态，但跨客户端是否为同一怪物提供相同稳定 `object_id` 尚未经过双客户端契约验证。
 7. `scene_generation` 是本客户端的场景代次，只用于失效本端引用，不能作为跨客户端共同场景 ID。
-8. 原生桥已有私聊命令、队伍创建/邀请/接受等有限能力，并在队伍频道监听 owner 的 `@` 指令，让每个 Bot 队友各自写入本地邮箱执行。该入口适合传递人类意图，不是可靠的 Bot 间消息总线。
+8. 原生桥已有私聊命令、队伍创建/邀请/接受等有限能力，并在私聊与队伍频道监听 `#` 指令，让每个 Bot 队友各自写入本地邮箱执行。命令入口不做 owner 配置过滤（私有服务器默认信任现有人类玩家），该入口适合传递人类意图，不是可靠的 Bot 间消息总线。
 9. 当前 `bot/lib/io.lua` 的命令邮箱只接受固定字段和命令种类，不适合承载不断覆盖的协调快照。
-10. 当前 `bot/lib/world.lua` 只专门投影 owner，没有把全部同图玩家保留给 Bot 策略；协调实现需要增加最小玩家投影，但不修改公开 tick Lua API。
+10. 当前 `bot/lib/world.lua` 只投影当前跟随目标（原 owner 概念），没有把全部同图玩家保留给 Bot 策略；协调实现需要增加最小玩家投影，但不修改公开 tick Lua API。
 
 ## 2. 目标与非目标
 
@@ -56,7 +56,7 @@
 - 不承诺自动换频道、交易、组队任务 NPC 交互或全服经济调度。
 - 不把同图邻近、朝向、怪物消失等近似事实解释为玩家真实目标或怪物归属。
 - 不在共同怪物身份未经验证时承诺精确单怪集火。
-- 不允许非 owner 玩家默认控制 Bot；可信副指挥必须显式配置。
+- 私有服务器默认路径不做 owner 配置过滤；需要更严的来源限制时由 Fleet 层显式配置，不下沉到原生桥。
 
 ## 3. 术语和标识
 
@@ -210,7 +210,6 @@ Fleet
 schema = 1
 id = alpha
 environment = dev
-owner_name = Owner
 observation_stale_ms = 2500
 offline_ms = 5000
 assignment_lease_ms = 3000
@@ -224,7 +223,7 @@ mode = spread
 trusted_humans = FriendA,FriendB
 content = field_hunt
 looter_slot = 1
-degraded_mode = follow_owner
+degraded_mode = follow_target
 
 [bot "a"]
 workbench = dev/BotA
@@ -246,13 +245,12 @@ slot = 2
 - `environment` 为 `dev` 或 `live`，每个 `workbench` 必须属于该分区。
 - `workbench` 必须是 `dev/NAME` 或 `live/NAME`，不得包含 `..`、绝对路径或额外 `/`。
 - 同一配置中的 `workbench`、Bot 别名和 `slot` 必须唯一。
-- `owner_name` 第一阶段必须非空；为空时协调器拒绝进入 active，避免陌生聊天来源控制 Fleet。
 - 未知 section、未知 key、重复 Bot、越界整数均为配置错误，服务不启动。
 - `trusted_humans` 只接受逗号分隔的非空角色名；去除两侧空白，重复项报错。
 - `role` 第一阶段允许 `melee`、`ranged`、`support`、`defender`。
 - `shared_target_identity` 只允许 `disabled/verified`，默认 `disabled`；只有第 18.1 节证据通过并更新当前能力文档后才能配置 `verified`。
 - `looter_slot` 必须指向该 Squad 的现有 Bot slot。
-- `degraded_mode` 只允许 `follow_owner` 或 `idle`；owner 不可见时两者都实际落到 `idle`。
+- `degraded_mode` 只允许 `follow_target` 或 `idle`；owner 不可见时两者都实际落到 `idle`。
 
 ### 6.2 默认常量
 
@@ -287,9 +285,8 @@ fleet_id=alpha
 squad_id=squad:alpha:main
 role=melee
 slot=1
-owner_name=Owner
 trusted_humans=FriendA,FriendB
-degraded_mode=follow_owner
+degraded_mode=follow_target
 external_player_radius=300
 human_loot_radius=150
 shared_target_identity=disabled
@@ -297,12 +294,11 @@ shared_target_identity=disabled
 
 契约：
 
-- 所有字段必填，未知/重复字段拒绝；`role`、`slot`、`owner_name`、`trusted_humans`、`degraded_mode`、两个礼让半径和共享目标能力必须与 Fleet INI 一致。
+- 所有字段必填，未知/重复字段拒绝；`role`、`slot`、`trusted_humans`、`degraded_mode`、两个礼让半径和共享目标能力必须与 Fleet INI 一致。
 - `trusted_humans` 使用逗号分隔；角色名不得含逗号、换行或 `=`。空名单仍写 `trusted_humans=`。
 - Bot 只有在 `coord-local.conf` 有效时才发布 `coordination`，否则协调状态为 `disabled`。
 - `bot_id` 是 Bot 校验 `coord.conf` 的本地权威；不能从 Assignment 自己学习身份。
-- Lua 每 tick 的 owner/trusted/external 分类、礼让半径和 Assignment 失效后的 `follow_owner/idle` 降级只读取 `coord-local.conf`，不依赖已经过期的 `coord.conf`。
-- File Adapter 启动前还必须读取每个角色现有 `/work/bot/config.conf`，确认 `owner_name` 非空且与 Fleet `owner_name` 完全一致；不自动改写该文件，避免绕过原生聊天桥的 owner 过滤。
+- Lua 每 tick 的 owner/trusted/external 分类、礼让半径和 Assignment 失效后的 `follow_target/idle` 降级只读取 `coord-local.conf`，不依赖已经过期的 `coord.conf`。
 - Coordinator 正常退出不删除 `coord-local.conf`；Assignment 到期后 Bot 降级。另一个 Fleet 只有取得同一角色锁后才能原子覆盖本地身份。
 - 运行中发现有效本地身份改变时，Bot 先 `expire("coord_identity_changed")` 停止旧协调输入，再采用新身份；不能把旧 Assignment 迁移到新 Fleet。
 - Bot Lua 重启时重新读取本地身份；旧 `coord.conf` 还必须通过 `bot_session_id/scene_generation/map_id` 才可能被接受。
@@ -991,7 +987,7 @@ slot 6: +260px
 
 ```text
 Fleet Bot 名单中的可见角色 -> managed_bot
-owner/trusted_humans          -> trusted_human
+trusted_humans               -> trusted_human
 其他同图玩家                  -> external_player
 ```
 
@@ -1125,7 +1121,6 @@ Bot 的有效 Assignment 到期后：
 - 协调服务不读取或保存 `account.json`、密码、服务端配置、游戏存档和 Docker socket。
 - File Adapter 按配置解析主检出 `private/workbenches/{live,dev}/NAME/bot/`，拒绝路径逃逸和符号链接逃逸。
 - `live` 与 `dev` Fleet 不能混用；配置一旦指定分区，成员必须全部匹配。
-- 第一阶段 `owner_name` 必填；私聊入口中 owner 为空的历史宽松行为不能用于 Fleet。
 - 非 owner Intent 默认拒绝并记录来源，不把完整聊天正文写进协调状态或长期指标。
 - 事件最多保留规范化命令、来源角色名、scope、时间和结果；自然语言正文如需 LLM 处理，由另一个明确授权的组件保存。
 - 网络阶段每个 Local Agent 使用独立凭证；权限限定到自己的 `fleet_id` 和 Bot 列表。
@@ -1353,7 +1348,7 @@ function loot.stop(ctx) -> nil
 
 - `coord-local.conf` 和 `coord.conf` 正常解析；缺字段、重复字段、未知字段、超长、非法数字全部拒绝。
 - 本地身份或策略改变先过期旧 Assignment，Bot 不把旧 Fleet 状态迁移到新 Fleet。
-- `owner_name/trusted_humans` 分类、两个礼让半径和 `degraded_mode` 只从有效 `coord-local.conf` 生效。
+- `trusted_humans` 分类、两个礼让半径和 `degraded_mode` 只从有效 `coord-local.conf` 生效。
 - epoch/revision 顺序、合法 epoch 切换和旧消息拒绝。
 - `bot_session_id`、scene generation、map 和角色身份不匹配。
 - 租约有效、整秒量化、墙钟前跳/后跳、单调 deadline 和过期。
@@ -1368,7 +1363,7 @@ function loot.stop(ctx) -> nil
 
 ### 21.2 Python
 
-- INI 配置所有边界、路径逃逸、成员唯一性、looter slot 和每个角色 `config.conf owner_name` 一致性。
+- INI 配置所有边界、路径逃逸、成员唯一性和 looter slot。
 - Fleet 锁、逐角色所有权锁、不同 Fleet 抢同一角色和第二进程拒绝；`once` 与 `run` 互斥。
 - Observation 以文件 mtime 为主的新鲜度状态机和短暂缺失窗口。
 - Cohort 互见判定和完整性未知。
@@ -1513,14 +1508,13 @@ owner 与两个 Bot 同图：
 schema = 1
 id = alpha
 environment = dev
-owner_name = Owner
 shared_target_identity = disabled
 
 [squad "main"]
 mode = spread
 content = field_hunt
 looter_slot = 1
-degraded_mode = follow_owner
+degraded_mode = follow_target
 
 [bot "a"]
 workbench = dev/BotA

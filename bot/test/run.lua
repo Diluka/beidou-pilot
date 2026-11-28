@@ -269,8 +269,6 @@ end
 
 local defaults = require("defaults")
 local expected_defaults = {
-    owner_name = "",
-    owner_character_id = 0,
     attack_skill_id = 0,
     hp_item = 0,
     mp_item = 0,
