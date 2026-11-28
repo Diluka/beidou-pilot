@@ -28,6 +28,7 @@ def close_shop(backend: Backend) -> JsonObject:
             "shop_unavailable", "当前商店状态不可用于确认关闭。", {"unavailable": snapshot["unavailable"]}
         )
     if not snapshot["open"]:
+        _verify_shop_closed(backend)
         return {"closed": True, "already_closed": True, "changed": False, "quantity_cancelled": False}
     window = snapshot["window"]
     if window is None:
@@ -94,7 +95,21 @@ def close_shop(backend: Backend) -> JsonObject:
         raise ClientError(
             "shop_unavailable", "退出商店后读数不可用，未确认关闭。", {"unavailable": snapshot["unavailable"]}
         )
+    _verify_shop_closed(backend)
     return {"closed": True, "already_closed": False, "changed": True, "quantity_cancelled": prompt is not None}
+
+
+def _verify_shop_closed(backend: Backend) -> None:
+    # 商店领域与窗口链是独立采样；缺失或冲突时不能报告已关闭。
+    ui = backend.read("ui")
+    windows = cast(list[JsonObject], ui["windows"])
+    shops = [window for window in windows if window.get("vtables") and window["vtables"][0] in {"0xaf0af8", "0xafe110"}]
+    if ui["unavailable"] or not windows or any(not window.get("vtables") for window in windows) or shops:
+        raise ClientError(
+            "shop_close_not_confirmed",
+            "商店窗口状态未确认；停止依赖移动的脚本，必要时关闭并重开客户端。",
+            {"ui": ui, "remaining_shops": shops, "input_recovered": None},
+        )
 
 
 def buy(backend: Backend, item_id: int, count: int = 1) -> JsonObject:

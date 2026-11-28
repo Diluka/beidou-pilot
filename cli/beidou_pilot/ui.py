@@ -35,6 +35,22 @@ def read_ui(backend: Backend) -> UISnapshot:
     return snapshot
 
 
+def input_status(backend: Backend) -> JsonObject:
+    """只读收集独立领域；任何单个信号都不能证明游戏输入恢复。"""
+    from .bridge import BridgeClient
+
+    result: JsonObject = {"input_recovered": None, "atomic": False, "domains": {}}
+    domains = cast(JsonObject, result["domains"])
+    for name in ("ui", "shop", "bridge"):
+        try:
+            data = (BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+                    if name == "bridge" else backend.read(name))
+            domains[name] = {"available": True, "data": data}
+        except ClientError as error:
+            domains[name] = {"available": False, "error": {"code": error.code, "message": error.message}}
+    return result
+
+
 def focus_game(backend: Backend) -> JsonObject:
     snapshot = read_ui(backend)
     dialog = snapshot["dialog"]

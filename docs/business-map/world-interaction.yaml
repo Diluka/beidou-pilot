@@ -88,7 +88,7 @@ nodes:
 - id: world-interaction.close-shop
   kind: operation
   name: 取消数量框并关闭商店
-  summary: 已关闭时无操作返回；先确认数量框取消，再核对原商店窗口并确认退出。
+  summary: 确认数量框取消及商店关闭，并核对独立 UI 窗口链；读数冲突或不可用时不声称已关闭，输入恢复仍须另行观察。
   aliases: []
   anchors:
   - kind: symbol
