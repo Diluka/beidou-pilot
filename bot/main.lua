@@ -933,7 +933,21 @@ local function main(context)
                         attempted_edges = memory.follow_blocked})
                 end
                 bot.last_error = movement_error
+                local physics = context.game.character and context.game.character.physics
+                local velocity = physics and physics.velocity
                 io_module.event(context, "error", {reason = movement_error, edge = edge})
+                if memory.follow_diagnostic_generation ~= generation or not memory.follow_diagnostic_at
+                    or now - memory.follow_diagnostic_at >= 10 then
+                    io_module.event(context, "follow/move_failure", {reason = movement_error,
+                        edge_from = edge and edge.from, edge_to = edge and edge.to,
+                        edge_kind = edge and edge.kind, edge_x = edge and edge.x,
+                        edge_destination = edge and edge.destination, rope_index = edge and edge.rope_index,
+                        phase = memory.mover.phase, edge_index = memory.mover.index,
+                        x = character.x, y = character.y, platform = character.platform, on_ground = character.on_ground,
+                        velocity_x = velocity and velocity.x, velocity_y = velocity and velocity.y,
+                        scene_generation = generation})
+                    memory.follow_diagnostic_generation, memory.follow_diagnostic_at = generation, now
+                end
                 move.stop(memory.mover)
                 memory.path_target = nil
             end
