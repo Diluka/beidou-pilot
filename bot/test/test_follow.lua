@@ -174,6 +174,51 @@ owner.x, owner.y, ctx.tick.time = 275, 160, 62
 tick(ctx)
 assert(plans == 4 and #inputs == 1 and ctx.state.mover.status == "done" and ctx.state.path_target == nil)
 assert(events[#events].data.reason == "owner_platform_unreachable" and ctx.state.bot.last_error == nil)
+-- The live map capture is static geometry, not evidence of a live movement result.
+local map104 = dofile("bot/test/fixtures/map_104040000.lua")
+local graph104 = assert(terrain.build(map104))
+local from = assert(terrain.platform_at(graph104, 652, 215, 70))
+local target = assert(terrain.platform_at(graph104, 1049, -687, 70))
+assert(from == 1 and target == 20)
+local map_edges = assert(raw_plan(graph104, from, target, {speed = 125, max_jump_height = 77}))
+assert(map_edges[1].kind == "rope_grab" and map_edges[1].rope_index == 4
+    and map_edges[1].x == 675 and map_edges[1].grab_y == 143,
+    "the recorded positions plan a rope4 grab, not a proven execution outcome")
+assert(terrain.platform_at(graph104, 675, -18, 70) == 6,
+    "rope position may project onto a platform despite being airborne")
+
+-- A controlled mover failure must carry actionable geometry and remain throttled.
+local move_module = require("lib.move")
+local real_step, real_update = move_module.step, follow.update
+follow.update = function() return {kind = "move", x = 275, y = 160, stop_distance = 40} end
+terrain.plan = function() return {{kind = "rope_grab", from = 1, to = 47, x = 675,
+    destination = 675, rope_index = 4, grab_y = 143}} end
+move_module.step = function(m)
+    m.phase, m.status = "grab", "failed"
+    return "failed", "rope_grab_failed"
+end
+ctx.state.bot.mode = "follow"
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 100, true
+ctx.game.character.physics = {velocity = {x = 4, y = -8}}
+ctx.tick.time = 100
+local mark = #events
+tick(ctx)
+assert(events[#events].kind == "follow/move_failure" and #events == mark + 2)
+local detail = events[#events].data
+assert(detail.reason == "rope_grab_failed" and detail.phase == "grab" and detail.edge_index == 1
+    and detail.edge_from == 1 and detail.edge_to == 47 and detail.edge_kind == "rope_grab"
+    and detail.edge_x == 675 and detail.edge_destination == 675 and detail.rope_index == 4
+    and detail.x == 1 and detail.y == 100 and detail.on_ground == true
+    and detail.velocity_x == 4 and detail.velocity_y == -8 and detail.scene_generation == 2)
+ctx.tick.time = 101
+mark = #events
+tick(ctx)
+assert(#events == mark + 1 and events[#events].kind == "error", "diagnostic must be throttled")
+ctx.tick.time = 110
+mark = #events
+tick(ctx)
+assert(#events == mark + 2 and events[#events].kind == "follow/move_failure")
+move_module.step, follow.update = real_step, real_update
 terrain.plan, io_module.poll, io_module.publish, game = raw_plan, raw_poll, raw_publish, raw_game
 io_module.event = saved_event
 print("follow tests ok")
