@@ -213,6 +213,34 @@ class BotSupplyContract(unittest.TestCase):
         close.assert_called_once()
         travel.assert_not_called()
 
+    def test_restock_treats_unknown_mesos_as_budget_limit(self) -> None:
+        plan = {"map_id": 1, "gaps": {"red": 2, "blue": 0, "arrow": 0}}
+        shop = {"buy_items": [{"item_id": bot_supply.RED_POTION, "unit_price": 10, "bundle_quantity": 1}]}
+        with (
+            patch.object(bot_supply, "supply_plan", side_effect=[plan, {"gaps": {"red": 0, "blue": 0, "arrow": 0}}]),
+            patch.object(bot_supply, "nearest_potion_shop", return_value=(1, {"npc": "shop"})),
+            patch.object(bot_supply, "junk_list", return_value=[]),
+            patch.object(bot_supply, "ensure_gui"),
+            patch.object(bot_supply, "open_shop"),
+            patch.object(bot_supply, "close_shop"),
+            patch.object(bot_supply, "read_character", return_value={"mesos": None}),
+            patch.object(bot_supply, "read_shop", return_value=shop),
+            patch.object(
+                bot_supply,
+                "buy",
+                return_value={
+                    "completed": True,
+                    "quantity_before": 0,
+                    "quantity_after": 2,
+                    "mesos_before": 1000,
+                    "mesos_after": 980,
+                },
+            ) as buy,
+        ):
+            report = bot_supply.restock("dev/test", False, max_cost=30)
+        self.assertEqual(2, buy.call_args.args[2])
+        self.assertEqual({"red": 0, "blue": 0, "arrow": 0}, report["after"]["gaps"])
+
     def test_restock_sells_etc_first_and_checks_inventory(self) -> None:
         plan = {"map_id": 1, "gaps": {"red": 0, "blue": 0, "arrow": 3}}
         after = {"gaps": {"red": 0, "blue": 0, "arrow": 0}}
