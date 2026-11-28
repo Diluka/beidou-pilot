@@ -1235,8 +1235,11 @@ assert(rope_tick(0.58, 100, -4, false) == "running")
 assert(rope_tick(0.61, 100, -4, false) == "running")
 assert(rope_tick(0.64, 100, -4, false) == "done" and direction == nil and mover.status == "done",
     "a clamped top exit completes after the position stops changing")
--- 落点与绳轴同列：按上到绳顶自然脱绳落地，不做无意义跳跃。
-mover = move.new(rope_graph)
+-- 绳顶同轴目标：按上自然脱绳落地，不做无意义跳跃。
+local top_exit_graph = {ropes = rope_graph.ropes, platforms = {
+    rope_platforms[1], {left = 98, right = 200, segments = {98, 200, -4, -4}},
+}}
+mover = move.new(top_exit_graph)
 rope_reset({grab_edge, {kind = "rope_leave", from = 4, to = 2, x = 100, destination = 100,
     rise = -70, rope_index = 1}})
 assert(step(mover, ctx, world) == "running" and action == "jump")
@@ -1246,9 +1249,10 @@ assert(rope_tick(0.43, 100, 179, false) == "running")
 assert(rope_tick(0.46, 100, 176, false) == "running")
 assert(rope_tick(0.49, 100, 173, false) == "running")
 assert(rope_tick(0.52, 100, 170, false) == "running" and mover.on_rope == true)
+world.character.y = -4
 assert(step(mover, ctx, world) == "running" and direction == "up" and action == nil,
     "a nearly vertical leave holds Up to climb out of the rope top")
-assert(rope_tick(0.55, 100, 100, true) == "done" and direction == nil and action == nil
+assert(rope_tick(0.55, 100, -4, true) == "done" and direction == nil and action == nil
     and mover.on_rope == nil and mover.status == "done",
     "climbing out of the top lands on the target platform and completes the leave")
 -- 攀爬途中掉离绳梯：落地即失败，重试一次后终态仍是 rope_mismatch。
@@ -1335,6 +1339,38 @@ assert(status == "failed" and reason == "landing_mismatch" and direction == nil 
 assert(mover.last_failure.reason == "landing_mismatch" and mover.last_failure.kind == "rope_leave"
     and mover.last_failure.landing_platform == 1,
     "a rejected rope landing records the observed platform")
+-- 实例复现：中段同轴目标不能沿绳爬到 P2，须向 P10 内侧跳离 16px。
+local same_axis_platforms = {}
+for i=1,10 do same_axis_platforms[i]={left=0,right=1,segments={0,1,0,0}} end
+same_axis_platforms[2] = {left = 2482, right = 2662, segments = {2482, 2662, -56, -56}}
+same_axis_platforms[10] = {left = 2482, right = 2662, segments = {2482, 2662, 154, 154}}
+local same_axis_graph = {platforms = same_axis_platforms,
+    ropes = {{index = 3, x = 2524, y1 = -54, y2 = 152}}}
+local same_axis_leave = {kind = "rope_leave", from = 36, to = 10, x = 2524,
+    destination = 2524, rise = 10, rope_index = 3}
+for _, landing in ipairs({{2575,154,true}, {2650,154,false}, {2540,-56,false}}) do
+    mover = move.new(same_axis_graph)
+    rope_reset({same_axis_leave})
+    mover.on_rope, mover.rope_index = true, 3
+    world.character = {x = 2524, y = 144, on_ground = false}
+    game.character = nil
+    assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
+        and mover.leave_target_x == 2540,
+        "an intermediate same-axis leave pre-holds direction toward a 16px inner offset")
+    assert(step(mover, ctx, world) == "running" and direction == "right" and action == "jump",
+        "the direction must be held before the rope jump")
+    assert(rope_tick(0.1, 2532, 135, false) == "running", "the rope jump is airborne")
+    status, reason = rope_tick(0.3, landing[1], landing[2], true)
+    if landing[3] then
+        assert(status == "done" and direction == nil and action == nil and mover.on_rope == nil,
+            "landing safely inside P10 completes the leave")
+    else
+        assert(status == "failed" and reason == "landing_mismatch" and direction == nil and action == nil
+            and mover.on_rope == nil and mover.last_failure.target_y == 154
+            and mover.last_failure.rope_top == -54 and mover.last_failure.target_left == 2482,
+            "wrong platform or unsafe edge fails and records geometry")
+    end
+end
 -- 字段校验：四类 edge 缺少执行所需字段时报 invalid_edge。
 for _, edge in ipairs({
     {kind = "rope_grab", destination = 100, to = 3},
