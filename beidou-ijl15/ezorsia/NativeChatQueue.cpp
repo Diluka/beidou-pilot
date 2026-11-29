@@ -55,7 +55,7 @@ constexpr std::size_t kMaxTextBytes = 120;
 constexpr std::size_t kMaxQueueLength = 64;
 // Larger margin above the server's 200 ms chat throttle: bursts of replies
 // were being lost at 250 ms on real clients.
-constexpr std::uint64_t kSendIntervalMs = 500;
+constexpr std::uint64_t kSendIntervalMs = 1000;
 
 SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
 
