@@ -805,22 +805,59 @@ class QuestSupervisor:
         )
         temporary.replace(path)
 
+    @staticmethod
+    def _dialog_closed(dialog: JsonObject) -> bool:
+        return dialog.get("dialog_open") is False or (
+            dialog.get("dialog_open") is None
+            and dialog.get("script_dialog_open") is False
+            and dialog.get("focused_talk_dialog_open") is False
+            and dialog.get("registered_talk_dialog_open") is False
+            and dialog.get("registered_talk_count") == 0
+        )
+
+    def _close_quest_guide(self, request: QuestRequest, step: str) -> bool:
+        dialog = self._data(["dialog", "read"])
+        if not (
+            dialog.get("dialog_open") is True
+            and dialog.get("focused_talk_dialog_open") is True
+            and dialog.get("registered_talk_dialog_open") is True
+            and dialog.get("registered_talk_count") == 1
+            and dialog.get("npc_id") == 9000066
+            and dialog.get("dialog_type") == 0
+            and dialog.get("lines") == ["你需要前往相应的地图收集进度，去寻找踪迹吧！"]
+            and dialog.get("choices") == []
+        ):
+            return False
+        self._ensure_lua_released(request, step + ":preflight")
+        self._write_fence(request, "processing", step=step + ":dispatch")
+        if self._call(["dialog", "advance", "--seconds", "5"], 10).get("ok") is not True:
+            raise SupervisorError("任务引导窗口关闭结果未知，未重放。", uncertain=True)
+        if not self._dialog_closed(self._data(["dialog", "read"])):
+            raise SupervisorError("任务引导窗口关闭无法确认，未重放。", uncertain=True)
+        return True
+
     def _navigate(self, request: QuestRequest, goal: int, step: str) -> None:
-        start = self._current_map()
-        if start == goal:
+        guide_closed = self._close_quest_guide(request, step + ":guide-close")
+        while True:
+            start = self._current_map()
+            if start == goal:
+                return
+            self._ensure_lua_released(request, step + ":route-preflight")
+            route = self._data(["world-map", "route", str(start), str(goal)], 20)
+            self._write_route(start, goal, route)
+            _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=500)
+            if failure is not None:
+                if not guide_closed and self._close_quest_guide(request, step + ":guide-close"):
+                    guide_closed = True
+                    continue
+                raise SupervisorError("导航脚本失败，已停下：" + failure)
+            try:
+                current = self._current_map()
+            except SupervisorError as error:
+                raise SupervisorError("导航后的地图状态无法确认，未重放。", uncertain=True) from error
+            if current != goal:
+                raise SupervisorError("导航结束但未到任务地图，已停下。")
             return
-        self._ensure_lua_released(request, step + ":route-preflight")
-        route = self._data(["world-map", "route", str(start), str(goal)], 20)
-        self._write_route(start, goal, route)
-        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=500)
-        if failure is not None:
-            raise SupervisorError("导航脚本失败，已停下：" + failure)
-        try:
-            current = self._current_map()
-        except SupervisorError as error:
-            raise SupervisorError("导航后的地图状态无法确认，未重放。", uncertain=True) from error
-        if current != goal:
-            raise SupervisorError("导航结束但未到任务地图，已停下。")
 
     def _write_quest_conf(self, quest: QuestDefinition) -> None:
         path = self.bot_root / "quest.conf"
@@ -893,14 +930,7 @@ class QuestSupervisor:
         if dialog.get("dialog_open") is True:
             self._data(["dialog", "end"])
             dialog = self._data(["dialog", "read"])
-        dialog_closed = dialog.get("dialog_open") is False or (
-            dialog.get("dialog_open") is None
-            and dialog.get("script_dialog_open") is False
-            and dialog.get("focused_talk_dialog_open") is False
-            and dialog.get("registered_talk_dialog_open") is False
-            and dialog.get("registered_talk_count") == 0
-        )
-        if not dialog_closed:
+        if not self._dialog_closed(dialog):
             raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)
         movement_report, movement_failure = self._run_script(
             request, "bot/movement_probe.lua", 5, phase + ":movement-probe"

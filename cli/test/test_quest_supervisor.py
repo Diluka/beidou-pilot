@@ -42,6 +42,7 @@ class FakeCli:
         dialog_open_after_advance: bool = False,
         dialog_closed_observable: bool = True,
         direct_accept_prompt: bool = False,
+        travel_guide_once: bool = False,
         status_failure_after_start: bool = False,
         hunt_start_timeout: bool = False,
         safe_run_timeout: bool = False,
@@ -57,12 +58,15 @@ class FakeCli:
         self.dialog_open_after_advance = dialog_open_after_advance
         self.dialog_closed_observable = dialog_closed_observable
         self.direct_accept_prompt = direct_accept_prompt
+        self.travel_guide_once = travel_guide_once
         self.status_failure_after_start = status_failure_after_start
         self.hunt_start_timeout = hunt_start_timeout
         self.safe_run_timeout = safe_run_timeout
         self.skill_level = skill_level
         self.dialog_open = False
         self.dialog_choices: list[str] = []
+        self.quest_guide_open = False
+        self.travel_calls = 0
         self.route_goal = map_id
         self.release_on_cancel = release_on_cancel
         self.hunt_progress = hunt_progress
@@ -121,6 +125,27 @@ class FakeCli:
                 },
             )
         if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+            self.travel_calls += 1
+            if self.travel_guide_once and self.travel_calls == 1:
+                self.map_id = 101000000
+                self.dialog_open = True
+                self.quest_guide_open = True
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "bridge_script_error",
+                        "message": "travel failed",
+                        "details": {
+                            "script": {
+                                "id": "b" * 32,
+                                "status": "failed",
+                                "control_released": True,
+                                "return_reason": "timeout",
+                            },
+                            "last_state": {"held_keys": []},
+                        },
+                    },
+                }
             self.map_id = self.route_goal
             report = {
                 "status": "completed",
@@ -188,6 +213,7 @@ class FakeCli:
                 },
             )
         if arguments[:1] == ["talk"]:
+            self.quest_guide_open = False
             self.dialog_open = True
             self.dialog_choices = (
                 ["我们开始修炼吧。"]
@@ -206,30 +232,43 @@ class FakeCli:
             )
             return response("dialog", {"action": "select"})
         if arguments[:2] == ["dialog", "advance"]:
+            if self.quest_guide_open:
+                self.quest_guide_open = False
+                self.dialog_open = False
+                return response("dialog", {"status": "closed"})
             self.quest_state = "started" if self.quest_state == "not_in_client_records" else "completed"
             self.progress = "000" if self.quest_state == "started" else None
             self.dialog_open = self.dialog_open_after_advance
             self.dialog_choices = []
             return response("dialog", {"status": "closed"})
         if arguments[:2] == ["dialog", "read"]:
-            return response(
-                "dialog",
-                {"dialog_open": True, "choices": [{"text": text} for text in self.dialog_choices]}
-                if self.dialog_open
-                else (
-                    {
-                        "dialog_open": None,
-                        "script_dialog_open": False,
-                        "focused_talk_dialog_open": False,
-                        "registered_talk_dialog_open": False,
-                        "registered_talk_count": 0,
-                    }
-                    if self.dialog_closed_observable
-                    else {"dialog_open": None}
-                ),
-            )
+            if self.quest_guide_open:
+                dialog = {
+                    "dialog_open": True,
+                    "focused_talk_dialog_open": True,
+                    "registered_talk_dialog_open": True,
+                    "registered_talk_count": 1,
+                    "npc_id": 9000066,
+                    "dialog_type": 0,
+                    "lines": ["你需要前往相应的地图收集进度，去寻找踪迹吧！"],
+                    "choices": [],
+                }
+            elif self.dialog_open:
+                dialog = {"dialog_open": True, "choices": [{"text": text} for text in self.dialog_choices]}
+            elif self.dialog_closed_observable:
+                dialog = {
+                    "dialog_open": None,
+                    "script_dialog_open": False,
+                    "focused_talk_dialog_open": False,
+                    "registered_talk_dialog_open": False,
+                    "registered_talk_count": 0,
+                }
+            else:
+                dialog = {"dialog_open": None}
+            return response("dialog", dialog)
         if arguments[:2] == ["dialog", "end"]:
             self.dialog_open = False
+            self.quest_guide_open = False
             self.dialog_choices = []
             return response("dialog", {"status": "closed"})
         if arguments[:3] == ["script", "run", "bot/movement_probe.lua"]:
@@ -368,6 +407,16 @@ class QuestSupervisorContract(unittest.TestCase):
         )
         talk_index = fake.calls.index(["talk", "1032001"])
         self.assertLess(approach_index, talk_index)
+
+    def test_navigation_closes_exact_quest_guide_and_replans_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(progress="000", hunt_progress="008", travel_guide_once=True)
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("guide-1", "玩家", "2132"))
+        self.assertIn("已确认完成", message)
+        self.assertEqual(3, fake.travel_calls)
+        self.assertIn(["dialog", "advance", "--seconds", "5"], fake.calls)
 
     def test_route_and_quest_config_share_the_stable_mailbox_parent(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
