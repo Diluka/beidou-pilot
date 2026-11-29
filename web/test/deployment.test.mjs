@@ -9,6 +9,7 @@ const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8")
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
   assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
+  assert.match(dockerfile, /lib\/rfb-input\.mjs/);
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 
@@ -19,6 +20,8 @@ test("Web Compose 默认只发布到宿主回环地址", () => {
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
   assert.match(server, /command\.stdin\.on\("error"/);
   assert.match(server, /if \(!command\.stdin\.writable\)/);
+  assert.match(server, /inputRelease\.observe\(data\)/);
+  assert.match(server, /releaseFrames\(\)[\s\S]*command\.stdin\.write\(frame\)[\s\S]*command\.stdin\.end\(\)/);
   assert.doesNotMatch(server, /command\.kill\(/);
   assert.doesNotMatch(server, /detached:\s*true/);
   assert.doesNotMatch(server, /process\.kill\(-command\.pid/);

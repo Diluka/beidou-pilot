@@ -3,6 +3,7 @@ import http from "node:http";
 import process from "node:process";
 import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
+import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
 import { expectedOrigin, forwardedProtocol, parseRemotePath } from "./lib/remote-path.mjs";
 
 const listenHost = process.env.HOSTNAME || "0.0.0.0";
@@ -86,10 +87,13 @@ server.on("upgrade", (request, socket, head) => {
     let stopping = false;
     let alive = true;
     let checkingSession = false;
+    const inputRelease = createInputReleaseTracker();
 
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      if (!command.stdin.writable) return;
+      for (const frame of inputRelease.releaseFrames()) command.stdin.write(frame);
       command.stdin.end();
     };
 
@@ -154,6 +158,7 @@ server.on("upgrade", (request, socket, head) => {
         webSocket.close(1011, "远程控制输入流已关闭。");
         return;
       }
+      inputRelease.observe(data);
       command.stdin.write(data);
     });
     webSocket.on("close", stop);

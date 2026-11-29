@@ -28,7 +28,7 @@ ENV PORT=3000
 COPY --from=build /app/.next ./.next
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json next.config.ts server.mjs ./
-COPY lib/remote-path.mjs ./lib/remote-path.mjs
+COPY lib/remote-path.mjs lib/rfb-input.mjs ./lib/
 EXPOSE 3000
 USER node
 CMD ["node", "server.mjs"]
