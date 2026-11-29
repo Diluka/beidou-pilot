@@ -64,7 +64,7 @@ v1 只解决同一张地图上多个 Bot 协同刷怪不扎堆。宿主侧协调
 | Band | Assignment 的 x 区间，使用 `x_min/x_max/x_max_inclusive` 显式表达右端点是否包含；不从 band index 推导。 |
 | Plan Generation | 队伍级分段代次；参与者、地图或边界变化时递增。 |
 | Phase | Assignment 的换段阶段：`active`、`drain` 或 `hold`。 |
-| Barrier | 从旧方案切到新方案前，等待旧区间被确认替换或租约到期的安全屏障。 |
+| Barrier | 从旧方案切到新方案前，等待旧区间被 replacement 回执、身份变化或保守 guard 清除的安全屏障。 |
 | Epoch | 协调器进程代次，32 个小写十六进制字符（128 bit），用于拒绝旧进程遗留分配。 |
 | Revision | 同一 epoch 内每个 Bot 单调递增的 Assignment 版本。 |
 | Bot Runtime | 角色 GUI 容器里的常驻 Lua tick 包，是本角色动作的唯一控制者。 |
@@ -819,7 +819,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest discover -s cli/tes
 ### 13.3 Bot 增减和安全换段
 
 - 先在协调器运行中关闭一个 Bot，再停止协调器并从配置删除该 Bot；重启后 members-state 仍把它列入受保护名单，另一个 Bot 在旧租约仍可能有效期间保持旧区间，`coordination_state=rebalancing`。
-- 被关闭者租约到期后，剩余 Bot 才收到覆盖全图的 active Assignment。
+- 被关闭者的 pending 被 replacement guard 清除后，剩余 Bot 才收到覆盖全图的 active Assignment；该时刻不得早于旧租约的安全上界。
 - 重新打开第二个 Bot 后，它先满足 join_stable 并收到 hold；原 Bot 收到 drain 小区间并回报 applied；Barrier 解除后两者同时进入两段 active。
 - 把一个 Bot 从 hunt 切到 follow、触发撤退或死亡，重复验证相同流程；显式不合格不等待 offline_ms 才开始换段。
 - 汇总并重放双方 `coord/assignment` 与协调器 `assignment/published`/`assignment/cleared` 事件，证明不存在某个旧区间仍可能有效时另一个 Bot 已拿到重叠扩区；单个时刻的 `coord.conf` 或 `applied` 快照不能单独作为证明。
