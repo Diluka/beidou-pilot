@@ -1285,12 +1285,13 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
     }
     if (BeiDouBridge::NativeTickInput::SameIntent(tickInput.Intent(), request)) {
         if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
-             || request.kind == MapleControl::ActionKind::Equip || request.kind == MapleControl::ActionKind::ReturnScroll)
+             || request.kind == MapleControl::ActionKind::Equip
+             || request.kind == MapleControl::ActionKind::ReturnScroll)
             && tickInput.Intent().sessionId != request.sessionId) {
-            error = request.kind == MapleControl::ActionKind::AutoAp       ? "auto_ap_input_busy"
-                    : request.kind == MapleControl::ActionKind::SkillUp    ? "skill_up_input_busy"
-                    : request.kind == MapleControl::ActionKind::Equip      ? "equip_input_busy"
-                                                                          : "return_scroll_input_busy";
+            error = request.kind == MapleControl::ActionKind::AutoAp    ? "auto_ap_input_busy"
+                    : request.kind == MapleControl::ActionKind::SkillUp ? "skill_up_input_busy"
+                    : request.kind == MapleControl::ActionKind::Equip   ? "equip_input_busy"
+                                                                        : "return_scroll_input_busy";
             return false;
         }
         tickInput.SetIntent(request, currentNative.user);

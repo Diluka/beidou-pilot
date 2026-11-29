@@ -534,8 +534,8 @@ struct TickRuntime::Impl {
         if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
             return Reply(lua, true, "already_requested");
         auto& runtime = session.runtime;
-        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp
-                               || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll;
+        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp || kind == ActionKind::Equip
+                               || kind == ActionKind::ReturnScroll;
         if (exclusive
             && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
                 || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
@@ -932,12 +932,11 @@ struct TickRuntime::Impl {
         // Standard libraries are provided as-is; the runtime owns scheduling, budgets
         // and native I/O only, with no capability trimming for its own scripts.
         luaL_openlibs(lua);
-        static const luaL_Reg player[]{{"move", Move},        {"jump", Jump},        {"attack", Attack},
-                                       {"skill", Skill},      {"use_item", UseItem}, {"return_scroll", ReturnScroll},
-                                       {"pickup", Pickup},    {"revive", Revive},    {"auto_ap", AutoAp},
-                                       {"skill_up", SkillUp}, {"equip", Equip},      {"stop", Stop},
-                                       {"status", PlayerStatus},
-                                       {nullptr, nullptr}};
+        static const luaL_Reg player[]{{"move", Move},           {"jump", Jump},        {"attack", Attack},
+                                       {"skill", Skill},         {"use_item", UseItem}, {"return_scroll", ReturnScroll},
+                                       {"pickup", Pickup},       {"revive", Revive},    {"auto_ap", AutoAp},
+                                       {"skill_up", SkillUp},    {"equip", Equip},      {"stop", Stop},
+                                       {"status", PlayerStatus}, {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         luaL_newlib(lua, player);
         Protect(lua);

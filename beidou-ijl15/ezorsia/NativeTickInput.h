@@ -81,7 +81,8 @@ struct NativeTickInput {
         if (SameIntent(intent, request)) {
             // One-shot actions never transfer ownership across sessions.
             if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
-                 || request.kind == MapleControl::ActionKind::Equip || request.kind == MapleControl::ActionKind::ReturnScroll)
+                 || request.kind == MapleControl::ActionKind::Equip
+                 || request.kind == MapleControl::ActionKind::ReturnScroll)
                 && intent.sessionId != request.sessionId)
                 return false;
             // Same physical input can transfer between sessions. Only the
