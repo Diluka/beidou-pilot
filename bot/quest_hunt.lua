@@ -214,12 +214,15 @@ local function main(context)
         end
     end
     if state.target then
-        local status, reason = combat.step(context, quest_world, state.target, state.mover)
+        local status = combat.step(context, quest_world, state.target, state.mover)
         if status == "done" then
             state.target = nil
             return nil
         end
-        if status == "failed" then return finish(context, state, "failed", reason or "combat_failed") end
+        if status == "failed" then
+            state.target = nil
+            return nil
+        end
         return nil
     end
 

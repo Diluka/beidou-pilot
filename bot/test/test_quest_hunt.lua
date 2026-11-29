@@ -116,6 +116,13 @@ assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "move_st
 move.new = function() return {status = "done"} end
 
 ctx = context()
+local quest_combat_step = combat.step
+combat.step = function() calls[#calls + 1] = "combat_retry"; return "failed", "target_platform_unreachable" end
+assert(tick(ctx) == nil and calls[2] == "combat_retry" and ctx.state.target == nil,
+    "a transient combat target failure must abandon that monster and continue the quest hunt")
+combat.step = quest_combat_step
+
+ctx = context()
 local platform_at, patrol_step = terrain.platform_at, hunt.step
 terrain.platform_at = function() return nil end
 move.new = function() return {status = "running"} end
