@@ -1,5 +1,9 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 os.execute("mkdir -p tmp")
+local sales_root = "tmp/bot-test-equipment-sales"
+os.execute("rm -rf " .. sales_root .. " && mkdir -p "
+    .. sales_root .. "/equipment-sales/ready " .. sales_root .. "/equipment-sales/pending "
+    .. sales_root .. "/equipment-sales/done " .. sales_root .. "/equipment-sales/unknown")
 
 local equipment = require("lib.equipment")
 local memory = require("lib.memory")
@@ -51,6 +55,7 @@ local function context(items, equipped, spawns)
     local ctx = {
         tick = {time = 0, index = 0},
         state = {store = {schema = 1}, store_path = "tmp/bot-test-equipment-state.lua",
+            bot_root = sales_root,
             bot = {config = {resident_equipment_safe_maps = tostring(fixture.map_id)}}},
         scene = {scene_generation = 1, terrain = {status = "available",
             navigation = fixture.navigation, monster_spawns = spawns or {}}},
@@ -99,53 +104,55 @@ ctx.game.inventory.items = {same_weak, same_best, old_bag}
 ctx.game.inventory.equipped = {equipped_best}
 world.now = 0.3
 result = equipment.step(ctx, world)
-assert(result.reason == "equip_confirmation_pending" and #equipment.state(ctx.state.store).sell_list == 0,
+assert(result.reason == "equip_confirmation_pending" and #equipment.state(ctx.state.store).proofs == 0,
     "the exact submitted source object must disappear before confirmation: " .. tostring(result.reason))
 ctx.game.inventory.items = {same_weak, old_bag}
 world.now = 0.4
 result = equipment.step(ctx, world)
 assert(result.status == "idle" and result.reason == "equipment_confirmed")
-local queue = equipment.state(ctx.state.store).sell_list
-assert(#queue == 1 and queue[1].instance_fingerprint == "old-instance"
-    and queue[1].dominator_fingerprint == "same-id-best" and queue[1].approved == false
-    and queue[1].ambiguous == true,
-    "only the dominated old instance enters the unapproved sell queue")
+local equipment_state = equipment.state(ctx.state.store)
+local proof = equipment_state.proofs[1]
+assert(equipment_state.schema == 3 and #equipment_state.proofs == 1
+    and proof.proof_id == "equipment-00000001" and proof.quantity == 1
+    and proof.content_signature == "old-instance" and proof.item_id == 1452000
+    and proof.dominator.content_signature == "same-id-best" and proof.dominator.slot == -11
+    and proof.handoff_status == "new",
+    "one confirmed dominated swap must authorize exactly one matching content item")
 local auto_reloaded = assert(memory.load("tmp/bot-test-equipment-auto.lua"))
-assert(equipment.state(auto_reloaded).sell_list[1].instance_fingerprint == "old-instance",
-    "a confirmed dominated swap must flush the persistent queue")
+assert(equipment.state(auto_reloaded).proofs[1].proof_id == proof.proof_id,
+    "a confirmed proof id must be persistent and idempotent")
 os.remove("tmp/bot-test-equipment-auto.lua")
 
--- 普通装备内容指纹不是物理唯一 ID，Phase 1 生成的待售项始终保持歧义且不可批准。
-assert(queue[1].ambiguous and not equipment.approve(ctx.state.store, "old-instance"))
+-- 内容指纹可以对应多个普通副本；定量 proof 仍只授权一次，文件 claim 后绝不重发。
 local duplicate_old = item(3, 1452000, "old-instance", "duplicate-old-ref", {weapon_attack = 0})
 ctx.game.inventory.items = {old_bag, duplicate_old}
 ctx.game.inventory.equipped = {equipped_best}
+result = equipment.step(ctx, world)
+assert(result.reason == "no_strict_upgrade" and #equipment_state.proofs == 1)
+local ready = sales_root .. "/equipment-sales/ready/" .. proof.proof_id .. ".json"
+local pending = sales_root .. "/equipment-sales/pending/" .. proof.proof_id .. ".json"
+local unknown = sales_root .. "/equipment-sales/unknown/" .. proof.proof_id .. ".json"
+local done = sales_root .. "/equipment-sales/done/" .. proof.proof_id .. ".json"
+local ready_file = assert(io.open(ready, "r"))
+local ready_json = ready_file:read("*a")
+ready_file:close()
+assert(ready_json:find('"proof_id":"' .. proof.proof_id .. '"', 1, true)
+    and ready_json:find('"quantity":1', 1, true)
+    and ready_json:find('"content_signature":"old-instance"', 1, true)
+    and ready_json:find('"content_signature":"same-id-best"', 1, true),
+    "ready handoff must contain the quantitative subject and equipped dominator proof")
+assert(os.rename(ready, pending))
 equipment.step(ctx, world)
-assert(queue[1].ambiguous and not queue[1].approved
-    and not equipment.approve(ctx.state.store, "old-instance"),
-    "identical ordinary instances cannot be approved by a shared content fingerprint")
-ctx.game.inventory.items = {old_bag}
+assert(not io.open(ready, "r") and equipment_state.proofs[1].handoff_status == "pending",
+    "pending proof must not be republished")
+assert(os.rename(pending, unknown))
 equipment.step(ctx, world)
-assert(queue[1].ambiguous and not equipment.approve(ctx.state.store, "old-instance"),
-    "ambiguity must remain sticky after one indistinguishable sibling disappears")
-queue[#queue + 1] = {item_id = 1452000, instance_fingerprint = "other-instance",
-    approved = false, ambiguous = false, status = "present"}
-assert(equipment.approve(ctx.state.store, "other-instance") and not queue[1].approved and queue[2].approved)
-assert(equipment.mark_sold(ctx.state.store, "other-instance"))
-assert(#equipment.state(ctx.state.store).sell_list == 1
-    and equipment.state(ctx.state.store).sell_list[1].instance_fingerprint == "old-instance")
-queue = equipment.state(ctx.state.store).sell_list
-queue[#queue + 1] = {item_id = 1452000, instance_fingerprint = "transient-instance",
-    approved = true, ambiguous = false, status = "present"}
-ctx.game.inventory.items = {}
+assert(not io.open(ready, "r") and equipment_state.proofs[1].handoff_status == "unknown",
+    "unknown proof must remain terminal and never replay")
+assert(os.rename(unknown, done))
 equipment.step(ctx, world)
-assert(queue[2].status == "missing" and not queue[2].approved,
-    "a missing queued instance must lose approval")
-ctx.game.inventory.items = {item(4, 1452000, "transient-instance", "transient-ref", {weapon_attack = 0})}
-equipment.step(ctx, world)
-assert(queue[2].status == "present" and queue[2].ambiguous
-    and not equipment.approve(ctx.state.store, "transient-instance"),
-    "a reappearing content fingerprint cannot prove it is the original instance")
+assert(#equipment_state.proofs == 0 and not io.open(done, "r"),
+    "done proof may be removed only after persistent state cleanup")
 
 -- 同子类武器还必须保护静态攻速：更高数值代表更慢，不能用少量攻击力交换攻速。
 local speed_old = item(-11, 1452000, "speed-old", "speed-old-ref", {weapon_attack = 10, attack_speed = 5})
@@ -184,6 +191,37 @@ local protected = equipment.state(ctx.state.store).protected
 assert(result.reason == "no_strict_upgrade" and calls.equip == 0)
 assert(protected["future-instance"].reason == "future_requirements")
 assert(protected["multi-instance"].reason == "body_slots_unknown")
+assert(#equipment.state(ctx.state.store).proofs == 0,
+    "future and unknown multi-slot equipment must never produce a sale proof")
+
+-- schema 2 历史歧义项只能在当前完整观察中重新证明严格支配后迁移。
+ctx, world, calls = context({old_bag}, {equipped_best})
+ctx.state.store.equipment = {schema = 2, protected = {}, sell_list = {{
+    item_id = 1452000, instance_fingerprint = "old-instance", destination_slot = -11,
+    dominator_fingerprint = "same-id-best", source = "dominated_swap", rule_version = 1,
+    approved = false, ambiguous = true, status = "present",
+}}}
+result = equipment.step(ctx, world)
+equipment_state = equipment.state(ctx.state.store)
+assert(result.reason == "no_strict_upgrade" and equipment_state.schema == 3
+    and #equipment_state.legacy_sell_list == 0 and #equipment_state.proofs == 1
+    and equipment_state.proofs[1].quantity == 1 and equipment_state.proofs[1].handoff_status == "ready",
+    "schema 2 entry must migrate only through a current strict live proof")
+ready = sales_root .. "/equipment-sales/ready/" .. equipment_state.proofs[1].proof_id .. ".json"
+done = sales_root .. "/equipment-sales/done/" .. equipment_state.proofs[1].proof_id .. ".json"
+assert(os.rename(ready, done))
+equipment.step(ctx, world)
+
+ctx, world, calls = context({multi}, {equipped_best})
+ctx.state.store.equipment = {schema = 2, protected = {}, sell_list = {{
+    item_id = 1452000, instance_fingerprint = "multi-instance", destination_slot = -11,
+    dominator_fingerprint = "same-id-best", source = "dominated_swap", rule_version = 1,
+    approved = false, ambiguous = true, status = "present",
+}}}
+result = equipment.step(ctx, world)
+equipment_state = equipment.state(ctx.state.store)
+assert(#equipment_state.legacy_sell_list == 1 and #equipment_state.proofs == 0,
+    "incomplete legacy equipment must remain quarantined without a proof")
 
 -- requirements 使用 base + 换装后装备总属性；不能借将被替换的旧装备满足新装备自身要求。
 local stat_old = item(-11, 1452000, "stat-old", "stat-old-ref", {dexterity = 10})
@@ -337,6 +375,7 @@ assert(result.status == "unknown" and calls.equip == 1, "unknown equip result mu
 
 -- 未决事务先落持久 fence；脚本重启后只观察，不会丢失 at-most-once 边界。
 local fenced = assert(memory.load("tmp/bot-test-equipment-state.lua"))
+local fenced_proof_id = fenced.equipment.fence.proof_id
 local restart_ctx, restart_world, restart_calls = context({same_best}, {old})
 restart_ctx.state.store = fenced
 result = equipment.step(restart_ctx, restart_world)
@@ -346,9 +385,11 @@ restart_ctx.game.inventory.items = {old_bag}
 restart_ctx.game.inventory.equipped = {equipped_best}
 result = equipment.step(restart_ctx, restart_world)
 assert(result.reason == "equipment_confirmed_after_restart" and restart_calls.equip == 0)
-assert(#equipment.state(restart_ctx.state.store).sell_list == 1
-    and equipment.state(restart_ctx.state.store).sell_list[1].instance_fingerprint == "old-instance",
-    "restart recovery must retain the dominated-old sell proof")
+local restart_proof = equipment.state(restart_ctx.state.store).proofs[1]
+assert(restart_proof and restart_proof.proof_id == fenced_proof_id,
+    "restart recovery must reuse the persisted fence proof id")
+assert(restart_proof and restart_proof.content_signature == "old-instance" and restart_proof.quantity == 1,
+    "restart recovery must retain the exact dominated-old quantitative proof")
 
 -- fence 无法持久化时不得提交原生换装。
 ctx, world, calls = context({same_best}, {old})
@@ -366,11 +407,12 @@ assert(result.status == "idle" and result.reason == "inventory_unavailable" and 
 ctx.game.inventory.checksums_valid = true
 assert(equipment.normalize_inventory(ctx.game.inventory), "actual inventory contract must normalize without native_values_valid")
 
--- 待售队列可通过原子 memory 文件跨重登保留。
+-- schema 3 proof 队列可通过原子 memory 文件跨重登保留。
 os.remove("tmp/bot-test-equipment.lua")
-assert(memory.save(ctx.state.store, "tmp/bot-test-equipment.lua"))
+assert(memory.save(restart_ctx.state.store, "tmp/bot-test-equipment.lua"))
 local reloaded = assert(memory.load("tmp/bot-test-equipment.lua"))
-assert(type(equipment.state(reloaded).sell_list) == "table")
+assert(equipment.state(reloaded).schema == 3 and reloaded.equipment.proofs[1].proof_id == fenced_proof_id)
 os.remove("tmp/bot-test-equipment.lua")
 os.remove("tmp/bot-test-equipment-state.lua")
+os.execute("rm -rf " .. sales_root)
 print("equipment tests ok")

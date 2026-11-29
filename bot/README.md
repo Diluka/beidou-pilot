@@ -44,7 +44,7 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 `skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
-可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。装备模块不自动购买、不自动批准或出售待售项；加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
+可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排的 `--apply` 后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 
@@ -196,13 +196,15 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 门户坐标须从当前实例的 `inspect scene`/`inspect map <map_id>` 唯一匹配后导出；实例、地图或场景代次不符时不会复用。所有导航复用当前场景地形图的 `terrain.plan` 与 `move`；同平台仍执行末段移动。只有角色接地、位于目标平台且进入目标范围才发 `target/arrived`；门户范围使用自身边界，NPC/点目标使用 `stop_distance`。到达后不代做 NPC 对话或门户交互；目标缺失/消失、坐标或平台未知、无路及执行失败以 `target/wait` 给出原因，并停止输入、回到 idle。
 
-跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；未来已确认安全城镇/商店的内部调用方可在传给 `target.step` 的导航状态显式设置 `nav.drop_policy = "conservative"`，未设置则保持原行为。当前补给独立脚本尚未接入该 NPC 导航，不能据此声称商店路线已经可靠。
+跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；补给的 `shop_approach.lua` 以精确 NPC 模板 ID 调用 `target.step` 并显式设置 `nav.drop_policy = "conservative"`，地图、场景身份、目标或安全路径变化即停手。商店内部场景仍须逐店真机验收后才加入自动装备购买目录。
 
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
-拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；该外部清单不会自动采信常驻装备判断，人工核对后仍须以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项。常驻装备模块能读取实际实例属性，但只把已确认换下且被严格支配的旧实例写入 `/work/bot/memory.lua` 的 `approved=false` 待售清单，不自动批准或出售。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
+拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。普通杂物和未被 resident 证明覆盖的装备仍用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 人工检查；自动出售只消费 resident 已确认换装后生成的单件证明，并在宿主领取、Python 现场内容核对和游戏线程 fingerprint 重验三层通过后执行。相同内容的多个普通装备不扩大证明数量，未知交易进入 `unknown` 且不重发。
+
+补给达到安全低水位后，宿主可在同一维护周期访问源码真机注册、配置取其子集且白名单路线可达的装备商店：Lua 只保守接近精确 NPC，宿主立即重新读取 object/template，普通商店开关与买卖均走串行的游戏线程原版语义函数，不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。只有当前槽已占用、实际报价与资料完整、当前可穿、同槽同类别、剩余升级槽/期限/武器速度不退步、全部比较属性不降且至少一项更优、背包无等价或更优实例、候选唯一、容量与金币保留均满足时才买一件。Python 先落盘 purchase fence 并确认新增的实际 object/fingerprint；它不强制换装，resident 必须把该实例装入计划负槽，宿主再以 item、槽位、fingerprint、同一现场对象指针和源正槽消失确认不是同内容副本后，才允许恢复 hunt。`pending`、`unknown` 或尚未 resident 确认的 `done` 阻断后续自动购买。完整配置见[补给与清包](../tools/BOT_SUPPLY.md)。
 
 `/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；装备/AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`。mover 只在 follow/hunt、装备安全点迁移或 idle 确实需要避险移动、原地防御时按场景代次创建；空地图和已确认安全平台不创建 mover。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
 
@@ -267,12 +269,13 @@ workbenches/workbench dev/NAME script run bot/travel.lua --seconds 240
 - **客户端实时观察是唯一权威**：装备模块每次只从当前完整 inventory 重建候选和保护关系。持久数据只保存当前无法直接观察的处理意图、规则版本、实例指纹和最近状态，不用旧槽位替代现场观察；
 - `memory_enabled` 仅控制旧 `bot` 命名空间的模式/位置 reconcile 与 `memory/repair` 事件；`resident_equipment_enabled=1` 足以加载装备持久化。
 
-### 装备换装与待卖清单（equipment）
+### 装备换装与自动出售证明（equipment）
 
-- 命名空间 `equipment` 使用 `schema = 2`：`protected[fingerprint]` 保存未来可用、职业不符、多槽位或未知实例的保护原因；`sell_list` 保存带 `instance_fingerprint`、支配者指纹、规则版本和状态的待售证明；
-- 换装成功后只在新实例仍严格支配旧实例时加入 `sell_list`，初始始终 `approved=false`。物品短暂或永久不在当前背包只更新为 `missing`，不自行宣称已经售出；
-- `object_ref` 只用于同一运行/角色/场景内的原生事务；普通装备 `serial=0`，持久 fingerprint 只是完整内容证明，不是跨运行的物理唯一 ID。因此 Phase 1 生成的所有待售项都固定 `ambiguous=true`、`approved=false`，拒绝按 fingerprint 批准或售出；相同物品 ID 但属性不同的实例仍保持不同内容指纹；
-- `equipment.approve(store, fingerprint)`、`approved_items(store)` 和 `mark_sold(store, fingerprint)` 都按实例指纹操作。这些 API 不代表主包已接入自动清包或自动出售，商店前仍须重新观察和人工确认。
+- 命名空间 `equipment` 使用 `schema = 3`：`protected[fingerprint]` 保存未来可用、职业不符、多槽位或未知实例的保护原因；`sell_list` 保存带稳定 `proof_id`、旧装备完整内容签名、支配者完整内容签名、目标负槽、规则版本和 `quantity=1` 的自动出售证明；
+- 换装成功后只在新实例仍严格支配旧实例时创建 proof。装备请求前分配并持久化 proof 身份，换装确认或脚本重启恢复都复用同一身份，不会为一次换装重复增加可售数量；
+- `object_ref` 只用于同一运行、角色和场景内的原生事务。普通装备 `serial=0`，持久 fingerprint 只是完整内容证明，不是跨运行的物理唯一 ID；相同内容副本可在现场重验后任选一件，但一份 proof 永远只授权出售一件，相同 fingerprint 的多个副本不会放大数量；
+- resident 以原子 JSON 文件把 proof 发布到 `/work/bot/equipment-sales/ready/`。宿主 apply 前将其领取到 `pending/`，确认成交后进入 `done/`，请求可能已发送但无法确认时进入 `unknown/`；`pending` 和 `unknown` 不自动回到 ready，并冻结后续自动交易等待人工核对。旧 schema 2 记录只有在当前完整实例观察重新证明严格支配后才迁移，其他记录继续保护；
+- 商店出售前再次核对当前正槽内容签名和目标负槽支配者；原生请求还在游戏线程重读两边 fingerprint 后才发送。任何缺失、变化、规则版本不支持或保护冲突都保留装备，不猜测已经售出。
 
 ## 战斗模式（近战/远程/技能）
 

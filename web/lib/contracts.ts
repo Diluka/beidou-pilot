@@ -6,6 +6,16 @@ export interface WorkbenchRole {
   id: string;
 }
 
+export type WorkbenchRunStatus = "running" | "stopped" | "error";
+
+export interface WorkbenchSummary extends WorkbenchRole {
+  status: WorkbenchRunStatus;
+  running: boolean;
+  containerId: string | null;
+  dockerState: string | null;
+  error: string | null;
+}
+
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 
 export type ActionRequest =
@@ -21,11 +31,60 @@ const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const refPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const botCommandKinds: readonly string[] = ["follow", "hunt", "stay", "status", "stop"];
 
+function workbenchSummaryObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("工作台状态摘要格式无效。");
+  }
+  return value as Record<string, unknown>;
+}
+
 export function parseRole(environment: string, name: string): WorkbenchRole {
   if ((environment !== "live" && environment !== "dev") || !roleNamePattern.test(name)) {
     throw new Error("工作台必须是 live/NAME 或 dev/NAME。");
   }
   return { environment, name, id: `${environment}/${name}` };
+}
+
+export function parseWorkbenchListResponse(value: unknown): WorkbenchSummary[] {
+  const root = workbenchSummaryObject(value);
+  const data = workbenchSummaryObject(root.data);
+  if (root.ok !== true || !Array.isArray(data.workbenches)) {
+    throw new Error("工作台状态摘要格式无效。");
+  }
+  return data.workbenches.map((item) => {
+    const summary = workbenchSummaryObject(item);
+    if (typeof summary.environment !== "string" || typeof summary.name !== "string") {
+      throw new Error("工作台状态摘要缺少角色标识。");
+    }
+    const role = parseRole(summary.environment, summary.name);
+    if (summary.id !== role.id) throw new Error("工作台状态摘要的角色标识不一致。");
+    if (summary.status !== "running" && summary.status !== "stopped" && summary.status !== "error") {
+      throw new Error("工作台状态摘要包含未知状态。");
+    }
+    if (typeof summary.running !== "boolean" || summary.running !== (summary.status === "running")) {
+      throw new Error("工作台状态摘要的运行标记不一致。");
+    }
+    if (summary.container_id !== null && typeof summary.container_id !== "string") {
+      throw new Error("工作台状态摘要的容器标识无效。");
+    }
+    if (summary.docker_state !== null && typeof summary.docker_state !== "string") {
+      throw new Error("工作台状态摘要的 Docker 状态无效。");
+    }
+    if (summary.error !== null && typeof summary.error !== "string") {
+      throw new Error("工作台状态摘要的错误信息无效。");
+    }
+    if ((summary.status === "error") !== (typeof summary.error === "string" && summary.error.length > 0)) {
+      throw new Error("工作台状态摘要的错误状态不一致。");
+    }
+    return {
+      ...role,
+      status: summary.status,
+      running: summary.running,
+      containerId: summary.container_id,
+      dockerState: summary.docker_state,
+      error: summary.error,
+    };
+  });
 }
 
 export function parseSourceRef(value: unknown, fallback = "main"): string {

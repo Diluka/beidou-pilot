@@ -12,7 +12,7 @@
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
 | `docker/` | GUI 客户端镜像构建和容器启动；`dev-server/` 单独部署开发服 |
-| `web/` | Docker 部署的 Next.js 宿主控制台；只通过工作台和 botctl 参数数组管理生命周期、CLI、日志与有界画面点击 |
+| `web/` | Docker 部署的 Next.js 宿主控制台；通过工作台和 botctl 参数数组管理生命周期、CLI、日志、批量运行状态与认证 noVNC 会话 |
 | `beidou-ijl15/` | 北斗客户端 `ijl15.dll` 工程，新增桥直接实现共同契约，保留必要原生逻辑 |
 | `third_party/` | 固定上游依赖 |
 | `cli/test/` | 客户端离线合同测试 |
@@ -27,7 +27,7 @@ Python 负责参数、静态资料规划、脚本装载/取消和最终结果。
 
 ## 容器、版本与控制生命周期
 
-客户端交付为 GUI 镜像：Wine/VirtualGL、原版客户端运行副本和桥 DLL；镜像安装 Python CLI、辅助引擎、共享 Runtime 和内置 Lua。运行中直接使用镜像内代码，进程与资源管理由宿主入口负责。
+客户端交付为 GUI 镜像：Wine/VirtualGL、原版客户端运行副本和桥 DLL；镜像安装 Python CLI、辅助引擎、共享 Runtime、内置 Lua 与按连接使用的 `x11vnc`。运行中直接使用镜像内代码，进程与资源管理由宿主入口负责；x11vnc 不作为常驻服务启动，也不暴露容器网络端口。
 
 宿主入口按 `live/NAME` 或 `dev/NAME` 选择角色，绑定该分区的服务器。每个角色有自己的 `default` 实例；构建提交、超时和桥工件等新建设置从角色目录的 `workbench.json` 读取。新实例解析 `ref`（默认 `main`）并用对应 Git 树和固定子模块构建或复用镜像；GUI Compose 使用当前宿主启动器的版本。运行登记记录实际源码、镜像、目标、角色和 `run_id`；已有实例继续使用启动时的镜像。
 
@@ -47,11 +47,13 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 ### Web 宿主控制面
 
-[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
+[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；列表状态由一次 `docker ps` 和至多一次批量 `docker inspect` 投影，不进入每个客户端逐项查询。服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口只绑定 loopback，控制令牌来自 Compose secret 文件。该控制面不适合无状态 serverless 平台。
 
-`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 只从活动容器的 Xvfb 根窗口生成 960×540 PNG；浏览器坐标映射回 1920×1080 后走现有 `click` 输入锁。第一版不提供键盘、按键保持、剪贴板或 VNC 会话，避免浏览器输入与 Lua/CLI 形成第二套长期控制生命周期。
+`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
+
+生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验，每个工作台只分配一个进程内控制租约。服务器以固定参数执行宿主 `remote` 命令；GUI 容器只为本次连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关跟踪 RFB 输入字节流，并在正常断线时按顺序补发仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息确认清洁关闭；容器隧道只有收到该控制消息才向 x11vnc 传递 socket EOF。宿主进程消失、输入残缺或未知消息不会被当作清洁关闭，而是继续保留 x11vnc、`maple-input.lock` 和角色租约，直到工作台重启，避免持键断线关闭 X 显示。隧道锁内拒绝活动 Lua 和残留按键，禁用剪贴板；x11vnc 自然退出后再次清理并核对键盘和鼠标按钮，成功后才释放锁。会话失效、令牌轮换或第二个同角色连接都会关闭或拒绝控制。
 
 ## 外部资源与配置
 
@@ -106,15 +108,15 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 正常复活 | CLI 与 tick Lua 以已知 HP=0 为准提交一次请求；原版确认按钮只操作一次，并核对同角色 HP、地图与位置有效，CLI 另确认窗口消失 |
 | 通用控件交互 | 原版 GUI 激活当前引用 |
 | AP 自动分配 | CLI 或 tick Lua 无参数直接调用原版 Auto Assign workflow；不打开窗口或发送快捷键，不支持的版本明确拒绝 |
-| 装备/AP/SP 养成 | 常驻 bot 在生存之后依次处理安全换装、原版 auto-ap 和冒险家模板 `player.skill_up`；未来可用与未知装备默认保护，不提供自动装备商店购买或手动 AP |
+| 装备/AP/SP 养成 | 常驻 bot 在生存之后依次处理安全换装、原版 auto-ap 和冒险家模板 `player.skill_up`；未来可用与未知装备默认保护。宿主补给周期可自动出售 resident 的单件严格支配证明，并从已核验商店按预算购买至多一件静态明确升级，最终仍由 resident 对实际实例复核；不提供手动 AP |
 | 聊天与队伍 | 未提供公开聊天/队伍领域或动作 |
 | 必要 GUI 窗口 | 原版 GUI 命令内部使用背包等必要窗口；只提供 `ui read` 读取 |
-| 内容专属NPC命令、快捷键、商店 | 既有 GUI 工作流 |
+| 内容专属 NPC 命令、快捷键、普通商店 | 专属对话与快捷键走既有 GUI 工作流；普通商店开关和买卖走串行的游戏线程原版语义函数，不依赖桌面或图形输入 |
 | 截图、录制 | 当前游戏窗口采集 |
 
 支持范围以 `capabilities`、领域响应及当前命令实际结果为准。缺能力明确拒绝，未知值保持未知，服务端或其他客户端的事实另行核对。
 
-tick Lua 以只读领域获取上表已有原生观察，覆盖角色、场景、背包、任务以及 GUI 的对话、商店和快捷键读数；观察结果保留本端来源、支持状态与时效。原生观察、CLI 工作流与 tick 动作仍是不同的支持面：商店与任务的完整交互界面由 GUI 命令处理。领域支持差异以 [tick API](LUA_TICK_API.md#独立只读领域) 为准。
+tick Lua 以只读领域获取上表已有原生观察，覆盖角色、场景、背包、任务以及 GUI 的对话、商店和快捷键读数；观察结果保留本端来源、支持状态与时效。原生观察、CLI 工作流与 tick 动作仍是不同的支持面：普通商店由 CLI 发布游戏线程原生生命周期/交易请求，任务和专属对话仍由相应 GUI 命令处理。领域支持差异以 [tick API](LUA_TICK_API.md#独立只读领域) 为准。
 
 会增加操作成本的现有边界和下一步能力建设见[客户端能力边界](CLIENT_LIMITATIONS.md)。那里只描述当前能力与缺口，不把历史 Issue 当作路线图；伴游机器人的阶段计划见[COMPANION_BOT.md](COMPANION_BOT.md)。
 

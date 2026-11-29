@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, MouseEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import RemoteConsole from "./remote-console";
 
 type Environment = "live" | "dev";
 
@@ -8,7 +9,14 @@ type Role = {
   environment: Environment;
   name: string;
   id: string;
+  status: "running" | "stopped" | "error";
+  running: boolean;
+  containerId: string | null;
+  dockerState: string | null;
+  error: string | null;
 };
+
+type RoleDisplayStatus = Role["status"] | "loading";
 
 type Job = {
   id: string;
@@ -70,12 +78,22 @@ function statusText(status: unknown): string {
   return payload.ok === true ? "正常" : "未知";
 }
 
+function roleStatusText(status: RoleDisplayStatus): string {
+  if (status === "running") return "运行";
+  if (status === "stopped") return "停止";
+  if (status === "loading") return "加载";
+  return "错误";
+}
+
 export default function Dashboard() {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
   const [roles, setRoles] = useState<Role[]>([]);
+  const [rolesLoading, setRolesLoading] = useState(false);
+  const rolesRequest = useRef<Promise<void> | null>(null);
   const [environment, setEnvironment] = useState<Environment>("dev");
   const [selectedId, setSelectedId] = useState("");
+  const selectedIdRef = useRef("");
   const [status, setStatus] = useState<unknown>(null);
   const [ref, setRef] = useState("main");
   const [commandLine, setCommandLine] = useState("snapshot");
@@ -84,11 +102,6 @@ export default function Dashboard() {
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState("");
-  const [monitoring, setMonitoring] = useState(false);
-  const [controlEnabled, setControlEnabled] = useState(false);
-  const [doubleClick, setDoubleClick] = useState(false);
-  const [frame, setFrame] = useState(0);
-  const [monitorError, setMonitorError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
@@ -98,15 +111,28 @@ export default function Dashboard() {
     setSession(await jsonRequest<{ ok: true } & Session>("/api/session"));
   }, []);
 
-  const refreshRoles = useCallback(async () => {
-    const response = await jsonRequest<{ ok: true; workbenches: Role[] }>("/api/workbenches");
-    const next = response.workbenches.find((item) => item.id === selectedId) ??
-      response.workbenches.find((item) => item.environment === "dev") ?? response.workbenches[0] ?? null;
-    setError("");
-    setRoles(response.workbenches);
-    setSelectedId(next?.id ?? "");
-    setEnvironment(next?.environment ?? "dev");
-  }, [selectedId]);
+  const refreshRoles = useCallback((): Promise<void> => {
+    if (rolesRequest.current) return rolesRequest.current;
+    setRolesLoading(true);
+    const request = jsonRequest<{ ok: true; workbenches: Role[] }>("/api/workbenches")
+      .then((response) => {
+        const next = response.workbenches.find((item) => item.id === selectedIdRef.current) ??
+          response.workbenches.find((item) => item.environment === "dev") ?? response.workbenches[0] ?? null;
+        selectedIdRef.current = next?.id ?? "";
+        setError("");
+        setRoles(response.workbenches);
+        setSelectedId(selectedIdRef.current);
+        setEnvironment(next?.environment ?? "dev");
+      })
+      .finally(() => {
+        if (rolesRequest.current === request) {
+          rolesRequest.current = null;
+          setRolesLoading(false);
+        }
+      });
+    rolesRequest.current = request;
+    return request;
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     if (selected) setStatus(await loadStatus(selected));
@@ -138,22 +164,22 @@ export default function Dashboard() {
   useEffect(() => {
     if (!session?.authenticated) return;
     let active = true;
-    void jsonRequest<{ ok: true; workbenches: Role[] }>("/api/workbenches")
-      .then((response) => {
-        if (!active) return;
-        const next = response.workbenches.find((item) => item.environment === "dev") ?? response.workbenches[0] ?? null;
-        setError("");
-        setRoles(response.workbenches);
-        setSelectedId(next?.id ?? "");
-        setEnvironment(next?.environment ?? "dev");
-      })
-      .catch((requestError) => {
+    let timer: number | null = null;
+    const poll = async () => {
+      try {
+        await refreshRoles();
+      } catch (requestError) {
         if (active) setError(message(requestError));
-      });
+      } finally {
+        if (active) timer = window.setTimeout(() => void poll(), 7_000);
+      }
+    };
+    void poll();
     return () => {
       active = false;
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [session?.authenticated]);
+  }, [refreshRoles, session?.authenticated]);
 
   useEffect(() => {
     if (!selected) return;
@@ -174,12 +200,6 @@ export default function Dashboard() {
   }, [logSource, selected]);
 
   useEffect(() => {
-    if (!monitoring || !selected) return;
-    const timer = window.setInterval(() => setFrame(Date.now()), 2000);
-    return () => window.clearInterval(timer);
-  }, [monitoring, selected]);
-
-  useEffect(() => {
     if (!job || (job.status !== "queued" && job.status !== "running")) return;
     const timer = window.setInterval(() => {
       void jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${job.id}`)
@@ -188,12 +208,13 @@ export default function Dashboard() {
           if (response.job.status === "succeeded" || response.job.status === "failed") {
             void refreshStatus();
             void refreshLogs();
+            void refreshRoles().catch((requestError) => setError(message(requestError)));
           }
         })
         .catch((requestError) => setError(message(requestError)));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [job, refreshLogs, refreshStatus]);
+  }, [job, refreshLogs, refreshRoles, refreshStatus]);
 
   async function authenticate(event: FormEvent) {
     event.preventDefault();
@@ -213,6 +234,7 @@ export default function Dashboard() {
 
   async function logout() {
     await jsonRequest("/api/session", { method: "DELETE" });
+    selectedIdRef.current = "";
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
@@ -237,27 +259,16 @@ export default function Dashboard() {
   }
 
   function selectRole(id: string) {
+    selectedIdRef.current = id;
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
     if (role) setEnvironment(role.environment);
-    setControlEnabled(false);
-    setMonitoring(false);
-    setMonitorError("");
-    setFrame(0);
   }
 
   async function loadEnvironment(next: Environment) {
     setEnvironment(next);
     const first = roles.find((item) => item.environment === next);
     selectRole(first?.id ?? "");
-  }
-
-  function handlePreviewClick(event: MouseEvent<HTMLImageElement>) {
-    if (!controlEnabled || !selected || busy) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1919, Math.floor(((event.clientX - bounds.left) / bounds.width) * 1920)));
-    const y = Math.max(0, Math.min(1079, Math.floor(((event.clientY - bounds.top) / bounds.height) * 1080)));
-    void submitAction({ action: "click", x, y, double: doubleClick });
   }
 
   if (!session) {
@@ -297,15 +308,26 @@ export default function Dashboard() {
           <button className={environment === "live" ? "active" : ""} onClick={() => void loadEnvironment("live")}>常驻服</button>
         </div>
         <nav className="role-list">
-          {visibleRoles.map((role) => (
-            <button key={role.id} className={role.id === selectedId ? "role active" : "role"} onClick={() => selectRole(role.id)}>
-              <span className="status-dot" />
-              <span><strong>{role.name}</strong><small>{role.environment.toUpperCase()}</small></span>
-            </button>
-          ))}
+          {visibleRoles.map((role) => {
+            const activeJob = job?.role === role.id && (job.status === "queued" || job.status === "running");
+            const displayStatus: RoleDisplayStatus = rolesLoading || activeJob ? "loading" : role.status;
+            const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
+            return (
+              <button
+                key={role.id}
+                className={role.id === selectedId ? "role active" : "role"}
+                onClick={() => selectRole(role.id)}
+                title={detail}
+              >
+                <span className={`status-dot ${displayStatus}`} />
+                <span><strong>{role.name}</strong><small>{role.environment.toUpperCase()}</small></span>
+                <span className={`role-status ${displayStatus}`}>{roleStatusText(displayStatus)}</span>
+              </button>
+            );
+          })}
           {!visibleRoles.length && <p className="empty">该分区没有可见工作台。</p>}
         </nav>
-        <button className="ghost bottom" onClick={() => void refreshRoles()}>刷新列表</button>
+        <button className="ghost bottom" onClick={() => void refreshRoles().catch((requestError) => setError(message(requestError)))}>刷新列表</button>
         <button className="ghost" onClick={() => void logout()}>退出登录</button>
       </aside>
 
@@ -377,29 +399,18 @@ export default function Dashboard() {
           </section>
 
           <section className="panel monitor-panel wide">
-            <div className="panel-heading"><div><p className="eyebrow">DISPLAY :97</p><h2>客户端画面</h2></div><span className="panel-index">04</span></div>
-            <div className="monitor-toolbar">
-              <label className="toggle"><input type="checkbox" checked={monitoring} onChange={(event) => { setMonitoring(event.target.checked); if (event.target.checked) setFrame(Date.now()); }} /><span />画面轮询</label>
-              <label className="toggle"><input type="checkbox" checked={controlEnabled} onChange={(event) => setControlEnabled(event.target.checked)} /><span />允许单次点击</label>
-              <label className="toggle"><input type="checkbox" checked={doubleClick} onChange={(event) => setDoubleClick(event.target.checked)} /><span />双击</label>
-              <button className="ghost" onClick={() => setFrame(Date.now())} disabled={!selected}>抓取一帧</button>
-            </div>
-            <div className={`monitor ${controlEnabled ? "interactive" : ""}`}>
-              {selected && (monitoring || frame) ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  key={`${selected.id}-${frame}`}
-                  src={`/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}/preview?t=${frame}`}
-                  alt={`${selected.id} 当前 Xvfb 桌面`}
-                  onClick={handlePreviewClick}
-                  onLoad={() => setMonitorError("")}
-                  onError={() => setMonitorError("当前实例没有可读取的画面。")}
-                  draggable={false}
-                />
-              ) : <div className="monitor-placeholder">开启画面轮询后显示客户端桌面</div>}
-              {monitorError && <div className="monitor-error">{monitorError}</div>}
-            </div>
-            <p className="hint warning">第一版仅提供只读画面与经现有 CLI 输入锁保护的单次坐标点击，不开放原始键盘、长按、剪贴板或裸 VNC。</p>
+            <div className="panel-heading"><div><p className="eyebrow">RFB / DISPLAY :97</p><h2>远程控制</h2></div><span className="panel-index">04</span></div>
+            {selected ? (
+              <RemoteConsole
+                key={selected.id}
+                environment={selected.environment}
+                name={selected.name}
+                running={selected.running}
+                busy={busy}
+              />
+            ) : (
+              <div className="monitor-placeholder">选择工作台后连接远程桌面</div>
+            )}
           </section>
 
           <section className="panel logs-panel wide">

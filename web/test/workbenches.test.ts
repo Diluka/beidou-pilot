@@ -1,10 +1,68 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseRole } from "../lib/contracts.ts";
+import { parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
 import { actionSteps } from "../lib/workbenches.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
 const role = parseRole("dev", "probe");
+
+test("批量工作台摘要在边界转换为 Web 合同", () => {
+  assert.deepEqual(
+    parseWorkbenchListResponse({
+      ok: true,
+      command: "list",
+      data: {
+        workbenches: [
+          {
+            environment: "dev",
+            name: "probe",
+            id: "dev/probe",
+            status: "running",
+            running: true,
+            container_id: "client-1",
+            docker_state: "running",
+            error: null,
+          },
+        ],
+      },
+    }),
+    [
+      {
+        environment: "dev",
+        name: "probe",
+        id: "dev/probe",
+        status: "running",
+        running: true,
+        containerId: "client-1",
+        dockerState: "running",
+        error: null,
+      },
+    ],
+  );
+});
+
+test("批量工作台摘要拒绝矛盾的状态", () => {
+  assert.throws(
+    () => parseWorkbenchListResponse({
+      ok: true,
+      data: {
+        workbenches: [
+          {
+            environment: "dev",
+            name: "probe",
+            id: "dev/probe",
+            status: "stopped",
+            running: true,
+            container_id: null,
+            docker_state: null,
+            error: null,
+          },
+        ],
+      },
+    }),
+    /运行标记不一致/,
+  );
+});
 
 test("重建使用工作台的一等 rebuild 命令并固定 ref", () => {
   const plan = actionSteps(role, { action: "rebuild", ref: "feature/web" });

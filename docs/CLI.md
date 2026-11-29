@@ -63,7 +63,7 @@ workbenches/workbench dev/NAME preview > /tmp/beidou-preview.png
 workbenches/workbench dev/NAME close
 ```
 
-`list [live|dev]` 列出角色。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`close` 只回收所属客户端，不停止游戏服务器。
+`list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
@@ -344,7 +344,7 @@ workbenches/workbench dev/GUI_NAME close
 
 GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核验目标，服务端公告地址保持原样。Wine prefix 的宿主数据位于角色级 `/work/runtime/default/prefix`，并以独立 bind mount 映射到本次 `$CLIENT_ROOT/runtime/prefix`，因此旧提交镜像也能按原路径使用同一角色的持久前缀；运行日志和桥数据仍位于本次 `$CLIENT_ROOT/runtime/`，均需允许 `1000:1000` 读写。旧版运行布局会在所属客户端正常 `close`、下一次启动或 `workbenches/cleanup-runtime --apply` 时迁移最后一次登记的前缀；角色级稳定前缀是后续保留副本，更早的前缀随历史 `RUN_ID` 目录由清理入口显式回收，活动实例始终保留。硬件路径使用 `/dev/dri/renderD128`、`DISPLAY=:97` 的 `1920x1080x24` Xvfb 和窗口管理器、VirtualGL EGL；Wine 虚拟桌面提供原客户端所需显示模式。GUI 启动诊断日志写入本次运行目录。
 
-构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。Docker 部署的 [Web 控制台](../web/README.md) 以认证 API 调用同一宿主入口：画面轮询复用 `preview`，点击映射回 1920×1080 后调用现有 `click TARGET [Y] [--double]`。第一版不接受浏览器原始键盘、按键保持、剪贴板或 VNC 输入。
+构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。Docker 部署的 [Web 控制台](../web/README.md) 用认证 WebSocket 调用同一宿主 `remote` 入口，noVNC 的鼠标和键盘流在单次 `x11vnc -inetd` 与浏览器之间双向转发。该会话全程持有 `maple-input.lock`；活动 Lua、残留按键或另一个控制会话都会拒绝接管，断线后先释放键鼠再解锁。RFB 不监听容器 TCP 端口，剪贴板保持关闭。
 
 以下列出 GUI 的窗口操作：
 
@@ -357,13 +357,13 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
-| `shop read/buy/sell/close` | 普通商店读取与指定买卖；买卖由游戏线程原生请求提交，关店仍按实际 UI 收尾 |
+| `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `cashshop read` | 只读商城余额、页码、当前页商品索引及确认窗候选；购买输入尚未开放 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
 
 `cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
 
-`shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。购买请求绑定观察到的购买页签；页签变化、列表或商品不一致时拒绝发送。筛选页由原生映射表转换为发包索引，并再次核对原始商品和价格；旧桥缺少页签观察时拒绝购买，CLI 和桥需使用同一版本。该路径直接发送一次请求，不代替服务端结果核对。NPC 打开和 `shop close` 仍属于 GUI 窗口操作。
+`shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。自动出售装备时，`shop sell ITEM --slot SLOT --subject-fingerprint FP --dominator-slot NEGATIVE_SLOT --dominator-fingerprint FP` 三项身份门禁必须同时提供，且只允许正装备槽中的单件普通装备；Python 发布前和游戏线程发包前都重新核对待售内容与当前支配者，任一变化明确拒绝。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。购买请求绑定观察到的购买页签；页签变化、列表或商品不一致时拒绝发送。筛选页由原生映射表转换为发包索引，并再次核对原始商品和价格；旧桥缺少页签观察时拒绝购买，CLI 和桥需使用同一版本。该路径直接发送一次请求，不代替服务端结果核对。`shop open --npc-object-id OBJECT --npc-template-id TEMPLATE` 绑定当前场景中的精确 NPC 对象；Python 发布前要求唯一身份和 100 范围，游戏线程重验 scene、character、对象池、状态与 200 范围后调用原版 NPC 交互函数。`shop close` 绑定当前唯一普通商店窗口、token 与 NPC，在游戏线程调用原版关闭按钮处理函数并以后验窗口消失确认。两者与买卖串行，明确拒绝不调用；调用后结果未知时不得自动重放。自动商店生命周期不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
