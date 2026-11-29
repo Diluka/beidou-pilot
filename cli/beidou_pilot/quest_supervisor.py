@@ -75,7 +75,7 @@ QUEST_2132 = QuestDefinition(
         selector="新手法师的第一次修炼",
         confirmation_selector="我们开始修炼吧。",
     ),
-    turn_in=InteractionPlan(map_id=HANS_MAP, npc="1032001", selector="新手法师的第一次修炼"),
+    turn_in=InteractionPlan(map_id=HANS_MAP, npc="1032001", selector="新手法师的第一次修炼 (可完成)"),
 )
 COVERED_QUESTS = (QUEST_2132,)
 

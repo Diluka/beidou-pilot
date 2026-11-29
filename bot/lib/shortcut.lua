@@ -1,5 +1,5 @@
 local terrain = require("lib.terrain")
-local M = {catalog_version = 1}
+local M = {catalog_version = 2}
 
 -- 每个方向都必须由真实 GUI 单独验证；静态 pt/tm/tn 只用于精确匹配，不能推导激活语义。
 -- 2026-11-29，开发服 v1.12、原版地图资源 SHA-256
@@ -24,11 +24,25 @@ local verified = {
     },
 }
 
+-- 2026-11-30，魔法密林 jobin00 入口实测前，原生平台候选把上层树冠拆成两个连通分量。
+-- 仅在脚本门和两侧平台几何都精确匹配时补入一次 53px 垂直跳跃；执行器仍逐步确认起跳与落地。
+local verified_jumps = {
+    {
+        id = "v2:101000000:jobin00:upper-canopy",
+        map_id = 101000000,
+        portal = {index=26, name="jobin00", x=334, y=-3987, type=7,
+            target_map_id=999999999, target_name="", script="enterMagiclibrar"},
+        source = {x=-420, y=-3787, left=-508, right=1129},
+        target = {x=-420, y=-3840, left=-426, right=213},
+        rise = 53,
+    },
+}
+
 local function exact(portal, expected)
     return type(portal) == "table" and portal.index == expected.index and portal.name == expected.name
         and portal.x == expected.x and portal.y == expected.y and portal.type == expected.type
         and portal.target_map_id == expected.target_map_id and portal.target_name == expected.target_name
-        and portal.script == nil and portal.malformed == nil
+        and portal.script == expected.script and portal.malformed == nil
 end
 
 function M.candidates(graph, map_id, portals)
@@ -84,6 +98,37 @@ end
 function M.attach(graph, map_id, portals)
     if type(graph) ~= "table" then return nil, "graph_unavailable" end
     graph.shortcuts = M.candidates(graph, map_id, portals)
+    graph.verified_jumps, graph.verified_jumpups = {}, {}
+    if type(graph.candidates) ~= "table" or type(graph.candidates.jumpup) ~= "table"
+        or type(portals) ~= "table" then return graph.shortcuts end
+    for _, rule in ipairs(verified_jumps) do
+        if rule.map_id == map_id then
+            local matched, count
+            count = 0
+            for _, portal in ipairs(portals) do
+                if type(portal) == "table" and portal.index == rule.portal.index and portal.name == rule.portal.name then
+                    matched, count = portal, count + 1
+                end
+            end
+            if count == 1 and exact(matched, rule.portal) then
+                local tolerance = math.min(graph.model.stand_height, 20)
+                local from = terrain.platform_at(graph, rule.source.x, rule.source.y, tolerance)
+                local to = terrain.platform_at(graph, rule.target.x, rule.target.y, tolerance)
+                local source, target = from and graph.platforms[from], to and graph.platforms[to]
+                if source and target and from ~= to and source.left == rule.source.left
+                    and source.right == rule.source.right and target.left == rule.target.left
+                    and target.right == rule.target.right then
+                    local values = graph.verified_jumpups
+                    values[#values + 1] = from
+                    values[#values + 1] = to
+                    values[#values + 1] = rule.source.x
+                    values[#values + 1] = rule.target.x
+                    values[#values + 1] = rule.rise
+                    graph.verified_jumps[#graph.verified_jumps + 1] = rule.id
+                end
+            end
+        end
+    end
     return graph.shortcuts
 end
 

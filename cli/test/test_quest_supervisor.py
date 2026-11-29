@@ -223,6 +223,8 @@ class FakeCli:
             self.dialog_choices = (
                 ["我们开始修炼吧。"]
                 if self.quest_state == "not_in_client_records" and self.direct_accept_prompt
+                else ["新手法师的第一次修炼 (可完成)"]
+                if self.quest_state == "started"
                 else ["新手法师的第一次修炼"]
             )
             return response("talk", {"status": "opened"})
@@ -678,6 +680,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("已确认完成", message)
         self.assertEqual(2, fake.calls.count(["talk", "1032001"]))
         self.assertIn(["dialog", "select", "新手法师的第一次修炼"], fake.calls)
+        self.assertIn(["dialog", "select", "新手法师的第一次修炼 (可完成)"], fake.calls)
         self.assertIn(["dialog", "advance", "--accept", "--seconds", "10"], fake.calls)
         self.assertEqual(2, fake.calls.count(["dialog", "end"]))
         self.assertEqual(

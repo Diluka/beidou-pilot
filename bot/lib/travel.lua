@@ -188,7 +188,7 @@ function M.step(s, context, world)
                 end
             end
             if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress"
-                or reason == "downjump_unavailable" or reason == "timeout" and edge and edge.kind == "downjump")
+                or reason == "downjump_unavailable" or reason == "timeout")
                 and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"
                     or reason == "landing_mismatch" and platform_edge)
                 and type(edge.from) == "number" and type(edge.to) == "number"

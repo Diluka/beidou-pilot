@@ -372,8 +372,17 @@ function M.plan(graph, from_index, to_index, options)
     local adjacency, edges = {}, {}
     local edge_kinds = {"walk", "step", "jumpup", "drop", "rope"}
     local tuple_sizes = {walk = 5, step = 5, jumpup = 5, drop = 5, rope = 6}
+    local candidate_values = candidates
+    if type(graph.verified_jumpups) == "table" and #graph.verified_jumpups > 0 then
+        candidate_values = {}
+        for _, kind in ipairs(edge_kinds) do candidate_values[kind] = candidates[kind] end
+        local jumpups = {}
+        for _, value in ipairs(candidates.jumpup) do jumpups[#jumpups + 1] = value end
+        for _, value in ipairs(graph.verified_jumpups) do jumpups[#jumpups + 1] = value end
+        candidate_values.jumpup = jumpups
+    end
     for _, kind in ipairs(edge_kinds) do
-        local values, tuple_size = candidates[kind], tuple_sizes[kind]
+        local values, tuple_size = candidate_values[kind], tuple_sizes[kind]
         if type(values) == "table" then
             for offset = 1, #values, tuple_size do
                 local from, to = values[offset], values[offset + 1]
