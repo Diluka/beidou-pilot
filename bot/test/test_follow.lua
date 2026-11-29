@@ -295,6 +295,15 @@ local planned_before_landing = #planned_blocked
 at(301.7)
 assert(#planned_blocked == planned_before_landing + 1, "landing must resume follow planning")
 
+-- Unknown grounding and vertical velocity still permit bounded rope recovery.
+rope_case(100, 100, {velocity = {}})
+ctx.game.character.on_ground = nil
+at(320); at(320.2)
+assert(count_command("down") == 1 and ctx.state.follow_rope_exit,
+    "stationary unknown-ground observation near a rope must start descent")
+at(321.3); at(321.4); at(326.2)
+assert(ctx.state.bot.last_error == "follow_ground_timeout", "unknown-ground recovery must remain bounded")
+
 -- Descent progress extends the down phase, and an observable velocity signals detachment.
 rope_case(100, 100, {velocity = {}})
 at(350); at(350.2)
@@ -403,6 +412,53 @@ mark = #events
 tick(ctx)
 assert(#events == mark + 2 and events[#events].kind == "follow/move_failure")
 move_module.step, follow.update = real_step, real_update
+
+-- A running rope edge owns movement until it finishes, even when follow changes its mind.
+local real_stop, real_set_path = move_module.stop, move_module.set_path
+local step_calls, stop_calls, set_calls, plan_calls
+local next_action
+follow.update = function() return next_action end
+terrain.plan = function()
+    plan_calls = plan_calls + 1
+    return {{kind = "walk", from = 1, to = 4, x = 1, destination = 275}}
+end
+move_module.step = function() step_calls = step_calls + 1; return "running" end
+move_module.stop = function() stop_calls = stop_calls + 1 end
+move_module.set_path = function() set_calls = set_calls + 1; return true end
+for _, case in ipairs({
+    {kind = "rope_grab", airborne = true, protect = true},
+    {kind = "rope_climb", airborne = true, protect = true},
+    {kind = "rope_leave", airborne = true, protect = true},
+    {kind = "walk", airborne = true},
+    {kind = "rope_climb", airborne = false},
+}) do
+    for _, decision in ipairs({"move", "wait"}) do
+        ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+        ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 100, true
+        next_action = {kind = "wait", reason = "deadband"}
+        step_calls, stop_calls, set_calls, plan_calls = 0, 0, 0, 0
+        tick(ctx) -- Build the graph before installing an already-running mover.
+        local edge = {kind = case.kind, from = 1, to = 4, x = 1, destination = 275}
+        local mover = {status = "running", edges = {edge}, index = 1}
+        local target = {platform = 4, scene_generation = ctx.game.world.scene_generation, x = 100, y = 160}
+        ctx.state.mover, ctx.state.path_target = mover, target
+        ctx.game.character.on_ground = not case.airborne
+        next_action = decision == "move" and {kind = "move", x = 275, y = 160, stop_distance = 40}
+            or {kind = "wait", reason = "deadband"}
+        step_calls, stop_calls, set_calls, plan_calls = 0, 0, 0, 0
+        tick(ctx)
+        local label = case.kind .. "/" .. decision .. (case.airborne and "/air" or "/ground")
+        if case.protect then
+            assert(step_calls == 1 and stop_calls == 0 and set_calls == 0 and plan_calls == 0, label)
+            assert(ctx.state.mover == mover and ctx.state.path_target == target and not ctx.state.follow_rope_exit, label)
+        elseif decision == "wait" then
+            assert(stop_calls == 1 and step_calls == 0 and ctx.state.path_target == nil, label)
+        else
+            assert(plan_calls == 1 and set_calls == 1 and step_calls == 1, label)
+        end
+    end
+end
+move_module.step, move_module.stop, move_module.set_path, follow.update = real_step, real_stop, real_set_path, real_update
 terrain.plan, io_module.poll, io_module.publish, game = raw_plan, raw_poll, raw_publish, raw_game
 io_module.event = saved_event
 print("follow tests ok")

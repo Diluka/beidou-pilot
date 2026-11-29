@@ -737,6 +737,17 @@ local function main(context)
             -- A character already on a rope is not a valid grounded planner start.
             -- Do not disturb an edge that this mover itself is executing.
             local action, follow_error = follow.update(context, world)
+            local current_edge = memory.mover and memory.mover.edges
+                and memory.mover.edges[memory.mover.index or 1]
+            local rope_active = memory.mover and memory.mover.status == "running" and memory.path_target
+                and memory.path_target.scene_generation == generation and current_edge
+                and (current_edge.kind == "rope" or current_edge.kind == "rope_grab"
+                    or current_edge.kind == "rope_climb" or current_edge.kind == "rope_leave"
+                    or current_edge.kind == "rope_hop")
+                and (character.on_ground == false or memory.mover.on_rope == true)
+            -- Do not replace or stop a rope edge while attached or airborne.
+            -- Re-evaluate the moving target after the edge safely completes.
+            if rope_active then action, follow_error = nil, nil end
             if memory.follow_rope_exit and (not action or action.kind ~= "move") then
                 context.game.player.move(nil); context.game.player.skill(nil)
                 memory.follow_rope_exit = nil
@@ -746,8 +757,9 @@ local function main(context)
             local vertical = physics and physics.velocity and physics.velocity.y
             local unknown_falling = character.on_ground == nil and type(vertical) == "number"
                 and math.abs(vertical) > 10
+            local unknown_rope = character.on_ground == nil and physics and vertical == nil
             if action and action.kind == "move"
-                and (character.on_ground == false or unknown_falling) and not active then
+                and (character.on_ground == false or unknown_falling or unknown_rope) and not active then
                 local p = context.game.player
                 local exit = memory.follow_rope_exit
                 if not exit then
@@ -755,7 +767,7 @@ local function main(context)
                     local physics = context.game.character and context.game.character.physics
                     local velocity = physics and physics.velocity
                     local rope
-                    if character.on_ground == false and physics and (not velocity or velocity.y == nil) then
+                    if character.on_ground ~= true and physics and (not velocity or velocity.y == nil) then
                         for _, candidate in ipairs(memory.graph.ropes or {}) do
                             if math.abs(character.x - candidate.x) <= 10
                                 and character.y >= math.min(candidate.y1, candidate.y2)
