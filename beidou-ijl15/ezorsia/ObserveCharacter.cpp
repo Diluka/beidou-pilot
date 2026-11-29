@@ -147,7 +147,12 @@ Value Character() {
         // The CLI character domain and the bridge state publish the same cached
         // record; this domain never re-reads pose fields with another update id.
         const auto& physics = NativeMotion::CachedLocalPhysics();
-        if (user != 0 && physics.user == user) result["physics"] = physics.pose.Document();
+        if (user != 0 && physics.user == user) {
+            result["physics"] = physics.pose.Document();
+            if (motion.onGround == MapleControl::Fact::Unknown
+                && physics.pose.onGround != MapleControl::Fact::Unknown)
+                result["on_ground"] = physics.pose.onGround == MapleControl::Fact::True;
+        }
     }
     catch (const ReadError& error) { unavailable.Add(error.what()); }
     try {

@@ -915,6 +915,12 @@ MapleControl::State CaptureState(NativeContext& native) {
         state.character.velocity = std::move(motion.velocity);
         state.character.movement = std::move(motion.movement);
         state.onGround = motion.onGround;
+        // The grounding branch of Capture can be unreadable while the cached
+        // local physics pose still carries the same native fact; do not publish
+        // unknown when the validated pose already resolved it.
+        if (state.onGround == MapleControl::Fact::Unknown && physics.user == native.user
+            && physics.pose.onGround != MapleControl::Fact::Unknown)
+            state.onGround = physics.pose.onGround;
         state.actionIdle = CaptureNativeAction(native.user).idle;
     }
     if (state.mapKnown) {
