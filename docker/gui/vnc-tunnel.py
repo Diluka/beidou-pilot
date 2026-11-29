@@ -12,8 +12,10 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 
+DISPLAY_SOCKET = Path("/tmp/.X11-unix/X97")
 X11VNC_COMMAND = [
     "x11vnc",
     "-inetd",
@@ -67,31 +69,32 @@ def terminate(process: subprocess.Popen[bytes] | None) -> None:
 
 def release_pressed_keys() -> None:
     """用 XTEST 释放 X 服务器当前仍标记为按下的全部键。"""
-    display = None
+    if not DISPLAY_SOCKET.exists():
+        return
+    x11 = ctypes.CDLL("libX11.so.6")
+    xtst = ctypes.CDLL("libXtst.so.6")
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    x11.XQueryKeymap.restype = ctypes.c_int
+    x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    xtst.XTestFakeKeyEvent.restype = ctypes.c_int
+    display = x11.XOpenDisplay(os.environ.get("DISPLAY", ":97").encode())
+    if not display:
+        raise OSError("无法打开 X display")
     try:
-        x11 = ctypes.CDLL("libX11.so.6")
-        xtst = ctypes.CDLL("libXtst.so.6")
-        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-        x11.XOpenDisplay.restype = ctypes.c_void_p
-        x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        x11.XQueryKeymap.restype = ctypes.c_int
-        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-        display = x11.XOpenDisplay(os.environ.get("DISPLAY", ":97").encode())
-        if not display:
-            raise OSError("无法打开 X display")
         keymap = ctypes.create_string_buffer(32)
-        x11.XQueryKeymap(display, keymap)
+        if not x11.XQueryKeymap(display, keymap):
+            raise OSError("XQueryKeymap 失败")
         for keycode in range(8, 256):
             if keymap.raw[keycode >> 3] & (1 << (keycode & 7)):
-                xtst.XTestFakeKeyEvent(display, keycode, False, 0)
+                if not xtst.XTestFakeKeyEvent(display, keycode, False, 0):
+                    raise OSError(f"XTEST 未能释放 keycode {keycode}")
         x11.XSync(display, False)
-    except OSError as error:
-        print(f"vnc-tunnel: 未能确认释放键盘：{error}", file=sys.stderr)
     finally:
-        if display:
-            x11.XCloseDisplay(display)
+        x11.XCloseDisplay(display)
 
 
 def release_mouse_buttons() -> None:
@@ -106,8 +109,8 @@ def release_mouse_buttons() -> None:
         )
         if result.returncode:
             failed.append(button)
-    if failed:
-        print(f"vnc-tunnel: 未能确认释放鼠标按钮 {failed}。", file=sys.stderr)
+    if failed and DISPLAY_SOCKET.exists():
+        raise OSError(f"未能确认释放鼠标按钮 {failed}")
 
 
 def serve() -> int:
@@ -181,7 +184,6 @@ def serve() -> int:
                                 relay.shutdown(socket.SHUT_WR)
                             except OSError:
                                 pass
-                            release_input()
                             terminate(process)
                             try:
                                 process.wait(timeout=3)
@@ -236,7 +238,14 @@ def serve() -> int:
                     process.kill()
                     process.wait(timeout=3)
             if process is not None:
-                release_input()
+                while not input_released.is_set():
+                    try:
+                        release_input()
+                    except OSError as error:
+                        print(f"vnc-tunnel: 输入释放失败，保持锁定：{error}", file=sys.stderr)
+                        if terminated_by:
+                            break
+                        time.sleep(1)
             signal.signal(signal.SIGTERM, previous_handler)
 
 

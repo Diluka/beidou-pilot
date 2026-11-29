@@ -65,10 +65,31 @@ class VncTunnelStateTest(unittest.TestCase):
         x11.XSync = Mock()
         x11.XCloseDisplay = Mock()
         xtst.XTestFakeKeyEvent = Mock(return_value=1)
-        with patch.object(vnc_tunnel.ctypes, "CDLL", side_effect=[x11, xtst]):
+        display_socket = self.root / "X97"
+        display_socket.touch()
+        with patch.object(vnc_tunnel, "DISPLAY_SOCKET", display_socket), patch.object(
+            vnc_tunnel.ctypes, "CDLL", side_effect=[x11, xtst]
+        ):
             vnc_tunnel.release_pressed_keys()
         xtst.XTestFakeKeyEvent.assert_called_once_with(1, 50, False, 0)
         x11.XSync.assert_called_once_with(1, False)
+        x11.XCloseDisplay.assert_called_once_with(1)
+
+    def test_key_release_failure_is_not_reported_as_success(self) -> None:
+        x11 = type("FakeX11", (), {})()
+        xtst = type("FakeXtst", (), {})()
+        x11.XOpenDisplay = Mock(return_value=1)
+        x11.XQueryKeymap = Mock(side_effect=lambda _display, keymap: keymap.__setitem__(6, b"\x04") or 1)
+        x11.XSync = Mock()
+        x11.XCloseDisplay = Mock()
+        xtst.XTestFakeKeyEvent = Mock(return_value=0)
+        display_socket = self.root / "X97"
+        display_socket.touch()
+        with patch.object(vnc_tunnel, "DISPLAY_SOCKET", display_socket), patch.object(
+            vnc_tunnel.ctypes, "CDLL", side_effect=[x11, xtst]
+        ):
+            with self.assertRaisesRegex(OSError, "keycode 50"):
+                vnc_tunnel.release_pressed_keys()
         x11.XCloseDisplay.assert_called_once_with(1)
 
 
@@ -89,6 +110,7 @@ class VncTunnelProcessTest(unittest.TestCase):
         self.bin.mkdir()
         self.arguments = self.root / "x11vnc-arguments.json"
         self.mouse = self.root / "mouse.jsonl"
+        self.x11vnc_pid = self.root / "x11vnc.pid"
         self.write_executable("x11vnc", """#!/usr/bin/env python3
 import json
 import os
@@ -97,6 +119,7 @@ import sys
 import time
 from pathlib import Path
 Path(os.environ["X11VNC_ARGUMENTS"]).write_text(json.dumps(sys.argv[1:]))
+Path(os.environ["X11VNC_PID_FILE"]).write_text(str(os.getpid()))
 sys.stdout.buffer.write(b"RFB 003.008\\n")
 sys.stdout.buffer.flush()
 if os.environ.get("X11VNC_IGNORE_TERM"):
@@ -113,6 +136,13 @@ import json
 import os
 import sys
 from pathlib import Path
+pid = int(Path(os.environ["X11VNC_PID_FILE"]).read_text())
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise SystemExit("x11vnc was still alive during input release")
 with Path(os.environ["MOUSE_LOG"]).open("a") as output:
     output.write(json.dumps(sys.argv[1:]) + "\\n")
 print("must-not-enter-rfb-stdout")
@@ -130,6 +160,7 @@ print("must-not-enter-rfb-stdout")
             "RUN_ID": "current-run",
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "X11VNC_ARGUMENTS": str(self.arguments),
+            "X11VNC_PID_FILE": str(self.x11vnc_pid),
             "MOUSE_LOG": str(self.mouse),
             **environment_changes,
         }
