@@ -238,7 +238,7 @@ local function main(context) ... end
 /work/bot/metrics.json            独立指标模块输出；主包未接线
 ```
 
-`tools/botctl plan dev/NAME --hunt-map 20000` 从运行客户端的当前场景取起点，调用 `bot_route.py` 生成默认航线并更新计划；失败保留旧文件。重规划改变 `plan_revision`，允许同目标路线失败后再次尝试。idle/hunt 模式在目标图外使用匹配当前地图和目标的路线，缺失或不匹配时等待，不在错误地图狩猎。普通门户图不覆盖船、出租车等脚本交通。固定出租车目前只有停手后的外部 CLI 精确事务，不是 bot typed leg；完成后须重新规划并重启脚本。
+`tools/botctl plan dev/NAME --hunt-map 20000` 从运行客户端的当前场景取起点，调用 `bot_route.py` 生成默认航线并更新计划；失败保留旧文件。重规划改变 `plan_revision`，允许同目标路线失败后再次尝试。idle/hunt 模式在目标图外使用匹配当前地图和目标的路线，缺失或不匹配时等待，不在错误地图狩猎。普通门户图不覆盖船、出租车等脚本交通。固定出租车只有停手后的外部 CLI 精确事务，不是 bot typed leg；定时船也由 `ship ticket/board/await ellinia-orbis` 外部事务分阶段完成。检票成功后的内置受信 guard 只负责在真实甲板进入安全船舱并等待目标站，不把航程写入普通路线或开放给 bot 调度；事务完成后须重新规划并重启普通脚本。
 
 发送者先写临时文件再发布到空槽；单一发送者避免槽位竞争。脚本用 rename 领取槽位。目标已存在时 Windows 的 rename 不覆盖；状态写入先尝试 rename，失败且目标存在时移除旧目标再重试，记录事件，不能保证全程原子可见。
 

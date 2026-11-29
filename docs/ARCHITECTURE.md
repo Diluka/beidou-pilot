@@ -98,6 +98,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 用药与食品 | tick Lua `player.use_item` 持续用药意图；原版 GUI 其他已支持物品按各自路径 |
 | 已验证回城卷轴 | tick Lua `player.return_scroll` 一次性原生事务；当前仅开放 `100030000 + 2030004 → 100000000` 精确白名单，bot 还要求相对普通门户路线至少节省1次跨图，按新场景与目标地图确认，库存差只作支持证据，不进入恢复品重复节奏 |
 | 已验证固定出租车 | 停手后的 GUI CLI 一次性事务；当前仅开放 `taxi fixed henesys-ellinia`，绑定源图、NPC、完整菜单、link、确认正文、固定费用和目标图，并用持久 fence 阻止未知结果重放；尚无 tick Lua 或 bot 混合路线接口 |
+| 已验证定时船 | 外部 GUI CLI 分阶段事务；当前仅开放 `ship ticket/board/await ellinia-orbis`，分别绑定售票与检票确认、票据/金币/换图结果，并用长时 fence 阻止未知结果重放；登船后启动策略专用受信 guard，在危险甲板立即进入安全船舱并观察到站，航程不进入普通门户图或 bot 混合路线 |
 | 自定义移动、战斗与交互脚本 | 由用户 tick Lua 按场景能力组合动作 |
 | 原始按键 | 原版扩展 |
 | 按 ID 技能与方向同窗保持 | tick Lua `player.skill` 持续意图；原生规则决定实际施放 |
