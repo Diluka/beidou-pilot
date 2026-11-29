@@ -216,8 +216,26 @@ class ScheduledShipTest(unittest.TestCase):
                 POLICY.deck_map,
                 POLICY.cabin_map,
                 POLICY.target_map,
+                POLICY.cabin_portal_name,
+                POLICY.cabin_portal_target_name,
+                POLICY.cabin_portal_x,
+                POLICY.cabin_portal_y,
             ),
-            (101000300, 1032007, 1032008, 4031045, 5000, 101000301, 200090010, 200090011, 200000100),
+            (
+                101000300,
+                1032007,
+                1032008,
+                4031045,
+                5000,
+                101000301,
+                200090010,
+                200090011,
+                200000100,
+                "in00",
+                "st01",
+                -2,
+                164,
+            ),
         )
 
     def test_status_reports_idle_and_persisted_pending_state(self):

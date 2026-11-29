@@ -32,6 +32,8 @@ class ScheduledShipPolicy:
     waiting_map: int
     deck_map: int
     cabin_map: int
+    cabin_portal_name: str
+    cabin_portal_target_name: str
     cabin_portal_x: int
     cabin_portal_y: int
 
@@ -55,6 +57,8 @@ POLICIES = {
         waiting_map=101000301,
         deck_map=200090010,
         cabin_map=200090011,
+        cabin_portal_name="in00",
+        cabin_portal_target_name="st01",
         cabin_portal_x=-2,
         cabin_portal_y=164,
     )
@@ -304,6 +308,8 @@ def _start_guard(
                     "deck_map": policy.deck_map,
                     "cabin_map": policy.cabin_map,
                     "target_map": policy.target_map,
+                    "portal_name": policy.cabin_portal_name,
+                    "portal_target_name": policy.cabin_portal_target_name,
                     "portal_x": policy.cabin_portal_x,
                     "portal_y": policy.cabin_portal_y,
                     "balrog_id": 8150000,

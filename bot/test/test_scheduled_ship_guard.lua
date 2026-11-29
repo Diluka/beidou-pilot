@@ -64,6 +64,8 @@ local function make_context()
             deck_map = 200090010,
             cabin_map = 200090011,
             target_map = 200000100,
+            portal_name = "in00",
+            portal_target_name = "st01",
             portal_x = -2,
             portal_y = 164,
             balrog_id = 8150000,
@@ -72,7 +74,19 @@ local function make_context()
             instance_id = "test-instance",
             map_id = 200090010,
             scene_generation = 4,
-            terrain = {status = "available", navigation = {}},
+            terrain = {
+                status = "available",
+                navigation = {},
+                portals = {{
+                    index = 4,
+                    name = "in00",
+                    x = -2,
+                    y = 164,
+                    type = 1,
+                    target_map_id = 200090011,
+                    target_name = "st01",
+                }},
+            },
         },
         game = {
             character = {
@@ -80,7 +94,7 @@ local function make_context()
                 x = -14,
                 y = -50,
                 on_ground = true,
-                physics = {on_ground = true},
+                physics = {on_ground = true, velocity = {x = 0, y = 0}},
                 movement = {max_speed = 125, max_jump_height = 77},
             },
             scene = {monsters = {}},
@@ -138,7 +152,25 @@ assert(context.moves[#context.moves] == "stop")
 step_mode = "done"
 context.tick.time = 5
 assert(guard(context) == nil)
-assert(context.state.portal_phase == "settle")
+assert(context.state.portal_phase == "align")
+context.game.character.x = 10
+context.game.character.y = 164
+context.game.character.physics.velocity.x = -43
+context.tick.time = 6
+assert(guard(context) == nil)
+assert(context.moves[#context.moves] == "left")
+context.game.character.x = 0
+context.tick.time = 6.1
+assert(guard(context) == nil)
+assert(context.moves[#context.moves] == "neutral")
+context.game.character.physics.velocity.x = 0
+context.tick.time = 6.2
+assert(guard(context) == nil)
+assert(context.moves[#context.moves] == "stop")
+context.tick.time = 6.5
+assert(guard(context) == nil)
+assert(context.moves[#context.moves] == "up")
+assert(context.state.portal_phase == "release")
 
 context = make_context()
 start_fallback(context)
@@ -196,8 +228,19 @@ context = make_context()
 context.state = {
     generation = 4,
     graph = graph,
+    portal_phase = "align",
+    portal_started = 1,
+}
+context.scene.terrain.portals[1].target_name = "wrong"
+context.tick.time = 2
+assert_error(context, "ship_cabin_portal_mismatch")
+
+context = make_context()
+context.state = {
+    generation = 4,
+    graph = graph,
     mover = {},
-    portal_phase = "settle",
+    portal_phase = "align",
     portal_started = 1,
 }
 context.scene.scene_generation = 5

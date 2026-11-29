@@ -49,7 +49,7 @@ local function main(context)
             state.stopped_generation = generation
         end
         state.generation, state.graph, state.mover = generation, nil, nil
-        state.portal_phase, state.portal_started, state.replans = nil, nil, 0
+        state.portal_phase, state.portal_started, state.portal_stable_started, state.replans = nil, nil, nil, 0
         state.edge_fallback, state.edge_fallback_started = nil, nil
         return
     end
@@ -72,16 +72,61 @@ local function main(context)
     if state.generation ~= generation then
         context.game.player.stop()
         state.generation, state.graph, state.mover, state.replans = generation, nil, nil, 0
-        state.portal_phase, state.portal_started = nil, nil
+        state.portal_phase, state.portal_started, state.portal_stable_started = nil, nil, nil
         state.edge_fallback, state.edge_fallback_started = nil, nil
     end
     if state.portal_phase then
         local player = context.game.player
-        if state.portal_phase == "settle" then
+        if state.portal_phase == "align" then
+            local terrain_scene = scene.terrain
+            local portals = type(terrain_scene) == "table" and terrain_scene.portals or nil
+            if type(portals) ~= "table" then return fail(context, "ship_cabin_portal_unknown") end
+            local matches = 0
+            for _, portal in ipairs(portals) do
+                if type(portal) == "table" and portal.name == options.portal_name then
+                    matches = matches + 1
+                    if portal.malformed == true or portal.x ~= options.portal_x or portal.y ~= options.portal_y
+                        or portal.type ~= 1 or portal.target_map_id ~= options.cabin_map
+                        or portal.target_name ~= options.portal_target_name or portal.script ~= nil then
+                        return fail(context, "ship_cabin_portal_mismatch")
+                    end
+                end
+            end
+            if matches ~= 1 then return fail(context, "ship_cabin_portal_mismatch") end
+            local physics = character.physics
+            local velocity = type(physics) == "table" and physics.velocity or nil
+            local on_ground = character.on_ground
+            if on_ground == nil and type(physics) == "table" then on_ground = physics.on_ground end
+            if type(character.x) ~= "number" or type(character.y) ~= "number" or on_ground ~= true
+                or type(velocity) ~= "table" or type(velocity.x) ~= "number" then
+                return fail(context, "ship_cabin_portal_observation_unknown")
+            end
+            if context.tick.time - state.portal_started > 10 then
+                return fail(context, "ship_cabin_portal_align_timeout")
+            end
+            if math.abs(character.y - options.portal_y) > 40 then
+                return fail(context, "ship_cabin_portal_platform_mismatch")
+            end
+            if math.abs(character.x - options.portal_x) > 6 then
+                state.portal_stable_started = nil
+                if not player.move(character.x < options.portal_x and "right" or "left") then
+                    return fail(context, "ship_cabin_portal_unsupported")
+                end
+                return
+            end
+            if math.abs(velocity.x) > 1 then
+                state.portal_stable_started = nil
+                if not player.move(nil) then return fail(context, "ship_cabin_portal_unsupported") end
+                return
+            end
             player.stop()
-            if context.tick.time - state.portal_started < 0.15 then return end
+            if not state.portal_stable_started then
+                state.portal_stable_started = context.tick.time
+                return
+            end
+            if context.tick.time - state.portal_stable_started < 0.2 then return end
             if not player.move("up") then return fail(context, "ship_cabin_portal_unsupported") end
-            state.portal_phase, state.portal_started = "release", context.tick.time
+            state.portal_phase, state.portal_started, state.portal_stable_started = "release", context.tick.time, nil
             return
         end
         if state.portal_phase == "release" then
@@ -217,7 +262,7 @@ local function main(context)
     end
     if status == "done" then
         state.mover = nil
-        state.portal_phase, state.portal_started = "settle", context.tick.time
+        state.portal_phase, state.portal_started, state.portal_stable_started = "align", context.tick.time, nil
         context.game.player.stop()
     end
 end
