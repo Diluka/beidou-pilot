@@ -18,7 +18,7 @@ local function properties(fingerprint, object_ref, overrides)
         object_ref = object_ref,
         instance_fingerprint = fingerprint,
         ordinary = true,
-        body_slots = {-11},
+        body_slots = {-11.0},
         remaining_upgrade_slots = 7,
         upgrade_count = 0,
         attack_speed = 5,
@@ -60,6 +60,7 @@ local function context(items, equipped, spawns)
                 items = items, equipped = equipped},
             player = {
                 equip = function(object_ref, destination)
+                    assert(math.type(destination) == "integer", "native equip requires an integer destination slot")
                     calls.equip = calls.equip + 1
                     calls.object_ref, calls.destination = object_ref, destination
                     return true, "equip_dispatched"

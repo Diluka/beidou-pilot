@@ -67,7 +67,8 @@ local function normalize_item(raw)
     item.fingerprint = type(equipment.instance_fingerprint) == "string"
         and equipment.instance_fingerprint ~= "" and equipment.instance_fingerprint or nil
     item.ordinary = equipment.ordinary
-    item.destination_slot = dense_singleton(equipment.body_slots)
+    local destination_slot = dense_singleton(equipment.body_slots)
+    item.destination_slot = destination_slot and math.tointeger(destination_slot) or nil
     item.remaining_upgrade_slots = equipment.remaining_upgrade_slots
     item.upgrade_count = equipment.upgrade_count
     item.attack_speed = equipment.attack_speed
