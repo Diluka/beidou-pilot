@@ -153,8 +153,7 @@ local function main(context)
     annotate_platforms(state.graph, world)
     if not world.character.platform then
         if state.mover and state.mover.status == "running" then
-            local status, reason = move.step(state.mover, context, world)
-            if status == "failed" then return finish(context, state, "failed", reason or "movement_failed") end
+            hunt.step(context, world, state.graph, state.mover)
             return nil
         end
         return finish(context, state, "failed", "player_platform_unknown")
