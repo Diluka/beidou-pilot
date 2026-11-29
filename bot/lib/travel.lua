@@ -27,7 +27,7 @@ end
 function M.stop(s, context)
     context.game.player.stop()
     s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
-    s.rope_portal, s.rope_portal_armed = nil, nil
+    s.rope_portal, s.rope_portal_armed, s.pending_rope_retry, s.retry_platform = nil, nil, nil, nil
 end
 
 -- Route state is owned by the caller and persists across ticks.
@@ -102,6 +102,17 @@ function M.step(s, context, world)
         if not graph then return retry(reason or "terrain_unavailable") end
         s.graph, s.mover, s.generation = graph, move.new(graph), world.scene_generation
     end
+    if s.pending_rope_retry then
+        p.stop()
+        local c = world.character
+        local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
+        if actual then
+            s.retry_platform, s.pending_rope_retry = actual, nil
+            return retry("rope_source_mismatch")
+        end
+        if now - s.pending_rope_retry >= 3 then s.pending_rope_retry = nil; return fail("rope_replan_not_grounded") end
+        return "running"
+    end
     -- 已规划的跳跃、下落和攀绳途中可能不命中任何平台；继续由移动器完成该边。
     if s.path then
         local edge = s.mover.edges[s.mover.index]
@@ -114,7 +125,21 @@ function M.step(s, context, world)
             s.rope_portal_armed = true
         end
         local status, reason = move.step(s.mover, context, world)
-        if status == "failed" then return fail(reason or "move_failed") end
+        if status == "failed" then
+            if reason == "rope_source_mismatch" and c.on_ground == false then
+                p.stop(); s.pending_rope_retry = now; return "running"
+            end
+            if (reason == "rope_source_mismatch" or reason == "rope_grab_failed") and c.on_ground == true then
+                local actual = terrain.platform_at(s.graph, c.x, c.y, 20)
+                if actual then
+                    s.retry_platform = actual
+                    context.game.log(string.format("rope replan reason=%s from=%s actual=%s to=%s",
+                        reason, tostring(edge and edge.from), tostring(actual), tostring(edge and edge.to)))
+                    return retry(reason)
+                end
+            end
+            return fail(reason or "move_failed")
+        end
         if status == "done" then
             s.path = nil
             if s.rope_portal then
@@ -130,7 +155,9 @@ function M.step(s, context, world)
         return "running"
     end
     local c = world.character
-    local platform = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
+    local platform = terrain.platform_at(s.graph, c.x, c.y, s.retry_platform and 20 or s.graph.model.stand_height)
+    if s.retry_platform and platform ~= s.retry_platform then return fail("rope_replan_position_changed") end
+    s.retry_platform = nil
     local target = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height)
     if not target then
         local matched
