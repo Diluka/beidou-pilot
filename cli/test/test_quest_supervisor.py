@@ -290,6 +290,19 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\n", quest_conf)
         self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
 
+    def test_route_and_quest_config_share_the_stable_mailbox_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            client_root = root / "runtime/default/run-id"
+            quest_root = root / "bot/quest"
+            fake = FakeCli(progress="003", hunt_progress="008")
+            supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root)
+            supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
+            self.assertTrue((root / "bot/route.json").is_file())
+            self.assertTrue((root / "bot/quest.conf").is_file())
+            self.assertFalse((client_root / "bot/route.json").exists())
+            self.assertFalse((client_root / "bot/quest.conf").exists())
+
     def test_unconfirmed_release_fences_request_and_never_navigates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

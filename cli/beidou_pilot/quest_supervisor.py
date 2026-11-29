@@ -173,6 +173,7 @@ class QuestSupervisor:
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
         self.root = quest_root or (Path(configured) if configured else client_root / "bot/quest")
         self.root.mkdir(parents=True, exist_ok=True)
+        self.bot_root = self.root.parent
         self.fences = self.root / "fences"
         self.runner = runner
         self.active: set[Path] = set()
@@ -449,7 +450,7 @@ class QuestSupervisor:
             waypoints.append({"map": leg["from"], "portal": leg["portal"], "x": x, "y": y})
         if start != goal and not waypoints:
             raise SupervisorError("任务路线为空，未开始移动。")
-        path = self.client_root / "bot/route.json"
+        path = self.bot_root / "route.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(
@@ -476,7 +477,7 @@ class QuestSupervisor:
             raise SupervisorError("导航结束但未到任务地图，已停下。")
 
     def _write_quest_conf(self, quest: QuestDefinition) -> None:
-        path = self.client_root / "bot/quest.conf"
+        path = self.bot_root / "quest.conf"
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(
