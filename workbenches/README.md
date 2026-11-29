@@ -41,10 +41,14 @@ private/workbenches/                 # 整体忽略，不进镜像
 workbenches/workbench list                  # 或 list live / list dev
 workbenches/workbench dev/movement-probe notes
 workbenches/workbench dev/movement-probe plan   # 核对目标，不启动客户端
-workbenches/workbench dev/movement-probe open
+workbenches/workbench dev/movement-probe open --ref main
 workbenches/workbench dev/movement-probe snapshot
 workbenches/workbench dev/movement-probe script describe observe.lua
 workbenches/workbench dev/movement-probe script run observe.lua --seconds 10
+workbenches/workbench dev/movement-probe build --ref COMMIT
+workbenches/workbench dev/movement-probe rebuild --ref main
+workbenches/workbench dev/movement-probe logs --tail 200
+workbenches/workbench dev/movement-probe preview > /tmp/beidou-preview.png
 workbenches/workbench dev/movement-probe close   # 只关闭所属客户端
 workbenches/cleanup-runtime                       # 预览全部分区的已退出运行历史
 workbenches/cleanup-runtime --apply dev           # 删除开发角色历史，保留活动实例
@@ -52,7 +56,9 @@ workbenches/cleanup-runtime --apply dev           # 删除开发角色历史，�
 
 `cleanup-runtime` 默认只预览，也可限定 `live`、`dev` 或单个 `live/NAME`、`dev/NAME`；只有 `--apply` 才删除。脚本与启动器使用相同生命周期锁，活动客户端目录始终保留。旧布局最后一次运行中的 Wine 前缀会在正常关闭、下一次启动或清理时迁移到角色的 `runtime/default/prefix/`；清理入口随后删除已退出的 `RUN_ID` 目录。角色级稳定前缀或 `host.json` 登记的最后一次运行是保留副本；更早的前缀随历史目录删除。多份旧前缀无法由运行登记确定最新副本时，脚本中止而不删除。
 
-角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。镜像里的示例须显式指定容器绝对路径。`open` 不会自动运行脚本。
+角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。镜像里的示例须显式指定容器绝对路径。`open` 不会自动运行脚本。`build/open --ref REF` 只覆盖本次准备或新建，不写回 `workbench.json`；运行中实例拒绝用 `open --ref` 偷换版本。`rebuild --ref REF` 默认使用 `main`，先按不可变提交准备镜像，准备成功后才正常关闭旧实例并新建；本地 ref 不会自动 fetch。`logs` 读取当前容器或最近一次归档日志，`preview` 从 `DISPLAY=:97` 输出一张缩放后的 PNG，不保存截图文件也不发送输入。
+
+Docker 部署的浏览器入口见 [Web 工作台控制台](../web/README.md)。它仍调用本脚本和 `tools/botctl`，不会把 Docker socket、账号文件或角色路径直接交给浏览器。
 
 ## 半常驻开发服
 

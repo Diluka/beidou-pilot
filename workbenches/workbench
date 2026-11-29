@@ -9,12 +9,15 @@ usage() {
       workbenches/workbench list [live|dev]
       workbenches/workbench server dev up|status|stop|cli [参数]
 
-  build            从 main 或 workbench.json.ref 构建/复用镜像
+  build [--ref REF] 从 main、workbench.json.ref 或本次 REF 构建/复用镜像
+  rebuild [--ref REF] 先准备本次 REF（默认 main），成功后重建实例
   plan             只读核对服务器，不构建或启动
-  open             创建实例并确认入图；已有实例沿用原版本
+  open [--ref REF] 创建实例并确认入图；已有实例沿用原版本
   login            无 CID 账号登录；须先认领并核验账号在线状态
   character create 显式提交完整建角参数至运行中的实例
   status           查询本工作台，省略命令时默认执行
+  logs [--tail N]  读取当前容器或最近一次归档日志
+  preview          输出当前 960×540 PNG 桌面预览，不保存文件
   close            正常关闭并核对所属容器退出
   resources-check  用 GUI 镜像离线检查原版 Data/IMG，不登录
   notes            读取本工作台 README、PLAN/STATE、HANDOFF 和脚本说明
@@ -24,7 +27,8 @@ usage() {
 
 目录内维护 account.json、可选 workbench.json、计划、脚本与运行数据。
 workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
-默认 main、90秒。客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
+默认 main、90秒；build/open 的 --ref 只覆盖本次新建或准备，不写回配置。
+客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
 cache_dir 为角色目录内的宿主绝对路径，默认 <workbench>/cache；容器内固定为 /cache。
 两区只读取主检出 private/workbenches/config 下对应的服务器配置与共享资源路径。
 开发服 stop 不清库；角色工作台 close 不停止服务器。脚本相对当前角色的 scripts/。
@@ -32,7 +36,7 @@ EOF
 }
 
 fail() {
-    if [ "${command-}" = build ] && [ -n "${build_stage-}" ]; then
+    if [ "${preparing_build-0}" = 1 ] && [ -n "${build_stage-}" ]; then
         build_error_code=$1
         build_error_message=$2
     else
@@ -42,14 +46,14 @@ fail() {
 }
 
 begin_preparation_stage() {
-    if [ "$command" = build ]; then
+    if [ "$command" = build ] || [ "$command" = rebuild ]; then
         build_stage=$1
         build_stage_started=$EPOCHREALTIME
     fi
 }
 
 complete_preparation_stage() {
-    if [ "$command" = build ]; then
+    if [ "$command" = build ] || [ "$command" = rebuild ]; then
         preparation=$(jq -nc --argjson completed "$preparation" --arg stage "$build_stage" \
             --arg outcome "$1" --argjson details "$2" --argjson started "$build_stage_started" --argjson ended "$EPOCHREALTIME" \
             '$completed + {($stage):($details + {outcome:$outcome,duration_ms:(($ended-$started)*1000|floor)})}')
@@ -59,7 +63,7 @@ complete_preparation_stage() {
 if [ "$#" -eq 0 ] || [ "$1" = --help ] || [ "$1" = -h ]; then usage; exit 0; fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 repository=$(git -C "$here" rev-parse --show-toplevel)
-main_root=$(git -C "$repository" worktree list --porcelain | sed -n 's/^worktree //p' | head -n1)
+main_root=$(git -C "$repository" worktree list --porcelain | awk '/^worktree / && !seen {sub(/^worktree /, ""); print; seen=1}')
 private_root="$main_root/private/workbenches"
 config_root="$private_root/config"
 
@@ -166,16 +170,47 @@ for role_path in account.json runtime/default runtime/default/prefix scripts; do
 done
 command=${1:-status}
 if [ "$#" -gt 0 ]; then shift; fi
-if [ "$command" = build ]; then
+source_ref_override=
+log_lines=200
+if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; then
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --ref)
+                [ "$#" -ge 2 ] || fail usage '--ref 需要本地分支、标签或提交。'
+                [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] &&
+                    [[ "$2" != *..* && "$2" != *//* && "$2" != */ && "$2" != *. && "$2" != *.lock ]] ||
+                    fail usage '--ref 只接受本地分支、标签或十六进制提交。'
+                source_ref_override=$2
+                shift 2
+                ;;
+            *) fail usage "$command 仅接受 --ref REF。" ;;
+        esac
+    done
+elif [ "$command" = logs ]; then
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --tail)
+                [ "$#" -ge 2 ] || fail usage '--tail 需要 1 至 2000 的整数。'
+                [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 2000 ] ||
+                    fail usage '--tail 需要 1 至 2000 的整数。'
+                log_lines=$2
+                shift 2
+                ;;
+            *) fail usage 'logs 仅接受 --tail N。' ;;
+        esac
+    done
+fi
+if [ "$command" = build ] || [ "$command" = rebuild ]; then
     preparation='{}'
     current_instance=null
+    preparing_build=1
     begin_preparation_stage setup
     trap 'build_result=$?; if [ "$build_result" -ne 0 ]; then
-        jq -nc --arg code "${build_error_code:-build_command_failed}" \
+        jq -nc --arg command "$command" --arg code "${build_error_code:-build_command_failed}" \
             --arg message "${build_error_message:-准备命令失败，原始诊断见标准错误。}" \
             --arg stage "$build_stage" --argjson started "$build_stage_started" --argjson ended "$EPOCHREALTIME" \
             --argjson result "$build_result" --argjson preparation "$preparation" --argjson current "$current_instance" \
-            "{ok:false,command:\"build\",error:{code:\$code,message:\$message,stage:\$stage,exit_code:\$result,
+            "{ok:false,command:\$command,error:{code:\$code,message:\$message,stage:\$stage,exit_code:\$result,
             duration_ms:((\$ended-\$started)*1000|floor)},data:{preparation:\$preparation,current_instance:\$current}}"
     fi' EXIT
 fi
@@ -196,7 +231,7 @@ fi
 case "$command" in
     --help|-h) usage; exit 0 ;;
     -*) fail usage '配置从 workbench.json 读取，不接收宿主配置参数。' ;;
-    build|plan|open|resources-check|close|notes)
+    build|rebuild|plan|open|resources-check|close|notes|logs|preview)
         [ "$#" -eq 0 ] || fail usage '宿主命令的配置从工作目录读取，不接收额外参数。' ;;
 esac
 if [ "$command" = notes ]; then
@@ -331,10 +366,25 @@ wait_runtime() {
 }
 
 locate
-if [ "$command" = build ] && [ -n "$id" ]; then
+if { [ "$command" = build ] || [ "$command" = rebuild ]; } && [ -n "$id" ]; then
     current_instance=$(jq -c '{container_id:.Id,image:.Image,running:.State.Running,
         run_id:(.Config.Env | map(select(startswith("RUN_ID=")) | ltrimstr("RUN_ID=")) | first),
         source_revision:.Config.Labels["org.opencontainers.image.revision"],native_inputs_match:null}' <<<"$inspect")
+fi
+if [ "$command" = logs ]; then
+    if "$running"; then
+        exec docker logs --tail "$log_lines" "$id"
+    fi
+    [ -f "$state/container.log" ] || fail logs_unavailable '当前工作台没有可读取的容器日志。'
+    exec tail -n "$log_lines" "$state/container.log"
+fi
+if [ "$command" = preview ]; then
+    "$running" || fail client_not_running '该工作台实例没有运行中的客户端。'
+    exec docker exec --user 1000:1000 --env DISPLAY=:97 "$id" /bin/bash -lc \
+        'set -o pipefail; import -silent -window root png:- | convert png:- -resize 960x540 png:-'
+fi
+if [ "$command" = open ] && "$running" && [ -n "$source_ref_override" ]; then
+    fail ref_requires_new_instance '运行中的实例沿用原版本；请先 close，再用 --ref 新建。'
 fi
 case "$command" in
     close)
@@ -367,7 +417,7 @@ case "$command" in
         exec_cli status "$@"
         exit $?
         ;;
-    build|plan|resources-check|open|login) ;;
+    build|rebuild|plan|resources-check|open|login) ;;
     character)
         if ! "$running"; then
             if [ "${1-}" = result ]; then
@@ -432,6 +482,8 @@ if [ -f "$workbench/server.json" ] || [ -f "$workbench/resources.json" ]; then
 fi
 backend=beidou
 source_ref=$(jq -r '.ref // "main"' <<<"$settings")
+if [ "$command" = rebuild ] && [ -z "$source_ref_override" ]; then source_ref=main; fi
+if [ -n "$source_ref_override" ]; then source_ref=$source_ref_override; fi
 timeout=$(jq -r '.timeout // 90' <<<"$settings")
 if [ "$command" = login ] && "$running"; then
     [ "$accept_terms" = 0 ] && [ -z "$female" ] || fail login_options_require_start '登录选项仅用于新启动；运行中实例不会重新应用。'
@@ -463,7 +515,7 @@ if [ "$command" != build ] && [ "$command" != resources-check ]; then
 fi
 
 begin_preparation_stage context
-revision=$(git -C "$repository" rev-parse --verify "$source_ref^{commit}")
+revision=$(git -C "$repository" rev-parse --verify --end-of-options "$source_ref^{commit}")
 image_tag="local/beidou-pilot-beidou:$revision"
 context="$main_root/tmp/client-images/$revision"
 native_paths=(beidou-ijl15/ezorsia beidou-ijl15/ezorsia.sln beidou-ijl15/tools/build-agent-bridge.ps1
@@ -485,7 +537,7 @@ build_image() {
         done < <(jq -r '.[] | "\(.commit) \(.path)"' <<<"$submodules")
         touch "$context/.complete"
     fi
-    if [ "$command" = build ]; then
+    if [ "$command" = build ] || [ "$command" = rebuild ]; then
         source_tree=$(git -C "$repository" rev-parse "$revision^{tree}")
         if [ -n "$id" ] && [ "$(jq -r '.Config.Labels["beidou.backend"]' <<<"$inspect")" = beidou ]; then
             instance_revision=$(jq -r .source_revision <<<"$current_instance")
@@ -510,7 +562,7 @@ build_image() {
             fail image_identity_changed '版本标签的实际镜像身份不符。'
         image=$(docker image inspect "$image_tag" --format '{{.Id}}')
         complete_preparation_stage reused "$(jq -nc --arg tag "$image_tag" --arg image "$image" '{tag:$tag,image:$image}')"
-        if [ "$command" = build ]; then
+        if [ "$command" = build ] || [ "$command" = rebuild ]; then
             begin_preparation_stage bridge
             bridge_manifest=$(docker run --rm --network none --read-only --entrypoint cat "$image" /opt/beidou-pilot/native/manifest.json)
             complete_preparation_stage reused "$(jq -nc --argjson manifest "$bridge_manifest" '{source:"image",manifest:$manifest}')"
@@ -526,6 +578,12 @@ build_image() {
     if [ -z "$bridge" ]; then
         bridge="$main_root/tmp/client-images/bridges/$revision"
         if [ ! -f "$bridge/manifest.json" ]; then
+            if [ -n "${GH_TOKEN_FILE-}" ]; then
+                [ -r "$GH_TOKEN_FILE" ] || fail bridge_download_failed 'GH_TOKEN_FILE 不可读。'
+                GH_TOKEN=$(<"$GH_TOKEN_FILE")
+                [ -n "$GH_TOKEN" ] || fail bridge_download_failed 'GH_TOKEN_FILE 不能为空。'
+                export GH_TOKEN
+            fi
             run=$(gh run list --repo Diluka/beidou-pilot --workflow agent-bridge.yml --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
             [ -n "$run" ] || fail bridge_build_required '该提交的 Windows 桥工件尚未就绪；可等待 CI，或在 workbench.json 中指定匹配的 bridge_artifact。'
             mkdir -p "$bridge"
@@ -538,7 +596,7 @@ build_image() {
     bridge=$(realpath "$bridge")
     mkdir -p "$context/build-input"
     cp "$bridge/ijl15.dll" "$bridge/manifest.json" "$context/build-input/"
-    if [ "$command" = build ]; then
+    if [ "$command" = build ] || [ "$command" = rebuild ]; then
         complete_preparation_stage "$bridge_outcome" "$(jq -nc --arg source "$bridge_source" --argjson run "$bridge_run" \
             --slurpfile manifest "$context/build-input/manifest.json" '{source:$source,manifest:$manifest[0]} +
             (if $run == null then {} else {ci_run_id:$run} end)')"
@@ -551,10 +609,19 @@ build_image() {
     complete_preparation_stage created "$(jq -nc --arg tag "$image_tag" --arg image "$image" '{tag:$tag,image:$image}')"
 }
 build_image
-if [ "$command" = build ]; then
+if [ "$command" = build ] || [ "$command" = rebuild ]; then
     if [ -n "$id" ]; then
         current_instance=$(jq -c --arg image "$image" '.matches_prepared_image=(.image==$image)' <<<"$current_instance")
     fi
+fi
+if [ "$command" = rebuild ]; then
+    jq -nc --arg image "$image" --arg revision "$revision" --argjson preparation "$preparation" \
+        '{event:"rebuild_prepared",image:$image,source_revision:$revision,preparation:$preparation}' >&2
+    trap - EXIT
+    preparing_build=0
+    build_stage=
+fi
+if [ "$command" = build ]; then
     jq -nc --arg image "$image" --arg revision "$revision" --arg backend "$backend" \
         --argjson preparation "$preparation" --argjson current "$current_instance" \
         '{ok:true,command:"build",data:{image:$image,source_revision:$revision,backend:$backend,
@@ -590,7 +657,14 @@ mkdir -p "$state"
 exec 8>"$state/lifecycle.lock"
 flock -n 8 || fail lifecycle_busy '该实例正在启停。'
 locate
-if "$running"; then
+if [ "$command" = rebuild ] && [ -n "$id" ]; then
+    current_instance=$(jq -c --arg image "$image" --argjson current "$current_instance" '{container_id:.Id,image:.Image,running:.State.Running,
+        run_id:(.Config.Env | map(select(startswith("RUN_ID=")) | ltrimstr("RUN_ID=")) | first),
+        source_revision:.Config.Labels["org.opencontainers.image.revision"],
+        native_inputs_match:(if $current != null and $current.container_id == .Id then $current.native_inputs_match else null end),
+        matches_prepared_image:(.Image==$image)}' <<<"$inspect")
+fi
+if "$running" && [ "$command" != rebuild ]; then
     flock -u 8
     wait_runtime
     if [ "$command" = login ]; then
@@ -600,7 +674,16 @@ if "$running"; then
     exit $?
 fi
 previous_root=
-if [ -n "$id" ]; then
+if "$running"; then
+    previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
+    docker stop --time 10 "$id" >/dev/null
+    docker inspect "$id" | jq -e '.[0].State | (.Running|not) and .Pid == 0' >/dev/null ||
+        fail close_not_confirmed '所属容器尚未确认退出。'
+    ensure_prefix "$previous_root"
+    archive_exit
+    docker rm "$id" >/dev/null
+    id=
+elif [ -n "$id" ]; then
     previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
     ensure_prefix "$previous_root"
     archive_exit
@@ -661,7 +744,7 @@ identity=$(docker run --rm --network none --user "$(id -u):$(id -g)" \
     --mount "type=bind,src=$workbench,dst=/work" --entrypoint python3 "$image" \
     -m beidou_pilot.profile "$container_root/account.json" "${profile_args[@]}")
 character_id=
-if [ "$command" = open ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
+if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
 world=$(jq -er .world <<<"$identity")
 channel=$(jq -er .channel <<<"$identity")
 mkdir -p "$main_root/private/workbenches"
@@ -704,4 +787,15 @@ if [ "$command" = login ]; then
         if [ "$female" = 1 ]; then login_args+=(--gender female); else login_args+=(--gender male); fi
     fi
     exec_cli "${login_args[@]}"
-else exec_open; fi
+elif [ "$command" = rebuild ]; then
+    rebuild_result=
+    rebuild_code=0
+    rebuild_result=$(exec_open) || rebuild_code=$?
+    jq -c --arg requested "$source_ref" --arg revision "$revision" --argjson preparation "$preparation" \
+        --argjson previous "$current_instance" \
+        '.command="rebuild" | .data=((.data // {}) + {requested_ref:$requested,source_revision:$revision,
+        preparation:$preparation,previous_instance:$previous})' <<<"$rebuild_result"
+    exit "$rebuild_code"
+else
+    exec_open
+fi

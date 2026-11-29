@@ -1,0 +1,181 @@
+export type WorkbenchEnvironment = "live" | "dev";
+
+export interface WorkbenchRole {
+  environment: WorkbenchEnvironment;
+  name: string;
+  id: string;
+}
+
+export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
+
+export type ActionRequest =
+  | { action: "open"; ref?: string }
+  | { action: "close" }
+  | { action: "build"; ref: string }
+  | { action: "rebuild"; ref: string }
+  | { action: "cli"; arguments: string[]; commandLine: string }
+  | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
+  | { action: "click"; x: number; y: number; double: boolean };
+
+const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const refPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const botCommandKinds: readonly string[] = ["follow", "hunt", "stay", "status", "stop"];
+
+export function parseRole(environment: string, name: string): WorkbenchRole {
+  if ((environment !== "live" && environment !== "dev") || !roleNamePattern.test(name)) {
+    throw new Error("工作台必须是 live/NAME 或 dev/NAME。");
+  }
+  return { environment, name, id: `${environment}/${name}` };
+}
+
+export function parseSourceRef(value: unknown, fallback = "main"): string {
+  const ref = value === undefined ? fallback : value;
+  if (typeof ref !== "string" || ref.length > 200 || !refPattern.test(ref)) {
+    throw new Error("ref 只接受本地分支、标签或十六进制提交。");
+  }
+  return ref;
+}
+
+export function parseCommandLine(commandLine: string): string[] {
+  if (!commandLine.trim() || commandLine.length > 2048 || /[\r\n\0]/.test(commandLine)) {
+    throw new Error("CLI 指令必须是 1 至 2048 个字符的单行文本。");
+  }
+
+  const words: string[] = [];
+  let word = "";
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let started = false;
+
+  for (const character of commandLine) {
+    if (escaping) {
+      word += character;
+      escaping = false;
+      started = true;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      escaping = true;
+      started = true;
+      continue;
+    }
+    if (quote) {
+      if (character === quote) {
+        quote = null;
+      } else {
+        word += character;
+      }
+      started = true;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(character)) {
+      if (started) {
+        words.push(word);
+        word = "";
+        started = false;
+      }
+      continue;
+    }
+    word += character;
+    started = true;
+  }
+
+  if (escaping || quote) {
+    throw new Error("CLI 指令包含未闭合的引号或转义符。");
+  }
+  if (started) words.push(word);
+  if (!words.length || words.length > 64 || words.some((item) => item.length > 512)) {
+    throw new Error("CLI 指令须包含 1 至 64 个参数，每个参数不超过 512 字符。");
+  }
+  if (words[0] === "preview") {
+    throw new Error("preview 返回二进制画面，请使用画面监控面板。");
+  }
+  return words;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("请求正文必须是 JSON 对象。");
+  }
+  return value as Record<string, unknown>;
+}
+
+function exactKeys(value: Record<string, unknown>, allowed: readonly string[]): void {
+  if (Object.keys(value).some((key) => !allowed.includes(key))) {
+    throw new Error("请求包含未知字段。");
+  }
+}
+
+export function parseActionRequest(value: unknown): ActionRequest {
+  const input = object(value);
+  if (typeof input.action !== "string") throw new Error("请求缺少 action。");
+
+  if (input.action === "open") {
+    exactKeys(input, ["action", "ref"]);
+    return { action: "open", ...(input.ref === undefined ? {} : { ref: parseSourceRef(input.ref) }) };
+  }
+  if (input.action === "close") {
+    exactKeys(input, ["action"]);
+    return { action: "close" };
+  }
+  if (input.action === "build" || input.action === "rebuild") {
+    exactKeys(input, ["action", "ref"]);
+    return { action: input.action, ref: parseSourceRef(input.ref) };
+  }
+  if (input.action === "cli") {
+    exactKeys(input, ["action", "commandLine"]);
+    if (typeof input.commandLine !== "string") throw new Error("CLI 指令必须是字符串。");
+    return { action: "cli", commandLine: input.commandLine, arguments: parseCommandLine(input.commandLine) };
+  }
+  if (input.action === "bot") {
+    exactKeys(input, ["action", "kind", "target", "ttl"]);
+    if (typeof input.kind !== "string" || !botCommandKinds.includes(input.kind)) {
+      throw new Error("机器人指令不受支持。");
+    }
+    if (
+      input.target !== undefined &&
+      (typeof input.target !== "string" ||
+        !input.target.trim() ||
+        input.target.trim().length > 64 ||
+        /[\u0000-\u001f\u007f]/.test(input.target))
+    ) {
+      throw new Error("target 必须是 1 至 64 个非控制字符。");
+    }
+    if (input.kind === "follow" && typeof input.target !== "string") {
+      throw new Error("follow 指令必须指定目标。");
+    }
+    const ttl = input.ttl ?? 10;
+    if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
+      throw new Error("ttl 必须是 0 至 3600 的整数。");
+    }
+    return {
+      action: "bot",
+      kind: input.kind as BotCommandKind,
+      ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
+      ttl,
+    };
+  }
+  if (input.action === "click") {
+    exactKeys(input, ["action", "x", "y", "double"]);
+    if (
+      typeof input.x !== "number" ||
+      !Number.isInteger(input.x) ||
+      input.x < 0 ||
+      input.x >= 1920 ||
+      typeof input.y !== "number" ||
+      !Number.isInteger(input.y) ||
+      input.y < 0 ||
+      input.y >= 1080 ||
+      (input.double !== undefined && typeof input.double !== "boolean")
+    ) {
+      throw new Error("点击坐标须位于 1920×1080 桌面内。");
+    }
+    return { action: "click", x: input.x, y: input.y, double: input.double === true };
+  }
+  throw new Error("未知工作台操作。");
+}
