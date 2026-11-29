@@ -12,18 +12,21 @@ from beidou_pilot.backend import ClientError
 
 
 INTRO = {
+    "dialog_open": True,
     "npc_id": 1012000,
     "dialog_type": 0,
     "choices": [],
     "lines": [taxi.POLICIES["henesys-ellinia"].introduction],
 }
 MENU = {
+    "dialog_open": True,
     "npc_id": 1012000,
     "dialog_type": 4,
     "lines": [],
     "choices": [{"link_id": link, "text": text} for link, text in taxi.POLICIES["henesys-ellinia"].choices],
 }
 CONFIRM = {
+    "dialog_open": True,
     "npc_id": 1012000,
     "dialog_type": 1,
     "choices": [],
@@ -61,7 +64,7 @@ class FakeBridge:
     def __init__(self, states):
         self.states = iter(states)
 
-    def snapshot(self):
+    def snapshot(self, max_age=1.0):
         return next(self.states)
 
 
@@ -77,6 +80,17 @@ def native(map_id=100000000, generation=4):
         "command": {"status": "idle"},
         "held_keys": [],
     }
+
+
+def record_act(calls):
+    pages = {"next": INTRO, "select": MENU, "yes": CONFIRM}
+
+    def act(_backend, action, selector=None, before_dispatch=None):
+        if before_dispatch is not None:
+            before_dispatch(pages[action])
+        calls.append((action, selector))
+
+    return act
 
 
 class FixedTaxiTest(unittest.TestCase):
@@ -104,9 +118,7 @@ class FixedTaxiTest(unittest.TestCase):
                         calls.append(("talk", target)),
                     ),
                 ),
-                patch.object(
-                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
-                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
             ):
                 result = taxi.fixed(backend, "henesys-ellinia")
             self.assertEqual(result["status"], "completed")
@@ -190,9 +202,7 @@ class FixedTaxiTest(unittest.TestCase):
                         calls.append(("talk", target)),
                     ),
                 ),
-                patch.object(
-                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
-                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
             ):
                 with self.assertRaises(ClientError) as raised:
                     taxi.fixed(backend, "henesys-ellinia")
@@ -218,9 +228,7 @@ class FixedTaxiTest(unittest.TestCase):
                         calls.append(("talk", target)),
                     ),
                 ),
-                patch.object(
-                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
-                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
             ):
                 with self.assertRaises(ClientError) as raised:
                     taxi.fixed(backend, "henesys-ellinia")
@@ -249,14 +257,104 @@ class FixedTaxiTest(unittest.TestCase):
                         calls.append(("talk", target)),
                     ),
                 ),
-                patch.object(
-                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
-                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
             ):
                 result = taxi.fixed(backend, "henesys-ellinia")
             self.assertEqual(result["status"], "completed")
             self.assertEqual(calls.count(("yes", None)), 1)
             self.assertFalse(taxi._pending_path(backend).exists())
+
+    def test_native_transition_after_yes_is_polled_until_target_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [INTRO, MENU, CONFIRM])
+            transition = native()
+            transition.update(ready=False, character=None)
+            bridge = FakeBridge([native(), native(), native(), native(), transition, native(101000000, 5)])
+            calls = []
+            with (
+                patch.object(taxi, "BridgeClient", return_value=bridge),
+                patch.object(taxi, "collect", side_effect=[scene(), scene(), scene(101000000, 19200)]),
+                patch.object(taxi.time, "sleep"),
+                patch.object(
+                    taxi.dialogs,
+                    "talk",
+                    side_effect=lambda _b, target, before_dispatch=None: (
+                        before_dispatch(),
+                        calls.append(("talk", target)),
+                    ),
+                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
+            ):
+                result = taxi.fixed(backend, "henesys-ellinia")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(calls.count(("yes", None)), 1)
+            self.assertFalse(taxi._pending_path(backend).exists())
+
+    def test_confirmation_change_before_yes_keeps_fence_without_click(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [INTRO, MENU, CONFIRM])
+            bridge = FakeBridge([native(), native(), native(), native()])
+            calls = []
+            normal_act = record_act(calls)
+
+            def act(fake_backend, action, selector=None, before_dispatch=None):
+                if action == "yes":
+                    before_dispatch({**CONFIRM, "lines": ["另一个确认页面"]})
+                    return None
+                return normal_act(fake_backend, action, selector, before_dispatch)
+
+            with (
+                patch.object(taxi, "BridgeClient", return_value=bridge),
+                patch.object(taxi, "collect", side_effect=[scene(), scene()]),
+                patch.object(
+                    taxi.dialogs,
+                    "talk",
+                    side_effect=lambda _b, target, before_dispatch=None: (
+                        before_dispatch(),
+                        calls.append(("talk", target)),
+                    ),
+                ),
+                patch.object(taxi.dialogs, "act", side_effect=act),
+            ):
+                with self.assertRaises(ClientError) as raised:
+                    taxi.fixed(backend, "henesys-ellinia")
+            self.assertEqual(raised.exception.code, "taxi_result_unknown")
+            self.assertNotIn(("yes", None), calls)
+            self.assertTrue(taxi._pending_path(backend).exists())
+
+    def test_dialog_act_rechecks_expected_page_immediately_before_click(self):
+        expected = {
+            **CONFIRM,
+            "buttons": [{"control_id": 6, "root_rect": {"left": 10, "top": 10, "right": 20, "bottom": 20}}],
+        }
+        changed = {**expected, "lines": ["另一个确认页面"]}
+
+        class SwitchingBackend:
+            def __init__(self):
+                self.dialogs = iter([expected, changed])
+                self.desktop_calls = []
+
+            def read(self, domain):
+                if domain == "dialog":
+                    return next(self.dialogs)
+                if domain == "stage":
+                    return {"game_geometry": {"x": 0, "y": 0, "width": 100, "height": 100}}
+                raise AssertionError(domain)
+
+            def desktop(self, actions):
+                self.desktop_calls.append(actions)
+                return {}
+
+        backend = SwitchingBackend()
+
+        def require_expected(raw):
+            if raw["lines"] != CONFIRM["lines"]:
+                raise ClientError("dialog_changed", "对话已变化。")
+
+        with self.assertRaises(ClientError) as raised:
+            taxi.dialogs.act(backend, "yes", before_dispatch=require_expected)
+        self.assertEqual(raised.exception.code, "dialog_changed")
+        self.assertEqual(backend.desktop_calls, [])
 
     def test_wrong_fare_after_yes_is_unknown_and_does_not_repeat_confirmation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -276,9 +374,7 @@ class FixedTaxiTest(unittest.TestCase):
                         calls.append(("talk", target)),
                     ),
                 ),
-                patch.object(
-                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
-                ),
+                patch.object(taxi.dialogs, "act", side_effect=record_act(calls)),
             ):
                 with self.assertRaises(ClientError) as raised:
                     taxi.fixed(backend, "henesys-ellinia")

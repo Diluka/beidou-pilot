@@ -149,36 +149,55 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
             raise _unknown(pending, "固定出租车事务同时被其他请求占用；勿重放。", record) from error
         reserved = True
 
+    def require_page(
+        raw: JsonObject,
+        dialog_type: int,
+        text: str,
+        choices: tuple[tuple[int, str], ...],
+        message: str,
+    ) -> None:
+        actual_choices = tuple(
+            (choice.get("link_id"), choice.get("text")) for choice in cast(list[JsonObject], raw.get("choices", []))
+        )
+        if (
+            raw.get("dialog_open") is not True
+            or raw.get("npc_id") != policy.npc_id
+            or raw.get("dialog_type") != dialog_type
+            or "".join(cast(list[str], raw.get("lines", []))) != text
+            or actual_choices != choices
+        ):
+            raise _unknown(pending, message, record)
+
     dialogs.talk(backend, str(policy.npc_id), before_dispatch=reserve)
     if not reserved:
         raise ClientError("taxi_window_changed", "出租车窗口在首次点击前已变化，未继续事务。")
     record["stage"] = "npc_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    if (
-        raw.get("npc_id") != policy.npc_id
-        or raw.get("dialog_type") != 0
-        or raw.get("choices")
-        or "".join(cast(list[str], raw.get("lines", []))) != policy.introduction
-    ):
-        raise _unknown(pending, "出租车介绍页与白名单不匹配；已停止点击。", record)
-    dialogs.act(backend, "next")
+    require_page(raw, 0, policy.introduction, (), "出租车介绍页与白名单不匹配；已停止点击。")
+    dialogs.act(
+        backend,
+        "next",
+        before_dispatch=lambda current: require_page(
+            current, 0, policy.introduction, (), "出租车介绍页在点击前已变化；已停止点击。"
+        ),
+    )
     record["stage"] = "menu_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    choices = tuple((choice.get("link_id"), choice.get("text")) for choice in raw.get("choices", []))
-    if raw.get("npc_id") != policy.npc_id or raw.get("dialog_type") != 4 or choices != policy.choices:
-        raise _unknown(pending, "出租车目的地菜单与白名单不匹配；已停止点击。", record)
-    dialogs.act(backend, "select", str(policy.choice_id))
+    require_page(raw, 4, "", policy.choices, "出租车目的地菜单与白名单不匹配；已停止点击。")
+    dialogs.act(
+        backend,
+        "select",
+        str(policy.choice_id),
+        before_dispatch=lambda current: require_page(
+            current, 4, "", policy.choices, "出租车目的地菜单在点击前已变化；已停止点击。"
+        ),
+    )
     record["stage"] = "confirmation_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    if (
-        raw.get("npc_id") != policy.npc_id
-        or raw.get("dialog_type") != 1
-        or "".join(cast(list[str], raw.get("lines", []))) != policy.confirmation
-    ):
-        raise _unknown(pending, "出租车确认页与白名单不匹配；已停止点击。", record)
+    require_page(raw, 1, policy.confirmation, (), "出租车确认页与白名单不匹配；已停止点击。")
 
     require_input_idle(bridge, record["instance_id"], record["run_id"])
     live = bridge.snapshot()
@@ -199,20 +218,25 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
         raise _unknown(pending, "最终确认前场景、角色或金币已经变化；已停止点击。", record)
     record["stage"] = "confirmation_sent"
     _write_pending(pending, record)
-    dialogs.act(backend, "yes")
+    dialogs.act(
+        backend,
+        "yes",
+        before_dispatch=lambda current: require_page(
+            current, 1, policy.confirmation, (), "出租车确认页在最终点击前已变化；已停止点击。"
+        ),
+    )
 
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
-        live = bridge.snapshot()
+        live = bridge.snapshot(max_age=5)
+        if live.get("instance_id") != record["instance_id"] or live.get("run_id") != record["run_id"]:
+            raise _unknown(pending, "出租车结果观察期间客户端会话身份已经变化；勿重放。", record)
         live_character = live.get("character")
-        if (
-            live.get("instance_id") != record["instance_id"]
-            or live.get("run_id") != record["run_id"]
-            or live.get("ready") is not True
-            or not isinstance(live_character, dict)
-            or live_character.get("id") != record["character_id"]
-        ):
-            raise _unknown(pending, "出租车结果观察期间客户端或角色身份已经变化；勿重放。", record)
+        if live.get("ready") is not True or not isinstance(live_character, dict):
+            time.sleep(0.05)
+            continue
+        if live_character.get("id") != record["character_id"]:
+            raise _unknown(pending, "出租车结果观察期间角色身份已经变化；勿重放。", record)
         generation = live.get("scene_generation")
         if generation != record["source_generation"]:
             if (

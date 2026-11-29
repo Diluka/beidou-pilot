@@ -24,7 +24,9 @@ def choose(values: list[JsonObject], selector: str, field: str = "text") -> Json
     return exact[0]
 
 
-def click_rect(backend: Backend, rect: JsonObject | None) -> JsonObject:
+def click_rect(
+    backend: Backend, rect: JsonObject | None, before_dispatch: Callable[[], None] | None = None
+) -> JsonObject:
     if rect is None:
         raise ClientError("layout_unavailable", "当前目标没有可用的屏幕矩形，请重新 snapshot。")
     stage = backend.read("stage")
@@ -36,13 +38,22 @@ def click_rect(backend: Backend, rect: JsonObject | None) -> JsonObject:
         and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])
     ):
         raise ClientError("target_offscreen", "目标当前不在游戏窗口内，未发送点击。", {"rect": rect})
+    if before_dispatch is not None:
+        before_dispatch()
     return backend.desktop([{"action": "click", "x": x, "y": y}, {"action": "wait", "seconds": 0.4}])
 
 
-def act(backend: Backend, action: str, selector: str | None = None) -> JsonObject:
+def act(
+    backend: Backend,
+    action: str,
+    selector: str | None = None,
+    before_dispatch: Callable[[JsonObject], None] | None = None,
+) -> JsonObject:
     raw = backend.read("dialog")
     if raw["dialog_open"] is not True:
         raise ClientError("no_dialog", "当前没有已识别的NPC对话。")
+    if before_dispatch is not None:
+        before_dispatch(raw)
     dialog: JsonObject = {
         "open": raw["dialog_open"],
         "choices": raw["choices"],
@@ -67,7 +78,11 @@ def act(backend: Backend, action: str, selector: str | None = None) -> JsonObjec
             target = next((a for a in candidates if a["action"] == "confirm"), None)
         if target is None:
             raise ClientError("button_not_available", "当前页没有该按钮。", {"action": action, "buttons": candidates})
-    click_rect(backend, cast(JsonObject | None, target["root_rect"]))
+    click_rect(
+        backend,
+        cast(JsonObject | None, target["root_rect"]),
+        before_dispatch=(None if before_dispatch is None else lambda: before_dispatch(backend.read("dialog"))),
+    )
     return {"action": action, "target": target, "dialog": backend.read("dialog"), "state": backend.read("observe")}
 
 
