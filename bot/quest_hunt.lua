@@ -137,6 +137,7 @@ local function main(context)
     if not world.ready or not world.character or type(world.mobs) ~= "table" then
         return finish(context, state, "failed", "observation_unavailable")
     end
+    if world.character.hp == 0 then return finish(context, state, "failed", "player_dead") end
     if not state.started_at then state.started_at = world.now end
     if not state.quest.external_state and world.now - state.started_at >= state.quest.seconds then
         return finish(context, state, "failed", "time_limit")

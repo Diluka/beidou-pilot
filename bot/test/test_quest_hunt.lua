@@ -155,6 +155,11 @@ ctx.game.quests[1].state = "completed"
 assert(tick(ctx) == "done" and logs[1]:find("quest_completed", 1, true),
     "completed quests must not replay combat")
 
+ctx = context()
+current_world.character.hp = 0
+assert(tick(ctx) == "failed" and logs[1]:find("player_dead", 1, true),
+    "quest hunting must stop and release instead of auto-reviving after death")
+
 ctx = context(nil, {
     attack_mode = "melee", attack_skill_id = 0, skill_mp_cost = 0,
     hp_item = 0, mp_item = 0, pot_hp = 60, pot_mp = 30, loot_radius = 150,

@@ -453,6 +453,7 @@ class QuestSupervisor:
                 "bot/quest_hunt.lua",
                 "--package-root",
                 "/work/scripts/bot",
+                "--continuous",
                 "--budget-ms",
                 "100",
             ],

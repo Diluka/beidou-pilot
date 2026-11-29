@@ -110,7 +110,7 @@ class FakeCli:
                 self.progress = self.hunt_progress
             return response(
                 "script",
-                {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": False},
+                {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": True},
             )
         if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
             if self.safe_failure:
