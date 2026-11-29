@@ -17,4 +17,7 @@ return {
     pot_mp = 30,
     loot_radius = 150,
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
+    resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护
+    resident_sp_enabled = 1, -- 1: 按 skill_template 逐点分配 SP
+    skill_template = "auto", -- auto 或 hero/paladin/...；400/500 一转必须显式选择
 }

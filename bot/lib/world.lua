@@ -54,8 +54,14 @@ function M.observe(ctx)
     local source_character = game and game.character
     if source_character then
         world.character = project_entity(source_character, {
+            id = {"id", "character_id"}, name = {"name"},
             x = {"x"}, y = {"y"}, hp = {"hp"}, max_hp = {"max_hp"},
             mp = {"mp"}, max_mp = {"max_mp"}, level = {"level"}, job = {"job"},
+            strength = {"strength", "str"}, dexterity = {"dexterity", "dex"},
+            intelligence = {"intelligence", "int"}, luck = {"luck", "luk"},
+            ability_points = {"ability_points", "ap"}, ap = {"ap", "ability_points"},
+            skill_points = {"skill_points", "sp"}, sp = {"sp", "skill_points"},
+            skills = {"skills"}, skills_complete = {"skills_complete"},
             action_idle = {"action_idle"}, on_ground = {"on_ground"},
         })
     end

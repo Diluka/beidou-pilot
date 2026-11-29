@@ -150,6 +150,13 @@ int main() {
     auto next = request; next.requestId = "22222222222222222222222222222222";
     fence.Arm(next, 100, 18, 2);
     assert(fence.WasConfirmed(reconciliation, id, 100));
+    PendingFence resident;
+    resident.Arm(next, 100, 18, 2);
+    assert(!resident.ConfirmResident(123, 100, 18));
+    assert(!resident.ConfirmResident(124, 100, 19));
+    assert(!resident.ConfirmResident(123, 210, 19));
+    assert(resident.ConfirmResident(123, 100, 19));
+    assert(!resident.pending);
     reconciliation.character = 999;
     assert(!fence.WasConfirmed(reconciliation, id, 100));
     RequestGuard guard;

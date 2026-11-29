@@ -59,11 +59,15 @@ struct NativeTickInput {
         const auto previousKind = intent.kind;
         const bool oneShotBoundary =
             request.kind == MapleControl::ActionKind::Revive || request.kind == MapleControl::ActionKind::AutoAp
-            || ((previousKind == MapleControl::ActionKind::Revive || previousKind == MapleControl::ActionKind::AutoAp)
+            || request.kind == MapleControl::ActionKind::SkillUp
+            || ((previousKind == MapleControl::ActionKind::Revive || previousKind == MapleControl::ActionKind::AutoAp
+                 || previousKind == MapleControl::ActionKind::SkillUp)
                 && request.kind == MapleControl::ActionKind::Stop);
         if (SameIntent(intent, request)) {
-            // One-shot AutoAp never transfers ownership across sessions.
-            if (request.kind == MapleControl::ActionKind::AutoAp && intent.sessionId != request.sessionId) return false;
+            // One-shot maintenance actions never transfer ownership across sessions.
+            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp)
+                && intent.sessionId != request.sessionId)
+                return false;
             // Same physical input can transfer between sessions. Only the
             // current intent/result owner changes; the copied actual A and
             // native repeat/consumption clocks keep their original identity.
@@ -172,7 +176,8 @@ struct NativeTickInput {
     bool HeldKeysSettled() const { return !movementPending && !movement.TransitionsPending(); }
 
     bool ActionIntentSettled() const {
-        if (intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp)
+        if (intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
+            || intent.kind == MapleControl::ActionKind::SkillUp)
             return !dispatchPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
         return !actionPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
     }
@@ -251,11 +256,14 @@ struct NativeTickInput {
 
     MapleControl::ActionResult Result() const {
         auto value = result;
-        value.dispatched =
-            intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
-                ? dispatched
-            : itemResult ? item.Dispatched()
-                         : action.Dispatched() || (value.skillRequested && value.skill.nativeResultKnown);
+        const bool oneShot = intent.kind == MapleControl::ActionKind::Revive
+                             || intent.kind == MapleControl::ActionKind::AutoAp
+                             || intent.kind == MapleControl::ActionKind::SkillUp;
+        value.dispatched = oneShot
+                               ? dispatched
+                               : itemResult ? item.Dispatched()
+                                            : action.Dispatched()
+                                                  || (value.skillRequested && value.skill.nativeResultKnown);
         value.controlReleased = Released();
         return value;
     }

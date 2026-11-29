@@ -3,8 +3,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-_OPEN_WINDOW = patch("beidou_pilot.ui.open_window")
-
 from beidou_pilot.auto_ap import auto_ap
 from beidou_pilot.errors import ClientError
 
@@ -15,10 +13,6 @@ def observation(ap, strength=10, identity=1):
 
 
 class AutoApTest(unittest.TestCase):
-    def setUp(self) -> None:
-        _OPEN_WINDOW.start()
-        self.addCleanup(_OPEN_WINDOW.stop)
-
     def test_zero_ap_never_submits(self):
         from unittest.mock import Mock
         backend = Mock()
@@ -27,14 +21,13 @@ class AutoApTest(unittest.TestCase):
             self.assertEqual(auto_ap(backend)["status"], "unchanged")
             bridge.assert_not_called()
 
-    def test_gui_opens_stats_before_single_submission(self):
-        from unittest.mock import Mock, call
+    def test_native_submission_uses_no_window_or_shortcut(self):
+        from unittest.mock import Mock
         from beidou_pilot.cli import dispatch, parser
         backend = Mock()
         backend.name = "beidou"
         backend.root = Path("/work/runtime/default/run")
         backend.read.side_effect = [observation(2), observation(0, 12)]
-        order = Mock()
         initial_scene = {"character_id": 1, "instance_id": "a", "scene_generation": 3, "map_id": 4}
         with patch("beidou_pilot.auto_ap.BridgeClient") as bridge, \
              patch("beidou_pilot.bridge.BridgeClient") as cli_bridge, \
@@ -44,95 +37,15 @@ class AutoApTest(unittest.TestCase):
              patch("beidou_pilot.ui.open_window") as open_window:
             bridge.return_value.snapshot.return_value = {"scripts": []}
             cli_bridge.return_value.directory = Path("/nonexistent/bridge")
-            order.attach_mock(open_window, "open_window")
-            order.attach_mock(bridge.return_value.run_script, "run_script")
             self.assertEqual(dispatch(backend, parser().parse_args(["auto-ap"]))["status"], "allocated")
-            self.assertEqual(order.mock_calls, [call.open_window(backend, "stats"),
-                             call.run_script(code="compiled", seconds=6, timeout=9)])
+            open_window.assert_not_called()
+            bridge.return_value.run_script.assert_called_once_with(code="compiled", seconds=6, timeout=9)
             source, options, scene = compile_script.call_args.args
             self.assertIs(scene, initial_scene)
-            self.assertEqual(compile_script.call_args.kwargs["extra"], {"auto_ap_anchor": initial_scene})
-            self.assertIn("auto_ap(context.auto_ap_anchor.instance_id, context.auto_ap_anchor.character_id, context.auto_ap_anchor.scene_generation)", source)
-            self.assertNotIn("auto_ap(context.scene.", source)
-
-    def test_anchor_survives_runtime_scene_replacement(self):
-        import ctypes
-        import ctypes.util
-        from unittest.mock import Mock
-        library = ctypes.util.find_library("lua5.4")
-        if not library:
-            self.skipTest("Lua 5.4 shared library unavailable")
-        lua = ctypes.CDLL(library)
-        lua.luaL_newstate.restype = ctypes.c_void_p
-        lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-        lua.luaL_loadstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        lua.luaL_loadstring.restype = ctypes.c_int
-        lua.lua_pcallk.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_longlong, ctypes.c_void_p]
-        lua.lua_pcallk.restype = ctypes.c_int
-        lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-        lua.lua_tolstring.restype = ctypes.c_char_p
-        lua.lua_close.argtypes = [ctypes.c_void_p]
-        backend = Mock()
-        backend.name = "beidou"
-        backend.read.side_effect = [observation(2), observation(0, 12)]
-        scene = {"character_id": 1, "instance_id": "original", "scene_generation": 3, "map_id": 4}
-        with patch("beidou_pilot.auto_ap.BridgeClient") as bridge, \
-             patch("beidou_pilot.auto_ap.scene_context", return_value=scene):
-            bridge.return_value.snapshot.return_value = {"scripts": []}
-            auto_ap(backend)
-            code = bridge.return_value.run_script.call_args.kwargs["code"]
-        source = "local entry = (function()\n" + code + "\nend)()\n" + '''
-entry.context.scene = {instance_id="new", character_id=2, scene_generation=4}
-entry.context.game = {player = {auto_ap = function(instance, character, generation)
-    assert(instance == "original" and character == 1 and generation == 3)
-    assert(math.type(character) == "integer" and math.type(generation) == "integer")
-    return true
-end}}
-entry.main(entry.context)
-'''
-        state = lua.luaL_newstate()
-        self.assertTrue(state)
-        try:
-            lua.luaL_openlibs(state)
-            rc = lua.luaL_loadstring(state, source.encode())
-            if rc == 0:
-                rc = lua.lua_pcallk(state, 0, 0, 0, 0, None)
-            self.assertEqual(0, rc, lua.lua_tolstring(state, -1, None) if rc else None)
-        finally:
-            lua.lua_close(state)
-
-    def test_gui_window_failure_does_not_submit(self):
-        from unittest.mock import Mock
-        backend = Mock()
-        backend.name = "beidou"
-        backend.root = Path("/work/runtime/default/run")
-        backend.read.return_value = observation(2)
-        with patch("beidou_pilot.auto_ap.BridgeClient") as bridge, \
-             patch("beidou_pilot.auto_ap.scene_context", return_value={"character_id": 1}), \
-             patch("beidou_pilot.ui.open_window", side_effect=ClientError("ui_window_missing", "error")):
-            bridge.return_value.snapshot.return_value = {"scripts": []}
-            with self.assertRaises(ClientError) as caught:
-                auto_ap(backend)
-            self.assertEqual(caught.exception.code, "ui_window_missing")
-            bridge.return_value.run_script.assert_not_called()
-
-    def test_gui_character_change_during_window_never_submits(self):
-        from unittest.mock import Mock
-        backend = Mock()
-        backend.name = "beidou"
-        backend.root = Path("/work/runtime/default/run")
-        backend.read.return_value = observation(2)
-        original = {"character_id": 1, "instance_id": "a", "scene_generation": 1, "map_id": 1}
-        for field, changed in (("character_id", 2), ("instance_id", "b"), ("scene_generation", 2)):
-            with self.subTest(field=field), \
-                 patch("beidou_pilot.auto_ap.BridgeClient") as bridge, \
-                 patch("beidou_pilot.auto_ap.scene_context", side_effect=[original, {**original, field: changed}]), \
-                     patch("beidou_pilot.ui.open_window"):
-                bridge.return_value.snapshot.return_value = {"scripts": []}
-                with self.assertRaises(ClientError) as caught:
-                    auto_ap(backend)
-                self.assertEqual(caught.exception.code, "character_changed")
-                bridge.return_value.run_script.assert_not_called()
+            self.assertEqual(options, {})
+            self.assertEqual(compile_script.call_args.kwargs, {})
+            self.assertIn("context.game.player.auto_ap()", source)
+            self.assertNotIn("auto_ap_anchor", source)
 
     def test_gui_guards_do_not_open_stats(self):
         from unittest.mock import Mock

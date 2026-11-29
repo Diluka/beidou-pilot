@@ -11,8 +11,8 @@
 namespace MapleControl {
 
 // Native player inputs owned by the tick engine. Movement is a held-input
-// direction; action intents are held except for the one-shot Revive and AutoAp requests.
-enum class ActionKind { Jump, Attack, UseItem, Pickup, Stop, Revive, AutoAp };
+// direction; action intents are held except for the one-shot Revive, AutoAp and SkillUp requests.
+enum class ActionKind { Jump, Attack, UseItem, Pickup, Stop, Revive, AutoAp, SkillUp };
 
 struct Character : MovableObject {
     std::uint32_t id = 0;
@@ -126,9 +126,11 @@ struct State {
 struct Action {
     ActionKind kind = ActionKind::Stop;
     std::uint32_t itemId = 0;
-    std::uint32_t skillId = 0; // Attack: zero holds the ordinary attack input, otherwise request one skill.
+    // Attack: zero holds the ordinary attack input, otherwise casts one skill.
+    // SkillUp: identifies the single skill point request.
+    std::uint32_t skillId = 0;
     std::string sessionId;
-    // Caller-provided pre-operation identity for one-shot AutoAp.
+    // Runtime-bound pre-operation identity for one-shot AutoAp.
     std::string autoApInstanceId;
     std::uint32_t autoApCharacterId = 0;
     std::uint64_t autoApSceneGeneration = 0;

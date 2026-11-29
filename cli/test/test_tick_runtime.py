@@ -60,6 +60,9 @@ class TickRuntimeContract(unittest.TestCase):
     def test_auto_ap_one_shot_lifecycle(self) -> None:
         self.run_contract("auto-ap")
 
+    def test_skill_up_one_shot_lifecycle(self) -> None:
+        self.run_contract("skill-up")
+
     def test_file_leading_mode_and_budget_declarations_are_strict(self) -> None:
         self.run_contract("declarations")
 

@@ -27,6 +27,19 @@ class NativeSkillUpTests(unittest.TestCase):
     def test_transport(self):
         self.compile_and_run('native_skill_up_transport.cpp')
 
+    def test_resident_action_reuses_the_native_dispatch_transaction(self):
+        bridge = (ROOT / 'beidou-ijl15/ezorsia/AgentBridge.cpp').read_text()
+        self.assertEqual(bridge.count('bool DispatchNativeSkillUp('), 2)  # declaration + definition
+        self.assertIn('DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason)', bridge)
+        resident = bridge.split(
+            'if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp', 1)[1].split(
+            'if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive', 1)[0]
+        self.assertLess(resident.index('tickInput.TakeDispatch(now)'),
+                        resident.index('DispatchNativeSkillUp(nativeSkillUpActionAdmission'))
+        self.assertIn('tickInput.HeldKeysSettled()', resident)
+        self.assertIn('nativeSkillUpActionPending.ConfirmResident(', bridge)
+        self.assertIn('if (!resident) return !tickRuntime.Running() && !tickInput.HasIntent();', bridge)
+
     def test_reconcile_does_not_invoke_skill_event(self):
         bridge = (ROOT / 'beidou-ijl15/ezorsia/AgentBridge.cpp').read_text()
         reconcile = bridge.split('BeiDouBridge::NativeSkillUp::TickReconcile(', 1)[1].split(

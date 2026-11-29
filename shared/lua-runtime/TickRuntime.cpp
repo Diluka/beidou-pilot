@@ -61,6 +61,8 @@ const char* ActionName(const Action& action) {
         return "revive";
     case ActionKind::AutoAp:
         return "auto_ap";
+    case ActionKind::SkillUp:
+        return "skill_up";
     default:
         return "stop";
     }
@@ -296,7 +298,7 @@ struct TickRuntime::Impl {
         Clock::duration period{};
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         bool actionFence = false;
-        bool reviveRequested = false, autoApRequested = false;
+        bool reviveRequested = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
@@ -497,10 +499,9 @@ struct TickRuntime::Impl {
 
     static int Submit(lua_State* lua, ActionKind kind, bool skill = false) {
         auto& session = Invocation(lua);
-        const bool idRequired = skill || kind == ActionKind::UseItem;
-        const int expectedArguments = kind == ActionKind::AutoAp ? 3 : (idRequired ? 1 : 0);
-        if (lua_gettop(lua) != expectedArguments) return luaL_error(lua, "invalid player action arguments");
-        if (kind == ActionKind::AutoAp && session.autoApRequested) return Reply(lua, true, "already_requested");
+        const bool skillIdRequired = skill || kind == ActionKind::SkillUp;
+        const bool idRequired = skillIdRequired || kind == ActionKind::UseItem;
+        if (lua_gettop(lua) != (idRequired ? 1 : 0)) return luaL_error(lua, "invalid player action arguments");
         if (kind == ActionKind::Revive) {
             if (session.reviveRequested) return Reply(lua, true, "already_requested");
             const auto& state = session.runtime.adapter.Observe();
@@ -523,7 +524,8 @@ struct TickRuntime::Impl {
             if (id < 1 || id > 2147483647) return luaL_error(lua, "action id must be between 1 and 2147483647");
         }
         auto& runtime = session.runtime;
-        if (kind == ActionKind::AutoAp
+        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp;
+        if (exclusive
             && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
                 || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
                     && runtime.draft.actionOwner != &session)))
@@ -532,26 +534,17 @@ struct TickRuntime::Impl {
             return Reply(lua, false, "unsupported");
         Action requested;
         requested.kind = kind;
-        requested.skillId = skill ? static_cast<std::uint32_t>(id) : 0;
+        requested.skillId = skillIdRequired ? static_cast<std::uint32_t>(id) : 0;
         requested.itemId = kind == ActionKind::UseItem ? static_cast<std::uint32_t>(id) : 0;
         requested.sessionId = session.id;
         if (kind == ActionKind::AutoAp) {
-            luaL_checktype(lua, 1, LUA_TSTRING);
-            const char* instance = lua_tostring(lua, 1);
-            if (lua_rawlen(lua, 1) == 0 || std::strlen(instance) != lua_rawlen(lua, 1)
-                || lua_type(lua, 2) != LUA_TNUMBER || lua_type(lua, 3) != LUA_TNUMBER)
-                return luaL_error(lua, "invalid auto_ap identity");
-            int characterValid = 0, generationValid = 0;
-            const lua_Integer character = lua_tointegerx(lua, 2, &characterValid);
-            const lua_Integer generation = lua_tointegerx(lua, 3, &generationValid);
-            // Runtime observations are doubles; values beyond 2^53-1 cannot be
-            // compared reliably after a Lua number round trip.
-            if (!characterValid || !generationValid || character < 1 || character > 2147483647 || generation < 1
-                || generation > 9007199254740991LL)
-                return luaL_error(lua, "invalid auto_ap identity");
-            requested.autoApInstanceId = instance;
-            requested.autoApCharacterId = static_cast<std::uint32_t>(character);
-            requested.autoApSceneGeneration = static_cast<std::uint64_t>(generation);
+            const auto& state = runtime.adapter.Observe();
+            if (!state.ready || !state.characterKnown || state.instanceId.empty() || state.character.id == 0
+                || state.sceneGeneration == 0)
+                return Reply(lua, false, "auto_ap_state_unavailable");
+            requested.autoApInstanceId = state.instanceId;
+            requested.autoApCharacterId = state.character.id;
+            requested.autoApSceneGeneration = state.sceneGeneration;
         }
         runtime.draft.actionSet = true;
         runtime.draft.action = requested;
@@ -573,6 +566,8 @@ struct TickRuntime::Impl {
 
     static int AutoAp(lua_State* lua) { return Submit(lua, ActionKind::AutoAp); }
 
+    static int SkillUp(lua_State* lua) { return Submit(lua, ActionKind::SkillUp); }
+
     static int Stop(lua_State* lua) {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 0) return luaL_error(lua, "stop accepts no arguments");
@@ -592,7 +587,8 @@ struct TickRuntime::Impl {
                                   : (inputActive ? &input : nullptr);
         Value keys = Value::Array();
         for (const auto& key : held) keys.Add(key);
-        if (inputActive && input.kind != ActionKind::Revive && input.kind != ActionKind::AutoAp)
+        if (inputActive && input.kind != ActionKind::Revive && input.kind != ActionKind::AutoAp
+            && input.kind != ActionKind::SkillUp)
             keys.Add(ActionName(input));
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
         const bool nativeBusy = active != nullptr || idle == Fact::False;
@@ -896,8 +892,9 @@ struct TickRuntime::Impl {
         luaL_openlibs(lua);
         static const luaL_Reg player[]{{"move", Move},           {"jump", Jump},        {"attack", Attack},
                                        {"skill", Skill},         {"use_item", UseItem}, {"pickup", Pickup},
-                                       {"revive", Revive},       {"auto_ap", AutoAp},   {"stop", Stop},
-                                       {"status", PlayerStatus}, {nullptr, nullptr}};
+                                       {"revive", Revive},       {"auto_ap", AutoAp},   {"skill_up", SkillUp},
+                                       {"stop", Stop},           {"status", PlayerStatus},
+                                       {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         luaL_newlib(lua, player);
         Protect(lua);
@@ -1117,7 +1114,6 @@ struct TickRuntime::Impl {
         std::string error;
         if (adapter.SetActionIntent(requested, error)) {
             if (owner != nullptr && requested.kind == ActionKind::Revive) owner->reviveRequested = true;
-            if (owner != nullptr && requested.kind == ActionKind::AutoAp) owner->autoApRequested = true;
             input = requested;
             inputActive = requested.kind != ActionKind::Stop;
             actionOwner = inputActive ? owner : nullptr;

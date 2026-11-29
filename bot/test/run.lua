@@ -26,6 +26,19 @@ local expected = {
     sustain = {
         step = 2,
     },
+    scheduler = {
+        new = 0,
+        run = 6,
+    },
+    resident = {
+        step = 2,
+    },
+    ap_guard = {
+        step = 2,
+    },
+    skill_allocator = {
+        step = 2,
+    },
     loot = {
         select = 2,
         step = 4,
@@ -76,7 +89,7 @@ end
 
 local main_chunk, main_error = loadfile("bot/main.lua")
 assert(main_chunk, main_error)
-for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/safe_spot.lua"}) do
+for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/safe_spot.lua"}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -287,6 +300,9 @@ local expected_defaults = {
     skill_mp_cost = 10,
     ammo_item_id = 2060000,
     ammo_low = 50,
+    resident_ap_enabled = 1,
+    resident_sp_enabled = 1,
+    skill_template = "auto",
 }
 local default_count = 0
 for key, value in pairs(defaults) do
@@ -308,6 +324,11 @@ dofile("bot/test/test_target.lua")
 
 dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_sustain.lua")
+dofile("bot/test/test_scheduler.lua")
+dofile("bot/test/test_resident.lua")
+dofile("bot/test/test_ap_guard.lua")
+dofile("bot/test/test_skill_templates.lua")
+dofile("bot/test/test_skill_allocator.lua")
 dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
@@ -325,4 +346,4 @@ dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
-print("bot smoke ok: 10 modules")
+print("bot smoke ok: 15 modules")
