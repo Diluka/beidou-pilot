@@ -72,7 +72,9 @@ local function add_command(seq, id, body, mtime)
     return path
 end
 
-local context = {tick = {script_id = "test-session"}, state = {bot_root = root, bot = {mode = "recover"}, started_at = 1}}
+local context = {tick = {script_id = "test-session"}, state = {bot_root = root,
+    bot = {mode = "recover", resident = {module = "sp", status = "unknown", reason = "skill_up_unknown"}},
+    started_at = 1}}
 local valid_path = add_command(1, "c1", "id=c1\nkind=status\nttl=0\nsource=host\n")
 local commands = assert(io_module.poll(context, 1))
 assert(#commands == 1 and commands[1].id == "c1" and commands[1].kind == "status")
@@ -83,6 +85,7 @@ assert(io_module.publish(context, {character = {}}, 1))
 assert(files[root .. "/queue/done/c1"] == "ok\n" and files[valid_path] == nil)
 assert(files[root .. "/state.json"]:find('"last_command":null', 1, true))
 assert(files[root .. "/state.json"]:find('"session_id":"test-session"', 1, true))
+assert(files[root .. "/state.json"]:find('"resident":{"module":"sp","reason":"skill_up_unknown","status":"unknown"}', 1, true))
 
 local duplicate_path = add_command(2, "c1", "id=c1\nkind=stop\nttl=0\nsource=host\n")
 commands = assert(io_module.poll(context, 2))
@@ -202,7 +205,9 @@ local world = world_module.observe({
     tick = {time = 1}, state = {bot_root = root, bot = {target = "Other"}},
     game = {
         world = {ready = true, map_id = 7, scene_generation = 2},
-        character = {x = 2, y = 3, hp = 9},
+        character = {id = 44, name = "Bot", x = 2, y = 3, hp = 9, level = 31, job = 110,
+            str = 35, dex = 4, int = 4, luk = 4, ability_points = 5, skill_points = 7,
+            skills = {["1001004"] = {level = 1, master_level = 20}}, skills_complete = true},
         scene = {
             players_complete = true,
             players = {
@@ -219,6 +224,12 @@ assert(world.ready and world.map_id == 7 and world.scene_generation == 2)
 assert(world.owner.present and world.owner.name == "Other" and world.owner.distance == 5)
 assert(world.mobs[1].hp_percent == 50 and world.drops[1].landed and world.inventory[1].quantity == 4)
 assert(world.character.max_hp == nil and world.character.platform == nil)
+assert(world.character.id == 44 and world.character.name == "Bot" and world.character.job == 110)
+assert(world.character.ap == 5 and world.character.ability_points == 5
+    and world.character.sp == 7 and world.character.skill_points == 7)
+assert(world.character.strength == 35 and world.character.dexterity == 4
+    and world.character.intelligence == 4 and world.character.luck == 4)
+assert(world.character.skills_complete == true and world.character.skills["1001004"].level == 1)
 local unavailable_owner = world_module.observe({
     state = {bot_root = root, bot = {target = "Missing"}},
     game = {world = {ready = true}, scene = {players = {}, players_complete = false}},
@@ -327,9 +338,9 @@ local fake_modules = {
             return combat_result, combat_reason
         end,
     },
-    ["lib.sustain"] = {step = function()
+    ["lib.resident"] = {step = function()
         calls[#calls + 1] = "sustain"
-        return sustain_handled
+        return {block_dynamic = sustain_handled}
     end},
     ["lib.hunt"] = {step = function() calls[#calls + 1] = "patrol"; return "running" end},
     ["lib.loot"] = {

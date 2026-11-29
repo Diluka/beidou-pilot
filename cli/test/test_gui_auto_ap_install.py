@@ -31,6 +31,18 @@ class GuiAutoApInstallStructure(unittest.TestCase):
         self.assertNotIn("PrepareNativeAutoAp", update)
         self.assertNotIn("auto-ap-diagnostic.enable", source)
 
+    def test_auto_ap_calls_native_workflow_without_stat_window(self) -> None:
+        source = self.source
+        self.assertNotIn("AutoApWindow(", source)
+        dispatch = source.split("bool DeliverTickInput() {", 1)[1].split("void Tick() {", 1)[0]
+        branch = dispatch.split(
+            "if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp", 1)[1]
+        branch = branch.split(
+            "if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp", 1)[0]
+        self.assertIn("reinterpret_cast<NativeAutoApWorkflow>(0x008C8692)", branch)
+        self.assertNotIn("0x008C522F", branch)
+        self.assertIn("workflowExpected", source)
+
     def test_uncertain_install_is_not_reported_as_unsupported(self) -> None:
         prepare = self.source.split("bool PrepareNativeAutoAp(std::string& error) {", 1)[1].split(
             "bool DeliverTickInput() {", 1)[0]
@@ -43,16 +55,16 @@ class GuiAutoApInstallStructure(unittest.TestCase):
     def test_install_state_policy(self) -> None:
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "native-auto-ap-transaction"
-            subprocess.run(["g++", "-std=c++14", "-Wall", "-Wextra", "-Werror",
-                            str(root / "beidou-ijl15/tests/native_auto_ap_transaction.cpp"),
-                            "-o", str(executable)], check=True)
-            subprocess.run([str(executable)], check=True, timeout=10)
+            for source in ("native_auto_ap_transaction.cpp", "native_auto_ap_ownership.cpp"):
+                executable = Path(directory) / source.removesuffix(".cpp")
+                subprocess.run([
+                    "g++", "-std=c++14", "-Wall", "-Wextra", "-Werror",
+                    f"-I{root / 'shared/lua-runtime'}", f"-I{root / 'beidou-ijl15/ezorsia'}",
+                    str(root / "beidou-ijl15/tests" / source), "-o", str(executable),
+                ], check=True)
+                subprocess.run([str(executable)], check=True, timeout=10)
 
     def test_unknown_install_remains_unknown_and_is_not_retried(self) -> None:
-        open_window = patch("beidou_pilot.ui.open_window")
-        open_window.start()
-        self.addCleanup(open_window.stop)
         backend = Mock()
         backend.name = "beidou"
         backend.read.return_value = {"character": {"id": 7, "strength": 10, "dexterity": 4,

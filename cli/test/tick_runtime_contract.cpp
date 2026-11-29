@@ -244,7 +244,9 @@ public:
         }
         // A native consumer may admit the current held input when A finishes.
         // Clearing/replacing B removes it here; there is no history to replay.
-        if (armed && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp)) {
+        if (armed
+            && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
+                || desired.kind == ActionKind::SkillUp)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -1350,12 +1352,14 @@ void AutoApAction() {
     Start(runtime, "auto-ap", Source(R"lua(function main(c)
   local p=c.game.player
   if c.tick.index==1 then
-    assert(p.auto_ap('tick-contract', 1, 1)); assert(p.auto_ap('tick-contract', 1, 1)); assert(p.stop())
+    assert(p.auto_ap()); assert(p.auto_ap()); assert(p.stop())
   elseif c.tick.index==2 then
-    local ok, reason=p.auto_ap('tick-contract', 1, 1); assert(ok and reason==nil)
-  else
-    local ok, reason=p.auto_ap('tick-contract', 1, 1); assert(ok and reason=='already_requested')
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
+  elseif c.tick.index==3 then
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
     p.stop()
+  else
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
   end
 end)lua"));
     Step(native, runtime);
@@ -1365,9 +1369,11 @@ end)lua"));
           "auto ap must be admitted once");
     Check(native.requests[0].autoApInstanceId == "tick-contract" && native.requests[0].autoApCharacterId == 1
               && native.requests[0].autoApSceneGeneration == 1,
-          "auto ap must preserve the caller-provided identity");
+          "auto ap must bind the current runtime identity");
     Step(native, runtime);
-    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same session must not replay auto ap");
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held request must not replay auto ap");
+    Step(native, runtime);
+    Check(native.requests.size() == 2, "a cleared resident session may request auto ap again");
     runtime.Cancel("auto-ap", "explicit_cancel");
     Drain(native, runtime, "auto-ap", "cancelled");
     Check(native.delivered.size() == 1, "cancellation must not replay or retract dispatched auto ap");
@@ -1376,15 +1382,41 @@ end)lua"));
     rejected.rejectAutoAp = true;
     TickRuntime other(rejected);
     Start(other, "rejected", Source(R"lua(function main(c)
-  local ok, reason=c.game.player.auto_ap('tick-contract', 1, 1); assert(ok and reason==nil)
+  local ok, reason=c.game.player.auto_ap(); assert(ok and reason==nil)
 end)lua"));
     Step(rejected, other);
     Check(rejected.requests.empty(), "rejected auto ap must not be admitted");
     rejected.rejectAutoAp = false;
     Step(rejected, other);
-    Check(rejected.requests.size() == 1, "rejection must not consume the session one-shot");
+    Check(rejected.requests.size() == 1, "rejection must allow a later fresh request");
     other.Cancel("rejected", "explicit_cancel");
     Drain(rejected, other, "rejected", "cancelled");
+}
+
+void SkillUpAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "skill-up", Source(R"lua(function main(c)
+  local p=c.game.player
+  if c.tick.index==1 then
+    local ok, reason=p.skill_up(1001004); assert(ok and reason==nil)
+    local status=p.status(); assert(status.input_action=='skill_up' and status.input_skill_id==1001004)
+  elseif c.tick.index==2 then
+    local ok, reason=p.skill_up(1001004); assert(ok and reason==nil)
+  else
+    p.stop()
+  end
+end)lua"));
+    Step(native, runtime);
+    Check(native.requests.size() == 1 && native.requests[0].kind == ActionKind::SkillUp
+              && native.requests[0].skillId == 1001004,
+          "skill up must bind one positive skill id");
+    Step(native, runtime);
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held skill-up request must never replay");
+    Step(native, runtime);
+    runtime.Cancel("skill-up", "explicit_cancel");
+    Drain(native, runtime, "skill-up", "cancelled");
+    Check(native.delivered.size() == 1, "clearing skill up must not replay it");
 }
 
 void IdleFacts() {
@@ -2203,6 +2235,8 @@ int main(int argc, char** argv) {
         ReviveAction();
     else if (scenario == "auto-ap")
         AutoApAction();
+    else if (scenario == "skill-up")
+        SkillUpAction();
     else if (scenario == "held-intents")
         HeldIntents();
     else if (scenario == "idle-facts")

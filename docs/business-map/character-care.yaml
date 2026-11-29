@@ -2,20 +2,20 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的装备、复活与快捷键维护，按实际变化核对结果；Lua 动作意图归动作领域。
+  summary: 原版 GUI 的装备、复活与快捷键维护，以及常驻原生 AP/SP 分配；所有不可逆结果都按同角色实际变化确认。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 为操作者在原版 GUI 中提供背包换装、死亡复活和快捷键绑定，并核对可观察变化；不替调用方选择养成路线，也不提供 AP/SP 自动分配或药品命令。
+    summary: 提供背包换装、死亡复活、快捷键绑定和常驻 AP/SP 养成；AP 使用原版自动规则，SP 只执行已固化的冒险家路线，结果按实际变化确认。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
         value: docs/CLI.md
-        description: 装备、复活和快捷键的当前使用契约。
+        description: 装备、复活、AP 与 SP 的当前使用契约。
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
-        description: 当前能力边界与已退役的自动养成入口。
+        description: 当前 GUI CLI、常驻 Lua 与养成能力边界。
   - id: character-care.equip
     kind: operation
     name: 在 GUI 背包中更换装备
@@ -64,10 +64,64 @@ nodes:
       - kind: document
         value: tools/BOT_SUPPLY.md
         description: 操作步骤、保护范围及失败处理。
+  - id: character-care.resident-allocation
+    kind: scenario
+    name: 常驻调度角色点数
+    summary: 生存保护之后按 AP、SP 的固定优先级检查到期任务；一次性事务接管动作槽时暂停动态行为，确认或进入 unknown 后再恢复。
+    aliases: [常驻加点, resident allocation]
+    anchors:
+      - kind: file
+        value: bot/lib/resident.lua
+        description: 常驻模块优先级和 scheduler 外层节流。
+      - kind: file
+        value: bot/main.lua
+        description: 常驻层在动态跟随、狩猎和旅行之前运行并阻断动作覆盖。
+  - id: character-care.auto-ap
+    kind: scenario
+    name: 用原版规则自动分配 AP
+    summary: 冒险家有剩余 AP 时停止动态输入并提交一次无参数原生 workflow；四项属性增量覆盖请求前 AP 才确认，未确认时保留防重放状态。
+    aliases: [auto-ap, AP自动分配]
+    anchors:
+      - kind: file
+        value: bot/lib/ap_guard.lua
+        description: 常驻 AP 请求、确认、超时与 unknown 防重放。
+      - kind: file
+        value: beidou-ijl15/ezorsia/AgentBridge.cpp
+        description: 经指纹核验后直接调用原版自动分配 workflow 和确认 modal。
+      - kind: file
+        value: cli/beidou_pilot/auto_ap.py
+        description: 外部单次命令复用无参数 Lua 动作并核对属性结果。
+  - id: character-care.auto-sp
+    kind: scenario
+    name: 按冒险家路线逐点分配 SP
+    summary: 从实际职业、已学技能和阶段容量选择一个绝对目标，每次只提交1点；目标技能恰好加1才继续，unknown 不重放。
+    aliases: [skill-up, SP自动分配, 技能加点]
+    anchors:
+      - kind: file
+        value: bot/lib/skill_allocator.lua
+        description: 路线选择、阶段容量、单点确认和 unknown 处理。
+      - kind: file
+        value: bot/skill_templates.lua
+        description: 十二条冒险家一至四转绝对技能目标和默认武器路线。
+      - kind: file
+        value: beidou-ijl15/ezorsia/AgentBridge.cpp
+        description: 常驻动作槽与外部 CLI 共用的原生单点校验和派发事务。
+  - id: character-care.skill-route
+    kind: invariant
+    name: 技能路线不得跨阶超支
+    summary: 现有点数只填目标差额，表外同阶投入占阶段容量；达到转职等级但职业未变化时停等，错误分支和未明确的一转路线均拒绝。
+    aliases: [阶段SP上限, 技能模板]
+    anchors:
+      - kind: file
+        value: bot/lib/skill_allocator.lua
+        description: 计算本阶累计投入、等级上限和等待转职条件。
+      - kind: file
+        value: bot/skill_templates.lua
+        description: 固化攻略中的分阶段目标、预算和职业链。
   - id: character-care.confirmation
     kind: invariant
     name: 以实际变化确认角色维护结果
-    summary: 换装核对槽位，复活核对同角色状态；派发成功或窗口变化不能替代效果确认。
+    summary: 换装核对槽位，复活核对同角色状态，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
     aliases: [槽位确认, 恢复确认]
     anchors:
       - kind: file
@@ -78,32 +132,91 @@ nodes:
         description: 各维护动作的结果核对边界。
   - id: character-care.support-boundary
     kind: invariant
-    name: 角色维护入口限于原版 GUI
-    summary: 装备、复活与快捷键是 GUI CLI 的现有能力；Lua 只保留动作槽意图，不提供窗口、加点或药品命令。
-    aliases: [GUI专属, 能力边界]
+    name: 维护入口按 GUI 与常驻事务分层
+    summary: 装备与快捷键仍走 GUI CLI；AP/SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击或任意职业加点入口。
+    aliases: [能力分层, 能力边界]
     anchors:
       - kind: document
         value: docs/ARCHITECTURE.md
-        description: 两端能力与命令支持范围。
+        description: 原版 GUI 客户端、共享 Runtime 与命令支持范围。
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
-        description: 当前能力缺口与已退役入口。
+        description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
   - {from: character-care.equip, type: part_of, to: character-care, summary: 装备更换归角色维护。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
+  - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻 AP/SP 调度归角色维护。}
+  - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 是常驻点数事务的第一优先级。}
+  - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在 AP 未接管时逐点执行。}
+  - {from: character-care.skill-route, type: part_of, to: character-care.auto-sp, summary: 冒险家路线和阶段容量约束自动 SP。}
   - {from: character-care.confirmation, type: part_of, to: character-care, summary: 角色维护结果以实际变化确认。}
-  - {from: character-care.support-boundary, type: part_of, to: character-care, summary: 角色维护明确 GUI 专属支持范围。}
+  - {from: character-care.support-boundary, type: part_of, to: character-care, summary: 角色维护明确 GUI 操作与常驻原生事务的分层范围。}
   - {from: character-care.equip, type: reads, to: game-observation.facts, summary: 比较装备背包和已装备槽位。}
   - {from: character-care.bind, type: reads, to: game-observation.facts, summary: 读取真实快捷键表确认目标绑定。}
   - {from: character-care.revive, type: invokes, to: game-observation.observe, summary: 核对已识别确认框与同角色恢复状态。}
   - {from: character-care.revive, type: reads, to: game-observation.facts, summary: 复活前后读取角色 HP 与位置。}
+  - {from: character-care.auto-ap, type: reads, to: game-observation.facts, summary: 请求前后读取同角色 AP 与四项属性。}
+  - {from: character-care.auto-sp, type: reads, to: game-observation.facts, summary: 读取职业、等级、SP、技能等级与 master level。}
+  - {from: character-care.auto-ap, type: constrained_by, to: character-care.confirmation, summary: 四项属性非负增量须覆盖请求前全部 AP，不凭原生派发成功。}
+  - {from: character-care.auto-sp, type: constrained_by, to: character-care.confirmation, summary: 只以目标技能基础等级恰好加1确认。}
+  - {from: character-care.auto-sp, type: constrained_by, to: character-care.skill-route, summary: 路线、职业分支和阶段累计容量共同决定目标。}
   - {from: character-care.equip, type: constrained_by, to: character-care.confirmation, summary: 指定物品须出现在已装备槽位。}
   - {from: character-care.bind, type: constrained_by, to: character-care.confirmation, summary: 绑定结果以重新读取的键位表为准。}
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.auto-ap.flow
+    name: 常驻分配全部剩余 AP
+    summary: 到期检查有点才接管；停止动态输入并调用一次原版 workflow，实际变化未确认时不重放。
+    scenario: character-care.auto-ap
+    startsAt: due
+    steps:
+      - {id: due, kind: action, name: 到期读取角色 AP, summary: scheduler 空闲周期为1秒，事务确认周期为0.2秒。, concept: character-care.resident-allocation}
+      - {id: available, kind: decision, name: 冒险家是否有剩余 AP, summary: 职业必须在精确冒险家白名单内，角色、AP 和四项基础属性事实可用且 AP 大于0。}
+      - {id: idle, kind: outcome, name: 保持当前动态模式, summary: 没有 AP 或事实不可用时不提交。}
+      - {id: stop, kind: action, name: 停止动态输入并接管动作槽, summary: 在 AP 事务前释放移动和旧动作。}
+      - {id: request, kind: action, name: 提交一次原版自动分配, summary: 无参数调用，不开属性窗口、不发快捷键、不做图形点击。, concept: character-care.auto-ap}
+      - {id: changed, kind: decision, name: 四项属性是否覆盖请求前 AP, summary: STR/DEX/INT/LUK 非负增量合计至少等于请求前 AP；同期升级可留下新 AP。, concept: character-care.confirmation}
+      - {id: resume, kind: outcome, name: 释放事务槽并恢复动态行为, summary: 已确认后由后续周期处理仍存在的新点数。}
+      - {id: unknown, kind: outcome, name: 保留防重放状态并恢复动态行为, summary: 期限内未确认或身份变化时停止等待，同一请求不再提交。}
+    transitions:
+      - {from: due, to: available}
+      - {from: available, to: idle, when: 没有 AP 或事实不可用}
+      - {from: available, to: stop, when: AP 大于0且无更高优先级事务}
+      - {from: stop, to: request}
+      - {from: request, to: changed}
+      - {from: changed, to: resume, when: 同角色四项属性增量覆盖请求前全部 AP}
+      - {from: changed, to: unknown, when: 超时、身份变化或结果矛盾}
+  - id: character-care.auto-sp.flow
+    name: 按冒险家模板逐点分配 SP
+    summary: 只在技能事实完整且路线明确时选一个目标；每点确认后重新规划，跨阶容量耗尽或待转职时停等。
+    scenario: character-care.auto-sp
+    startsAt: read
+    steps:
+      - {id: read, kind: action, name: 读取职业、等级、SP 与技能表, summary: skills_complete 必须为 true，事实缺失时不规划。}
+      - {id: route, kind: decision, name: 当前职业路线是否唯一可用, summary:  exact job 链必须匹配；飞侠和海盗一转 auto 不猜分支。, concept: character-care.skill-route}
+      - {id: wait-route, kind: outcome, name: 等待路线或转职事实, summary: 路线未指定、分支不匹配或达到转职等级但 job 未变化时不提交。}
+      - {id: target, kind: action, name: 计算本阶段下一个绝对目标, summary: 现有点数填差额，表外同阶投入计入阶段容量；四转未解锁或 master 卡点跳过。}
+      - {id: budget, kind: decision, name: 阶段容量是否允许再加1点, summary: 二至四转分别使用等级对应的累计 SP 上限，不拿低阶剩余点灌高阶。}
+      - {id: complete, kind: outcome, name: 路线完成、延后或容量耗尽, summary: 没有安全目标时保持动态行为并报告原因。}
+      - {id: stop, kind: action, name: 停止动态输入并接管动作槽, summary: 一次只允许一个目标技能请求。}
+      - {id: request, kind: action, name: 给目标技能申请1点, summary: 原生端复核职业组、技能成员、前置、SP、上限、master 和阶段容量。, concept: character-care.auto-sp}
+      - {id: confirmed, kind: decision, name: 目标技能是否恰好增加1级, summary: 同期升级增加 SP 允许；等级不变继续短期等待。, concept: character-care.confirmation}
+      - {id: next, kind: outcome, name: 释放事务槽并等待下次规划, summary: 下一到期周期从实际技能表重新选择目标。}
+      - {id: unknown, kind: outcome, name: 保留原生 fence 且不重放, summary: 超时或结果矛盾时恢复动态行为，但后续 SP 自动化保持停等。}
+    transitions:
+      - {from: read, to: route}
+      - {from: route, to: wait-route, when: 事实不完整、路线不明确、分支错误或待转职}
+      - {from: route, to: target, when: 当前职业链与模板匹配}
+      - {from: target, to: budget}
+      - {from: budget, to: complete, when: 无目标或阶段容量不足}
+      - {from: budget, to: stop, when: 有一个合法差额目标}
+      - {from: stop, to: request}
+      - {from: request, to: confirmed}
+      - {from: confirmed, to: next, when: 同角色同职业的目标技能基础等级恰好加1}
+      - {from: confirmed, to: unknown, when: 超时、身份变化或等级变化矛盾}
   - id: character-care.inventory-clean.flow
     name: 核对并出售指定物品
     summary: 先预览，按人工确认的物品与槽位执行；未知结果停止。

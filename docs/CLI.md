@@ -267,6 +267,8 @@ workbenches/workbench dev/NAME skill-up 1001003 --points 1
 
 GUI 不打开技能窗口，使用原生游戏线程协议逐点调用。普通技能候选覆盖已核验的冒险家职业；原生端仍需两次确认技能属于当前职业祖先组，候选不等于允许加点。初学者技能候选为普通冒险家职业的 `1000`、`1001`、`1002`；原生端核验技能组成员及可见性，范围外返回 `skill_up_unsupported`。初学者点数以角色等级及十二项基础技能等级计算。每点先核对剩余 SP，原生端在调用前核对本批剩余点数、有效等级上限和技能条件；确认同一实例、运行、角色与场景下等级增加 1、SP 减少 1 后才继续。中途失败返回已确认点数；结果未知时停止，不自动重发；请求超时的详情包含 `request_id` 和 UTC Unix 毫秒 `deadline_ms`，应在截止后继续观察，截止也不能证明原生调用未发生。原生端另对整批剩余点数执行阶段累计加点门禁，超出或事实不可用时拒绝；组缺失、结构异常或技能非成员时返回 `skill_up_group_unavailable_or_not_member`。恢复后的 GUI 无窗口加点已在开发服实测战士多点与法师单点等场景；其他职业群不在本阶段范围，超时场景仍待验收。
 
+外部 CLI 通道保留原有并发边界：存在活动 tick Lua 或共享动作意图时返回 `input_busy`。常驻 Lua 只能从自己拥有的动作槽调用 `player.skill_up(skill_id)`；该通道不绕过校验，而是复用同一原生单点事务，并在消费动作后调用。常驻确认以同角色、同职业、目标技能基础等级恰好增加1为准，允许该期间升级导致剩余 SP 同时增加；外部 CLI 的逐点确认仍严格要求对应 SP 减少1。
+
 GUI 每个成功确认的加点结果含 `request_id`、`run_id` 和 `fence_status`；批量结果在 `allocations` 中逐点保留它们。观察到加点生效后，客户端立即通过原生只读核对记录该点并释放门禁：`fence_status=confirmed` 表示门禁确认；`unresolved` 或 `unknown` 表示该点的等级和 SP 变化已观察到，但门禁状态未确认，**不得重发该点**。批量加点在门禁未确认且仍有剩余点时停止，错误详情 `confirmed` 保留已确认的点及请求 ID。单点和批次最后一点仍返回已确认结果及门禁状态，调用方不得将门禁未决当成该点未生效；后续加点前应在同一运行实例核对。结果未知时从错误详情取得原请求 ID；可在同一客户端运行及同一角色下显式核对原请求：
 
 ```bash
@@ -283,7 +285,7 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## AP 自动分配
 
-`workbenches/workbench dev/NAME auto-ap` 无参数，提交一次当前全部剩余 AP 的自动分配请求。GUI 调用原版自动分配流程；不支持的版本或职业返回 `unsupported_capability`。服务端负责最终校验，不直接修改数据库。
+`workbenches/workbench dev/NAME auto-ap` 无参数，提交一次当前全部剩余 AP 的自动分配请求。GUI 直接调用属性窗口按钮下层的原版自动分配 workflow，并继续用原版确认 modal 完成事务；不会打开属性窗口、发送快捷键、点击坐标或依赖窗口焦点。不支持的版本或职业返回 `unsupported_capability`。服务端负责最终校验，不直接修改数据库。
 
 AP 已为 0 时返回 `status=unchanged`；确认同角色 AP 已归零且属性增量合计等于原 AP 时返回 `status=allocated`。两者都返回 `before`、`after`（含 `strength`、`dexterity`、`intelligence`、`luck`、`ability_points`）、`allocated` 和 `remaining_ap`。`unknown` 表示结果未确认，先观察同一角色的属性和剩余 AP，不重复请求。完整职业覆盖不作保证。
 

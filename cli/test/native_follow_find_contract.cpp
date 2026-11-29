@@ -32,7 +32,7 @@ int main() {
     assert(flight.Expired(17001));
     flight.Finish(true, 17001);
     assert(!flight.Begin("Owner", 18000)); // still within cooldown
-    assert(flight.Begin("Owner", 27002)); // cooldown elapsed: explicit retry allowed
+    assert(flight.Begin("Owner", 27002));  // cooldown elapsed: explicit retry allowed
     flight.Finish(false, 27002);
     assert(flight.Begin("Other", 27003));
     flight.sent = true;

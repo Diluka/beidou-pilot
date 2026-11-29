@@ -27,4 +27,20 @@ int main() {
     assert(input.IntentRevision() == revision);
     assert(input.Dispatched());
     assert(!input.DispatchPending());
+
+    BeiDouBridge::NativeTickInput skillInput;
+    MapleControl::Action skill;
+    skill.kind = MapleControl::ActionKind::SkillUp;
+    skill.skillId = 1001004;
+    skill.sessionId = "first";
+    assert(skillInput.SetIntent(skill, 7));
+    auto otherSkill = skill;
+    otherSkill.sessionId = "second";
+    assert(!skillInput.SetIntent(otherSkill, 7));
+    assert(skillInput.Intent().sessionId == "first");
+    skillInput.TakeDispatch(2);
+    assert(skillInput.Dispatched());
+    assert(!skillInput.DispatchPending());
+    assert(!skillInput.SetIntent(otherSkill, 7));
+    assert(skillInput.Intent().sessionId == "first");
 }

@@ -10,7 +10,7 @@ local follow = require("lib.follow")
 local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
-local sustain = require("lib.sustain")
+local resident = require("lib.resident")
 local supply = require("lib.supply")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
@@ -162,9 +162,39 @@ local function main(context)
         io_module.event(context, "mode", {from = "dead", mode = "recover", reason = "revived"})
     end
 
-    -- 生存/补药是常驻能力：必须早于 follow_crossmap/travel 的 early return，
-    -- 否则等 owner、旅行或 idle 时不会喝药/复活。
-    local sustain_handled, sustain_error = sustain.step(context, world)
+    -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
+    -- 生存、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
+    local resident_result = resident.step(context, world)
+    bot.resident = {
+        module = resident_result.module or "none",
+        status = resident_result.status or "idle",
+        reason = resident_result.reason,
+    }
+    local resident_signature = table.concat({bot.resident.module, bot.resident.status,
+        tostring(bot.resident.reason)}, "|")
+    if memory.resident_signature ~= resident_signature then
+        memory.resident_signature = resident_signature
+        if bot.resident.status == "fault" or bot.resident.status == "unknown" then
+            bot.last_error = bot.resident.reason
+            io_module.event(context, "resident/" .. bot.resident.status, bot.resident)
+            memory.force_publish = true
+        end
+    end
+    if resident_result.block_dynamic then
+        metric_call("target", nil)
+        if memory.travel then
+            context.game.player.move(nil)
+            memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
+        end
+        if bot.mode == "hunt" and memory.hunt_action then
+            abort_sweep(true)
+            context.game.player.move(nil)
+            memory.mover, memory.mover_attempt_generation = nil, nil
+            memory.hunt_action, memory.hunt_drop = nil, nil
+        end
+        io_module.publish(context, world, now)
+        return
+    end
 
     if follow_crossmap.step(context, world) then
         io_module.publish(context, world, now)
@@ -356,28 +386,6 @@ local function main(context)
     end
     local kind, name
     if bot.mode == "follow" and not memory.supply_retreat then kind, name = navigate.selector(bot.target) end
-    local handled = sustain_handled
-    if handled and not kind then
-        metric_call("target", nil)
-        if memory.travel then
-            context.game.player.move(nil)
-            memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
-        end
-        if bot.mode == "hunt" and memory.hunt_action then
-            abort_sweep(true)
-            context.game.player.move(nil)
-            memory.mover, memory.mover_attempt_generation = nil, nil
-            memory.hunt_action, memory.hunt_drop = nil, nil
-        end
-        if (bot.config or defaults).memory_enabled and memory.store then
-        memory_module.flush(memory.store, memory.store_path or memory.bot_root .. "/memory.lua", now)
-    end
-    io_module.publish(context, world, now)
-        return
-    elseif not handled and sustain_error and sustain_error ~= "not_implemented" then
-        bot.last_error = sustain_error
-        io_module.event(context, "error", {reason = sustain_error})
-    end
 
     if supply_blocked then
         io_module.publish(context, world, now)
@@ -464,20 +472,11 @@ local function main(context)
             instance_id = scene and scene.instance_id, started = now}
         local nav = memory.navigation
         local status, reason = "wait", "terrain_unavailable"
-        if handled then
-            reason = sustain_error
-        elseif terrain_ready then
+        if terrain_ready then
             status, reason = navigate.step(context, world, nav, kind, name, ensure_mover)
         end
         if status ~= "moving" then
-            if memory.mover then
-                if handled and (reason == "hp_potion" or reason == "mp_potion") then
-                    context.game.player.move(nil) -- sustain now owns the action slot
-                    memory.mover, memory.mover_attempt_generation = nil, nil
-                else
-                    move.stop(memory.mover)
-                end
-            end
+            if memory.mover then move.stop(memory.mover) end
             state_module.transition(bot, "idle", reason)
             io_module.event(context, "target/" .. status, {target = bot.target, reason = reason,
                 map_id = world.map_id, scene_generation = generation, elapsed = now - nav.started,

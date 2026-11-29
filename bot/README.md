@@ -14,12 +14,29 @@
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
 | `lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover)` |
 | `lib.sustain` | `step(ctx, world)` |
+| `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
+| `lib.resident` | `step(ctx, world)` |
+| `lib.ap_guard` | `step(ctx, world)` |
+| `lib.skill_allocator` | `step(ctx, world)` |
+| `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
 | `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now)`、`event(ctx, kind, data)` |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.world` | `observe(ctx)` |
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
+
+## 常驻调度、AP 与 SP
+
+`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，AP 与 SP 守护在空闲态最多每 `1s` 进入一次；事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以生存或加点事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `sustain > AP > SP > dynamic mode`。
+
+`lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills` 与 `skills_complete`。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop()` 释放动态移动与旧动作；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
+
+SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。转职只由游戏流程完成，守护观察到 job 变化后重新选择阶段；达到30／70／120级但 job 尚未变化时报告 `awaiting_job_advancement` 并停等。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
+
+`skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
+
+可用 `resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 
@@ -121,6 +138,9 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
 | `metrics_enabled` | `1` |
+| `resident_ap_enabled` | `1` |
+| `resident_sp_enabled` | `1` |
+| `skill_template` | `"auto"` |
 
 将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。缺失或无法解析的值使用表中默认值。
 
@@ -159,7 +179,7 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；清单不能证明物品可安全出售，人工核对后以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项；装备实例属性不可读，不自动比较或淘汰。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
 
-`/work/bot/state.json` 常规间隔约 1 秒更新，Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`，不要求 `move.new` 已实现。mover 仅在 follow/hunt 产生实际移动或目标动作时才按场景代次尝试创建。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
+`/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`，不要求 `move.new` 已实现。mover 仅在 follow/hunt 产生实际移动或目标动作时才按场景代次尝试创建。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
 
 `tick/slow` 是状态发布间隔候选：两次成功发布的 `os.time()` 整数秒之差至少 3 时最多每 60 秒记录一次，包含 tick index、delta、动作类别和 `reason=unknown`。它使用系统墙钟且只有秒级精度，可能受调度、钟表调整或发布节流影响，不表示单次 tick 超时，也不区分 CPU 和 IO；Lua tick 上下文不暴露预算值，`budget_ms` 为 null。\n\n`state.json.session_id` 取自只读 `context.tick.script_id`，即当前 Runtime tick 会话 ID。
 
@@ -289,12 +309,16 @@ bot 主循环以 `@tick.budget_ms 200` 运行（默认 100ms）：GUI 宿主的�
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、剩余桩返回值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。常驻层用例另检查 scheduler 调用次数、`sustain > AP > SP > dynamic` 优先级、SP=0、转职、跨阶累计上限、unknown 防重发、四转未学／master 卡点跳过及无参数 AP 请求。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok
-terrain ok: synthetic locations=8; map=102000000 platforms=125 candidates=1553 character=(2452,1935) platform=125 path=125->1 edges=4 kinds=jumpup,jumpup,step,jumpup
-bot smoke ok: 9 modules
+scheduler tests passed
+resident scheduler tests passed
+AP guard tests passed
+skill template tests passed
+skill allocator tests passed
+bot smoke ok: 15 modules
 ```
 
 ## 测试辅助脚本

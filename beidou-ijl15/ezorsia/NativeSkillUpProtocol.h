@@ -124,6 +124,18 @@ struct PendingFence {
         pending = false;
         return true;
     }
+    // Resident requests can overlap a level-up that awards SP. Confirm the
+    // irreversible effect by the exact target-skill increment and re-plan from
+    // the latest observed SP instead of requiring an obsolete SP delta.
+    bool ConfirmResident(std::uint32_t currentCharacter, std::uint32_t currentJob,
+                         std::uint32_t currentBase) {
+        if (!pending) return true;
+        if (character != currentCharacter || job != currentJob || base == UINT32_MAX
+            || currentBase != base + 1)
+            return false;
+        pending = false;
+        return true;
+    }
     void Arm(const Request& request, std::uint32_t currentJob, std::uint32_t currentBase, std::uint32_t currentSp) {
         pending = true; requestId = request.requestId; character = request.character; job = currentJob;
         skill = request.skill; base = currentBase; sp = currentSp;

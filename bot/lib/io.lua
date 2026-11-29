@@ -221,7 +221,7 @@ function M.publish(ctx, world, now)
             name = owner.name or JSON_NULL, distance = owner.distance or JSON_NULL,
         } or JSON_NULL,
         target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
-        last_error = bot.last_error or JSON_NULL,
+        resident = bot.resident or JSON_NULL, last_error = bot.last_error or JSON_NULL,
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
     local root = root_for(ctx)
