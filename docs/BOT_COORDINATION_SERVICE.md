@@ -353,14 +353,51 @@ Desired Plan 只决定最终区间，不直接决定本轮是否可以发布 act
 - 不使用随机数；相同输入必须产生相同区间，方便离线重放。
 - Bot 是否能进入某段由本端地形图和第 7.2 节的锚点算法判断；协调器不复制 Lua 的平台图。
 
-### 6.3 分配和续租
+### 6.3 安全换段、分配和续租
 
-- 每个 Bot 在内存中保存 `epoch`、`revision`、`band`、`session_id`、`scene_generation`、`map_id`、`lease_until_ms`。
-- 需要写新 Assignment 的条件：没有旧分配、区间变化、`bot_session_id/scene_generation/map_id` 变化，或剩余租约 `<= lease_renew_before_ms`。
-- 每次写入都递增该 Bot 的 `revision`，并重算 `issued_ms`、`lease_until_ms`。
-- 不需要写入时跳过，避免每 500ms 刷文件。
-- 某个 Bot 被排除（掉线、死亡、撤退）时停止续租；其他 Bot 在下一轮按新的 `N` 重新计算，区间会扩大并覆盖原区域，v1 不等安全余量。
-- 写 `coord.conf` 失败时，不更新内存中的已发布 revision；该 Bot 的旧分配按租约继续有效，下一轮重试并记录 `adapter/write_failed`。
+直接把剩余 Bot 的区间扩大，会与离线 Bot 尚未到期的旧租约重叠。v1 因此把每次计划变化分成两个阶段：
+
+```text
+steady(active plan G)
+  └─ Desired Plan 变化
+       -> rebalancing: 发布 drain/hold
+       -> Barrier：等待旧 Assignment 被确认替换或到期
+       -> 发布 active plan G+1
+       -> steady
+```
+
+#### A. 进入 rebalancing
+
+1. 协调器保存所有“仍可能有效”的旧 Assignment：内存中已成功写出的快照、角色目录现存的未过期 `coord.conf`，以及新鲜 `state.json.coordination.applied` 报告的旧快照。
+2. Desired Plan 变化时递增 `plan_generation`，但不立即给任何 Bot 新增领地。
+3. 对仍在新计划里的旧持有者，发布 `phase=drain`，区间为 `intersection(old_band, desired_band)`。交集只会收缩，不会侵入别人的旧区间。
+4. 对新增 Bot、没有旧区间的 Bot，以及交集为空的 Bot，发布 `phase=hold` 和空区间。
+5. 对已退出计划但仍在线的旧持有者发布空 `hold`；无法联系的旧持有者不写新快照，等待旧租约到期。
+6. 每份 drain/hold 都使用新 generation 和新 revision；Bot 接受后立即按收缩区间运行或停手，并在 `applied` 中回报 revision。
+
+#### B. Barrier 解除
+
+旧 Assignment 满足任一条件即可视为不再有效：
+
+- 对应 Bot 的新鲜 `applied` 已回报本次 drain/hold 的 epoch、generation 和 revision；
+- Bot 的 session/map/scene 身份已经变化，旧快照按协议无法再被接受；
+- 旧 Assignment 的 `lease_until_ms` 已经过期。
+
+只有全部旧 Assignment 都清除后，协调器才给 Desired Plan 的所有 Bot 发布 `phase=active` 最终区间。新增 Bot 在此之前始终 hold；扩区 Bot 在此之前只保留交集。因此任意时刻都不会出现“一个 Bot 仍持旧区间，另一个 Bot 已拿到与它重叠的新区间”。
+
+#### C. 重入、重启和超时
+
+- rebalancing 期间 Desired Plan 再次变化时，协调器更新 pending plan，只允许把现有 drain 区间继续收缩；不能在当前 Barrier 解除前扩区。Barrier 解除后直接激活最新 Desired Plan。
+- 协调器启动时先从 `coord.conf` 和 `state.json.coordination.applied` 恢复可能仍有效的旧区间，再按同一流程进入 rebalancing。若新鲜 Bot 报告旧 active 但区间信息不完整，服务进入 `degraded` 并至少等待一个 `assignment_lease_ms`，不直接发布 active。
+- `rebalance_timeout_ms` 到达而 Barrier 仍未解除时进入 `degraded`，停止续租并等待所有租约自然过期；超时不能成为强行扩区的理由。
+
+#### D. 稳态续租
+
+- 每个 Bot 在内存中保存 `epoch`、`plan_generation`、`revision`、`phase`、`band`、`session_id`、`scene_generation`、`map_id`、`lease_until_ms`。
+- 稳态下只有没有旧分配、快照语义变化，或剩余租约 `<= lease_renew_before_ms` 时才写新 Assignment。
+- 每次成功写入都递增该 Bot 的 `revision`，并重算 `issued_ms`、`lease_until_ms`；不需要写入时跳过，避免每 500ms 刷文件。
+- Bot 进入 `suspect` 后不续租，但也不触发其他 Bot 扩区；恢复新鲜则续原区间，达到 `offline_ms` 才进入安全换段。
+- 写 `coord.conf` 失败时，不更新内存中的已发布 revision；旧分配按租约继续有效，下一轮重试并记录 `adapter/write_failed`。
 
 ### 6.4 纯函数边界
 
@@ -389,15 +426,33 @@ class BandPlan:
     x_max: float
     reason: str
 
-def plan_bands(
+@dataclass(frozen=True)
+class TransitionPlan:
+    plan_generation: int
+    phase: str
+    assignments: tuple[BandPlan, ...]
+    pending_old_revisions: tuple[tuple[str, str, int], ...]
+
+def eligible_participants(
     observations: Sequence[Observation],
+    membership: MembershipState,
     now_ms: int,
-    stale_ms: int,
+    config: Config,
+) -> tuple[Participant, ...]: ...
+
+def plan_bands(
+    participants: Sequence[Participant],
     band_gap: float,
 ) -> tuple[BandPlan, ...]: ...
+
+def plan_transition(
+    current: Sequence[PublishedAssignment],
+    desired: Sequence[BandPlan],
+    plan_generation: int,
+) -> TransitionPlan: ...
 ```
 
-`plan_bands` 不读文件、不睡眠、不写文件、不调用 workbench；输入相同就必须输出相同。文件适配器、presence 状态、revision 和锁由外层循环处理。
+这些函数不读文件、不睡眠、不写文件、不调用 workbench；输入相同就必须输出相同。文件适配器、mtime/presence、revision、锁和定时循环由外层处理。离线测试必须直接覆盖“旧两段 → 新一段”“旧一段 → 新两段”“成员替换”“协调器重启恢复旧租约”四类 TransitionPlan。
 
 ## 7. Bot 行为
 
@@ -410,33 +465,62 @@ local coord = require("lib.coord")
 
 function coord.enabled() -> boolean
 function coord.poll(ctx, now) -> assignment | nil, reason
+function coord.hunt_gate(ctx, world, graph, mover) -> "ready" | "positioning" | "idle", reason
 function coord.filter_mobs(mobs) -> filtered_mobs
+function coord.platform_allowed(platform) -> boolean
 function coord.observe(ctx, world) -> coordination_projection
-function coord.applied() -> {epoch, revision, result, reason}
+function coord.applied() -> {epoch, plan_generation, revision, phase, result, reason}
 function coord.expire(reason)
 ```
 
-- `poll` 最多每 0.5 秒读一次 `coord.conf`；无变化时复用内存对象。
-- `filter_mobs` 只过滤，不提交动作；区间为 `[x_min, x_max)`，`x` 缺失的怪在启用区间时一律排除。
+- `poll` 最多每 0.5 秒读一次 `coord.conf`；无变化时复用内存对象。接受新 revision 后设置一次 `force_publish`，让 Barrier 尽快收到回执。
+- `hunt_gate` 是协调模块唯一可以驱动 mover 的入口；它只负责进入区间和保持区间资格，不选怪、不攻击、不拾取。
+- `filter_mobs` 只过滤，不提交动作；`x` 缺失的怪在启用区间时一律排除。除最后一段允许右端点外，其余使用半开区间。
+- `platform_allowed` 按平台水平范围与当前区间是否相交判断，供 hunt 巡逻筛选目标平台；路径本身可以经过其他区间。
 - 协调模块不读取其他角色文件、不发聊天、不调用 CLI、不访问网络。
 
-### 7.2 应用规则
+### 7.2 模式仲裁和 Assignment phase
+
+协调只约束本地已经进入 `hunt` 的路径：
 
 - `coordination=0` 时不读 `coord.conf`，行为与当前版本一致。
-- `coordination=1` 且没有有效 Assignment 时，按 `coord_fallback`：
-  - `idle`：停止狩猎和协调移动，保留安全、自保和喝药；默认。
-  - `hunt`：沿用现有自由狩猎；文档明确这是会扎堆的兼容选项。
-- 有有效 Assignment 时，`hunt` 模式只从过滤后的怪里选目标；`follow`、`idle`、`travel`、`recover` 不受区间限制。
-- Assignment 的区间为空（`x_min == x_max`）时，`applied.result=idle`，`reason` 复制 `coord.conf.reason`，Bot 不狩猎但保留安全行为。
-- 没有有效 Assignment 时，`applied.result=fallback`；`coord_fallback=hunt` 只改变本地行为，不把状态写成 `active`。
-- 本地 `stop`/`stay`/`follow` 等现有命令仍由 Bot 立即执行，优先级高于协调分配；v1 不新增命令。
-- 地图、场景代次或会话变化时，当前 Assignment 立即失效，进入回退；协调器在下一轮按新地图重新分段。
-- 目标或怪移动越过区间边界时，Bot 下一 tick 重新选怪；v1 不保证同一只怪在边界上只被一个 Bot 打过。
-- 拾取逻辑不变，不按区间过滤掉落；v1 不做拾取分工。
-- `applied` 在每个 `state.json` 发布中更新，只表示本端接受了哪份快照，不证明任何游戏动作。
-- Bot 在 `events.jsonl` 记录 `coord/assignment`（epoch/revision/band）、`coord/expired`（reason）和防御性的 `coord/out_of_band`（过滤后仍出现区间外目标）；后者只用于发现实现错误，正常运行时不应出现。
+- 本地安全、自保、死亡处理和显式 `stop`/`stay`/`follow`/`travel` 优先于协调；这些模式不需要 Assignment，也不因 Assignment 缺失被改写成 hunt。
+- `coordination=1`、本地模式为 `hunt` 且没有有效 Assignment 时，才按 `coord_fallback`：
+  - `idle`：停止攻击、狩猎巡逻和协调移动，保留安全、自保和喝药；默认。
+  - `hunt`：沿用现有自由狩猎；这是明确会扎堆的兼容选项，`applied.result` 仍为 `fallback`。
+- `phase=hold` 或空区间：立即释放攻击和狩猎 mover，`applied.result=idle`。
+- `phase=drain`：把收缩后的区间当作当前有效区间；若角色或当前目标已在交集外，先释放目标，再按第 7.3 节重新进入交集。
+- `phase=active`：进入区间后才允许选怪和巡逻。
+- 地图、场景代次或会话变化时，当前 Assignment 立即失效，进入回退；协调器在下一轮按新身份重新分段。
 
-### 7.3 主流程接入顺序
+### 7.3 进入区间和区间内巡逻
+
+有效非空 Assignment 不直接等于 active。`hunt_gate` 每 tick 按下面顺序工作：
+
+1. 计算内缩区间。左右各保留 `coord_band_margin`；若区间不足两倍 margin，则把 margin 缩到区间宽度的四分之一。
+2. 角色 x 已在内缩区间，且当前平台与原始区间有水平交集时，返回 `ready`，`applied.result=active`。
+3. 否则进入 `positioning`：释放攻击、拾取和旧 patrol，枚举所有与内缩区间相交的平台。
+4. 每个平台的候选锚点是“区间中心夹到平台可站立范围”的 x；从当前平台调用现有 `terrain.plan`，排除不可达候选。
+5. 候选按路径总代价、距区间中心距离、平台 index 依次排序，选择第一个；用现有 mover 执行路径，路径可以穿过其他区间，但目的地必须在本区间。
+6. 到达锚点后重新观察实际位置，只有第 2 条成立才开始狩猎。动作受理或 mover done 不能代替实际位置。
+7. 同一 Assignment 下全部候选不可达，或定位持续超过 `coord_entry_timeout_s`，停止输入，写 `applied.result=idle/reason=coord_band_unreachable`；只在 Assignment revision、场景代次或地形图变化后重试。
+
+进入区间后：
+
+- `combat.select` 只接收 `filter_mobs` 后的怪；目标 x 缺失或移出区间时下一 tick 释放攻击并重新选怪。
+- `hunt.step` 只把 `platform_allowed(platform)` 为真的平台加入 patrol order；没有可见怪时仍在本区间的可达平台间巡逻，不再全图随机走动。
+- 远程攻击按怪物当前 x 判断；角色可在本区间边缘攻击另一平台，但不能选择区间外目标。
+- 当前掉落选择和拾取逻辑不按区间过滤，v1 不做掉落所有权或拾取分工；因此拾取可能造成短暂跨区移动，事件与验收不把它解释为战斗区间失效。
+- 目标或怪移动越过区间边界时，v1 不保证它从未被两个 Bot 先后攻击，只保证同一时刻各 Bot 的可选目标区间不重叠。
+
+### 7.4 状态与事件
+
+- `applied` 在每个 `state.json` 发布中更新；Assignment 或 positioning 状态变化时强制发布一次。
+- Bot 记录 `coord/assignment`（epoch/generation/revision/phase/band）、`coord/positioning`（候选平台、锚点、结果）、`coord/active`、`coord/expired` 和 `coord/band_unreachable`。
+- 防御事件 `coord/out_of_band` 包含 Assignment 身份、目标 x、角色 x 和当前 hunt action；正常运行时不应出现。
+- `applied.result=active` 只表示本端已进入区间并启用过滤，不证明本次攻击命中或怪物由该 Bot 击杀。
+
+### 7.5 主流程接入顺序
 
 ```text
 1. io.poll_commands
@@ -444,13 +528,16 @@ function coord.expire(reason)
 3. safety / sustain
 4. coord.poll
 5. 本地命令和模式仲裁
-6. coordination 过滤 / idle 回退
-7. move / combat / loot
+6. hunt 模式调用 coord.hunt_gate
+   ├─ positioning：本 tick 只执行进入区间
+   ├─ idle/fallback：释放狩猎动作并停止
+   └─ ready：继续区间过滤
+7. filter_mobs + platform_allowed -> move / combat / loot
 8. coord.observe 生成 coordination 投影
 9. io.publish
 ```
 
-`io.publish` 增加一个可选参数接收 coordination 投影，不改变公开 tick Lua API。
+`io.publish` 增加一个可选参数接收 coordination 投影，不改变公开 tick Lua API。协调模块必须在现有 hunt 选择怪物和 `hunt.step` 生成 patrol order 之前介入；只在战斗调用后补一层检查无法阻止全图巡逻。
 
 ## 8. 生命周期和故障
 
@@ -466,7 +553,7 @@ active
   └─ 不可恢复错误 ───────> failed
 ```
 
-- 启动顺序：解析配置、校验工作台路径、取得 `<state-dir>/.lock`、按 `bot_id` 排序取得各角色 `bot/coord.lock`、生成 epoch、读取一轮观察、写第一轮分配。
+- 启动顺序：解析配置、校验工作台路径、取得 `<state-dir>/.lock`、按 `bot_id` 排序取得各角色 `bot/coord.lock`、生成 epoch、读取观察与遗留 `coord.conf`、恢复可能有效的旧区间、进入 startup Barrier，再写 drain/hold 或第一轮 active。只有确认没有旧有效区间时才能直接 active。
 - 任一角色锁被其他进程持有，释放本次取得的全部锁并退出 3。
 - `run` 在前台持续运行，不自行 daemonize；收到 SIGINT/SIGTERM 时写 `service/stopped` 并退出，不关闭 Bot 客户端。
 - `once` 执行一轮读写后释放锁退出；它的分配在 3 秒租约内仍然有效，适合诊断和离线验收。
@@ -475,16 +562,17 @@ active
 ### 8.2 协调器崩溃或重启
 
 - 协调器停止后，续租中断；Bot 在本地租约到期后进入 `expired`/回退。
-- 重启生成新 epoch；Bot 在 `issued_ms` 更新或旧租约到期后接受新快照。
-- v1 没有目标租约，因此不需要启动静默窗口；旧分配只会让 Bot 多刷最多一个租约周期，不会造成伤害冲突。
+- 重启生成新 epoch；新进程先把磁盘和 Bot 回报中的旧 epoch Assignment 当作可能有效区间，执行第 6.3 节 startup Barrier。
+- 新 epoch 的 drain/hold 可以逐个替换旧 epoch；最终 active 必须等所有旧区间都已确认被替换或过期后再发，避免 Bot 接收新 epoch 的速度不同导致交叉。
 - 两个协调器抢同一支队伍或同一个工作台时，由协调器锁和角色锁拒绝，第二个进程返回退出码 3。
 
 ### 8.3 Bot 掉线、死亡和换图
 
-- 掉线或状态过期后，协调器停止续租；其他 Bot 的区间按新的在线人数重算，不等安全余量。
-- Bot 死亡或撤退时从分组中排除，其他 Bot 按新的 `N` 重算并覆盖原区域；复活或回到狩猎后重新参与，区间再缩小。
-- Bot 换图后旧 Assignment 因 `map_id/scene_generation` 不符被拒绝；协调器按新地图重新分段。
-- Bot 脚本重启后 `bot_session_id` 变化，旧 `coord.conf` 被拒绝；协调器在下一轮写入新快照。
+- 状态进入 `suspect` 后停止续租但不扩区；达到 `offline_ms` 才生成移除该 Bot 的 Desired Plan，并经过 Barrier 后让其他 Bot 扩区。
+- Bot 死亡、撤退或离开 hunt 时立即从 Desired Plan 移除；其他 Bot 先保持旧区间或收缩交集，旧持有者 Assignment 被替换/到期后才扩区。
+- Bot 复活或重新进入 hunt 后按 `join_stable_ms` 作为新增参与者；旧成员先 drain，新成员先 hold，Barrier 解除后再一起 active。
+- Bot 换图后旧 Assignment 因 `map_id/scene_generation` 不符被拒绝；旧地图组和新地图组分别维护换段状态。
+- Bot 脚本重启后 `bot_session_id` 变化，旧 `coord.conf` 被拒绝；协调器把新 session 当作待稳定的新参与者。
 
 ### 8.4 时钟和文件故障
 
@@ -500,6 +588,7 @@ active
 
 ```bash
 tools/botfleet validate private/botfleet/alpha.ini
+tools/botfleet plan     private/botfleet/alpha.ini
 tools/botfleet once     private/botfleet/alpha.ini
 tools/botfleet run      private/botfleet/alpha.ini
 tools/botfleet status   private/botfleet/alpha.ini
@@ -507,7 +596,8 @@ tools/botfleet run      private/botfleet/alpha.ini --allow-live
 ```
 
 - `validate`：只解析配置并检查工作台目录边界，不启动客户端、不写文件、不取得锁。
-- `once`：取得与 `run` 相同的锁，读取一次、计算一次、写一次，输出 JSON 摘要后释放锁。
+- `plan`：只读一轮观察，输出 presence、参与资格、Desired Plan 和是否需要 Barrier；不取得角色锁、不写 Assignment。
+- `once`：取得与 `run` 相同的锁，只执行一次协调状态转移。稳态时可续租；需要换段时最多写 drain/hold 并返回 `rebalance_pending`，不会在同一调用中跨过 Barrier 激活新区间。
 - `run`：前台持续运行；SIGINT/SIGTERM 写停止事件并退出，不关闭 Bot。
 - `status`：只读状态文件和分配，不取得控制锁。
 - `environment=live` 的 `run`/`once` 必须带 `--allow-live`；缺失时退出 2。
@@ -517,7 +607,7 @@ tools/botfleet run      private/botfleet/alpha.ini --allow-live
 
 | 退出码 | 含义 |
 | --- | --- |
-| 0 | 成功。 |
+| 0 | 成功；`once` 写入 drain/hold 并返回 `rebalance_pending` 也属于成功。 |
 | 2 | CLI 参数或配置错误。 |
 | 3 | 协调器锁或某个角色锁已被占用。 |
 | 4 | 工作台、状态文件或写入目录不可用。 |
@@ -561,6 +651,9 @@ Bot 侧：
 | `coord_scene_mismatch` | 场景代次不符，拒绝并进入回退。 |
 | `coord_map_mismatch` | 地图不符，拒绝并进入回退。 |
 | `coord_revision_stale` | 忽略旧 revision。 |
+| `coord_generation_stale` | 同一 epoch 下 plan generation 倒退，拒绝快照。 |
+| `coord_rebalance_hold` | 接受 hold 空区间，停止协调狩猎并等待 Barrier。 |
+| `coord_band_unreachable` | 非空区间没有可达锚点或进入超时，停手等待新 revision/场景。 |
 | `coord_lease_expired` | 撤销区间，进入回退。 |
 | `coord_clock_invalid` | 不延长租约，拒绝新快照；保留已接受分配至本地 deadline。 |
 
@@ -569,11 +662,15 @@ Bot 侧：
 | 错误码 | 行为 |
 | --- | --- |
 | `observation_missing` | 无状态文件，Bot 不参与分段。 |
-| `observation_stale` | 超过新鲜度，Bot 不参与分段。 |
+| `observation_stale` | 超过新鲜度；现有成员不续租，新成员不加入。 |
+| `join_unstable` | 合格观察尚未满足 join_stable 条件，不加入 Desired Plan。 |
+| `bot_ineligible` | 非 hunt、死亡、撤退、身份或安全字段不完整，不参与分段。 |
 | `bot_unsupported` | 无 `coordination` 对象，不参与分段。 |
-| `map_bounds_unavailable` | 缺地图边界，不写分配。 |
-| `map_bounds_mismatch` | 组内边界不一致，记录并按第一个边界计算。 |
+| `map_bounds_unavailable` | 缺地图边界，地图组进入 degraded。 |
+| `map_bounds_conflict` | 组内规范化边界不一致，地图组进入 degraded，不选第一份继续。 |
 | `band_too_narrow` | 区间为空，Bot 保持 idle。 |
+| `rebalance_pending` | drain/hold 已发布，Barrier 尚未解除。 |
+| `rebalance_timeout` | Barrier 超时，进入 degraded，不强行扩区。 |
 | `coordinator_lock_held` | 第二个协调器拒绝启动。 |
 | `bot_lock_held` | 某个角色已被其他协调器占用。 |
 | `adapter_read_failed` | 保留上一轮观察，记录事件。 |
@@ -589,24 +686,31 @@ Lua（`bot/test/test_coord.lua`）：
 
 - `coord.conf` 正常解析；缺 key、重复 key、未知 key、非法数字、非法 epoch/revision/band 全部拒绝。
 - `bot_session_id`、`scene_generation`、`map_id` 不匹配。
-- 同 epoch 旧 revision 忽略；新 epoch 在 `issued_ms` 更新或旧租约过期后接受。
+- 同 epoch 旧 revision 和倒退 generation 忽略；新 epoch 在 `issued_ms` 更新或旧租约过期后接受。
+- `active/drain/hold` 语义、hold 必须空区间、接受新 revision 后强制发布一次 applied 回执。
 - 墙钟前跳/后跳、单调 deadline、租约到期、文件缺失保留旧分配、新快照非法保留旧分配。
-- 区间过滤的半开边界；`x` 缺失的怪排除；空区间进入 idle。
+- 区间过滤的内部半开边界和最后一段闭合右端点；`x` 缺失的怪排除；空区间进入 idle。
 - `coordination=0` 不读文件；`coordination=1` 无有效分配时 idle/hunt 两种回退。
-- `follow`/`stop`/`travel` 不受区间过滤；`hunt` 模式受过滤。
-- `applied` 结果和 reason 投影。
+- `follow`/`stop`/`travel` 不受区间过滤；只有本地 hunt 进入协调 gate。
+- 从区间外定位到可达锚点；候选排序、路径不可达、进入超时和 scene/revision 变化重试。
+- hunt patrol 只选择与区间相交的平台；路径允许穿越其他区间；目标移出区间后释放。
+- `applied` 的 phase/result/reason 投影。
 - 不读其他角色文件、不发网络请求。
 
 Python（`cli/test/test_botfleet.py`）：
 
 - 配置 schema、未知 key、重复 Bot、workbench 格式、分区不匹配、整数边界、live 缺 flag、路径逃逸和符号链接。
 - 协调器锁、逐角色锁、第二个进程拒绝；`once` 与 `run` 互斥。
-- presence 状态机：mtime 年龄、单次缺失沿用、stale/offline 转换。
-- 按 `map_id` 分组；`N=0/1/2/3`；死亡、撤退、世界未就绪排除；换图和 unsupported 排除。
-- 分段公式：等分、gap、空区间、边界不一致、缺边界；相同输入产生相同输出。
-- revision 递增、续租阈值、区间变化重写、写失败保留旧分配。
-- `service-state.json` 和事件写入、轮转。
-- CLI 退出码和 `--allow-live`。
+- presence 状态机：mtime 年龄、单次缺失沿用、online/suspect/offline；suspect 不续租但不触发扩区。
+- 新成员 join_stable；已在计划成员的显式 ineligible 立即退出；按 `map_id` 分组。
+- 分段公式：`N=0/1/2/3`、等分、gap、空区间、内部半开/末段闭合；相同输入产生相同输出。
+- 地图边界缺失/冲突 fail closed，不按第一个 Bot 继续。
+- TransitionPlan：一段变两段、两段变一段、成员替换、死亡/撤退、换图、rebalancing 中再次变化。
+- drain 只取旧/新区间交集，新增 Bot hold；ack 或租约到期后才 active；任何中间快照的可用区间都不重叠。
+- 协调器重启从 `coord.conf`/`applied` 恢复旧租约；信息不完整时启动安全等待。
+- revision 递增、续租阈值、写失败保留旧分配、rebalance 超时进入 degraded。
+- `service-state.json` 的 steady/rebalancing/degraded、Barrier 明细和事件轮转。
+- CLI `plan`、`once` 的单步语义、退出码和 `--allow-live`。
 - 不涉及目标租约、共享怪物身份和 Intent。
 
 现有离线入口继续覆盖 Python 测试：
@@ -617,46 +721,58 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest discover -s cli/tes
 
 ## 13. 真实客户端验收
 
-### 13.1 两 Bot 同图刷怪
+### 13.1 两 Bot 从同一点进入各自区域
 
-条件：开发服、两个独立 GUI Bot、同一张地图、`coordination=1`、协调器运行。
+条件：开发服、两个独立 GUI Bot、同一张有多平台且两侧都有怪的地图、`coordination=1`、协调器运行。两个 Bot 先站在同一侧，再发送 hunt。
 
 通过：
 
-- `service-state.json` 显示两个 Bot 的区间不重叠，`band_count=2`。
-- 两个 Bot 都持续有狩猎行为，不是一方长期 idle。
-- 每个 Bot 的 `applied.result=active`，且没有 `coord/out_of_band` 事件。
-- 连续 10 分钟没有因为区间抖动导致反复重分配。
-- 目视确认两个 Bot 在不同区域。
+- 新成员稳定后，`service-state.json` 先显示 hold/drain（如需要），随后进入 `steady`，两个 active 区间不重叠且 `band_count=2`。
+- 两个 Bot 都先出现 `applied.result=positioning` 或已在本区间，30 秒内进入 `active`；`coord/positioning` 能给出所选平台和锚点。
+- 每个 Bot 的已选怪 x 和 patrol 目标平台都落在自己的区间；没有 `coord/out_of_band`。
+- 两个 Bot 都持续有狩猎行为，不是一方因没有看到远端怪而长期 idle。
+- 连续 10 分钟没有因观察抖动反复改变 plan generation；角色可因路径或拾取短暂穿越，但狩猎目标区间始终不重叠。
 
-### 13.2 协调器停止
+### 13.2 协调器停止与重启
 
-- 杀掉协调器后 3 秒内，两个 Bot 停止协调狩猎，`applied.result=fallback`、`reason=coord_lease_expired`。
-- 重启协调器后恢复两段分配；旧 epoch 的分配被拒绝。
+- 杀掉协调器后一个 `assignment_lease_ms` 加一次 poll 间隔内，两个 Bot 停止协调狩猎，`applied.result=fallback`、`reason=coord_lease_expired`。
+- 在旧租约尚未到期时重启协调器，服务先进入 startup rebalancing；新 epoch 的 drain/hold 被逐个确认，最终 active 只在旧区间全部解除后发布。
+- 全程从 `service-state.json` 与两个 Bot 的 `applied` 快照复核，没有出现可同时生效的重叠区间。
 
-### 13.3 Bot 增减
+### 13.3 Bot 增减和安全换段
 
-- 关闭一个 Bot 后，另一个的 `band_count` 变为 1，区间扩到全图。
-- 重新打开后恢复 `band_count=2`，两段不重叠。
+- 关闭一个 Bot 后，另一个 Bot 在被关闭者旧租约仍可能有效期间保持旧区间；`coordination_state=rebalancing`。
+- 被关闭者租约到期后，剩余 Bot 才收到覆盖全图的 active Assignment。
+- 重新打开第二个 Bot 后，它先满足 join_stable 并收到 hold；原 Bot 收到 drain 小区间并回报 applied；Barrier 解除后两者同时进入两段 active。
+- 把一个 Bot 从 hunt 切到 follow、触发撤退或死亡，重复验证相同流程；显式不合格不等待 offline_ms 才开始换段。
+- 汇总所有 `coord.conf`、`applied` 和 lease 时间，证明不存在某个旧区间仍可能有效时另一个 Bot 已拿到重叠扩区。
 
 ### 13.4 换图
 
-- 两个 Bot 一起换到另一张地图后，按新图 `terrain_left/right` 重新分段。
-- 旧地图的 `coord.conf` 因 `map_id/scene_generation` 不符被拒绝，不出现跨图生效。
+- 两个 Bot 一起换到另一张地图后，旧 Assignment 因 `map_id/scene_generation` 不符立即失效；新地图观察满足 join_stable 后重新生成计划。
+- 两个 Bot 在新地图重新执行 hold/drain/active 和 positioning，不复用旧地图锚点、patrol 或 blocked edge。
+- 旧地图 `coord.conf` 不会跨图生效。
+
+### 13.5 失败关闭
+
+- 人为让一个 Bot 的 `terrain_left/right` 与另一个冲突，地图组进入 `degraded`，不选第一份边界继续分段；现有租约到期后两个 Bot 回退。
+- 人为让一个区间与所有可达平台不相交，对应 Bot 在 `coord_entry_timeout_s` 内停手并报告 `coord_band_unreachable`，不会回到区间外自由狩猎。
+- `once` 遇到需要换段时只写 drain/hold 并报告 `rebalance_pending`，不会单次调用直接跨过 Barrier。
 
 真实客户端证据记录提交、镜像、角色、地图、命令、预期和实际结果；服务端准备不能代替客户端行为。原始证据留在所属开发工作台。
 
 ## 14. 已知缺口和假设
 
-- **`world.mobs` 的覆盖范围**：v1 假设 `game.scene.monsters` 能给出全图或至少目标区间的怪。如果实际只给视野内，拿到另一半地图的 Bot 可能没有目标；需要补“无目标时向区间中心移动”，属于 v2。
-- **没有频道/实例身份**：只按 `map_id` 分组。同图不同频道也会被分段，对“不扎堆”无害，但不能证明同一个频道或队伍。
+- **怪物观察覆盖范围**：Bot 会先进入本区间，并在本区间平台间巡逻；这降低“只看到视野内怪物”的影响，但不证明场景领域覆盖全图。到达区间后仍长期看不到怪时会等待/巡逻，不跨区抢目标。
+- **没有频道/实例身份**：只按 `map_id` 分组。同图不同频道也会被分段，这不会制造目标区间重叠，但不能证明同一个频道或队伍。
 - **没有队伍成员观察**：队伍是配置名单，不是服务端队伍。
-- **没有共享怪物身份**：v1 不承诺同一只怪同时只被一个 Bot 攻击；怪越过边界或远程攻击跨区间时，另一方可能补刀。
-- **物理距离**：分段只保证目标 x 区间不相交；区间之间的 gap 减少贴身，但不保证始终拉开距离。
-- **移动不受限**：Bot 可以为了自己的目标穿过另一段，v1 不限制路径。
-- **墙钟**：`issued_ms` 依赖同一宿主的墙钟；明显回拨可能让新 epoch 晚一个租约生效。单调 deadline 仍然保证退场。
+- **没有共享怪物身份**：v1 不承诺同一只怪从未被两个 Bot 先后攻击；怪越过边界或攻击动作已经开始时，另一方可能补刀。
+- **物理距离**：分段只保证可选战斗目标和 patrol 目的地区间不相交；gap 减少贴身，但路径、受击和拾取仍可能让角色靠近。
+- **路径穿越**：Bot 可以为了进入自己的区间或到达本区间平台而穿过另一段，v1 不限制路径，只限制目的地和选怪。
+- **换段延迟**：安全 Barrier 最多牺牲一个租约周期和 applied 发布延迟；成员变化时短暂闲置是明确取舍。
+- **墙钟**：`issued_ms` 依赖同一宿主的墙钟；明显回拨可能让新 epoch 晚一个租约生效。单调 deadline 仍然保证退场，Barrier 不以墙钟异常为由强行激活。
 - **单宿主**：`flock` 只约束同一宿主的进程；v1 不支持跨宿主。
-- **均衡**：按在线人数等分，不按怪物密度或职业调整；一半地图没有怪时该 Bot 会 idle。
+- **均衡**：按合格参与者数量等分，不按怪物密度或职业调整；某个区间没有怪时该 Bot 会巡逻或 idle。
 - **Bot 配置**：`coordination=1` 由角色本地配置开启；v1 不支持运行中热更新。
 
 ## 15. 演进
