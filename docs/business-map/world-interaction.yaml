@@ -76,7 +76,7 @@ nodes:
 - id: world-interaction.trade
   kind: scenario
   name: 按报价完成指定买卖
-  summary: 仅支持已识别普通商店、明确报价与唯一商品或库存槽位；数量框读回正确后提交，库存和金币同时符合报价才确认完成。
+  summary: 仅支持已识别普通商店、明确报价与唯一商品或库存槽位；游戏线程原生请求重验现场后只发送一次，库存和金币同时符合报价才确认完成。
   aliases:
   - shop buy
   - shop sell
@@ -121,8 +121,8 @@ nodes:
     description: 交易后比对库存总量和钱包余额，不符合时返回未确认。
 - id: world-interaction.gui-only
   kind: invariant
-  name: 当前语义交互仅由原版 GUI 提供
-  summary: NPC 对话与商店流程是 GUI CLI 的已有能力，公共 Lua API 不提供这些语义操作；窗口只保留只读查看，不再提供开关或焦点命令。
+  name: 语义交互只属于原版 GUI 客户端
+  summary: NPC 打开、对话和关店仍依赖原版 GUI 窗口；普通商店买卖由同一客户端的游戏更新线程原生提交，不再通过桌面鼠键控制商品行、页签或数量框。公共 Lua API 不提供这些语义操作。
   aliases: []
   anchors:
   - kind: symbol
@@ -212,7 +212,7 @@ relations:
 - from: world-interaction
   type: constrained_by
   to: world-interaction.gui-only
-  summary: 当前交互实现受原版 GUI 支持范围限制。
+  summary: 语义交互只在原版 GUI 客户端提供；买卖提交在客户端内部走原生游戏线程。
 - from: world-interaction.trade
   type: constrained_by
   to: game-observation.truth
@@ -343,55 +343,50 @@ flows:
     to: unchanged
     when: 页面未变化
 - id: world-interaction.trade.flow
-  name: 提交并确认普通买卖
-  summary: 先核对唯一物品、报价和数量，再按库存与金币判断结果。
+  name: 原生提交并确认普通买卖
+  summary: 先核对唯一物品、资源和数量，由游戏线程重验报价与窗口后只发送一次，再按库存与金币判断结果。
   scenario: world-interaction.trade
   startsAt: quote
   steps:
   - id: quote
     kind: action
-    name: 读取报价及库存钱包
-    summary: 读取当前普通商店、指定商品或库存槽位及交易前读数。
+    name: 读取商店、库存与钱包
+    summary: 读取当前普通商店、指定商品或库存槽位及交易前读数；卖出报价由原生请求在发送前按目标库存类型重建。
     concept: world-interaction.trade
   - id: eligible
     kind: decision
     name: 本次交易条件是否明确
-    summary: 检查商店可用、无待处理交易、唯一物品、支持的价格及足够库存或金币。
+    summary: 检查商店可用、无待处理交易、唯一物品、支持的价格形式及足够库存或金币。
   - id: refused
     kind: outcome
     name: 交易前拒绝
-    summary: 条件未满足，不继续提交。
-  - id: quantity
-    kind: action
-    name: 选择物品并填写数量
-    summary: 按实际可见商品行操作，读取数量框中的实际值。
-    concept: world-interaction.trade
-  - id: typed
-    kind: decision
-    name: 数量框是否准确
-    summary: 当前数量框仍属本次窗口且实际值等于请求数量。
-  - id: not-submitted
-    kind: outcome
-    name: 数量未确认
-    summary: 不提交交易，保留当前窗口等待处理。
+    summary: 条件未满足，不发布原生请求。
   - id: submit
     kind: action
-    name: 提交一次交易
-    summary: 确认当前数量框，随后读取库存和金币。
+    name: 发布一次原生交易请求
+    summary: 请求绑定实例、运行、场景、角色、窗口、NPC 和期限；游戏更新线程重验 V17 指纹、忙碌状态、商品、槽位、数量与报价后调用原客户端发送函数一次。
     concept: world-interaction.trade
+  - id: dispatched
+    kind: decision
+    name: 原生请求是否确认发送
+    summary: 区分发送、明确拒绝和结果文件未知；不发送页签、商品行或数量框的桌面输入。
+  - id: native-refused
+    kind: outcome
+    name: 原生请求明确拒绝
+    summary: 现场已变化或版本、窗口、商品校验失败，未发送交易。
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 同时比对预期库存总量与钱包余额。
+    summary: 发送后同时比对预期库存总量与钱包余额；卖出使用发送前原生重建的报价。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome
     name: 买卖已确认
-    summary: 返回数量和实际金币变化。
+    summary: 返回请求标识、报价、数量和实际金币变化。
   - id: unknown
     kind: outcome
     name: 交易效果未确认
-    summary: 保留现场及前后读数，禁止盲目重放。
+    summary: 发送结果未知或后验读数不符时保留现场，禁止盲目重放。
   transitions:
   - from: quote
     to: eligible
@@ -399,18 +394,19 @@ flows:
     to: refused
     when: 条件缺失、不支持或资源不足
   - from: eligible
-    to: quantity
-    when: 条件明确且资源足够
-  - from: quantity
-    to: typed
-  - from: typed
-    to: not-submitted
-    when: 数量框或实际值未确认
-  - from: typed
     to: submit
-    when: 数量框和实际值已确认
+    when: 条件明确且资源足够
   - from: submit
+    to: dispatched
+  - from: dispatched
+    to: native-refused
+    when: 游戏线程明确拒绝且未发送
+  - from: dispatched
     to: confirm
+    when: 原客户端发送函数已调用
+  - from: dispatched
+    to: unknown
+    when: 原生请求结果未知
   - from: confirm
     to: completed
     when: 库存与金币同时符合预期

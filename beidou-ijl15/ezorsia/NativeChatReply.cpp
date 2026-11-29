@@ -74,6 +74,11 @@ std::string summonRequesterGbk;
 std::string summonRequesterUtf8;
 // Caller of the travel in progress, used to report the bot outcome later.
 std::string summonCallerGbk;
+// Summon travel route: map sequence (including start and goal) plus the last map
+// already reported, used to announce progress per map.
+std::vector<std::uint32_t> summonRouteMaps;
+std::uint32_t summonTargetMap = 0;
+std::uint32_t lastTravelMapId = 0;
 std::string followRequestId;
 std::unordered_set<std::string> handledFollowRequestIds;
 std::uint32_t followRequestMap = 0;
@@ -395,7 +400,8 @@ const MapleControl::Value* Member(const MapleControl::Value& object, const char*
 // Generates /work/bot/route.summon.json from the native world-map route so the
 // bot travel mode can walk the legs through the client's own portal map.
 bool WriteSummonRoute(std::uint32_t from, std::uint32_t goal,
-                      const std::string& path = "Z:\\work\\bot\\route.summon.json", const std::string& requestId = {}) {
+                      const std::string& path = "Z:\\work\\bot\\route.summon.json", const std::string& requestId = {},
+                      std::vector<std::uint32_t>* routeMaps = nullptr) {
     const auto observation =
         NativeObservation::WorldRoute(DataRoot(), static_cast<std::int64_t>(from), static_cast<std::int64_t>(goal));
     if (observation.status != "ok") return false;
@@ -419,11 +425,13 @@ bool WriteSummonRoute(std::uint32_t from, std::uint32_t goal,
         const auto& point = portalAt->Elements()[0].Elements();
         if (!first) route << ",";
         first = false;
+        if (routeMaps != nullptr) routeMaps->push_back(static_cast<std::uint32_t>(map->Number()));
         route << "{\"map\":" << static_cast<std::uint32_t>(map->Number()) << ",\"portal\":\"" << portal->Text()
               << "\",\"x\":" << static_cast<int>(point[0].Number()) << ",\"y\":" << static_cast<int>(point[1].Number())
               << "}";
     }
     route << "]}";
+    if (routeMaps != nullptr) routeMaps->push_back(goal);
     const std::string temporary = path + ".tmp";
     HANDLE file =
         CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -508,7 +516,15 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     };
     const std::uint32_t mapId = AgentBridge::CurrentMapId();
     if (verb == "位置" || lowered == "where") {
-        reply("我在" + Utf8ToGbk(MapDescription(mapId)));
+        std::string line = "我在" + Utf8ToGbk(MapDescription(mapId));
+        if (!summonRouteMaps.empty() && !summonCallerGbk.empty()) {
+            const auto found = std::find(summonRouteMaps.begin(), summonRouteMaps.end(), mapId);
+            if (found != summonRouteMaps.end())
+                line += "（第 " + std::to_string(static_cast<std::size_t>(found - summonRouteMaps.begin()) + 1) + "/"
+                        + std::to_string(summonRouteMaps.size()) + " 段）";
+            if (summonTargetMap != 0) line += "，正在前往" + Utf8ToGbk(MapDescription(summonTargetMap));
+        }
+        reply(line);
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": where");
         return true;
     }
@@ -662,7 +678,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         }
         const auto now = GetTickCount64();
         if (!findFlight.Begin(sender, now)) {
-            reply("之前的位置查询结果不确定，本次运行无法再次查询该角色");
+            reply("位置查询刚超时，请稍后再试");
             return true;
         }
         const auto generation = findFlight.generation;
@@ -867,6 +883,9 @@ void ReportSummonOutcome() {
         AppendLog(Timestamp() + " summon: travel failed, reason " + reason);
     }
     summonCallerGbk.clear();
+    summonRouteMaps.clear();
+    summonTargetMap = 0;
+    lastTravelMapId = 0;
 }
 
 // The bot publishes a single atomic request and verifies the id, target and
@@ -958,8 +977,22 @@ void PollFollowRequest() {
 
 void Tick() {
     ReportSummonOutcome();
+    if (!summonRouteMaps.empty() && !summonCallerGbk.empty()) {
+        const std::uint32_t current = AgentBridge::CurrentMapId();
+        if (current != lastTravelMapId) {
+            lastTravelMapId = current;
+            const auto found = std::find(summonRouteMaps.begin(), summonRouteMaps.end(), current);
+            if (found != summonRouteMaps.end()) {
+                const auto index = static_cast<std::size_t>(found - summonRouteMaps.begin()) + 1;
+                if (index < summonRouteMaps.size())
+                    SendWhisper(summonCallerGbk, "到达" + Utf8ToGbk(MapDescription(current)) + "（第 "
+                                                     + std::to_string(index) + "/"
+                                                     + std::to_string(summonRouteMaps.size()) + " 段）");
+            }
+        }
+    }
     if (summonPending && !followRequestId.empty() && !FollowRequestActive(followRequestId, summonRequesterUtf8)) {
-        findFlight.Finish(true);
+        findFlight.Finish(true, GetTickCount64());
         summonPending = false;
         summonResultReady = false;
         followRequestId.clear();
@@ -968,7 +1001,7 @@ void Tick() {
     }
     PollFollowRequest();
     if (summonPending && findFlight.Expired(GetTickCount64())) {
-        findFlight.Finish(true);
+        findFlight.Finish(true, GetTickCount64());
         summonPending = false;
         summonResultReady = false;
         if (!followRequestId.empty()) {
@@ -1033,19 +1066,35 @@ void Tick() {
             else
                 reply("指令队列已满，稍后重试");
             AppendLog(Timestamp() + " summon: requester on same map, follow queued for " + requesterUtf8);
-        } else if (WriteSummonRoute(currentMap, targetMap)) {
-            if (WriteBotCommand("travel", requesterUtf8)) {
-                summonCallerGbk = requesterGbk;
-                reply("你在地图 " + std::to_string(targetMap) + "（" + Utf8ToGbk(MapDescription(targetMap))
-                      + "），正在前往");
-                AppendLog(Timestamp() + " summon: travel queued to map " + std::to_string(targetMap));
-            } else {
-                reply("指令队列已满，稍后重试");
-            }
         } else {
-            reply("无法找到从当前地图到你的路线");
-            AppendLog(Timestamp() + " summon: no route from " + std::to_string(currentMap) + " to "
-                      + std::to_string(targetMap));
+            std::vector<std::uint32_t> routeMaps;
+            if (!WriteSummonRoute(currentMap, targetMap, "Z:\\work\\bot\\route.summon.json", {}, &routeMaps)) {
+                reply("无法找到从当前地图到你的路线");
+                AppendLog(Timestamp() + " summon: no route from " + std::to_string(currentMap) + " to "
+                          + std::to_string(targetMap));
+            } else if (!WriteBotCommand("travel", requesterUtf8)) {
+                reply("指令队列已满，稍后重试");
+            } else {
+                summonCallerGbk = requesterGbk;
+                summonTargetMap = targetMap;
+                summonRouteMaps = routeMaps;
+                lastTravelMapId = currentMap;
+                reply("我在" + Utf8ToGbk(MapDescription(currentMap)) + "，正在前往"
+                      + Utf8ToGbk(MapDescription(targetMap)));
+                std::string route = "路线：";
+                for (std::size_t index = 0; index < routeMaps.size(); ++index) {
+                    const std::string name = Utf8ToGbk(MapDescription(routeMaps[index]));
+                    const std::string entry = (route == "路线：" ? "" : "→") + name;
+                    if (route.size() + entry.size() > 110) {
+                        reply(route);
+                        route = "→" + name;
+                    } else {
+                        route += entry;
+                    }
+                }
+                if (route != "路线：") reply(route);
+                AppendLog(Timestamp() + " summon: travel queued to map " + std::to_string(targetMap));
+            }
         }
     } else if (summonResultType == 3) {
         reply("你在另一个频道，跨频道无法寻路，请来到我所在的频道");
