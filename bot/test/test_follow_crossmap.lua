@@ -132,6 +132,15 @@ assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"]
 ctx.state.bot.config.owner_character_id, ctx.state.bot.config.owner_name, ctx.state.bot.target = 123, "", "123"
 ctx.tick.time = 1080; crossmap.step(ctx, world); ctx.tick.time = 1110; crossmap.step(ctx, world)
 assert(not ctx.state.follow_crossmap and not files["/cross/follow-find.request"])
+-- Owner 配置已退役：follow target 本身就是查询身份。
+files["/cross/follow-find.active"], files["/cross/follow-find.request"], files["/cross/follow-find.result"] = nil, nil, nil
+ctx.state.bot.config = {}
+ctx.state.bot.target = "Ownerless"
+ctx.state.follow_crossmap = nil
+ctx.tick.time = 2000; crossmap.step(ctx, world); ctx.tick.time = 2030; crossmap.step(ctx, world)
+assert((files["/cross/follow-find.request"] or ""):match("target=Ownerless"))
+assert(ctx.state.follow_crossmap and not ctx.state.follow_crossmap.failed)
+
 -- Exercise the real main command loop, including stale observation after a command.
 local old_poll, old_publish = bot_io.poll, bot_io.publish
 local commands = {}
