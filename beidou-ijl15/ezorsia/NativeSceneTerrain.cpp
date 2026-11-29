@@ -29,6 +29,8 @@ public:
         return text ? std::string(text, length) : std::string{};
     }
 
+    std::uint32_t sourceOrder() const { return present ? info.source_order : 0; }
+
     ImgNode operator[](const char* key) const {
         for (const auto& child : *this)
             if (child.name() == key) return child;

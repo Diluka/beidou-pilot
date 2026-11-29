@@ -34,6 +34,8 @@ public:
         return {text, length};
     }
 
+    std::uint32_t sourceOrder() const { return *this ? Info().source_order : 0; }
+
     bool String(std::string& value) const {
         if (!*this) return false;
         const auto info = Info();

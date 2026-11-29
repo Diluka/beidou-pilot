@@ -162,6 +162,27 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.assertEqual(0, changed.returncode, changed.stderr)
         self.assertFalse(report["data"]["current_instance"]["native_inputs_match"])
 
+    def test_command_ref_overrides_config_without_writing_private_settings(self) -> None:
+        configured = {"ref": self.revision, "bridge_artifact": str(self.default_bridge)}
+        (self.workbench / "workbench.json").write_text(json.dumps(configured))
+        (self.repository / "README.md").write_text("new committed revision\n")
+        self.git("add", "README.md")
+        self.git("commit", "-m", "new build target")
+        selected = self.git("rev-parse", "HEAD")
+
+        result = self.invoke("build", "--ref", selected)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(selected, json.loads(result.stdout)["data"]["source_revision"])
+        self.assertEqual(configured, json.loads((self.workbench / "workbench.json").read_text()))
+
+    def test_rejects_invalid_command_ref_before_preparing_images(self) -> None:
+        for source_ref in ("../main", "topic..other", "topic/", "topic.lock"):
+            with self.subTest(source_ref=source_ref):
+                result = self.invoke("build", "--ref", source_ref)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("usage", json.loads(result.stdout)["error"]["code"])
+        self.assertEqual([], json.loads(self.state_path.read_text())["calls"])
+
     def test_rejects_obsolete_settings_before_preparing_images(self) -> None:
         for settings in (
             {"harness": True},

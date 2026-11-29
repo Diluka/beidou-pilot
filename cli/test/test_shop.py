@@ -51,6 +51,7 @@ def snapshot(**overrides):
                 "inventory_slot": 1,
             }
         ],
+        "buy_tab_index": 0,
         "buy_first_index": 0,
         "sell_first_index": 0,
         "buy_selected_index": None,
@@ -144,8 +145,37 @@ class ShopNativeContract(unittest.TestCase):
             ["instance-1", "run-1", request_id, "7", "123", "4096", "16", "32", "11100", "0"],
             fields[1:11],
         )
-        self.assertEqual(["2000000", "0", "2", "50"], fields[11:15])
+        self.assertEqual("2", fields[0])
+        self.assertEqual(["2000000", "0", "2", "50", "0"], fields[11:16])
         self.assertEqual(50, identity["quote"])
+
+    def test_filtered_tab_is_bound_to_one_published_request(self) -> None:
+        request_id = "0123456789abcdef0123456789abcdef"
+        backend = FakeBackend(snapshot(buy_tab_index=1))
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            (bridge / f"shop-action-result-{request_id}.json").write_text(
+                json.dumps(
+                    {
+                        "protocol": 1,
+                        "request_id": request_id,
+                        "status": "sent",
+                        "reason": "shop_packet_sent",
+                        "quote": 50,
+                    }
+                )
+            )
+            with patch.object(shop.uuid, "uuid4", return_value=SimpleNamespace(hex=request_id)):
+                shop._native_trade_request(backend, backend.state, "buy", 2000000, 0, 1, 50)
+            self.assertEqual("1", (bridge / "shop-action.txt").read_text().split()[15])
+
+    def test_missing_buy_tab_fails_before_request_publication(self) -> None:
+        backend = FakeBackend(snapshot(buy_tab_index=None))
+        with patch.object(shop.os, "link") as link, self.assertRaises(shop.ClientError) as error:
+            shop._native_trade_request(backend, backend.state, "buy", 2000000, 0, 1, 50)
+        self.assertEqual("shop_unavailable", error.exception.code)
+        link.assert_not_called()
 
     def test_buy_uses_one_native_request_and_confirms_wallet_and_inventory(self) -> None:
         backend = FakeBackend(snapshot())
@@ -162,6 +192,40 @@ class ShopNativeContract(unittest.TestCase):
         self.assertTrue(result["completed"] and result["trade_result"])
         self.assertEqual(100, result["actual_total_price"])
         self.assertEqual(IDENTITY["request_id"], result["request_id"])
+
+    def test_purchase_pending_dialog_does_not_publish_or_confirm(self) -> None:
+        backend = FakeBackend(snapshot(quantity_dialog={"window": {}, "value": 1}))
+        with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
+            shop.buy(backend, 2000000, 1)
+        self.assertEqual("shop_transaction_pending", error.exception.code)
+        native.assert_not_called()
+
+    def test_equipment_buy_confirms_single_inventory_and_gold_delta(self) -> None:
+        equipment = {
+            "index": 1,
+            "item_id": 1452001,
+            "raw_price": 10000,
+            "unit_price": 10000,
+            "bundle_quantity": 1,
+            "quantity": 1,
+            "inventory_slot": None,
+        }
+        backend = FakeBackend(
+            snapshot(buy_tab_index=1, buy_items=[equipment]), item_id=1452001, quantity=0, mesos=20000
+        )
+
+        def dispatch(_backend, view, direction, item_id, target, count, raw_price):
+            self.assertEqual(
+                (1, "buy", 1452001, 1, 1, 10000), (view["buy_tab_index"], direction, item_id, target, count, raw_price)
+            )
+            backend.inventory = {"items": [{"item_id": 1452001, "quantity": 1, "slot": 3}]}
+            backend.character["mesos"] = 10000
+            return {**IDENTITY, "quote": 10000}
+
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
+            result = shop.buy(backend, 1452001, 1)
+        native.assert_called_once()
+        self.assertTrue(result["completed"] and result["trade_result"])
 
     def test_sell_uses_inventory_slot_without_ui_selection(self) -> None:
         backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)

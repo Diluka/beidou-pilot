@@ -8,6 +8,7 @@
 -- 工具 safe_platforms.py。脚本到达安全平台或确认当前平台安全后结束。
 
 local terrain = require("lib.terrain")
+local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 
 local function height_at(platform, x)
@@ -131,12 +132,18 @@ local function plan_to(graph, context, from, targets)
     end
 end
 
-local function world_character(context)
+local function movement_world(context)
     local character = context.game and context.game.character or {}
     local physics = character.physics or {}
     local on_ground = character.on_ground
     if on_ground == nil then on_ground = physics.on_ground end
-    return {x = character.x, y = character.y, on_ground = on_ground}
+    local scene = context.scene or {}
+    return {
+        ready = scene.map_id ~= nil and scene.scene_generation ~= nil,
+        map_id = scene.map_id,
+        scene_generation = scene.scene_generation,
+        character = {x = character.x, y = character.y, on_ground = on_ground},
+    }
 end
 
 local function log_info(message)
@@ -166,13 +173,14 @@ local function main(context)
     if not memory.safe_spot_graph then
         local graph = terrain.build(terrain_scene.navigation)
         if not graph then return end
+        shortcut.attach(graph, scene.map_id, terrain_scene.portals)
         memory.safe_spot_graph = graph
         memory.safe_spot_safe = nil
     end
     local graph = memory.safe_spot_graph
 
     if memory.safe_spot_status == "moving" and memory.safe_spot_mover then
-        local status, reason = move.step(memory.safe_spot_mover, context, {character = world_character(context)})
+        local status, reason = move.step(memory.safe_spot_mover, context, movement_world(context))
         if status == "running" then return end
         memory.safe_spot_mover = nil
         if status == "failed" then

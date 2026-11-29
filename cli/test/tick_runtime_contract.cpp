@@ -40,6 +40,15 @@ Observation Terrain(std::uint32_t mapId, int x) {
                         Value::Array({Value::Object(
                             {{"id", 7}, {"x1", x}, {"y1", 0}, {"x2", x + 100}, {"y2", 0}, {"prev", 0}, {"next", 0}})})},
                        {"ropes", Value::Array({Value::Object({{"index", 1}, {"x", x + 50}, {"y1", -50}, {"y2", 0}})})},
+                       {"portals", Value::Array({Value::Object({{"index", 12},
+                                                                {"name", "same"},
+                                                                {"x", x + 10},
+                                                                {"y", 90},
+                                                                {"type", 10},
+                                                                {"target_map_id", mapId},
+                                                                {"target_name", "same-target"},
+                                                                {"script", ""}}),
+                                                 Value::Object({{"name", "same"}, {"y", x + 99}})})},
                        {"navigation", Value::Object({{"marker", x}})}}),
         {}};
 }
@@ -678,6 +687,11 @@ local function main(c)
   assert(s.scene_generation==c.game.world.scene_generation)
   assert(s.terrain.status=='available' and s.terrain.source=='local-IMG-contract')
   assert(s.terrain.footholds[1].x1==xs[i] and s.terrain.ropes[1].x==xs[i]+50)
+  assert(#s.terrain.portals==2 and s.terrain.portals[1].index==12)
+  assert(s.terrain.portals[1].name=='same' and s.terrain.portals[1].x==xs[i]+10)
+  assert(s.terrain.portals[1].target_map_id==maps[i] and s.terrain.portals[1].target_name=='same-target')
+  assert(s.terrain.portals[1].script=='' and s.terrain.portals[2].name=='same')
+  assert(s.terrain.portals[2].index==nil and s.terrain.portals[2].x==nil and s.terrain.portals[2].y==xs[i]+99)
   assert(s.terrain.navigation.marker==xs[i])
   assert(c.options.goal==50002 and c.route[2]==50001 and c.custom.label=='keep')
   c.state.calls=(c.state.calls or 0)+1
@@ -687,6 +701,7 @@ local function main(c)
     assert(c.state.self==c.state and c.state.route_index==2)
     assert(c.state.previous.map_id==maps[i-1] and c.state.previous.scene_generation==generations[i-1])
     assert(c.state.previous.terrain.footholds[1].x1==xs[i-1])
+    assert(c.state.previous.terrain.portals[1].x==xs[i-1]+10)
     if i==5 then assert(c.state.previous==s) else assert(c.state.previous~=s) end
   end
   c.state.previous=s
@@ -1026,6 +1041,8 @@ end)lua"));
                                           "c.scene.terrain.status='available'",
                                           "c.scene.terrain.footholds[1].x1=0",
                                           "table.insert(c.scene.terrain.ropes,{})",
+                                          "c.scene.terrain.portals[1].x=0",
+                                          "table.insert(c.scene.terrain.portals,{})",
                                           "local f,t=pairs(c.scene); t.map_id=0",
                                           "c.tick.index=0",
                                           "local f,t=pairs(game.character); t.hp=0"};

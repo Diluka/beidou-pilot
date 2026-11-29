@@ -21,13 +21,15 @@
 | `bridge_artifact` | 可选的匹配 GUI 桥工件目录；相对路径按工作目录解析，省略时经 `gh` 获取相应提交成功 CI 的工件 |
 | `cache_dir` | 可选；须位于所属角色目录内的宿主绝对路径，默认 `<workbench>/cache`，读写挂载到容器内固定 `/cache`（客户端进程 `BEIDOU_CACHE_DIR=/cache`），保存版本化原生世界地图缓存 |
 
+需要下载桥工件时，`gh` 使用现有认证；受控服务可设置 `GH_TOKEN_FILE` 指向只读令牌文件，启动器只在实际下载前读取并导出给 `gh`。
+
 开发调试或复现选 `dev/NAME`。用 `server dev status` 核对开发服，需要时显式 `server dev up`。通过 `server dev cli` 使用该服实际提供的命令准备账号、角色和场景条件，再从目标客户端核对。`server dev stop` 保留数据，不重置开发服；常驻服不提供此管理入口，不能用于准备开发样本。
 
 启动设置仅在新建时读取。一个目录对应一个账号角色和容器，宿主实例名固定为 `default`；原生 `instance_id/run_id` 核验继续保留。已有容器的 `status/script/close` 依赖目录下的运行登记和实际容器，新建配置修改后新实例再按新版本构建。
 
 ## 版本、挂载与输出
 
-客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
+客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；它们都先用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
 
 `build` 保留 `data.image/source_revision/backend`，并在 `data.preparation` 中报告实际执行的准备阶段：
 
@@ -39,7 +41,7 @@
 
 每个阶段包含 `outcome` 和 `duration_ms`。耗时是本次阶段的实际用时，镜像构建内部的层缓存仍由 Docker 构建日志说明。准备失败保留既有错误码，并在 `error.stage` 定位失败阶段；外部命令诊断写到 stderr，stdout 返回一个 JSON 结果及已完成阶段。
 
-`data.current_instance` 在暂无所属容器时为 `null`，存在时报告实际容器、镜像、运行身份及 `matches_prepared_image`。`native_inputs_match` 按对应后端原生源码输入比较，文档变更导致镜像 ID 不同时也能判断原生输入是否相同；后端不同或本地缺少来源树时为 `null`。这个比较只覆盖原生输入，CLI、策略与整个镜像的差异另行核对。`build` 只准备产物，切换已有实例仍需明确的 `close/open`。
+`data.current_instance` 在暂无所属容器时为 `null`，存在时报告实际容器、镜像、运行身份及 `matches_prepared_image`。`native_inputs_match` 按对应后端原生源码输入比较，文档变更导致镜像 ID 不同时也能判断原生输入是否相同；后端不同或本地缺少来源树时为 `null`。这个比较只覆盖原生输入，CLI、策略与整个镜像的差异另行核对。`build` 只准备产物；`rebuild` 在旧实例继续运行时先完成相同准备，成功后取得生命周期锁并正常关闭、归档、删除旧容器，再以已解析提交创建新实例。准备失败不会关闭旧实例，启动失败则明确保留已准备镜像而不会自动重放或回滚。
 
 整个工作目录以一个读写挂载进入容器 `/work`。宿主保存 `runtime/default/host.json`，本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID`；桥、锁、日志和自动生成的账号/服务器快照按此隔离。Wine 前缀的宿主数据固定为角色目录 `runtime/default/prefix`，并在容器内覆盖到本次 `$CLIENT_ROOT/runtime/prefix`，由同一角色的 `default` 实例跨运行复用，不与其他角色共享。资源 `/client` 和 `/data` 保持各自现有只读格式和来源。用户脚本直接使用 `/work/scripts`。`cache_dir`（默认 `<workbench>/cache`）在创建新实例时创建并解析，不可用时启动失败（`cache_dir_unavailable`）；该目录读写挂到容器 `/cache`，客户端进程以 `BEIDOU_CACHE_DIR=/cache` 写入版本化世界地图缓存。
 
@@ -52,12 +54,16 @@ workbenches/workbench list dev
 workbenches/workbench dev/NAME notes
 workbenches/workbench dev/NAME status
 workbenches/workbench dev/NAME plan
-workbenches/workbench dev/NAME open
+workbenches/workbench dev/NAME build --ref COMMIT
+workbenches/workbench dev/NAME open --ref main
+workbenches/workbench dev/NAME rebuild --ref BRANCH
 workbenches/workbench dev/NAME snapshot
+workbenches/workbench dev/NAME logs --tail 200
+workbenches/workbench dev/NAME preview > /tmp/beidou-preview.png
 workbenches/workbench dev/NAME close
 ```
 
-`list [live|dev]` 列出角色。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图。`close` 只回收所属客户端，不停止游戏服务器。
+`list [live|dev]` 列出角色。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`close` 只回收所属客户端，不停止游戏服务器。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
@@ -294,10 +300,12 @@ AP 已为 0 时返回 `status=unchanged`；确认同角色 AP 已归零且属性
 GUI 镜像包含 CLI、Lua、Wine/VirtualGL 和匹配的桥 DLL。资源路径从公共 `private/workbenches/config/resources.json` 读取；原版客户端只读挂到 `/client`，`game_data` 指向的 `Data/` 只读挂到 `/data`，供 Catalog 使用共享原生解析器。工作目录使用相同入口：
 
 ```bash
-workbenches/workbench dev/GUI_NAME build
+workbenches/workbench dev/GUI_NAME build --ref main
 workbenches/workbench dev/GUI_NAME open
+workbenches/workbench dev/GUI_NAME rebuild --ref COMMIT
 workbenches/workbench dev/GUI_NAME doctor
 workbenches/workbench dev/GUI_NAME snapshot
+workbenches/workbench dev/GUI_NAME preview > /tmp/beidou-preview.png
 workbenches/workbench dev/GUI_NAME close
 ```
 
@@ -305,7 +313,7 @@ workbenches/workbench dev/GUI_NAME close
 
 GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核验目标，服务端公告地址保持原样。Wine prefix 的宿主数据位于角色级 `/work/runtime/default/prefix`，并以独立 bind mount 映射到本次 `$CLIENT_ROOT/runtime/prefix`，因此旧提交镜像也能按原路径使用同一角色的持久前缀；运行日志和桥数据仍位于本次 `$CLIENT_ROOT/runtime/`，均需允许 `1000:1000` 读写。旧版运行布局会在所属客户端正常 `close`、下一次启动或 `workbenches/cleanup-runtime --apply` 时迁移最后一次登记的前缀；角色级稳定前缀是后续保留副本，更早的前缀随历史 `RUN_ID` 目录由清理入口显式回收，活动实例始终保留。硬件路径使用 `/dev/dri/renderD128`、`DISPLAY=:97` 的 `1920x1080x24` Xvfb 和窗口管理器、VirtualGL EGL；Wine 虚拟桌面提供原客户端所需显示模式。GUI 启动诊断日志写入本次运行目录。
 
-构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。
+构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。Docker 部署的 [Web 控制台](../web/README.md) 以认证 API 调用同一宿主入口：画面轮询复用 `preview`，点击映射回 1920×1080 后调用现有 `click TARGET [Y] [--double]`。第一版不接受浏览器原始键盘、按键保持、剪贴板或 VNC 输入。
 
 以下列出 GUI 的窗口操作：
 
@@ -322,7 +330,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 `cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
 
-`shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。NPC 打开和 `shop close` 仍属于 GUI 窗口操作。
+`shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。购买请求绑定观察到的购买页签；页签变化、列表或商品不一致时拒绝发送。筛选页由原生映射表转换为发包索引，并再次核对原始商品和价格；旧桥缺少页签观察时拒绝购买，CLI 和桥需使用同一版本。该路径直接发送一次请求，不代替服务端结果核对。NPC 打开和 `shop close` 仍属于 GUI 窗口操作。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 

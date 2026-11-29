@@ -115,7 +115,7 @@ buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完�
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：
 
 - `instance_id/character_id/map_id/scene_generation` 表示这份静态场景的身份；每次稳定回调中，地图和代次与 `game.world`、`context.tick.scene_generation` 一致。初始调用方的身份锚点仍先核验，随后不以调用方旧地形作为回退。
-- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；`monster_spawns` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`。坐标沿用地图原始像素方向，各列表可为空。
+- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；`monster_spawns` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`。坐标沿用地图原始像素方向，各列表可为空。`portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
 - `terrain.navigation` 是本端共享 C++ 在稳定场景读取时从原始地形一次派生的静态导航数据，不占用 Lua 计算时间，并按客户端场景快照跨会话共享；内容只含环境几何和公开的客户端导航模型常量，不含角色属性、边代价或脚本策略：
   - `model`：派生使用的客户端导航模型常量 `stand_height/wall_margin/min_platform_width/jump_rise/drop_min/drop_max/rope_grab`。脚本重建或复核关系时可读取同一组值。
   - `terrain_left/terrain_right`：本图地形左右边界。
@@ -123,8 +123,8 @@ buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完�
   - `walls`：合并后的竖直墙扁平数组，每 3 个数为 `x,top,bottom`。
   - `ropes[]`：`index/x/y1/y2` 与 `platforms` 相交层。`platforms` 为扁平数组，每 2 个数为平台 `index` 与该平台在绳 x 处的高度；单层也会列出，是否可攀爬由策略按模型常量决定。
   - `candidates`：`walk/step/jumpup/drop` 为每 5 个数 `from,to,x,destination,rise` 的扁平数组，`rope` 为每 6 个数追加 `rope_index`；五个键始终存在，候选数组可以为空。`from/to` 是 `platforms` 的 1 基索引；`x` 为源平台对齐点，`destination` 为目标平台落点。`walk/step` 的 `rise` 为相邻平台边缘高度的源减目标，虽然 `x/destination` 会向平台内部偏移；`jumpup` 取候选 `x/destination` 的高度差（源减目标）；`drop` 为目标落点高度减源开放边缘高度（向下为正）；`rope` 为目标减源高度，负值表示沿绳向上。候选只是几何关系，边成本、禁边、适用筛选与执行由策略维护。
-- 当前 `navigation` 不包含地图内门户或传送捷径；不能从该快照推导门户可用性。候选设计与未接入的离线原型见 [地图内捷径研究](MAP_SHORTCUTS.md)，它们不是本接口的已交付字段。
-- 缺图、坏字段、无法读取等返回 `unavailable`，空自身地形且存在 `info.link` 返回 `unsupported`；`error` 及可用的 `message/details/source` 说明原因。不可用时不带 `footholds/ropes`，不把缺失坐标补零，也不跟链接地图或另一后端拼出地形。有本图完整自身几何时可直接使用，不因额外 `info.link` 拒绝。
+- `navigation` 仍只包含几何派生关系，不会把 `portals` 自动变成路径边。原始门户记录只能证明静态字段存在，不能证明按上、触碰、脚本、费用、门禁或真实落点语义；调用方必须默认拒绝，只能把经版本化真实证据逐方向核实、且与当前原始记录完整匹配的同图门户加入自己的路径图。当前伴游机器人仅启用文档列出的已验证白名单；一次触发后立即释放输入，以同一地图中的目标平台和落点确认，失败不重复触发。详见 [地图内捷径](MAP_SHORTCUTS.md)。
+- 缺图、坏字段、无法读取等返回 `unavailable`，空自身地形且存在 `info.link` 返回 `unsupported`；`error` 及可用的 `message/details/source` 说明原因。不可用时不带 `footholds/ropes/monster_spawns/portals`，不把缺失坐标补零，也不跟链接地图或另一后端拼出地形。有本图完整自身几何时可直接使用，不因额外 `info.link` 拒绝。
 - 同一会话可以继续跨图，`context.state` 和已有 `options/route` 不重建。换图沿现有规则暂停回调并清除旧输入；转场立即使当前静态场景不可用，首次稳定到期帧再读取本图。稳定但资料不可用时仍调用 `main`，由策略决定等待或退出；资料结果在当前场景有效期内共享，不逐 tick 重读；`navigation` 与原始几何由客户端场景快照跨会话共享。相同地图ID的新场景代次也重新读取。
 - `scene` 槽及嵌套数据只读，不能由策略替换。旧表引用仍是带旧身份的历史只读快照，不能当成当前图；需要缓存路径等进度时放入 `context.state`，发现代次变化后自行重规划。
 

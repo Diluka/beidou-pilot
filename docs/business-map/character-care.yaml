@@ -2,24 +2,24 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的人工维护，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
+  summary: 原版 GUI 的人工维护、白名单补给编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 提供人工维护和常驻角色养成；装备只替换明确更优实例并保护未来可用装备，AP 使用原版自动规则，SP 只执行已固化的冒险家路线。
+    summary: 提供背包换装、死亡复活、快捷键绑定、白名单补给和常驻角色养成；装备只替换明确更优实例并保护未来可用装备，补给按角色状态选择物品，AP 使用原版自动规则，SP 只执行已固化的冒险家路线，结果按实际变化确认。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
         value: docs/CLI.md
-        description: 装备、复活、AP 与 SP 的当前使用契约。
+        description: 装备、复活、补给、AP 与 SP 的当前使用契约。
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
         description: 当前 GUI CLI、常驻 Lua 与养成能力边界。
   - id: character-care.equip
     kind: operation
     name: 在 GUI 背包中更换装备
-    summary: 通过原版背包界面点击更换指定装备，随后读取已装备槽位确认物品；Lua 不提供该语义入口。
+    summary: 通过原版背包界面点击更换指定装备，随后读取已装备槽位确认物品；Lua 不提供 GUI 双击或窗口动作入口。
     aliases: [equip, 换装]
     anchors:
       - kind: file
@@ -100,6 +100,18 @@ nodes:
       - kind: document
         value: tools/BOT_SUPPLY.md
         description: 操作步骤、保护范围及失败处理。
+  - id: character-care.supply
+    kind: scenario
+    name: 按角色状态补足四组补给
+    summary: 根据当前最大 HP/MP 和已装备武器选择单次恢复至少一半的药品及匹配弹药，在完整商店中按共同比例购买到每类四组目标；部分补给仍须达到安全低水位才恢复狩猎。
+    aliases: [补给, restock, 四组补给]
+    anchors:
+      - kind: file
+        value: tools/bot_supply.py
+        description: 动态物品选择、商店筛选、比例减量交易和配置同步。
+      - kind: document
+        value: tools/BOT_SUPPLY.md
+        description: 补给目标、部分购买和恢复边界。
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
@@ -157,7 +169,7 @@ nodes:
   - id: character-care.confirmation
     kind: invariant
     name: 以实际变化确认角色维护结果
-    summary: 人工与常驻换装均核对目标实例指纹和槽位，复活核对同角色状态，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
+    summary: 人工与常驻换装均核对目标槽位，常驻换装还核对实例指纹、引用作用域和源对象消失；复活核对同角色状态，补给核对库存与金币，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
     aliases: [槽位确认, 恢复确认]
     anchors:
       - kind: file
@@ -169,7 +181,7 @@ nodes:
   - id: character-care.support-boundary
     kind: invariant
     name: 维护入口按人工 GUI 与常驻原生事务分层
-    summary: 快捷键和人工维护保留 GUI CLI；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击或任意物品移动入口。
+    summary: 人工装备和快捷键仍走 GUI CLI，补给工具只组合观察、普通商店交易与下一次机器人会话配置；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击、任意物品移动或任意职业加点入口。
     aliases: [能力分层, 能力边界]
     anchors:
       - kind: document
@@ -179,6 +191,9 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
+  - {from: character-care.supply, type: part_of, to: character-care, summary: 白名单补给编排属于角色维护。}
+  - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
+  - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
   - {from: character-care.equip, type: part_of, to: character-care, summary: 人工装备更换归角色维护。}
   - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 自动装备升级是生存保护后的最高优先级常驻维护事务。}
@@ -196,7 +211,7 @@ relations:
   - {from: character-care.resident-equipment, type: reads, to: game-observation.facts, summary: 读取实际实例属性、装备要求、负槽、动作和绳索事实。}
   - {from: character-care.resident-equipment, type: constrained_by, to: character-care.future-equipment, summary: 未来可用或未知实例必须保留。}
   - {from: character-care.resident-equipment, type: constrained_by, to: character-care.equipment-sale-proof, summary: 只有换装成功且旧实例被严格支配才生成待售项。}
-  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.confirmation, summary: 原生派发后必须在目标负槽确认同一实例指纹，未知结果不重放。}
+  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.confirmation, summary: 原生派发后必须确认目标负槽实例指纹、引用作用域和提交源槽对象消失，未知结果不重放。}
   - {from: character-care.bind, type: reads, to: game-observation.facts, summary: 读取真实快捷键表确认目标绑定。}
   - {from: character-care.revive, type: invokes, to: game-observation.observe, summary: 核对已识别确认框与同角色恢复状态。}
   - {from: character-care.revive, type: reads, to: game-observation.facts, summary: 复活前后读取角色 HP 与位置。}
@@ -242,6 +257,39 @@ flows:
       - {from: confirmed, to: queue, when: 目标负槽指纹与引用作用域匹配且提交源槽已不持有同一 object_ref}
       - {from: confirmed, to: unknown, when: 超时、身份变化或结果矛盾}
       - {from: queue, to: done}
+  - id: character-care.supply.flow
+    name: 选择并补足四组补给
+    summary: 先选择满足恢复和武器条件的完整商店，再按预算、数量及背包约束同比减量购买；达到安全低水位才恢复狩猎。
+    scenario: character-care.supply
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 读取角色与库存, summary: 取得最大 HP/MP、唯一武器、背包容量和已有数量。, concept: character-care.supply}
+      - {id: select, kind: decision, name: 是否有完整补给商店, summary: 先选授权路线最短且覆盖全部需求的商店；HP/MP 药在该店内取单次恢复至少对应上限一半的最小值，弹药匹配当前武器。}
+      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或现场报价时不再继续移动或购买。}
+      - {id: target, kind: action, name: 计算每类四组目标, summary: 显式堆叠上限优先，普通药品使用当前北斗服默认堆叠规则；已有库存从目标扣除。}
+      - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取唯一商品、实时报价、金币、数量上限和消费栏容量。}
+      - {id: reduce, kind: action, name: 按共同份额同比减量, summary: 预算、总数量或背包不足时三类按同一完成比例缩减，不按购买顺序耗尽条件。}
+      - {id: buy, kind: action, name: 分批购买并核对成交, summary: 单批不超过交易上限；逐批核对库存与金币。, concept: world-interaction.commerce}
+      - {id: confirmed, kind: decision, name: 计划批次是否全部确认, summary: 未知批次不重放，已完成批次保留结构化回执。}
+      - {id: unknown, kind: outcome, name: 保留已确认交易并停止, summary: 报告未知批次与已确认回执，并尝试关店；关店失败一并报告。}
+      - {id: sync, kind: action, name: 同步使用和低水位配置, summary: 方案无未知交易后写入实际 HP/MP 药及弹药 ID；零购买也同步，并以一组作为每类安全低水位。}
+      - {id: safe, kind: decision, name: 各类是否达到安全低水位, summary: 四组是补足目标；部分购买至少达到每类一组才允许恢复。}
+      - {id: hold, kind: outcome, name: 保留部分补给并停在安全地图, summary: 报告已买数量和剩余差额，不恢复狩猎。}
+      - {id: resume, kind: outcome, name: 请求按白名单路线恢复狩猎, summary: 新会话加载同步后的补给配置；请求恢复不等于已回图成功。}
+    transitions:
+      - {from: observe, to: select}
+      - {from: select, to: unavailable, when: 选择条件不完整}
+      - {from: select, to: target, when: 找到可达完整商店}
+      - {from: target, to: quote}
+      - {from: quote, to: unavailable, when: 现场商品或观察不可核对}
+      - {from: quote, to: reduce, when: 现场条件可核对}
+      - {from: reduce, to: buy}
+      - {from: buy, to: confirmed}
+      - {from: confirmed, to: unknown, when: 任一批次结果未知}
+      - {from: confirmed, to: sync, when: 计划批次均确认}
+      - {from: sync, to: safe}
+      - {from: safe, to: hold, when: 任一类低于一组}
+      - {from: safe, to: resume, when: 各类均达到一组}
   - id: character-care.auto-ap.flow
     name: 常驻分配全部剩余 AP
     summary: 到期检查有点才接管；停止动态输入并调用一次原版 workflow，实际变化未确认时不重放。

@@ -369,7 +369,7 @@ Value Shop() {
         {"sell_items", Value::Array()}, {"buy_first_index", Value{}},
         {"sell_first_index", Value{}}, {"buy_selected_index", Value{}},
         {"sell_selected_index", Value{}}, {"busy", Value{}}, {"quantity_dialog", Value{}},
-        {"sell_tab_index", Value{}}, {"sell_tabs", Value::Array()},
+        {"buy_tab_index", Value{}}, {"sell_tab_index", Value{}}, {"sell_tabs", Value::Array()},
         {"not_covered", StringArray({"cash_shop", "unverified_shop_list_layout", "quantity_dialog"})}
     });
 
@@ -427,6 +427,7 @@ Value Shop() {
         const auto next = U32(tabNode - 12);
         tabNode = next == 0 ? 0 : next + 16;
     }
+    result["buy_tab_index"] = tab;
     result["npc_id"] = At<Address>(header, 0xBC);
     result["sell_tab_index"] = U32(sellTab + 0x3C);
     result["sell_tabs"] = std::move(sellTabs);
@@ -460,6 +461,9 @@ Value Shop() {
         }
         result[buying ? "buy_items" : "sell_items"] = std::move(items);
     }
+    if (U32(address + 0x9C) != tabControl || U32(tabControl + 0x3C) != tab
+        || U32(address + (tab == 0 ? 0xC4 : 0xC8)) != At<Address>(header, tab == 0 ? 0xC4 : 0xC8))
+        throw ReadError("ordinary shop purchase tab or list changed during observation");
     if (prompts.size() > 1) unavailable.Add("multiple ordinary shop quantity dialogs are present");
     if (prompts.size() == 1) {
         const auto prompt = prompts.front();

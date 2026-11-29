@@ -1,0 +1,26 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireAuth, requireSameOrigin } from "@/lib/auth";
+import { parseActionRequest, parseRole } from "@/lib/contracts";
+import { errorResponse, PayloadTooLargeError, readJsonBody } from "@/lib/http";
+import { startJob } from "@/lib/jobs";
+import { actionSteps } from "@/lib/workbenches";
+
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ environment: string; name: string }> },
+) {
+  const authError = requireAuth(request);
+  if (authError) return authError;
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+  try {
+    const { environment, name } = await params;
+    const role = parseRole(environment, name);
+    const requestBody = parseActionRequest(await readJsonBody(request, 8192));
+    const plan = actionSteps(role, requestBody);
+    return NextResponse.json({ ok: true, job: startJob(role.id, plan.label, plan.steps) }, { status: 202 });
+  } catch (error) {
+    const status = error instanceof PayloadTooLargeError ? 413 : error instanceof Error && error.message.includes("已有运行中的") ? 409 : 400;
+    return errorResponse(error, status);
+  }
+}

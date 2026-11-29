@@ -62,7 +62,7 @@ bool CloseHandle(HANDLE) {
 int main() {
     using namespace BeiDouBridge::NativeShopAction;
     const std::string id = "0123456789abcdef0123456789abcdef";
-    files["dir\\shop-action.txt"] = "1 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 123456789";
+    files["dir\\shop-action.txt"] = "2 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 0 123456789";
     int calls = 0;
     auto dispatch = [&](const Request& request, const char*& reason, std::uint32_t& quote) {
         ++calls;
@@ -79,7 +79,7 @@ int main() {
     assert(first.find("\"quote\":50") != std::string::npos);
     assert(!files.count("dir\\shop-action-claimed.txt"));
 
-    files["dir\\shop-action.txt"] = "1 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 123456789";
+    files["dir\\shop-action.txt"] = "2 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 0 123456789";
     Tick("dir", "instance", "run", dispatch);
     assert(calls == 1);
     assert(files.at(path) == first);
