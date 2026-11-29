@@ -148,7 +148,8 @@ Observation Capture(std::uintptr_t user) {
     try {
         vector = PrimaryVector(EntityKind::LocalUser, user);
     } catch (const ReadError& error) {
-        for (const auto* group : {"native velocity: ", "native grounding: ", "native movement reference: "})
+        for (const auto* group :
+             {"native velocity: ", "native grounding: ", "native rope attachment: ", "native movement reference: "})
             result.unavailable.emplace_back(std::string(group) + error.what());
         return result;
     }
@@ -167,6 +168,11 @@ Observation Capture(std::uintptr_t user) {
     } catch (const ReadError& error) {
         // Grounding remains unknown, not false, on an unavailable pointer read.
         result.unavailable.emplace_back(std::string("native grounding: ") + error.what());
+    }
+    try {
+        result.onRope = LadderAttached(vector) ? MapleControl::Fact::True : MapleControl::Fact::False;
+    } catch (const ReadError& error) {
+        result.unavailable.emplace_back(std::string("native rope attachment: ") + error.what());
     }
     try {
         const auto attributes = Read<std::uint32_t>(vector + 0x1A8);

@@ -25,11 +25,31 @@ function M.new(legs, goal)
     return {legs = legs, goal = goal, index = 1}
 end
 
-function M.stop(s, context)
-    context.game.player.stop()
-    s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
-    s.rope_portal, s.rope_portal_armed, s.pending_rope_retry, s.retry_platform = nil, nil, nil, nil
+local function stop(s, context, preserve_action, preserve_portal_confirmation)
+    if preserve_action then
+        context.game.player.move(nil)
+    else
+        context.game.player.stop()
+    end
+    s.graph, s.mover, s.path, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
+    if not preserve_portal_confirmation then
+        s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at = nil, nil, nil, nil
+    end
+    s.pending_rope_retry, s.retry_platform = nil, nil
     s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
+end
+
+function M.stop(s, context)
+    stop(s, context, false, false)
+end
+
+function M.stop_preserving_action(s, context)
+    stop(s, context, true, false)
+end
+
+function M.suspend(s, context, preserve_action)
+    stop(s, context, preserve_action, true)
+    s.suspended_at = s.suspended_at or context.tick.time
 end
 
 -- Route state is owned by the caller and persists across ticks.
@@ -57,6 +77,12 @@ function M.step(s, context, world)
         return fail("world_unavailable")
     end
     local now = context.tick.time
+    if s.suspended_at then
+        local paused = math.max(0, now - s.suspended_at)
+        if s.started then s.started = s.started + paused end
+        if s.portal_wait then s.portal_wait = s.portal_wait + paused end
+        s.suspended_at = nil
+    end
     s.started = s.started or now
     local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
     if world.map_id ~= leg.map then

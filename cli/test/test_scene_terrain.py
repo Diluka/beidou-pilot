@@ -140,8 +140,30 @@ class SceneTerrainContract(unittest.TestCase):
             self.assertIsNone(result["error"])
             self.assertEqual(FOOTHOLDS, result["data"]["footholds"])
             self.assertEqual([ROPE], result["data"]["ropes"])
+            self.assertEqual([], result["data"]["monster_spawns"])
             self.assertEqual([], result["data"]["portals"])
             self.assertNotIn("terrain", result["data"])
+
+    def test_monster_life_records_publish_static_spawn_coordinates(self) -> None:
+        properties = map_properties()
+        properties["life"] = {
+            "0": {"type": "m", "x": -20, "y": 335, "fh": 5},
+            "1": {"type": "n", "x": 10, "y": 335, "fh": 5},
+            "2": {"type": "m", "x": 200, "y": 290},
+        }
+        for result in self.query(properties):
+            self.assertEqual("ok", result["status"])
+            self.assertEqual(
+                [{"x": -20, "y": 335, "foothold": 5}, {"x": 200, "y": 290}],
+                result["data"]["monster_spawns"],
+            )
+
+    def test_malformed_life_record_invalidates_terrain(self) -> None:
+        for life in ({"0": {"x": 10, "y": 20}}, {"0": {"type": "m", "x": "10", "y": 20}}):
+            with self.subTest(life=life):
+                properties = map_properties()
+                properties["life"] = life
+                self.assert_failure(properties, "unavailable", "hunt_terrain_invalid")
 
     def test_complete_portal_record_keeps_original_fields(self) -> None:
         properties = map_properties()

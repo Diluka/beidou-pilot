@@ -14,7 +14,7 @@
 | Lua 脚本执行 | 策略作者运行、观察和取消指定实例中的 tick 脚本 | 会话、档位调度与输入所有权；装载、等待、取消、终态及真实放键 | [script-execution.yaml](script-execution.yaml) |
 | 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、单动作槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
 | 世界交互与交易 | 操作者处理当前 NPC 正文和普通商店买卖 | 对话选择、当前窗口上下文、报价与交易结果核对；打开、推进、需决策时停下、买卖及关闭 | [world-interaction.yaml](world-interaction.yaml) |
-| 角色维护 | 操作者维护装备、复活、快捷键与补给，机器人执行窄化的常驻 AP/SP 事务 | 每项变更的前提与结果确认；补给选择、比例交易、配置同步及固定养成路线 | [character-care.yaml](character-care.yaml) |
+| 角色维护 | 操作者维护装备、复活、快捷键与补给，常驻机器人安全升级装备并分配 AP/SP | 装备实例比较、未来保护、安全换装、补给选择、比例交易、配置同步及各项变更的前提与结果确认 | [character-care.yaml](character-care.yaml) |
 | 伴游机器人应用策略 | 长期运行角色在无任务时避免站桩受击，并保持命令可抢占 | Lua 应用层模式、动态避险、击飞恢复和无路线时的有限反击；不改变客户端动作契约 | [companion-bot.yaml](companion-bot.yaml) |
 
 GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通用控制生命周期，动作领域决定意图与效果边界；世界交互处理当前正文与交易，角色维护决定特定角色变更的确认方式。
@@ -38,7 +38,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 方向与动作意图提交及运动观察 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[shared/scripts/examples](../../shared/scripts/examples/) | 共享 player 与单动作槽；派发、动画与游戏效果分别判断 |
 | 打开 NPC、推进对话、当前引用操作和窗口焦点 | 世界交互；[dialogs.py](../../cli/beidou_pilot/dialogs.py)、[ui.py](../../cli/beidou_pilot/ui.py) | 当前上下文与对话流程；任务、奖励与文本输入的选择由操作者确认 |
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
-| GUI 背包换装、复活与快捷键绑定 | 角色维护；[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | GUI 操作与结果确认；Lua 不提供窗口动作 |
+| 人工换装、常驻装备升级、复活与快捷键绑定 | 角色维护；[equipment.lua](../../bot/lib/equipment.lua)、[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | 人工 GUI 操作与常驻窄化原生换装分别确认；未来可用或未知装备默认保护 |
 | 按当前上限和武器补足四组补给 | 角色维护；[bot_supply.py](../../tools/bot_supply.py)、[补给工具说明](../../tools/BOT_SUPPLY.md) | 完整商店选择、同比减量、成交确认、配置同步和安全恢复判断；飞镖/子弹不支持 |
 | 常驻分配 AP 与 SP | 角色维护；[resident.lua](../../bot/lib/resident.lua)、[ap_guard.lua](../../bot/lib/ap_guard.lua)、[skill_allocator.lua](../../bot/lib/skill_allocator.lua) | AP 使用原版自动规则，SP 按固化冒险家路线逐点确认；unknown 不重放 |
 | idle 野外避险、击飞后回安全点与无路线时的有限反击 | 伴游机器人应用策略；[idle.lua](../../bot/lib/idle.lua)、[refuge.lua](../../bot/lib/refuge.lua) | 避险移动不中断；平台优先、绳子降级；失去锚点从新落点重规划；攻击不追击或换位 |

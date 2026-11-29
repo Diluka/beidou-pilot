@@ -121,7 +121,7 @@ Value Character() {
         {"skill_level_deltas_complete", false}, {"skill_point_books", Value{}},
         {"skill_point_books_complete", false}, {"read_seconds", 0},
         {"velocity", Value{}}, {"physics", Value{}}, {"movement", Value{}}, {"on_ground", Value{}},
-        {"action_idle", Value{}},
+        {"on_rope", Value{}}, {"action_idle", Value{}},
         {"not_covered", StringArray({"skill_names", "skill_requirements", "skill_effects",
             "skill_expirations", "master_level_when_absent_from_client_records"})}
     });
@@ -143,6 +143,8 @@ Value Character() {
         result["movement"] = motion.movement.Document();
         if (motion.onGround != MapleControl::Fact::Unknown)
             result["on_ground"] = motion.onGround == MapleControl::Fact::True;
+        if (motion.onRope != MapleControl::Fact::Unknown)
+            result["on_rope"] = motion.onRope == MapleControl::Fact::True;
         for (const auto& reason : motion.unavailable) unavailable.Add(reason);
         // The CLI character domain and the bridge state publish the same cached
         // record; this domain never re-reads pose fields with another update id.

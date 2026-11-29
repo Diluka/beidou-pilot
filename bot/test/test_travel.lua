@@ -47,6 +47,16 @@ assert(status == "failed" and reason == "move_failed" and event.edge.kind == "dr
     and plans == 1 and steps == 1 and commands[#commands] == "stop",
     "a failed mover edge must stop and report details without retrying")
 
+local suspended = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+suspended.started, suspended.portal_wait = 1, 5
+ctx.tick.time = 7
+travel.suspend(suspended, ctx, true)
+ctx.tick.time = 17
+status, reason = travel.step(suspended, ctx, world)
+assert(status == "running" and reason == nil and suspended.suspended_at == nil
+    and suspended.started == 11 and suspended.portal_wait == 15,
+    "resident suspension time must not consume a pending portal confirmation timeout")
+
 -- Retry at most two distinct failing drop/horizontal edges, only after a
 -- grounded observation; never blacklist other edge kinds or blindly walk.
 local retry_plans=0

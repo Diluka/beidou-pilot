@@ -11,6 +11,7 @@ local expected = {
         set_path = 2,
         step = 3,
         stop = 1,
+        stop_preserving_action = 1,
     },
     follow = {
         update = 2,
@@ -312,6 +313,8 @@ local expected_defaults = {
     skill_mp_cost = 10,
     ammo_item_id = 2060000,
     ammo_low = 50,
+    resident_equipment_enabled = 1,
+    resident_equipment_safe_maps = "",
     resident_ap_enabled = 1,
     resident_sp_enabled = 1,
     skill_template = "auto",

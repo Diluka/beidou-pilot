@@ -59,10 +59,11 @@ function M.observe(ctx)
             mp = {"mp"}, max_mp = {"max_mp"}, level = {"level"}, job = {"job"},
             strength = {"strength", "str"}, dexterity = {"dexterity", "dex"},
             intelligence = {"intelligence", "int"}, luck = {"luck", "luk"},
+            pop = {"pop", "fame"}, fame = {"fame", "pop"},
             ability_points = {"ability_points", "ap"}, ap = {"ap", "ability_points"},
             skill_points = {"skill_points", "sp"}, sp = {"sp", "skill_points"},
             skills = {"skills"}, skills_complete = {"skills_complete"},
-            action_idle = {"action_idle"}, on_ground = {"on_ground"},
+            action_idle = {"action_idle"}, on_ground = {"on_ground"}, on_rope = {"on_rope"},
         })
     end
 
@@ -115,7 +116,8 @@ function M.observe(ctx)
     end
 
     local monsters = scene and scene.monsters
-    if type(monsters) == "table" then
+    world.monsters_known = type(monsters) == "table"
+    if world.monsters_known then
         world.mobs = {}
         for _, monster in ipairs(monsters) do
             local mob = project_entity(monster, {
