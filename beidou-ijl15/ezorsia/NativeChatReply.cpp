@@ -662,7 +662,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         }
         const auto now = GetTickCount64();
         if (!findFlight.Begin(sender, now)) {
-            reply("之前的位置查询结果不确定，本次运行无法再次查询该角色");
+            reply("位置查询刚超时，请稍后再试");
             return true;
         }
         const auto generation = findFlight.generation;
@@ -959,7 +959,7 @@ void PollFollowRequest() {
 void Tick() {
     ReportSummonOutcome();
     if (summonPending && !followRequestId.empty() && !FollowRequestActive(followRequestId, summonRequesterUtf8)) {
-        findFlight.Finish(true);
+        findFlight.Finish(true, GetTickCount64());
         summonPending = false;
         summonResultReady = false;
         followRequestId.clear();
@@ -968,7 +968,7 @@ void Tick() {
     }
     PollFollowRequest();
     if (summonPending && findFlight.Expired(GetTickCount64())) {
-        findFlight.Finish(true);
+        findFlight.Finish(true, GetTickCount64());
         summonPending = false;
         summonResultReady = false;
         if (!followRequestId.empty()) {
