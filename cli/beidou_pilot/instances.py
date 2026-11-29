@@ -45,3 +45,7 @@ class InstancePaths:
     @property
     def input_lock(self) -> Path:
         return self.state_directory / "maple-input.lock"
+
+    @property
+    def control_lease(self) -> Path:
+        return self.state_directory / "maple-input.lease"

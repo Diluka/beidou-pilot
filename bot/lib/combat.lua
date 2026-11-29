@@ -276,7 +276,7 @@ function M.step(ctx, world, mob, mover, options)
         if active_target == key then release_active() else player.move(nil); player.skill(nil) end
         if remember_abandoned then
             local retryable = reason == "retreat_blocked" or reason == "timeout" or reason == "no_progress"
-                or reason == "landing_mismatch"
+                or reason == "landing_mismatch" or reason == "target_platform_unreachable"
             abandoned[key] = state.bot and state.bot.mode == "hunt" and retryable and now + 10 or true
         end
         state.combat = nil

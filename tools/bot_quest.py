@@ -5,7 +5,7 @@
 - `objectives WORKBENCH`：列出已开始任务的击杀目标（mob id/count）与 NPC。
 - `progress WORKBENCH QUEST_ID`：读取当前任务进度。
 - `hunt WORKBENCH QUEST_ID [--seconds N] [--count N] [--heal-item ID]`：
-  写角色 `bot/quest.conf` 并运行 `bot/quest_hunt.lua`，达到目标数或超时后停止。
+  写角色 `bot/quest.conf` 并运行专用职业技能狩猎脚本；已开始的任务达到目标数、低补给或超时后停止。
 """
 
 from __future__ import annotations
@@ -72,18 +72,15 @@ def write_conf(
 ) -> Path:
     path = quest_conf_path(workbench_name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    mob_list = ", ".join(str(mob_id) for mob_id in mob_ids)
-    heal = f"    heal_item = {heal_item},\n" if heal_item is not None else ""
-    path.write_text(
-        "return {\n"
-        f"    quest_id = {quest_id},\n"
-        f"    mob_ids = {{{mob_list}}},\n"
-        f"    count = {count},\n"
-        f"    seconds = {seconds},\n"
-        f"{heal}"
-        "}\n",
-        encoding="utf-8",
-    )
+    lines = [
+        f"quest_id={quest_id}",
+        f"mob_ids={','.join(str(mob_id) for mob_id in mob_ids)}",
+        f"count={count}",
+        f"seconds={seconds}",
+    ]
+    if heal_item is not None:
+        lines.append(f"heal_item={heal_item}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 

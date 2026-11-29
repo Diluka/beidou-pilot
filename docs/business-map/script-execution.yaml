@@ -186,6 +186,67 @@ nodes:
       - kind: document
         value: docs/LUA_TICK_API.md
         description: 面向策略作者说明入口、参数、默认值和场景上下文。
+  - id: script-execution.quest-handoff
+    kind: scenario
+    name: 明确任务的外部控制权交接
+    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器为整个明确任务持有实例级控制租约，再观察状态、精确取消活动 Lua 并确认所有终态、control_released 与无持键，随后按阶段有界运行 travel、NPC 接近、已验证 GUI 接取或交付、专用 quest hunt 和可选安全停点；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
+    aliases: ["#任务", quest supervisor, 任务编排]
+    anchors:
+      - kind: symbol
+        file: beidou-ijl15/ezorsia/NativeChatReply.cpp
+        value: WriteQuestRequest
+        description: 将 UTF-8 sender/selector 写入每角色固定任务槽，并异步轮询私聊回复。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor.process
+        description: 解析列表或精确任务选择，按可信客户端状态恢复并维护防重放 fence。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor._ensure_lua_released
+        description: 取消活动脚本并确认终态、所属输入释放和无持键后才允许外部动作。
+      - kind: file
+        value: bot/quest_hunt.lua
+        description: 在控制权交接后只用职业技能执行一个已开始任务的白名单击杀目标。
+      - kind: file
+        value: bot/quest_approach.lua
+        description: 在接取或交付前绑定目标地图与 NPC 模板，有界接近唯一现场对象并在交互范围内放键。
+      - kind: symbol
+        file: cli/beidou_pilot/dialogs.py
+        value: talk
+        description: 只在聚焦任务对话确实打开时接受 Hans 模板或已验证的任务列表代理页面。
+  - id: script-execution.quest-slot
+    kind: interface
+    name: 任务固定槽与防重放记录
+    summary: 每角色 /work/bot/quest 使用 slotN.request、slotN.processing、slotN.reply 传递 UTF-8 请求与回复；请求绑定 created_ms 和当前 run_id，超过五分钟或跨运行时拒绝执行；持久 fence 绑定 sender 和 request id，处理中断或 GUI 结果未知时不重放同一请求。
+    aliases: [quest mailbox, slotN.request, quest fence]
+    anchors:
+      - kind: file
+        value: cli/beidou_pilot/quest_supervisor.py
+        description: 领取固定槽、恢复遗留 processing、原子写回复和持久防重放记录。
+      - kind: file
+        value: cli/test/test_native_chat_quest_contract.py
+        description: 覆盖原生请求字段、回复轮询和 CP936 边界分块合同。
+  - id: script-execution.control-lease
+    kind: invariant
+    name: 明确任务独占客户端控制
+    summary: 编排器在两个短时命令锁内建立带 owner token 的实例租约并保持到 workflow 结束；GUI 写命令和原生脚本发布取得各自锁后必须核对 token，外部命令不能插入任务步骤。
+    aliases: [workflow lease, owner token, 实例控制租约]
+    anchors:
+      - kind: file
+        value: cli/beidou_pilot/control_lease.py
+        description: 核对活动租约与子命令 owner token，不匹配时返回 input_busy。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor._workflow_control
+        description: 协调 GUI 输入锁和桥发布锁后创建并在结束时删除任务 workflow 租约。
+      - kind: symbol
+        file: cli/beidou_pilot/cli.py
+        value: control
+        description: GUI 写命令在短时输入锁内核对任务控制租约。
+      - kind: symbol
+        file: cli/beidou_pilot/bridge.py
+        value: BridgeClient._control
+        description: 脚本发布、取消和停止在桥控制锁内核对任务控制租约。
   - id: script-execution.effect-boundary
     kind: invariant
     name: 执行终态与游戏效果分别确认
@@ -218,6 +279,9 @@ relations:
   - {from: script-execution.status, type: part_of, to: script-execution, summary: 执行状态查询归执行领域。}
   - {from: script-execution.session, type: part_of, to: script-execution, summary: 执行领域定义会话的生命周期。}
   - {from: script-execution.lua-api, type: part_of, to: script-execution, summary: 公共 Lua 接口由共享 tick 运行时统一定义。}
+  - {from: script-execution.quest-handoff, type: part_of, to: script-execution, summary: 明确任务的外部控制权交接归执行领域。}
+  - {from: script-execution.quest-slot, type: part_of, to: script-execution, summary: 任务固定槽和防重放记录归执行领域。}
+  - {from: script-execution.control-lease, type: part_of, to: script-execution, summary: 明确任务的实例级控制独占归执行领域。}
   - {from: script-execution.effect-boundary, type: part_of, to: script-execution, summary: 执行领域限定终态与效果的解释。}
   - {from: script-execution.trusted-source, type: part_of, to: script-execution, summary: 执行领域拥有脚本环境和预算边界。}
   - {from: script-execution.strategy-entry, type: part_of, to: script-execution, summary: 声明式策略参数和 main(context) 输入由统一脚本入口校验。}
@@ -238,6 +302,13 @@ relations:
   - {from: script-execution.cancel, type: constrained_by, to: client-session.identity, summary: 不向后继实例或其他控制者补发旧取消。}
   - {from: script-execution.status, type: reads, to: script-execution.session, summary: 读取会话状态、调度与所属输入释放事实。}
   - {from: script-execution.lua-api, type: constrained_by, to: script-execution.effect-boundary, summary: 动作槽设置与原生已开始动作分别解释。}
+  - {from: script-execution.quest-handoff, type: consumes, to: script-execution.quest-slot, summary: 编排器从固定槽领取一个明确任务意图。}
+  - {from: script-execution.quest-handoff, type: constrained_by, to: script-execution.control-lease, summary: 明确任务的所有写动作必须在同一实例控制租约内。}
+  - {from: script-execution.quest-handoff, type: reads, to: game-observation.quest-state, summary: 每个阶段只按可信客户端任务状态决定继续、停下或回复。}
+  - {from: script-execution.quest-handoff, type: invokes, to: script-execution.cancel, summary: 外部导航或 GUI 动作前精确停止活动 Lua 并等待输入释放。}
+  - {from: script-execution.quest-handoff, type: invokes, to: script-execution.run, summary: 控制权交接后有界运行 travel、NPC 接近、quest hunt 和必要的安全停点脚本。}
+  - {from: script-execution.quest-handoff, type: publishes, to: script-execution.quest-slot, summary: 确认结果或保守停止原因通过固定槽异步私聊回复。}
+  - {from: script-execution.quest-handoff, type: constrained_by, to: script-execution.effect-boundary, summary: 脚本终态和 GUI 输入派发不能替代任务状态及移动效果复核。}
 flows:
   - id: script-execution.run.flow
     name: 从提交 Lua 到等待或显式停止
@@ -285,3 +356,61 @@ flows:
       - {from: release, to: confirmed}
       - {from: confirmed, to: returned, when: 身份终态与释放已确认}
       - {from: confirmed, to: unconfirmed, when: 身份或新鲜采样不足以确认}
+  - id: script-execution.quest-handoff.flow
+    name: "从 #任务 意图到有界任务回复"
+    summary: 固定槽只提交绑定当前运行的有时限意图；编排器取得实例控制租约后按客户端任务状态恢复，释放现有 Lua 控制，并按接取、狩猎或交付阶段执行已验证动作；任何未知结果写 fence 并停止。
+    scenario: script-execution.quest-handoff
+    startsAt: receive
+    steps:
+      - {id: receive, kind: action, name: 领取任务固定槽, summary: 将 request 原子改名为 processing，解析 UTF-8 sender、selector、request id、created_ms 和 run_id。, concept: script-execution.quest-slot}
+      - {id: freshness, kind: decision, name: 请求是否属于当前运行且未过期, summary: 只接受当前 run_id 且五分钟内的请求。}
+      - {id: stale, kind: action, name: 拒绝旧运行或过期请求, summary: 不读取或改变客户端控制状态，提示玩家重新发送。}
+      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 列出当前可接或已接的已覆盖任务；非空只接受 ID 或精确名称。}
+      - {id: lease, kind: action, name: 建立实例控制租约, summary: 同时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
+      - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
+      - {id: inspect, kind: action, name: 读取可信任务状态, summary: 观察 started、completed 或记录缺失；进度只接受内容包已核验的十进制格式。, concept: game-observation.quest-state}
+      - {id: state-path, kind: decision, name: 当前进入接取、狩猎还是交付, summary: 已完成或状态未知直接回复；记录缺失走接取，进度不足走狩猎，达到目标数走交付。}
+      - {id: terminal, kind: action, name: 形成直接或保守回复, summary: 已完成、状态未知、静态条件不符或已确认失败时不再发送控制动作。}
+      - {id: stop, kind: action, name: 取消活动 Lua, summary: 按精确 script.id 取消并重新查询脚本状态。, concept: script-execution.cancel}
+      - {id: released, kind: decision, name: 是否确认控制释放, summary: 只有终态、control_released=true 且无持键才允许继续。}
+      - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
+      - {id: navigate, kind: action, name: 导航到当前阶段目标地图, summary: 狩猎去内容包目标地图；接取和交付先按普通门户回到魔法密林，再用已核验 jobin00 脚本门进入 Hans 室内地图；入口树冠仅在脚本门与两侧平台几何全匹配时补入实测上跳，移动超时停键确认接地后封锁失败边重规划；复核实际地图，精确命中接取后单页引导时只关闭该页并重规划一次。}
+      - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
+      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定地图、Hans 模板、场景代次与唯一对象，有界进入 100 像素范围并放键。}
+      - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}
+      - {id: interact, kind: action, name: 执行已验证接取或交付, summary: 打开 Hans 对话；任务列表代理只接受聚焦页面 9010000；接取精确选择任务名，交付精确选择带可完成后缀的真实选项，并只接受已核验直接接取确认，随后确认状态、关闭窗口并验证真实位移。}
+      - {id: hunt, kind: action, name: 运行专用任务狩猎, summary: 写 quest.conf 后只对白名单目标使用职业技能；低补给另行尝试安全停点。}
+      - {id: reobserve, kind: action, name: 重新观察任务记录, summary: 不以脚本完成或 GUI 派发替代接取、目标进度与最终完成状态。}
+      - {id: next-state, kind: decision, name: 后置任务状态决定下一阶段, summary: 已接取继续狩猎，达到目标数继续交付，已完成写回复；部分进度或已确认失败保守停下。}
+      - {id: reply, kind: outcome, name: 写异步私聊回复, summary: 将确认状态或保守停止原因写入 reply，原生桥按 CP936 边界分段发送。}
+    transitions:
+      - {from: receive, to: freshness}
+      - {from: freshness, to: stale, when: 跨运行或超过五分钟}
+      - {from: stale, to: reply}
+      - {from: freshness, to: list-or-select, when: 当前运行且未过期}
+      - {from: list-or-select, to: reply, when: 无参数列表}
+      - {from: list-or-select, to: lease, when: ID 或精确名称已覆盖}
+      - {from: lease, to: lease-result}
+      - {from: lease-result, to: reply, when: 已有其他控制者}
+      - {from: lease-result, to: inspect, when: owner token 已建立}
+      - {from: inspect, to: state-path}
+      - {from: state-path, to: terminal, when: 无需或不允许自动动作}
+      - {from: terminal, to: reply}
+      - {from: state-path, to: stop, when: 需要接取、狩猎或交付}
+      - {from: stop, to: released}
+      - {from: released, to: fence, when: 终态或输入释放无法确认}
+      - {from: released, to: navigate, when: 控制权已确认交接}
+      - {from: navigate, to: navigation-result}
+      - {from: navigation-result, to: approach, when: 实际到达接取或交付地图}
+      - {from: navigation-result, to: hunt, when: 实际到达狩猎地图}
+      - {from: navigation-result, to: fence, when: 导航结果未知}
+      - {from: approach, to: approach-result}
+      - {from: approach-result, to: interact, when: 唯一 NPC 距离与放键已确认}
+      - {from: approach-result, to: terminal, when: 接近已确认失败}
+      - {from: approach-result, to: fence, when: 接近结果未知}
+      - {from: interact, to: reobserve}
+      - {from: hunt, to: reobserve}
+      - {from: reobserve, to: next-state}
+      - {from: next-state, to: stop, when: 已接取需狩猎或已达到目标数需交付}
+      - {from: next-state, to: reply, when: 已完成或已确认部分进度}
+      - {from: next-state, to: fence, when: 后置状态无法确认}

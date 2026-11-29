@@ -57,9 +57,9 @@ assert(status == "running" and reason == nil and suspended.suspended_at == nil
     and suspended.started == 11 and suspended.portal_wait == 15,
     "resident suspension time must not consume a pending portal confirmation timeout")
 
--- Retry at most two distinct failing drop/horizontal edges, only after a
--- grounded observation; never blacklist other edge kinds or blindly walk.
-local retry_plans=0
+-- Retry bounded failing drop/horizontal edges, only after a grounded
+-- observation; never blacklist other edge kinds or blindly walk.
+local retry_plans,retry_failure=0,"timeout"
 terrain.plan=function(_,from,_,options)
     retry_plans=retry_plans+1
     if retry_plans==1 then return {{kind="drop",from=1,to=2}} end
@@ -68,7 +68,7 @@ terrain.plan=function(_,from,_,options)
 end
 move.step=function(mover)
     mover.last_failure={kind=mover.edges[mover.index].kind,from=1,to=2}
-    return "failed","no_progress"
+    return "failed",retry_failure
 end
 world.character={x=0,y=0,on_ground=true};ctx.tick.time=1
 local retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
@@ -81,6 +81,7 @@ world.character.on_ground=true;ctx.tick.time=1.6
 assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==2)
 status,reason,event=travel.step(retry_state,ctx,world)
 assert(status=="running" and event.blocked=="1:2:horizontal_jump" and retry_state.edge_retries==2)
+retry_failure="no_progress"
 retry_state.edge_retries=4
 terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,to=3}} end
 travel.step(retry_state,ctx,world)

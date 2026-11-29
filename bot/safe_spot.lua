@@ -29,25 +29,37 @@ local function log_info(message)
     if game and game.log then game.log("safe_spot:" .. message) end
 end
 
+local function release_input(memory)
+    if memory.safe_spot_mover and memory.safe_spot_mover.status == "running" then
+        move.stop(memory.safe_spot_mover)
+    else
+        game.player.move(nil)
+        game.player.skill(nil)
+    end
+    memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = nil, nil, nil
+end
+
 local function main(context)
+    local memory = context.state
     local scene = context.scene
     local terrain_scene = scene and scene.terrain
     local character = context.game and context.game.character
     local monsters = context.game and context.game.scene and context.game.scene.monsters
     if not terrain_scene or terrain_scene.status ~= "available" or type(monsters) ~= "table"
         or not character or type(character.x) ~= "number" or type(character.y) ~= "number" then
-        return
+        release_input(memory)
+        return "failed", "observation_unavailable"
     end
 
-    local memory = context.state
     local generation = scene.scene_generation
     if memory.safe_spot_generation ~= generation then
+        if memory.safe_spot_mover and memory.safe_spot_mover.status == "running" then release_input(memory) end
         memory.safe_spot_generation, memory.safe_spot_graph = generation, nil
         memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = nil, nil, nil
     end
     if not memory.safe_spot_graph then
-        local graph = terrain.build(terrain_scene.navigation)
-        if not graph then return end
+        local graph, reason = terrain.build(terrain_scene.navigation)
+        if not graph then return "failed", reason or "terrain_unavailable" end
         shortcut.attach(graph, scene.map_id, terrain_scene.portals)
         memory.safe_spot_graph = graph
     end
@@ -75,29 +87,38 @@ local function main(context)
         if status == "running" then return end
         local target = memory.safe_spot_target
         memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = nil, nil, nil
-        if status == "failed" or not target or world.character.platform ~= target.platform then
-            log_info("move_failed reason=" .. tostring(reason or "landing_mismatch"))
-            return "failed"
+        if status == "failed" then
+            log_info("move_failed reason=" .. tostring(reason or "movement_failed"))
+            return "failed", reason or "movement_failed"
+        end
+        if not target or world.character.platform ~= target.platform then
+            log_info("move_failed reason=landing_mismatch")
+            return "failed", "landing_mismatch"
+        end
+        local verified = refuge.find(context, world, graph, {allow_rope = false})
+        if not verified or verified.platform ~= target.platform or #verified.path ~= 0 then
+            log_info("move_failed reason=safe_platform_changed")
+            return "failed", "safe_platform_changed"
         end
         log_info(string.format("arrived platform=%d x=%.1f y=%.1f", target.platform, character.x, character.y))
-        return "done"
+        return "done", "arrived_safe"
     end
 
     local target, reason = refuge.find(context, world, graph, {allow_rope = false})
     if not target then
         log_info(reason or "no_safe_platform")
-        return "failed"
+        return "failed", reason or "no_safe_platform"
     end
     if #target.path == 0 then
         log_info(string.format("already_safe platform=%d x=%.1f y=%.1f",
             target.platform, character.x, character.y))
-        return "done"
+        return "done", "already_safe"
     end
     local mover = move.new(graph)
     local ok, set_error = move.set_path(mover, target.path)
     if not ok then
         log_info("set_path_failed reason=" .. tostring(set_error))
-        return "failed"
+        return "failed", set_error or "set_path_failed"
     end
     memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = mover, target, "moving"
     log_info(string.format("moving from=%d to=%d target_x=%.1f target_y=%.1f edges=%d",

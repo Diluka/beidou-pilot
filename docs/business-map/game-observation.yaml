@@ -80,6 +80,22 @@ nodes:
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
         description: 任务观察明确 source、增量状态及未覆盖语义。
+  - id: game-observation.quest-state
+    kind: data
+    name: 客户端任务记录
+    summary: 任务原生记录只权威表达 started、completed 与记录缺失；进度字符串语义未覆盖，消费方只能使用内容包已核验的十进制格式，不能把空串或记录缺失转换成零、未接或实时可接。
+    aliases: [quests, 任务状态, 任务进度]
+    anchors:
+      - kind: file
+        value: beidou-ijl15/ezorsia/AgentBridge.cpp
+        description: 从客户端原生任务容器发布 started/completed 记录及原始进度字符串，并声明未覆盖语义。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor._inspect_quest
+        description: 仅接受已知状态和内容包核验的十进制进度，其他结果保守停止。
+      - kind: file
+        value: cli/test/test_quest_supervisor.py
+        description: 覆盖空、缺失和非十进制进度不触发控制动作。
   - id: game-observation.references
     kind: data
     name: 当前快照短引用
@@ -137,11 +153,14 @@ relations:
   - {from: game-observation.capabilities, type: part_of, to: game-observation, summary: 支持声明由观察域对外投影。}
   - {from: game-observation.collect-native, type: part_of, to: game-observation, summary: 各端采集实现同一观察责任。}
   - {from: game-observation.facts, type: part_of, to: game-observation, summary: 原生事实的来源与可用性语义归观察域。}
+  - {from: game-observation.quest-state, type: part_of, to: game-observation, summary: 任务记录及其未知边界归观察域。}
   - {from: game-observation.references, type: part_of, to: game-observation, summary: 当前引用由快照生成。}
   - {from: game-observation.native-api, type: part_of, to: game-observation, summary: 只读原生接口由事实观察拥有。}
   - {from: game-observation.truth, type: part_of, to: game-observation, summary: 真实性规则约束观察与投影。}
   - {from: game-observation.freshness, type: part_of, to: game-observation, summary: 当前身份及时效规则约束观察。}
   - {from: game-observation.collect-native, type: writes, to: game-observation.facts, summary: 原生采集产生有来源与边界的领域事实。}
+  - {from: game-observation.collect-native, type: writes, to: game-observation.quest-state, summary: 原生任务容器产生任务状态和未经解释的进度字符串。}
+  - {from: game-observation.quest-state, type: constrained_by, to: game-observation.truth, summary: 记录缺失和未核验进度不得转换成可执行的肯定状态。}
   - {from: game-observation.collect-native, type: publishes, to: game-observation.native-api, summary: 两端通过共同只读协议发布实际支持的领域结果。}
   - {from: game-observation.collect-native, type: constrained_by, to: game-observation.truth, summary: 各端明确不支持与当前不可用，不伪造共同能力。}
   - {from: game-observation.observe, type: consumes, to: game-observation.native-api, summary: 读取操作经独立观察通道获取领域响应。}

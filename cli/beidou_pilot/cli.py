@@ -14,6 +14,7 @@ from typing import Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
 from .catalog import Catalog
+from .control_lease import require_control_lease_owner
 from . import dialogs
 from .rules import advancement
 from .snapshot import collect, format_snapshot
@@ -241,6 +242,9 @@ def control(backend: Backend, name: str) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ClientError("input_busy", "另一个beidou-pilot命令正在控制客户端；只读命令仍可使用。") from error
+        require_control_lease_owner(
+            getattr(backend.paths, "control_lease", backend.paths.state_directory / "maple-input.lease")
+        )
         handle.seek(0)
         handle.truncate()
         json.dump({"pid": os.getpid(), "command": name}, handle)

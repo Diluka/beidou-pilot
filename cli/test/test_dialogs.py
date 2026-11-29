@@ -1,0 +1,74 @@
+"""NPC 对话身份确认的离线合同。"""
+
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from beidou_pilot import dialogs
+from beidou_pilot.errors import ClientError
+
+
+class FakeCatalog:
+    def npc(self, _template_id: int) -> dict[str, object]:
+        return {"click_rect": {"left": -10, "right": 10, "top": -30, "bottom": 0}}
+
+
+class FakeBackend:
+    root = Path("/")
+
+    def __init__(self, dialog: dict[str, object]) -> None:
+        self.dialog = dialog
+        self.dialog_reads = 0
+        self.desktop_actions: list[list[dict[str, object]]] = []
+
+    def read(self, name: str) -> dict[str, object]:
+        if name == "dialog":
+            self.dialog_reads += 1
+            if self.dialog_reads == 1:
+                return {"camera_viewport": {"left": -640, "top": -515}}
+            return self.dialog
+        if name == "stage":
+            return {"game_geometry": {"x": 100, "y": 100, "width": 1280, "height": 720}}
+        if name == "shop":
+            return {"open": False}
+        raise AssertionError(name)
+
+    def desktop(self, actions: list[dict[str, object]]) -> None:
+        self.desktop_actions.append(actions)
+
+
+class DialogTalkContract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.npc = {"template_id": 1032001, "object_id": 1000000002, "name": "汉斯", "x": -7, "y": -77}
+        self.snapshot = {"npcs": [self.npc], "dialog": {"open": False}}
+
+    def test_verified_hans_quest_proxy_confirms_new_focused_talk_dialog(self) -> None:
+        backend = FakeBackend(
+            {"npc_id": 9010000, "dialog_open": True, "focused_talk_dialog_open": True, "lines": ["任务列表"]}
+        )
+        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
+            dialogs, "Catalog", return_value=FakeCatalog()
+        ):
+            result = dialogs.talk(backend, "1032001")
+        self.assertEqual("opened", result["status"])
+        self.assertIs(result["npc"], self.npc)
+        self.assertIs(result["dialog_npc_proxy"], True)
+        self.assertEqual(1, len(backend.desktop_actions))
+
+    def test_unknown_or_unfocused_proxy_remains_unconfirmed(self) -> None:
+        scenarios = (
+            {"npc_id": 9010001, "dialog_open": True, "focused_talk_dialog_open": True},
+            {"npc_id": 9010000, "dialog_open": True, "focused_talk_dialog_open": False},
+        )
+        for dialog in scenarios:
+            with self.subTest(dialog=dialog):
+                backend = FakeBackend(dialog)
+                with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
+                    dialogs, "Catalog", return_value=FakeCatalog()
+                ), self.assertRaises(ClientError) as raised:
+                    dialogs.talk(backend, "1032001")
+                self.assertEqual("talk_not_confirmed", raised.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,10 +15,10 @@ class BotQuestContract(unittest.TestCase):
             with patch.object(bot_quest, "REPO_ROOT", root):
                 path = bot_quest.write_conf("dev/hero", 1037, [100100, 100101], 10, 2010002, 120)
                 text = path.read_text()
-        self.assertIn("quest_id = 1037", text)
-        self.assertIn("mob_ids = {100100, 100101}", text)
-        self.assertIn("count = 10", text)
-        self.assertIn("heal_item = 2010002", text)
+        self.assertEqual(
+            "quest_id=1037\nmob_ids=100100,100101\ncount=10\nseconds=120\nheal_item=2010002\n",
+            text,
+        )
 
     def test_progress_reads_started_record(self) -> None:
         response = {
