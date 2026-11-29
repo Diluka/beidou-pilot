@@ -496,7 +496,8 @@ class QuestSupervisor:
             f"quest_id={quest.quest_id}\n"
             f"mob_ids={','.join(str(mob_id) for mob_id in quest.mob_ids)}\n"
             f"count={quest.count}\n"
-            f"seconds={quest.hunt_seconds}\n",
+            f"seconds={quest.hunt_seconds}\n"
+            "external_state=1\n",
             encoding="utf-8",
         )
         temporary.replace(path)

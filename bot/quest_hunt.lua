@@ -40,6 +40,7 @@ local function task_definition(root)
         mob_ids = ids,
         seconds = tonumber(values.seconds) or 240,
         heal_item = tonumber(values.heal_item),
+        external_state = values.external_state == "1",
     }
 end
 
@@ -116,7 +117,7 @@ local function main(context)
     end
 
     local progress
-    if context.game.quests ~= nil then
+    if not state.quest.external_state then
         if type(context.game.quests) ~= "table" then
             return finish(context, state, "failed", "quest_progress_unknown")
         end

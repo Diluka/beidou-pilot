@@ -94,7 +94,8 @@ assert(calls[1] == "combat_select" and calls[2] == "combat_step",
     "partial progress must continue only the configured quest target")
 
 ctx = context()
-ctx.game.quests = nil
+ctx.state.quest.external_state = true
+ctx.game.quests = {}
 assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "combat_step",
     "an externally verified supervisor slice may hunt when tick quest projection is unavailable")
 

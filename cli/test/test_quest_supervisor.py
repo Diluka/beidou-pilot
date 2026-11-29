@@ -289,7 +289,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertLess(travel_index, hunt_index)
         self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(102050000, route["goal"])
-        self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\n", quest_conf)
+        self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\nexternal_state=1\n", quest_conf)
         self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
 
     def test_route_and_quest_config_share_the_stable_mailbox_parent(self) -> None:
