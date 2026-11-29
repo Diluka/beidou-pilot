@@ -62,7 +62,7 @@ QUEST_2132 = QuestDefinition(
     eligible_jobs=frozenset({200, 210, 211, 212, 220, 221, 222, 230, 231, 232, 1200, 1210, 1211, 1212}),
     max_level=40,
     attack_skills=frozenset({2001004, 2001005}),
-    interaction_verified=False,
+    interaction_verified=True,
     accept=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
     turn_in=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
 )
@@ -830,6 +830,13 @@ class QuestSupervisor:
         )
         temporary.replace(path)
 
+    def _write_quest_target(self, plan: InteractionPlan) -> None:
+        path = self.bot_root / "quest_target.conf"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(f"map_id={plan.map_id}\nnpc_id={plan.npc}\n", encoding="utf-8")
+        temporary.replace(path)
+
     def _interaction(self, request: QuestRequest, quest: QuestDefinition, phase: str) -> tuple[str, QuestState | None]:
         if not quest.interaction_verified:
             action = "接取" if phase == "accept" else "交付"
@@ -837,6 +844,12 @@ class QuestSupervisor:
         plan = quest.accept if phase == "accept" else quest.turn_in
         self._ensure_lua_released(request, phase + ":stop")
         self._navigate(request, plan.map_id, phase + ":navigate")
+        self._write_quest_target(plan)
+        _, approach_failure = self._run_script(
+            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=250
+        )
+        if approach_failure is not None:
+            raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
         for arguments, name, timeout in (
             (["talk", plan.npc], "talk", 15),
             (["dialog", "select", plan.selector], "select", 15),
@@ -851,11 +864,18 @@ class QuestSupervisor:
         confirmed = observed.state == "started" if phase == "accept" else observed.state == "completed"
         if not confirmed:
             raise SupervisorError("NPC 操作后的任务状态无法确认，未重放。", uncertain=True)
-        dialog_open = self._data(["dialog", "read"]).get("dialog_open")
-        if dialog_open is True:
+        dialog = self._data(["dialog", "read"])
+        if dialog.get("dialog_open") is True:
             self._data(["dialog", "end"])
-            dialog_open = self._data(["dialog", "read"]).get("dialog_open")
-        if dialog_open is not False:
+            dialog = self._data(["dialog", "read"])
+        dialog_closed = dialog.get("dialog_open") is False or (
+            dialog.get("dialog_open") is None
+            and dialog.get("script_dialog_open") is False
+            and dialog.get("focused_talk_dialog_open") is False
+            and dialog.get("registered_talk_dialog_open") is False
+            and dialog.get("registered_talk_count") == 0
+        )
+        if not dialog_closed:
             raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)
         movement_report, movement_failure = self._run_script(
             request, "bot/movement_probe.lua", 5, phase + ":movement-probe"

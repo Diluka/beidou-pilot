@@ -1,0 +1,116 @@
+-- 按精确地图和 NPC 模板 ID 使用保守地形策略接近目标；调用方负责后续原生 GUI 交互。
+local move = require("lib.move")
+local target = require("lib.target")
+local terrain = require("lib.terrain")
+local world_module = require("lib.world")
+
+local M = {}
+
+local function load_target(path, label)
+    local file = io.open(path, "r")
+    if not file then return nil, label .. "_target_missing" end
+    local values = {}
+    for line in file:lines() do
+        local key, value = line:match("^([%w_]+)=(.*)$")
+        if not key or values[key] ~= nil then file:close(); return nil, label .. "_target_invalid" end
+        values[key] = value
+    end
+    file:close()
+    local map_id, npc_id = tonumber(values.map_id), tonumber(values.npc_id)
+    if not map_id or map_id <= 0 or map_id % 1 ~= 0
+        or not npc_id or npc_id <= 0 or npc_id % 1 ~= 0 then
+        return nil, label .. "_target_invalid"
+    end
+    return {map_id = map_id, npc_id = npc_id}
+end
+
+function M.run(context, config_path, label)
+    local player = context.game.player
+    local function fail(reason)
+        player.stop()
+        return "failed", reason
+    end
+    local configured, config_error = load_target(config_path, label)
+    if not configured then return fail(config_error) end
+    local world = world_module.observe(context)
+    if not world.ready or world.map_id ~= configured.map_id then return fail("wrong_" .. label .. "_map") end
+    local scene = context.scene
+    local terrain_scene = scene and scene.terrain
+    if not scene or not scene.instance_id or not terrain_scene or terrain_scene.status ~= "available" then
+        return fail("terrain_unavailable")
+    end
+    local character = world.character
+    if not character or type(character.x) ~= "number" or type(character.y) ~= "number" then
+        return fail("character_position_unknown")
+    end
+    local state = context.state
+    local target_identity = "npc:" .. tostring(configured.npc_id)
+    if state.bot and state.bot.target ~= target_identity then return fail(label .. "_target_changed") end
+    state.bot = state.bot or {target = target_identity}
+    if state.npc_generation and state.npc_generation ~= world.scene_generation then return fail("scene_changed") end
+    state.npc_generation = world.scene_generation
+    state.npc_started = state.npc_started or context.tick.time
+    if context.tick.time - state.npc_started > 30 then return fail(state.npc_wait_reason or "walk_timeout") end
+    if not state.graph then
+        local graph, reason = terrain.build(terrain_scene.navigation)
+        if not graph then return fail(reason or "terrain_unavailable") end
+        state.graph = graph
+    end
+    character.platform = terrain.platform_at(state.graph, character.x, character.y, state.graph.model.stand_height)
+    if not character.platform
+        and not (character.on_ground == false and state.npc_navigation and state.npc_navigation.moving) then
+        return fail("character_platform_unknown")
+    end
+    state.npc_navigation = state.npc_navigation or {
+        generation = world.scene_generation,
+        map_id = world.map_id,
+        instance_id = scene.instance_id,
+        started = context.tick.time,
+        drop_policy = "conservative",
+    }
+    local function interaction_reached()
+        local npcs = context.game.scene.npcs
+        if type(npcs) ~= "table" then return false end
+        local matches = {}
+        for _, npc in ipairs(npcs) do
+            if npc.template_id == configured.npc_id then matches[#matches + 1] = npc end
+        end
+        if #matches > 1 then return false, "npc_identity_not_unique" end
+        if #matches == 0 then return false end
+        local npc = matches[1]
+        if type(npc.object_id) ~= "number" or npc.object_id <= 0
+            or type(npc.x) ~= "number" or type(npc.y) ~= "number" then
+            return false, "npc_identity_unknown"
+        end
+        if state.npc_navigation.object_id and state.npc_navigation.object_id ~= npc.object_id then
+            return false, "npc_identity_changed"
+        end
+        state.npc_navigation.object_id = npc.object_id
+        local dx, dy = character.x - npc.x, character.y - npc.y
+        -- NPC 原点不是脚底：同平台 NPC 的 y 可比角色站立点高约 60。
+        return character.on_ground == true and dx * dx + dy * dy <= 100 * 100
+    end
+    local reached, identity_error = interaction_reached()
+    if identity_error then return fail(identity_error) end
+    if reached then player.stop(); return "done" end
+    local status, reason = target.step(
+        context,
+        world,
+        state.npc_navigation,
+        "npc",
+        tostring(configured.npc_id),
+        function()
+            if not state.mover then state.mover = move.new(state.graph) end
+            return state.mover
+        end
+    )
+    reached, identity_error = interaction_reached()
+    if identity_error then return fail(identity_error) end
+    if status == "arrived" or reached then
+        player.stop()
+        return "done"
+    end
+    if status == "wait" then state.npc_wait_reason = reason end
+end
+
+return M

@@ -379,18 +379,22 @@ function M.plan(graph, from_index, to_index, options)
                 local from, to = values[offset], values[offset + 1]
                 local x, destination, rise = values[offset + 2], values[offset + 3], values[offset + 4]
                 local rope_index = kind == "rope" and values[offset + 5] or nil
+                local planned_kind = kind
                 local valid = valid_platform(from) and valid_platform(to)
                     and finite_number(x) and finite_number(destination) and finite_number(rise)
                     and not edge_blocked(from, to)
+                -- The step executor only walks and verifies landing with the same 20px tolerance used by move.lua.
+                -- Higher native "step" candidates require the jump executor or they walk off the source platform.
+                if valid and kind == "step" and rise > 20 then planned_kind = "jumpup" end
                 if valid then
-                    if kind == "jumpup" then
+                    if planned_kind == "jumpup" then
                         local max_rise = math.min(model.jump_rise, max_jump_height)
                         valid = rise <= max_rise
                         if valid and x == destination then
                             x, rise = vertical_launch(platforms, from, to, x, max_rise, max_jump_height)
                             valid, destination = x ~= nil, x
                         end
-                    elseif kind == "drop" then
+                    elseif planned_kind == "drop" then
                         valid = rise >= model.drop_min and rise <= model.drop_max
                         if valid then
                             local source_y = height_range(platforms[from], x, x)
@@ -420,26 +424,26 @@ function M.plan(graph, from_index, to_index, options)
                                     x = x, destination = destination, rise = rise}
                             end
                         end
-                    elseif kind == "rope" then
+                    elseif planned_kind == "rope" then
                         valid = rise ~= 0
                     end
                 end
                 if valid then
                     local dx = math.abs(platform_x[to] - platform_x[from])
                     local cost
-                    if kind == "walk" then
+                    if planned_kind == "walk" then
                         cost = dx / effective_speed
-                    elseif kind == "step" then
+                    elseif planned_kind == "step" then
                         cost = 0.05 + dx / effective_speed
-                    elseif kind == "jumpup" then
+                    elseif planned_kind == "jumpup" then
                         cost = 0.6 + dx / effective_speed
-                    elseif kind == "drop" then
+                    elseif planned_kind == "drop" then
                         cost = 0.4 + dx / effective_speed
                     else
                         cost = 0.8 + math.abs(rise) / 100
                     end
                     local edge = {
-                        kind = kind,
+                        kind = planned_kind,
                         from = from,
                         to = to,
                         x = x,
@@ -447,7 +451,7 @@ function M.plan(graph, from_index, to_index, options)
                         rise = rise,
                         cost = cost,
                     }
-                    if kind == "rope" then edge.rope_index = rope_index end
+                    if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge
                     edges[#edges + 1] = edge

@@ -40,6 +40,7 @@ class FakeCli:
         hunt_failure: str | None = None,
         safe_failure: str | None = None,
         dialog_open_after_advance: bool = False,
+        dialog_closed_observable: bool = True,
         status_failure_after_start: bool = False,
         hunt_start_timeout: bool = False,
         safe_run_timeout: bool = False,
@@ -53,6 +54,7 @@ class FakeCli:
         self.hunt_failure = hunt_failure
         self.safe_failure = safe_failure
         self.dialog_open_after_advance = dialog_open_after_advance
+        self.dialog_closed_observable = dialog_closed_observable
         self.status_failure_after_start = status_failure_after_start
         self.hunt_start_timeout = hunt_start_timeout
         self.safe_run_timeout = safe_run_timeout
@@ -123,6 +125,15 @@ class FakeCli:
                 "last_state": {"held_keys": []},
             }
             return response("script", report)
+        if arguments[:3] == ["script", "run", "bot/quest_approach.lua"]:
+            return response(
+                "script",
+                {
+                    "status": "completed",
+                    "script": {"id": "f" * 32, "status": "completed", "control_released": True},
+                    "last_state": {"held_keys": []},
+                },
+            )
         if arguments[:3] == ["script", "start", "bot/quest_hunt.lua"]:
             self.script = {
                 "id": "c" * 32,
@@ -183,7 +194,22 @@ class FakeCli:
             self.dialog_open = self.dialog_open_after_advance
             return response("dialog", {"status": "closed"})
         if arguments[:2] == ["dialog", "read"]:
-            return response("dialog", {"dialog_open": self.dialog_open})
+            return response(
+                "dialog",
+                {"dialog_open": True}
+                if self.dialog_open
+                else (
+                    {
+                        "dialog_open": None,
+                        "script_dialog_open": False,
+                        "focused_talk_dialog_open": False,
+                        "registered_talk_dialog_open": False,
+                        "registered_talk_count": 0,
+                    }
+                    if self.dialog_closed_observable
+                    else {"dialog_open": None}
+                ),
+            )
         if arguments[:2] == ["dialog", "end"]:
             self.dialog_open = False
             return response("dialog", {"status": "closed"})
@@ -281,7 +307,9 @@ class QuestSupervisorContract(unittest.TestCase):
                 root = Path(temporary)
                 fake = FakeCli(quest_state=state, progress=progress, running_script=True)
                 supervisor = self.make_supervisor(root, fake)
-                message = supervisor.process(quest_supervisor.QuestRequest("safe-" + state, "玩家", "2132"))
+                unverified = replace(quest_supervisor.QUEST_2132, interaction_verified=False)
+                with patch.object(quest_supervisor, "COVERED_QUESTS", (unverified,)):
+                    message = supervisor.process(quest_supervisor.QuestRequest("safe-" + state, "玩家", "2132"))
                 self.assertIn("完成方式尚未验证", message)
                 self.assertIn(action, message)
                 expected = [["inspect", "quests", "2132"]]
@@ -290,7 +318,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 self.assertEqual(expected, fake.calls)
                 self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
 
-    def test_started_task_stops_bot_routes_hunts_and_waits_for_manual_turn_in(self) -> None:
+    def test_started_task_stops_bot_routes_hunts_approaches_and_turns_in(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(running_script=True, progress="003", hunt_progress="008")
@@ -298,8 +326,8 @@ class QuestSupervisorContract(unittest.TestCase):
             message = supervisor.process(quest_supervisor.QuestRequest("hunt-1", "玩家", "2132"))
             route = json.loads((root / "bot/route.json").read_text(encoding="utf-8"))
             quest_conf = (root / "bot/quest.conf").read_text(encoding="utf-8")
-        self.assertIn("完成方式尚未验证", message)
-        self.assertIn("交付", message)
+            quest_target = (root / "bot/quest_target.conf").read_text(encoding="utf-8")
+        self.assertIn("已确认完成", message)
         cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
         route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
         travel_index = next(
@@ -313,9 +341,14 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
         self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
-        self.assertEqual(102050000, route["goal"])
+        self.assertEqual(101000003, route["goal"])
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\nexternal_state=1\n", quest_conf)
-        self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
+        self.assertEqual("map_id=101000003\nnpc_id=1032001\n", quest_target)
+        approach_index = next(
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_approach.lua"]
+        )
+        talk_index = fake.calls.index(["talk", "1032001"])
+        self.assertLess(approach_index, talk_index)
 
     def test_route_and_quest_config_share_the_stable_mailbox_parent(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -328,8 +361,10 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
             self.assertTrue((root / "bot/route.json").is_file())
             self.assertTrue((root / "bot/quest.conf").is_file())
+            self.assertTrue((root / "bot/quest_target.conf").is_file())
             self.assertFalse((client_root / "bot/route.json").exists())
             self.assertFalse((client_root / "bot/quest.conf").exists())
+            self.assertFalse((client_root / "bot/quest_target.conf").exists())
 
     def test_unconfirmed_release_fences_request_and_never_navigates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -569,6 +604,22 @@ class QuestSupervisorContract(unittest.TestCase):
             2,
             sum(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls),
         )
+        approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_approach.lua"]]
+        self.assertEqual(2, len(approach_calls))
+        for call in approach_calls:
+            self.assertIn(["--budget-ms", "250"], [call[index : index + 2] for index in range(len(call) - 1)])
+
+    def test_interaction_stops_when_closed_dialog_cannot_be_observed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(progress="008", map_id=101000003, dialog_closed_observable=False)
+            supervisor = self.make_supervisor(root, fake)
+            request = quest_supervisor.QuestRequest("close-unknown-1", "玩家", "2132")
+            message = supervisor.process(request)
+            fence = json.loads(supervisor._fence_path(request).read_text(encoding="utf-8"))
+        self.assertIn("NPC 窗口关闭无法确认", message)
+        self.assertEqual("unknown", fence["status"])
+        self.assertFalse(any(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls))
 
     def test_confirmed_accept_state_is_not_resampled_into_reaccept(self) -> None:
         verified = replace(quest_supervisor.QUEST_2132, interaction_verified=True)
@@ -682,7 +733,7 @@ class QuestSupervisorContract(unittest.TestCase):
             second = supervisor.process(quest_supervisor.QuestRequest("recover-2", "玩家", "2132"))
             lease_exists = supervisor.control_lease_path.exists()
         self.assertIn("保留控制租约", first)
-        self.assertIn("完成方式尚未验证", second)
+        self.assertIn("已确认完成", second)
         self.assertGreaterEqual(fake.calls.count(["script", "cancel", "--session", "a" * 32]), 2)
         self.assertGreaterEqual(unlocked_cancels, 2)
         self.assertFalse(lease_exists)

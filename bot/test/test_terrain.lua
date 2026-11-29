@@ -131,6 +131,13 @@ for kind, values in pairs(candidate_examples) do
         and planned[1].rise == values[5], kind .. " edge metadata must be retained")
     if kind == "rope" then assert(planned[1].rope_index == values[6], "rope index must be retained") end
 end
+local high_step = assert(terrain.plan(graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2))[1]
+assert(high_step.kind == "jumpup" and high_step.rise == 63,
+    "a native step above the step landing tolerance must use the supported jump executor")
+local filtered_high_step, filtered_high_step_reason = terrain.plan(
+    graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2, {max_jump_height=50})
+assert(filtered_high_step == nil and filtered_high_step_reason == "no_path",
+    "a converted high step must retain jump-height filtering")
 
 local portal_navigation = navigation_with_platforms({
     {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
