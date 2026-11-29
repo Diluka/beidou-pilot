@@ -1,5 +1,6 @@
 """通过公开入口检查角色分区、选服和开发服管理。Docker 仅使用临时仓库内的替身。"""
 
+import hashlib
 import json
 import sys
 
@@ -18,7 +19,17 @@ if a[0] == 'ps':
     filters = [a[i+1] for i, v in enumerate(a[:-1]) if v == '--filter']
     for name, item in s['containers'].items():
         labels = item['Config']['Labels']
-        if all(f.startswith('label=') and f[6:] in [k + '=' + v for k,v in labels.items()] for f in filters):
+        def matches(value):
+            if value.startswith('name='):
+                return re.search(value[5:], '/' + name) is not None
+            if not value.startswith('label='):
+                return False
+            label = value[6:]
+            if '=' not in label:
+                return label in labels
+            key, expected = label.split('=', 1)
+            return labels.get(key) == expected
+        if all(matches(value) for value in filters):
             print(name)
 elif a[0] == 'inspect':
     print(json.dumps([s['containers'][key] for key in a[1:]]))
@@ -101,6 +112,67 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
             self.assertIn(expected, result.stdout)
             self.assertNotIn(unexpected, result.stdout)
         self.assertEqual([], self.calls())
+
+    def test_status_json_reads_all_client_states_with_one_ps_and_one_inspect(self):
+        for role in (self.live, self.workbench):
+            (role / "account.json").write_text("{}")
+        for name, role, running in (
+            ("live-client", self.live, False),
+            ("dev-client", self.workbench, True),
+        ):
+            self.state["containers"][name] = {
+                "Id": name,
+                "State": {"Running": running, "Status": "running" if running else "exited"},
+                "Config": {
+                    "Labels": {
+                        "beidou.workbench": str(role),
+                        "beidou.client.instance": "default",
+                        "beidou.task": "client-v17-maintained",
+                    }
+                },
+                "HostConfig": {"Privileged": False, "NetworkMode": "bridge", "PortBindings": {}},
+            }
+        self.state["calls"] = []
+        self.state_path.write_text(json.dumps(self.state))
+
+        result = self.command("list", "--status-json")
+
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        summaries = {item["id"]: item for item in json.loads(result.stdout)["data"]["workbenches"]}
+        self.assertEqual("stopped", summaries["live/fixture"]["status"])
+        self.assertFalse(summaries["live/fixture"]["running"])
+        self.assertEqual("exited", summaries["live/fixture"]["docker_state"])
+        self.assertEqual("running", summaries["dev/fixture"]["status"])
+        self.assertTrue(summaries["dev/fixture"]["running"])
+        self.assertEqual("running", summaries["dev/fixture"]["docker_state"])
+        calls = self.calls()
+        self.assertEqual(1, len([call for call in calls if call[0] == "ps"]), calls)
+        self.assertEqual(1, len([call for call in calls if call[0] == "inspect"]), calls)
+        self.assertFalse(any(call[0] == "exec" for call in calls), calls)
+
+    def test_status_json_marks_a_mismatched_client_boundary_as_error(self):
+        (self.workbench / "account.json").write_text("{}")
+        self.state["containers"]["invalid-client"] = {
+            "Id": "invalid-client",
+            "State": {"Running": True, "Status": "running"},
+            "Config": {
+                "Labels": {
+                    "beidou.workbench": str(self.workbench),
+                    "beidou.client.instance": "other",
+                    "beidou.task": "client-v17-maintained",
+                }
+            },
+            "HostConfig": {"Privileged": False, "NetworkMode": "bridge", "PortBindings": {}},
+        }
+        self.state_path.write_text(json.dumps(self.state))
+
+        result = self.command("list", "dev", "--status-json")
+
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        summary = json.loads(result.stdout)["data"]["workbenches"][0]
+        self.assertEqual("error", summary["status"])
+        self.assertFalse(summary["running"])
+        self.assertIn("运行边界不符", summary["error"])
 
     def test_roles_cannot_use_external_paths_or_alias_another_partition(self):
         (self.private_root / "dev/alias").symlink_to(self.live, target_is_directory=True)
@@ -284,6 +356,33 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
     def test_preview_requires_an_active_owned_instance(self):
         self.assert_error(self.invoke("preview"), "client_not_running")
         self.assertEqual({"ps"}, {call[0] for call in self.calls()})
+
+    def test_remote_uses_owned_container_and_fixed_tunnel_command(self):
+        workbench_id = hashlib.sha256(str(self.workbench).encode()).hexdigest()[:10]
+        container = f"beidou-pilot-{workbench_id}-default"
+        self.state["containers"][container] = {
+            "Id": "client-id",
+            "Image": "sha256:client",
+            "State": {"Running": True, "Status": "running"},
+            "Config": {
+                "Labels": {
+                    "beidou.workbench": str(self.workbench),
+                    "beidou.client.instance": "default",
+                    "beidou.task": "client-v17-maintained",
+                }
+            },
+            "HostConfig": {"Privileged": False, "NetworkMode": "bridge", "PortBindings": {}},
+        }
+        self.state_path.write_text(json.dumps(self.state))
+
+        result = self.invoke("remote")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+        self.assertEqual(
+            ["exec", "-i", "--user", "1000:1000", "--env", "DISPLAY=:97", "client-id", "python3", "/opt/beidou/vnc-tunnel.py"],
+            self.calls()[-1],
+        )
 
     def test_closing_stopped_role_does_not_touch_servers(self):
         result = self.invoke("close")

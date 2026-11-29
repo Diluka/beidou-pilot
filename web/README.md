@@ -1,15 +1,16 @@
 # 北斗工作台 Web 控制台
 
-该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及轮询 Xvfb 画面并发送单次坐标点击。
+该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制 Xvfb 桌面。
 
 ## 安全边界
 
 - 浏览器不接触 Docker socket、账号文件或角色目录；服务端只通过固定的宿主入口执行参数数组，不使用 shell 拼接。
-- 所有 API 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求另校验 `Origin`。会话与 Web 作业只保存在服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
-- Docker 部署默认只监听宿主 `127.0.0.1`。若需远程访问，请在它前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口。代理须保留外部 `Host` 并覆盖客户端传入的 `X-Forwarded-Proto`。
+- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。会话、Web 作业和远程控制租约只保存在单个服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
+- Docker 部署默认只监听宿主 `127.0.0.1`。若需远程访问，请在它前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口。代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
-- 画面控制只开放现有 CLI 输入锁保护的单次点击；不开放原始键盘、长按、剪贴板或裸 VNC。
+- 每个工作台一次只允许一个 noVNC 控制租约。GUI 容器按连接启动 `x11vnc -inetd`，RFB 只经过 `docker exec` 的标准流，不监听或发布 5900/6080 端口，也不开放剪贴板。
+- 远程会话持有现有 `maple-input.lock`，活动 Lua 或残留按键会阻止接管；正常或异常断线会终止单次 x11vnc、释放按键和鼠标按钮后再解锁。接管期间其他 CLI 输入命令返回 `input_busy`。
 
 ## Docker 部署
 
@@ -63,6 +64,8 @@ docker compose --file web/compose.yaml down
 - `BEIDOU_UID:BEIDOU_GID` 能读写主检出的 `private/workbenches/` 与 `tmp/`。
 - `DOCKER_GID` 对应 `/var/run/docker.sock` 的宿主组。
 - 原客户端和 Data 路径只读挂载；角色工作台和构建缓存仍位于主检出。
+- Web 控制台保持单容器、单 Node 进程运行，不使用 cluster 或多个副本；内存会话与每工作台控制租约依赖这一边界。
+- 远程控制要求角色客户端使用包含 `x11vnc` 与 `/opt/beidou/vnc-tunnel.py` 的当前 GUI 镜像；旧实例需要通过控制台或工作台重新构建。
 - 指定分支或提交只解析本地 Git ref，不自动 fetch。需要远端新提交时先在宿主安全地获取；没有匹配的本地桥缓存时，控制台使用 GitHub 令牌只读下载该提交的成功 CI 工件。
 
 ## 本地开发
@@ -75,7 +78,7 @@ BEIDOU_WEB_TOKEN='123456' \
 corepack pnpm dev
 ```
 
-开发服务默认监听 `http://localhost:3000`。不要将开发模式直接暴露到不可信网络。
+开发服务默认监听 `http://localhost:3000`，适合调试 Next.js 页面和 API；生产自定义服务器才提供认证 RFB WebSocket。需要在宿主本地调试完整远程控制时，先执行 `pnpm build`，再用同样的环境变量执行 `pnpm start`。不要将开发模式直接暴露到不可信网络。
 
 ## 验证
 

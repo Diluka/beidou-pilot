@@ -1,0 +1,189 @@
+import { spawn } from "node:child_process";
+import http from "node:http";
+import process from "node:process";
+import next from "next";
+import { WebSocket, WebSocketServer } from "ws";
+import { expectedOrigin, forwardedProtocol, parseRemotePath } from "./lib/remote-path.mjs";
+
+const listenHost = process.env.HOSTNAME || "0.0.0.0";
+const listenPort = Number.parseInt(process.env.PORT || "3000", 10);
+const repositoryRoot = process.env.BEIDOU_REPOSITORY_ROOT;
+
+if (!repositoryRoot) throw new Error("BEIDOU_REPOSITORY_ROOT 未配置。");
+
+const app = next({ dev: false, hostname: listenHost, port: listenPort });
+await app.prepare();
+const handle = app.getRequestHandler();
+const sessions = new Map();
+const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
+
+function rejectUpgrade(socket, status, message) {
+  const body = `${message}\n`;
+  socket.end(
+    `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+  );
+}
+
+function authenticated(request) {
+  return new Promise((resolve, reject) => {
+    const authenticationRequest = http.request(
+      {
+        host: "127.0.0.1",
+        port: listenPort,
+        path: "/api/session",
+        method: "GET",
+        headers: {
+          cookie: request.headers.cookie || "",
+          host: request.headers.host || "localhost",
+          "x-forwarded-proto": forwardedProtocol(request),
+        },
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          if (response.statusCode !== 200) return resolve(false);
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")).authenticated === true);
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    authenticationRequest.on("error", reject);
+    authenticationRequest.end();
+  });
+}
+
+const server = http.createServer((request, response) => handle(request, response));
+server.on("upgrade", (request, socket, head) => {
+  let upgraded = false;
+  void (async () => {
+    const role = parseRemotePath(request.url);
+    if (!role) return rejectUpgrade(socket, "404 Not Found", "远程控制路径不存在。");
+    if (!request.headers.origin || request.headers.origin !== expectedOrigin(request)) {
+      return rejectUpgrade(socket, "403 Forbidden", "远程控制请求来源无效。");
+    }
+
+    let authorized;
+    try {
+      authorized = await authenticated(request);
+    } catch (error) {
+      console.error("远程控制认证失败", error);
+      return rejectUpgrade(socket, "503 Service Unavailable", "暂时无法核验控制台会话。");
+    }
+    if (!authorized) return rejectUpgrade(socket, "401 Unauthorized", "控制台会话未认证。");
+    if (sessions.has(role)) return rejectUpgrade(socket, "409 Conflict", "该工作台已被另一个浏览器接管。");
+
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+    upgraded = true;
+    sessions.set(role, webSocket);
+    const command = spawn(`${repositoryRoot}/workbenches/workbench`, [role, "remote"], {
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stderr = "";
+    let stopping = false;
+    let forceKill;
+    let alive = true;
+    let checkingSession = false;
+
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      command.stdin.end();
+      forceKill = setTimeout(() => {
+        if (!command.pid) return;
+        try {
+          process.kill(-command.pid, "SIGTERM");
+        } catch (error) {
+          if (error.code !== "ESRCH") console.error(`远程控制 ${role} 停止失败`, error);
+        }
+      }, 2000);
+      forceKill.unref();
+    };
+
+    const heartbeat = setInterval(async () => {
+      if (!alive) {
+        webSocket.terminate();
+        return;
+      }
+      alive = false;
+      webSocket.ping();
+      if (checkingSession) return;
+      checkingSession = true;
+      try {
+        if (!(await authenticated(request))) webSocket.close(1008, "控制台会话已失效。");
+      } catch (error) {
+        console.error(`远程控制 ${role} 会话复核失败`, error);
+      } finally {
+        checkingSession = false;
+      }
+    }, 5000);
+    heartbeat.unref();
+
+    command.stdout.on("data", (chunk) => {
+      if (webSocket.readyState !== WebSocket.OPEN) return;
+      if (webSocket.bufferedAmount > 8 * 1024 * 1024) {
+        webSocket.close(1013, "远程画面发送积压，请重新连接。");
+        return;
+      }
+      webSocket.send(chunk, { binary: true });
+    });
+    command.stderr.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8").slice(0, 4096 - stderr.length);
+    });
+    command.on("error", (error) => {
+      stderr ||= error.message;
+      if (webSocket.readyState === WebSocket.OPEN) webSocket.close(1011, "无法启动远程控制。");
+    });
+    command.on("close", (code) => {
+      clearInterval(heartbeat);
+      if (forceKill) clearTimeout(forceKill);
+      if (sessions.get(role) === webSocket) sessions.delete(role);
+      if (code !== 0 && stderr.trim()) console.error(`远程控制 ${role} 退出`, stderr.trim());
+      if (webSocket.readyState === WebSocket.OPEN) {
+        const reason = stderr.includes("input_busy") ? "客户端输入正被其他命令占用。" : "远程控制已结束。";
+        webSocket.close(code === 0 ? 1000 : 1011, reason);
+      }
+    });
+    webSocket.on("pong", () => {
+      alive = true;
+    });
+    command.stdin.on("error", (error) => {
+      if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
+        console.error(`远程控制 ${role} 输入流失败`, error);
+      }
+      if (webSocket.readyState === WebSocket.OPEN) webSocket.close(1011, "远程控制输入流已关闭。");
+    });
+    webSocket.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        webSocket.close(1003, "远程控制只接受二进制 RFB 数据。");
+        return;
+      }
+      if (!command.stdin.writable) {
+        webSocket.close(1011, "远程控制输入流已关闭。");
+        return;
+      }
+      command.stdin.write(data);
+    });
+    webSocket.on("close", stop);
+    webSocket.on("error", stop);
+    });
+  })().catch((error) => {
+    console.error("远程控制升级失败", error);
+    if (!socket.destroyed && upgraded) socket.destroy();
+    else if (!socket.destroyed) rejectUpgrade(socket, "400 Bad Request", "远程控制请求无效。");
+  });
+});
+
+function shutdown() {
+  for (const session of sessions.values()) session.close(1001, "Web 控制台正在停止。");
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(1), 5000).unref();
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+server.listen(listenPort, listenHost, () => console.log(`Web 控制台监听 ${listenHost}:${listenPort}`));

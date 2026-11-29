@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""把 docker exec 的分离标准流适配为 x11vnc inetd 所需的双向 socket。"""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import subprocess
+import sys
+import threading
+
+
+X11VNC_COMMAND = [
+    "x11vnc",
+    "-inetd",
+    "-display",
+    ":97",
+    "-norc",
+    "-nopw",
+    "-q",
+    "-xkb",
+    "-norepeat",
+    "-clear_keys",
+    "-noclipboard",
+]
+
+
+class TunnelUnavailable(RuntimeError):
+    """当前客户端状态不允许接管 GUI 输入。"""
+
+
+def require_idle_bridge(root: Path, run_id: str) -> None:
+    """锁内确认桥状态属于本次运行，且没有活动脚本或残留按键。"""
+    try:
+        state = json.loads((root / "runtime/bridge/state.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError) as error:
+        raise TunnelUnavailable(f"无法读取当前桥状态：{error}") from error
+    if not isinstance(state, dict) or state.get("run_id") != run_id:
+        raise TunnelUnavailable("桥状态不属于当前 RUN_ID。")
+    scripts = state.get("scripts")
+    if scripts is None:
+        legacy_script = state.get("script")
+        scripts = [legacy_script] if isinstance(legacy_script, dict) else []
+    command = state.get("command")
+    held_keys = state.get("held_keys")
+    if not isinstance(scripts, list) or not isinstance(command, dict) or not isinstance(held_keys, list):
+        raise TunnelUnavailable("桥状态缺少有效的 scripts、command 或 held_keys。")
+    terminal = {"idle", "completed", "cancelled", "failed", "rejected"}
+    if any(
+        not isinstance(script, dict)
+        or script.get("status") not in terminal - {"idle"}
+        or script.get("control_released") is not True
+        for script in scripts
+    ) or command.get("status") not in terminal:
+        raise TunnelUnavailable("input_busy: 原生脚本或输入命令尚未释放控制权。")
+    if held_keys:
+        raise TunnelUnavailable("input_busy: 原生桥仍持有按键，不能接管 GUI 输入。")
+
+
+def terminate(process: subprocess.Popen[bytes] | None) -> None:
+    if process is not None and process.poll() is None:
+        process.terminate()
+
+
+def release_mouse_buttons() -> None:
+    failed = []
+    for button in range(1, 10):
+        result = subprocess.run(
+            ["xdotool", "mouseup", str(button)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=sys.stderr,
+            check=False,
+        )
+        if result.returncode:
+            failed.append(button)
+    if failed:
+        print(f"vnc-tunnel: 未能确认释放鼠标按钮 {failed}。", file=sys.stderr)
+
+
+def serve() -> int:
+    root = Path(os.environ["CLIENT_ROOT"]).resolve()
+    run_id = os.environ["RUN_ID"]
+    lock_path = root / "state/maple-input.lock"
+    process: subprocess.Popen[bytes] | None = None
+    relay: socket.socket | None = None
+    child_socket: socket.socket | None = None
+    terminated_by = 0
+    input_eof = threading.Event()
+    stop_forwarding = threading.Event()
+    forwarder: threading.Thread | None = None
+
+    with lock_path.open("a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise TunnelUnavailable("input_busy: 另一个 beidou-pilot 命令正在控制客户端。") from error
+        lock.seek(0)
+        lock.truncate()
+        lock.write(json.dumps({"pid": os.getpid(), "command": "web remote"}).encode())
+        lock.flush()
+
+        def handle_signal(signum: int, _frame: object) -> None:
+            nonlocal terminated_by
+            terminated_by = signum
+            stop_forwarding.set()
+            terminate(process)
+            if relay is not None:
+                try:
+                    relay.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        previous_handler = signal.signal(signal.SIGTERM, handle_signal)
+        try:
+            require_idle_bridge(root, run_id)
+            if terminated_by:
+                return 128 + terminated_by
+            child_socket, relay = socket.socketpair()
+            process = subprocess.Popen(
+                X11VNC_COMMAND,
+                stdin=child_socket,
+                stdout=child_socket,
+                stderr=sys.stderr,
+                close_fds=True,
+            )
+            child_socket.close()
+            child_socket = None
+            if terminated_by:
+                terminate(process)
+
+            def forward_input() -> None:
+                try:
+                    while not stop_forwarding.is_set():
+                        if not select.select([sys.stdin.buffer], [], [], 0.1)[0]:
+                            continue
+                        data = sys.stdin.buffer.read1(65536)
+                        if not data:
+                            input_eof.set()
+                            try:
+                                relay.shutdown(socket.SHUT_WR)
+                            except OSError:
+                                pass
+                            terminate(process)
+                            try:
+                                process.wait(timeout=3)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=3)
+                            try:
+                                relay.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                            return
+                        relay.sendall(data)
+                except OSError:
+                    return
+
+            forwarder = threading.Thread(target=forward_input, name="rfb-input")
+            forwarder.start()
+            try:
+                while data := relay.recv(65536):
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+            except OSError:
+                if not terminated_by and not input_eof.is_set() and process.poll() is None:
+                    raise
+            finally:
+                stop_forwarding.set()
+                terminate(process)
+
+            try:
+                return_code = process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return_code = process.wait(timeout=3)
+            if terminated_by:
+                return 128 + terminated_by
+            if input_eof.is_set():
+                return 0
+            return return_code if return_code >= 0 else 128 - return_code
+        finally:
+            stop_forwarding.set()
+            if child_socket is not None:
+                child_socket.close()
+            terminate(process)
+            if forwarder is not None:
+                forwarder.join(timeout=1)
+            if relay is not None:
+                relay.close()
+            if process is not None and process.poll() is None:
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+            if process is not None:
+                release_mouse_buttons()
+            signal.signal(signal.SIGTERM, previous_handler)
+
+
+def main() -> int:
+    try:
+        return serve()
+    except (KeyError, OSError, TunnelUnavailable) as error:
+        print(f"vnc-tunnel: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

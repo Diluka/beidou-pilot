@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
+const compose = await readFile(new URL("../compose.yaml", import.meta.url), "utf8");
+const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+
+test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
+  assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
+  assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
+  assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
+});
+
+test("Web Compose 默认只发布到宿主回环地址", () => {
+  assert.match(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT:-3000\}:3000/);
+});
+
+test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
+  assert.match(server, /command\.stdin\.on\("error"/);
+  assert.match(server, /if \(!command\.stdin\.writable\)/);
+  assert.match(server, /\}\)\(\)\.catch\(\(error\) =>/);
+});
