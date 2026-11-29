@@ -80,7 +80,7 @@ workbenches/workbench dev/NAME close
 
 - [文档索引](docs/README.md)：产品文档、契约、应用路线和研究记录的分层入口。
 - [伴游机器人设计与路线](docs/COMPANION_BOT.md)：常驻运行时、组队任务/BOSS、LLM 参谋与分阶段验收。
-- [Bot 协调服务详细设计](docs/BOT_COORDINATION_SERVICE.md)：多 Bot 分域控制面、协调协议、租约、战术算法、故障恢复和开发验收契约。
+- [Bot 协调服务详细设计](docs/BOT_COORDINATION_SERVICE.md)：多 Bot 协调狩猎的参与资格、分区进入、安全换段屏障、租约、故障恢复和开发验收契约。
 - [架构与支持范围](docs/ARCHITECTURE.md)：组件职责、容器/版本、外部资源与 GUI 能力。
 - [CLI](docs/CLI.md)、[控制协议](docs/CONTROL.md)、[Tick Lua API](docs/LUA_TICK_API.md)：命令、脚本生命周期和公开接口。
 - [能力边界](docs/CLIENT_LIMITATIONS.md)：当前缺口与下一步能力建设。
