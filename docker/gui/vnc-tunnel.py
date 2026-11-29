@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """把 docker exec 的分离标准流适配为 x11vnc inetd 所需的双向 socket。"""
 
+import ctypes
 import fcntl
 import json
 import os
@@ -23,7 +24,6 @@ X11VNC_COMMAND = [
     "-q",
     "-xkb",
     "-norepeat",
-    "-clear_keys",
     "-noclipboard",
 ]
 
@@ -65,6 +65,35 @@ def terminate(process: subprocess.Popen[bytes] | None) -> None:
         process.terminate()
 
 
+def release_pressed_keys() -> None:
+    """用 XTEST 释放 X 服务器当前仍标记为按下的全部键。"""
+    display = None
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        xtst = ctypes.CDLL("libXtst.so.6")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        x11.XQueryKeymap.restype = ctypes.c_int
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        display = x11.XOpenDisplay(os.environ.get("DISPLAY", ":97").encode())
+        if not display:
+            raise OSError("无法打开 X display")
+        keymap = ctypes.create_string_buffer(32)
+        x11.XQueryKeymap(display, keymap)
+        for keycode in range(8, 256):
+            if keymap.raw[keycode >> 3] & (1 << (keycode & 7)):
+                xtst.XTestFakeKeyEvent(display, keycode, False, 0)
+        x11.XSync(display, False)
+    except OSError as error:
+        print(f"vnc-tunnel: 未能确认释放键盘：{error}", file=sys.stderr)
+    finally:
+        if display:
+            x11.XCloseDisplay(display)
+
+
 def release_mouse_buttons() -> None:
     failed = []
     for button in range(1, 10):
@@ -90,8 +119,16 @@ def serve() -> int:
     child_socket: socket.socket | None = None
     terminated_by = 0
     input_eof = threading.Event()
+    input_released = threading.Event()
     stop_forwarding = threading.Event()
     forwarder: threading.Thread | None = None
+
+    def release_input() -> None:
+        if input_released.is_set():
+            return
+        input_released.set()
+        release_pressed_keys()
+        release_mouse_buttons()
 
     with lock_path.open("a+b") as lock:
         try:
@@ -144,6 +181,7 @@ def serve() -> int:
                                 relay.shutdown(socket.SHUT_WR)
                             except OSError:
                                 pass
+                            release_input()
                             terminate(process)
                             try:
                                 process.wait(timeout=3)
@@ -198,7 +236,7 @@ def serve() -> int:
                     process.kill()
                     process.wait(timeout=3)
             if process is not None:
-                release_mouse_buttons()
+                release_input()
             signal.signal(signal.SIGTERM, previous_handler)
 
 

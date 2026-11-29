@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,21 @@ class VncTunnelStateTest(unittest.TestCase):
         dockerfile = (ROOT / "docker/gui/Dockerfile").read_text()
         self.assertIn(" x11vnc ", dockerfile)
         self.assertIn("docker/gui/vnc-tunnel.py", dockerfile)
+        self.assertNotIn("-clear_keys", vnc_tunnel.X11VNC_COMMAND)
+
+    def test_releases_every_key_reported_as_pressed_by_x11(self) -> None:
+        x11 = type("FakeX11", (), {})()
+        xtst = type("FakeXtst", (), {})()
+        x11.XOpenDisplay = Mock(return_value=1)
+        x11.XQueryKeymap = Mock(side_effect=lambda _display, keymap: keymap.__setitem__(6, b"\x04") or 1)
+        x11.XSync = Mock()
+        x11.XCloseDisplay = Mock()
+        xtst.XTestFakeKeyEvent = Mock(return_value=1)
+        with patch.object(vnc_tunnel.ctypes, "CDLL", side_effect=[x11, xtst]):
+            vnc_tunnel.release_pressed_keys()
+        xtst.XTestFakeKeyEvent.assert_called_once_with(1, 50, False, 0)
+        x11.XSync.assert_called_once_with(1, False)
+        x11.XCloseDisplay.assert_called_once_with(1)
 
 
 class VncTunnelProcessTest(unittest.TestCase):
