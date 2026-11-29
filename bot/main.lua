@@ -911,8 +911,10 @@ local function main(context)
                             end
                         end
                     end
-                elseif not (memory.mover and memory.mover.status == "running" and memory.path_target) then
+                else
                     if memory.mover then move.stop(memory.mover) end
+                    context.game.player.move(nil)
+                    context.game.player.skill(nil)
                     memory.path_target = nil
                     skip_movement = true
                 end
