@@ -75,6 +75,9 @@ class TickGuiInputContract(unittest.TestCase):
     def test_lua_potion_churn_cannot_reset_actual_native_guard_or_delay_cancel(self) -> None:
         subprocess.run([str(self.executable), "potion-churn"], check=True, timeout=10)
 
+    def test_return_scroll_dispatches_once_across_ticks_and_scene_change(self) -> None:
+        subprocess.run([str(self.executable), "return-scroll"], check=True, timeout=10)
+
     def test_done_withdraws_held_intent_before_deferred_native_consumption(self) -> None:
         subprocess.run([str(self.executable), "deferred-done"], check=True, timeout=10)
 

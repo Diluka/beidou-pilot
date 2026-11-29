@@ -32,7 +32,9 @@ local ctx = {tick = {time=0, script_id="session-1"}, state={bot_root="/test", bo
 ctx.state.bot.player = ctx.game.player
 local file = assert(io.open("bot/main.lua")); local tick = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 assert(tick(ctx) == nil and stops > 0 and heals == 1)
-assert(events[1].kind == "supply/low" and events[1].data.session_id == "session-1")
+local low
+for _, event in ipairs(events) do if event.kind == "supply/low" then low = event end end
+assert(low and low.data.session_id == "session-1")
 assert(events[#events].data.reason == "safe_map_unavailable")
 ctx.tick.time = 1; tick(ctx); assert(heals == 2, "failed retreat must continue sustain")
 ctx.state.supply_retreat = nil; ctx.tick.time = 2; plan = "safe_map=2\n"; tick(ctx)

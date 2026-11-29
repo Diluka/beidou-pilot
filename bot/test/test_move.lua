@@ -554,6 +554,21 @@ status, reason = step(mover,ctx,world)
 assert(status=="failed" and reason=="no_progress" and direction==nil,
     "a drop that cannot leave the edge reports no_progress")
 
+-- A rejected Down+Jump fails promptly rather than waiting for the full edge deadline.
+local down_fixture=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+mover=move.new(down_fixture)
+begin({kind="downjump",from=32,to=39,x=450,destination=450,rise=810})
+world.character={x=445,y=696,on_ground=true}
+game.character={physics={x=445,velocity={x=0,y=0}}}
+ctx.tick.time=0;direction,action=nil,nil
+assert(step(mover,ctx,world)=="running" and direction=="down")
+ctx.tick.time=.04;assert(step(mover,ctx,world)=="running" and action=="jump")
+ctx.tick.time=.4;assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
+ctx.tick.time=.85;status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="downjump_unavailable" and direction==nil and action==nil
+    and mover.last_failure.phase=="wait" and mover.last_failure.velocity_y==0,
+    "a grounded rejected downjump must fail with diagnostics")
+
 -- A downjump must wait for horizontal approach momentum to settle before Down+Jump.
 local downjump_graph = {platforms={
     {left=534,right=765,segments={534,765,365,365}},

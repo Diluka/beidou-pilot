@@ -42,7 +42,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 按当前上限和武器补足四组补给 | 角色维护；[bot_supply.py](../../tools/bot_supply.py)、[补给工具说明](../../tools/BOT_SUPPLY.md) | 完整商店选择、同比减量、成交确认、配置同步和安全恢复判断；飞镖/子弹不支持 |
 | 常驻分配 AP 与 SP | 角色维护；[resident.lua](../../bot/lib/resident.lua)、[ap_guard.lua](../../bot/lib/ap_guard.lua)、[skill_allocator.lua](../../bot/lib/skill_allocator.lua) | AP 使用原版自动规则，SP 按固化冒险家路线逐点确认；unknown 不重放 |
 | idle 野外避险、击飞后回安全点与无路线时的有限反击 | 伴游机器人应用策略；[idle.lua](../../bot/lib/idle.lua)、[refuge.lua](../../bot/lib/refuge.lua) | 避险移动不中断；平台优先、绳子降级；失去锚点从新落点重规划；攻击不追击或换位 |
-| tick 动作槽中的技能与用药意图 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 只提交持续输入意图；消耗、恢复与命中由现场观察确认 |
+| tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |
 | 镜像构建、CI 和依赖维护 | 工程交付支持；[workbench](../../workbenches/workbench)、[CI.md](../CI.md)、[DEPENDENCIES.md](../DEPENDENCIES.md) | 工程交付支持，游戏结果由各业务领域负责；客户端交付统一经版本化镜像入口 |

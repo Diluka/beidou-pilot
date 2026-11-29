@@ -74,6 +74,30 @@ nodes:
       - kind: document
         value: docs/LUA_TICK_API.md
         description: player.status 与只读领域可确认的事实范围。
+  - id: field-play.return-scroll
+    kind: operation
+    name: 单次提交已验证回城卷轴
+    summary: 通过 player.return_scroll 对精确白名单物品提交一次原生消费请求；请求不进入恢复品重复节奏，调用方按预期地图和场景代次确认效果，库存变化只作支持证据，未知结果不重试。
+    aliases: [return_scroll, 回城卷轴, 单次物品事务]
+    anchors:
+      - kind: document
+        value: docs/LUA_TICK_API.md
+        description: 回城卷轴参数、一次性请求、原生准入和结果确认边界。
+      - kind: file
+        value: beidou-ijl15/ezorsia/NativeItemUse.h
+        description: 原生消费请求在角色、场景、上下文和背包槽位上的身份围栏。
+  - id: field-play.return-scroll-action
+    kind: scenario
+    name: 用已验证卷轴撤退到安全地图
+    summary: 策略只在源地图、物品与目标地图精确匹配且角色已停手接地时提交一次卷轴；成功以目标地图和新场景确认，错误目标或未知结果均停手且不重复消耗。
+    aliases: [卷轴撤退, 安全地图, supply retreat]
+    anchors:
+      - kind: file
+        value: bot/lib/return_scroll.lua
+        description: 生产白名单、前置检查、单次提交和换图确认状态机。
+      - kind: file
+        value: bot/main.lua
+        description: 低补给撤退优先使用精确匹配卷轴，否则保留原普通门户路线。
   - id: field-play.action
     kind: scenario
     name: 运行一段 tick 动作脚本
@@ -107,9 +131,15 @@ relations:
   - {from: field-play.motion, type: part_of, to: field-play, summary: 运动事实与参考模型支撑脚本判断动作时机。}
   - {from: field-play.release, type: part_of, to: field-play, summary: 动作领域定义所属输入的释放与确认。}
   - {from: field-play.effect, type: part_of, to: field-play, summary: 动作领域限定受理与效果的区分。}
+  - {from: field-play.return-scroll, type: part_of, to: field-play, summary: 回城卷轴是与恢复品持续意图分离的一次性消费操作。}
+  - {from: field-play.return-scroll-action, type: part_of, to: field-play, summary: 已验证卷轴撤退是一次有界的地图转换场景。}
   - {from: field-play.action, type: part_of, to: field-play, summary: 一段 tick 脚本构成一次有界动作循环。}
   - {from: field-play.example, type: part_of, to: field-play, summary: 示例演示当前动作槽与观察能力。}
   - {from: field-play.action, type: invokes, to: field-play.primitive, summary: 动作循环通过 player 设置方向与动作意图。}
+  - {from: field-play.return-scroll-action, type: invokes, to: field-play.return-scroll, summary: 撤退策略只对精确匹配记录提交一次卷轴请求。}
+  - {from: field-play.return-scroll-action, type: reads, to: game-observation.facts, summary: 提交前读取地图、场景、角色动作与库存事实，提交后读取换图结果。}
+  - {from: field-play.return-scroll-action, type: constrained_by, to: field-play.effect, summary: 原生派发不等于卷轴已消耗或已到达目标地图。}
+  - {from: field-play.return-scroll-action, type: constrained_by, to: field-play.release, summary: 成功、失败与未知终态都释放会话所属输入。}
   - {from: field-play.action, type: invokes, to: script-execution.run, summary: 动作脚本以 tick 会话形式提交，不维护 Python 逐帧控制。}
   - {from: field-play.action, type: consumes, to: script-execution.strategy-entry, summary: 用户脚本以 main(context) 与 @option 接受调用参数。}
   - {from: field-play.action, type: publishes, to: script-execution.lua-api, summary: 脚本通过 tick 的 player 状态机写动作槽。}
@@ -120,6 +150,29 @@ relations:
   - {from: field-play.effect, type: constrained_by, to: script-execution.effect-boundary, summary: 效果判断沿用执行领域的终态/效果区分。}
   - {from: field-play.example, type: constrained_by, to: field-play.effect, summary: 示例不把派发、槽空或动画结束当作命中。}
 flows:
+  - id: field-play.return-scroll.flow
+    name: 从精确匹配到单次回城确认
+    summary: 低补给撤退只在白名单源图和目标图、卷轴库存与停手接地事实全部成立，且相比普通门户路线至少节省一次跨图时提交一次；换图结果不明时停止，不走会重复消耗的重试。
+    scenario: field-play.return-scroll-action
+    startsAt: match
+    steps:
+      - {id: match, kind: decision, name: 匹配已验证且节省跨图的策略, summary: 只有精确源图、物品、目标记录存在且普通门户路线至少多一次跨图时才考虑卷轴；名称、203 类别或静态 moveTo 本身不构成生产授权。}
+      - {id: eligible, kind: decision, name: 当前事实是否允许提交, summary: 地图身份稳定、角色存活接地且动作已停，消费栏数量完整可知并大于零才继续。}
+      - {id: fallback, kind: outcome, name: 保留普通门户撤退路线, summary: 没有匹配或尚未提交时不改变既有路线；缺路线仍原地停手。}
+      - {id: request, kind: action, name: 提交一次回城卷轴请求, summary: player.return_scroll 在该会话内最多受理一次，原生只允许已验证物品并重新核对槽位与上下文。, concept: field-play.return-scroll}
+      - {id: observe, kind: action, name: 等待库存和场景变化, summary: 派发后不再请求第二张，持续读取地图、场景代次、库存和动作状态。}
+      - {id: destination, kind: decision, name: 是否到达精确目标地图, summary: 新场景地图必须等于策略目标；派发、库存减少或任意换图都不能单独算成功。}
+      - {id: arrived, kind: outcome, name: 到达安全地图并结束撤退, summary: 发布到达结果，停止输入并由宿主在释放确认后继续补货。}
+      - {id: stopped, kind: outcome, name: 错误目标或未知结果时停手, summary: 超时、错误地图或消费后未换图都不重试卷轴，也不盲目改走路线。}
+    transitions:
+      - {from: match, to: eligible, when: 存在精确白名单且至少节省一次跨图}
+      - {from: match, to: fallback, when: 没有精确白名单或不足一次跨图收益}
+      - {from: eligible, to: request, when: 前置事实全部成立}
+      - {from: eligible, to: fallback, when: 尚未提交且库存或动作前提不满足}
+      - {from: request, to: observe}
+      - {from: observe, to: destination}
+      - {from: destination, to: arrived, when: 场景已变化且地图等于目标}
+      - {from: destination, to: stopped, when: 错误地图、消费后未换图或结果超时未知}
   - id: field-play.action.flow
     name: 从意图设置到释放确认
     summary: 脚本只在已受理的 tick 会话内循环写动作槽；原生派发、角色动作和游戏效果分别观察，会话结束时按所属输入释放。

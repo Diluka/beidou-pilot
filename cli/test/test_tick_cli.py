@@ -182,16 +182,23 @@ class TickCliContract(unittest.TestCase):
                 self.assertEqual(script["player"], self.client.snapshot()["scripts"][0]["player"])
 
     def test_snapshot_accepts_each_native_semantic_action(self) -> None:
-        for action in ("jump", "attack", "skill", "use_item", "pickup"):
+        for action in ("jump", "attack", "skill", "use_item", "return_scroll", "pickup"):
             with self.subTest(action=action):
                 script = tick_state("a" * 32)
+                held = ["right"] if action == "return_scroll" else ["right", action]
                 script["player"].update(
-                    input_action=action, action=action, held=["right", action], phase="running", busy=True
+                    input_action=action,
+                    action=None if action == "return_scroll" else action,
+                    held=held,
+                    phase="running",
+                    busy=True,
                 )
                 if action == "skill":
                     script["player"].update(input_skill_id=1001004, skill_id=1001004)
                 elif action == "use_item":
                     script["player"].update(input_item_id=2000000, item_id=2000000)
+                elif action == "return_scroll":
+                    script["player"].update(input_item_id=2030004)
                 self.files.state.update(script=script, scripts=[script])
                 self.files.publish()
                 self.assertEqual(script["player"], self.client.snapshot()["script"]["player"])

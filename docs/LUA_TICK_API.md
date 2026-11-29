@@ -215,23 +215,24 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.move(nil)` | 只清移动意图 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 将跳跃、普攻、拾取放入持续动作输入槽，直到替换或撤下 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正int32 ID，**保持**该技能或普通恢复品意图；实际准入由本端原生决定。注意这是持续输入而非一次性动作：不撤下时原生会按自身节奏重复使用，满血/满蓝也可能继续消耗恢复品（live 实测单次提交后未撤下消耗 6 瓶红药）；恢复品应“提交一次→下一 tick 或短延时后 `player.skill(nil)` 撤下”，再按 HP/MP 变化核对 |
+| `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.skill(nil)` | 撤下整个持续动作输入槽，包含此前的跳跃、普攻、技能、用药或拾取；方向保持，不取消或改写已开始的原生动作 |
-| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
+| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |
 
-设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 必须恰好传一个正int32技能ID；`auto_ap` 不接受参数；`equip` 必须传当前 opaque object_ref 和 `-51..-1` 的整数目标槽。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须观察同角色的 HP、AP/属性或目标技能等级确认实际效果。
+设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 和 `return_scroll` 必须恰好传一个正int32 ID；`auto_ap` 不接受参数；`equip` 必须传当前 opaque object_ref 和 `-51..-1` 的整数目标槽。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须按动作观察同角色的 HP、AP/属性、目标技能等级、装备源槽与目标槽，或回城卷轴的场景代次与精确目标地图确认实际效果；库存差只作支持证据。
 
 | 状态字段 | 含义 |
 | --- | --- |
 | `moving` | 已提交的方向意图或nil |
-| `input_action`、`input_skill_id/input_item_id` | 当前输入意图；ID只随相应输入提供。`revive`、`auto_ap`、`skill_up`、`equip` 都是一次性请求，不表示按键保持 |
+| `input_action`、`input_skill_id/input_item_id` | 当前输入意图；ID只随相应输入提供。`return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 都是一次性请求，不表示按键保持 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
 | `busy`、`phase` | 原生动作已知忙为true/running，已知闲为false/idle，否则nil/unknown；输入非空不等于busy |
-| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
+| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
 `player` 不提供 `input_settled/control_released` 等内部握手字段。`skill(nil)` 或 `input_action=nil` 只表示槽已撤下，不证明所属持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
@@ -243,10 +244,39 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 - **跳跃**：保持一次原生down，直到撤下才up；不新增地面轮询制造连跳。攀爬态按原版规则消费：jump+方向脱梯起跳，jump无方向被丢弃且不脱梯。需要再次按下时先撤下/换为其他输入，再设置jump。
 - **拾取**：GUI复用已核实CInputSystem实际首延迟/重复间隔，原生时钟缺失时不自动重复；不加统一100ms。
 - **用药**：连续保持会尝试重复消耗，当前覆盖200类恢复品；仅此路径增加100ms最小派发保护，换物品或撤下重设不能重置保护。目标达到时策略必须撤下，不能把一次调用理解为只喝一瓶。
+- **回城卷轴**：不进入恢复品重复循环。当前只对已经真实验证、且相对普通门户路线至少节省1次跨图的 `100030000 + 2030004 → 100000000` 记录开放；源地图、物品ID、角色动作事实或库存任一不匹配即拒绝。请求后只等待一次结果，错误目标、库存减少但未换图或超时未知都停手且不自动重试。
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
 完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店交互仍由 CLI 操作；`auto_ap`、`skill_up` 与普通唯一槽装备的 `equip` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+
+回城卷轴调用方必须在提交前完成停手与白名单匹配，并把源场景代次保存到会话状态；以下只展示最小调用边界，生产状态机见 `bot/lib/return_scroll.lua`：
+
+```lua
+local function main(context)
+    local state = context.state
+    if not state.stopped then
+        context.game.player.stop()
+        state.stopped = true
+        return
+    end
+    if not state.requested then
+        assert(context.game.world.map_id == 100030000)
+        local character, status = context.game.character, context.game.player.status()
+        assert(character.on_ground == true and character.action_idle == true and character.attacking ~= true)
+        assert(status.input_action == nil and status.busy == false and status.blocked_reason == nil)
+        local ok, reason = context.game.player.return_scroll(2030004)
+        if not ok then error(reason or "return_scroll_rejected") end
+        state.requested = true
+        state.scene_generation = context.game.world.scene_generation
+        return
+    end
+    if context.game.world.scene_generation ~= state.scene_generation then
+        assert(context.game.world.map_id == 100000000)
+        return "done"
+    end
+end
+```
 
 `context.game.player.auto_ap()` 直接调用经整包哈希和入口指纹校验的客户端原版自动分配流程。它不打开属性窗口，不发送 `S` 键，不依赖焦点、坐标或图形点击；Runtime 自动绑定发起时的实例、角色、场景和原生上下文，身份变化时拒绝。原版确认 modal 仍由经布局核验的原生对象处理。请求被派发后，策略必须观察同一角色四项基础属性的非负增量足以覆盖请求前全部 AP；同期升级可以让角色仍保留新 AP。结果不明时不得重试。
 

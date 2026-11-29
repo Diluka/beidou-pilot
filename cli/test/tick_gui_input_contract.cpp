@@ -278,7 +278,7 @@ public:
     bool Supports(MapleControl::ActionKind kind) const override {
         return kind == MapleControl::ActionKind::Jump || kind == MapleControl::ActionKind::Attack
                || kind == MapleControl::ActionKind::Pickup || kind == MapleControl::ActionKind::UseItem
-               || kind == MapleControl::ActionKind::Revive;
+               || kind == MapleControl::ActionKind::ReturnScroll || kind == MapleControl::ActionKind::Revive;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -367,7 +367,8 @@ public:
                         ++reviveCalls;
                     }
                 }
-            } else if (intent.kind == MapleControl::ActionKind::UseItem) {
+            } else if (intent.kind == MapleControl::ActionKind::UseItem
+                       || intent.kind == MapleControl::ActionKind::ReturnScroll) {
                 if (input.ItemDispatchAllowed(frame)) {
                     const auto request = input.TakeDispatch(frame);
                     input.item.Request({User, 1, 0x1234, 2, request.itemId});
@@ -692,6 +693,31 @@ end
     Check(native.itemCalls == 3, "cancelled potion was delivered after protection elapsed");
 }
 
+void ReturnScrollOnce() {
+    DeferredNativeAdapter native;
+    MapleControl::TickRuntime runtime(native);
+    std::string error;
+    Check(runtime.Start("return-scroll", R"lua(-- @tick.gear 4
+function main(c)
+    local ok, reason = c.game.player.return_scroll(2030004)
+    assert(ok and (reason == nil or reason == 'already_requested'))
+end
+)lua",
+                        1000, error),
+          error.c_str());
+    for (unsigned frame = 0; frame < 150; ++frame) native.Advance(runtime);
+    Check(native.itemEntries == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2030004, 1}},
+          "return scroll entered the potion repeat loop");
+    const auto beforeScene = native.itemCalls;
+    native.Advance(runtime, true);
+    for (unsigned frame = 0; frame < 150; ++frame) native.Advance(runtime);
+    Check(native.itemCalls == beforeScene, "scene change replayed the return scroll request");
+    runtime.Cancel("return-scroll", "cleanup");
+    for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
+    Check(native.input.Released() && native.itemCalls == 1,
+          "return scroll cancellation did not release control without replay");
+}
+
 void DeferredFinish(bool overrun) {
     const std::vector<std::string> actions{"use_item(2000000)", "skill(1001004)", "jump()", "attack()", "pickup()"};
     for (const auto& action : actions) {
@@ -746,6 +772,8 @@ int main(int argc, char** argv) {
         RejectedAttackRecovery();
     else if (test == "potion-churn")
         PotionIntentChurn();
+    else if (test == "return-scroll")
+        ReturnScrollOnce();
     else if (test == "deferred-done")
         DeferredFinish(false);
     else if (test == "deferred-overrun")

@@ -55,6 +55,8 @@ const char* ActionName(const Action& action) {
         return action.skillId == 0 ? "attack" : "skill";
     case ActionKind::UseItem:
         return "use_item";
+    case ActionKind::ReturnScroll:
+        return "return_scroll";
     case ActionKind::Pickup:
         return "pickup";
     case ActionKind::Revive:
@@ -303,6 +305,7 @@ struct TickRuntime::Impl {
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         bool actionFence = false;
         bool reviveRequested = false;
+        bool returnScrollRequested = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
@@ -504,7 +507,8 @@ struct TickRuntime::Impl {
     static int Submit(lua_State* lua, ActionKind kind, bool skill = false) {
         auto& session = Invocation(lua);
         const bool skillIdRequired = skill || kind == ActionKind::SkillUp;
-        const bool idRequired = skillIdRequired || kind == ActionKind::UseItem;
+        const bool itemIdRequired = kind == ActionKind::UseItem || kind == ActionKind::ReturnScroll;
+        const bool idRequired = skillIdRequired || itemIdRequired;
         if (lua_gettop(lua) != (idRequired ? 1 : 0)) return luaL_error(lua, "invalid player action arguments");
         if (kind == ActionKind::Revive) {
             if (session.reviveRequested) return Reply(lua, true, "already_requested");
@@ -527,8 +531,11 @@ struct TickRuntime::Impl {
             id = lua_tointeger(lua, 1);
             if (id < 1 || id > 2147483647) return luaL_error(lua, "action id must be between 1 and 2147483647");
         }
+        if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
+            return Reply(lua, true, "already_requested");
         auto& runtime = session.runtime;
-        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp || kind == ActionKind::Equip;
+        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp
+                               || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll;
         if (exclusive
             && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
                 || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
@@ -539,7 +546,7 @@ struct TickRuntime::Impl {
         Action requested;
         requested.kind = kind;
         requested.skillId = skillIdRequired ? static_cast<std::uint32_t>(id) : 0;
-        requested.itemId = kind == ActionKind::UseItem ? static_cast<std::uint32_t>(id) : 0;
+        requested.itemId = itemIdRequired ? static_cast<std::uint32_t>(id) : 0;
         requested.sessionId = session.id;
         if (kind == ActionKind::AutoAp) {
             const auto& state = runtime.adapter.Observe();
@@ -563,6 +570,8 @@ struct TickRuntime::Impl {
     static int Skill(lua_State* lua) { return Submit(lua, ActionKind::Attack, true); }
 
     static int UseItem(lua_State* lua) { return Submit(lua, ActionKind::UseItem); }
+
+    static int ReturnScroll(lua_State* lua) { return Submit(lua, ActionKind::ReturnScroll); }
 
     static int Pickup(lua_State* lua) { return Submit(lua, ActionKind::Pickup); }
 
@@ -620,7 +629,8 @@ struct TickRuntime::Impl {
         Value keys = Value::Array();
         for (const auto& key : held) keys.Add(key);
         if (inputActive && input.kind != ActionKind::Revive && input.kind != ActionKind::AutoAp
-            && input.kind != ActionKind::SkillUp && input.kind != ActionKind::Equip)
+            && input.kind != ActionKind::SkillUp && input.kind != ActionKind::Equip
+            && input.kind != ActionKind::ReturnScroll)
             keys.Add(ActionName(input));
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
         const bool nativeBusy = active != nullptr || idle == Fact::False;
@@ -922,10 +932,11 @@ struct TickRuntime::Impl {
         // Standard libraries are provided as-is; the runtime owns scheduling, budgets
         // and native I/O only, with no capability trimming for its own scripts.
         luaL_openlibs(lua);
-        static const luaL_Reg player[]{{"move", Move},     {"jump", Jump},        {"attack", Attack},
-                                       {"skill", Skill},   {"use_item", UseItem}, {"pickup", Pickup},
-                                       {"revive", Revive}, {"auto_ap", AutoAp},   {"skill_up", SkillUp},
-                                       {"equip", Equip},   {"stop", Stop},        {"status", PlayerStatus},
+        static const luaL_Reg player[]{{"move", Move},        {"jump", Jump},        {"attack", Attack},
+                                       {"skill", Skill},      {"use_item", UseItem}, {"return_scroll", ReturnScroll},
+                                       {"pickup", Pickup},    {"revive", Revive},    {"auto_ap", AutoAp},
+                                       {"skill_up", SkillUp}, {"equip", Equip},      {"stop", Stop},
+                                       {"status", PlayerStatus},
                                        {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         luaL_newlib(lua, player);
@@ -1146,6 +1157,7 @@ struct TickRuntime::Impl {
         std::string error;
         if (adapter.SetActionIntent(requested, error)) {
             if (owner != nullptr && requested.kind == ActionKind::Revive) owner->reviveRequested = true;
+            if (owner != nullptr && requested.kind == ActionKind::ReturnScroll) owner->returnScrollRequested = true;
             input = requested;
             inputActive = requested.kind != ActionKind::Stop;
             actionOwner = inputActive ? owner : nullptr;

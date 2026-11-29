@@ -309,6 +309,9 @@ assert(ctx.state.mover == nil and ctx.state.idle_guard == nil and released,
     "resident takeover without a new action must release a discarded refuge mover action")
 
 ctx.state.equipment_takeover_active = nil
+local suspended_travel = {index = 2, graph = {}, mover = {}, path = {}, portal_wait = 17,
+    rope_portal = {index = 9}, rope_portal_armed = true}
+ctx.state.travel = suspended_travel
 resident_module.step = function()
     return {module = "equipment", status = "claiming", block_dynamic = true,
         action_owned = false, movement_owned = false}
@@ -317,6 +320,11 @@ ctx.tick.time, ctx.tick.index = 17, 10
 ctx.state.last_poll = nil
 tick(ctx)
 assert(ctx.state.equipment_takeover_active == true)
+assert(ctx.state.travel == suspended_travel and suspended_travel.index == 2
+    and suspended_travel.graph == nil and suspended_travel.mover == nil and suspended_travel.path == nil
+    and suspended_travel.portal_wait == 17 and suspended_travel.rope_portal.index == 9
+    and suspended_travel.rope_portal_armed == true and suspended_travel.suspended_at == 17,
+    "equipment takeover must suspend a route without losing its leg or pending portal confirmation")
 ctx.state.equipment_runtime = {mover = {status = "running", jump_held = true}, stable = {count = 1}}
 resident_module.step = function()
     return {module = "sustain", status = "claiming", block_dynamic = true,
@@ -356,6 +364,7 @@ for index = first_safe_move, #moves do
 end
 assert(saw_right and saw_jump and not movement_overwritten and not action_overwritten,
     "equipment safe movement must retain both resident input channels after main cleanup")
+ctx.state.travel = nil
 resident_module.step = function()
     return {module = "equipment", status = "idle", block_dynamic = false}
 end
@@ -366,5 +375,24 @@ assert(ctx.state.equipment_takeover_active == nil,
     "equipment takeover ownership must clear after every resident module releases")
 
 resident_module.step = saved_resident
+ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.graph, ctx.state.graph_generation = graph, 1
+ctx.state.last_poll = nil
+ctx.game.world.scene_generation = 2
+ctx.tick.time, ctx.tick.index = 15, 8
+local idle_before_rebuild = idle_calls
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild and ctx.state.graph_generation == 2,
+    "scene transitions must rebuild terrain without running refuge search in the same tick"
+)
+ctx.state.last_poll = nil
+ctx.tick.time, ctx.tick.index = 16, 9
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild + 1,
+    "idle refuge search must resume on the tick after terrain reconstruction"
+)
+
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

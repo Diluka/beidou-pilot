@@ -32,6 +32,7 @@ end
 local p = {
     stop = function() commands[#commands + 1] = "stop" end,
     move = function(dir) commands[#commands + 1] = dir; return true end,
+    jump = function() commands[#commands + 1] = "jump"; return true end,
     skill = function() end,
 }
 local ctx = {tick = {time = 0}, scene = {terrain = {status = "available", navigation = {}}},
@@ -45,6 +46,16 @@ assert(status == "failed" and reason == "move_failed" and event.edge.kind == "dr
     and event.edge.from == 1 and event.edge.to == 2 and event.edge.landing_x == 15
     and plans == 1 and steps == 1 and commands[#commands] == "stop",
     "a failed mover edge must stop and report details without retrying")
+
+local suspended = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+suspended.started, suspended.portal_wait = 1, 5
+ctx.tick.time = 7
+travel.suspend(suspended, ctx, true)
+ctx.tick.time = 17
+status, reason = travel.step(suspended, ctx, world)
+assert(status == "running" and reason == nil and suspended.suspended_at == nil
+    and suspended.started == 11 and suspended.portal_wait == 15,
+    "resident suspension time must not consume a pending portal confirmation timeout")
 
 -- Retry at most two distinct failing drop/horizontal edges, only after a
 -- grounded observation; never blacklist other edge kinds or blindly walk.
@@ -70,11 +81,72 @@ world.character.on_ground=true;ctx.tick.time=1.6
 assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==2)
 status,reason,event=travel.step(retry_state,ctx,world)
 assert(status=="running" and event.blocked=="1:2:horizontal_jump" and retry_state.edge_retries==2)
+retry_state.edge_retries=4
 terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,to=3}} end
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
-assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==2)
+assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+-- The real 32->39 failure is blocked by platform pair; the second plan starts
+-- from the actual confirmed platform and preserves the three-edge alternative.
+local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+local actual_plan=original_plan
+terrain.build=function() return actual_graph end
+terrain.platform_at=original_at
+terrain.plan=function(g,from,to,options)
+    if options.blocked["32:39"] then assert(from==32, "replan must use grounded platform") end
+    return actual_plan(g,from,to,options)
+end
+ctx.scene.terrain.navigation={};ctx.tick.time=20
+ctx.game.character={movement={max_speed=125,max_jump_height=77},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=103010000,scene_generation=1,character={x=445,y=696,on_ground=true}}
+retry_state=travel.new({{map=103010000,portal="east00",x=1530,y=1618}},104040000)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and retry_state.mover.edges[1].from==32 and retry_state.mover.edges[1].to==39)
+move.step=function(mover)
+    mover.last_failure={kind="downjump",from=32,to=39,phase="wait",velocity_x=0,velocity_y=0}
+    return "failed","downjump_unavailable"
+end
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="32:39" and event.edge.phase=="wait")
+status,reason,event=travel.step(retry_state,ctx,world)
+local replanned=retry_state.mover.edges
+assert(status=="running" and #replanned==3 and replanned[1].to==31 and replanned[2].to==5 and replanned[3].to==39)
+-- If an ostensibly completed first edge lands on the wrong platform, abandon
+-- the remaining chain and block that edge before re-evaluating the live floor.
+move.step=function(mover)
+    mover.last_failure=nil;mover.index=2
+    world.character={x=445,y=696,on_ground=true}
+    return "running"
+end
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="32:31" and event.edge.phase=="edge_complete"
+    and retry_state.path==nil, "wrong platform must abandon the stale path")
+local replanned_from
+terrain.plan=function(g,from,to,options)
+    replanned_from=from
+    assert(options.blocked["32:31"] and options.blocked["32:39"])
+    return actual_plan(g,from,to,options)
+end
+status=travel.step(retry_state,ctx,world)
+assert(replanned_from==32, "deviation must replan from the actual grounded platform")
+-- Intermediate rope nodes are not grounded platform landings.
+retry_state=travel.new({{map=103010000,portal="east00",x=1530,y=1618}},104040000)
+retry_state.graph,retry_state.generation=actual_graph,1
+retry_state.path=true;retry_state.mover={index=1,edges={{kind="rope_climb",from=51,to=52,rope_index=1}}}
+world.character={x=445,y=696,on_ground=false}
+move.step=function(mover) mover.index=2;return "running" end
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="running" and retry_state.path and not retry_state.edge_retries,
+    "intermediate rope nodes must not be checked as platform landings")
+terrain.build=function() return graph end
+terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
+world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
+ctx.tick.time=1.7
 -- A blocked failed edge with no alternative stops instead of reusing it.
+move.step=function(mover)
+    mover.last_failure={kind=mover.edges[mover.index].kind,from=1,to=2}
+    return "failed","no_progress"
+end
 retry_plans=0
 terrain.plan=function(_,_,_,options)
     retry_plans=retry_plans+1
@@ -92,9 +164,64 @@ retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
 retry_state.started,retry_state.edge_retry_wait=2,2
 world.character.on_ground=false;ctx.tick.time=5.1
 status,reason=travel.step(retry_state,ctx,world)
-assert(status=="failed" and reason=="replan_landing_unconfirmed" and commands[#commands]=="stop")
+assert(status=="running" and commands[#commands]=="stop")
+ctx.tick.time=12.1
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="airborne_unrecoverable" and commands[#commands]=="stop")
+-- Fixture position (146,878) is on rope 12 and 2px from P31, not grounded.
+local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+terrain.platform_at=original_at
+ctx.game.character.physics={velocity={x=0,y=0}}
+world={ready=true,map_id=103010000,scene_generation=1,character={x=146,y=878,on_ground=false}}
+local function recovery_state()
+    return {legs={{map=103010000,portal="east00",x=1530,y=1618}},goal=104040000,index=1,
+        graph=actual_graph,generation=1,mover={},edge_retry_wait=20,started=20,
+        blocked={["31:5"]=true},edge_retries=1,
+        edge_recovery={phase="observe",x=146,y=878,stable_since=20,expected=5}}
+end
+local function rec_tick(s,time,y,ground)
+    ctx.tick.time=time;world.character.y=y;world.character.on_ground=ground
+    return travel.step(s,ctx,world)
+end
+assert(original_at(actual_graph,146,878,20)==31)
+local recovery=recovery_state();local before_plans=plans
+assert(rec_tick(recovery,20.3,878,false)=="running" and not recovery.edge_recovery.on_rope)
+assert(rec_tick(recovery,20.7,878,false)=="running" and commands[#commands]=="down")
+assert(rec_tick(recovery,20.73,881,false)=="running")
+assert(rec_tick(recovery,20.76,884,false)=="running" and recovery.edge_recovery.on_rope)
+assert(plans==before_plans, "platform proximity alone never triggers planning")
+local grounded_from
+terrain.plan=function(_,from,_,options)
+    grounded_from=from;assert(options.blocked["31:5"]);return nil,"no_path"
+end
+status,reason=rec_tick(recovery,21,876,true)
+assert(status=="failed" and reason=="no_path" and grounded_from==31,
+    "grounded recovery replans from observed platform with original block")
+recovery=recovery_state()
+rec_tick(recovery,20.7,878,false)
+rec_tick(recovery,22,878,false)
+assert(commands[#commands]=="up")
+rec_tick(recovery,22.4,878,false)
+assert(commands[#commands]=="jump")
+status,reason=rec_tick(recovery,22.5,876,true)
+assert(status=="failed" and grounded_from==31, "jump recovery waits for real ground")
+recovery=recovery_state();rec_tick(recovery,20.7,878,false);rec_tick(recovery,22,878,false)
+rec_tick(recovery,22.4,878,false);rec_tick(recovery,22.8,878,false)
+status,reason=rec_tick(recovery,30.1,878,false)
+assert(status=="failed" and reason=="airborne_unrecoverable" and commands[#commands]=="stop")
+local report=captured_events[#captured_events]
+assert(report.kind=="travel/airborne_recovery" and report.data.actual_platform==31
+    and report.data.expected_platform==5 and report.data.on_ground==false
+    and report.data.velocity_x==0 and report.data.velocity_y==0,
+    "terminal event preserves observed/expected platform and physics")
+-- A fast fall is not climbing, even when the actor happens to be near a rope.
+recovery=recovery_state();rec_tick(recovery,20.7,878,false)
+rec_tick(recovery,20.73,888,false);rec_tick(recovery,20.76,898,false)
+assert(not recovery.edge_recovery.on_rope, "free fall must not establish rope attachment")
+terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
-ctx.tick.time=0;world.character={x=0,y=0}
+world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0}}
+ctx.tick.time=0
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
 ctx.tick.time = 0.3
