@@ -228,6 +228,36 @@ class FixedTaxiTest(unittest.TestCase):
             self.assertEqual(calls.count(("yes", None)), 1)
             self.assertTrue(taxi._pending_path(backend).exists())
 
+    def test_target_snapshot_may_lag_native_scene_after_yes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [INTRO, MENU, CONFIRM])
+            bridge = FakeBridge([native(), native(), native(), native(), native(101000000, 5), native(101000000, 5)])
+            calls = []
+            with (
+                patch.object(taxi, "BridgeClient", return_value=bridge),
+                patch.object(
+                    taxi,
+                    "collect",
+                    side_effect=[scene(), scene(), scene(), scene(101000000, 19200)],
+                ),
+                patch.object(taxi.time, "sleep"),
+                patch.object(
+                    taxi.dialogs,
+                    "talk",
+                    side_effect=lambda _b, target, before_dispatch=None: (
+                        before_dispatch(),
+                        calls.append(("talk", target)),
+                    ),
+                ),
+                patch.object(
+                    taxi.dialogs, "act", side_effect=lambda _b, action, selector=None: calls.append((action, selector))
+                ),
+            ):
+                result = taxi.fixed(backend, "henesys-ellinia")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(calls.count(("yes", None)), 1)
+            self.assertFalse(taxi._pending_path(backend).exists())
+
     def test_wrong_fare_after_yes_is_unknown_and_does_not_repeat_confirmation(self):
         with tempfile.TemporaryDirectory() as directory:
             backend = FakeBackend(Path(directory), [INTRO, MENU, CONFIRM])
@@ -236,6 +266,8 @@ class FixedTaxiTest(unittest.TestCase):
             with (
                 patch.object(taxi, "BridgeClient", return_value=bridge),
                 patch.object(taxi, "collect", side_effect=[scene(), scene(), scene(101000000, 19199)]),
+                patch.object(taxi.time, "monotonic", side_effect=[0, 0, 5]),
+                patch.object(taxi.time, "sleep"),
                 patch.object(
                     taxi.dialogs,
                     "talk",

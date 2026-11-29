@@ -224,25 +224,25 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
             arrived = collect(backend, all_entities=True)
             arrived_character = arrived.get("character")
             if (
-                arrived.get("map_id") != policy.target_map
-                or not isinstance(arrived_character, dict)
-                or arrived_character.get("id") != record["character_id"]
+                isinstance(arrived_character, dict)
+                and arrived_character.get("id") is not None
+                and arrived_character.get("id") != record["character_id"]
             ):
-                raise _unknown(pending, "出租车到图快照身份未确认；勿重放。", record)
-            after = arrived_character.get("mesos")
-            if after != mesos - policy.fare:
-                raise _unknown(pending, "出租车已到图但费用变化未确认；勿重放。", record)
-            pending.unlink()
-            return {
-                "status": "completed",
-                "policy": policy_id,
-                "source_map": policy.source_map,
-                "target_map": policy.target_map,
-                "source_generation": record["source_generation"],
-                "scene_generation": live["scene_generation"],
-                "mesos_before": mesos,
-                "mesos_after": after,
-                "fare": policy.fare,
-            }
+                raise _unknown(pending, "出租车到图快照角色身份已经变化；勿重放。", record)
+            if arrived.get("map_id") == policy.target_map and isinstance(arrived_character, dict):
+                after = arrived_character.get("mesos")
+                if arrived_character.get("id") == record["character_id"] and after == mesos - policy.fare:
+                    pending.unlink()
+                    return {
+                        "status": "completed",
+                        "policy": policy_id,
+                        "source_map": policy.source_map,
+                        "target_map": policy.target_map,
+                        "source_generation": record["source_generation"],
+                        "scene_generation": live["scene_generation"],
+                        "mesos_before": mesos,
+                        "mesos_after": after,
+                        "fare": policy.fare,
+                    }
         time.sleep(0.05)
     raise _unknown(pending, "出租车确认后未观察到确定换图结果；勿重放。", record)
