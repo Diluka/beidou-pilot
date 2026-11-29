@@ -1,0 +1,248 @@
+"""以精确白名单和持久 fence 执行一次固定出租车对话。"""
+
+import json
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from . import dialogs
+from .backend import Backend, ClientError, JsonObject
+from .bridge import BridgeClient, require_input_idle
+from .snapshot import collect
+
+
+@dataclass(frozen=True)
+class FixedTaxiPolicy:
+    source_map: int
+    target_map: int
+    npc_id: int
+    fare: int
+    choice_id: int
+    introduction: str
+    choices: tuple[tuple[int, str], ...]
+    confirmation: str
+
+
+POLICIES = {
+    "henesys-ellinia": FixedTaxiPolicy(
+        source_map=100000000,
+        target_map=101000000,
+        npc_id=1012000,
+        fare=800,
+        choice_id=2,
+        introduction="你好，我开着普通出租车。如果你想安全快速地从一个城镇到另一个城镇，那就乘坐我们的出租车吧。我们很乐意以实惠的价格带你到达目的地。",
+        choices=(
+            (0, "明珠港 (1000 金币)"),
+            (1, "勇士部落 (1000 金币)"),
+            (2, "魔法密林 (800 金币)"),
+            (3, "废弃都市 (1000 金币)"),
+            (4, "诺特勒斯号码头 (800 金币)"),
+        ),
+        confirmation="你在这里没有其他事情要做了，是吗？你真的想去魔法密林吗？这将花费你800金币。",
+    )
+}
+
+
+def _pending_path(backend: Backend) -> Path:
+    root = backend.root
+    if root.parent.name == backend.instance and root.parent.parent.name == "runtime":
+        return root.parent / "fixed-taxi-pending.json"
+    return backend.paths.runtime_directory / "fixed-taxi-pending.json"
+
+
+def _write_pending(path: Path, record: JsonObject) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _unknown(path: Path, message: str, record: JsonObject) -> ClientError:
+    return ClientError("taxi_result_unknown", message, {"taxi_result": "unknown", "pending": str(path), **record})
+
+
+def status(backend: Backend) -> JsonObject:
+    pending = _pending_path(backend)
+    if not pending.exists():
+        return {"status": "idle", "pending": None}
+    try:
+        record = json.loads(pending.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ClientError("taxi_pending_invalid", "固定出租车 pending fence 无法读取；请保留现场。") from error
+    if not isinstance(record, dict):
+        raise ClientError("taxi_pending_invalid", "固定出租车 pending fence 格式无效；请保留现场。")
+    return {"status": "unknown", "pending": record}
+
+
+def fixed(backend: Backend, policy_id: str) -> JsonObject:
+    policy = POLICIES.get(policy_id)
+    if policy is None:
+        raise ClientError("taxi_policy_unsupported", "只支持已经真实验证的固定出租车策略。", {"policy": policy_id})
+    pending = _pending_path(backend)
+    if pending.exists():
+        try:
+            previous = json.loads(pending.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = {"policy": "unknown"}
+        if not isinstance(previous, dict):
+            previous = {"policy": "unknown"}
+        raise _unknown(pending, "已有固定出租车事务结果未确认；请核对现场，勿重放。", previous)
+
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    state = bridge.snapshot()
+    require_input_idle(bridge, state["instance_id"], state["run_id"])
+    scene = collect(backend, all_entities=True)
+    character = scene.get("character")
+    native_character = state.get("character")
+    if state.get("ready") is not True or state.get("map_id") != policy.source_map:
+        raise ClientError("taxi_source_mismatch", "当前地图不匹配固定出租车策略，未点击NPC。")
+    if (
+        not isinstance(character, dict)
+        or not isinstance(native_character, dict)
+        or character.get("id") != native_character.get("id")
+    ):
+        raise ClientError("taxi_identity_unavailable", "角色身份无法用于固定出租车事务。")
+    job = character.get("job")
+    if type(job) is not int or job <= 0:
+        raise ClientError("taxi_fare_variant_unsupported", "职业未知或初学者费用分支尚未验证，未点击NPC。")
+    mesos = character.get("mesos")
+    if type(mesos) is not int or mesos < policy.fare:
+        raise ClientError("taxi_fare_unavailable", "金币不足或读数未知，未点击NPC。")
+    if cast(JsonObject, scene["dialog"]).get("open") or backend.read("shop").get("open"):
+        raise ClientError("taxi_window_blocked", "已有对话或商店窗口，未点击NPC。")
+    npcs = [npc for npc in cast(list[JsonObject], scene.get("npcs", [])) if npc.get("template_id") == policy.npc_id]
+    if len(npcs) != 1:
+        raise ClientError("taxi_npc_unavailable", "当前场景没有唯一的已验证出租车NPC。", {"candidates": npcs})
+    npc = npcs[0]
+    dx, dy = npc.get("dx"), npc.get("dy")
+    if (
+        npc.get("visible") is not True
+        or type(dx) not in (int, float)
+        or type(dy) not in (int, float)
+        or dx * dx + dy * dy > 10000
+    ):
+        raise ClientError("taxi_npc_not_ready", "出租车NPC必须在画面内且距离角色不超过100像素。", {"npc": npc})
+
+    record: JsonObject = {
+        "protocol": 1,
+        "policy": policy_id,
+        "instance_id": state["instance_id"],
+        "run_id": state["run_id"],
+        "character_id": character["id"],
+        "source_map": policy.source_map,
+        "target_map": policy.target_map,
+        "source_generation": state["scene_generation"],
+        "mesos_before": mesos,
+        "fare": policy.fare,
+        "stage": "reserved",
+    }
+    reserved = False
+
+    def reserve() -> None:
+        nonlocal reserved
+        try:
+            with pending.open("x", encoding="utf-8") as handle:
+                json.dump(record, handle, ensure_ascii=False)
+                handle.write("\n")
+        except FileExistsError as error:
+            raise _unknown(pending, "固定出租车事务同时被其他请求占用；勿重放。", record) from error
+        reserved = True
+
+    dialogs.talk(backend, str(policy.npc_id), before_dispatch=reserve)
+    if not reserved:
+        raise ClientError("taxi_window_changed", "出租车窗口在首次点击前已变化，未继续事务。")
+    record["stage"] = "npc_opened"
+    _write_pending(pending, record)
+    raw = backend.read("dialog")
+    if (
+        raw.get("npc_id") != policy.npc_id
+        or raw.get("dialog_type") != 0
+        or raw.get("choices")
+        or "".join(cast(list[str], raw.get("lines", []))) != policy.introduction
+    ):
+        raise _unknown(pending, "出租车介绍页与白名单不匹配；已停止点击。", record)
+    dialogs.act(backend, "next")
+    record["stage"] = "menu_opened"
+    _write_pending(pending, record)
+    raw = backend.read("dialog")
+    choices = tuple((choice.get("link_id"), choice.get("text")) for choice in raw.get("choices", []))
+    if raw.get("npc_id") != policy.npc_id or raw.get("dialog_type") != 4 or choices != policy.choices:
+        raise _unknown(pending, "出租车目的地菜单与白名单不匹配；已停止点击。", record)
+    dialogs.act(backend, "select", str(policy.choice_id))
+    record["stage"] = "confirmation_opened"
+    _write_pending(pending, record)
+    raw = backend.read("dialog")
+    if (
+        raw.get("npc_id") != policy.npc_id
+        or raw.get("dialog_type") != 1
+        or "".join(cast(list[str], raw.get("lines", []))) != policy.confirmation
+    ):
+        raise _unknown(pending, "出租车确认页与白名单不匹配；已停止点击。", record)
+
+    require_input_idle(bridge, record["instance_id"], record["run_id"])
+    live = bridge.snapshot()
+    live_character = live.get("character")
+    wallet = collect(backend, all_entities=True).get("character")
+    if (
+        live.get("instance_id") != record["instance_id"]
+        or live.get("run_id") != record["run_id"]
+        or live.get("ready") is not True
+        or not isinstance(live_character, dict)
+        or live_character.get("id") != record["character_id"]
+        or live.get("scene_generation") != record["source_generation"]
+        or live.get("map_id") != policy.source_map
+        or not isinstance(wallet, dict)
+        or wallet.get("id") != record["character_id"]
+        or wallet.get("mesos") != mesos
+    ):
+        raise _unknown(pending, "最终确认前场景、角色或金币已经变化；已停止点击。", record)
+    record["stage"] = "confirmation_sent"
+    _write_pending(pending, record)
+    dialogs.act(backend, "yes")
+
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        live = bridge.snapshot()
+        live_character = live.get("character")
+        if (
+            live.get("instance_id") != record["instance_id"]
+            or live.get("run_id") != record["run_id"]
+            or live.get("ready") is not True
+            or not isinstance(live_character, dict)
+            or live_character.get("id") != record["character_id"]
+        ):
+            raise _unknown(pending, "出租车结果观察期间客户端或角色身份已经变化；勿重放。", record)
+        generation = live.get("scene_generation")
+        if generation != record["source_generation"]:
+            if (
+                type(generation) is not int
+                or generation <= record["source_generation"]
+                or live.get("map_id") != policy.target_map
+            ):
+                raise _unknown(pending, "出租车换图目标或场景代次与策略不匹配；勿重放。", record)
+            arrived = collect(backend, all_entities=True)
+            arrived_character = arrived.get("character")
+            if (
+                arrived.get("map_id") != policy.target_map
+                or not isinstance(arrived_character, dict)
+                or arrived_character.get("id") != record["character_id"]
+            ):
+                raise _unknown(pending, "出租车到图快照身份未确认；勿重放。", record)
+            after = arrived_character.get("mesos")
+            if after != mesos - policy.fare:
+                raise _unknown(pending, "出租车已到图但费用变化未确认；勿重放。", record)
+            pending.unlink()
+            return {
+                "status": "completed",
+                "policy": policy_id,
+                "source_map": policy.source_map,
+                "target_map": policy.target_map,
+                "source_generation": record["source_generation"],
+                "scene_generation": live["scene_generation"],
+                "mesos_before": mesos,
+                "mesos_after": after,
+                "fare": policy.fare,
+            }
+        time.sleep(0.05)
+    raise _unknown(pending, "出租车确认后未观察到确定换图结果；勿重放。", record)
