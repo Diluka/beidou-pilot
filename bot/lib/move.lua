@@ -219,7 +219,9 @@ local function step(mover, ctx, world)
                 p.move(nil)
                 if mover.jump_held then p.skill(nil); mover.jump_held = nil end
                 local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
-                if platform ~= edge.to or math.abs(character.x - edge.destination) > 32 then
+                -- destination is a steering point, not a landing strip: a
+                -- grounded actor on the planned platform has crossed the gap.
+                if platform ~= edge.to then
                     failure = "landing_mismatch"
                 else
                     mover.phase = "complete"
