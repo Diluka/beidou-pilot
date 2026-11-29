@@ -80,7 +80,6 @@ server.on("upgrade", (request, socket, head) => {
     upgraded = true;
     sessions.set(role, webSocket);
     const command = spawn(`${repositoryRoot}/workbenches/workbench`, [role, "remote"], {
-      detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stderr = "";
@@ -94,13 +93,8 @@ server.on("upgrade", (request, socket, head) => {
       stopping = true;
       command.stdin.end();
       forceKill = setTimeout(() => {
-        if (!command.pid) return;
-        try {
-          process.kill(-command.pid, "SIGTERM");
-        } catch (error) {
-          if (error.code !== "ESRCH") console.error(`远程控制 ${role} 停止失败`, error);
-        }
-      }, 2000);
+        if (command.exitCode === null && !command.killed) command.kill("SIGTERM");
+      }, 5000);
       forceKill.unref();
     };
 
