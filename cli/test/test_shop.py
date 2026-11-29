@@ -4,11 +4,13 @@ import itertools
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from beidou_pilot import shop
+from beidou_pilot.cli import parser
 
 
 def snapshot(**overrides):
@@ -72,6 +74,9 @@ class FakeBackend:
         self.state = state
         self.character = {"mesos": mesos, "mesos_checksum_valid": True}
         self.inventory = {"items": [{"item_id": item_id, "quantity": quantity, "slot": slot}]}
+        self.dialog = {"open": False, "npc_id": None, "unavailable": []}
+        self.scene = {"player": {"x": 0, "y": 0}, "npcs": [], "unavailable": []}
+        self.ui = {"windows": [{"vtables": ["0x1"]}], "unavailable": []}
         self.root = Path(".")
         self.name = "beidou"
         self.instance = "test"
@@ -82,6 +87,12 @@ class FakeBackend:
             return self.state
         if domain == "character":
             return self.character
+        if domain == "dialog":
+            return self.dialog
+        if domain == "scene":
+            return self.scene
+        if domain == "ui":
+            return self.ui
         raise AssertionError(f"unexpected domain {domain}")
 
 
@@ -110,16 +121,222 @@ IDENTITY = {
     "deadline_ms": 1000,
     "quote": 50,
 }
+SUBJECT_FINGERPRINT = "11" * 16
+DOMINATOR_FINGERPRINT = "22" * 16
 
 
 class ShopNativeContract(unittest.TestCase):
+    def test_native_lifecycle_protocol_and_transport_contracts(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as temporary:
+            for name in ("native_shop_lifecycle_protocol.cpp", "native_shop_lifecycle_transport.cpp"):
+                executable = Path(temporary) / name.removesuffix(".cpp")
+                subprocess.run(
+                    [
+                        "g++",
+                        "-std=c++17",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        str(root / "beidou-ijl15/tests" / name),
+                        "-o",
+                        str(executable),
+                    ],
+                    check=True,
+                )
+                subprocess.run([str(executable)], check=True)
+
     def setUp(self) -> None:
-        self.inventory = patch.object(shop, "read_inventory", side_effect=lambda backend, *_: backend.inventory)
+        FakeBridgeClient.state = {
+            "ready": True,
+            "instance_id": "instance-1",
+            "run_id": "run-1",
+            "scene_generation": 7,
+            "character": {"id": 123},
+        }
+        self.inventory = patch.object(shop, "read_inventory", side_effect=lambda backend, *_, **__: backend.inventory)
         self.bridge = patch.object(shop, "BridgeClient", FakeBridgeClient)
         self.inventory.start()
         self.bridge.start()
         self.addCleanup(self.inventory.stop)
         self.addCleanup(self.bridge.stop)
+
+    def test_lifecycle_source_uses_native_calls_without_graphical_input(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        source = (root / "cli/beidou_pilot/shop.py").read_text()
+        lifecycle = source[source.index("def open_shop") : source.index("def buy")]
+        self.assertNotIn("click_control", lifecycle)
+        self.assertNotIn("desktop", lifecycle)
+        bridge = (root / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text()
+        self.assertIn("reinterpret_cast<NativeNpcTalk>(0x0095FE9E)", bridge)
+        self.assertIn("reinterpret_cast<NativeNpcAddRef>(0x006D9BAD)", bridge)
+        self.assertIn("reinterpret_cast<NativeShopButton>(0x00754087)", bridge)
+        self.assertIn("NativeShopLifecycleNpcStillMatches(admission)", bridge)
+        lifecycle_tick = bridge.index("TickNativeShopLifecycle()")
+        trade_tick = bridge.index("BeiDouBridge::NativeShopAction::Tick(")
+        self.assertLess(lifecycle_tick, trade_tick)
+        self.assertIn("if (!shopLifecycleClaimed)", bridge[lifecycle_tick:trade_tick])
+
+    def test_cli_parses_equipment_sale_guard(self) -> None:
+        args = parser().parse_args(
+            [
+                "shop",
+                "sell",
+                "1060013",
+                "--slot",
+                "3",
+                "--subject-fingerprint",
+                SUBJECT_FINGERPRINT,
+                "--dominator-slot",
+                "-5",
+                "--dominator-fingerprint",
+                DOMINATOR_FINGERPRINT,
+            ]
+        )
+        self.assertEqual(
+            (SUBJECT_FINGERPRINT, -5, DOMINATOR_FINGERPRINT),
+            (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint),
+        )
+
+    def test_cli_parses_native_shop_open_target(self) -> None:
+        args = parser().parse_args(["shop", "open", "--npc-object-id", "77", "--npc-template-id", "11100"])
+        self.assertEqual((77, 11100), (args.npc_object_id, args.npc_template_id))
+
+    def test_native_lifecycle_request_carries_open_identity(self) -> None:
+        request_id = "0123456789abcdef0123456789abcdef"
+        backend = FakeBackend(snapshot(open=False, window=None, npc_id=None))
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            (bridge / f"shop-lifecycle-result-{request_id}.json").write_text(
+                json.dumps(
+                    {
+                        "protocol": 1,
+                        "request_id": request_id,
+                        "status": "sent",
+                        "reason": "shop_open_called",
+                    }
+                )
+            )
+            with patch.object(shop.uuid, "uuid4", return_value=SimpleNamespace(hex=request_id)):
+                identity = shop._native_lifecycle_request(backend, "open", npc_object_id=77, npc_template_id=11100)
+            fields = (bridge / "shop-lifecycle-action.txt").read_text().split()
+        self.assertEqual("1", fields[0])
+        self.assertEqual(["0", "77", "11100", "0", "0", "0", "0"], fields[6:13])
+        self.assertEqual(request_id, identity["request_id"])
+
+    def test_open_uses_native_call_and_confirms_shop_template(self) -> None:
+        backend = FakeBackend(snapshot(open=False, window=None, npc_id=None))
+        backend.scene["player"] = {"x": -285, "y": 182}
+        backend.scene["npcs"] = [{"object_id": 77, "template_id": 11100, "x": -280, "y": 122}]
+
+        def lifecycle(*_args, **_kwargs):
+            backend.state = snapshot(npc_id=11100)
+            return dict(IDENTITY)
+
+        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native:
+            result = shop.open_shop(backend, 77, 11100)
+        native.assert_called_once_with(backend, "open", npc_object_id=77, npc_template_id=11100)
+        self.assertTrue(result["opened"] and result["changed"])
+
+    def test_open_identity_change_after_native_call_is_unknown(self) -> None:
+        backend = FakeBackend(snapshot(open=False, window=None, npc_id=None))
+        backend.scene["npcs"] = [{"object_id": 77, "template_id": 11100, "x": 20, "y": 0}]
+
+        def lifecycle(*_args, **_kwargs):
+            backend.state = snapshot(npc_id=11100)
+            FakeBridgeClient.state = {**FakeBridgeClient.state, "scene_generation": 8}
+            return dict(IDENTITY)
+
+        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native, \
+                self.assertRaises(shop.ClientError) as raised:
+            shop.open_shop(backend, 77, 11100)
+        self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
+        self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
+        native.assert_called_once()
+
+    def test_open_rejects_host_distance_over_one_hundred_before_publication(self) -> None:
+        backend = FakeBackend(snapshot(open=False, window=None, npc_id=None))
+        backend.scene["npcs"] = [{"object_id": 77, "template_id": 11100, "x": 101, "y": 0}]
+        with patch.object(shop, "_native_lifecycle_request") as native, self.assertRaises(shop.ClientError) as raised:
+            shop.open_shop(backend, 77, 11100)
+        self.assertEqual("shop_open_npc_out_of_range", raised.exception.code)
+        native.assert_not_called()
+
+    def test_open_unknown_is_never_replayed(self) -> None:
+        backend = FakeBackend(snapshot(open=False, window=None, npc_id=None))
+        backend.scene["npcs"] = [{"object_id": 77, "template_id": 11100, "x": 20, "y": 0}]
+        with (
+            patch.object(shop, "_native_lifecycle_request", return_value=dict(IDENTITY)) as native,
+            patch.object(shop.time, "monotonic", side_effect=[0.0, 3.0]),
+            self.assertRaises(shop.ClientError) as raised,
+        ):
+            shop.open_shop(backend, 77, 11100)
+        self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
+        native.assert_called_once()
+
+    def test_close_uses_native_handler_and_confirms_closed(self) -> None:
+        backend = FakeBackend(snapshot())
+
+        def lifecycle(*_args, **_kwargs):
+            backend.state = snapshot(open=False, window=None, npc_id=None)
+            return dict(IDENTITY)
+
+        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native:
+            result = shop.close_shop(backend)
+        native.assert_called_once_with(
+            backend,
+            "close",
+            window=0x1000,
+            window_token_a=0x10,
+            window_token_b=0x20,
+            shop_npc=11100,
+        )
+        self.assertTrue(result["closed"] and result["changed"])
+
+    def test_close_identity_change_after_native_call_is_unknown(self) -> None:
+        backend = FakeBackend(snapshot())
+
+        def lifecycle(*_args, **_kwargs):
+            backend.state = snapshot(open=False, window=None, npc_id=None)
+            FakeBridgeClient.state = {**FakeBridgeClient.state, "character": {"id": 124}}
+            return dict(IDENTITY)
+
+        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native, \
+                self.assertRaises(shop.ClientError) as raised:
+            shop.close_shop(backend)
+        self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
+        self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
+        native.assert_called_once()
+
+    def test_close_identity_change_during_independent_ui_confirmation_is_unknown(self) -> None:
+        backend = FakeBackend(snapshot())
+        original_read = backend.read
+
+        def read(domain, *args):
+            if domain == "ui":
+                FakeBridgeClient.state = {**FakeBridgeClient.state, "scene_generation": 8}
+            return original_read(domain, *args)
+
+        backend.read = read
+
+        def lifecycle(*_args, **_kwargs):
+            backend.state = snapshot(open=False, window=None, npc_id=None)
+            return dict(IDENTITY)
+
+        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle), self.assertRaises(
+            shop.ClientError
+        ) as raised:
+            shop.close_shop(backend)
+        self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
+        self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
+
+    def test_close_rejects_quantity_dialog_without_native_fallback(self) -> None:
+        backend = FakeBackend(snapshot(quantity_dialog={"window": {}}))
+        with patch.object(shop, "_native_lifecycle_request") as native, self.assertRaises(shop.ClientError) as raised:
+            shop.close_shop(backend)
+        self.assertEqual("shop_quantity_dialog_open", raised.exception.code)
+        native.assert_not_called()
 
     def test_native_request_carries_window_identity_and_quote(self) -> None:
         request_id = "0123456789abcdef0123456789abcdef"
@@ -145,8 +362,9 @@ class ShopNativeContract(unittest.TestCase):
             ["instance-1", "run-1", request_id, "7", "123", "4096", "16", "32", "11100", "0"],
             fields[1:11],
         )
-        self.assertEqual("2", fields[0])
+        self.assertEqual("3", fields[0])
         self.assertEqual(["2000000", "0", "2", "50", "0"], fields[11:16])
+        self.assertEqual(["-", "0", "-"], fields[16:19])
         self.assertEqual(50, identity["quote"])
 
     def test_filtered_tab_is_bound_to_one_published_request(self) -> None:
@@ -177,11 +395,147 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual("shop_unavailable", error.exception.code)
         link.assert_not_called()
 
+    def test_guarded_equipment_sale_accepts_same_content_copy(self) -> None:
+        request_id = "0123456789abcdef0123456789abcdef"
+        backend = FakeBackend(snapshot(), item_id=1060013, quantity=1, slot=3)
+        backend.inventory = {
+            "items": [
+                {
+                    "inventory_type": 1,
+                    "slot": 3,
+                    "item_id": 1060013,
+                    "quantity": 1,
+                    "equipment": {
+                        "object_ref": "replacement-copy",
+                        "instance_fingerprint": SUBJECT_FINGERPRINT,
+                    },
+                }
+            ],
+            "equipped": [
+                {
+                    "inventory_type": 1,
+                    "slot": -5,
+                    "item_id": 1060014,
+                    "quantity": 1,
+                    "equipment": {"instance_fingerprint": DOMINATOR_FINGERPRINT},
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            (bridge / f"shop-action-result-{request_id}.json").write_text(
+                json.dumps(
+                    {
+                        "protocol": 1,
+                        "request_id": request_id,
+                        "status": "sent",
+                        "reason": "shop_packet_sent",
+                        "quote": 10,
+                    }
+                )
+            )
+            with patch.object(shop.uuid, "uuid4", return_value=SimpleNamespace(hex=request_id)):
+                shop._native_trade_request(
+                    backend,
+                    backend.state,
+                    "sell",
+                    1060013,
+                    3,
+                    1,
+                    0,
+                    SUBJECT_FINGERPRINT,
+                    -5,
+                    DOMINATOR_FINGERPRINT,
+                )
+            fields = (bridge / "shop-action.txt").read_text().split()
+        self.assertEqual([SUBJECT_FINGERPRINT, "-5", DOMINATOR_FINGERPRINT], fields[16:19])
+
+    def test_guarded_equipment_sale_rejects_changed_subject_before_publication(self) -> None:
+        backend = FakeBackend(snapshot(), item_id=1060013, quantity=1, slot=3)
+        backend.inventory = {
+            "items": [
+                {
+                    "inventory_type": 1,
+                    "slot": 3,
+                    "item_id": 1060013,
+                    "quantity": 1,
+                    "equipment": {"instance_fingerprint": "33" * 16},
+                }
+            ],
+            "equipped": [],
+        }
+        with patch.object(shop.os, "link") as link, self.assertRaises(shop.ClientError) as error:
+            shop._native_trade_request(
+                backend,
+                backend.state,
+                "sell",
+                1060013,
+                3,
+                1,
+                0,
+                SUBJECT_FINGERPRINT,
+                -5,
+                DOMINATOR_FINGERPRINT,
+            )
+        self.assertEqual("shop_sale_subject_changed", error.exception.code)
+        link.assert_not_called()
+
+    def test_guarded_equipment_sale_rejects_changed_dominator_before_publication(self) -> None:
+        backend = FakeBackend(snapshot(), item_id=1060013, quantity=1, slot=3)
+        backend.inventory = {
+            "items": [
+                {
+                    "inventory_type": 1,
+                    "slot": 3,
+                    "item_id": 1060013,
+                    "quantity": 1,
+                    "equipment": {"instance_fingerprint": SUBJECT_FINGERPRINT},
+                }
+            ],
+            "equipped": [
+                {
+                    "inventory_type": 1,
+                    "slot": -5,
+                    "item_id": 1060014,
+                    "quantity": 1,
+                    "equipment": {"instance_fingerprint": "44" * 16},
+                }
+            ],
+        }
+        with patch.object(shop.os, "link") as link, self.assertRaises(shop.ClientError) as error:
+            shop._native_trade_request(
+                backend,
+                backend.state,
+                "sell",
+                1060013,
+                3,
+                1,
+                0,
+                SUBJECT_FINGERPRINT,
+                -5,
+                DOMINATOR_FINGERPRINT,
+            )
+        self.assertEqual("shop_sale_dominator_changed", error.exception.code)
+        link.assert_not_called()
+
     def test_buy_uses_one_native_request_and_confirms_wallet_and_inventory(self) -> None:
         backend = FakeBackend(snapshot())
 
-        def dispatch(_backend, _snapshot, direction, item_id, target, count, raw_price):
+        def dispatch(
+            _backend,
+            _snapshot,
+            direction,
+            item_id,
+            target,
+            count,
+            raw_price,
+            subject_fingerprint,
+            dominator_slot,
+            dominator_fingerprint,
+        ):
             self.assertEqual(("buy", 2000000, 0, 2, 50), (direction, item_id, target, count, raw_price))
+            self.assertEqual((None, None, None), (subject_fingerprint, dominator_slot, dominator_fingerprint))
             backend.inventory = {"items": [{"item_id": 2000000, "quantity": 2, "slot": 3}]}
             backend.character["mesos"] = 900
             return IDENTITY
@@ -214,10 +568,22 @@ class ShopNativeContract(unittest.TestCase):
             snapshot(buy_tab_index=1, buy_items=[equipment]), item_id=1452001, quantity=0, mesos=20000
         )
 
-        def dispatch(_backend, view, direction, item_id, target, count, raw_price):
+        def dispatch(
+            _backend,
+            view,
+            direction,
+            item_id,
+            target,
+            count,
+            raw_price,
+            subject_fingerprint,
+            dominator_slot,
+            dominator_fingerprint,
+        ):
             self.assertEqual(
                 (1, "buy", 1452001, 1, 1, 10000), (view["buy_tab_index"], direction, item_id, target, count, raw_price)
             )
+            self.assertEqual((None, None, None), (subject_fingerprint, dominator_slot, dominator_fingerprint))
             backend.inventory = {"items": [{"item_id": 1452001, "quantity": 1, "slot": 3}]}
             backend.character["mesos"] = 10000
             return {**IDENTITY, "quote": 10000}
@@ -303,8 +669,20 @@ class ShopNativeContract(unittest.TestCase):
             backend.character["mesos"] = 1010
             return {**IDENTITY, "quote": 10}
 
-        with patch.object(shop, "_native_trade_request", side_effect=dispatch):
-            result = shop.sell(backend, 1060013, 1, 3)
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
+            result = shop.sell(
+                backend,
+                1060013,
+                1,
+                3,
+                subject_fingerprint=SUBJECT_FINGERPRINT,
+                dominator_slot=-5,
+                dominator_fingerprint=DOMINATOR_FINGERPRINT,
+            )
+        self.assertEqual(
+            (SUBJECT_FINGERPRINT, -5, DOMINATOR_FINGERPRINT),
+            native.call_args.args[7:10],
+        )
         self.assertTrue(result["slot_cleared"])
 
     def test_no_effect_is_unknown_and_never_replayed(self) -> None:

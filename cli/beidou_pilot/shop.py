@@ -1,4 +1,4 @@
-"""读取当前普通商店；买卖通过游戏线程中的原生请求提交。"""
+"""读取当前普通商店；开关与买卖通过游戏线程中的原生请求提交。"""
 
 import json
 import os
@@ -12,7 +12,9 @@ from .catalog import Catalog
 from .engines.character import CharacterSnapshot
 from .engines.shop import ShopSnapshot
 from .items import read_inventory
-from .ui import click_control
+
+
+_OPEN_REQUEST_MAXIMUM_DISTANCE = 100
 
 
 def read_shop(backend: Backend) -> JsonObject:
@@ -24,6 +26,93 @@ def read_shop(backend: Backend) -> JsonObject:
     return snapshot
 
 
+def open_shop(backend: Backend, npc_object_id: int, npc_template_id: int) -> JsonObject:
+    if npc_object_id <= 0 or npc_template_id <= 0:
+        raise ClientError("shop_open_target_invalid", "必须指定当前场景中的 NPC object_id 与 template_id。")
+    snapshot = cast(ShopSnapshot, backend.read("shop"))
+    if snapshot["unavailable"]:
+        raise ClientError("shop_unavailable", "当前商店状态不可用于打开新商店。")
+    if snapshot["open"]:
+        if snapshot["npc_id"] == npc_template_id:
+            return {"opened": True, "already_open": True, "changed": False, "npc_id": npc_template_id}
+        raise ClientError("shop_blocks_open", "当前已有另一普通商店打开。")
+    dialog = backend.read("dialog")
+    if dialog.get("unavailable") or dialog.get("open"):
+        raise ClientError("dialog_blocks_shop_open", "当前 NPC 对话状态阻止打开商店。")
+    scene = backend.read("scene")
+    player = scene.get("player")
+    npcs = scene.get("npcs")
+    if scene.get("unavailable") or not isinstance(player, dict) or not isinstance(npcs, list):
+        raise ClientError("shop_open_scene_unavailable", "当前角色或 NPC 场景读数不可用。")
+    matches = [
+        npc
+        for npc in npcs
+        if isinstance(npc, dict) and npc.get("object_id") == npc_object_id and npc.get("template_id") == npc_template_id
+    ]
+    if len(matches) != 1:
+        raise ClientError("shop_open_npc_changed", "当前场景不能唯一确认目标 NPC。")
+    coordinates = (player.get("x"), player.get("y"), matches[0].get("x"), matches[0].get("y"))
+    if any(type(value) not in (int, float) for value in coordinates):
+        raise ClientError("shop_open_scene_unavailable", "当前角色或 NPC 坐标不可用。")
+    player_x, player_y, npc_x, npc_y = cast(tuple[int | float, int | float, int | float, int | float], coordinates)
+    if (player_x - npc_x) ** 2 + (player_y - npc_y) ** 2 > _OPEN_REQUEST_MAXIMUM_DISTANCE**2:
+        raise ClientError("shop_open_npc_out_of_range", "当前角色距离目标 NPC 过远。")
+    identity = _native_lifecycle_request(backend, "open", npc_object_id=npc_object_id, npc_template_id=npc_template_id)
+    deadline = time.monotonic() + 2.0
+    while True:
+        snapshot = cast(ShopSnapshot, backend.read("shop"))
+        if not _lifecycle_identity_unchanged(backend, identity):
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生打开调用后实例、场景或角色已变化；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **identity},
+            )
+        if not snapshot["unavailable"] and snapshot["open"]:
+            if snapshot["npc_id"] == npc_template_id:
+                return {
+                    "opened": True,
+                    "already_open": False,
+                    "changed": True,
+                    "npc_id": npc_template_id,
+                    **identity,
+                }
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生调用后打开了不同商店；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **identity},
+            )
+        dialog = backend.read("dialog")
+        if dialog.get("open"):
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "目标 NPC 打开了对话而不是商店；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", "npc_id": dialog.get("npc_id"), **identity},
+            )
+        if time.monotonic() >= deadline:
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生打开调用后的商店状态未知；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **identity},
+            )
+        time.sleep(0.05)
+
+
+def _lifecycle_identity_unchanged(backend: Backend, identity: JsonObject) -> bool:
+    try:
+        state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+    except ClientError:
+        return False
+    character = state.get("character")
+    return (
+        state.get("ready") is True
+        and state.get("instance_id") == identity.get("instance_id")
+        and state.get("run_id") == identity.get("run_id")
+        and state.get("scene_generation") == identity.get("scene_generation")
+        and isinstance(character, dict)
+        and character.get("id") == identity.get("character_id")
+    )
+
+
 def close_shop(backend: Backend) -> JsonObject:
     snapshot = cast(ShopSnapshot, backend.read("shop"))
     if snapshot["unavailable"]:
@@ -33,73 +122,163 @@ def close_shop(backend: Backend) -> JsonObject:
     if not snapshot["open"]:
         _verify_shop_closed(backend)
         return {"closed": True, "already_closed": True, "changed": False, "quantity_cancelled": False}
+    if snapshot["quantity_dialog"] is not None:
+        raise ClientError("shop_quantity_dialog_open", "数量框仍在，原生关闭未提交。")
     window = snapshot["window"]
-    if window is None:
+    npc_id = snapshot["npc_id"]
+    if window is None or type(npc_id) is not int or npc_id <= 0:
         raise ClientError("shop_window_unavailable", "当前商店窗口不能唯一确认。")
-    prompt = snapshot["quantity_dialog"]
-    if prompt is not None:
-        click_control(backend, prompt["window"], 2)
-        deadline = time.monotonic() + 1.2
+    try:
+        window_address = int(window["address"], 16)
+        identity = tuple(int(value, 16) for value in window["instance_ref"].split(":"))
+        if len(identity) != 3 or identity[0] != window_address:
+            raise ValueError("window identity mismatch")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ClientError("shop_window_unavailable", "当前商店窗口身份无效。") from error
+    request = _native_lifecycle_request(
+        backend,
+        "close",
+        window=window_address,
+        window_token_a=identity[1],
+        window_token_b=identity[2],
+        shop_npc=npc_id,
+    )
+    deadline = time.monotonic() + 2.0
+    while True:
         snapshot = cast(ShopSnapshot, backend.read("shop"))
-        while snapshot["quantity_dialog"] is not None:
-            if time.monotonic() >= deadline:
-                raise ClientError("shop_quantity_cancel_not_confirmed", "数量框取消后仍未关闭，未继续退出商店。")
-            time.sleep(0.1)
-            snapshot = cast(ShopSnapshot, backend.read("shop"))
+        if not _lifecycle_identity_unchanged(backend, request):
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生关闭调用后实例、场景或角色已变化；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **request},
+            )
         if snapshot["unavailable"]:
             raise ClientError(
-                "shop_unavailable", "取消数量框后商店状态不可用。", {"unavailable": snapshot["unavailable"]}
+                "shop_lifecycle_not_confirmed",
+                "原生关闭调用后的商店读数不可用；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **request},
             )
-    if snapshot["open"]:
-        for attempt in range(3):
-            current = snapshot["window"]
-            if current is None or current["instance_ref"] != window["instance_ref"]:
-                raise ClientError("shop_window_changed", "商店窗口变化，未继续退出。")
-            if snapshot["quantity_dialog"] is not None:
-                raise ClientError("shop_quantity_cancel_not_confirmed", "数量框仍在，未继续退出商店。")
-            ui = backend.read("ui")
-            windows = cast(list[JsonObject], ui["windows"])
-            if ui["unavailable"] or not windows or windows[-1]["instance_ref"] != current["instance_ref"]:
+        if not snapshot["open"]:
+            try:
+                _verify_shop_closed(backend)
+            except ClientError as error:
                 raise ClientError(
-                    "shop_close_not_confirmed",
-                    "商店不是可确认的顶层窗口，未继续退出。",
-                    {"attempts": attempt, "shop": cast(JsonObject, snapshot), "ui": ui},
-                )
-            snapshot = cast(ShopSnapshot, backend.read("shop"))
-            if snapshot["unavailable"]:
+                    "shop_lifecycle_not_confirmed",
+                    "普通商店已从领域观察消失，但窗口链未确认关闭；请核对现场，勿重放。",
+                    {"lifecycle_result": "unknown", **request},
+                ) from error
+            if not _lifecycle_identity_unchanged(backend, request):
                 raise ClientError(
-                    "shop_unavailable", "退出前商店状态不可用。", {"unavailable": snapshot["unavailable"]}
+                    "shop_lifecycle_not_confirmed",
+                    "商店与窗口链后验期间实例、场景或角色已变化；请核对现场，勿重放。",
+                    {"lifecycle_result": "unknown", **request},
                 )
-            if not snapshot["open"]:
-                break
-            current = snapshot["window"]
-            if (
-                current is None
-                or current["instance_ref"] != window["instance_ref"]
-                or snapshot["quantity_dialog"] is not None
-            ):
-                raise ClientError("shop_window_changed", "退出前商店窗口或数量框变化，未继续退出。")
-            click_control(backend, current, 2)
-            deadline = time.monotonic() + 1.2
-            snapshot = cast(ShopSnapshot, backend.read("shop"))
-            while snapshot["open"] and not snapshot["unavailable"] and time.monotonic() < deadline:
-                time.sleep(0.1)
-                snapshot = cast(ShopSnapshot, backend.read("shop"))
-            if snapshot["unavailable"] or not snapshot["open"]:
-                break
-        if snapshot["open"] and not snapshot["unavailable"]:
-            ui = backend.read("ui")
+            return {
+                "closed": True,
+                "already_closed": False,
+                "changed": True,
+                "quantity_cancelled": False,
+                **request,
+            }
+        current = snapshot["window"]
+        if current is None or current.get("instance_ref") != window["instance_ref"]:
             raise ClientError(
-                "shop_close_not_confirmed",
-                "退出按钮重试后商店仍未关闭。",
-                {"attempts": 3, "shop": cast(JsonObject, snapshot), "ui": ui},
+                "shop_lifecycle_not_confirmed",
+                "原生关闭调用后商店窗口身份变化；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **request},
             )
-    if snapshot["unavailable"]:
+        if time.monotonic() >= deadline:
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生关闭调用后的商店状态未知；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **request},
+            )
+        time.sleep(0.05)
+
+
+def _native_lifecycle_request(
+    backend: Backend,
+    action: Literal["open", "close"],
+    *,
+    npc_object_id: int = 0,
+    npc_template_id: int = 0,
+    window: int = 0,
+    window_token_a: int = 0,
+    window_token_b: int = 0,
+    shop_npc: int = 0,
+) -> JsonObject:
+    if backend.name != "beidou":
+        raise ClientError("unsupported_capability", "该客户端不提供原生普通商店生命周期。")
+    state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+    character = state["character"]
+    if not state["ready"] or character is None or character["id"] <= 0:
+        raise ClientError("character_unavailable", "角色状态不可用于提交商店生命周期请求。")
+    request_id = uuid.uuid4().hex
+    deadline_ms = int(time.time() * 1000) + 1500
+    request_identity: JsonObject = {
+        "request_id": request_id,
+        "instance_id": state["instance_id"],
+        "run_id": state["run_id"],
+        "scene_generation": state["scene_generation"],
+        "character_id": character["id"],
+        "deadline_ms": deadline_ms,
+    }
+    directory = backend.paths.bridge
+    temporary = directory / ("shop-lifecycle-action-" + request_id + ".tmp")
+    request = directory / "shop-lifecycle-action.txt"
+    result = directory / ("shop-lifecycle-result-" + request_id + ".json")
+    line = (
+        f"1 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
+        f"{character['id']} {0 if action == 'open' else 1} {npc_object_id} {npc_template_id} "
+        f"{window} {window_token_a} {window_token_b} {shop_npc} {deadline_ms}\n"
+    )
+    try:
+        with temporary.open("x", encoding="ascii") as handle:
+            handle.write(line)
+        os.link(temporary, request)
+    except OSError as error:
         raise ClientError(
-            "shop_unavailable", "退出商店后读数不可用，未确认关闭。", {"unavailable": snapshot["unavailable"]}
-        )
-    _verify_shop_closed(backend)
-    return {"closed": True, "already_closed": False, "changed": True, "quantity_cancelled": prompt is not None}
+            "shop_lifecycle_publish_failed",
+            "原生商店生命周期请求未发布。",
+            {"request_id": request_id, "reason": str(error)},
+        ) from error
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+    until = time.monotonic() + 2.0
+    while True:
+        try:
+            raw = json.loads(result.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict) and raw.get("request_id") == request_id:
+            if (
+                type(raw.get("protocol")) is not int
+                or raw["protocol"] != 1
+                or raw.get("status") not in ("sent", "rejected")
+                or not isinstance(raw.get("reason"), str)
+            ):
+                raise ClientError(
+                    "shop_lifecycle_not_confirmed",
+                    "原生商店生命周期结果格式无效；请核对现场，勿重放。",
+                    {"lifecycle_result": "unknown", **request_identity},
+                )
+            if raw["status"] == "rejected":
+                raise ClientError(
+                    "shop_lifecycle_rejected",
+                    "原生桥拒绝了商店生命周期请求，未调用。",
+                    {**request_identity, "reason": raw["reason"]},
+                )
+            return request_identity
+        if time.monotonic() >= until:
+            raise ClientError(
+                "shop_lifecycle_not_confirmed",
+                "原生商店生命周期是否已调用未知；请核对现场，勿重放。",
+                {"lifecycle_result": "unknown", **request_identity},
+            )
+        time.sleep(0.02)
 
 
 def _verify_shop_closed(backend: Backend) -> None:
@@ -119,8 +298,26 @@ def buy(backend: Backend, item_id: int, count: int = 1) -> JsonObject:
     return _trade(backend, "buy", item_id, count)
 
 
-def sell(backend: Backend, item_id: int, count: int = 1, slot: int | None = None) -> JsonObject:
-    return _trade(backend, "sell", item_id, count, slot)
+def sell(
+    backend: Backend,
+    item_id: int,
+    count: int = 1,
+    slot: int | None = None,
+    *,
+    subject_fingerprint: str | None = None,
+    dominator_slot: int | None = None,
+    dominator_fingerprint: str | None = None,
+) -> JsonObject:
+    return _trade(
+        backend,
+        "sell",
+        item_id,
+        count,
+        slot,
+        subject_fingerprint,
+        dominator_slot,
+        dominator_fingerprint,
+    )
 
 
 def _native_trade_request(
@@ -131,6 +328,9 @@ def _native_trade_request(
     target: int,
     count: int,
     raw_price: int,
+    subject_fingerprint: str | None = None,
+    dominator_slot: int | None = None,
+    dominator_fingerprint: str | None = None,
 ) -> JsonObject:
     if backend.name != "beidou":
         raise ClientError("unsupported_capability", "该客户端不提供原生普通商店交易。")
@@ -152,6 +352,58 @@ def _native_trade_request(
     buy_tab = snapshot.get("buy_tab_index") if direction == "buy" else 0
     if type(buy_tab) is not int or buy_tab not in (0, 1):
         raise ClientError("shop_unavailable", "购买页签未知，未提交交易。")
+    guard = (subject_fingerprint, dominator_slot, dominator_fingerprint)
+    guarded = all(value is not None for value in guard)
+    if any(value is not None for value in guard) and not guarded:
+        raise ClientError("shop_sale_guard_invalid", "装备出售身份门禁必须同时指定目标与支配装备。")
+    if guarded:
+        if (
+            direction != "sell"
+            or item_id // 1000000 != 1
+            or count != 1
+            or not 0 < target <= 0x7FFF
+            or not isinstance(subject_fingerprint, str)
+            or len(subject_fingerprint) != 32
+            or any(character not in "0123456789abcdef" for character in subject_fingerprint)
+            or type(dominator_slot) is not int
+            or not -51 <= dominator_slot < 0
+            or not isinstance(dominator_fingerprint, str)
+            or len(dominator_fingerprint) != 32
+            or any(character not in "0123456789abcdef" for character in dominator_fingerprint)
+        ):
+            raise ClientError("shop_sale_guard_invalid", "装备出售身份门禁参数无效。")
+        current = read_inventory(backend, 1, equipped=True)
+        subjects = [entry for entry in current["items"] if entry.get("slot") == target]
+        subject = subjects[0] if len(subjects) == 1 else None
+        subject_equipment = subject.get("equipment") if subject is not None else None
+        if (
+            subject is None
+            or subject.get("inventory_type") != 1
+            or subject.get("item_id") != item_id
+            or subject.get("quantity") != 1
+            or not isinstance(subject_equipment, dict)
+            or subject_equipment.get("instance_fingerprint") != subject_fingerprint
+        ):
+            raise ClientError(
+                "shop_sale_subject_changed",
+                "待售装备内容已变化，未发布交易。",
+                {"item_id": item_id, "slot": target},
+            )
+        dominators = [entry for entry in current["equipped"] if entry.get("slot") == dominator_slot]
+        dominator = dominators[0] if len(dominators) == 1 else None
+        dominator_equipment = dominator.get("equipment") if dominator is not None else None
+        if (
+            dominator is None
+            or dominator.get("inventory_type") != 1
+            or dominator.get("quantity") != 1
+            or not isinstance(dominator_equipment, dict)
+            or dominator_equipment.get("instance_fingerprint") != dominator_fingerprint
+        ):
+            raise ClientError(
+                "shop_sale_dominator_changed",
+                "当前已装备的支配者已变化，未发布交易。",
+                {"dominator_slot": dominator_slot},
+            )
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 2000
     request_identity: JsonObject = {
@@ -167,9 +419,10 @@ def _native_trade_request(
     request = directory / "shop-action.txt"
     result = directory / ("shop-action-result-" + request_id + ".json")
     line = (
-        f"2 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
+        f"3 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
         f"{character['id']} {window_address} {window_identity[1]} {window_identity[2]} {npc_id} "
-        f"{0 if direction == 'buy' else 1} {item_id} {target} {count} {raw_price} {buy_tab} {deadline_ms}\n"
+        f"{0 if direction == 'buy' else 1} {item_id} {target} {count} {raw_price} {buy_tab} "
+        f"{subject_fingerprint or '-'} {dominator_slot or 0} {dominator_fingerprint or '-'} {deadline_ms}\n"
     )
     try:
         with temporary.open("x", encoding="ascii") as handle:
@@ -223,7 +476,14 @@ def _native_trade_request(
 
 
 def _trade(
-    backend: Backend, direction: Literal["buy", "sell"], item_id: int, count: int, slot: int | None = None
+    backend: Backend,
+    direction: Literal["buy", "sell"],
+    item_id: int,
+    count: int,
+    slot: int | None = None,
+    subject_fingerprint: str | None = None,
+    dominator_slot: int | None = None,
+    dominator_fingerprint: str | None = None,
 ) -> JsonObject:
     if not 1 <= count <= 1000:
         raise ClientError("invalid_count", "单次交易数量须为 1 至 1000。")
@@ -298,7 +558,18 @@ def _trade(
         raw_price = 0
         target = inventory_slot
 
-    identity = _native_trade_request(backend, snapshot, direction, item_id, target, count, raw_price)
+    identity = _native_trade_request(
+        backend,
+        snapshot,
+        direction,
+        item_id,
+        target,
+        count,
+        raw_price,
+        subject_fingerprint,
+        dominator_slot,
+        dominator_fingerprint,
+    )
     native_quote = cast(int, identity["quote"])
     if direction == "buy" and native_quote != price:
         raise ClientError(

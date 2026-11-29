@@ -63,16 +63,34 @@ int main() {
     using namespace BeiDouBridge::NativeShopAction;
     const std::string id = "0123456789abcdef0123456789abcdef";
     files["dir\\shop-action.txt"] = "2 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 0 123456789";
+    const std::string subject = "11111111111111111111111111111111";
+    const std::string dominator = "22222222222222222222222222222222";
+    std::map<std::int32_t, std::pair<std::uint32_t, std::string>> equipment{{3, {1060013, subject}},
+                                                                            {-5, {1060014, dominator}}};
     int calls = 0;
+    int sends = 0;
     auto dispatch = [&](const Request& request, const char*& reason, std::uint32_t& quote) {
         ++calls;
-        assert(request.direction == Direction::Buy && request.item == 2000000 && request.count == 2);
+        const auto capture = [&](std::int32_t slot, std::uint32_t& item, std::string& fingerprint) {
+            const auto found = equipment.find(slot);
+            if (found == equipment.end()) return false;
+            item = found->second.first;
+            fingerprint = found->second.second;
+            return true;
+        };
+        const auto guard = MatchEquipmentGuard(request, capture);
+        if (guard != EquipmentGuardResult::Match) {
+            reason = guard == EquipmentGuardResult::SubjectChanged ? "shop_sell_subject_changed"
+                                                                   : "shop_sell_dominator_changed";
+            return false;
+        }
+        ++sends;
         reason = "shop_packet_sent";
-        quote = 50;
+        quote = request.direction == Direction::Buy ? 50 : 10;
         return true;
     };
     Tick("dir", "instance", "run", dispatch);
-    assert(calls == 1);
+    assert(calls == 1 && sends == 1);
     const auto path = "dir\\shop-action-result-" + id + ".json";
     const auto first = files.at(path);
     assert(first.find("\"status\":\"sent\"") != std::string::npos);
@@ -81,6 +99,37 @@ int main() {
 
     files["dir\\shop-action.txt"] = "2 instance run " + id + " 7 123 4096 16 32 11100 0 2000000 0 2 50 0 123456789";
     Tick("dir", "instance", "run", dispatch);
-    assert(calls == 1);
+    assert(calls == 1 && sends == 1);
     assert(files.at(path) == first);
+
+    const std::string changedSubjectId = "1123456789abcdef0123456789abcdef";
+    equipment[3] = {1060013, "33333333333333333333333333333333"};
+    files["dir\\shop-action.txt"] = "3 instance run " + changedSubjectId + " 7 123 4096 16 32 11100 1 1060013 3 1 0 0 "
+                                    + subject + " -5 " + dominator + " 123456789";
+    Tick("dir", "instance", "run", dispatch);
+    assert(calls == 2 && sends == 1);
+    const auto changedSubjectResult = files.at("dir\\shop-action-result-" + changedSubjectId + ".json");
+    assert(changedSubjectResult.find("\"status\":\"rejected\"") != std::string::npos);
+    assert(changedSubjectResult.find("shop_sell_subject_changed") != std::string::npos);
+
+    const std::string changedDominatorId = "2123456789abcdef0123456789abcdef";
+    equipment[3] = {1060013, subject};
+    equipment[-5] = {1060014, "44444444444444444444444444444444"};
+    files["dir\\shop-action.txt"] = "3 instance run " + changedDominatorId
+                                    + " 7 123 4096 16 32 11100 1 1060013 3 1 0 0 " + subject + " -5 " + dominator
+                                    + " 123456789";
+    Tick("dir", "instance", "run", dispatch);
+    assert(calls == 3 && sends == 1);
+    const auto changedDominatorResult = files.at("dir\\shop-action-result-" + changedDominatorId + ".json");
+    assert(changedDominatorResult.find("\"status\":\"rejected\"") != std::string::npos);
+    assert(changedDominatorResult.find("shop_sell_dominator_changed") != std::string::npos);
+
+    const std::string sameContentId = "3123456789abcdef0123456789abcdef";
+    equipment[-5] = {1060014, dominator};
+    files["dir\\shop-action.txt"] = "3 instance run " + sameContentId + " 7 123 4096 16 32 11100 1 1060013 3 1 0 0 "
+                                    + subject + " -5 " + dominator + " 123456789";
+    Tick("dir", "instance", "run", dispatch);
+    assert(calls == 4 && sends == 2);
+    const auto sameContentResult = files.at("dir\\shop-action-result-" + sameContentId + ".json");
+    assert(sameContentResult.find("\"status\":\"sent\"") != std::string::npos);
 }

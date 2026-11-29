@@ -31,7 +31,12 @@ struct Request {
     std::uint32_t count = 0;
     std::uint32_t price = 0;
     std::uint32_t buyTab = 0;
+    std::string subjectFingerprint;
+    std::int32_t dominatorSlot = 0;
+    std::string dominatorFingerprint;
     std::uint64_t deadlineMs = 0;
+
+    bool EquipmentGuarded() const { return !subjectFingerprint.empty(); }
 };
 
 inline bool ValidBuyList(std::uint32_t expectedTab, std::uint32_t currentTab, std::uint32_t array, std::uint32_t length,
@@ -46,6 +51,40 @@ inline bool MappedBuyTarget(const Request& request, std::uint32_t currentTab, st
     packet = request;
     packet.target = mapped;
     return true;
+}
+
+inline bool ValidFingerprint(const std::string& fingerprint) {
+    if (fingerprint.size() != 32) return false;
+    for (const char value : fingerprint)
+        if ((value < '0' || value > '9') && (value < 'a' || value > 'f')) return false;
+    return true;
+}
+
+inline bool ValidEquipmentGuard(const Request& request) {
+    const bool subject = !request.subjectFingerprint.empty();
+    const bool dominator = request.dominatorSlot != 0 || !request.dominatorFingerprint.empty();
+    if (!subject && !dominator) return true;
+    return subject && dominator && request.direction == Direction::Sell && request.item / 1000000 == 1
+           && request.count == 1 && request.target > 0 && request.target <= 0x7fff
+           && ValidFingerprint(request.subjectFingerprint) && request.dominatorSlot >= -51 && request.dominatorSlot < 0
+           && ValidFingerprint(request.dominatorFingerprint);
+}
+
+enum class EquipmentGuardResult { Match, Invalid, SubjectChanged, DominatorChanged };
+
+// Fingerprints describe equipment content rather than object addresses. A
+// same-content ordinary copy in the bound slot remains a valid single subject.
+template <class Capture> EquipmentGuardResult MatchEquipmentGuard(const Request& request, const Capture& capture) {
+    if (!ValidEquipmentGuard(request)) return EquipmentGuardResult::Invalid;
+    if (!request.EquipmentGuarded()) return EquipmentGuardResult::Match;
+    std::uint32_t item = 0;
+    std::string fingerprint;
+    if (!capture(static_cast<std::int32_t>(request.target), item, fingerprint) || item != request.item
+        || fingerprint != request.subjectFingerprint)
+        return EquipmentGuardResult::SubjectChanged;
+    if (!capture(request.dominatorSlot, item, fingerprint) || fingerprint != request.dominatorFingerprint)
+        return EquipmentGuardResult::DominatorChanged;
+    return EquipmentGuardResult::Match;
 }
 
 inline bool Expired(const Request& request, std::uint64_t nowMs) {
@@ -68,7 +107,7 @@ inline bool Payload(const Request& request, std::vector<unsigned char>& payload)
     const auto direction = static_cast<std::uint32_t>(request.direction);
     if (direction > 1 || request.item < 1000000 || request.item >= 5000000 || request.target > 0x7fff
         || request.count == 0 || request.count > 1000 || request.price > static_cast<std::uint32_t>(INT32_MAX)
-        || (request.direction == Direction::Sell && request.price != 0))
+        || (request.direction == Direction::Sell && request.price != 0) || !ValidEquipmentGuard(request))
         return false;
     payload.clear();
     Append16(payload, 0x003d);
@@ -99,7 +138,20 @@ inline bool ParseUnsigned(const std::string& text, std::uint64_t maximum, std::u
     return true;
 }
 
+inline bool ParseSigned(const std::string& text, std::int32_t& value) {
+    if (text.empty()) return false;
+    const bool negative = text[0] == '-';
+    const auto digits = negative ? text.substr(1) : text;
+    std::uint64_t magnitude = 0;
+    if (!ParseUnsigned(digits, negative ? 2147483648ULL : static_cast<std::uint64_t>(INT32_MAX), magnitude))
+        return false;
+    value = negative ? static_cast<std::int32_t>(-static_cast<std::int64_t>(magnitude))
+                     : static_cast<std::int32_t>(magnitude);
+    return true;
+}
+
 inline bool Parse(const std::string& line, Request& request) {
+    request = Request{};
     std::istringstream stream(line);
     std::string version;
     std::string scene;
@@ -114,12 +166,25 @@ inline bool Parse(const std::string& line, Request& request) {
     std::string count;
     std::string price;
     std::string buyTab;
+    std::string subjectFingerprint;
+    std::string dominatorSlot;
+    std::string dominatorFingerprint;
     std::string deadline;
     std::string extra;
     if (!(stream >> version >> request.instance >> request.run >> request.requestId >> scene >> character >> window
-          >> windowTokenA >> windowTokenB >> npc >> direction >> item >> target >> count >> price >> buyTab >> deadline)
-        || version != "2" || (stream >> extra) || !LoginAction::ValidRequestId(request.requestId))
+          >> windowTokenA >> windowTokenB >> npc >> direction >> item >> target >> count >> price >> buyTab))
         return false;
+    if (version == "2") {
+        if (!(stream >> deadline)) return false;
+    } else if (version == "3") {
+        if (!(stream >> subjectFingerprint >> dominatorSlot >> dominatorFingerprint >> deadline)
+            || !ParseSigned(dominatorSlot, request.dominatorSlot))
+            return false;
+        if (subjectFingerprint != "-") request.subjectFingerprint = subjectFingerprint;
+        if (dominatorFingerprint != "-") request.dominatorFingerprint = dominatorFingerprint;
+    } else
+        return false;
+    if ((stream >> extra) || !LoginAction::ValidRequestId(request.requestId)) return false;
     for (const char value : request.requestId)
         if (value >= 'A' && value <= 'F') return false;
     const std::string fields[]{scene, character, window, windowTokenA, windowTokenB, npc,     direction,

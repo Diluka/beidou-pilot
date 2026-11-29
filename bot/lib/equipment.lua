@@ -145,17 +145,48 @@ function M.normalize_inventory(inventory)
 end
 
 function M.state(store)
-    if type(store.equipment) ~= "table" then
-        store.equipment = {schema = 2, sell_list = {}, protected = {}}
+    local previous = store.equipment
+    if type(previous) ~= "table" or previous.schema ~= 2 and previous.schema ~= 3 then
+        store.equipment = {schema = 3, proofs = {}, legacy_sell_list = {}, protected = {},
+            next_proof_sequence = 1}
+        store.__dirty = true
+    elseif previous.schema == 2 then
+        local fence, next_sequence = previous.fence, 1
+        if type(fence) == "table" and type(fence.current_fingerprint) == "string"
+            and fence.proof_id == nil then
+            fence.proof_id, next_sequence = "equipment-00000001", 2
+        end
+        store.equipment = {
+            schema = 3,
+            proofs = {},
+            -- schema 2 only recorded an ambiguous content fingerprint. Keep it
+            -- quarantined until a complete live snapshot can prove it again.
+            legacy_sell_list = type(previous.sell_list) == "table" and previous.sell_list or {},
+            protected = type(previous.protected) == "table" and previous.protected or {},
+            fence = fence,
+            next_proof_sequence = next_sequence,
+        }
         store.__dirty = true
     end
     local state = store.equipment
-    if state.schema ~= 2 or type(state.sell_list) ~= "table" or type(state.protected) ~= "table"
-        or state.equipped ~= nil or state.candidates ~= nil then store.__dirty = true end
-    state.schema = 2
-    state.sell_list = type(state.sell_list) == "table" and state.sell_list or {}
-    state.protected = type(state.protected) == "table" and state.protected or {}
-    state.equipped, state.candidates = nil, nil -- 清除旧 item_id-only schema。
+    if type(state.proofs) ~= "table" then state.proofs, store.__dirty = {}, true end
+    if type(state.legacy_sell_list) ~= "table" then state.legacy_sell_list, store.__dirty = {}, true end
+    if type(state.protected) ~= "table" then state.protected, store.__dirty = {}, true end
+    if not finite_number(state.next_proof_sequence) or state.next_proof_sequence < 1
+        or state.next_proof_sequence % 1 ~= 0 then state.next_proof_sequence, store.__dirty = 1, true end
+    local next_sequence = state.next_proof_sequence
+    for _, proof in ipairs(state.proofs) do
+        local sequence = type(proof) == "table" and type(proof.proof_id) == "string"
+            and tonumber(proof.proof_id:match("^equipment%-(%d+)$")) or nil
+        if sequence and sequence >= next_sequence then next_sequence = sequence + 1 end
+    end
+    if next_sequence ~= state.next_proof_sequence then
+        state.next_proof_sequence, store.__dirty = next_sequence, true
+    end
+    if state.sell_list ~= nil or state.equipped ~= nil or state.candidates ~= nil then
+        state.sell_list, state.equipped, state.candidates = nil, nil, nil
+        store.__dirty = true
+    end
     return state
 end
 
@@ -252,7 +283,172 @@ local function same_entry(left, right)
     return left and right and left.item_id == right.item_id and left.reason == right.reason
 end
 
-local function sync_persistent(ctx, snapshot, protected)
+local function allocate_proof_id(state, store)
+    local proof_id = string.format("equipment-%08d", state.next_proof_sequence)
+    state.next_proof_sequence = state.next_proof_sequence + 1
+    store.__dirty = true
+    return proof_id
+end
+
+local function append_proof(state, store, old, new, destination_slot, proof_id)
+    if not old or not old.fingerprint or not new or not new.fingerprint
+        or not strictly_dominates(new, old) or state.protected[old.fingerprint] then return false end
+    proof_id = proof_id or allocate_proof_id(state, store)
+    for _, proof in ipairs(state.proofs) do
+        if proof.proof_id == proof_id then return true end
+    end
+    state.proofs[#state.proofs + 1] = {
+        schema = 1,
+        proof_id = proof_id,
+        quantity = 1,
+        inventory_type = 1,
+        item_id = old.item_id,
+        content_signature = old.fingerprint,
+        source = "dominated_swap",
+        rule_version = RULE_VERSION,
+        dominator = {
+            inventory_type = 1,
+            item_id = new.item_id,
+            content_signature = new.fingerprint,
+            slot = destination_slot,
+        },
+        handoff_status = "new",
+    }
+    store.__dirty = true
+    return true
+end
+
+local function queue_old(state, store, old, new, destination_slot, snapshot, proof_id)
+    if type(snapshot) ~= "table" then return false end
+    local present = false
+    for _, item in ipairs(snapshot.items) do
+        if item.fingerprint == old.fingerprint and item.item_id == old.item_id and item.schema_complete then
+            present = true
+            break
+        end
+    end
+    if not present then return false end
+    return append_proof(state, store, old, new, destination_slot, proof_id)
+end
+
+local function migrate_legacy(state, store, snapshot, character)
+    local kept = {}
+    for _, entry in ipairs(state.legacy_sell_list) do
+        local old
+        if type(entry) == "table" and type(entry.instance_fingerprint) == "string"
+            and finite_number(entry.item_id) and finite_number(entry.destination_slot)
+            and type(entry.dominator_fingerprint) == "string" then
+            for _, item in ipairs(snapshot.items) do
+                if item.fingerprint == entry.instance_fingerprint and item.item_id == entry.item_id then
+                    old = item
+                    break
+                end
+            end
+        end
+        local dominator = old and snapshot.equipped_by_slot[entry.destination_slot] or nil
+        local old_state = old and requirement_state(old, character, snapshot, entry.destination_slot) or "unknown"
+        local dominator_state = dominator and requirement_state(
+            dominator, character, snapshot, entry.destination_slot) or "unknown"
+        if not old or not dominator or dominator.fingerprint ~= entry.dominator_fingerprint
+            or old_state ~= "now" or dominator_state ~= "now"
+            or not append_proof(state, store, old, dominator, entry.destination_slot) then
+            kept[#kept + 1] = entry
+        end
+    end
+    if #kept ~= #state.legacy_sell_list then
+        state.legacy_sell_list = kept
+        store.__dirty = true
+    end
+end
+
+local function sale_file_exists(path)
+    local file = io.open(path, "r")
+    if not file then return false end
+    file:close()
+    return true
+end
+
+local function sale_path(ctx, status, proof_id)
+    local root = ctx.state and ctx.state.bot_root or "/work/bot"
+    return root .. "/equipment-sales/" .. status .. "/" .. proof_id .. ".json"
+end
+
+local function json_string(value)
+    return '"' .. value:gsub('[%z\1-\31\\"]', function(char)
+        local escapes = {['\\'] = '\\\\', ['"'] = '\\"', ['\b'] = '\\b', ['\f'] = '\\f',
+            ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t'}
+        return escapes[char] or string.format("\\u%04x", char:byte())
+    end) .. '"'
+end
+
+local function proof_json(proof)
+    local dominator = proof.dominator
+    return table.concat({
+        '{"content_signature":', json_string(proof.content_signature),
+        ',"dominator":{"content_signature":', json_string(dominator.content_signature),
+        ',"inventory_type":', tostring(dominator.inventory_type),
+        ',"item_id":', tostring(dominator.item_id),
+        ',"slot":', tostring(dominator.slot),
+        '},"inventory_type":', tostring(proof.inventory_type),
+        ',"item_id":', tostring(proof.item_id),
+        ',"proof_id":', json_string(proof.proof_id),
+        ',"quantity":', tostring(proof.quantity),
+        ',"rule_version":', tostring(proof.rule_version),
+        ',"schema":', tostring(proof.schema),
+        ',"source":', json_string(proof.source), '}\n',
+    })
+end
+
+local function sync_sale_files(ctx, proofs)
+    local statuses = {}
+    for _, proof in ipairs(proofs) do
+        local proof_id = type(proof) == "table" and proof.proof_id or nil
+        local dominator = type(proof) == "table" and proof.dominator or nil
+        if type(proof_id) ~= "string" or not proof_id:match("^[%w_-]+$")
+            or proof.schema ~= 1 or proof.quantity ~= 1 or proof.inventory_type ~= 1
+            or not finite_number(proof.item_id) or proof.item_id <= 0 or proof.item_id % 1 ~= 0
+            or type(proof.content_signature) ~= "string" or proof.content_signature == ""
+            or proof.rule_version ~= RULE_VERSION or proof.source ~= "dominated_swap"
+            or type(dominator) ~= "table" or dominator.inventory_type ~= 1
+            or not finite_number(dominator.item_id) or dominator.item_id <= 0 or dominator.item_id % 1 ~= 0
+            or not finite_number(dominator.slot) or dominator.slot >= 0 or dominator.slot % 1 ~= 0
+            or type(dominator.content_signature) ~= "string" or dominator.content_signature == "" then
+            return nil, "equipment_sale_proof_invalid"
+        end
+        local status
+        for _, candidate in ipairs({"done", "unknown", "pending", "ready"}) do
+            if sale_file_exists(sale_path(ctx, candidate, proof_id)) then
+                status = candidate
+                break
+            end
+        end
+        if not status and proof.handoff_status == "new" then
+            local destination = sale_path(ctx, "ready", proof_id)
+            local temporary = destination .. ".tmp"
+            local file = io.open(temporary, "w")
+            if not file then return nil, "equipment_sale_write_failed" end
+            local written = file:write(proof_json(proof))
+            local closed = file:close()
+            if not written or not closed then
+                os.remove(temporary)
+                return nil, "equipment_sale_write_failed"
+            end
+            if not os.rename(temporary, destination) then
+                os.remove(temporary)
+                if not sale_file_exists(destination) then return nil, "equipment_sale_move_failed" end
+            end
+            status = "ready"
+        elseif not status then
+            -- A published or claimed proof is at-most-once. If its marker is
+            -- absent, the outcome is unknown and resident must never recreate it.
+            status = proof.handoff_status == "new" and "new" or "unknown"
+        end
+        statuses[proof_id] = status
+    end
+    return statuses
+end
+
+local function sync_persistent(ctx, snapshot, protected, character)
     local store = ctx.state and ctx.state.store
     if type(store) ~= "table" then return false end
     local state, changed = M.state(store), false
@@ -264,80 +460,41 @@ local function sync_persistent(ctx, snapshot, protected)
             state.protected[fingerprint], changed = entry, true
         end
     end
-    for _, entry in ipairs(state.sell_list) do
-        local count = snapshot.fingerprint_counts[entry.instance_fingerprint] or 0
-        local previous = entry.status
-        local status = count > 0 and "present" or "missing"
-        local ambiguous = entry.ambiguous == true or count > 1 or previous == "missing" and status == "present"
-        if previous ~= status then entry.status, changed = status, true end
-        if entry.ambiguous ~= ambiguous then entry.ambiguous, changed = ambiguous, true end
-        if (status == "missing" or ambiguous) and entry.approved then entry.approved, changed = false, true end
-    end
+    migrate_legacy(state, store, snapshot, character)
     if changed then store.__dirty = true end
     if store.__dirty then
         local saved, reason = save_store(ctx)
         if not saved then return changed, reason or "memory_save_failed" end
     end
-    return changed
-end
 
-local function queue_old(state, store, old, new, destination_slot, snapshot)
-    if not old or not old.fingerprint or not strictly_dominates(new, old) or state.protected[old.fingerprint] then
-        return
-    end
-    if type(snapshot) ~= "table" or (snapshot.fingerprint_counts[old.fingerprint] or 0) == 0 then return end
-    for _, entry in ipairs(state.sell_list) do
-        if entry.instance_fingerprint == old.fingerprint then return end
-    end
-    state.sell_list[#state.sell_list + 1] = {
-        item_id = old.item_id,
-        instance_fingerprint = old.fingerprint,
-        last_object_ref = old.object_ref,
-        destination_slot = destination_slot,
-        source = "dominated_swap",
-        dominator_fingerprint = new.fingerprint,
-        rule_version = RULE_VERSION,
-        approved = false,
-        -- Ordinary equipment has serial=0, so the content fingerprint is not a
-        -- stable physical-instance identifier. Phase 1 never auto-approves it.
-        ambiguous = true,
-        status = "present",
-    }
-    store.__dirty = true
-end
-
-function M.approve(store, instance_fingerprint)
-    local state = M.state(store)
-    for _, entry in ipairs(state.sell_list) do
-        if entry.instance_fingerprint == instance_fingerprint then
-            if entry.ambiguous then return false, "instance_ambiguous" end
-            entry.approved, store.__dirty = true, true
-            return true
-        end
-    end
-    return false
-end
-
-function M.approved_items(store)
-    local result = {}
-    for _, entry in ipairs(M.state(store).sell_list) do
-        if entry.approved and not entry.ambiguous and entry.status == "present" then result[#result + 1] = entry end
-    end
-    return result
-end
-
-function M.mark_sold(store, instance_fingerprint)
-    local state, kept, removed = M.state(store), {}, false
-    for _, entry in ipairs(state.sell_list) do
-        if entry.instance_fingerprint == instance_fingerprint then
-            if entry.ambiguous then return false, "instance_ambiguous" end
-            removed = true
+    local statuses, handoff_error = sync_sale_files(ctx, state.proofs)
+    if not statuses then return changed, handoff_error end
+    local kept, done = {}, {}
+    for _, proof in ipairs(state.proofs) do
+        local status = statuses[proof.proof_id]
+        if status == "done" then
+            done[#done + 1] = proof.proof_id
+            changed = true
         else
-            kept[#kept + 1] = entry
+            if proof.handoff_status ~= status then
+                proof.handoff_status = status
+                changed = true
+            end
+            kept[#kept + 1] = proof
         end
     end
-    if removed then state.sell_list, store.__dirty = kept, true end
-    return removed
+    if #kept ~= #state.proofs then state.proofs = kept end
+    if changed then
+        store.__dirty = true
+        local saved, reason = save_store(ctx)
+        if not saved then return changed, reason or "memory_save_failed" end
+    end
+    for _, proof_id in ipairs(done) do
+        for _, status in ipairs({"ready", "pending", "unknown", "done"}) do
+            os.remove(sale_path(ctx, status, proof_id))
+        end
+    end
+    return changed
 end
 
 local function height_at(platform, x)
@@ -580,7 +737,8 @@ local function confirm_pending(ctx, runtime, snapshot, pending)
     local store = ctx.state and ctx.state.store
     if type(store) ~= "table" then return disposition("fault", "memory_unavailable") end
     local state = M.state(store)
-    queue_old(state, store, pending.current, equipped, pending.destination_slot, snapshot)
+    queue_old(state, store, pending.current, equipped, pending.destination_slot, snapshot,
+        pending.fence and pending.fence.proof_id)
     local fence = state.fence
     state.fence = nil
     store.__dirty = true
@@ -603,7 +761,9 @@ local function recover_persistent_fence(ctx, snapshot)
     if type(fence) ~= "table" or type(fence.target_fingerprint) ~= "string"
         or type(fence.target_reference_scope) ~= "string" or type(fence.source_object_ref) ~= "string"
         or not finite_number(fence.source_slot) or fence.source_slot <= 0
-        or not finite_number(fence.destination_slot) or fence.destination_slot >= 0 then
+        or not finite_number(fence.destination_slot) or fence.destination_slot >= 0
+        or fence.current_fingerprint ~= nil and (type(fence.proof_id) ~= "string"
+            or not fence.proof_id:match("^[%w_-]+$")) then
         return disposition("unknown", "equip_fence_invalid")
     end
     local equipped = snapshot.equipped_by_slot[fence.destination_slot]
@@ -613,7 +773,7 @@ local function recover_persistent_fence(ctx, snapshot)
         and (not source or source.object_ref ~= fence.source_object_ref) then
         local old = type(fence.current_fingerprint) == "string" and snapshot.by_fingerprint[fence.current_fingerprint]
             or nil
-        queue_old(state, store, old, equipped, fence.destination_slot, snapshot)
+        queue_old(state, store, old, equipped, fence.destination_slot, snapshot, fence.proof_id)
         state.fence = nil
         store.__dirty = true
         local saved, reason = save_store(ctx)
@@ -675,7 +835,7 @@ function M.step(ctx, world)
 
     local character = world.character
     local selected, protected = select_candidate(snapshot, character)
-    local _, persistence_error = sync_persistent(ctx, snapshot, protected)
+    local _, persistence_error = sync_persistent(ctx, snapshot, protected, character)
     if persistence_error then return disposition("fault", persistence_error) end
     if not selected then
         if runtime.mover then release_owned_input(ctx, runtime) end
@@ -738,6 +898,7 @@ function M.step(ctx, world)
     local store = ctx.state and ctx.state.store
     if type(store) ~= "table" then return disposition("fault", "memory_unavailable") end
     local state = M.state(store)
+    local proof_id = selected.current and allocate_proof_id(state, store) or nil
     local fence = {
         status = "admitting",
         target_fingerprint = selected.item.fingerprint,
@@ -745,6 +906,7 @@ function M.step(ctx, world)
         source_slot = selected.item.slot,
         source_object_ref = selected.item.object_ref,
         current_fingerprint = selected.current and selected.current.fingerprint or nil,
+        proof_id = proof_id,
         destination_slot = selected.item.destination_slot,
         scene_generation = world.scene_generation,
         rule_version = RULE_VERSION,
