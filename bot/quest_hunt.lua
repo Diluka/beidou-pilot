@@ -246,9 +246,8 @@ local function main(context)
             return nil
         end
         if not state.loot_mover then state.loot_mover = move.new(state.graph) end
-        local status, reason = loot.step(context, world, drop, state.loot_mover)
-        if status == "failed" then return finish(context, state, "failed", reason or "loot_failed") end
-        if status == "done" then state.loot_mover = nil end
+        local status = loot.step(context, world, drop, state.loot_mover)
+        if status == "failed" or status == "done" then state.loot_mover = nil end
         return nil
     end
     if drop_reason and drop_reason ~= "unsafe" and drop_reason ~= "owner_near" then

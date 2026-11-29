@@ -214,6 +214,13 @@ assert(tick(ctx) == nil and calls[1] == "loot_select" and calls[2] == "loot_step
     "quest hunting must reuse bounded loot handling when no target is active")
 
 ctx = context()
+current_world.mobs = {other}
+current_world.drops = {{object_id = 20, item_id = 4000004, x = 4, y = 0, landed = true}}
+loot.step = function() calls[#calls + 1] = "loot_unsafe"; return "failed", "unsafe" end
+assert(tick(ctx) == nil and calls[2] == "loot_unsafe" and ctx.state.loot_mover == nil,
+    "an unsafe drop must be abandoned without interrupting the quest objective")
+
+ctx = context()
 current_world.mobs, current_world.drops = {other}, {}
 combat.select = function(world) assert(#world.mobs == 0); return nil end
 loot.select = function() return nil end
