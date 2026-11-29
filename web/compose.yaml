@@ -1,0 +1,56 @@
+name: beidou-pilot-web
+
+services:
+  web:
+    image: local/beidou-pilot-web:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    user: "${BEIDOU_UID:?设置运行用户 UID}:${BEIDOU_GID:?设置运行用户 GID}"
+    group_add:
+      - "${DOCKER_GID:?设置 Docker socket 的宿主 GID}"
+    environment:
+      BEIDOU_REPOSITORY_ROOT: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
+      BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
+      GH_TOKEN_FILE: /run/secrets/beidou-github-token
+    secrets:
+      - beidou-web-token
+      - beidou-github-token
+    ports:
+      - "127.0.0.1:${BEIDOU_WEB_PORT:-3000}:3000"
+    volumes:
+      - type: bind
+        source: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
+        target: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
+      - type: bind
+        source: "${BEIDOU_GUI_CLIENT_ROOT:?设置 resources.json 使用的原客户端绝对路径}"
+        target: "${BEIDOU_GUI_CLIENT_ROOT:?设置 resources.json 使用的原客户端绝对路径}"
+        read_only: true
+      - type: bind
+        source: "${BEIDOU_GAME_DATA_ROOT:?设置 resources.json 使用的 Data 绝对路径}"
+        target: "${BEIDOU_GAME_DATA_ROOT:?设置 resources.json 使用的 Data 绝对路径}"
+        read_only: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=128m
+      - /app/.next/cache:rw,nosuid,noexec,size=128m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/session').then(r=>{if(!r.ok)process.exit(1)})"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+secrets:
+  beidou-web-token:
+    file: "${BEIDOU_WEB_TOKEN_FILE:?设置 0600 的控制台令牌文件}"
+  beidou-github-token:
+    file: "${BEIDOU_GITHUB_TOKEN_FILE:?设置只读 GitHub Actions 令牌文件}"
