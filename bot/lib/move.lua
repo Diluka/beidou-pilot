@@ -336,7 +336,7 @@ local function step(mover, ctx, world)
             local attached_candidate = mover.phase == "ground" and character.on_ground == false
                 and math.abs(character.x - edge.destination) <= 8
             if not attached_candidate then
-                local actual = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20)
+                local actual = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
                 if actual ~= edge.from then mover.rope_retry_platform, failure = actual, "rope_source_mismatch" end
             end
         end

@@ -37,14 +37,15 @@ function M.step(s, context, world)
         p.stop()
         local edge = s.mover and s.mover.last_failure
         context.game.log("travel failed: " .. reason .. (edge and string.format(
-            " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s rope=%s top=%s bottom=%s target_y=%s target_bounds=(%s,%s) leave_x=%s top_exit=%s",
+            " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s rope=%s top=%s bottom=%s target_y=%s target_bounds=(%s,%s) leave_x=%s top_exit=%s actual_platform=%s vx=%s vy=%s",
             tostring(edge.kind), tostring(edge.from), tostring(edge.to), tostring(edge.x),
             tostring(edge.destination), tostring(edge.rise), tostring(edge.landing_x),
             tostring(edge.landing_y), tostring(edge.landing_platform), tostring(edge.phase),
             tostring(edge.grab_start_phase), tostring(edge.attempts), tostring(edge.grab_y),
             tostring(edge.runup_target), tostring(edge.runup_speed), tostring(edge.runup_min_speed), tostring(edge.detail),
             tostring(edge.rope_index), tostring(edge.rope_top), tostring(edge.rope_bottom), tostring(edge.target_y),
-            tostring(edge.target_left), tostring(edge.target_right), tostring(edge.leave_target_x), tostring(edge.leave_top_exit)) or ""))
+            tostring(edge.target_left), tostring(edge.target_right), tostring(edge.leave_target_x), tostring(edge.leave_top_exit),
+            tostring(edge.actual_platform), tostring(edge.velocity_x), tostring(edge.velocity_y)) or ""))
         return "failed", reason, {kind = "failed", reason = reason, index = s.index, edge = edge}
     end
     s.index = s.index or 1
