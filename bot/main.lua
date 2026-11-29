@@ -1,6 +1,7 @@
--- bot 主循环单次回调预算：GUI 宿主调度抖动在实测中可到 ~110–170ms，默认 100ms 会直接中止长跑会话。
--- 放宽到 200ms 仍保留 abort（异常卡死会中止），只吸收宿主抖动；见 docs/PHASE1.md / bot/README。
--- @tick.budget_ms 200
+-- bot 主循环单次回调预算：GUI 宿主调度抖动和换图/规划/落盘叠加时实测可到 ~600ms。
+-- 放宽到 1000ms 并改用 skip：偶发超限只中断当次调用，不终止长跑会话；异常持续卡死仍由宿主监控。
+-- @tick.budget_ms 1000
+-- @tick.overrun skip
 local io_module = require("lib.io")
 local state_module = require("lib.state")
 local world_module = require("lib.world")

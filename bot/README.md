@@ -305,7 +305,7 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 
 ## 运行时预算
 
-bot 主循环以 `@tick.budget_ms 200` 运行（默认 100ms）：GUI 宿主的调度/桥抖动实测可让单次回调达到 110–170ms，按默认预算会以 `tick_overrun` 中止长跑会话。放宽到 200ms 继续保留 `overrun abort`，异常卡死仍会中止，只吸收宿主抖动；`script status` 的 `tick.overruns/max_us` 仍用于观察真实耗时。若需要更严格的实时性，可在复制脚本上覆盖 `@tick` 前导注释。
+bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 100ms / abort）：GUI 宿主的调度、换图规划、状态与指标落盘叠加时实测单次回调可到约 600ms；skip 在超限时只中断当次调用并保留会话，避免 200ms 的 `tick_overrun abort` 让长跑机器人直接停下。`script status` 的 `tick.overruns/max_us` 仍用于观察真实耗时；持续卡死或宿主失联由外部监控处理，不能把放宽预算当作性能修复。
 
 ## 离线测试
 
