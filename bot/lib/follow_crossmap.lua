@@ -3,6 +3,8 @@ local bot_io = require("lib.io")
 local M = {}
 local request_sequence = 0
 local ABSENCE_DELAY, RESPONSE_TIMEOUT, ARRIVAL_TIMEOUT = 30, 15, 30
+-- 跟随时 owner 刚在近处消失，通常是切换地图；只做防抖，不再等 30 秒。
+local CLOSE_ABSENCE_DELAY, CLOSE_DISTANCE, CLOSE_SEEN_WINDOW = 0.5, 200, 5
 
 local function publish(path, content)
     local temporary = path .. ".tmp"
@@ -38,6 +40,15 @@ function M.step(ctx, world)
             os.remove(root .. "/" .. name)
         end
         memory.follow_crossmap_initialized = true
+    end
+    if world and world.owner and world.owner.present == true and bot.mode == "follow" then
+        local distance = world.owner.distance
+        memory.follow_last_seen = {
+            target = bot.target,
+            at = ctx.tick.time,
+            map_id = world.map_id,
+            distance = type(distance) == "number" and distance or nil,
+        }
     end
     local config = bot.config or {}
     local owner_id = config.owner_character_id
@@ -118,7 +129,15 @@ function M.step(ctx, world)
         if memory.mover then require("lib.move").stop(memory.mover) end
         ctx.game.player.stop()
         memory.path_target = nil
-        cross = {target = bot.target, name = owner_name, owner_id = owner_id, absent_since = now}
+        local delay = ABSENCE_DELAY
+        local seen = memory.follow_last_seen
+        if seen and seen.target == bot.target and type(seen.at) == "number"
+            and now - seen.at <= CLOSE_SEEN_WINDOW and type(seen.distance) == "number"
+            and seen.distance <= CLOSE_DISTANCE then
+            delay = CLOSE_ABSENCE_DELAY
+        end
+        cross = {target = bot.target, name = owner_name, owner_id = owner_id, absent_since = now,
+            absence_delay = delay}
         memory.follow_crossmap = cross
     end
     local function fail(reason)
@@ -132,7 +151,8 @@ function M.step(ctx, world)
         if cross.travel then travel.stop(cross.travel, ctx); cross.travel = nil end
         fail("owner_identity_unverified")
     end
-    if not cross.requested and not cross.failed and now - cross.absent_since >= ABSENCE_DELAY then
+    if not cross.requested and not cross.failed
+        and now - cross.absent_since >= (cross.absence_delay or ABSENCE_DELAY) then
         cross.requested, cross.map_id, cross.requested_at = true, world.map_id, now
         -- script_id uniquely identifies this runtime session; hex encoding is injective.
         local session = ctx.tick.script_id

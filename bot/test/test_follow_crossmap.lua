@@ -141,6 +141,20 @@ ctx.tick.time = 2000; crossmap.step(ctx, world); ctx.tick.time = 2030; crossmap.
 assert((files["/cross/follow-find.request"] or ""):match("target=Ownerless"))
 assert(ctx.state.follow_crossmap and not ctx.state.follow_crossmap.failed)
 
+-- 近距离 owner 刚消失：只做 0.5s 防抖，立即查询，而不是等 30s。
+files["/cross/follow-find.active"], files["/cross/follow-find.request"], files["/cross/follow-find.result"] = nil, nil, nil
+ctx.state.bot.config = {owner_name = "Alice"}
+ctx.state.bot.target = "Alice"
+ctx.state.bot.mode = "follow"
+ctx.state.follow_crossmap = nil
+world.owner = {present = true, distance = 50}
+ctx.tick.time = 1500; crossmap.step(ctx, world)
+world.owner = {present = false}
+ctx.tick.time = 1500.1; crossmap.step(ctx, world)
+assert(not files["/cross/follow-find.request"])
+ctx.tick.time = 1500.7; crossmap.step(ctx, world)
+assert((files["/cross/follow-find.request"] or ""):match("target=Alice"))
+
 -- Exercise the real main command loop, including stale observation after a command.
 local old_poll, old_publish = bot_io.poll, bot_io.publish
 local commands = {}
