@@ -148,6 +148,10 @@ local path = assert(terrain.plan(rope_graph, 1, nil, {speed=125, max_jump_height
     rope_target={index=1,y=-120}}))
 assert(path[#path].kind == "rope_climb" and path[#path].rope_portal and path[#path].target_y == -120)
 assert(path[1].kind == "rope_grab", "plan must establish rope attachment")
+local multi_path, multi_reason, multi_rope = terrain.plan(rope_graph, 1, nil, {speed=125, max_jump_height=77,
+    rope_targets={{index=1,y=-120},{index=1,y=-80}}})
+assert(multi_path and multi_reason == nil and multi_rope == 1 and multi_path[#multi_path].rope_portal,
+    "multi-target rope planning must stop at one reachable verified rope target")
 local down_path = assert(terrain.plan(rope_graph, 2, nil, {speed=125, max_jump_height=77,
     drop_policy="conservative", rope_target={index=1,y=-120}}))
 assert(down_path[#down_path].kind=="rope_climb" and down_path[#down_path].rise>0,

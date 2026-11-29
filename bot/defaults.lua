@@ -16,6 +16,8 @@ return {
     pot_hp = 60,
     pot_mp = 30,
     loot_radius = 150,
+    idle_threat_radius = 180, -- idle 同平台近身威胁半径
+    idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
     resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id

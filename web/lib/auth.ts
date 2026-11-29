@@ -23,7 +23,7 @@ function token(): string | null {
       ? fs.readFileSync(process.env.BEIDOU_WEB_TOKEN_FILE, "utf8").trim()
       : null
     : process.env.BEIDOU_WEB_TOKEN;
-  return configured && configured.length >= 16 ? configured : null;
+  return configured && configured.length >= 6 ? configured : null;
 }
 
 function fingerprint(value: string): string {
@@ -90,7 +90,7 @@ export function requireAuth(request: NextRequest): NextResponse | null {
   const state = authState(request);
   if (!state.configured) {
     return NextResponse.json(
-      { ok: false, error: { code: "auth_not_configured", message: "服务端须设置至少 16 字符的 BEIDOU_WEB_TOKEN。" } },
+      { ok: false, error: { code: "auth_not_configured", message: "服务端须设置至少 6 字符的 BEIDOU_WEB_TOKEN。" } },
       { status: 503 },
     );
   }

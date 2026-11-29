@@ -209,10 +209,12 @@ function M.select(world, options)
     return selected
 end
 
-function M.step(ctx, world, mob, mover)
+function M.step(ctx, world, mob, mover, options)
     local player = ctx and ctx.game and ctx.game.player
     local character = world and world.character
     local now = ctx and ctx.tick and ctx.tick.time or world and world.now
+    options = options or {}
+    local defensive = options.defensive == true
     if not player or type(now) ~= "number" or not character
         or type(character.x) ~= "number" or type(character.y) ~= "number" then
         if player then player.move(nil); player.skill(nil) end
@@ -295,6 +297,7 @@ function M.step(ctx, world, mob, mover)
         and not (combat.moving == "cross_platform" and mover and mover.status == "running")
         and distance(character, mob) < min_range then
         player.skill(nil)
+        if defensive then return finish("failed", "defense_too_close", false) end
         combat.action, combat.skill_id, combat.facing_direction = nil, nil, nil
         local direction = mob.x > character.x and "left" or "right"
         local available = 0
@@ -355,6 +358,7 @@ function M.step(ctx, world, mob, mover)
         combat.moving, combat.progress_at = nil, now
     end
     if mob.platform ~= character.platform and not ranged_cross then
+        if defensive then return finish("failed", "defense_out_of_range", false) end
         if not mover or not state.graph then return finish("failed", "no_path", true) end
         if combat.moving ~= "cross_platform" or combat.goal_platform ~= mob.platform or mover.status ~= "running" then
             local movement = observed.movement or {}
@@ -392,6 +396,7 @@ function M.step(ctx, world, mob, mover)
         combat.progress_hp, combat.progress_at, combat.repositioned = mob.hp_percent, now, false
     end
     if now - combat.progress_at >= 3 then
+        if defensive then return finish("failed", "defense_no_progress", false) end
         if not combat.repositioned and not ranged_cross then
             if not mover or type(mover) ~= "table" then
                 return finish("failed", "mover_unavailable", true)
@@ -415,6 +420,7 @@ function M.step(ctx, world, mob, mover)
 
     local approach_range = attack_mode == "melee" and 60 or attack_range
     if target_distance > approach_range then
+        if defensive then return finish("failed", "defense_out_of_range", false) end
         if not mover or type(mover) ~= "table" then return finish("failed", "mover_unavailable", true) end
         local move_target = mob.object_id
         if combat.moving ~= "approach" or combat.move_target ~= move_target or mover.status ~= "running" then
@@ -438,10 +444,18 @@ function M.step(ctx, world, mob, mover)
     end
 
     local direction = mob.x >= character.x and "right" or "left"
+    local observed_facing = ctx.game.world and ctx.game.world.facing
+    if defensive and (type(observed_facing) ~= "string" or observed_facing:lower() ~= direction) then
+        return finish("failed", "defense_wrong_facing", false)
+    end
     if combat.facing_direction ~= direction then
-        player.move(direction)
-        combat.facing_direction = direction
-        return "running", "facing"
+        if defensive then
+            combat.facing_direction = direction
+        else
+            player.move(direction)
+            combat.facing_direction = direction
+            return "running", "facing"
+        end
     end
     player.move(nil)
 

@@ -1,6 +1,6 @@
 # 伴游机器人 Lua 包
 
-该目录是可复制到角色 `/work/scripts/bot` 的 tick 脚本包。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和 tick 主流程；`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.combat`、`lib.sustain` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
+该目录是可复制到角色 `/work/scripts/bot` 的 tick 脚本包。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和 tick 主流程；`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
 
 `main.lua` 按 tick API 定义唯一的顶层 `local function main(context)`。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。此骨架不会在顶层调用 `game` 或 `player`。
 
@@ -12,7 +12,9 @@
 | `lib.move` | `new(graph)`、`set_path(mover, edges)`、`step(mover, ctx, world)`、`stop(mover)` |
 | `lib.follow` | `update(ctx, world)` |
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
-| `lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover)` |
+| `lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
+| `lib.idle` | `step(ctx, world, graph, ensure_mover)` |
+| `lib.refuge` | `find(ctx, world, graph, options)` |
 | `lib.sustain` | `step(ctx, world)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
@@ -45,9 +47,23 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 ## 运行范围与已知限制
 
-机器人具备平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡尚未合入并待验证。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
+机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡尚未合入并待验证。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
 常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。`lib.metrics` 已合入但主流程未接线，安装后不会自动产生指标。
+
+## Idle 野外防御
+
+`idle` 不再把“停手”解释为危险地图中的绝对静止。怪物列表可读且存在活动怪物时，主流程持续执行以下顺序：
+
+1. 已经开始的避险路径继续执行，不在跳跃、掉落或攀绳途中停下来清怪。
+2. `lib.refuge` 先找当前怪物按同平台行走和向下掉落模型无法到达、且玩家可达的平台；没有平台时，才选择有足够净空并能从顶部回到已知平台的绳内点。
+3. 到达后重新核对真实平台或 mover 已确认的绳附着。角色被击飞、掉层或从绳上掉落后，旧目标立即作废，从新的落点重新选择最近可达避险点。
+4. 确实没有可达避险点时，若角色接地、`action_idle=true`，只对 `idle_threat_radius` 内的同平台活动怪提交防御攻击。`combat.step(..., {defensive=true})` 不靠近、不用方向键转身、不跨平台追击，也不在三秒无进展后换位；目标不在当前朝向或超出实际攻击范围时会回到避险评估。
+5. 怪物观察未知、角色腾空且没有活动 mover，或所有候选暂时失败时放键等待，并通过 `idle/wait`、`idle/refuge`、`idle/threat`、`idle/recover` 记录阶段变化。
+
+`idle_threat_radius` 只定义“当前同平台近身风险”，不是怪物等级或仇恨判断。当前观察没有怪物等级、攻击方式、远程射程或伤害来源，因此无法识别飞行、瞬移、远程怪和地图机关；动态平台安全也只使用当前怪物，不读取静态刷怪点。长期挂机前仍应使用宿主 `tools/safe_platforms.py` 核对静态刷点。`idle_rope_clearance` 同时约束绳内点离绳端、平台交点和当前怪物的最小距离；绳段过短或顶部没有已知落脚平台时不选。
+
+`stay`/`stop` 结束当前任务并进入受保护 idle：没有风险时保持原位，野外风险出现时允许避险。角色在绳上收到 follow/hunt/travel 命令时，先持续按上尝试回到该绳已验证的顶部平台；若期间被击落到其他可识别平台，记录 `left_rope_fallback` 后从该平台交给目标模式。八秒仍未落到可识别平台时发布 `idle_rope_exit_timeout`，放键并回到受保护 idle。`stop`/`stay` 会立即取消待处理的离绳交接。
 
 ## 低补给停手
 
@@ -104,7 +120,7 @@ tools/safe_platforms.py dev/NAME --json
 
 玩家可达集合从当前平台用 `walk`/`drop`/`jumpup`/`rope` 边做 Dijkstra；怪物可达集合从所有刷怪点所在平台出发，只允许同平台行走和向下掉落，不允许爬绳和跳台阶。模型常量默认值与 `SceneNavigation.h` 的 `kBodyHeight/kJumpRise/kDropMin/kDropMax/kRopeGrab` 一致，可用 `--jump-rise`、`--jump-gap`、`--drop-max`、`--stand-height`、`--rope-grab` 覆盖。
 
-可选 tick 脚本 `bot/safe_spot.lua` 在场景内按同一规则计算安全平台，选择最近的玩家可达安全平台，并用 `lib.move` 沿 `terrain.plan` 路径走过去；当前平台已经安全时只报告坐标，没有可达安全平台时报告 `no_safe_platform`。它必须随 `bot` 包一起安装后运行：
+可选 tick 脚本 `bot/safe_spot.lua` 与 idle 共用 `lib.refuge` 的动态平台安全规则，选择当前模型下最近的玩家可达安全平台，并用 `lib.move` 沿 `terrain.plan` 路径走过去；当前平台已经安全时只报告坐标，没有可达安全平台或怪物平台无法定位时以失败结束，不把未知结果报告成安全。该诊断脚本只选平台，不使用 idle 的绳上降级避险。它必须随 `bot` 包一起安装后运行：
 
 ```bash
 tools/botctl install dev/NAME
@@ -142,6 +158,8 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `pot_hp` | `60` |
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
+| `idle_threat_radius` | `180` |
+| `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
 | `resident_equipment_enabled` | `1` |
 | `resident_ap_enabled` | `1` |
@@ -185,7 +203,7 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；该外部清单不会自动采信常驻装备判断，人工核对后仍须以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项。常驻装备模块能读取实际实例属性，但只把已确认换下且被严格支配的旧实例写入 `/work/bot/memory.lua` 的 `approved=false` 待售清单，不自动批准或出售。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
 
-`/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；装备/AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`，不要求 `move.new` 已实现。mover 仅在 follow/hunt 产生实际移动或目标动作时才按场景代次尝试创建。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
+`/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；装备/AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`。mover 只在 follow/hunt、装备安全点迁移或 idle 确实需要避险移动、原地防御时按场景代次创建；空地图和已确认安全平台不创建 mover。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
 
 `tick/slow` 是状态发布间隔候选：两次成功发布的 `os.time()` 整数秒之差至少 3 时最多每 60 秒记录一次，包含 tick index、delta、动作类别和 `reason=unknown`。它使用系统墙钟且只有秒级精度，可能受调度、钟表调整或发布节流影响，不表示单次 tick 超时，也不区分 CPU 和 IO；Lua tick 上下文不暴露预算值，`budget_ms` 为 null。\n\n`state.json.session_id` 取自只读 `context.tick.script_id`，即当前 Runtime tick 会话 ID。
 

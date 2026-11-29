@@ -202,6 +202,10 @@ for index, edge in ipairs(planned) do
     assert(repeated[index].kind == edge.kind and repeated[index].from == edge.from
         and repeated[index].to == edge.to, "repeated planning must return the same edge sequence")
 end
+local nearest, nearest_reason, nearest_platform = terrain.plan(plan_graph, 1, nil,
+    {speed = 125, target_platforms = {[2] = true, [4] = true}})
+assert(nearest and nearest_reason == nil and nearest_platform == 2 and nearest[#nearest].to == 2,
+    "multi-target planning must build one graph and stop at the cheapest reachable platform")
 local same_platform, same_reason = terrain.plan(plan_graph, 2, 2)
 assert(same_platform and #same_platform == 0 and same_reason == "same_platform",
     "planning on one platform returns a successful zero-edge path")
