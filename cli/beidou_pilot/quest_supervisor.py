@@ -27,6 +27,11 @@ SLOTS = range(1, 9)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
+HANS_MAP = 101000003
+HANS_TOWN_MAP = 101000000
+HANS_ENTRY_PORTAL = "jobin00"
+HANS_ENTRY_X = 334
+HANS_ENTRY_Y = -3987
 
 
 @dataclass(frozen=True)
@@ -65,12 +70,12 @@ QUEST_2132 = QuestDefinition(
     attack_skills=frozenset({2001004, 2001005}),
     interaction_verified=True,
     accept=InteractionPlan(
-        map_id=101000003,
+        map_id=HANS_MAP,
         npc="1032001",
         selector="新手法师的第一次修炼",
         confirmation_selector="我们开始修炼吧。",
     ),
-    turn_in=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
+    turn_in=InteractionPlan(map_id=HANS_MAP, npc="1032001", selector="新手法师的第一次修炼"),
 )
 COVERED_QUESTS = (QUEST_2132,)
 
@@ -843,8 +848,25 @@ class QuestSupervisor:
             if start == goal:
                 return
             self._ensure_lua_released(request, step + ":route-preflight")
-            route = self._data(["world-map", "route", str(start), str(goal)], 20)
-            self._write_route(start, goal, route)
+            route_goal = goal
+            if goal == HANS_MAP and start != HANS_MAP:
+                if start == HANS_TOWN_MAP:
+                    route = {
+                        "status": "ok",
+                        "legs": [
+                            {
+                                "from": HANS_TOWN_MAP,
+                                "portal": HANS_ENTRY_PORTAL,
+                                "portal_at": [[HANS_ENTRY_X, HANS_ENTRY_Y]],
+                            }
+                        ],
+                    }
+                else:
+                    route_goal = HANS_TOWN_MAP
+                    route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
+            else:
+                route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
+            self._write_route(start, route_goal, route)
             _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=500)
             if failure is not None:
                 if not guide_closed and self._close_quest_guide(request, step + ":guide-close"):
@@ -855,8 +877,10 @@ class QuestSupervisor:
                 current = self._current_map()
             except SupervisorError as error:
                 raise SupervisorError("导航后的地图状态无法确认，未重放。", uncertain=True) from error
-            if current != goal:
+            if current != route_goal:
                 raise SupervisorError("导航结束但未到任务地图，已停下。")
+            if current != goal:
+                continue
             return
 
     def _write_quest_conf(self, quest: QuestDefinition) -> None:

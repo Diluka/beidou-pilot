@@ -374,7 +374,7 @@ flows:
       - {id: stop, kind: action, name: 取消活动 Lua, summary: 按精确 script.id 取消并重新查询脚本状态。, concept: script-execution.cancel}
       - {id: released, kind: decision, name: 是否确认控制释放, summary: 只有终态、control_released=true 且无持键才允许继续。}
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
-      - {id: navigate, kind: action, name: 导航到当前阶段目标地图, summary: 接取和交付去 Hans 所在地图；狩猎去内容包目标地图，运行有界 travel 并复核实际地图；精确命中接取后单页引导时只关闭该页并重规划一次。}
+      - {id: navigate, kind: action, name: 导航到当前阶段目标地图, summary: 狩猎去内容包目标地图；接取和交付先按普通门户回到魔法密林，再用已核验 jobin00 脚本门进入 Hans 室内地图；运行有界 travel 并复核实际地图，精确命中接取后单页引导时只关闭该页并重规划一次。}
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
       - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定地图、Hans 模板、场景代次与唯一对象，有界进入 100 像素范围并放键。}
       - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}

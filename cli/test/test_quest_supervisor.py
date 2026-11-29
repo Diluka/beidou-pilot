@@ -68,6 +68,8 @@ class FakeCli:
         self.quest_guide_open = False
         self.travel_calls = 0
         self.route_goal = map_id
+        self.root: Path | None = None
+        self.travel_routes: list[dict[str, object]] = []
         self.release_on_cancel = release_on_cancel
         self.hunt_progress = hunt_progress
         self.calls: list[list[str]] = []
@@ -125,6 +127,9 @@ class FakeCli:
                 },
             )
         if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+            assert self.root is not None
+            route = json.loads((self.root / "bot/route.json").read_text(encoding="utf-8"))
+            self.travel_routes.append(route)
             self.travel_calls += 1
             if self.travel_guide_once and self.travel_calls == 1:
                 self.map_id = 101000000
@@ -146,7 +151,7 @@ class FakeCli:
                         },
                     },
                 }
-            self.map_id = self.route_goal
+            self.map_id = int(route["goal"])
             report = {
                 "status": "completed",
                 "script": {"id": "b" * 32, "status": "completed", "control_released": True},
@@ -296,6 +301,7 @@ class QuestSupervisorContract(unittest.TestCase):
 
     def make_supervisor(self, root: Path, fake: FakeCli) -> quest_supervisor.QuestSupervisor:
         self.write_bot_config(root)
+        fake.root = root
         return quest_supervisor.QuestSupervisor(root, fake, root / "bot/quest", lambda _: None)
 
     def test_request_and_multiline_reply_preserve_utf8(self) -> None:
@@ -397,10 +403,14 @@ class QuestSupervisorContract(unittest.TestCase):
         )
         self.assertLess(cancel_index, route_index)
         self.assertIn(["world-map", "route", "101000003", "101010000"], fake.calls)
+        self.assertIn(["world-map", "route", "101010000", "101000000"], fake.calls)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
         self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(101000003, route["goal"])
+        self.assertEqual(
+            [{"map": 101000000, "portal": "jobin00", "x": 334, "y": -3987}], route["legs"]
+        )
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\nexternal_state=1\n", quest_conf)
         self.assertEqual("map_id=101000003\nnpc_id=1032001\n", quest_target)
         approach_index = next(
@@ -416,7 +426,7 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("guide-1", "玩家", "2132"))
         self.assertIn("已确认完成", message)
-        self.assertEqual(3, fake.travel_calls)
+        self.assertEqual(4, fake.travel_calls)
         self.assertIn(["dialog", "advance", "--seconds", "5"], fake.calls)
 
     def test_route_and_quest_config_share_the_stable_mailbox_parent(self) -> None:
@@ -426,6 +436,7 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_root = root / "bot/quest"
             fake = FakeCli(progress="003", hunt_progress="008")
             self.write_bot_config(root)
+            fake.root = root
             supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root, lambda _: None)
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
             self.assertTrue((root / "bot/route.json").is_file())
@@ -725,6 +736,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 return result
 
             self.write_bot_config(root)
+            fake.root = root
             supervisor = quest_supervisor.QuestSupervisor(root, fluctuating, root / "bot/quest", lambda _: None)
             message = supervisor.process(quest_supervisor.QuestRequest("accept-fluctuate", "玩家", "2132"))
         self.assertIn("狩猎后状态未知", message)
@@ -742,6 +754,7 @@ class QuestSupervisorContract(unittest.TestCase):
                     return {"ok": False, "error": {"code": "dialog_unchanged", "message": "unchanged"}}
                 return fake(arguments, timeout)
 
+            fake.root = root
             supervisor = quest_supervisor.QuestSupervisor(root, fail_advance, root / "bot/quest", lambda _: None)
             request = quest_supervisor.QuestRequest("interact-unknown", "玩家", "2132")
             first = supervisor.process(request)
@@ -808,6 +821,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 return fake(arguments, timeout)
 
             self.write_bot_config(root)
+            fake.root = root
             supervisor = quest_supervisor.QuestSupervisor(
                 root, lock_checking_runner, root / "bot/quest", lambda _: None
             )
