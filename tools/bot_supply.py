@@ -54,31 +54,84 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
     200000002: {
         "npc": "妖精 易多",
         "items": {
-            2000000, 2000001, 2000002, 2000003, 2000006, 2001000, 2001001, 2001002,
-            2022000, 2022003, 2060000, 2061000, 2070000, 2330000,
+            2000000,
+            2000001,
+            2000002,
+            2000003,
+            2000006,
+            2001000,
+            2001001,
+            2001002,
+            2022000,
+            2022003,
+            2060000,
+            2061000,
+            2070000,
+            2330000,
         },
     },
     211000102: {
         "npc": "哈娜",
         "items": {
-            2000000, 2000001, 2000002, 2000003, 2000006, 2001000, 2001001, 2001002,
-            2020012, 2020013, 2020014, 2020015, 2022000, 2022003,
-            2060000, 2061000, 2070000, 2330000,
+            2000000,
+            2000001,
+            2000002,
+            2000003,
+            2000006,
+            2001000,
+            2001001,
+            2001002,
+            2020012,
+            2020013,
+            2020014,
+            2020015,
+            2022000,
+            2022003,
+            2060000,
+            2061000,
+            2070000,
+            2330000,
         },
     },
     220000002: {
         "npc": "米舍凯",
         "items": {
-            2000000, 2000001, 2000002, 2000003, 2000006, 2001001, 2001002,
-            2060000, 2060001, 2061000, 2061001, 2070000, 2330000,
+            2000000,
+            2000001,
+            2000002,
+            2000003,
+            2000006,
+            2001001,
+            2001002,
+            2060000,
+            2060001,
+            2061000,
+            2061001,
+            2070000,
+            2330000,
         },
     },
     240000002: {
         "npc": "史莱",
         "items": {
-            2000000, 2000001, 2000002, 2000003, 2000006, 2001000, 2001001, 2001002,
-            2020012, 2020013, 2020014, 2020015,
-            2060000, 2060001, 2061000, 2061001, 2070000, 2330000,
+            2000000,
+            2000001,
+            2000002,
+            2000003,
+            2000006,
+            2001000,
+            2001001,
+            2001002,
+            2020012,
+            2020013,
+            2020014,
+            2020015,
+            2060000,
+            2060001,
+            2061000,
+            2061001,
+            2070000,
+            2330000,
         },
     },
 }
@@ -164,9 +217,7 @@ def read_items(workbench_name: str) -> list[dict[str, object]]:
 
 def counted(items: list[dict[str, object]], item_id: int) -> int:
     return sum(
-        int(item["quantity"])
-        for item in items
-        if item.get("item_id") == item_id and type(item.get("quantity")) is int
+        int(item["quantity"]) for item in items if item.get("item_id") == item_id and type(item.get("quantity")) is int
     )
 
 
@@ -636,6 +687,7 @@ def restock(
         raise SystemExit(f"打开商店失败，尚未购买；请核对当前位置、脚本终态和窗口：{error}") from error
     results: dict[str, list[dict[str, object]]] = {"sell": [], "buy": []}
     report["results"] = results
+
     def confirmed_receipts() -> str:
         if not results["sell"] and not results["buy"]:
             return ""
@@ -672,7 +724,9 @@ def restock(
             aggregate = cast(dict[int, dict[str, object]], plan["items"])
             prices = {item_id: int(offers[item_id]["unit_price"]) for item_id in needs}
             stack_maxes = {item_id: int(aggregate[item_id]["stack_max"]) for item_id in needs}
-            planned, scale = proportional_counts(needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count)
+            planned, scale = proportional_counts(
+                needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count
+            )
             report["allocation_scale"] = scale
             report["planned_buy"] = planned
             if not any(planned.values()):
@@ -703,8 +757,8 @@ def restock(
             after = supply_plan(workbench_name)
             report["after"] = after
             sync_supply_configs(workbench_name, after)
-            report["status"] = "complete" if after["complete"] else (
-                "partial_safe" if after["safe_to_resume"] else "partial_unsafe"
+            report["status"] = (
+                "complete" if after["complete"] else ("partial_safe" if after["safe_to_resume"] else "partial_unsafe")
             )
         except SystemExit as error:
             receipts = confirmed_receipts()

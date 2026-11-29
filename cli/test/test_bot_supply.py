@@ -13,8 +13,14 @@ from tools import bot_supply
 class BotSupplyContract(unittest.TestCase):
     def test_supply_plan_uses_four_stacks_and_current_items(self) -> None:
         character = {
-            "level": 30, "job": 300, "hp": 397, "max_hp": 501, "mp": 219, "max_mp": 399,
-            "mesos": 1000, "map_id": 100000000,
+            "level": 30,
+            "job": 300,
+            "hp": 397,
+            "max_hp": 501,
+            "mp": 219,
+            "max_mp": 399,
+            "mesos": 1000,
+            "map_id": 100000000,
         }
         inventory = {
             "items": [
@@ -33,7 +39,9 @@ class BotSupplyContract(unittest.TestCase):
         with (
             patch.object(bot_supply, "read_character", return_value=character),
             patch.object(bot_supply, "read_inventory", return_value=inventory),
-            patch.object(bot_supply, "nearest_potion_shop", return_value=(100000102, {"npc": "卢娜", "selected": selected})),
+            patch.object(
+                bot_supply, "nearest_potion_shop", return_value=(100000102, {"npc": "卢娜", "selected": selected})
+            ),
         ):
             plan = bot_supply.supply_plan("live/hero")
         self.assertEqual(375, plan["gaps"]["2000002"])
@@ -42,16 +50,30 @@ class BotSupplyContract(unittest.TestCase):
         self.assertFalse(plan["safe_to_resume"])
 
     def test_supply_plan_aggregates_shared_hp_mp_item_targets(self) -> None:
-        character = {"level": 30, "job": 100, "hp": 500, "max_hp": 500, "mp": 300, "max_mp": 300, "mesos": 1000, "map_id": 1}
+        character = {
+            "level": 30,
+            "job": 100,
+            "hp": 500,
+            "max_hp": 500,
+            "mp": 300,
+            "max_mp": 300,
+            "mesos": 1000,
+            "map_id": 1,
+        }
         inventory = {
             "items": [{"item_id": 2000004, "quantity": 100, "inventory_type": 2}],
-            "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24},
+            "equipped": [{"slot": -11, "item_id": 1302000}],
+            "capacities": {"2": 24},
         }
         shared = {"item_id": 2000004, "name": "特殊药水", "stack_max": 100, "recovery_value": 250}
         with (
             patch.object(bot_supply, "read_character", return_value=character),
             patch.object(bot_supply, "read_inventory", return_value=inventory),
-            patch.object(bot_supply, "nearest_potion_shop", return_value=(1, {"npc": "shop", "selected": {"hp": shared, "mp": shared}})),
+            patch.object(
+                bot_supply,
+                "nearest_potion_shop",
+                return_value=(1, {"npc": "shop", "selected": {"hp": shared, "mp": shared}}),
+            ),
         ):
             plan = bot_supply.supply_plan("dev/test")
         self.assertEqual(800, plan["items"][2000004]["target"])
@@ -200,9 +222,28 @@ class BotSupplyContract(unittest.TestCase):
             3: {"npc": "complete", "items": {2000002, 2000006, 2060000}},
         }
         facts = {
-            2000002: {"item_id": 2000002, "name": "hp", "stack_max": 100, "info": {}, "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0}},
-            2000006: {"item_id": 2000006, "name": "mp", "stack_max": 100, "info": {}, "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0}},
-            2060000: {"item_id": 2060000, "name": "arrow", "stack_max": 2000, "stack_max_explicit": True, "info": {}, "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0}},
+            2000002: {
+                "item_id": 2000002,
+                "name": "hp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2000006: {
+                "item_id": 2000006,
+                "name": "mp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0},
+            },
+            2060000: {
+                "item_id": 2060000,
+                "name": "arrow",
+                "stack_max": 2000,
+                "stack_max_explicit": True,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
         }
         with (
             patch.object(bot_supply, "POTION_SHOPS", shops),
@@ -219,14 +260,48 @@ class BotSupplyContract(unittest.TestCase):
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1462000}], "capacities": {"2": 24}}
         shops = {1: {"npc": "shop", "items": {2000002, 2000006, 2060000, 2061000, 2061001}}}
         facts = {
-            2000002: {"item_id": 2000002, "name": "hp", "stack_max": 100, "info": {}, "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0}},
-            2000006: {"item_id": 2000006, "name": "mp", "stack_max": 100, "info": {}, "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0}},
-            2060000: {"item_id": 2060000, "name": "arrow", "stack_max": 2000, "stack_max_explicit": True, "info": {}, "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0}},
-            2061000: {"item_id": 2061000, "name": "bolt", "stack_max": 2000, "stack_max_explicit": True, "info": {}, "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0}},
-            2061001: {"item_id": 2061001, "name": "strong bolt", "stack_max": 1800, "stack_max_explicit": True, "info": {"incPAD": 1}, "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0}},
+            2000002: {
+                "item_id": 2000002,
+                "name": "hp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2000006: {
+                "item_id": 2000006,
+                "name": "mp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0},
+            },
+            2060000: {
+                "item_id": 2060000,
+                "name": "arrow",
+                "stack_max": 2000,
+                "stack_max_explicit": True,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2061000: {
+                "item_id": 2061000,
+                "name": "bolt",
+                "stack_max": 2000,
+                "stack_max_explicit": True,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2061001: {
+                "item_id": 2061001,
+                "name": "strong bolt",
+                "stack_max": 1800,
+                "stack_max_explicit": True,
+                "info": {"incPAD": 1},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
         }
-        with patch.object(bot_supply, "POTION_SHOPS", shops), patch.object(
-            bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]
+        with (
+            patch.object(bot_supply, "POTION_SHOPS", shops),
+            patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             _, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
         self.assertEqual(2061001, shop["selected"]["ammo"]["item_id"])
@@ -236,12 +311,32 @@ class BotSupplyContract(unittest.TestCase):
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1452000}], "capacities": {"2": 24}}
         shops = {1: {"npc": "shop", "items": {2000002, 2000006, 2060000}}}
         facts = {
-            2000002: {"item_id": 2000002, "name": "hp", "stack_max": 100, "info": {}, "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0}},
-            2000006: {"item_id": 2000006, "name": "mp", "stack_max": 100, "info": {}, "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0}},
-            2060000: {"item_id": 2060000, "name": "arrow", "stack_max": 100, "stack_max_explicit": False, "info": {}, "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0}},
+            2000002: {
+                "item_id": 2000002,
+                "name": "hp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2000006: {
+                "item_id": 2000006,
+                "name": "mp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0},
+            },
+            2060000: {
+                "item_id": 2060000,
+                "name": "arrow",
+                "stack_max": 100,
+                "stack_max_explicit": False,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
         }
-        with patch.object(bot_supply, "POTION_SHOPS", shops), patch.object(
-            bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]
+        with (
+            patch.object(bot_supply, "POTION_SHOPS", shops),
+            patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             with self.assertRaisesRegex(SystemExit, "显式提供"):
                 bot_supply.nearest_potion_shop("dev/test", character, inventory)
@@ -251,12 +346,31 @@ class BotSupplyContract(unittest.TestCase):
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
         shops = {1: {"npc": "shop", "items": {1, 2, 3}}}
         facts = {
-            1: {"item_id": 1, "name": "low", "stack_max": 100, "info": {}, "recovery": {"hp": 250, "mp": 0, "hpR": 0, "mpR": 0}},
-            2: {"item_id": 2, "name": "exact", "stack_max": 100, "info": {}, "recovery": {"hp": 0, "mp": 0, "hpR": 50, "mpR": 0}},
-            3: {"item_id": 3, "name": "mp", "stack_max": 100, "info": {}, "recovery": {"hp": 0, "mp": 150, "hpR": 0, "mpR": 0}},
+            1: {
+                "item_id": 1,
+                "name": "low",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 250, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2: {
+                "item_id": 2,
+                "name": "exact",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 50, "mpR": 0},
+            },
+            3: {
+                "item_id": 3,
+                "name": "mp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 150, "hpR": 0, "mpR": 0},
+            },
         }
-        with patch.object(bot_supply, "POTION_SHOPS", shops), patch.object(
-            bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]
+        with (
+            patch.object(bot_supply, "POTION_SHOPS", shops),
+            patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             _, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
         self.assertEqual(2, shop["selected"]["hp"]["item_id"])
@@ -264,13 +378,18 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_dry_run_does_not_touch_client(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 2, "shop": "shop",
+            "map_id": 1,
+            "shop_map": 2,
+            "shop": "shop",
             "gaps": {"2000002": 10, "2000006": 5},
-            "roles": {}, "items": {},
+            "roles": {},
+            "items": {},
         }
-        with patch.object(bot_supply, "supply_plan", return_value=plan), patch.object(
-            bot_supply, "junk_list", return_value=[]
-        ), patch.object(bot_supply, "open_shop") as opened:
+        with (
+            patch.object(bot_supply, "supply_plan", return_value=plan),
+            patch.object(bot_supply, "junk_list", return_value=[]),
+            patch.object(bot_supply, "open_shop") as opened,
+        ):
             report = bot_supply.restock("live/hero", dry_run=True)
         self.assertTrue(report["dry_run"])
         self.assertEqual(2, report["shop_map"])
@@ -309,16 +428,22 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_zero_allocation_still_syncs_selected_items(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2000002": 10, "2000006": 10},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2000002": 10, "2000006": 10},
             "roles": {"hp": {"item_id": 2000002}, "mp": {"item_id": 2000006}},
             "items": {2000002: {"stack_max": 100}, 2000006: {"stack_max": 100}},
-            "complete": False, "safe_to_resume": True,
+            "complete": False,
+            "safe_to_resume": True,
         }
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
-        shop = {"buy_items": [
-            {"item_id": 2000002, "unit_price": 10, "bundle_quantity": 1},
-            {"item_id": 2000006, "unit_price": 10, "bundle_quantity": 1},
-        ]}
+        shop = {
+            "buy_items": [
+                {"item_id": 2000002, "unit_price": 10, "bundle_quantity": 1},
+                {"item_id": 2000006, "unit_price": 10, "bundle_quantity": 1},
+            ]
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
@@ -326,7 +451,8 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "supply_plan", return_value=plan),
                 patch.object(bot_supply, "junk_list", return_value=[]),
-                patch.object(bot_supply, "open_shop"), patch.object(bot_supply, "close_shop"),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
                 patch.object(bot_supply, "read_shop", return_value=shop),
                 patch.object(bot_supply, "read_character", return_value={"mesos": 0}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
@@ -340,22 +466,35 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_applies_proportional_partial_purchase(self) -> None:
         before = {
-            "map_id": 1, "shop_map": 1, "shop": "shop",
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
             "gaps": {"2000002": 100, "2000006": 100, "2060000": 2000},
             "roles": {
-                "hp": {"item_id": 2000002}, "mp": {"item_id": 2000006}, "ammo": {"item_id": 2060000},
+                "hp": {"item_id": 2000002},
+                "mp": {"item_id": 2000006},
+                "ammo": {"item_id": 2060000},
             },
             "items": {
-                2000002: {"stack_max": 100}, 2000006: {"stack_max": 100}, 2060000: {"stack_max": 2000},
+                2000002: {"stack_max": 100},
+                2000006: {"stack_max": 100},
+                2060000: {"stack_max": 2000},
             },
         }
-        after = {**before, "complete": False, "safe_to_resume": True, "gaps": {"2000002": 50, "2000006": 50, "2060000": 1000}}
+        after = {
+            **before,
+            "complete": False,
+            "safe_to_resume": True,
+            "gaps": {"2000002": 50, "2000006": 50, "2060000": 1000},
+        }
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
-        shop = {"buy_items": [
-            {"item_id": 2000002, "unit_price": 1, "bundle_quantity": 1},
-            {"item_id": 2000006, "unit_price": 1, "bundle_quantity": 1},
-            {"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1},
-        ]}
+        shop = {
+            "buy_items": [
+                {"item_id": 2000002, "unit_price": 1, "bundle_quantity": 1},
+                {"item_id": 2000006, "unit_price": 1, "bundle_quantity": 1},
+                {"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1},
+            ]
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
@@ -369,10 +508,17 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_character", return_value={"mesos": 5000}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
                 patch.object(bot_supply, "sync_supply_configs") as sync,
-                patch.object(bot_supply, "buy", side_effect=lambda _, item_id, count: {
-                    "completed": True, "quantity_before": 0, "quantity_after": count,
-                    "mesos_before": 5000, "mesos_after": 5000 - count,
-                }) as buy,
+                patch.object(
+                    bot_supply,
+                    "buy",
+                    side_effect=lambda _, item_id, count: {
+                        "completed": True,
+                        "quantity_before": 0,
+                        "quantity_after": count,
+                        "mesos_before": 5000,
+                        "mesos_after": 5000 - count,
+                    },
+                ) as buy,
             ):
                 report = bot_supply.restock("dev/test", False, max_cost=1100, max_count=1100)
         self.assertEqual([50, 50, 1000], [call.args[2] for call in buy.call_args_list])
@@ -381,8 +527,12 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_splits_large_confirmed_purchase(self) -> None:
         before = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2060000": 2500},
-            "roles": {"ammo": {"item_id": 2060000}}, "items": {2060000: {"stack_max": 2000}},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2060000": 2500},
+            "roles": {"ammo": {"item_id": 2060000}},
+            "items": {2060000: {"stack_max": 2000}},
         }
         after = {**before, "complete": True, "safe_to_resume": True, "gaps": {"2060000": 0}}
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
@@ -393,15 +543,27 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "supply_plan", side_effect=[before, after]),
                 patch.object(bot_supply, "junk_list", return_value=[]),
-                patch.object(bot_supply, "open_shop"), patch.object(bot_supply, "close_shop"),
-                patch.object(bot_supply, "read_shop", return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]}),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]},
+                ),
                 patch.object(bot_supply, "read_character", return_value={"mesos": 5000}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
                 patch.object(bot_supply, "sync_supply_configs"),
-                patch.object(bot_supply, "buy", side_effect=lambda _, item_id, count: {
-                    "completed": True, "quantity_before": 0, "quantity_after": count,
-                    "mesos_before": 5000, "mesos_after": 5000 - count,
-                }) as buy,
+                patch.object(
+                    bot_supply,
+                    "buy",
+                    side_effect=lambda _, item_id, count: {
+                        "completed": True,
+                        "quantity_before": 0,
+                        "quantity_after": count,
+                        "mesos_before": 5000,
+                        "mesos_after": 5000 - count,
+                    },
+                ) as buy,
             ):
                 report = bot_supply.restock("dev/test", False)
         self.assertEqual([1000, 1000, 500], [call.args[2] for call in buy.call_args_list])
@@ -409,13 +571,21 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_error_reports_prior_confirmed_chunks(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2060000": 1500},
-            "roles": {"ammo": {"item_id": 2060000}}, "items": {2060000: {"stack_max": 2000}},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2060000": 1500},
+            "roles": {"ammo": {"item_id": 2060000}},
+            "items": {2060000: {"stack_max": 2000}},
         }
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
         confirmed = {
-            "completed": True, "count": 1000, "quantity_before": 0, "quantity_after": 1000,
-            "mesos_before": 5000, "mesos_after": 4000,
+            "completed": True,
+            "count": 1000,
+            "quantity_before": 0,
+            "quantity_after": 1000,
+            "mesos_before": 5000,
+            "mesos_after": 4000,
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -426,7 +596,11 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "junk_list", return_value=[]),
                 patch.object(bot_supply, "open_shop"),
                 patch.object(bot_supply, "close_shop", side_effect=SystemExit("close failed")) as close,
-                patch.object(bot_supply, "read_shop", return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]}),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]},
+                ),
                 patch.object(bot_supply, "read_character", return_value={"mesos": 5000}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
                 patch.object(bot_supply, "buy", side_effect=[confirmed, {"completed": False}]),
@@ -441,9 +615,14 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_already_complete_syncs_without_opening_shop(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {},
-            "roles": {"hp": {"item_id": 2000002}}, "items": {2000002: {"low": 100}},
-            "complete": True, "safe_to_resume": True,
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {},
+            "roles": {"hp": {"item_id": 2000002}},
+            "items": {2000002: {"low": 100}},
+            "complete": True,
+            "safe_to_resume": True,
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -462,8 +641,12 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_rejects_unknown_mesos_before_buying(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2000002": 2},
-            "roles": {"hp": {"item_id": 2000002}}, "items": {2000002: {"stack_max": 100}},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2000002": 2},
+            "roles": {"hp": {"item_id": 2000002}},
+            "items": {2000002: {"stack_max": 100}},
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -472,8 +655,13 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "supply_plan", return_value=plan),
                 patch.object(bot_supply, "junk_list", return_value=[]),
-                patch.object(bot_supply, "open_shop"), patch.object(bot_supply, "close_shop"),
-                patch.object(bot_supply, "read_shop", return_value={"buy_items": [{"item_id": 2000002, "unit_price": 10, "bundle_quantity": 1}]}),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2000002, "unit_price": 10, "bundle_quantity": 1}]},
+                ),
                 patch.object(bot_supply, "read_character", return_value={"mesos": None}),
                 patch.object(bot_supply, "buy") as buy,
             ):
@@ -484,7 +672,9 @@ class BotSupplyContract(unittest.TestCase):
     def test_sync_supply_configs_preserves_other_bot_settings(self) -> None:
         plan = {
             "roles": {
-                "hp": {"item_id": 2000002}, "mp": {"item_id": 2000006}, "ammo": {"item_id": 2061000},
+                "hp": {"item_id": 2000002},
+                "mp": {"item_id": 2000006},
+                "ammo": {"item_id": 2061000},
             },
             "items": {2000002: {"low": 100}, 2000006: {"low": 100}, 2061000: {"low": 2000}},
         }
@@ -723,8 +913,19 @@ class BotSupplyContract(unittest.TestCase):
             (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1], "allowed_legs": []}))
             (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             events = [
-                {"type": "supply/low", "data": {"session_id": "session1", "reason": "low", "map_id": 1, "items": [{"item_id": 2000000, "threshold": 5}]}},
-                {"type": "supply/retreat", "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1}},
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "map_id": 1,
+                        "items": [{"item_id": 2000000, "threshold": 5}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
             ]
             (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
             status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
@@ -799,8 +1000,12 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_unconfirmed_purchase_stops_and_closes_shop(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2060000": 3},
-            "roles": {"ammo": {"item_id": 2060000}}, "items": {2060000: {"stack_max": 2000}},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2060000": 3},
+            "roles": {"ammo": {"item_id": 2060000}},
+            "items": {2060000: {"stack_max": 2000}},
         }
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
         with tempfile.TemporaryDirectory() as directory:
@@ -814,7 +1019,11 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "close_shop") as close,
                 patch.object(bot_supply, "read_character", return_value={"mesos": 10}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
-                patch.object(bot_supply, "read_shop", return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]}),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]},
+                ),
                 patch.object(bot_supply, "buy", return_value={"completed": False}),
             ):
                 with self.assertRaisesRegex(SystemExit, "购买结果未确认"):
@@ -823,8 +1032,12 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_keeps_confirmed_partial_inventory(self) -> None:
         before = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "gaps": {"2060000": 3},
-            "roles": {"ammo": {"item_id": 2060000}}, "items": {2060000: {"stack_max": 2000}},
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "gaps": {"2060000": 3},
+            "roles": {"ammo": {"item_id": 2060000}},
+            "items": {2060000: {"stack_max": 2000}},
         }
         after = {**before, "complete": False, "safe_to_resume": False, "gaps": {"2060000": 2}}
         inventory = {"items": [], "equipped": [], "capacities": {"2": 24}}
@@ -835,15 +1048,27 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "supply_plan", side_effect=[before, after]),
                 patch.object(bot_supply, "junk_list", return_value=[]),
-                patch.object(bot_supply, "open_shop"), patch.object(bot_supply, "close_shop"),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
                 patch.object(bot_supply, "read_character", return_value={"mesos": 1}),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
-                patch.object(bot_supply, "read_shop", return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]}),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2060000, "unit_price": 1, "bundle_quantity": 1}]},
+                ),
                 patch.object(bot_supply, "sync_supply_configs") as sync,
-                patch.object(bot_supply, "buy", return_value={
-                    "completed": True, "quantity_before": 0, "quantity_after": 1,
-                    "mesos_before": 1, "mesos_after": 0,
-                }),
+                patch.object(
+                    bot_supply,
+                    "buy",
+                    return_value={
+                        "completed": True,
+                        "quantity_before": 0,
+                        "quantity_after": 1,
+                        "mesos_before": 1,
+                        "mesos_after": 0,
+                    },
+                ),
             ):
                 report = bot_supply.restock("dev/test", False)
         self.assertEqual("partial_unsafe", report["status"])
