@@ -571,6 +571,23 @@ assert(terrain.platform_at(map10000,world.character.x,world.character.y,20)==hor
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "complete a horizontal jump only after landing on its target platform")
 
+-- Captured town failures: grounded on the requested platform despite drifting
+-- 37/38px from the steering point. The platform, not proximity, proves landing.
+for _,case in ipairs({{4695,4665,4628,-56},{3345,3315,3277,183}}) do
+    local source_x,destination,landing,y=table.unpack(case)
+    local fixture_graph=assert(terrain.build(dofile("bot/test/fixtures/map_100000000.lua").navigation))
+    local from,to = source_x==4695 and 23 or 15, source_x==4695 and 25 or 12
+    assert(terrain.platform_at(fixture_graph,landing,y,20)==to, "observed landing belongs to the captured platform")
+    mover=move.new(fixture_graph)
+    begin({kind="horizontal_jump",from=from,to=to,x=source_x,destination=destination,rise=-60})
+    world.character={x=source_x,y=y-60,on_ground=true};ctx.tick.time=0
+    assert(step(mover,ctx,world)=="running")
+    world.character={x=destination,y=y-10,on_ground=false};ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running", "airborne is not success")
+    world.character={x=landing,y=y,on_ground=true};ctx.tick.time=.5
+    assert(step(mover,ctx,world)=="done", "grounded on target despite steering point drift")
+end
+
 local wrong_landing_graph = {platforms={
     {left=0,right=20,segments={0,20,100,100}},
     {left=40,right=70,segments={40,70,90,90}},

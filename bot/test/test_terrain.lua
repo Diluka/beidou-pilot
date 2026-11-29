@@ -10,6 +10,14 @@ end
 local route69 = assert(terrain.plan(route_map, 69, 33, {speed=125, max_jump_height=77.00625}))
 assert(route69[1].kind == "jumpup" and route69[1].from == 69 and route69[1].to == 67
     and route69[1].x == -3285 and route69[1].destination == -3269)
+-- Read-only GUI captures contain only navigation and scene identity. Check that
+-- each requested travel map is accepted by the production planner.
+for _,map_id in ipairs({100000000,100000100,100010000,104040001}) do
+    local fixture=dofile("bot/test/fixtures/map_"..map_id..".lua")
+    assert(fixture.map_id==map_id)
+    local captured=assert(terrain.build(fixture.navigation))
+    assert(#captured.platforms>0 and terrain.plan(captured,1,1))
+end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))

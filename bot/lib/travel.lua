@@ -28,6 +28,7 @@ function M.stop(s, context)
     context.game.player.stop()
     s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
     s.rope_portal, s.rope_portal_armed = nil, nil
+    s.edge_retries, s.edge_retry_wait = nil, nil
 end
 
 -- Route state is owned by the caller and persists across ticks.
@@ -64,6 +65,7 @@ function M.step(s, context, world)
             s.index, s.retries, s.started = s.index + 1, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
+            s.edge_retries, s.edge_retry_wait = nil, nil
             return "running", nil, event
         end
         return fail("unexpected_map")
@@ -93,6 +95,7 @@ function M.step(s, context, world)
         return "running"
     end
     if s.generation and s.generation ~= world.scene_generation then
+        s.edge_retries, s.edge_retry_wait = nil, nil
         s.graph, s.mover, s.path, s.blocked = nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
     end
@@ -114,7 +117,24 @@ function M.step(s, context, world)
             s.rope_portal_armed = true
         end
         local status, reason = move.step(s.mover, context, world)
-        if status == "failed" then return fail(reason or "move_failed") end
+        if status == "failed" then
+            if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress")
+                and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop")
+                and type(edge.from) == "number" and type(edge.to) == "number"
+                and (s.edge_retries or 0) < 2 then
+                p.stop()
+                s.blocked = s.blocked or {}
+                local key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
+                if s.blocked[key] then return fail(reason) end
+                s.blocked[key] = true
+                s.edge_retries = (s.edge_retries or 0) + 1
+                s.path, s.edge_retry_wait = nil, now
+                context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
+                return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
+                    edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
+            end
+            return fail(reason or "move_failed")
+        end
         if status == "done" then
             s.path = nil
             if s.rope_portal then
@@ -130,7 +150,17 @@ function M.step(s, context, world)
         return "running"
     end
     local c = world.character
-    local platform = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
+    local retry_platform
+    if s.edge_retry_wait then
+        p.stop()
+        local landed = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
+        if not landed then
+            if now - s.edge_retry_wait >= 3 then return fail("replan_landing_unconfirmed") end
+            return "running"
+        end
+        s.edge_retry_wait, retry_platform = nil, landed
+    end
+    local platform = retry_platform or terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
     local target = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height)
     if not target then
         local matched
