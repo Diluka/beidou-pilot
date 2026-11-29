@@ -154,6 +154,24 @@ game = ctx.game
 local main_file = assert(io.open("bot/main.lua"))
 local tick = assert(load(main_file:read("*a") .. "\nreturn main", "bot/main.lua"))()
 main_file:close()
+-- Summon travel failure survives the transition to idle and reaches the mode event.
+local travel_module = require("lib.travel")
+local old_travel_step, old_travel_stop = travel_module.step, travel_module.stop
+travel_module.step = function() return "failed", "downjump_unavailable" end
+travel_module.stop = function() end
+ctx.state = {bot={mode="travel",target="12",config={metrics_enabled=0}},travel={}}
+ctx.game.player.stop=function() end
+events = {}
+tick(ctx)
+assert(ctx.state.bot.mode=="idle" and ctx.state.bot.last_error=="summon_downjump_unavailable",
+    "summon failure survives idle transition")
+local found_failure=false
+for _,ev in ipairs(events) do
+    if ev.kind=="mode" and ev.data.reason=="summon_downjump_unavailable" then found_failure=true end
+end
+assert(found_failure, "mode event reports summon failure")
+travel_module.step,travel_module.stop=old_travel_step,old_travel_stop
+ctx.state = {bot={mode="follow",target="12",config={metrics_enabled=0}}}
 events = {}
 for now = 0, 31 do
     ctx.tick.time = now

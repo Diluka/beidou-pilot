@@ -325,9 +325,9 @@ local function main(context)
             travel.stop(memory.travel, context)
             memory.travel = nil
             local error_reason = tostring(reason or "travel_failed")
-            bot.last_error = "summon_" .. error_reason
             local previous = bot.mode
-            state_module.transition(bot, "idle", bot.last_error)
+            state_module.transition(bot, "idle", "summon_" .. error_reason)
+            bot.last_error = "summon_" .. error_reason
             io_module.event(context, "mode", {from = previous, mode = "idle", reason = bot.last_error})
             local result_file = io.open((memory.bot_root or "/work/bot") .. "/summon-result.txt", "w")
             if result_file then result_file:write(error_reason); result_file:close() end
