@@ -399,11 +399,23 @@ class QuestSupervisor:
         if not self._released(final):
             raise SupervisorError("Lua 输入释放状态无法确认，已停下。", uncertain=True)
 
-    def _run_script(self, request: QuestRequest, script: str, seconds: int, step: str) -> tuple[JsonObject, str | None]:
+    def _run_script(
+        self, request: QuestRequest, script: str, seconds: int, step: str, *, budget_ms: int = 100
+    ) -> tuple[JsonObject, str | None]:
         self._ensure_lua_released(request, step + ":preflight")
         self._write_fence(request, "processing", step=step + ":dispatch")
         response = self._call(
-            ["script", "run", script, "--package-root", "/work/scripts/bot", "--seconds", str(seconds)],
+            [
+                "script",
+                "run",
+                script,
+                "--package-root",
+                "/work/scripts/bot",
+                "--seconds",
+                str(seconds),
+                "--budget-ms",
+                str(budget_ms),
+            ],
             seconds + 20,
         )
         if response.get("ok") is True:
@@ -466,7 +478,7 @@ class QuestSupervisor:
         self._ensure_lua_released(request, step + ":route-preflight")
         route = self._data(["world-map", "route", str(start), str(goal)], 20)
         self._write_route(start, goal, route)
-        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel")
+        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=300)
         if failure is not None:
             raise SupervisorError("导航脚本失败，已停下：" + failure)
         try:

@@ -280,12 +280,14 @@ class QuestSupervisorContract(unittest.TestCase):
         travel_index = next(
             index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
         )
+        travel_call = fake.calls[travel_index]
         hunt_index = next(
             index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_hunt.lua"]
         )
         self.assertLess(cancel_index, route_index)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
+        self.assertIn(["--budget-ms", "300"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(102050000, route["goal"])
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\n", quest_conf)
         self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
