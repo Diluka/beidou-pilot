@@ -1,8 +1,9 @@
 local template_data = require("skill_templates")
 local M = {}
 
-local function disposition(status, reason, block)
-    return {status = status, reason = reason, block_dynamic = block == true}
+local function disposition(status, reason, block, action_owned)
+    return {status = status, reason = reason, block_dynamic = block == true,
+        action_owned = action_owned == true}
 end
 
 local function skill_facts(skills, skill_id)
@@ -239,7 +240,7 @@ function M.step(ctx, world)
                             }
                             if ok then
                                 memory.pending = pending
-                                return disposition("claiming", reason or "skill_up_requested", true)
+                                return disposition("claiming", reason or "skill_up_requested", true, true)
                             end
                             if tostring(reason):find("unknown", 1, true)
                                 or tostring(reason):find("confirmation_pending", 1, true) then

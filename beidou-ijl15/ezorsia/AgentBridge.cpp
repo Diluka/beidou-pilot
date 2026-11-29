@@ -13,6 +13,8 @@
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
+#include "NativeEquipment.h"
+#include "NativeEquipAction.h"
 #include "NativeObservation.h"
 #include "NativeMotion.h"
 #include "NativeDeath.h"
@@ -88,6 +90,9 @@ BeiDouBridge::NativeSkillUp::PendingFence nativeSkillUpActionPending;
 BeiDouBridge::NativeSkillUp::Request nativeSkillUpActionAdmission;
 std::uint64_t nativeSkillUpActionSequence = 0;
 bool nativeSkillUpActionInvoked = false;
+BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
+std::uint64_t nativeEquipSequence = 0;
+bool nativeEquipInvoked = false;
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput.action};
 bool scriptCommand = false;
 bool stopCommand = false;
@@ -195,7 +200,7 @@ public:
                || (kind == MapleControl::ActionKind::AutoAp
                    && tickInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
-               || kind == MapleControl::ActionKind::SkillUp;
+               || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -217,6 +222,8 @@ public:
                 BeiDouBridge::NativeAutoApTransaction::ReportedDispatched(result.dispatched, nativeAutoApConfirmed);
         if (tickInput.Intent().kind == MapleControl::ActionKind::SkillUp)
             result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
+        if (tickInput.Intent().kind == MapleControl::ActionKind::Equip)
+            result.dispatched = result.dispatched && nativeEquipInvoked;
         return result;
     }
 
@@ -265,6 +272,23 @@ using NativeShopSend = void(__fastcall*)(void*, void*, NativeShopPacket*);
 using NativeShopBuildSellItems = void(__thiscall*)(void*, int, void*);
 const auto nativeShopSend = reinterpret_cast<NativeShopSend>(0x0049637B);
 const auto nativeShopBuildSellItems = reinterpret_cast<NativeShopBuildSellItems>(0x007543F5);
+
+const char* NativeEquipFingerprintMismatch() {
+    const std::array<unsigned char, 18> callSite{
+        {0x8b, 0x4d, 0xbc, 0x6a, 0xff, 0xff, 0x75, 0xd8, 0xff, 0x75, 0x08, 0x6a, 0x01, 0xe8, 0x81, 0x64, 0x51, 0x00}};
+    const std::array<unsigned char, 18> entry{
+        {0xb8, 0x94, 0x9b, 0xae, 0x00, 0xe8, 0x84, 0x7b, 0x05, 0x00, 0x83, 0xec, 0x14, 0x56, 0x57, 0x8b, 0xf9, 0x8b}};
+    const std::array<unsigned char, 12> gate{{0x55, 0x8b, 0xec, 0xa1, 0x98, 0xbf, 0xbe, 0x00, 0x33, 0xc9, 0x3b, 0xc1}};
+    std::array<unsigned char, 18> actual{};
+    if (!ReadAt(0x004F2B77, actual)) return "equip_call_fingerprint_unavailable";
+    if (actual != callSite) return "equip_call_fingerprint_changed";
+    if (!ReadAt(0x00A0900A, actual)) return "equip_send_fingerprint_unavailable";
+    if (actual != entry) return "equip_send_fingerprint_changed";
+    std::array<unsigned char, 12> gateActual{};
+    if (!ReadAt(0x004F5697, gateActual)) return "equip_gate_fingerprint_unavailable";
+    if (gateActual != gate) return "equip_gate_fingerprint_changed";
+    return nullptr;
+}
 
 const char* NativeShopFingerprintMismatch() {
     // SelectCharMacFix intentionally detours SendPacket during bridge startup.
@@ -715,6 +739,64 @@ bool SecureInteger(std::uintptr_t address, std::uint32_t& value) {
     const std::uint32_t checksum = data[1] + ((mixed >> 5) | (mixed << 27));
     value = data[0] ^ ((data[1] << 5) | (data[1] >> 27));
     return checksum == data[2];
+}
+
+bool ValidateNativeEquip(const BeiDouBridge::NativeEquipAction::Admission& admission, std::uint32_t& context,
+                         const char*& reason) {
+    const auto& source = admission.source;
+    std::uint32_t character = 0, array = 0, count = 0, item = 0, table = 0, identifier = 0;
+    if (source.instance != instanceId || source.run != runId || source.character != previousState.character.id
+        || source.scene != sceneGeneration || source.inventoryType != 1 || source.slot <= 0
+        || !ReadAt(0x00BE7918, context) || context == 0 || !ReadAt(context + 0x20B8, character) || character == 0
+        || character != currentNative.stats || !ReadAt(character, identifier) || identifier != source.character) {
+        reason = "equip_identity_changed";
+        return false;
+    }
+    if (!ReadAt(character + 0x44B, array) || array == 0 || !ReadAt(array - 4, count) || count == 0 || count > 257
+        || static_cast<std::uint32_t>(source.slot) >= count || !ReadAt(array + source.slot * 8 + 4, item)
+        || item != source.object || !ReadAt(item, table) || table != BeiDouBridge::NativeEquipment::Vtable
+        || !SecureValue(item + 0x0C, identifier) || identifier == 0) {
+        reason = "equip_source_changed";
+        return false;
+    }
+    BeiDouBridge::NativeEquipment::Instance instance;
+    const auto read = [](std::uintptr_t address, void* output, std::size_t size) {
+        SIZE_T copied = 0;
+        return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), output, size, &copied)
+               && copied == size;
+    };
+    if (!BeiDouBridge::NativeEquipment::Capture(item, identifier, read, instance)
+        || BeiDouBridge::NativeEquipment::Fingerprint(instance) != source.fingerprint || !instance.Ordinary()) {
+        reason = "equip_instance_changed";
+        return false;
+    }
+    unsigned char gender = 0;
+    if (!ReadAt(character + 0x11, gender) || gender > 1) {
+        reason = "equip_character_unavailable";
+        return false;
+    }
+    const auto accepts = reinterpret_cast<int(__cdecl*)(int, int, int)>(0x00460358);
+    int compatible = 0;
+    std::int32_t unique = 0;
+    for (int body = 1; body <= 51; ++body)
+        if (accepts(identifier, body, gender)) {
+            ++compatible;
+            unique = -body;
+        }
+    if (compatible != 1 || unique != admission.destination) {
+        reason = compatible == 0 ? "equip_destination_incompatible" : "equip_destination_ambiguous";
+        return false;
+    }
+    std::uint32_t verifyArray = 0, verifyItem = 0, verifyTable = 0, verifyIdentifier = 0, verifyContext = 0,
+                  verifyCharacter = 0;
+    if (!ReadAt(0x00BE7918, verifyContext) || verifyContext != context || !ReadAt(context + 0x20B8, verifyCharacter)
+        || verifyCharacter != character || !ReadAt(character + 0x44B, verifyArray) || verifyArray != array
+        || !ReadAt(array + source.slot * 8 + 4, verifyItem) || verifyItem != item || !ReadAt(item, verifyTable)
+        || verifyTable != table || !SecureValue(item + 0x0C, verifyIdentifier) || verifyIdentifier != identifier) {
+        reason = "equip_source_changed";
+        return false;
+    }
+    return true;
 }
 
 bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
@@ -1203,10 +1285,12 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
     }
     if (BeiDouBridge::NativeTickInput::SameIntent(tickInput.Intent(), request)) {
         if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
+             || request.kind == MapleControl::ActionKind::Equip
              || request.kind == MapleControl::ActionKind::ReturnScroll)
             && tickInput.Intent().sessionId != request.sessionId) {
             error = request.kind == MapleControl::ActionKind::AutoAp    ? "auto_ap_input_busy"
                     : request.kind == MapleControl::ActionKind::SkillUp ? "skill_up_input_busy"
+                    : request.kind == MapleControl::ActionKind::Equip   ? "equip_input_busy"
                                                                         : "return_scroll_input_busy";
             return false;
         }
@@ -1270,6 +1354,32 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         nativeSkillUpActionAdmission.remaining = 1;
         nativeSkillUpActionAdmission.deadlineMs = UnixMilliseconds() + 5000;
         nativeSkillUpActionInvoked = false;
+        return true;
+    }
+    if (request.kind == MapleControl::ActionKind::Equip) {
+        BeiDouBridge::NativeEquipAction::Reference source;
+        if (!BeiDouBridge::NativeEquipAction::ParseReference(request.equipmentReference, source)
+            || source.instance != instanceId || source.run != runId || source.inventoryType != 1 || source.slot <= 0
+            || request.equipmentDestination > -1 || request.equipmentDestination < -51) {
+            error = "equip_reference_invalid";
+            return false;
+        }
+        if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
+            || previousState.character.values[6] <= 0 || source.character != previousState.character.id
+            || source.scene != sceneGeneration) {
+            error = "equip_identity_changed";
+            return false;
+        }
+        if (CaptureNativeAction(currentNative.user).idle != MapleControl::Fact::True) {
+            error = "equip_native_action_busy";
+            return false;
+        }
+        if (!tickInput.SetIntent(request, currentNative.user)) {
+            error = "equip_input_busy";
+            return false;
+        }
+        nativeEquipAdmission = {source, request.equipmentDestination, ++nativeEquipSequence, UnixMilliseconds() + 5000};
+        nativeEquipInvoked = false;
         return true;
     }
     if (request.kind == MapleControl::ActionKind::Revive) {
@@ -1771,6 +1881,45 @@ bool DeliverTickInput() {
         tickInput.result.effect = nativeSkillUpActionInvoked ? "unknown" : "rejected";
         if (sequence != frame || revision != tickInput.IntentRevision()) return false;
     }
+    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Equip && !tickInput.movement.Active()
+        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
+        tickInput.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
+        nativeEquipInvoked = false;
+        const char* reason = "equip_state_unavailable";
+        std::uint32_t context = 0;
+        if (UnixMilliseconds() >= nativeEquipAdmission.deadlineMs)
+            reason = "equip_request_expired";
+        else if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
+                 || previousState.character.values[6] <= 0)
+            reason = "equip_state_unavailable";
+        else if (CaptureNativeAction(currentNative.user).idle != MapleControl::Fact::True)
+            reason = "equip_native_action_busy";
+        else {
+            const auto executable = NativeAutoApExecutableMatches();
+            if (executable != NativeAutoApHash::Match)
+                reason = executable == NativeAutoApHash::Mismatch ? "equip_executable_changed"
+                                                                  : "equip_executable_unavailable";
+            else if (const auto mismatch = NativeEquipFingerprintMismatch())
+                reason = mismatch;
+            else if (ValidateNativeEquip(nativeEquipAdmission, context, reason)) {
+                // V17 0x4F5697 ends in ret 4: this is a callee-clean one-argument gate.
+                const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
+                if (!gate(1))
+                    reason = "equip_native_gate_closed";
+                else {
+                    using NativeMoveItem = void(__thiscall*)(void*, int, int, int, int);
+                    reinterpret_cast<NativeMoveItem>(0x00A0900A)(reinterpret_cast<void*>(context), 1,
+                                                                 nativeEquipAdmission.source.slot,
+                                                                 nativeEquipAdmission.destination, -1);
+                    nativeEquipInvoked = true;
+                    reason = "equip_request_dispatched";
+                }
+            }
+        }
+        tickInput.result.reason = reason;
+        tickInput.result.effect = nativeEquipInvoked ? "unknown" : "rejected";
+        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
+    }
     if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive
         && !tickInput.action.TransitionsPending()) {
         std::uint32_t window = 0;
@@ -2169,8 +2318,9 @@ void Tick() {
     previousState = std::move(state);
     currentState = &previousState;
     haveScene = true;
-    NativeObservation::BindEquipmentContext(instanceId, previousState.characterKnown ? previousState.character.id : 0,
-                                            sceneGeneration);
+    NativeObservation::BindEquipmentContext(instanceId, runId,
+                                            previousState.characterKnown ? previousState.character.id : 0,
+                                            sceneGeneration, sceneDataRoot);
 
     const bool ready = previousState.ready;
     // CallUpdate may return without advancing its 30ms character step. Confirm the actual consumer.

@@ -30,7 +30,7 @@ class GuiMotionContract(unittest.TestCase):
         subprocess.run(
             [
                 "g++",
-                "-std=c++14",
+                "-std=c++17",
                 "-O0",
                 "-Wall",
                 "-Wextra",
@@ -155,7 +155,7 @@ class GuiMotionContract(unittest.TestCase):
         subprocess.run(
             [
                 "g++",
-                "-std=c++14",
+                "-std=c++17",
                 f"-I{root / 'shared/lua-runtime'}",
                 str(root / "shared/lua-runtime/Observation.cpp"),
                 str(source),

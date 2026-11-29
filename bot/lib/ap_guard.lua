@@ -97,7 +97,8 @@ function M.step(ctx, world)
         scene_generation = world.scene_generation,
         requested_at = now,
     }
-    return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested"}
+    return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested",
+        action_owned = true}
 end
 
 return M

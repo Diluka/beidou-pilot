@@ -19,6 +19,7 @@
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
+| `lib.equipment` | `step(ctx, world)`、`state(store)`、`approve(store, fingerprint)`、`approved_items(store)`、`mark_sold(store, fingerprint)` |
 | `lib.ap_guard` | `step(ctx, world)` |
 | `lib.skill_allocator` | `step(ctx, world)` |
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
@@ -29,17 +30,21 @@
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
 
-## 常驻调度、AP 与 SP
+## 常驻装备、AP 与 SP
 
-`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，AP 与 SP 守护在空闲态最多每 `1s` 进入一次；事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以生存或加点事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `sustain > AP > SP > dynamic mode`。
+`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `sustain > equipment > AP > SP > dynamic mode`；装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
 
-`lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills` 与 `skills_complete`。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop()` 释放动态移动与旧动作；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
+`lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
+
+战斗、动作忙、怪物观察未知时绝不换装。默认只在静态刷怪点和当前怪物都为空的城镇启用；野外（包括挂绳）必须先把经过真机验收的 `map_id` 写入 `resident_equipment_safe_maps`。白名单地图的平台由静态刷怪点与当前怪物的保守步行/向下掉落可达模型证明安全，失败时模块才接管动态层前往最近可达安全平台；绳上还必须有原生 `on_rope=true`、连续稳定且 200px 内无活动怪物。该模型不证明飞行、传送或远程攻击，因此这类地图不得加入白名单。`player.equip(object_ref, destination_slot)` 受理前先持久化事务 fence；确认同时要求目标负槽出现同一 fingerprint、引用作用域仍属于原事务，且提交源槽不再持有同一 `object_ref`。超时、转场或脚本重启后的未决 fence 进入 unknown 并禁止重放。持久化失败时不提交换装。
+
+`lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills`、`skills_complete`、`on_rope` 和怪物观察完整性。当前角色名望没有可信原生观察，`reqPOP>0` 的装备以 `pop_unknown` 保护，不自动换装。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop()` 释放动态移动与旧动作；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
 
 SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。转职只由游戏流程完成，守护观察到 job 变化后重新选择阶段；达到30／70／120级但 job 尚未变化时报告 `awaiting_job_advancement` 并停等。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
 
 `skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
-可用 `resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
+可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。装备模块不自动购买、不自动批准或出售待售项；加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 
@@ -157,6 +162,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
+| `resident_equipment_enabled` | `1` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
 | `skill_template` | `"auto"` |
@@ -196,9 +202,9 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
-拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；清单不能证明物品可安全出售，人工核对后以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项；装备实例属性不可读，不自动比较或淘汰。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
+拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；该外部清单不会自动采信常驻装备判断，人工核对后仍须以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项。常驻装备模块能读取实际实例属性，但只把已确认换下且被严格支配的旧实例写入 `/work/bot/memory.lua` 的 `approved=false` 待售清单，不自动批准或出售。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
 
-`/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`。mover 只在 follow/hunt 或 idle 确实需要避险移动、原地防御时按场景代次创建；空地图和已确认安全平台不创建 mover。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
+`/work/bot/state.json` 常规间隔约 1 秒更新，`resident` 字段给出当前常驻模块、状态和原因；装备/AP/SP 的 `fault` 或 `unknown` 变化同时写 `resident/fault` 或 `resident/unknown` 事件。Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`。mover 只在 follow/hunt、装备安全点迁移或 idle 确实需要避险移动、原地防御时按场景代次创建；空地图和已确认安全平台不创建 mover。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
 
 `tick/slow` 是状态发布间隔候选：两次成功发布的 `os.time()` 整数秒之差至少 3 时最多每 60 秒记录一次，包含 tick index、delta、动作类别和 `reason=unknown`。它使用系统墙钟且只有秒级精度，可能受调度、钟表调整或发布节流影响，不表示单次 tick 超时，也不区分 CPU 和 IO；Lua tick 上下文不暴露预算值，`budget_ms` 为 null。\n\n`state.json.session_id` 取自只读 `context.tick.script_id`，即当前 Runtime tick 会话 ID。
 
@@ -254,20 +260,19 @@ workbenches/workbench dev/NAME script run bot/travel.lua --seconds 240
 
 ## 持久化状态（memory）
 
-以下描述独立模块接口；当前 defaults 不含 `memory_enabled`，主包的持久化分支未启用，不应把模块能力当成已接线运行能力。
+常驻装备默认开启时，主包会加载 `/work/bot/memory.lua` 以持久化保护前沿和待售证明；这不会自动启用旧的 bot 模式/位置 `reconcile`，该行为仍须显式配置 `memory_enabled`。
 
-- 路径 `/work/bot/memory.lua`（可读 Lua 表，`schema = 1`），先写 `.tmp` 再 rename；Windows 覆盖回退时存在短暂缺失窗口，上限 64KB；
-- API：`lib.memory` 的 `load/save/get/set/unset/flush/clear/reconcile/repair_meta`；命名空间约定 `bot`（模式/目标/地图等）、`supply`（补给阶段/上次商店）、`quest`（任务进度缓存）；
-- 损坏文件自动改名为 `.bak` 并重置，不崩溃；`schema` 变化由 `repair_meta` 迁移；
-- **客户端状态是唯一权威**：启动时与运行中定期用 `character/scene/inventory/quests` 的实时观察调用 `reconcile(store, namespace, live)`，冲突字段一律覆盖为 live 值并记录修复项；调用方应发布 `memory/repair` 事件；
-- `flush` 节流 ≥1 秒；只缓存"客户端无法直接观察"的事实（巡逻进度、上次商店图、阶段），可观察事实每 tick 以 live 覆盖，禁止用旧缓存代替观察。
+- 文件是可读 Lua 表（根 `schema = 1`），先写 `.tmp` 再 rename；Windows 覆盖回退时存在短暂缺失窗口，上限 64KB；
+- API：`lib.memory` 的 `load/save/get/set/unset/flush/clear/reconcile/repair_meta`；损坏文件自动改名为 `.bak` 并重置，不崩溃；
+- **客户端实时观察是唯一权威**：装备模块每次只从当前完整 inventory 重建候选和保护关系。持久数据只保存当前无法直接观察的处理意图、规则版本、实例指纹和最近状态，不用旧槽位替代现场观察；
+- `memory_enabled` 仅控制旧 `bot` 命名空间的模式/位置 reconcile 与 `memory/repair` 事件；`resident_equipment_enabled=1` 足以加载装备持久化。
 
 ### 装备换装与待卖清单（equipment）
 
-- 命名空间 `equipment`：`equipped`（客户端权威快照）、`sell_list`（待卖清单，含 `approved`）、`candidates`；
-- 换装对账：客户端 `equipped` 变化时，被替换的旧装备自动加入 `sell_list`（`approved=false`，不自动卖），新增装备更新快照；
-- 独立调用 `reconcile` 时以提供的客户端 `inventory/equipped` 为准：清单/候选里已不存在的物品移除，仍存在的保留。只有调用方接线并成功保存 memory，清单才会持久化；当前主包的 memory 分支未启用。
-- 模块中的批准标记可由调用方以 `equipment.approve(store, item_id)` 设置；这不代表主包已接入自动清包或自动出售。
+- 命名空间 `equipment` 使用 `schema = 2`：`protected[fingerprint]` 保存未来可用、职业不符、多槽位或未知实例的保护原因；`sell_list` 保存带 `instance_fingerprint`、支配者指纹、规则版本和状态的待售证明；
+- 换装成功后只在新实例仍严格支配旧实例时加入 `sell_list`，初始始终 `approved=false`。物品短暂或永久不在当前背包只更新为 `missing`，不自行宣称已经售出；
+- `object_ref` 只用于同一运行/角色/场景内的原生事务；普通装备 `serial=0`，持久 fingerprint 只是完整内容证明，不是跨运行的物理唯一 ID。因此 Phase 1 生成的所有待售项都固定 `ambiguous=true`、`approved=false`，拒绝按 fingerprint 批准或售出；相同物品 ID 但属性不同的实例仍保持不同内容指纹；
+- `equipment.approve(store, fingerprint)`、`approved_items(store)` 和 `mark_sold(store, fingerprint)` 都按实例指纹操作。这些 API 不代表主包已接入自动清包或自动出售，商店前仍须重新观察和人工确认。
 
 ## 战斗模式（近战/远程/技能）
 
@@ -334,7 +339,7 @@ bot 主循环以 `@tick.budget_ms 200` 运行（默认 100ms）：GUI 宿主的�
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。常驻层用例另检查 scheduler 调用次数、`sustain > AP > SP > dynamic` 优先级、SP=0、转职、跨阶累计上限、unknown 防重发、四转未学／master 卡点跳过及无参数 AP 请求。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。常驻层用例另检查 scheduler 调用次数、`sustain > equipment > AP > SP > dynamic` 优先级、同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok

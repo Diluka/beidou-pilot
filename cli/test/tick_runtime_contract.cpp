@@ -259,7 +259,8 @@ public:
         // Clearing/replacing B removes it here; there is no history to replay.
         if (armed
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
-                || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::ReturnScroll)) {
+                || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::Equip
+                || desired.kind == ActionKind::ReturnScroll)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -1480,6 +1481,36 @@ end)lua"));
     Check(native.delivered.size() == 1, "clearing skill up must not replay it");
 }
 
+void EquipAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "equip", Source(R"lua(function main(c)
+  local p=c.game.player
+  if c.tick.index==1 then
+    local ok, reason=p.equip('eq1|instance|run|7|9|1|4|0123456789abcdef0123456789abcdef|1000', -5)
+    assert(ok and reason==nil)
+    local status=p.status(); assert(status.input_action=='equip' and #status.held==0)
+  elseif c.tick.index==2 then
+    local ok, reason=p.equip('eq1|instance|run|7|9|1|4|0123456789abcdef0123456789abcdef|1000', -5)
+    assert(ok and reason==nil)
+  else
+    p.stop()
+  end
+end)lua"));
+    Step(native, runtime);
+    Check(native.requests.size() == 1 && native.requests[0].kind == ActionKind::Equip
+              && native.requests[0].equipmentDestination == -5
+              && native.requests[0].equipmentReference
+                     == "eq1|instance|run|7|9|1|4|0123456789abcdef0123456789abcdef|1000",
+          "equip must bind the opaque reference and signed body slot");
+    Step(native, runtime);
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same equip request must never replay");
+    Step(native, runtime);
+    runtime.Cancel("equip", "explicit_cancel");
+    Drain(native, runtime, "equip", "cancelled");
+    Check(native.delivered.size() == 1, "clearing equip must not replay it");
+}
+
 void IdleFacts() {
     NativeBoundary native;
     native.allowStart = false; // Native admission is external to draft acceptance.
@@ -2300,6 +2331,8 @@ int main(int argc, char** argv) {
         AutoApAction();
     else if (scenario == "skill-up")
         SkillUpAction();
+    else if (scenario == "equip")
+        EquipAction();
     else if (scenario == "held-intents")
         HeldIntents();
     else if (scenario == "idle-facts")

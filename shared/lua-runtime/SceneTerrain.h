@@ -82,6 +82,17 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
         }
         ropes.Add(std::move(rope));
     }
+    Value monsterSpawns = Value::Array();
+    for (const auto& entry : map["life"]) {
+        std::string type;
+        if (!readString(entry["type"], type)) return unavailable("unavailable", "hunt_terrain_invalid");
+        if (type != "m") continue;
+        auto spawn = Value::Object();
+        if (!fields(entry, {"x", "y"}, spawn)) return unavailable("unavailable", "hunt_terrain_invalid");
+        std::int64_t foothold = 0;
+        if (readInteger(entry["fh"], foothold)) spawn["foothold"] = foothold;
+        monsterSpawns.Add(std::move(spawn));
+    }
     std::vector<std::pair<std::uint32_t, Value>> portalRecords;
     for (const auto& entry : map["portal"]) {
         auto portal = Value::Object();
@@ -126,6 +137,7 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
                                 {"source", source},
                                 {"footholds", std::move(footholds)},
                                 {"ropes", std::move(ropes)},
+                                {"monster_spawns", std::move(monsterSpawns)},
                                 {"portals", std::move(portals)}});
     data["navigation"] = SceneNavigationValue(BuildSceneNavigation(footholdData, ropeData));
     return {"ok", std::move(data), {}};
