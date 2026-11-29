@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
             assert(runtime.Start("invalid", source, 1000, error));
             runtime.Tick();
             assert(adapter.input.Intent().kind == MapleControl::ActionKind::Stop);
-            assert(runtime.CurrentStatus("invalid")["error"].Text().find("invalid auto_ap identity")
+            assert(runtime.CurrentStatus("invalid")["error"].Text().find("invalid player action arguments")
                    != std::string::npos);
             return 0;
         }
@@ -123,14 +123,14 @@ int main(int argc, char** argv) {
             adapter.state.sceneGeneration = 2;
             runtime.Tick(true);
             runtime.Tick();
-            assert(adapter.input.Intent().kind == MapleControl::ActionKind::Stop);
-            assert(!adapter.input.Dispatched());
-            assert(adapter.identityRejected == 1);
+            assert(adapter.input.Intent().kind == MapleControl::ActionKind::AutoAp);
+            assert(adapter.input.Intent().autoApSceneGeneration == 2);
+            assert(adapter.identityRejected == 0);
         }
         return 0;
     }
     const std::string script =
-        "-- @tick.gear 4\nfunction main(c) local ok, reason = c.game.player.auto_ap('test', 7, 1); "
+        "-- @tick.gear 4\nfunction main(c) local ok, reason = c.game.player.auto_ap(); "
         "if ok then c.game.log('accepted') else c.game.log(reason) end end";
     std::string error;
     {
@@ -157,13 +157,13 @@ int main(int argc, char** argv) {
     }
     {
         Adapter adapter;
-        adapter.state.character.id = 8; // Caller retained the original id 7 before opening the window.
+        adapter.state.character.id = 8;
         MapleControl::TickRuntime runtime(adapter);
         assert(runtime.Start("a", script, 1000, error));
         runtime.Tick();
-        assert(adapter.input.Intent().kind == MapleControl::ActionKind::Stop);
-        assert(!adapter.input.Dispatched());
-        assert(adapter.releases == 1);
+        assert(adapter.input.Intent().kind == MapleControl::ActionKind::AutoAp);
+        assert(adapter.input.Intent().autoApCharacterId == 8);
+        assert(adapter.identityRejected == 0);
     }
     {
         Adapter adapter;

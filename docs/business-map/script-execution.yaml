@@ -144,15 +144,15 @@ nodes:
   - id: script-execution.tick-scene
     kind: interface
     name: 当前静态场景与原生导航数据
-    summary: tick 引擎按地图与场景代次维护只读静态场景；原始 footholds/ropes 与从它们派生的 platforms/walls/ropes/candidates 由共享 C++ 在稳定场景读取时一次给出，跨会话共享。派生只依赖客户端导航模型常量，不含角色属性、边成本或脚本策略；脚本据此自行维护代价、禁边与路径。地形不可用或地图身份不符时不携带旧几何。跨图路线不由场景几何生成：需要时调用原生只读查询 world-map route 获得有向腿序列（含 portal_at），由调用方在启动会话前注入 context.route；门户模型、BFS 与版本化文件缓存都在原生/CLI 侧，不进入 context。
-    aliases: [context.scene, terrain, navigation, platforms, candidates, context.route, world-map route, 世界门户图, portal_at]
+    summary: tick 引擎按地图与场景代次维护只读静态场景；原始 footholds、ropes、当前地图 portals 及从几何派生的 platforms/walls/ropes/candidates 由共享 C++ 在稳定场景读取时一次给出，跨会话共享。门户保留索引、名称、类型、目标、坐标、脚本以及缺失和重复事实，已知字段类型错误另标 malformed，不由静态类型推导激活语义；策略只能把经版本化精确规则核验且未标 malformed 的同图记录加入路径，并在一次触发后以真实落点确认。几何派生不含角色属性、边成本或脚本策略；地形不可用或地图身份不符时不携带旧资料。跨图路线仍由原生只读查询 world-map route 生成有向腿序列并在会话前注入 context.route；全局门户模型、BFS 与版本化文件缓存不进入 context。
+    aliases: [context.scene, terrain, navigation, portals, platforms, candidates, context.route, world-map route, 世界门户图, portal_at]
     anchors:
       - kind: file
         value: shared/lua-runtime/SceneNavigation.h
         description: 静态平台切分、竖直墙、绳索相交层与几何候选关系的原生派生实现。
       - kind: file
         value: shared/lua-runtime/SceneTerrain.h
-        description: 原始 IMG 几何读取并附上 navigation 静态数据。
+        description: 从当前只读 IMG 保留原始 foothold、rope、portal 记录，并附上 navigation 静态数据。
       - kind: file
         value: shared/lua-runtime/WorldMap.h
         description: 静态世界门户模型、有向门户边合并、BFS 路线与版本化缓存格式，不含角色或服务端状态。

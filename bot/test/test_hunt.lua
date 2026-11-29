@@ -38,6 +38,17 @@ ctx.tick.time = 1
 tick(ctx)
 assert(ctx.state.hunt_action == nil and ctx.state.hunt_patrol == nil,
     "failed combat must clear action and fallback immediately")
+combat.step = function(_, _, _, mover)
+    mover.status, mover.index = "failed", 1
+    mover.edges = {{kind="portal", from=1.0, to=2.0, x=7, shortcut_id="verified"}}
+    return "failed", "portal_timeout"
+end
+ctx.state.hunt_action = "combat"
+ctx.tick.time = 1.5
+tick(ctx)
+assert(ctx.state.blocked["1:2:portal"] and not ctx.state.blocked["1:2"],
+    "combat portal failure blocks only the portal edge before another target can retry it")
+ctx.state.hunt_action, ctx.state.hunt_patrol, ctx.state.hunt_idle = nil, nil, nil
 combat.select = function() return nil end
 ctx.tick.time = 2
 tick(ctx)

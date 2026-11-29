@@ -379,6 +379,20 @@ class BridgeContract(unittest.TestCase):
         state = self.client.snapshot()
         self.assertEqual("auto_ap", state["script"]["player"]["input_action"])
 
+    def test_skill_up_is_valid_as_one_shot_input_action(self) -> None:
+        script = tick_script("c" * 32)
+        script["player"].update(
+            input_action="skill_up", input_skill_id=1001004,
+            reason="skill_up_event_invoked", dispatched=True,
+        )
+        self.files.state["script"] = script
+        self.files.state["scripts"] = [script]
+        self.files.publish()
+        state = self.client.snapshot()
+        self.assertEqual("skill_up", state["script"]["player"]["input_action"])
+        self.assertEqual(1001004, state["script"]["player"]["input_skill_id"])
+        self.assertNotIn("skill_up", state["script"]["player"]["held"])
+
     def test_unknown_backend_fields_are_tolerated(self) -> None:
         self.files.state["future_field"] = {"nested": [1, 2]}
         self.files.state["script"] = {**tick_script("d" * 32), "future_script_field": True}

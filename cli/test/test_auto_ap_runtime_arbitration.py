@@ -12,9 +12,6 @@ from beidou_pilot.strategies import compile_strategy
 
 class AutoApRuntimeArbitration(unittest.TestCase):
     def test_shared_draft_arbitration(self) -> None:
-        open_window = patch("beidou_pilot.ui.open_window")
-        open_window.start()
-        self.addCleanup(open_window.stop)
         root = Path(__file__).resolve().parents[2]
         lua = root / "third_party/lua"
         sources = sorted(path for path in lua.glob("*.c")
@@ -45,24 +42,15 @@ class AutoApRuntimeArbitration(unittest.TestCase):
                 with self.assertRaises(ClientError):
                     auto_ap(backend)
                 cliSource = bridge.return_value.run_script.call_args.kwargs["code"]
-            # The actual CLI-generated chunk must retain the old anchor even
-            # after native InstallScene replaces context.scene.
+            # The actual CLI-generated chunk performs one zero-argument native request.
             compiled = build / "cli.lua"
             compiled.write_text(cliSource, encoding="utf-8")
             subprocess.run([str(executable), str(compiled)], check=True, timeout=10)
-            # Independently exercise the numeric projection: native scene
-            # numbers are Lua floats, while the retained payload stays old.
-            floatSource = compile_strategy('''function main(c)
-  assert(math.type(c.scene.character_id) == 'float')
-  assert(math.type(c.scene.scene_generation) == 'float')
-  local a = c.auto_ap_anchor
-  c.game.player.auto_ap(a.instance_id, a.character_id + 0.0, a.scene_generation + 0.0)
-end''', {}, scene, extra={"auto_ap_anchor": scene})
-            compiled.write_text(floatSource, encoding="utf-8")
+            zero_argument = compile_strategy(
+                "function main(c) c.game.player.auto_ap() end", {}, scene)
+            compiled.write_text(zero_argument, encoding="utf-8")
             subprocess.run([str(executable), str(compiled)], check=True, timeout=10)
-            for character, generation in (("7.5", "1"), ("7", "1.5"), ("7", "0"),
-                                          ("7", "9007199254740992.0"), ("7", "math.huge"), ("'7'", "1")):
-                invalid = compile_strategy(
-                    f"function main(c) c.game.player.auto_ap('test', {character}, {generation}) end", {}, scene)
-                compiled.write_text(invalid, encoding="utf-8")
-                subprocess.run([str(executable), str(compiled), "invalid"], check=True, timeout=10)
+            invalid = compile_strategy(
+                "function main(c) c.game.player.auto_ap(7) end", {}, scene)
+            compiled.write_text(invalid, encoding="utf-8")
+            subprocess.run([str(executable), str(compiled), "invalid"], check=True, timeout=10)

@@ -84,6 +84,10 @@ std::string lastConsumedId;
 std::string latestScriptId;
 BeiDouBridge::NativeTickInput tickInput;
 BeiDouBridge::NativeSkillUp::PendingFence nativeSkillUpPending;
+BeiDouBridge::NativeSkillUp::PendingFence nativeSkillUpActionPending;
+BeiDouBridge::NativeSkillUp::Request nativeSkillUpActionAdmission;
+std::uint64_t nativeSkillUpActionSequence = 0;
+bool nativeSkillUpActionInvoked = false;
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput.action};
 bool scriptCommand = false;
 bool stopCommand = false;
@@ -113,6 +117,8 @@ std::uint32_t nativeAutoApField = 0, nativeAutoApStats = 0;
 bool nativeAutoApConfirmed = false;
 
 bool InvokeNativeSkill(std::uint32_t skillId, int& result, std::string& error);
+bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
+                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason);
 bool NativeLogs(const std::string& scriptId, const std::vector<std::string>& lines);
 bool RequestNativeItem(std::uint32_t itemId, BeiDouBridge::NativeItemUse& target, std::string& error);
 const MapleControl::Value& Member(const MapleControl::Value& object, const std::string& name);
@@ -188,7 +194,8 @@ public:
                || kind == MapleControl::ActionKind::Revive
                || (kind == MapleControl::ActionKind::AutoAp
                    && tickInput.Intent().kind != MapleControl::ActionKind::AutoAp
-                   && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState));
+                   && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
+               || kind == MapleControl::ActionKind::SkillUp;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -208,6 +215,8 @@ public:
         if (tickInput.Intent().kind == MapleControl::ActionKind::AutoAp)
             result.dispatched =
                 BeiDouBridge::NativeAutoApTransaction::ReportedDispatched(result.dispatched, nativeAutoApConfirmed);
+        if (tickInput.Intent().kind == MapleControl::ActionKind::SkillUp)
+            result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
         return result;
     }
 
@@ -519,6 +528,7 @@ bool SendNativeShop(const BeiDouBridge::NativeShopAction::Request& request, cons
 
 // Native AutoAp entry points; the modal hook is installed only after a request.
 using NativeStatButton = void(__thiscall*)(void*, int);
+using NativeAutoApWorkflow = void(__thiscall*)(void*, int);
 using NativeModal = int(__thiscall*)(void*);
 auto originalNativeModal = reinterpret_cast<NativeModal>(0x004EDBA1);
 
@@ -905,6 +915,12 @@ MapleControl::State CaptureState(NativeContext& native) {
         state.character.velocity = std::move(motion.velocity);
         state.character.movement = std::move(motion.movement);
         state.onGround = motion.onGround;
+        // The grounding branch of Capture can be unreadable while the cached
+        // local physics pose still carries the same native fact; do not publish
+        // unknown when the validated pose already resolved it.
+        if (state.onGround == MapleControl::Fact::Unknown && physics.user == native.user
+            && physics.pose.onGround != MapleControl::Fact::Unknown)
+            state.onGround = physics.pose.onGround;
         state.actionIdle = CaptureNativeAction(native.user).idle;
     }
     if (state.mapKnown) {
@@ -1001,52 +1017,6 @@ bool ResolveOwnedKeys(const std::vector<unsigned int>& keys, BeiDouBridge::Nativ
         }
         desired[key] = true;
         scanCodes[key] = nativeScanCodes[key];
-    }
-    return true;
-}
-
-bool AutoApWindow(std::uint32_t& address, std::string& error) {
-    std::uint32_t manager = 0, table = 0, handler = 0;
-    if (!ReadAt(0x00BEC20C, manager) || !manager || !ReadAt(manager + 0x80, address) || !address
-        || !ReadAt(address, table) || table != 0x00B3B908 || !ReadAt(table + 0x20, handler) || handler != 0x008C522F) {
-        error = "auto_ap_window_unavailable";
-        return false;
-    }
-    const auto ui = NativeObservation::Collect("ui");
-    const auto& windows = Member(ui.data, "windows");
-    if (ui.status != "ok" || windows.Type() != MapleControl::Value::Kind::Array) {
-        error = "auto_ap_window_unavailable";
-        return false;
-    }
-    unsigned int matches = 0, buttons = 0;
-    bool buttonEnabled = false;
-    for (const auto& window : windows.Elements()) {
-        const auto& tables = Member(window, "vtables");
-        if (tables.Type() != MapleControl::Value::Kind::Array || tables.Elements().empty()
-            || tables.Elements().front().Type() != MapleControl::Value::Kind::String
-            || tables.Elements().front().Text() != "0xb3b908")
-            continue;
-        ++matches;
-        const auto& raw = Member(window, "address");
-        std::uint32_t found = 0;
-        if (raw.Type() != MapleControl::Value::Kind::String) continue;
-        std::istringstream stream(raw.Text());
-        stream >> std::hex >> found;
-        if (!stream || found != address) continue;
-        const auto& controls = Member(window, "buttons");
-        if (controls.Type() != MapleControl::Value::Kind::Array) continue;
-        for (const auto& control : controls.Elements()) {
-            const auto& id = Member(control, "control_id");
-            const auto& enabled = Member(control, "enabled");
-            if (id.Type() == MapleControl::Value::Kind::Number && id.Number() == 2007) {
-                ++buttons;
-                buttonEnabled = enabled.Type() == MapleControl::Value::Kind::Boolean && enabled.Boolean();
-            }
-        }
-    }
-    if (matches != 1 || buttons != 1 || !buttonEnabled) {
-        error = "auto_ap_window_unavailable";
-        return false;
     }
     return true;
 }
@@ -1190,8 +1160,9 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         return false;
     }
     if (BeiDouBridge::NativeTickInput::SameIntent(tickInput.Intent(), request)) {
-        if (request.kind == MapleControl::ActionKind::AutoAp && tickInput.Intent().sessionId != request.sessionId) {
-            error = "auto_ap_input_busy";
+        if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp)
+            && tickInput.Intent().sessionId != request.sessionId) {
+            error = request.kind == MapleControl::ActionKind::AutoAp ? "auto_ap_input_busy" : "skill_up_input_busy";
             return false;
         }
         tickInput.SetIntent(request, currentNative.user);
@@ -1212,12 +1183,11 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
             error = "auto_ap_state_unavailable";
             return false;
         }
-        std::uint32_t window = 0, context = 0;
+        std::uint32_t context = 0;
         if (!ReadAt(0x00BE7918, context) || !context) {
             error = "auto_ap_context_unavailable";
             return false;
         }
-        if (!AutoApWindow(window, error)) return false;
         if (!tickInput.SetIntent(request, currentNative.user)) {
             error = "auto_ap_input_busy";
             return false;
@@ -1227,6 +1197,34 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         nativeAutoApField = currentNative.field;
         nativeAutoApStats = currentNative.stats;
         nativeAutoApConfirmed = false;
+        return true;
+    }
+    if (request.kind == MapleControl::ActionKind::SkillUp) {
+        if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
+            || previousState.character.values[6] <= 0 || request.skillId == 0) {
+            error = "skill_up_state_unavailable";
+            return false;
+        }
+        if (nativeSkillUpPending.pending || nativeSkillUpActionPending.pending) {
+            error = "skill_up_confirmation_pending";
+            return false;
+        }
+        if (!tickInput.SetIntent(request, currentNative.user)) {
+            error = "skill_up_input_busy";
+            return false;
+        }
+        nativeSkillUpActionAdmission = {};
+        std::ostringstream requestId;
+        requestId << std::hex << std::setfill('0') << std::setw(8) << previousState.character.id << std::setw(8)
+                  << request.skillId << std::setw(8) << static_cast<std::uint32_t>(sceneGeneration) << std::setw(8)
+                  << static_cast<std::uint32_t>(++nativeSkillUpActionSequence);
+        nativeSkillUpActionAdmission.requestId = requestId.str();
+        nativeSkillUpActionAdmission.scene = sceneGeneration;
+        nativeSkillUpActionAdmission.character = previousState.character.id;
+        nativeSkillUpActionAdmission.skill = request.skillId;
+        nativeSkillUpActionAdmission.remaining = 1;
+        nativeSkillUpActionAdmission.deadlineMs = UnixMilliseconds() + 5000;
+        nativeSkillUpActionInvoked = false;
         return true;
     }
     if (request.kind == MapleControl::ActionKind::Revive) {
@@ -1591,17 +1589,18 @@ bool PrepareNativeAutoAp(std::string& error) {
         error = BeiDouBridge::NativeAutoApTransaction::InstallFailureReason(state);
         return false;
     }
-    const std::array<unsigned char, 8> statExpected{{0x8b, 0x54, 0x24, 0x04, 0x8d, 0x82, 0x30, 0xf8}};
+    const std::array<unsigned char, 8> workflowExpected{{0xb8, 0xa8, 0x0b, 0xad, 0x00, 0xe8, 0xfc, 0x84}};
     const std::array<unsigned char, 8> modalExpected{{0xb8, 0x64, 0x71, 0xa8, 0x00, 0xe8, 0xed, 0x2f}};
-    std::array<unsigned char, 8> statBytes{}, modalBytes{};
+    std::array<unsigned char, 8> workflowBytes{}, modalBytes{};
     const auto hash = NativeAutoApExecutableMatches();
     if (hash == NativeAutoApHash::Unavailable
-        || (hash == NativeAutoApHash::Match && (!ReadAt(0x008C522F, statBytes) || !ReadAt(0x004EDBA1, modalBytes)))) {
+        || (hash == NativeAutoApHash::Match
+            && (!ReadAt(0x008C8692, workflowBytes) || !ReadAt(0x004EDBA1, modalBytes)))) {
         InterlockedExchange(&nativeAutoApReady, -2);
         error = "auto_ap_install_unknown";
         return false;
     }
-    if (hash == NativeAutoApHash::Mismatch || statBytes != statExpected || modalBytes != modalExpected) {
+    if (hash == NativeAutoApHash::Mismatch || workflowBytes != workflowExpected || modalBytes != modalExpected) {
         InterlockedExchange(&nativeAutoApReady, -1);
         error = "auto_ap_unsupported";
         return false;
@@ -1649,9 +1648,9 @@ bool DeliverTickInput() {
     tickInput.MovementFlushed(updatedCharacter, characterUpdates, exited);
     const auto now = GetTickCount64();
     const auto& intent = tickInput.Intent();
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp
-        && !tickInput.action.TransitionsPending()) {
-        std::uint32_t window = 0, context = 0;
+    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp && !tickInput.movement.Active()
+        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
+        std::uint32_t context = 0;
         std::string error;
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
             || !previousState.character.known[10] || previousState.character.values[6] <= 0
@@ -1662,16 +1661,10 @@ bool DeliverTickInput() {
                  || sceneGeneration != nativeAutoApAdmission.scene || context != nativeAutoApAdmission.context
                  || currentNative.field != nativeAutoApField || currentNative.stats != nativeAutoApStats)
             error = "auto_ap_identity_changed";
-        else if (!AutoApWindow(window, error)) {
-            // Preserve the exact observation failure.
-        }
         if (error.empty() && !PrepareNativeAutoAp(error)) {
             // Unsupported binaries and uncertain installation never dispatch.
         }
         if (error.empty() && (sequence != frame || revision != tickInput.IntentRevision())) return false;
-        if (error.empty() && !AutoApWindow(window, error)) {
-            // Revalidate focus after file hashing and hook installation.
-        }
         if (error.empty()) {
             NativeContext liveNative;
             const auto live = CaptureState(liveNative);
@@ -1703,14 +1696,26 @@ bool DeliverTickInput() {
             }
         } guard;
 
-        // Original CUIStat OnButtonClicked control 2007; the modal hook owns confirmation.
-        reinterpret_cast<NativeStatButton>(0x008C522F)(reinterpret_cast<void*>(window), 2007);
+        // CUIStat control 2007 only forwards to this original workflow. Calling
+        // it directly removes the unstable shortcut/window/focus dependency;
+        // the verified native modal object still owns confirmation.
+        reinterpret_cast<NativeAutoApWorkflow>(0x008C8692)(reinterpret_cast<void*>(context), 1);
         const bool confirmed =
             nativeAutoApModalResult == 6
             && nativeAutoApTransaction.State() == BeiDouBridge::NativeAutoApTransaction::Phase::AwaitingReturn;
         nativeAutoApTransaction.Returned(confirmed);
         nativeAutoApConfirmed = confirmed;
         tickInput.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
+        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
+    }
+    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp && !tickInput.movement.Active()
+        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
+        tickInput.TakeDispatch(now); // Consume before validation/native entry; never replay this request.
+        const char* reason = "skill_up_state_unavailable";
+        nativeSkillUpActionInvoked =
+            DispatchNativeSkillUp(nativeSkillUpActionAdmission, nativeSkillUpActionPending, true, reason);
+        tickInput.result.reason = reason;
+        tickInput.result.effect = nativeSkillUpActionInvoked ? "unknown" : "rejected";
         if (sequence != frame || revision != tickInput.IntentRevision()) return false;
     }
     if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive
@@ -1844,6 +1849,245 @@ bool DeliverTickInput() {
     return true;
 }
 
+bool SkillUpChannelAvailable(bool resident) {
+    if (!resident) return !tickRuntime.Running() && !tickInput.HasIntent();
+    return tickRuntime.Running() && tickInput.Intent().kind == MapleControl::ActionKind::SkillUp;
+}
+
+bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
+                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason) {
+    using namespace BeiDouBridge::NativeSkillUp;
+    namespace Facts = BeiDouBridge::NativeSkillUpFacts;
+    if (Expired(request, UnixMilliseconds())) {
+        reason = "skill_up_expired";
+        return false;
+    }
+    if (!SkillUpChannelAvailable(resident) || request.scene != sceneGeneration) {
+        reason = "skill_up_busy_or_scene_changed";
+        return false;
+    }
+    const auto& otherPending = resident ? nativeSkillUpPending : nativeSkillUpActionPending;
+    if (otherPending.pending) {
+        reason = "skill_up_confirmation_pending";
+        return false;
+    }
+    const auto hash = NativeAutoApExecutableMatches();
+    auto read = [](std::uint32_t address, auto& value) { return ReadAt(address, value); };
+    NativeCalls<decltype(read)> calls{read};
+    if (hash != NativeAutoApHash::Match || !calls.Fingerprints()) {
+        reason = "skill_up_unsupported";
+        return false;
+    }
+    try {
+        NativeContext native;
+        auto state = CaptureState(native);
+        Facts::JobSp job{};
+        std::uint32_t context = 0, manager = 0;
+        if (state.ready && state.dead == MapleControl::Fact::False && request.scene == sceneGeneration
+            && state.characterKnown && state.character.id == request.character && state.character.known[1]
+            && !SupportedSkill(state.character.values[1], request.skill)) {
+            reason = "skill_up_job_skill_unsupported";
+            return false;
+        }
+        if (!state.ready || state.dead != MapleControl::Fact::False || request.scene != sceneGeneration
+            || !SkillUpChannelAvailable(resident) || !Facts::CaptureJobSp(state, request, job)
+            || !ReadAt(0x00BE7918, context) || !context || !ReadAt(0x00BE78DC, manager) || !manager || !native.stats) {
+            reason = "skill_up_state_unavailable";
+            return false;
+        }
+        const auto skill = calls.Lookup(manager, request.skill);
+        std::uint32_t blocked = 0;
+        if (!skill || !ReadAt(skill + 0x2c, blocked) || blocked != 0) {
+            reason = "skill_up_skill_unavailable";
+            return false;
+        }
+        auto bytes = [](std::uintptr_t address, std::size_t size) { return NativeObservation::Bytes(address, size); };
+        const bool beginner = BeginnerSkill(request.skill);
+        const auto groups = beginner ? std::vector<std::uint32_t>{0} : OrdinaryGroups(job.job);
+        if (!Facts::GroupContains(bytes, manager, groups, request.skill, skill, beginner)) {
+            reason = "skill_up_group_unavailable_or_not_member";
+            return false;
+        }
+        Facts::BeginnerVisibilitySnapshot visibility;
+        if (beginner && !Facts::BeginnerVisible(bytes, native.stats, request.skill, skill, visibility)) {
+            reason = "skill_up_visibility_unavailable_or_hidden";
+            return false;
+        }
+        if (pending.pending) {
+            if (resident) {
+                reason = "skill_up_confirmation_pending";
+                return false;
+            }
+            const auto prior = Facts::SkillLevels(bytes, native.stats, pending.skill);
+            std::uint32_t priorSp = 0;
+            if (!SelectPoints(
+                    pending.skill, job.sp,
+                    [&](std::uint32_t& points) {
+                        return state.character.known[0]
+                               && Facts::BeginnerPoints(bytes, native.stats, state.character.values[0], points);
+                    },
+                    priorSp)
+                || !pending.Confirm(job.character, job.job, prior.base, priorSp)) {
+                reason = "skill_up_confirmation_pending";
+                return false;
+            }
+        }
+        if (!SelectPoints(
+                request.skill, job.sp,
+                [&](std::uint32_t& points) {
+                    return state.character.known[0]
+                           && Facts::BeginnerPoints(bytes, native.stats, state.character.values[0], points);
+                },
+                job.sp)) {
+            reason = "skill_up_state_unavailable";
+            return false;
+        }
+        const auto levels = Facts::SkillLevels(bytes, native.stats, request.skill);
+        const auto count = Facts::ResourceCount(skill, request.skill);
+        Eligibility facts{true, sceneGeneration, job.character, job.job, job.sp, count, levels.base, levels.delta};
+        if (RequiresMaster(request.skill))
+            facts.masterKnown = Facts::SkillMaster(bytes, native.stats, request.skill, facts.master);
+        if (const auto failure = BatchFailure(request, facts)) {
+            reason = failure;
+            return false;
+        }
+        auto checkStage = [&](const MapleControl::State& snapshot, std::uint32_t character) {
+            if (const auto failure = StageFailure(bytes, character, snapshot.character.known[0],
+                                                  snapshot.character.values[0], request.skill, request.remaining)) {
+                reason = failure;
+                return false;
+            }
+            return true;
+        };
+        if (!checkStage(state, native.stats)) return false;
+        if (!calls.CanRaise(context, skill)) {
+            reason = "skill_up_requirements_unmet";
+            return false;
+        }
+        NativeContext liveNative;
+        const auto live = CaptureState(liveNative);
+        Facts::JobSp liveJob{};
+        std::uint32_t liveContext = 0, liveManager = 0, liveBlocked = 0;
+        if (!live.ready || live.dead != MapleControl::Fact::False || !SkillUpChannelAvailable(resident)
+            || request.scene != sceneGeneration || !Facts::CaptureJobSp(live, request, liveJob)
+            || liveJob.job != job.job || liveNative.field != native.field || liveNative.stats != native.stats
+            || liveNative.user != native.user || !ReadAt(0x00BE7918, liveContext) || liveContext != context
+            || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager
+            || calls.Lookup(manager, request.skill) != skill || !ReadAt(skill + 0x2c, liveBlocked)
+            || liveBlocked != 0) {
+            reason = "skill_up_state_changed";
+            return false;
+        }
+        if (!Facts::GroupContains(bytes, liveManager, groups, request.skill, skill, beginner)) {
+            reason = "skill_up_group_unavailable_or_not_member";
+            return false;
+        }
+        Facts::BeginnerVisibilitySnapshot liveVisibility;
+        if (beginner
+            && (!Facts::BeginnerVisible(bytes, liveNative.stats, request.skill, skill, liveVisibility)
+                || !(liveVisibility == visibility))) {
+            reason = "skill_up_visibility_unavailable_or_hidden";
+            return false;
+        }
+        if (!SelectPoints(
+                request.skill, liveJob.sp,
+                [&](std::uint32_t& points) {
+                    return live.character.known[0]
+                           && Facts::BeginnerPoints(bytes, liveNative.stats, live.character.values[0], points);
+                },
+                liveJob.sp)) {
+            reason = "skill_up_state_unavailable";
+            return false;
+        }
+        if (liveJob.sp != job.sp) {
+            reason = "skill_up_state_changed";
+            return false;
+        }
+        const auto liveLevels = Facts::SkillLevels(bytes, liveNative.stats, request.skill);
+        if (liveLevels.base != levels.base || liveLevels.delta != levels.delta
+            || Facts::ResourceCount(skill, request.skill) != count) {
+            reason = "skill_up_state_changed";
+            return false;
+        }
+        Eligibility liveFacts{true,       sceneGeneration, liveJob.character, liveJob.job,
+                              liveJob.sp, count,           liveLevels.base,   liveLevels.delta};
+        if (RequiresMaster(request.skill)) {
+            liveFacts.masterKnown = Facts::SkillMaster(bytes, liveNative.stats, request.skill, liveFacts.master);
+            if (!liveFacts.masterKnown) {
+                reason = "skill_up_master_unavailable";
+                return false;
+            }
+            if (!facts.masterKnown || liveFacts.master != facts.master) {
+                reason = "skill_up_state_changed";
+                return false;
+            }
+        }
+        if (const auto failure = BatchFailure(request, liveFacts)) {
+            reason = failure;
+            return false;
+        }
+        if (!BeginnerSkill(request.skill)) {
+            if (const auto failure =
+                    LevelRecheckFailure(live.character.known[0], state.character.values[0], live.character.values[0])) {
+                reason = failure;
+                return false;
+            }
+            if (!checkStage(live, liveNative.stats)) return false;
+        }
+        if (request.scene != sceneGeneration || !SkillUpChannelAvailable(resident) || !ReadAt(0x00BE7918, liveContext)
+            || liveContext != context || !ReadAt(context + 0x20b8, liveContext) || liveContext != native.stats
+            || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager) {
+            reason = "skill_up_state_changed";
+            return false;
+        }
+        if (!calls.Gate(context)) {
+            reason = "skill_up_gate_closed";
+            return false;
+        }
+        if (Expired(request, UnixMilliseconds())) {
+            reason = "skill_up_expired";
+            return false;
+        }
+        pending.Arm(request, job.job, levels.base, job.sp);
+        calls.Request(context, request.skill);
+        reason = "skill_up_event_invoked";
+        return true;
+    } catch (const NativeObservation::ReadError&) {
+        reason = "skill_up_state_unavailable";
+        return false;
+    }
+}
+
+void ReconcileResidentSkillUp(bool identityChanged) {
+    if (!nativeSkillUpActionPending.pending || !nativeSkillUpActionInvoked) return;
+    if (identityChanged || !previousState.ready || !previousState.characterKnown || !previousState.character.known[1]
+        || previousState.character.id != nativeSkillUpActionPending.character
+        || previousState.character.values[1] != nativeSkillUpActionPending.job || !currentNative.stats) {
+        tickInput.result.reason = "skill_up_confirmation_unknown";
+        tickInput.result.effect = "unknown";
+        return;
+    }
+    try {
+        auto bytes = [](std::uintptr_t address, std::size_t size) { return NativeObservation::Bytes(address, size); };
+        const auto levels =
+            BeiDouBridge::NativeSkillUpFacts::SkillLevels(bytes, currentNative.stats, nativeSkillUpActionPending.skill);
+        if (levels.base == nativeSkillUpActionPending.base) {
+            tickInput.result.reason = "skill_up_confirmation_pending";
+            return;
+        }
+        if (!nativeSkillUpActionPending.ConfirmResident(previousState.character.id, previousState.character.values[1],
+                                                        levels.base)) {
+            tickInput.result.reason = "skill_up_confirmation_unknown";
+            tickInput.result.effect = "unknown";
+            return;
+        }
+        tickInput.result.reason = "skill_up_observed_delta";
+        tickInput.result.effect = "confirmed";
+    } catch (const NativeObservation::ReadError&) {
+        tickInput.result.reason = "skill_up_confirmation_pending";
+    }
+}
+
 void Tick() {
     const ULONGLONG now = GetTickCount64();
     NativeContext native;
@@ -1870,6 +2114,7 @@ void Tick() {
     const bool characterExited = native.loginStage || native.user == 0;
     tickInput.Observe(native.user, updatedCharacter, characterUpdates, characterExited);
     tickInput.ObserveAction(CaptureNativeAction(native.user), characterExited || changed);
+    ReconcileResidentSkillUp(changed || characterExited);
     const bool deadOrStale = changed || !ready || previousState.character.values[6] == 0;
     const bool pendingRevive = !changed && ready && previousState.characterKnown && previousState.character.known[6]
                                && previousState.character.values[6] == 0
@@ -1937,209 +2182,10 @@ void Tick() {
             if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab)) return false;
             return SendNativeShop(request, reason, restoreSellTab);
         });
-    BeiDouBridge::NativeSkillUp::Tick(
-        directory, instanceId, runId, [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {
-            using namespace BeiDouBridge::NativeSkillUp;
-            namespace Facts = BeiDouBridge::NativeSkillUpFacts;
-            auto& pending = nativeSkillUpPending;
-            if (Expired(request, UnixMilliseconds())) {
-                reason = "skill_up_expired";
-                return false;
-            }
-            if (tickRuntime.Running() || tickInput.HasIntent() || request.scene != sceneGeneration) {
-                reason = "skill_up_busy_or_scene_changed";
-                return false;
-            }
-            const auto hash = NativeAutoApExecutableMatches();
-            auto read = [](std::uint32_t address, auto& value) { return ReadAt(address, value); };
-            NativeCalls<decltype(read)> calls{read};
-            if (hash != NativeAutoApHash::Match || !calls.Fingerprints()) {
-                reason = "skill_up_unsupported";
-                return false;
-            }
-            try {
-                NativeContext native;
-                auto state = CaptureState(native);
-                Facts::JobSp job{};
-                std::uint32_t context = 0, manager = 0;
-                if (state.ready && state.dead == MapleControl::Fact::False && request.scene == sceneGeneration
-                    && state.characterKnown && state.character.id == request.character && state.character.known[1]
-                    && !SupportedSkill(state.character.values[1], request.skill)) {
-                    reason = "skill_up_job_skill_unsupported";
-                    return false;
-                }
-                if (!state.ready || state.dead != MapleControl::Fact::False || request.scene != sceneGeneration
-                    || tickRuntime.Running() || tickInput.HasIntent() || !Facts::CaptureJobSp(state, request, job)
-                    || !ReadAt(0x00BE7918, context) || !context || !ReadAt(0x00BE78DC, manager) || !manager
-                    || !native.stats) {
-                    reason = "skill_up_state_unavailable";
-                    return false;
-                }
-                const auto skill = calls.Lookup(manager, request.skill);
-                std::uint32_t blocked = 0;
-                if (!skill || !ReadAt(skill + 0x2c, blocked) || blocked != 0) {
-                    reason = "skill_up_skill_unavailable";
-                    return false;
-                }
-                auto bytes = [](std::uintptr_t address, std::size_t size) {
-                    return NativeObservation::Bytes(address, size);
-                };
-                const bool beginner = BeginnerSkill(request.skill);
-                const auto groups = beginner ? std::vector<std::uint32_t>{0} : OrdinaryGroups(job.job);
-                if (!Facts::GroupContains(bytes, manager, groups, request.skill, skill, beginner)) {
-                    reason = "skill_up_group_unavailable_or_not_member";
-                    return false;
-                }
-                Facts::BeginnerVisibilitySnapshot visibility;
-                if (beginner && !Facts::BeginnerVisible(bytes, native.stats, request.skill, skill, visibility)) {
-                    reason = "skill_up_visibility_unavailable_or_hidden";
-                    return false;
-                }
-                if (pending.pending) {
-                    const auto prior = Facts::SkillLevels(bytes, native.stats, pending.skill);
-                    std::uint32_t priorSp = 0;
-                    if (!SelectPoints(
-                            pending.skill, job.sp,
-                            [&](std::uint32_t& points) {
-                                return state.character.known[0]
-                                       && Facts::BeginnerPoints(bytes, native.stats, state.character.values[0], points);
-                            },
-                            priorSp)
-                        || !pending.Confirm(job.character, job.job, prior.base, priorSp)) {
-                        reason = "skill_up_confirmation_pending";
-                        return false;
-                    }
-                }
-                if (!SelectPoints(
-                        request.skill, job.sp,
-                        [&](std::uint32_t& points) {
-                            return state.character.known[0]
-                                   && Facts::BeginnerPoints(bytes, native.stats, state.character.values[0], points);
-                        },
-                        job.sp)) {
-                    reason = "skill_up_state_unavailable";
-                    return false;
-                }
-                const auto levels = Facts::SkillLevels(bytes, native.stats, request.skill);
-                const auto count = Facts::ResourceCount(skill, request.skill);
-                Eligibility facts{true,   sceneGeneration, job.character, job.job,
-                                  job.sp, count,           levels.base,   levels.delta};
-                if (RequiresMaster(request.skill))
-                    facts.masterKnown = Facts::SkillMaster(bytes, native.stats, request.skill, facts.master);
-                if (const auto failure = BatchFailure(request, facts)) {
-                    reason = failure;
-                    return false;
-                }
-                auto checkStage = [&](const MapleControl::State& snapshot, std::uint32_t character) {
-                    if (const auto failure =
-                            StageFailure(bytes, character, snapshot.character.known[0], snapshot.character.values[0],
-                                         request.skill, request.remaining)) {
-                        reason = failure;
-                        return false;
-                    }
-                    return true;
-                };
-                if (!checkStage(state, native.stats)) return false;
-                if (!calls.CanRaise(context, skill)) {
-                    reason = "skill_up_requirements_unmet";
-                    return false;
-                }
-                NativeContext liveNative;
-                const auto live = CaptureState(liveNative);
-                Facts::JobSp liveJob{};
-                std::uint32_t liveContext = 0, liveManager = 0, liveBlocked = 0;
-                if (!live.ready || live.dead != MapleControl::Fact::False || tickRuntime.Running()
-                    || tickInput.HasIntent() || request.scene != sceneGeneration
-                    || !Facts::CaptureJobSp(live, request, liveJob) || liveJob.job != job.job
-                    || liveNative.field != native.field || liveNative.stats != native.stats
-                    || liveNative.user != native.user || !ReadAt(0x00BE7918, liveContext) || liveContext != context
-                    || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager
-                    || calls.Lookup(manager, request.skill) != skill || !ReadAt(skill + 0x2c, liveBlocked)
-                    || liveBlocked != 0) {
-                    reason = "skill_up_state_changed";
-                    return false;
-                }
-                if (!Facts::GroupContains(bytes, liveManager, groups, request.skill, skill, beginner)) {
-                    reason = "skill_up_group_unavailable_or_not_member";
-                    return false;
-                }
-                Facts::BeginnerVisibilitySnapshot liveVisibility;
-                if (beginner
-                    && (!Facts::BeginnerVisible(bytes, liveNative.stats, request.skill, skill, liveVisibility)
-                        || !(liveVisibility == visibility))) {
-                    reason = "skill_up_visibility_unavailable_or_hidden";
-                    return false;
-                }
-                if (!SelectPoints(
-                        request.skill, liveJob.sp,
-                        [&](std::uint32_t& points) {
-                            return live.character.known[0]
-                                   && Facts::BeginnerPoints(bytes, liveNative.stats, live.character.values[0], points);
-                        },
-                        liveJob.sp)) {
-                    reason = "skill_up_state_unavailable";
-                    return false;
-                }
-                if (liveJob.sp != job.sp) {
-                    reason = "skill_up_state_changed";
-                    return false;
-                }
-                const auto liveLevels = Facts::SkillLevels(bytes, liveNative.stats, request.skill);
-                if (liveLevels.base != levels.base || liveLevels.delta != levels.delta
-                    || Facts::ResourceCount(skill, request.skill) != count) {
-                    reason = "skill_up_state_changed";
-                    return false;
-                }
-                Eligibility liveFacts{true,       sceneGeneration, liveJob.character, liveJob.job,
-                                      liveJob.sp, count,           liveLevels.base,   liveLevels.delta};
-                if (RequiresMaster(request.skill)) {
-                    liveFacts.masterKnown =
-                        Facts::SkillMaster(bytes, liveNative.stats, request.skill, liveFacts.master);
-                    if (!liveFacts.masterKnown) {
-                        reason = "skill_up_master_unavailable";
-                        return false;
-                    }
-                    if (!facts.masterKnown || liveFacts.master != facts.master) {
-                        reason = "skill_up_state_changed";
-                        return false;
-                    }
-                }
-                if (const auto failure = BatchFailure(request, liveFacts)) {
-                    reason = failure;
-                    return false;
-                }
-                if (!BeginnerSkill(request.skill)) {
-                    if (const auto failure = LevelRecheckFailure(live.character.known[0], state.character.values[0],
-                                                                 live.character.values[0])) {
-                        reason = failure;
-                        return false;
-                    }
-                    if (!checkStage(live, liveNative.stats)) return false;
-                }
-                if (request.scene != sceneGeneration || tickRuntime.Running() || tickInput.HasIntent()
-                    || !ReadAt(0x00BE7918, liveContext) || liveContext != context
-                    || !ReadAt(context + 0x20b8, liveContext) || liveContext != native.stats
-                    || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager) {
-                    reason = "skill_up_state_changed";
-                    return false;
-                }
-                if (!calls.Gate(context)) {
-                    reason = "skill_up_gate_closed";
-                    return false;
-                }
-                if (Expired(request, UnixMilliseconds())) {
-                    reason = "skill_up_expired";
-                    return false;
-                }
-                pending.Arm(request, job.job, levels.base, job.sp);
-                calls.Request(context, request.skill);
-                reason = "skill_up_event_invoked";
-                return true;
-            } catch (const NativeObservation::ReadError&) {
-                reason = "skill_up_state_unavailable";
-                return false;
-            }
-        });
+    BeiDouBridge::NativeSkillUp::Tick(directory, instanceId, runId,
+                                      [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {
+                                          return DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason);
+                                      });
     BeiDouBridge::NativeSkillUp::TickReconcile(
         directory, instanceId, runId,
         [](const BeiDouBridge::NativeSkillUp::Request& request, const std::string& originalId, const char*& reason) {

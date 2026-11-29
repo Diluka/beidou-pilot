@@ -40,6 +40,15 @@ Observation Terrain(std::uint32_t mapId, int x) {
                         Value::Array({Value::Object(
                             {{"id", 7}, {"x1", x}, {"y1", 0}, {"x2", x + 100}, {"y2", 0}, {"prev", 0}, {"next", 0}})})},
                        {"ropes", Value::Array({Value::Object({{"index", 1}, {"x", x + 50}, {"y1", -50}, {"y2", 0}})})},
+                       {"portals", Value::Array({Value::Object({{"index", 12},
+                                                                {"name", "same"},
+                                                                {"x", x + 10},
+                                                                {"y", 90},
+                                                                {"type", 10},
+                                                                {"target_map_id", mapId},
+                                                                {"target_name", "same-target"},
+                                                                {"script", ""}}),
+                                                 Value::Object({{"name", "same"}, {"y", x + 99}})})},
                        {"navigation", Value::Object({{"marker", x}})}}),
         {}};
 }
@@ -244,7 +253,9 @@ public:
         }
         // A native consumer may admit the current held input when A finishes.
         // Clearing/replacing B removes it here; there is no history to replay.
-        if (armed && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp)) {
+        if (armed
+            && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
+                || desired.kind == ActionKind::SkillUp)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -676,6 +687,11 @@ local function main(c)
   assert(s.scene_generation==c.game.world.scene_generation)
   assert(s.terrain.status=='available' and s.terrain.source=='local-IMG-contract')
   assert(s.terrain.footholds[1].x1==xs[i] and s.terrain.ropes[1].x==xs[i]+50)
+  assert(#s.terrain.portals==2 and s.terrain.portals[1].index==12)
+  assert(s.terrain.portals[1].name=='same' and s.terrain.portals[1].x==xs[i]+10)
+  assert(s.terrain.portals[1].target_map_id==maps[i] and s.terrain.portals[1].target_name=='same-target')
+  assert(s.terrain.portals[1].script=='' and s.terrain.portals[2].name=='same')
+  assert(s.terrain.portals[2].index==nil and s.terrain.portals[2].x==nil and s.terrain.portals[2].y==xs[i]+99)
   assert(s.terrain.navigation.marker==xs[i])
   assert(c.options.goal==50002 and c.route[2]==50001 and c.custom.label=='keep')
   c.state.calls=(c.state.calls or 0)+1
@@ -685,6 +701,7 @@ local function main(c)
     assert(c.state.self==c.state and c.state.route_index==2)
     assert(c.state.previous.map_id==maps[i-1] and c.state.previous.scene_generation==generations[i-1])
     assert(c.state.previous.terrain.footholds[1].x1==xs[i-1])
+    assert(c.state.previous.terrain.portals[1].x==xs[i-1]+10)
     if i==5 then assert(c.state.previous==s) else assert(c.state.previous~=s) end
   end
   c.state.previous=s
@@ -1024,6 +1041,8 @@ end)lua"));
                                           "c.scene.terrain.status='available'",
                                           "c.scene.terrain.footholds[1].x1=0",
                                           "table.insert(c.scene.terrain.ropes,{})",
+                                          "c.scene.terrain.portals[1].x=0",
+                                          "table.insert(c.scene.terrain.portals,{})",
                                           "local f,t=pairs(c.scene); t.map_id=0",
                                           "c.tick.index=0",
                                           "local f,t=pairs(game.character); t.hp=0"};
@@ -1350,12 +1369,14 @@ void AutoApAction() {
     Start(runtime, "auto-ap", Source(R"lua(function main(c)
   local p=c.game.player
   if c.tick.index==1 then
-    assert(p.auto_ap('tick-contract', 1, 1)); assert(p.auto_ap('tick-contract', 1, 1)); assert(p.stop())
+    assert(p.auto_ap()); assert(p.auto_ap()); assert(p.stop())
   elseif c.tick.index==2 then
-    local ok, reason=p.auto_ap('tick-contract', 1, 1); assert(ok and reason==nil)
-  else
-    local ok, reason=p.auto_ap('tick-contract', 1, 1); assert(ok and reason=='already_requested')
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
+  elseif c.tick.index==3 then
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
     p.stop()
+  else
+    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
   end
 end)lua"));
     Step(native, runtime);
@@ -1365,9 +1386,11 @@ end)lua"));
           "auto ap must be admitted once");
     Check(native.requests[0].autoApInstanceId == "tick-contract" && native.requests[0].autoApCharacterId == 1
               && native.requests[0].autoApSceneGeneration == 1,
-          "auto ap must preserve the caller-provided identity");
+          "auto ap must bind the current runtime identity");
     Step(native, runtime);
-    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same session must not replay auto ap");
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held request must not replay auto ap");
+    Step(native, runtime);
+    Check(native.requests.size() == 2, "a cleared resident session may request auto ap again");
     runtime.Cancel("auto-ap", "explicit_cancel");
     Drain(native, runtime, "auto-ap", "cancelled");
     Check(native.delivered.size() == 1, "cancellation must not replay or retract dispatched auto ap");
@@ -1376,15 +1399,41 @@ end)lua"));
     rejected.rejectAutoAp = true;
     TickRuntime other(rejected);
     Start(other, "rejected", Source(R"lua(function main(c)
-  local ok, reason=c.game.player.auto_ap('tick-contract', 1, 1); assert(ok and reason==nil)
+  local ok, reason=c.game.player.auto_ap(); assert(ok and reason==nil)
 end)lua"));
     Step(rejected, other);
     Check(rejected.requests.empty(), "rejected auto ap must not be admitted");
     rejected.rejectAutoAp = false;
     Step(rejected, other);
-    Check(rejected.requests.size() == 1, "rejection must not consume the session one-shot");
+    Check(rejected.requests.size() == 1, "rejection must allow a later fresh request");
     other.Cancel("rejected", "explicit_cancel");
     Drain(rejected, other, "rejected", "cancelled");
+}
+
+void SkillUpAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "skill-up", Source(R"lua(function main(c)
+  local p=c.game.player
+  if c.tick.index==1 then
+    local ok, reason=p.skill_up(1001004); assert(ok and reason==nil)
+    local status=p.status(); assert(status.input_action=='skill_up' and status.input_skill_id==1001004)
+  elseif c.tick.index==2 then
+    local ok, reason=p.skill_up(1001004); assert(ok and reason==nil)
+  else
+    p.stop()
+  end
+end)lua"));
+    Step(native, runtime);
+    Check(native.requests.size() == 1 && native.requests[0].kind == ActionKind::SkillUp
+              && native.requests[0].skillId == 1001004,
+          "skill up must bind one positive skill id");
+    Step(native, runtime);
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held skill-up request must never replay");
+    Step(native, runtime);
+    runtime.Cancel("skill-up", "explicit_cancel");
+    Drain(native, runtime, "skill-up", "cancelled");
+    Check(native.delivered.size() == 1, "clearing skill up must not replay it");
 }
 
 void IdleFacts() {
@@ -2203,6 +2252,8 @@ int main(int argc, char** argv) {
         ReviveAction();
     else if (scenario == "auto-ap")
         AutoApAction();
+    else if (scenario == "skill-up")
+        SkillUpAction();
     else if (scenario == "held-intents")
         HeldIntents();
     else if (scenario == "idle-facts")

@@ -85,7 +85,9 @@ class BridgeTick(TypedDict):
 
 
 BridgePlayerAction = Literal["jump", "attack", "skill", "use_item", "pickup"]
-BridgePlayerInputAction = Literal["jump", "attack", "skill", "use_item", "pickup", "revive", "auto_ap"]
+BridgePlayerInputAction = Literal[
+    "jump", "attack", "skill", "use_item", "pickup", "revive", "auto_ap", "skill_up"
+]
 
 
 class BridgePlayer(TypedDict):

@@ -104,11 +104,14 @@ function M.step(ctx, world, graph, mover)
         if status == "running" then return status, reason end
         if status == "failed" then
             local failed = mover.edges and mover.edges[mover.index or 1]
+            local portal_failure = failed and failed.kind == "portal"
             local structural = reason == "no_path" or reason == "unsupported_edge"
-                or reason == "invalid_edge" or reason == "character_unavailable"
+                or reason == "invalid_edge" or reason == "character_unavailable" or portal_failure
             if structural and failed and failed.from and failed.to and failed.from ~= failed.to then
                 memory.blocked = memory.blocked or {}
-                memory.blocked[tostring(failed.from) .. ":" .. tostring(failed.to)] = true
+                local key = string.format("%d:%d", failed.from, failed.to)
+                if portal_failure then key = key .. ":portal" end
+                memory.blocked[key] = true
             end
             local target = patrol.target
             patrol.attempts[target] = (patrol.attempts[target] or 0) + 1

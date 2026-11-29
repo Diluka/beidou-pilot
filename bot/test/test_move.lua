@@ -62,6 +62,57 @@ local function begin(edge)
     assert(move.set_path(mover, {edge}))
 end
 game.character = {physics = {x = 0, velocity = {x = 0}}}
+local up_count = 0
+game.player.move = function(value)
+    direction = value
+    if value == "up" then up_count = up_count + 1 end
+    return true
+end
+terrain.platform_at = function(_, x) return x < 500 and 1 or 2 end
+world.ready, world.map_id, world.scene_generation = true, 1, 7
+local portal_edge = {kind="portal", shortcut_id="verified", from=1, to=2, x=10, y=100,
+    destination=1000, target_y=200, map_id=1, name="source", target_name="target",
+    activation="up", timeout=3, landing_radius=40}
+begin(portal_edge)
+world.character.y = 100
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal first aligns and releases movement")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and direction == "up" and up_count == 1,
+    "portal submits Up exactly once after settling")
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal releases Up on the next tick")
+world.character.x, world.character.y, world.character.on_ground = 1000, 190, false
+assert(step(mover, ctx, world) == "running", "airborne arrival is not accepted early")
+world.character.y, world.character.on_ground = 200, true
+assert(step(mover, ctx, world) == "done" and up_count == 1 and direction == nil,
+    "portal completes only after landing on the verified target")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.ready, world.map_id, world.scene_generation = 100, true, 1, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+assert(step(mover, ctx, world) == "running" and direction == nil)
+ctx.tick.time = 3.3
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "portal_timeout" and up_count == 1 and direction == nil)
+assert(mover.last_failure.kind == "portal" and mover.last_failure.shortcut_id == "verified"
+    and mover.last_failure.portal_target_y == 200)
+assert(step(mover, ctx, world) == "failed" and up_count == 1, "failed portal never triggers again")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.scene_generation = 100, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+world.scene_generation = 8
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "scene_changed" and direction == nil and up_count == 1)
+terrain.platform_at = function() return 1 end
+world.ready, world.map_id, world.scene_generation = nil, nil, nil
+
+game.player.move = function(value) direction = value; return true end
 begin({kind = "jumpup", x = 0, destination = 0, rise = 30})
 assert(step(mover, ctx, world) == "running" and action == "jump")
 ctx.tick.time = 0.1; world.character.y = -11; world.character.on_ground = false
@@ -1065,8 +1116,8 @@ assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.ki
 -- 原地跳抓 → 爬到绳顶 → 方向跳落到目标平台。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, climb_up_edge, leave_edge})
-assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump"
-    and mover.phase == "grab", "a near-vertical rope_grab jumps from the aligned launch point")
+assert(step(mover, ctx, world) == "running" and direction == "up" and action == "jump"
+    and mover.phase == "grab", "a near-vertical rope_grab holds Up from the aligned launch point")
 assert(rope_tick(0.1, 92, 186, false) == "running" and direction == "up" and action == "jump",
     "hold Up in the air after the directional jump")
 assert(rope_tick(0.4, 98, 172, false) == "running" and direction == "up" and action == nil,
@@ -1168,8 +1219,8 @@ assert(rope_tick(0.1, 92, 186, false) == "running" and action == "jump")
 status, reason = rope_tick(0.2, 95, 200, true)
 assert(status == "running" and reason == nil and mover.retries == 1 and direction == nil and action == nil,
     "an unattached grab retries once after releasing the jump")
-assert(rope_tick(0.23, 95, 200, true) == "running" and direction == nil and action == "jump",
-    "the retry realigns and jumps again")
+assert(rope_tick(0.23, 95, 200, true) == "running" and direction == "up" and action == "jump",
+    "the retry realigns and jumps again with Up held")
 assert(rope_tick(0.3, 92, 186, false) == "running")
 status, reason = rope_tick(0.36, 95, 200, true)
 assert(status == "failed" and reason == "rope_grab_failed" and direction == nil and action == nil,
@@ -1183,7 +1234,7 @@ assert(mover.last_failure.reason == "rope_grab_failed" and mover.last_failure.ki
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
     rise = 30, target_y = 190, rope_index = 1}})
-assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump")
+assert(step(mover, ctx, world) == "running" and direction == "up" and action == "jump")
 assert(rope_tick(0.1, 92, 186, false) == "running")
 assert(rope_tick(0.4, 100, 176, false) == "running")
 assert(rope_tick(0.43, 100, 179, false) == "running")
