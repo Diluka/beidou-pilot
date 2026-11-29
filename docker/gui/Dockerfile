@@ -14,7 +14,7 @@ FROM ${WINE_BASE}
 USER root
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl iptables iproute2 xdotool x11-utils x11-apps xvfb xfwm4 \
+    ca-certificates curl iptables iproute2 xdotool x11-utils x11-apps x11vnc xvfb xfwm4 \
     imagemagick fonts-wqy-microhei locales python3 util-linux \
     libgl1 libgl1:i386 libegl1 libegl1:i386 libgl1-mesa-dri libgl1-mesa-dri:i386 mesa-utils \
     libxtst6 libxtst6:i386 libxv1 libxv1:i386 libglu1-mesa libglu1-mesa:i386 libstdc++6 \
@@ -31,7 +31,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && install -d -o 1000 -g 1000 /work \
     && install -d -m 1777 /tmp/.X11-unix
 
-COPY --chmod=755 docker/gui/entrypoint.sh docker/gui/bootstrap.sh docker/gui/prepare-client.sh /opt/beidou/
+COPY --chmod=755 docker/gui/entrypoint.sh docker/gui/bootstrap.sh docker/gui/prepare-client.sh \
+    docker/gui/vnc-tunnel.py /opt/beidou/
 COPY docker/gui/chinese-fontlink.reg /opt/beidou/
 COPY LICENSE NOTICE /usr/share/licenses/beidou-pilot/
 COPY third_party/detours/LICENSE.md /usr/share/licenses/beidou-pilot/detours.LICENSE.md
