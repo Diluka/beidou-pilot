@@ -28,8 +28,11 @@ local calls, logs, current_world
 local target = {object_id = 10, template_id = 210100, x = 20, y = 0, active = true, hp_percent = 100}
 local other = {object_id = 11, template_id = 100100, x = 30, y = 0, active = true, hp_percent = 100}
 
-terrain.build = function() return {platforms = {{left = -100, right = 100}}, model = {}} end
-terrain.platform_at = function() return 1 end
+terrain.build = function() return {platforms = {{left = -100, right = 100}}, model = {stand_height = 70}} end
+terrain.platform_at = function(_, _, _, tolerance)
+    assert(tolerance == 70, "quest platform matching must use the observed stand height")
+    return 1
+end
 move.new = function() return {status = "done"} end
 move.stop = function() calls[#calls + 1] = "move_stop" end
 world_module.observe = function() return current_world end

@@ -88,13 +88,13 @@ end
 
 local function annotate_platforms(graph, world)
     if world.character then
-        world.character.platform = terrain.platform_at(graph, world.character.x, world.character.y)
+        world.character.platform = terrain.platform_at(graph, world.character.x, world.character.y, graph.model.stand_height)
     end
     for _, mob in ipairs(world.mobs or {}) do
-        mob.platform = terrain.platform_at(graph, mob.x, mob.y)
+        mob.platform = terrain.platform_at(graph, mob.x, mob.y, graph.model.stand_height)
     end
     for _, drop in ipairs(world.drops or {}) do
-        drop.platform = terrain.platform_at(graph, drop.x, drop.y)
+        drop.platform = terrain.platform_at(graph, drop.x, drop.y, graph.model.stand_height)
     end
 end
 
