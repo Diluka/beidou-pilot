@@ -42,7 +42,7 @@ assert(not result.block_dynamic and result.reason == "sp_empty" and #calls == 0,
 
 world.character.sp = 1
 result = allocator.step(ctx, world)
-assert(result.block_dynamic and result.action_submitted and calls[1] == 1001004,
+assert(result.block_dynamic and result.action_owned and calls[1] == 1001004,
     "allocator must submit one point from route head")
 world.now, world.character.skills_complete = 0.1, false
 ctx.state.bot.config.skill_template = "invalid-during-pending"

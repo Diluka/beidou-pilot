@@ -13,9 +13,9 @@ local STAT_FIELDS = {
 local REQUIREMENT_FIELDS = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
 local RULE_VERSION = 1
 
-local function disposition(status, reason, block, action_submitted)
+local function disposition(status, reason, block, action_owned, movement_owned)
     return {status = status, reason = reason, block_dynamic = block == true,
-        action_submitted = action_submitted == true}
+        action_owned = action_owned == true, movement_owned = movement_owned == true}
 end
 
 local function finite_number(value)
@@ -157,6 +157,12 @@ function M.state(store)
     state.protected = type(state.protected) == "table" and state.protected or {}
     state.equipped, state.candidates = nil, nil -- 清除旧 item_id-only schema。
     return state
+end
+
+function M.interrupt(ctx)
+    local runtime = ctx.state and ctx.state.equipment_runtime
+    if not runtime then return end
+    runtime.mover, runtime.stable = nil, nil
 end
 
 local function save_store(ctx)
@@ -697,7 +703,9 @@ function M.step(ctx, world)
 
     if runtime.mover then
         local status, reason = move.step(runtime.mover, ctx, world)
-        if status == "running" then return disposition("claiming", "seeking_safe_platform", true) end
+        if status == "running" then
+            return disposition("claiming", "seeking_safe_platform", true, true, true)
+        end
         runtime.mover = nil
         runtime.stable = nil
         if status == "failed" then return disposition("fault", reason or "safe_move_failed") end

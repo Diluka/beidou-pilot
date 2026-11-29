@@ -98,7 +98,7 @@ function M.step(ctx, world)
         requested_at = now,
     }
     return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested",
-        action_submitted = true}
+        action_owned = true}
 end
 
 return M

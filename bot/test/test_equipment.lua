@@ -89,7 +89,7 @@ local result = equipment.step(ctx, world)
 assert(result.block_dynamic and result.reason == "safe_stabilizing" and calls.equip == 0)
 world.now, ctx.tick.time = 0.2, 0.2
 result = equipment.step(ctx, world)
-assert(result.block_dynamic and result.action_submitted and calls.equip == 1
+assert(result.block_dynamic and result.action_owned and calls.equip == 1
     and calls.object_ref == same_best.equipment.object_ref and calls.destination == -11,
     "the strictly stronger instance must be selected precisely")
 
@@ -294,10 +294,12 @@ move.set_path = function(mover, edges) mover.edges = edges; return true end
 move.step = function() moved = moved + 1; return "running" end
 ctx, world, calls = context({same_best}, {old}, {{x = 50, y = 100}})
 result = equipment.step(ctx, world)
-assert(result.block_dynamic and result.reason == "seeking_safe_platform" and planned > 0 and calls.equip == 0)
+assert(result.block_dynamic and not result.movement_owned and result.reason == "seeking_safe_platform"
+    and planned > 0 and calls.equip == 0)
 world.now = 0.2
 result = equipment.step(ctx, world)
-assert(result.block_dynamic and moved == 1 and calls.equip == 0, "safe movement owns dynamic input before equip")
+assert(result.block_dynamic and result.movement_owned and result.action_owned
+    and moved == 1 and calls.equip == 0, "safe movement owns both resident input channels before equip")
 terrain.plan, move.new, move.set_path, move.step = original_plan, original_new, original_set, original_step
 
 -- 很窄或斜坡重叠仍必须按所有分段端点保守传播下落威胁，不能漏采样后误判安全。

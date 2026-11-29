@@ -270,11 +270,14 @@ local first_new_action = #moves + 1
 resident_module.step = function(context)
     context.game.player.equip("test-ref", -11)
     return {module = "equipment", status = "claiming", block_dynamic = true,
-        action_submitted = true}
+        action_owned = true}
 end
 ctx.tick.time, ctx.tick.index = 15, 8
 ctx.state.last_poll = nil
+local observed_x, observed_y = ctx.game.character.x, ctx.game.character.y
+ctx.game.character.x, ctx.game.character.y = nil, nil
 tick(ctx)
+ctx.game.character.x, ctx.game.character.y = observed_x, observed_y
 local saw_equip, overwritten = false, false
 for index = first_new_action, #moves do
     if moves[index] == "equip" then saw_equip = true end
@@ -282,6 +285,85 @@ for index = first_new_action, #moves do
 end
 assert(ctx.state.combat == nil and ctx.state.idle_guard == nil and saw_equip and not overwritten,
     "idle cleanup must preserve a resident one-shot action submitted in the same tick")
+
+ctx.state.mover = {status = "running", jump_held = true}
+ctx.state.idle_guard = {
+    scope = tostring(fixture.map_id) .. ":1",
+    action = "refuge",
+    refuge = {kind = "platform", platform = 1},
+}
+ctx.game.player.skill(1)
+local first_release = #moves + 1
+resident_module.step = function()
+    return {module = "sustain", status = "claiming", block_dynamic = true,
+        action_owned = false}
+end
+ctx.tick.time, ctx.tick.index = 16, 9
+ctx.state.last_poll = nil
+tick(ctx)
+local released = false
+for index = first_release, #moves do
+    if moves[index] == "skill_stop" then released = true end
+end
+assert(ctx.state.mover == nil and ctx.state.idle_guard == nil and released,
+    "resident takeover without a new action must release a discarded refuge mover action")
+
+ctx.state.equipment_takeover_active = nil
+resident_module.step = function()
+    return {module = "equipment", status = "claiming", block_dynamic = true,
+        action_owned = false, movement_owned = false}
+end
+ctx.tick.time, ctx.tick.index = 17, 10
+ctx.state.last_poll = nil
+tick(ctx)
+assert(ctx.state.equipment_takeover_active == true)
+ctx.state.equipment_runtime = {mover = {status = "running", jump_held = true}, stable = {count = 1}}
+resident_module.step = function()
+    return {module = "sustain", status = "claiming", block_dynamic = true,
+        action_owned = false, movement_owned = false}
+end
+ctx.tick.time, ctx.tick.index = 18, 11
+ctx.state.last_poll = nil
+tick(ctx)
+assert(ctx.state.equipment_takeover_active == nil and ctx.state.equipment_runtime.mover == nil
+    and ctx.state.equipment_runtime.stable == nil,
+    "higher-priority resident work must discard interrupted equipment movement state")
+resident_module.step = function()
+    return {module = "equipment", status = "claiming", block_dynamic = true,
+        action_owned = false, movement_owned = false}
+end
+ctx.tick.time, ctx.tick.index = 19, 12
+ctx.state.last_poll = nil
+tick(ctx)
+assert(ctx.state.equipment_takeover_active == true,
+    "equipment must re-establish takeover before resuming safe movement")
+local first_safe_move = #moves + 1
+resident_module.step = function(context)
+    context.game.player.move("right")
+    context.game.player.skill(1)
+    return {module = "equipment", status = "claiming", block_dynamic = true,
+        action_owned = true, movement_owned = true}
+end
+ctx.tick.time, ctx.tick.index = 20, 13
+ctx.state.last_poll = nil
+tick(ctx)
+local saw_right, saw_jump, movement_overwritten, action_overwritten = false, false, false, false
+for index = first_safe_move, #moves do
+    if moves[index] == "right" then saw_right = true end
+    if moves[index] == "skill" then saw_jump = true end
+    if saw_right and moves[index] == "stop" then movement_overwritten = true end
+    if saw_jump and moves[index] == "skill_stop" then action_overwritten = true end
+end
+assert(saw_right and saw_jump and not movement_overwritten and not action_overwritten,
+    "equipment safe movement must retain both resident input channels after main cleanup")
+resident_module.step = function()
+    return {module = "equipment", status = "idle", block_dynamic = false}
+end
+ctx.tick.time, ctx.tick.index = 21, 14
+ctx.state.last_poll = nil
+tick(ctx)
+assert(ctx.state.equipment_takeover_active == nil,
+    "equipment takeover ownership must clear after every resident module releases")
 
 resident_module.step = saved_resident
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event

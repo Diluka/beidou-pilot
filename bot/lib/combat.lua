@@ -221,8 +221,11 @@ function M.step(ctx, world, mob, mover, options)
     local defensive = options.defensive == true
     if not player or type(now) ~= "number" or not character
         or type(character.x) ~= "number" or type(character.y) ~= "number" then
-        if player then player.move(nil); player.skill(nil) end
-        release_active()
+        if player then
+            player.move(nil)
+            if options.preserve_action ~= true then player.skill(nil) end
+        end
+        release_active(options.preserve_action)
         if ctx and ctx.state then ctx.state.combat = nil end
         return "failed", "character_unavailable"
     end

@@ -34,7 +34,7 @@ sustain_calls, equipment_calls, ap_calls, sp_calls = 0, 0, 0, 0
 sustain_block, equipment_block, ap_block = true, true, true
 ctx = {state = {bot = {config = {}}}, game = {}}
 local result = resident.step(ctx, {now = 0})
-assert(result.block_dynamic and result.action_submitted and result.module == "sustain")
+assert(result.block_dynamic and result.action_owned and result.module == "sustain")
 assert(sustain_calls == 1 and equipment_calls == 0 and ap_calls == 0 and sp_calls == 0,
     "sustain must have first priority")
 result = resident.step(ctx, {now = 0.1})

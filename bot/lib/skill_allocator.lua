@@ -1,9 +1,9 @@
 local template_data = require("skill_templates")
 local M = {}
 
-local function disposition(status, reason, block, action_submitted)
+local function disposition(status, reason, block, action_owned)
     return {status = status, reason = reason, block_dynamic = block == true,
-        action_submitted = action_submitted == true}
+        action_owned = action_owned == true}
 end
 
 local function skill_facts(skills, skill_id)
