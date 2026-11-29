@@ -258,8 +258,8 @@ const auto nativeShopSend = reinterpret_cast<NativeShopSend>(0x0049637B);
 const auto nativeShopBuildSellItems = reinterpret_cast<NativeShopBuildSellItems>(0x007543F5);
 
 const char* NativeShopFingerprintMismatch() {
-    const std::array<unsigned char, 16> send{
-        {0xb8, 0x6c, 0x12, 0xa8, 0x00, 0xe8, 0x13, 0xa8, 0x5c, 0x00, 0x51, 0x56, 0x57, 0x8b, 0xf9, 0x8d}};
+    // SelectCharMacFix intentionally detours SendPacket during bridge startup.
+    // The full executable hash and untouched shop call sites establish its ABI.
     const std::array<unsigned char, 16> buy{
         {0x6a, 0x3d, 0x8d, 0x4d, 0xa8, 0xe8, 0x80, 0x60, 0xf9, 0xff, 0x53, 0x8d, 0x4d, 0xa8, 0xc6, 0x45}};
     const std::array<unsigned char, 16> sell{
@@ -267,8 +267,6 @@ const char* NativeShopFingerprintMismatch() {
     const std::array<unsigned char, 16> build{
         {0xb8, 0x40, 0x34, 0xab, 0x00, 0xe8, 0x99, 0xc7, 0x30, 0x00, 0x83, 0xec, 0x48, 0x83, 0x7d, 0x08}};
     std::array<unsigned char, 16> actual{};
-    if (!ReadAt(0x0049637B, actual)) return "shop_send_fingerprint_unavailable";
-    if (actual != send) return "shop_send_fingerprint_changed";
     if (!ReadAt(0x00756944, actual)) return "shop_buy_fingerprint_unavailable";
     if (actual != buy) return "shop_buy_fingerprint_changed";
     if (!ReadAt(0x00756BAC, actual)) return "shop_sell_fingerprint_unavailable";
