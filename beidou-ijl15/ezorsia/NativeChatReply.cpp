@@ -628,7 +628,6 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
                 stage = 4;
             if (stage >= 1 && stage <= 4) stages[stage].push_back(skill);
         }
-        reply("技能点 " + std::to_string(stats.skillPoints));
         for (int stage = 1; stage <= 4; ++stage) {
             const std::string prefix = std::to_string(stage) + "转：";
             if (stages[stage].empty()) {
@@ -651,6 +650,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
             }
             reply(line);
         }
+        if (stats.skillPoints > 0) reply("未使用技能点：" + std::to_string(stats.skillPoints));
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": skills");
         return true;
     }
