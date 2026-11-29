@@ -19,7 +19,7 @@ test("Web Compose 默认只发布到宿主回环地址", () => {
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
   assert.match(server, /command\.stdin\.on\("error"/);
   assert.match(server, /if \(!command\.stdin\.writable\)/);
-  assert.match(server, /command\.kill\("SIGTERM"\)/);
+  assert.doesNotMatch(server, /command\.kill\(/);
   assert.doesNotMatch(server, /detached:\s*true/);
   assert.doesNotMatch(server, /process\.kill\(-command\.pid/);
   assert.match(server, /\}\)\(\)\.catch\(\(error\) =>/);

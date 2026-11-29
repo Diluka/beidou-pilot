@@ -84,7 +84,6 @@ server.on("upgrade", (request, socket, head) => {
     });
     let stderr = "";
     let stopping = false;
-    let forceKill;
     let alive = true;
     let checkingSession = false;
 
@@ -92,10 +91,6 @@ server.on("upgrade", (request, socket, head) => {
       if (stopping) return;
       stopping = true;
       command.stdin.end();
-      forceKill = setTimeout(() => {
-        if (command.exitCode === null && !command.killed) command.kill("SIGTERM");
-      }, 5000);
-      forceKill.unref();
     };
 
     const heartbeat = setInterval(async () => {
@@ -134,7 +129,6 @@ server.on("upgrade", (request, socket, head) => {
     });
     command.on("close", (code) => {
       clearInterval(heartbeat);
-      if (forceKill) clearTimeout(forceKill);
       if (sessions.get(role) === webSocket) sessions.delete(role);
       if (code !== 0 && stderr.trim()) console.error(`远程控制 ${role} 退出`, stderr.trim());
       if (webSocket.readyState === WebSocket.OPEN) {
