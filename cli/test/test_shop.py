@@ -1,6 +1,10 @@
-"""普通商店轮询等待的离线合同（GUI 商店 #388）。"""
+"""普通商店原生交易和后验核对的离线合同。"""
 
 import itertools
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,18 +18,15 @@ def snapshot(**overrides):
         "readonly": True,
         "open": True,
         "window": {
-            "address": "0x1",
+            "address": "0x1000",
             "vtables": ["0xafe110"],
             "width": 300,
             "height": 200,
             "root_rect": {"left": 0, "top": 0, "right": 300, "bottom": 200},
-            "buttons": [
-                {"control_id": 1000, "layout_x": 10, "layout_y": 10, "width": 10, "height": 10},
-                {"control_id": 1001, "layout_x": 20, "layout_y": 10, "width": 10, "height": 10},
-            ],
+            "buttons": [],
             "type_name": None,
             "game_rect": None,
-            "instance_ref": None,
+            "instance_ref": "0x1000:0x10:0x20",
         },
         "npc_id": 11100,
         "buy_items": [
@@ -33,13 +34,22 @@ def snapshot(**overrides):
                 "index": 0,
                 "item_id": 2000000,
                 "unit_price": 50,
+                "raw_price": 50,
                 "bundle_quantity": 1,
-                "quantity": None,
+                "quantity": 100,
                 "inventory_slot": None,
             }
         ],
         "sell_items": [
-            {"index": 0, "item_id": 4000000, "unit_price": 10, "bundle_quantity": 1, "quantity": 2, "inventory_slot": 1}
+            {
+                "index": 0,
+                "item_id": 4000000,
+                "unit_price": 10,
+                "raw_price": None,
+                "bundle_quantity": 1,
+                "quantity": 3,
+                "inventory_slot": 1,
+            }
         ],
         "buy_first_index": 0,
         "sell_first_index": 0,
@@ -47,8 +57,8 @@ def snapshot(**overrides):
         "sell_selected_index": None,
         "busy": False,
         "quantity_dialog": None,
-        "sell_tab_index": 2,
-        "sell_tabs": [{"index": i, "left": 6 + i * 40, "right": 39 + i * 40} for i in range(5)],
+        "sell_tab_index": 3,
+        "sell_tabs": [],
         "unavailable": [],
         "not_covered": [],
     }
@@ -57,182 +67,190 @@ def snapshot(**overrides):
 
 
 class FakeBackend:
-    """商店假后端：desktop 动作提交后同步更新金币/背包，供确认轮询读取。"""
-
-    def __init__(self, snapshots, item_id=2000000, quantity=0, mesos=1000):
-        self.snapshots = list(snapshots)
+    def __init__(self, state, item_id=2000000, quantity=0, mesos=1000, slot=3):
+        self.state = state
         self.character = {"mesos": mesos, "mesos_checksum_valid": True}
-        self.inventory = {"items": [{"item_id": item_id, "quantity": quantity, "slot": 3}]}
+        self.inventory = {"items": [{"item_id": item_id, "quantity": quantity, "slot": slot}]}
+        self.root = Path(".")
+        self.name = "beidou"
+        self.instance = "test"
+        self.paths = SimpleNamespace(bridge=Path("."))
 
     def read(self, domain, *args):
         if domain == "shop":
-            return self.snapshots.pop(0) if len(self.snapshots) > 1 else self.snapshots[0]
+            return self.state
         if domain == "character":
             return self.character
-        if domain == "dialog":
-            return {"focused_window": {"width": 505, "height": 116, "buttons": [{"control_id": 6}, {"control_id": 7}]}}
         raise AssertionError(f"unexpected domain {domain}")
 
-    def desktop(self, actions):
-        # 数量框提交（hold/wait 序列）即视为交易完成：金币/背包同步变化，供确认轮询读取
-        self.character = {"mesos": self.character["mesos"] - 50, "mesos_checksum_valid": True}
-        self.inventory = {"items": [{"item_id": 2000000, "quantity": 1}]}
+
+class FakeBridgeClient:
+    state = {
+        "ready": True,
+        "instance_id": "instance-1",
+        "run_id": "run-1",
+        "scene_generation": 7,
+        "character": {"id": 123},
+    }
+
+    def __init__(self, *_args):
+        pass
+
+    def snapshot(self):
+        return self.state
 
 
-class ShopPollingContract(unittest.TestCase):
+IDENTITY = {
+    "request_id": "0123456789abcdef0123456789abcdef",
+    "run_id": "run-1",
+    "scene_generation": 7,
+    "character_id": 123,
+    "deadline_ms": 1000,
+    "quote": 50,
+}
+
+
+class ShopNativeContract(unittest.TestCase):
     def setUp(self) -> None:
         self.inventory = patch.object(shop, "read_inventory", side_effect=lambda backend, *_: backend.inventory)
+        self.bridge = patch.object(shop, "BridgeClient", FakeBridgeClient)
         self.inventory.start()
+        self.bridge.start()
         self.addCleanup(self.inventory.stop)
+        self.addCleanup(self.bridge.stop)
 
-    def test_buy_waits_for_selection_and_quantity_dialog(self) -> None:
-        initial = snapshot()
-        selected = snapshot(buy_selected_index=0)
-        prompt = snapshot(
-            buy_selected_index=0,
-            quantity_dialog={
-                "window": initial["window"],
-                "text": "1",
-                "value": 1,
-                "minimum": 1,
-                "maximum": 100,
-                "buttons": [{"control_id": 2, "action": "ok"}],
-            },
+    def test_native_request_carries_window_identity_and_quote(self) -> None:
+        request_id = "0123456789abcdef0123456789abcdef"
+        backend = FakeBackend(snapshot())
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            (bridge / f"shop-action-result-{request_id}.json").write_text(
+                json.dumps(
+                    {
+                        "protocol": 1,
+                        "request_id": request_id,
+                        "status": "sent",
+                        "reason": "shop_packet_sent",
+                        "quote": 50,
+                    }
+                )
+            )
+            with patch.object(shop.uuid, "uuid4", return_value=SimpleNamespace(hex=request_id)):
+                identity = shop._native_trade_request(backend, backend.state, "buy", 2000000, 0, 2, 50)
+            fields = (bridge / "shop-action.txt").read_text().split()
+        self.assertEqual(
+            ["instance-1", "run-1", request_id, "7", "123", "4096", "16", "32", "11100", "0"],
+            fields[1:11],
         )
-        backend = FakeBackend([initial, selected, prompt])
-        with patch.object(shop, "click_window"), patch.object(shop, "click_control"):
-            result = shop.buy(backend, 2000000, 1)
-        self.assertEqual(1, result["count"])
-        self.assertEqual(950, backend.character["mesos"])
+        self.assertEqual(["2000000", "0", "2", "50"], fields[11:15])
+        self.assertEqual(50, identity["quote"])
 
-    def test_selection_timeout_reports_error(self) -> None:
-        backend = FakeBackend([snapshot()])
-        with (
-            patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.1)),
-            patch.object(shop.time, "sleep"),
-            patch.object(shop, "click_window"),
-        ):
-            with self.assertRaises(shop.ClientError) as raised:
-                shop.buy(backend, 2000000, 1)
-        self.assertEqual("shop_selection_timeout", raised.exception.code)
+    def test_buy_uses_one_native_request_and_confirms_wallet_and_inventory(self) -> None:
+        backend = FakeBackend(snapshot())
 
-    def test_quantity_dialog_timeout_reports_error(self) -> None:
-        backend = FakeBackend([snapshot(), snapshot(buy_selected_index=0)])
-        with (
-            patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.1)),
-            patch.object(shop.time, "sleep"),
-            patch.object(shop, "click_window"),
-            patch.object(shop, "click_control"),
-        ):
-            with self.assertRaises(shop.ClientError) as raised:
-                shop.buy(backend, 2000000, 1)
-        self.assertEqual("shop_quantity_dialog_timeout", raised.exception.code)
+        def dispatch(_backend, _snapshot, direction, item_id, target, count, raw_price):
+            self.assertEqual(("buy", 2000000, 0, 2, 50), (direction, item_id, target, count, raw_price))
+            backend.inventory = {"items": [{"item_id": 2000000, "quantity": 2, "slot": 3}]}
+            backend.character["mesos"] = 900
+            return IDENTITY
 
-    def test_equipment_timeout_preserves_receipt_and_never_replays(self) -> None:
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
+            result = shop.buy(backend, 2000000, 2)
+        native.assert_called_once()
+        self.assertTrue(result["completed"] and result["trade_result"])
+        self.assertEqual(100, result["actual_total_price"])
+        self.assertEqual(IDENTITY["request_id"], result["request_id"])
+
+    def test_sell_uses_inventory_slot_without_ui_selection(self) -> None:
+        backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)
+
+        def dispatch(*_args):
+            backend.inventory = {"items": [{"item_id": 4000000, "quantity": 1, "slot": 1}]}
+            backend.character["mesos"] = 1020
+            return {**IDENTITY, "quote": 10}
+
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
+            result = shop.sell(backend, 4000000, 2, 1)
+        self.assertEqual(1, native.call_count)
+        self.assertEqual(1, native.call_args.args[4])
+        self.assertEqual(2, native.call_args.args[5])
+        self.assertEqual(0, native.call_args.args[6])
+        self.assertTrue(result["quote_known_before"])
+        self.assertEqual(1, result["quantity_after"])
+
+    def test_sell_other_inventory_tab_does_not_require_gui_quote(self) -> None:
+        backend = FakeBackend(snapshot(sell_items=[]), item_id=3000000, quantity=2, mesos=1000, slot=4)
+
+        def dispatch(*_args):
+            backend.inventory = {"items": [{"item_id": 3000000, "quantity": 1, "slot": 4}]}
+            backend.character["mesos"] = 1007
+            return {**IDENTITY, "quote": 7}
+
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch):
+            result = shop.sell(backend, 3000000, 1, 4)
+        self.assertEqual(7, result["shop_quote"])
+        self.assertTrue(result["quote_known_before"])
+        self.assertEqual(7, result["actual_total_price"])
+
+    def test_equipment_sell_requires_slot_to_clear(self) -> None:
         item = {
             "index": 0,
             "item_id": 1060013,
             "unit_price": 10,
+            "raw_price": None,
             "bundle_quantity": 1,
             "quantity": 1,
             "inventory_slot": 3,
         }
-        backend = FakeBackend(
-            [
-                snapshot(sell_tab_index=0, sell_items=[item]),
-                snapshot(sell_tab_index=0, sell_items=[item], sell_selected_index=0),
-            ],
-            item_id=1060013,
-            quantity=1,
-        )
-        with (
-            patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.1)),
-            patch.object(shop.time, "sleep"),
-            patch.object(shop, "click_window"),
-            patch.object(shop, "click_control") as click,
-        ):
-            with self.assertRaises(shop.ClientError) as raised:
-                shop.sell(backend, 1060013, 1, 3)
-        self.assertEqual("shop_quantity_dialog_timeout", raised.exception.code)
-        self.assertEqual("unknown", raised.exception.details["trade_result"])
-        self.assertEqual(3, raised.exception.details["inventory_slot"])
-        self.assertEqual(505, raised.exception.details["focused_window"]["width"])
-        self.assertEqual([6, 7], [b["control_id"] for b in raised.exception.details["focused_window"]["buttons"]])
-        self.assertEqual(1, click.call_count)
-        self.assertEqual(1, backend.inventory["items"][0]["quantity"])
+        backend = FakeBackend(snapshot(sell_items=[item]), item_id=1060013, quantity=1, slot=3)
 
-    def test_equipment_confirmation_checks_slot_and_wallet(self) -> None:
-        item = {
-            "index": 0,
-            "item_id": 1060013,
-            "unit_price": 10,
-            "bundle_quantity": 1,
-            "quantity": 1,
-            "inventory_slot": 3,
-        }
-        backend = FakeBackend(
-            [
-                snapshot(sell_tab_index=0, sell_items=[item]),
-                snapshot(sell_tab_index=0, sell_items=[item], sell_selected_index=0),
-            ],
-            item_id=1060013,
-            quantity=1,
-        )
-        read = backend.read
-        confirm = {"width": 506, "height": 116, "buttons": [{"control_id": 6}, {"control_id": 7}]}
+        def dispatch(*_args):
+            backend.inventory = {"items": []}
+            backend.character["mesos"] = 1010
+            return {**IDENTITY, "quote": 10}
 
-        def observe(domain, *args):
-            return {"focused_window": confirm} if domain == "dialog" else read(domain, *args)
-
-        def click(_backend, _window, control):
-            if control == 6:
-                backend.inventory = {"items": []}
-                backend.character["mesos"] += 10
-
-        with (
-            patch.object(backend, "read", side_effect=observe),
-            patch.object(shop, "click_window"),
-            patch.object(shop, "click_control", side_effect=click) as controls,
-        ):
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch):
             result = shop.sell(backend, 1060013, 1, 3)
-        self.assertTrue(result["trade_result"] and result["slot_cleared"])
-        self.assertEqual([1001, 6], [call.args[2] for call in controls.call_args_list])
+        self.assertTrue(result["slot_cleared"])
 
-    def test_equipment_confirmation_without_effect_is_unknown(self) -> None:
-        item = {
-            "index": 0,
-            "item_id": 1060013,
-            "unit_price": 10,
-            "bundle_quantity": 1,
-            "quantity": 1,
-            "inventory_slot": 3,
-        }
-        backend = FakeBackend(
-            [
-                snapshot(sell_tab_index=0, sell_items=[item]),
-                snapshot(sell_tab_index=0, sell_items=[item], sell_selected_index=0),
-            ],
-            item_id=1060013,
-            quantity=1,
-        )
-        read = backend.read
-        confirm = {"width": 506, "height": 116, "buttons": [{"control_id": 6}, {"control_id": 7}]}
+    def test_no_effect_is_unknown_and_never_replayed(self) -> None:
+        backend = FakeBackend(snapshot())
         with (
-            patch.object(
-                backend,
-                "read",
-                side_effect=lambda domain, *a: {"focused_window": confirm} if domain == "dialog" else read(domain, *a),
-            ),
             patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.5)),
             patch.object(shop.time, "sleep"),
-            patch.object(shop, "click_window"),
-            patch.object(shop, "click_control") as click,
+            patch.object(shop, "_native_trade_request", return_value=IDENTITY) as native,
         ):
             with self.assertRaises(shop.ClientError) as raised:
-                shop.sell(backend, 1060013, 1, 3)
+                shop.buy(backend, 2000000, 1)
         self.assertEqual("shop_trade_not_confirmed", raised.exception.code)
         self.assertEqual("unknown", raised.exception.details["trade_result"])
-        self.assertEqual([1001, 6], [c.args[2] for c in click.call_args_list])
+        native.assert_called_once()
+
+    def test_identity_change_after_send_is_unknown(self) -> None:
+        backend = FakeBackend(snapshot())
+        changed = {
+            "run_id": "run-2",
+            "scene_generation": 8,
+            "character": {"id": 123},
+        }
+        with (
+            patch.object(FakeBridgeClient, "state", changed),
+            patch.object(shop, "_native_trade_request", return_value=IDENTITY) as native,
+        ):
+            with self.assertRaises(shop.ClientError) as raised:
+                shop.buy(backend, 2000000, 1)
+        self.assertEqual("shop_trade_not_confirmed", raised.exception.code)
+        self.assertEqual("shop_trade_identity_changed", raised.exception.details["cause"])
+        native.assert_called_once()
+
+    def test_rechargeable_item_is_rejected_before_dispatch(self) -> None:
+        backend = FakeBackend(snapshot(sell_items=[]), item_id=2070000, quantity=1, slot=1)
+        with patch.object(shop, "_native_trade_request") as native:
+            with self.assertRaises(shop.ClientError) as raised:
+                shop.sell(backend, 2070000, 1, 1)
+        self.assertEqual("shop_price_unsupported", raised.exception.code)
+        native.assert_not_called()
 
 
 if __name__ == "__main__":
