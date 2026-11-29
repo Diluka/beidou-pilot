@@ -39,6 +39,7 @@ class FakeCli:
         hunt_failure: str | None = None,
         safe_failure: str | None = None,
         dialog_open_after_advance: bool = False,
+        status_failure_after_start: bool = False,
     ) -> None:
         self.quest_state = quest_state
         self.progress = progress
@@ -48,6 +49,7 @@ class FakeCli:
         self.hunt_failure = hunt_failure
         self.safe_failure = safe_failure
         self.dialog_open_after_advance = dialog_open_after_advance
+        self.status_failure_after_start = status_failure_after_start
         self.dialog_open = False
         self.route_goal = map_id
         self.release_on_cancel = release_on_cancel
@@ -70,6 +72,13 @@ class FakeCli:
                 "inspect", {"map_id": self.map_id, "character": {"id": 7, "job": self.job, "level": self.level}}
             )
         if arguments == ["script", "status"]:
+            if (
+                self.status_failure_after_start
+                and self.script is not None
+                and self.script.get("id") == "c" * 32
+                and self.script.get("status") == "running"
+            ):
+                raise quest_supervisor.SupervisorError("script status timeout", uncertain=True)
             scripts = [self.script] if self.script is not None else []
             return response("script", {"script": self.script, "scripts": scripts, "held_keys": []})
         if arguments[:2] == ["script", "cancel"]:
@@ -360,6 +369,47 @@ class QuestSupervisorContract(unittest.TestCase):
         )
         self.assertFalse(any(call[:2] == ["world-map", "route"] for call in fake.calls))
 
+    def test_hunt_status_failure_targets_session_before_releasing_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(
+                map_id=102050000,
+                progress="003",
+                hunt_progress="003",
+                status_failure_after_start=True,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            request = quest_supervisor.QuestRequest("status-failure-1", "玩家", "2132")
+            message = supervisor.process(request)
+            fence = json.loads(supervisor._fence_path(request).read_text(encoding="utf-8"))
+            lease_exists = supervisor.control_lease_path.exists()
+        self.assertIn("status timeout", message)
+        self.assertIn(["script", "cancel", "--session", "c" * 32], fake.calls)
+        self.assertEqual("unknown", fence["status"])
+        self.assertFalse(lease_exists)
+
+    def test_unconfirmed_hunt_cancel_retains_workflow_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(
+                map_id=102050000,
+                progress="003",
+                hunt_progress="003",
+                status_failure_after_start=True,
+                release_on_cancel=False,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            request = quest_supervisor.QuestRequest("status-failure-2", "玩家", "2132")
+            try:
+                message = supervisor.process(request)
+                lease = json.loads(supervisor.control_lease_path.read_text(encoding="utf-8"))
+            finally:
+                supervisor.control_lease_path.unlink(missing_ok=True)
+                supervisor.close()
+        self.assertIn("保留控制租约", message)
+        self.assertEqual(request.request_id, lease["request_id"])
+        self.assertIn(["script", "cancel", "--session", "c" * 32], fake.calls)
+
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -503,7 +553,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 first.control_lease_path.unlink(missing_ok=True)
                 first.close()
 
-    def test_unique_supervisor_clears_crashed_workflow_lease(self) -> None:
+    def test_unique_supervisor_clears_confirmed_released_workflow_lease(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             lease = root / "state/maple-input.lease"
@@ -513,6 +563,19 @@ class QuestSupervisorContract(unittest.TestCase):
             try:
                 self.assertFalse(lease.exists())
             finally:
+                supervisor.close()
+
+    def test_unique_supervisor_keeps_crashed_lease_while_script_is_active(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lease = root / "state/maple-input.lease"
+            lease.parent.mkdir(parents=True)
+            lease.write_text('{"token":"stale","run_id":"test-run"}\n', encoding="utf-8")
+            supervisor = self.make_supervisor(root, FakeCli(running_script=True))
+            try:
+                self.assertTrue(lease.exists())
+            finally:
+                lease.unlink(missing_ok=True)
                 supervisor.close()
 
     def test_interrupted_completed_fence_replays_completed_reply(self) -> None:

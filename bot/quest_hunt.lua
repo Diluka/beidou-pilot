@@ -160,19 +160,25 @@ local function main(context)
         state.loot_target, state.loot_mover = nil, nil
     end
     annotate_platforms(state.graph, world)
+    if state.quest.stop_path then
+        local stop = io.open(state.quest.stop_path, "r")
+        if stop then
+            stop:close()
+            stop_player(context, state.mover)
+            state.mover, state.target = move.new(state.graph), nil
+            state.loot_target, state.loot_mover = nil, nil
+            if world.character.on_ground == true and world.character.platform then
+                return finish(context, state, "done", "external_stop")
+            end
+            return nil
+        end
+    end
     if not world.character.platform then
         if state.mover and state.mover.status == "running" then
             hunt.step(context, world, state.graph, state.mover)
             return nil
         end
         return finish(context, state, "failed", "player_platform_unknown")
-    end
-    if state.quest.stop_path then
-        local stop = io.open(state.quest.stop_path, "r")
-        if stop then
-            stop:close()
-            if world.character.on_ground == true then return finish(context, state, "done", "external_stop") end
-        end
     end
 
     local hp_ratio = world.character.max_hp and world.character.max_hp > 0

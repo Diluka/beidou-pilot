@@ -147,6 +147,16 @@ assert(tick(ctx) == "done" and logs[1]:find("external_stop", 1, true),
     "an external stop request must finish only after the character reaches a platform")
 os.remove(ctx.state.quest.stop_path)
 
+ctx = context()
+ctx.state.quest.stop_path = "tmp/quest-hunt-airborne-stop-test"
+current_world.character.on_ground = false
+stop = assert(io.open(ctx.state.quest.stop_path, "w"))
+stop:write("stop\n")
+stop:close()
+assert(tick(ctx) == nil and calls[1] == "move_nil" and calls[2] == "skill_nil" and #calls == 2,
+    "an airborne external stop must release input and skip sustain, combat, loot, and patrol")
+os.remove(ctx.state.quest.stop_path)
+
 ctx = context("3/8")
 assert(tick(ctx) == "failed" and logs[1]:find("quest_progress_unknown", 1, true),
     "unverified progress encodings must not be treated as zero")

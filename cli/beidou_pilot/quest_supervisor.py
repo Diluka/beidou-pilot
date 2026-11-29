@@ -83,10 +83,11 @@ class QuestState:
 
 
 class SupervisorError(Exception):
-    def __init__(self, message: str, *, uncertain: bool = False) -> None:
+    def __init__(self, message: str, *, uncertain: bool = False, retain_lease: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.uncertain = uncertain
+        self.retain_lease = retain_lease
 
 
 Runner = Callable[[list[str], float], JsonObject]
@@ -194,8 +195,15 @@ class QuestSupervisor:
         except BlockingIOError as error:
             self.lock_file.close()
             raise SupervisorError("已有任务编排器持有该角色固定槽，已停止第二实例。", uncertain=True) from error
-        # 只有成功取得唯一 supervisor 锁后，才可把上一个进程遗留的 workflow 租约视为 stale。
-        self.control_lease_path.unlink(missing_ok=True)
+        # 只有唯一 supervisor 且所有脚本均确认放键时，才可回收上个进程遗留的 workflow 租约。
+        if self.control_lease_path.exists():
+            try:
+                report = self._script_status()
+            except SupervisorError:
+                pass
+            else:
+                if self._released(report):
+                    self.control_lease_path.unlink(missing_ok=True)
 
     def _call(self, arguments: list[str], timeout: float = 10) -> JsonObject:
         return self.runner(arguments, timeout)
@@ -239,7 +247,13 @@ class QuestSupervisor:
             except BlockingIOError as error:
                 raise SupervisorError("另一个命令正在控制客户端；本次任务未执行。") from error
             if self.control_lease_path.exists():
-                raise SupervisorError("客户端已有活动控制租约；本次任务未执行。", uncertain=True)
+                try:
+                    report = self._script_status()
+                except SupervisorError as error:
+                    raise SupervisorError("客户端已有状态未知的控制租约；本次任务未执行。", uncertain=True) from error
+                if not self._released(report):
+                    raise SupervisorError("客户端已有活动控制租约；本次任务未执行。", uncertain=True)
+                self.control_lease_path.unlink(missing_ok=True)
             token = uuid.uuid4().hex
             temporary = self.control_lease_path.with_suffix(".lease.tmp")
             temporary.write_text(
@@ -259,9 +273,13 @@ class QuestSupervisor:
             )
             temporary.replace(self.control_lease_path)
         previous_token = os.environ.get(TOKEN_ENV)
+        release_lease = True
         os.environ[TOKEN_ENV] = token
         try:
             yield
+        except SupervisorError as error:
+            release_lease = not error.retain_lease
+            raise
         finally:
             if previous_token is None:
                 os.environ.pop(TOKEN_ENV, None)
@@ -271,7 +289,7 @@ class QuestSupervisor:
                 lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 lease = None
-            if isinstance(lease, dict) and lease.get("token") == token:
+            if release_lease and isinstance(lease, dict) and lease.get("token") == token:
                 self.control_lease_path.unlink(missing_ok=True)
 
     def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
@@ -474,88 +492,126 @@ class QuestSupervisor:
             self._ensure_lua_released(request, "hunt:missing-session")
             raise SupervisorError("狩猎脚本会话身份不可用，已停下。", uncertain=True)
 
+        cleanup_attempted = False
+
         def stop_hunt(step: str) -> None:
+            nonlocal cleanup_attempted
+            cleanup_attempted = True
             temporary = stop_path.with_suffix(".tmp")
-            temporary.write_text("stop\n", encoding="utf-8")
-            temporary.replace(stop_path)
             try:
-                for _ in range(30):
-                    self.sleep(1)
-                    report = self._script_status()
-                    scripts = report.get("scripts")
-                    current = report.get("script")
-                    running = (
-                        isinstance(current, dict)
-                        and current.get("id") == script_id
-                        and current.get("status") == "running"
-                    )
-                    if isinstance(scripts, list):
-                        running = running or any(
-                            isinstance(script, dict)
-                            and script.get("id") == script_id
-                            and script.get("status") == "running"
-                            for script in scripts
+                temporary.write_text("stop\n", encoding="utf-8")
+                temporary.replace(stop_path)
+            except OSError:
+                temporary.unlink(missing_ok=True)
+            try:
+                if stop_path.exists():
+                    for _ in range(30):
+                        self.sleep(1)
+                        try:
+                            report = self._script_status()
+                        except SupervisorError:
+                            break
+                        scripts = report.get("scripts")
+                        current = report.get("script")
+                        running = (
+                            isinstance(current, dict)
+                            and current.get("id") == script_id
+                            and current.get("status") == "running"
                         )
-                    if not running:
-                        if not self._released(report):
-                            raise SupervisorError("狩猎脚本停止后的放键状态未知，已停下。", uncertain=True)
-                        return
+                        if isinstance(scripts, list):
+                            running = running or any(
+                                isinstance(script, dict)
+                                and script.get("id") == script_id
+                                and script.get("status") == "running"
+                                for script in scripts
+                            )
+                        if not running:
+                            if not self._released(report):
+                                break
+                            return
                 self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
-                cancelled = self._call(["script", "cancel", "--session", script_id], 10)
+                try:
+                    cancelled = self._call(["script", "cancel", "--session", script_id], 10)
+                except SupervisorError as error:
+                    raise SupervisorError(
+                        "狩猎脚本取消结果未知，已保留控制租约。", uncertain=True, retain_lease=True
+                    ) from error
                 cancel_report = cancelled.get("data") if cancelled.get("ok") is True else None
                 if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
-                    raise SupervisorError("狩猎脚本未确认终止并释放输入，已停下。", uncertain=True)
-                if not self._released(self._script_status()):
-                    raise SupervisorError("狩猎脚本终止后的放键状态未知，已停下。", uncertain=True)
+                    raise SupervisorError(
+                        "狩猎脚本未确认终止并释放输入，已保留控制租约。",
+                        uncertain=True,
+                        retain_lease=True,
+                    )
+                try:
+                    released = self._released(self._script_status())
+                except SupervisorError as error:
+                    raise SupervisorError(
+                        "狩猎脚本终止后的放键状态未知，已保留控制租约。",
+                        uncertain=True,
+                        retain_lease=True,
+                    ) from error
+                if not released:
+                    raise SupervisorError(
+                        "狩猎脚本终止后的放键状态未知，已保留控制租约。",
+                        uncertain=True,
+                        retain_lease=True,
+                    )
             finally:
                 stop_path.unlink(missing_ok=True)
 
         observed = state
         last_progress = state.progress
         unchanged = 0
-        for _ in range(quest.hunt_seconds):
-            self.sleep(1)
-            try:
-                observed = self._inspect_quest(quest)
-            except SupervisorError as error:
-                stop_hunt("hunt:state-unknown")
-                raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
-            report = self._script_status()
-            scripts = report.get("scripts")
-            current = report.get("script")
-            script_report = current if isinstance(current, dict) and current.get("id") == script_id else None
-            if script_report is None and isinstance(scripts, list):
-                script_report = next(
-                    (script for script in scripts if isinstance(script, dict) and script.get("id") == script_id),
-                    None,
-                )
-            if not isinstance(script_report, dict):
-                stop_hunt("hunt:session-missing")
-                raise SupervisorError("狩猎脚本状态无法确认，未重放。", uncertain=True)
-            if script_report.get("status") != "running":
-                if not self._released(report):
-                    raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
-                return_reason = script_report.get("return_reason")
-                failure = return_reason if isinstance(return_reason, str) and return_reason else None
-                return observed, failure if script_report.get("status") == "failed" else None
-            if observed.state == "completed" or (
-                observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
-            ):
-                stop_hunt("hunt:objective-complete")
-                return observed, None
-            if observed.state != "started" or observed.progress is None:
-                stop_hunt("hunt:state-changed")
-                return observed, None
-            if observed.progress == last_progress:
-                unchanged += 1
-            else:
-                unchanged = 0
-                last_progress = observed.progress
-            if unchanged >= 60:
-                stop_hunt("hunt:no-progress")
-                return observed, None
-        stop_hunt("hunt:time-limit")
-        return observed, "time_limit"
+        try:
+            for _ in range(quest.hunt_seconds):
+                self.sleep(1)
+                try:
+                    observed = self._inspect_quest(quest)
+                except SupervisorError as error:
+                    raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
+                report = self._script_status()
+                scripts = report.get("scripts")
+                current = report.get("script")
+                script_report = current if isinstance(current, dict) and current.get("id") == script_id else None
+                if script_report is None and isinstance(scripts, list):
+                    script_report = next(
+                        (script for script in scripts if isinstance(script, dict) and script.get("id") == script_id),
+                        None,
+                    )
+                if not isinstance(script_report, dict):
+                    raise SupervisorError("狩猎脚本状态无法确认，未重放。", uncertain=True)
+                if script_report.get("status") != "running":
+                    if not self._released(report):
+                        raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
+                    return_reason = script_report.get("return_reason")
+                    failure = return_reason if isinstance(return_reason, str) and return_reason else None
+                    return observed, failure if script_report.get("status") == "failed" else None
+                if observed.state == "completed" or (
+                    observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
+                ):
+                    stop_hunt("hunt:objective-complete")
+                    return observed, None
+                if observed.state != "started" or observed.progress is None:
+                    stop_hunt("hunt:state-changed")
+                    return observed, None
+                if observed.progress == last_progress:
+                    unchanged += 1
+                else:
+                    unchanged = 0
+                    last_progress = observed.progress
+                if unchanged >= 60:
+                    stop_hunt("hunt:no-progress")
+                    return observed, None
+            stop_hunt("hunt:time-limit")
+            return observed, "time_limit"
+        except SupervisorError as error:
+            if not cleanup_attempted:
+                try:
+                    stop_hunt("hunt:status-unknown")
+                except SupervisorError as cleanup_error:
+                    raise cleanup_error from error
+            raise
 
     def _current_map(self) -> int:
         data = self._data(["inspect", "character"])
