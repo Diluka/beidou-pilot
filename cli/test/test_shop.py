@@ -102,6 +102,7 @@ class FakeBridgeClient:
 
 IDENTITY = {
     "request_id": "0123456789abcdef0123456789abcdef",
+    "instance_id": "instance-1",
     "run_id": "run-1",
     "scene_generation": 7,
     "character_id": 123,
@@ -178,6 +179,34 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(0, native.call_args.args[6])
         self.assertTrue(result["quote_known_before"])
         self.assertEqual(1, result["quantity_after"])
+        self.assertEqual(3, result["slot_quantity_before"])
+        self.assertEqual(1, result["slot_quantity_after"])
+        self.assertTrue(result["slot_quantity_changed"])
+
+    def test_sell_does_not_accept_a_different_stack_decreasing(self) -> None:
+        backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)
+        backend.inventory = {
+            "items": [
+                {"item_id": 4000000, "quantity": 3, "slot": 1},
+                {"item_id": 4000000, "quantity": 2, "slot": 2},
+            ]
+        }
+
+        def dispatch(*_args):
+            backend.inventory = {"items": [{"item_id": 4000000, "quantity": 3, "slot": 1}]}
+            backend.character["mesos"] = 1020
+            return {**IDENTITY, "quote": 10}
+
+        with (
+            patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.5)),
+            patch.object(shop.time, "sleep"),
+            patch.object(shop, "_native_trade_request", side_effect=dispatch) as native,
+        ):
+            with self.assertRaises(shop.ClientError) as raised:
+                shop.sell(backend, 4000000, 2, 1)
+        self.assertEqual("shop_trade_not_confirmed", raised.exception.code)
+        self.assertEqual(3, raised.exception.details["slot_quantity_after"])
+        native.assert_called_once()
 
     def test_sell_other_inventory_tab_does_not_require_gui_quote(self) -> None:
         backend = FakeBackend(snapshot(sell_items=[]), item_id=3000000, quantity=2, mesos=1000, slot=4)
@@ -230,6 +259,8 @@ class ShopNativeContract(unittest.TestCase):
     def test_identity_change_after_send_is_unknown(self) -> None:
         backend = FakeBackend(snapshot())
         changed = {
+            "ready": True,
+            "instance_id": "instance-1",
             "run_id": "run-2",
             "scene_generation": 8,
             "character": {"id": 123},

@@ -151,6 +151,14 @@ def _native_trade_request(
         raise ClientError("shop_unavailable", "当前商店窗口身份无效。") from error
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 2000
+    request_identity: JsonObject = {
+        "request_id": request_id,
+        "instance_id": state["instance_id"],
+        "run_id": state["run_id"],
+        "scene_generation": state["scene_generation"],
+        "character_id": character["id"],
+        "deadline_ms": deadline_ms,
+    }
     directory = backend.paths.bridge
     temporary = directory / ("shop-action-" + request_id + ".tmp")
     request = directory / "shop-action.txt"
@@ -193,27 +201,20 @@ def _native_trade_request(
                 raise ClientError(
                     "shop_trade_not_confirmed",
                     "原生商店交易结果格式无效；请核对现场，勿重放交易。",
-                    {"trade_result": "unknown", "request_id": request_id, "deadline_ms": deadline_ms},
+                    {"trade_result": "unknown", **request_identity},
                 )
             if raw["status"] == "rejected":
                 raise ClientError(
                     "shop_action_rejected",
                     "原生桥拒绝了商店交易，未提交。",
-                    {"request_id": request_id, "reason": raw["reason"]},
+                    {**request_identity, "reason": raw["reason"]},
                 )
-            return {
-                "request_id": request_id,
-                "run_id": state["run_id"],
-                "scene_generation": state["scene_generation"],
-                "character_id": character["id"],
-                "deadline_ms": deadline_ms,
-                "quote": raw["quote"],
-            }
+            return {**request_identity, "quote": raw["quote"]}
         if time.monotonic() >= until:
             raise ClientError(
                 "shop_trade_not_confirmed",
                 "原生商店交易是否已发送未知；请核对现场，勿重放交易。",
-                {"trade_result": "unknown", "request_id": request_id, "deadline_ms": deadline_ms},
+                {"trade_result": "unknown", **request_identity},
             )
         time.sleep(0.02)
 
@@ -249,6 +250,7 @@ def _trade(
 
     price: int | float
     inventory_slot: int | None
+    slot_quantity_before: int | None = None
     if direction == "buy":
         matches = [item for item in snapshot["buy_items"] if item["item_id"] == item_id]
         if len(matches) != 1:
@@ -286,6 +288,7 @@ def _trade(
             raise ClientError("inventory_unavailable", "卖出物品的库存槽位或数量不可用。")
         if quantity < count:
             raise ClientError("insufficient_items", "选中库存槽位的数量不足。")
+        slot_quantity_before = quantity
         if inventory_type == 1 and count != 1:
             raise ClientError("inventory_unavailable", "装备每次只能卖出一件。")
         price = 0
@@ -315,7 +318,9 @@ def _trade(
             state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
             current_character = state["character"]
             if (
-                state["run_id"] != identity["run_id"]
+                not state["ready"]
+                or state["instance_id"] != identity["instance_id"]
+                or state["run_id"] != identity["run_id"]
                 or state["scene_generation"] != identity["scene_generation"]
                 or current_character is None
                 or current_character["id"] != identity["character_id"]
@@ -353,16 +358,25 @@ def _trade(
             )
         quantity_after = sum(cast(list[int], quantities))
         money_after = wallet["mesos"] if wallet["mesos_checksum_valid"] else None
-        slot_cleared = (
-            direction != "sell"
-            or inventory_type != 1
-            or (
-                all(isinstance(entry.get("slot"), int) for entry in inventory["items"])
-                and not any(entry.get("slot") == inventory_slot for entry in inventory["items"])
-            )
-        )
+        slot_quantity_after: int | None = None
+        slot_confirmed = direction != "sell"
+        if direction == "sell":
+            slot_entries = [entry for entry in inventory["items"] if entry.get("slot") == inventory_slot]
+            if not slot_entries:
+                slot_quantity_after = 0
+            elif (
+                len(slot_entries) == 1
+                and slot_entries[0]["item_id"] == item_id
+                and isinstance(slot_entries[0]["quantity"], int)
+            ):
+                slot_quantity_after = slot_entries[0]["quantity"]
+            slot_confirmed = slot_quantity_after == cast(int, slot_quantity_before) - count
+        slot_cleared = direction != "sell" or inventory_type != 1 or slot_quantity_after == 0
         money_confirmed = money_after == expected_money
-        if (quantity_after == expected_quantity and money_confirmed and slot_cleared) or time.monotonic() >= deadline:
+        postcondition_confirmed = (
+            quantity_after == expected_quantity and money_confirmed and slot_confirmed and slot_cleared
+        )
+        if postcondition_confirmed or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
 
@@ -380,12 +394,19 @@ def _trade(
         "actual_total_price": abs(money_after - money_before) if money_after is not None else None,
         "actual_unit_price": abs(money_after - money_before) / count if money_after is not None else None,
         "inventory_slot": inventory_slot,
+        "slot_quantity_before": slot_quantity_before,
+        "slot_quantity_after": slot_quantity_after,
+        "slot_quantity_changed": slot_confirmed,
         "request_id": identity["request_id"],
+        "instance_id": identity["instance_id"],
         "run_id": identity["run_id"],
+        "scene_generation": identity["scene_generation"],
+        "character_id": identity["character_id"],
+        "deadline_ms": identity["deadline_ms"],
         "trade_result": "unknown",
         "slot_cleared": slot_cleared,
     }
-    if quantity_after != expected_quantity or not money_confirmed or not slot_cleared:
+    if not postcondition_confirmed:
         raise ClientError(
             "shop_trade_not_confirmed", "交易提交后金币与库存未同时符合预期；请核对现场，勿重放交易。", details
         )
