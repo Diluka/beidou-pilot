@@ -918,7 +918,7 @@ void PollFollowRequest() {
     if (!FollowRequestActive(id, target) || !handledFollowRequestIds.insert(id).second) return;
     const std::string targetGbk = Utf8ToGbk(target);
     const std::uint32_t map = AgentBridge::CurrentMapId();
-    if (target != ReadBotConfig("owner_name") || targetGbk.empty() || GbkToUtf8(targetGbk) != target || map == 0) {
+    if (targetGbk.empty() || GbkToUtf8(targetGbk) != target || map == 0) {
         if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "invalid");
     } else if (summonPending) {
         if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "busy");
@@ -1001,7 +1001,7 @@ void Tick() {
             return;
         }
         std::string status;
-        if (currentMap != followRequestMap || requesterUtf8 != ReadBotConfig("owner_name"))
+        if (currentMap != followRequestMap)
             status = "invalid";
         else if (summonResultType == 1) {
             if (summonResultField == currentMap)
