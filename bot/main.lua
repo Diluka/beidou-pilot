@@ -5,6 +5,7 @@ local io_module = require("lib.io")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
+local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local follow = require("lib.follow")
 local follow_crossmap = require("lib.follow_crossmap")
@@ -296,6 +297,7 @@ local function main(context)
         memory.graph_attempt_generation = generation
         local graph, graph_error = terrain.build(terrain_scene.navigation)
         if graph then
+            shortcut.attach(graph, world.map_id, terrain_scene.portals)
             memory.graph = graph
             memory.graph_generation = generation
         elseif graph_error ~= "not_implemented" then
@@ -703,11 +705,14 @@ local function main(context)
                     local edge = mover.status == "failed" and mover.edges and mover.edges[mover.index or 1]
                     if edge then
                         memory.hunt_failures = (memory.hunt_failures or 0) + 1
+                        local portal_failure = edge.kind == "portal"
                         local structural = reason == "no_path" or reason == "unsupported_edge"
-                            or reason == "invalid_edge" or reason == "character_unavailable"
+                            or reason == "invalid_edge" or reason == "character_unavailable" or portal_failure
                         if structural and edge.from and edge.to and edge.from ~= edge.to then
                             memory.blocked = memory.blocked or {}
-                            memory.blocked[tostring(edge.from) .. ":" .. tostring(edge.to)] = true
+                            local key = string.format("%d:%d", edge.from, edge.to)
+                            if portal_failure then key = key .. ":portal" end
+                            memory.blocked[key] = true
                         end
                     end
                     if reason == "retreat_blocked" or reason == "timeout" or reason == "no_progress"
@@ -961,6 +966,7 @@ local function main(context)
                         edge_from = edge and edge.from, edge_to = edge and edge.to,
                         edge_kind = edge and edge.kind, edge_x = edge and edge.x,
                         edge_destination = edge and edge.destination, rope_index = edge and edge.rope_index,
+                        shortcut_id = edge and edge.shortcut_id,
                         phase = memory.mover.phase, edge_index = memory.mover.index,
                         x = character.x, y = character.y, platform = character.platform, on_ground = character.on_ground,
                         velocity_x = velocity and velocity.x, velocity_y = velocity and velocity.y,

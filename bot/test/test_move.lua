@@ -62,6 +62,57 @@ local function begin(edge)
     assert(move.set_path(mover, {edge}))
 end
 game.character = {physics = {x = 0, velocity = {x = 0}}}
+local up_count = 0
+game.player.move = function(value)
+    direction = value
+    if value == "up" then up_count = up_count + 1 end
+    return true
+end
+terrain.platform_at = function(_, x) return x < 500 and 1 or 2 end
+world.ready, world.map_id, world.scene_generation = true, 1, 7
+local portal_edge = {kind="portal", shortcut_id="verified", from=1, to=2, x=10, y=100,
+    destination=1000, target_y=200, map_id=1, name="source", target_name="target",
+    activation="up", timeout=3, landing_radius=40}
+begin(portal_edge)
+world.character.y = 100
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal first aligns and releases movement")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and direction == "up" and up_count == 1,
+    "portal submits Up exactly once after settling")
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal releases Up on the next tick")
+world.character.x, world.character.y, world.character.on_ground = 1000, 190, false
+assert(step(mover, ctx, world) == "running", "airborne arrival is not accepted early")
+world.character.y, world.character.on_ground = 200, true
+assert(step(mover, ctx, world) == "done" and up_count == 1 and direction == nil,
+    "portal completes only after landing on the verified target")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.ready, world.map_id, world.scene_generation = 100, true, 1, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+assert(step(mover, ctx, world) == "running" and direction == nil)
+ctx.tick.time = 3.3
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "portal_timeout" and up_count == 1 and direction == nil)
+assert(mover.last_failure.kind == "portal" and mover.last_failure.shortcut_id == "verified"
+    and mover.last_failure.portal_target_y == 200)
+assert(step(mover, ctx, world) == "failed" and up_count == 1, "failed portal never triggers again")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.scene_generation = 100, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+world.scene_generation = 8
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "scene_changed" and direction == nil and up_count == 1)
+terrain.platform_at = function() return 1 end
+world.ready, world.map_id, world.scene_generation = nil, nil, nil
+
+game.player.move = function(value) direction = value; return true end
 begin({kind = "jumpup", x = 0, destination = 0, rise = 30})
 assert(step(mover, ctx, world) == "running" and action == "jump")
 ctx.tick.time = 0.1; world.character.y = -11; world.character.on_ground = false

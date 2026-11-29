@@ -1,42 +1,48 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local shortcut = require("lib.shortcut")
-local graph = {model = {stand_height = 10}, platforms = {
-    {left = 0, right = 100, segments = {0,100,100,100}},
-    {left = 0, right = 100, segments = {0,100,0,0}},
+
+local graph = {model = {stand_height = 70}, platforms = {
+    {left = -500, right = 0, segments = {-500,0,274,274}},
+    {left = 5700, right = 5900, segments = {5700,5900,454,454}},
 }}
 local portals = {
-    {name="a", target="b", map=1, target_map=1, x=50, y=100, activation="up", verified=true},
-    {name="b", target="a", map=1, target_map=1, x=50, y=0, activation="unknown", verified=false},
+    {index=26, name="hp01", x=-377, y=273, type=10, target_map_id=100000000, target_name="hp01_1"},
+    {index=27, name="hp01_1", x=5801, y=454, type=10, target_map_id=100000000, target_name="hp01"},
 }
-local edges = shortcut.candidates(graph, 1, portals)
-assert(#edges == 1 and edges[1].from == 1 and edges[1].to == 2 and edges[1].cost < 1)
-portals[1].target_map = 2
-assert(#shortcut.candidates(graph, 1, portals) == 0, "cross-map portal rejected")
-portals[1].target_map = 1; portals[1].verified = false
-assert(#shortcut.candidates(graph, 1, portals) == 0, "unverified portal rejected")
-portals[1].verified = true; portals[2].y = -100
-assert(#shortcut.candidates(graph, 1, portals) == 0, "unstandable destination rejected")
-portals[2].y = 0; portals[3] = portals[2]
-assert(#shortcut.candidates(graph, 1, portals) == 0, "ambiguous name rejected")
-portals[3] = nil
-local edge = shortcut.candidates(graph, 1, portals)[1]
-local commands = {}
-local context = {tick={time=0}, game={player={move=function(x) commands[#commands+1] = x or "release" end,
-    stop=function() commands[#commands+1] = "stop" end}}}
-local world = {ready=true, map_id=1, scene_generation=1, character={x=50,y=100,on_ground=true}}
-local state = {edge=edge, generation=1}
-local approach = function() return "done" end
-assert(shortcut.step(state, context, world, approach) == "running" and commands[#commands] == "up")
-context.tick.time = 0.5
-assert(shortcut.step(state, context, world, approach) == "running" and commands[#commands] == "release")
-world.character.y = 0
-assert(shortcut.step(state, context, world, approach) == "done" and commands[#commands] == "stop")
-world.character.y = 100; state = {edge=edge, generation=1}; context.tick.time = 1
-shortcut.step(state, context, world, approach); context.tick.time = 4
-assert(select(2, shortcut.step(state, context, world, approach)) == "portal_timeout")
-local before = #commands
-assert(shortcut.step(state, context, world, approach) == "failed")
-for i=before+1,#commands do assert(commands[i] ~= "up", "failed portal must not repeat") end
-state = {edge=edge, generation=1}; world.scene_generation = 2
-assert(select(2, shortcut.step(state, context, world, approach)) == "scene_changed")
-print("shortcut prototype tests ok")
+
+local edges = shortcut.candidates(graph, 100000000, portals)
+assert(shortcut.catalog_version == 1 and #edges == 2, "both independently verified directions are enabled")
+assert(edges[1].from == 1 and edges[1].to == 2 and edges[1].activation == "up"
+    and edges[1].shortcut_id == "v1:100000000:26:hp01:27:hp01_1"
+    and edges[1].destination == 5801 and edges[1].target_y == 454)
+assert(edges[2].from == 2 and edges[2].to == 1, "reverse direction has its own verified rule")
+assert(shortcut.attach(graph, 100000000, portals) == graph.shortcuts and #graph.shortcuts == 2)
+
+local function rejected(change)
+    local copy = {
+        {index=26, name="hp01", x=-377, y=273, type=10, target_map_id=100000000, target_name="hp01_1"},
+        {index=27, name="hp01_1", x=5801, y=454, type=10, target_map_id=100000000, target_name="hp01"},
+    }
+    change(copy)
+    assert(#shortcut.candidates(graph, 100000000, copy) == 0)
+end
+
+rejected(function(copy) copy[1].target_map_id = 100000001 end)
+rejected(function(copy) copy[1].script = "shortcut" end)
+rejected(function(copy) copy[1].script = "" end)
+rejected(function(copy) copy[1].malformed = true end)
+rejected(function(copy) copy[1].x = -376 end)
+rejected(function(copy) copy[1].type = 2 end)
+rejected(function(copy) copy[2].target_name = "other" end)
+rejected(function(copy) copy[3] = {index=99, name="hp01", x=-377, y=273, type=10,
+    target_map_id=100000000, target_name="hp01_1"} end)
+rejected(function(copy) copy[2] = nil end)
+assert(#shortcut.candidates(graph, 102000000, portals) == 0, "another map cannot reuse the catalog entry")
+
+local same_platform = {model = {stand_height = 70}, platforms = {
+    {left = -500, right = 5900, segments = {-500,5900,454,454}},
+}}
+assert(#shortcut.candidates(same_platform, 100000000, portals) == 0,
+    "the platform-node planner cannot represent a same-platform shortcut")
+
+print("shortcut catalog tests ok")

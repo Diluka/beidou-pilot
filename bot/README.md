@@ -77,7 +77,7 @@ local platform = terrain.platform_at(graph, context.game.character.x, context.ga
 game.log("platform=" .. tostring(platform))
 ```
 
-`lib.terrain.plan(graph, from_index, to_index, options)` 消费候选边，用 A* 按 `walk`、`step`、`jumpup`、`drop`、`rope` 的策略代价生成连续路径；并从平台与绳通道派生四类绳边：`rope_grab`（平台跳抓，或走到边缘走出后下落段抓下方悬空绳）、`rope_climb`（同一根绳相邻节点上下）、`rope_hop`（绳上任意高度按住方向跳到另一根绳）、`rope_leave`（绳上任意高度跳离落到平台；落点与绳轴同列时按上到绳顶自然脱绳）。A* 节点空间包含平台节点与绳节点，路径边的 `from/to` 可能为绳节点。`options.blocked` 按 `"from:to"` 禁边，键一律按整数格式化，navigation 数值为浮点（如 `15.0`）时同样生效；跳跃高度、速度可选调整。无路返回 `nil, "no_path"`，非法平台与模型缺失分别返回 `invalid_platform`、`model_unavailable`。上述 terrain 接口只读地形快照，不执行移动或 `player` 动作。
+`lib.terrain.plan(graph, from_index, to_index, options)` 消费候选边，用 A* 按 `walk`、`step`、`jumpup`、`drop`、`rope` 以及已验证的 `portal` 策略代价生成连续路径；并从平台与绳通道派生四类绳边：`rope_grab`（平台跳抓，或走到边缘走出后下落段抓下方悬空绳）、`rope_climb`（同一根绳相邻节点上下）、`rope_hop`（绳上任意高度按住方向跳到另一根绳）、`rope_leave`（绳上任意高度跳离落到平台；落点与绳轴同列时按上到绳顶自然脱绳）。A* 节点空间包含平台节点与绳节点，路径边的 `from/to` 可能为绳节点。`options.blocked` 可按 `"from:to"` 禁用平台对的全部边，或按 `"from:to:kind"` 只禁用一种边；键一律按整数格式化，navigation 数值为浮点（如 `15.0`）时同样生效；跳跃高度、速度可选调整。无路返回 `nil, "no_path"`，非法平台与模型缺失分别返回 `invalid_platform`、`model_unavailable`。上述 terrain 接口只读地形快照，不执行移动或 `player` 动作。
 
 ## 安全挂机平台分析
 
@@ -207,6 +207,12 @@ tools/botctl stop dev/NAME
 - `/work/bot` 写入失败：检查角色目录挂载权限与空间，勿用宿主绕过 workbench 写客户端状态。
 - 脚本已结束或状态输出无法确认放键：按 status 检查终态；未确认 control_released 时将其视为停止未验收，不要关闭/重启客户端来掩盖现场。
 - NAME 格式错误：必须提供 `dev/角色名` 或 `live/角色名`。
+
+## 同图快捷门户
+
+Bot 在每个稳定场景从只读 `context.scene.terrain.portals` 取得原始门户记录，只把版本化白名单中已由真实 GUI 逐方向验证、且源记录和目标记录的全部已投影字段精确匹配、未标 `malformed` 的同图门户加入平台图。当前仅支持射手村 `hp01 ↔ hp01_1`；其他记录、脚本门、重复名称、同平台捷径、已知字段类型错误和字段变化都退回普通平台路径。完整身份与验证边界见[地图内快捷门户](../docs/MAP_SHORTCUTS.md)。
+
+规划成本包含走到入口和离开出口的距离，不会把传送一律当作零成本。Mover 到入口后刹停，只按一次 `up` 并在下一 tick 释放；只有同一地图中的目标平台和落点稳定接地才算完成。3 秒内未确认、意外场景变化或错误落点都会停止且不自动再次按上；会继续重规划的主流程按 `from:to:portal` 单独禁用该边，独立 travel、任务和安全点脚本则终止当前运行。普通跳跃、绳梯或行走边不受 portal 专用禁边影响。主流程、跨图 travel 走向普通出口、任务 hunt 和安全平台脚本都可在当前平台图中使用这些已验证边。
 
 ## 跨图寻路
 
