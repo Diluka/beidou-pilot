@@ -15,6 +15,7 @@ local saved = {
     loot_select = loot.select,
     loot_step = loot.step,
     move_new = move.new,
+    move_step = move.step,
     move_stop = move.stop,
     sustain_step = sustain.step,
     terrain_build = terrain.build,
@@ -115,10 +116,30 @@ assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "move_st
     "quest combat must release an active patrol route before attacking")
 move.new = function() return {status = "done"} end
 
+ctx = context()
+local platform_at = terrain.platform_at
+terrain.platform_at = function() return nil end
+move.new = function() return {status = "running"} end
+move.step = function() calls[#calls + 1] = "move_step"; return "running", "rope_climb" end
+assert(tick(ctx) == nil and calls[1] == "move_step",
+    "a transient unknown platform must continue the owned patrol edge instead of releasing mid-rope")
+terrain.platform_at, move.step = platform_at, saved.move_step
+move.new = function() return {status = "done"} end
+
 ctx = context("8")
 assert(tick(ctx) == "done" and logs[1]:find("objective_complete", 1, true),
     "objective-complete progress must stop without another combat action")
 assert(#calls == 2 and calls[1] == "move_nil" and calls[2] == "skill_nil")
+
+ctx = context()
+ctx.state.quest.stop_path = "tmp/quest-hunt-stop-test"
+current_world.character.on_ground = true
+local stop = assert(io.open(ctx.state.quest.stop_path, "w"))
+stop:write("stop\n")
+stop:close()
+assert(tick(ctx) == "done" and logs[1]:find("external_stop", 1, true),
+    "an external stop request must finish only after the character reaches a platform")
+os.remove(ctx.state.quest.stop_path)
 
 ctx = context("3/8")
 assert(tick(ctx) == "failed" and logs[1]:find("quest_progress_unknown", 1, true),
@@ -188,7 +209,7 @@ assert(tick(ctx) == nil and calls[1] == "hunt_step",
 combat.select, combat.step = saved.combat_select, saved.combat_step
 hunt.step = saved.hunt_step
 loot.select, loot.step = saved.loot_select, saved.loot_step
-move.new, move.stop = saved.move_new, saved.move_stop
+move.new, move.step, move.stop = saved.move_new, saved.move_step, saved.move_stop
 sustain.step = saved.sustain_step
 terrain.build, terrain.platform_at = saved.terrain_build, saved.terrain_platform_at
 world_module.observe = saved.world_observe

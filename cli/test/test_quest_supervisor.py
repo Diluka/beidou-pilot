@@ -98,31 +98,20 @@ class FakeCli:
                 "last_state": {"held_keys": []},
             }
             return response("script", report)
-        if arguments[:3] == ["script", "run", "bot/quest_hunt.lua"]:
-            if self.hunt_failure:
-                return {
-                    "ok": False,
-                    "error": {
-                        "code": "bridge_script_error",
-                        "message": "script failed",
-                        "details": {
-                            "script": {
-                                "id": "c" * 32,
-                                "status": "failed",
-                                "control_released": True,
-                                "return_reason": self.hunt_failure,
-                            },
-                            "last_state": {"held_keys": []},
-                        },
-                    },
-                }
-            self.progress = self.hunt_progress
-            report = {
-                "status": "completed",
-                "script": {"id": "c" * 32, "status": "completed", "control_released": True},
-                "last_state": {"held_keys": []},
+        if arguments[:3] == ["script", "start", "bot/quest_hunt.lua"]:
+            self.script = {
+                "id": "c" * 32,
+                "status": "failed" if self.hunt_failure else "running",
+                "control_released": self.hunt_failure is not None,
             }
-            return response("script", report)
+            if self.hunt_failure:
+                self.script["return_reason"] = self.hunt_failure
+            else:
+                self.progress = self.hunt_progress
+            return response(
+                "script",
+                {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": False},
+            )
         if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
             if self.safe_failure:
                 return {
@@ -187,7 +176,7 @@ class FakeCli:
 
 class QuestSupervisorContract(unittest.TestCase):
     def make_supervisor(self, root: Path, fake: FakeCli) -> quest_supervisor.QuestSupervisor:
-        return quest_supervisor.QuestSupervisor(root, fake, root / "bot/quest")
+        return quest_supervisor.QuestSupervisor(root, fake, root / "bot/quest", lambda _: None)
 
     def test_request_and_multiline_reply_preserve_utf8(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -282,7 +271,7 @@ class QuestSupervisorContract(unittest.TestCase):
         )
         travel_call = fake.calls[travel_index]
         hunt_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_hunt.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", "bot/quest_hunt.lua"]
         )
         self.assertLess(cancel_index, route_index)
         self.assertLess(route_index, travel_index)
@@ -298,7 +287,7 @@ class QuestSupervisorContract(unittest.TestCase):
             client_root = root / "runtime/default/run-id"
             quest_root = root / "bot/quest"
             fake = FakeCli(progress="003", hunt_progress="008")
-            supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root)
+            supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root, lambda _: None)
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
             self.assertTrue((root / "bot/route.json").is_file())
             self.assertTrue((root / "bot/quest.conf").is_file())
@@ -364,8 +353,11 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("partial-1", "玩家", "2132"))
         self.assertEqual("2132 新手法师的第一次修炼：进行中 6/8，狩猎已停下。", message)
-        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_hunt.lua"])
-        self.assertIn(["--package-root", "/work/scripts/bot"], [hunt_call[index : index + 2] for index in range(len(hunt_call) - 1)])
+        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "start", "bot/quest_hunt.lua"])
+        self.assertIn(
+            ["--package-root", "/work/scripts/bot"],
+            [hunt_call[index : index + 2] for index in range(len(hunt_call) - 1)],
+        )
         self.assertFalse(any(call[:2] == ["world-map", "route"] for call in fake.calls))
 
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
@@ -436,7 +428,7 @@ class QuestSupervisorContract(unittest.TestCase):
                         }
                 return result
 
-            supervisor = quest_supervisor.QuestSupervisor(root, fluctuating, root / "bot/quest")
+            supervisor = quest_supervisor.QuestSupervisor(root, fluctuating, root / "bot/quest", lambda _: None)
             message = supervisor.process(quest_supervisor.QuestRequest("accept-fluctuate", "玩家", "2132"))
         self.assertIn("狩猎后状态未知", message)
         self.assertEqual(1, fake.calls.count(["talk", "1032001"]))
@@ -453,7 +445,7 @@ class QuestSupervisorContract(unittest.TestCase):
                     return {"ok": False, "error": {"code": "dialog_unchanged", "message": "unchanged"}}
                 return fake(arguments, timeout)
 
-            supervisor = quest_supervisor.QuestSupervisor(root, fail_advance, root / "bot/quest")
+            supervisor = quest_supervisor.QuestSupervisor(root, fail_advance, root / "bot/quest", lambda _: None)
             request = quest_supervisor.QuestRequest("interact-unknown", "玩家", "2132")
             first = supervisor.process(request)
             calls = len(fake.calls)

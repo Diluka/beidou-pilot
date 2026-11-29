@@ -168,7 +168,13 @@ def _error_text(response: JsonObject) -> str:
 
 
 class QuestSupervisor:
-    def __init__(self, client_root: Path, runner: Runner = run_cli, quest_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        client_root: Path,
+        runner: Runner = run_cli,
+        quest_root: Path | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
         self.root = quest_root or (Path(configured) if configured else client_root / "bot/quest")
@@ -176,6 +182,7 @@ class QuestSupervisor:
         self.bot_root = self.root.parent
         self.fences = self.root / "fences"
         self.runner = runner
+        self.sleep = sleep
         self.active: set[Path] = set()
         self.input_lock_path = client_root / "state/maple-input.lock"
         self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
@@ -432,6 +439,123 @@ class QuestSupervisor:
             raise SupervisorError("Lua 运行结果未确认放键，已停下。", uncertain=True)
         return report, failure
 
+    def _run_hunt(
+        self, request: QuestRequest, quest: QuestDefinition, state: QuestState
+    ) -> tuple[QuestState, str | None]:
+        self._ensure_lua_released(request, "hunt:preflight")
+        stop_path = self.bot_root / "quest.stop"
+        stop_path.unlink(missing_ok=True)
+        self._write_fence(request, "processing", step="hunt:dispatch")
+        response = self._call(
+            [
+                "script",
+                "start",
+                "bot/quest_hunt.lua",
+                "--package-root",
+                "/work/scripts/bot",
+                "--budget-ms",
+                "100",
+            ],
+            20,
+        )
+        if response.get("ok") is not True:
+            error = response.get("error")
+            details = error.get("details") if isinstance(error, dict) else None
+            report = _dictionary(cast(JsonValue | None, details))
+            if not self._released(report):
+                raise SupervisorError("狩猎脚本启动失败且放键状态未知，已停下。", uncertain=True)
+            script_report = report.get("script")
+            return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
+            return state, return_reason if isinstance(return_reason, str) and return_reason else _error_text(response)
+        started = _dictionary(response.get("data"))
+        script_id = started.get("script_id")
+        if not isinstance(script_id, str) or not script_id:
+            self._ensure_lua_released(request, "hunt:missing-session")
+            raise SupervisorError("狩猎脚本会话身份不可用，已停下。", uncertain=True)
+
+        def stop_hunt(step: str) -> None:
+            temporary = stop_path.with_suffix(".tmp")
+            temporary.write_text("stop\n", encoding="utf-8")
+            temporary.replace(stop_path)
+            try:
+                for _ in range(30):
+                    self.sleep(1)
+                    report = self._script_status()
+                    scripts = report.get("scripts")
+                    current = report.get("script")
+                    running = (
+                        isinstance(current, dict)
+                        and current.get("id") == script_id
+                        and current.get("status") == "running"
+                    )
+                    if isinstance(scripts, list):
+                        running = running or any(
+                            isinstance(script, dict)
+                            and script.get("id") == script_id
+                            and script.get("status") == "running"
+                            for script in scripts
+                        )
+                    if not running:
+                        if not self._released(report):
+                            raise SupervisorError("狩猎脚本停止后的放键状态未知，已停下。", uncertain=True)
+                        return
+                self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
+                cancelled = self._call(["script", "cancel", "--session", script_id], 10)
+                cancel_report = cancelled.get("data") if cancelled.get("ok") is True else None
+                if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
+                    raise SupervisorError("狩猎脚本未确认终止并释放输入，已停下。", uncertain=True)
+                if not self._released(self._script_status()):
+                    raise SupervisorError("狩猎脚本终止后的放键状态未知，已停下。", uncertain=True)
+            finally:
+                stop_path.unlink(missing_ok=True)
+
+        observed = state
+        last_progress = state.progress
+        unchanged = 0
+        for _ in range(quest.hunt_seconds):
+            self.sleep(1)
+            try:
+                observed = self._inspect_quest(quest)
+            except SupervisorError as error:
+                stop_hunt("hunt:state-unknown")
+                raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
+            report = self._script_status()
+            scripts = report.get("scripts")
+            current = report.get("script")
+            script_report = current if isinstance(current, dict) and current.get("id") == script_id else None
+            if script_report is None and isinstance(scripts, list):
+                script_report = next(
+                    (script for script in scripts if isinstance(script, dict) and script.get("id") == script_id),
+                    None,
+                )
+            if not isinstance(script_report, dict):
+                stop_hunt("hunt:session-missing")
+                raise SupervisorError("狩猎脚本状态无法确认，未重放。", uncertain=True)
+            if script_report.get("status") != "running":
+                if not self._released(report):
+                    raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
+                return_reason = script_report.get("return_reason")
+                failure = return_reason if isinstance(return_reason, str) and return_reason else None
+                return observed, failure if script_report.get("status") == "failed" else None
+            if observed.state == "completed" or (
+                observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
+            ):
+                stop_hunt("hunt:objective-complete")
+                return observed, None
+            if observed.state != "started" or observed.progress is None:
+                stop_hunt("hunt:state-changed")
+                return observed, None
+            if observed.progress == last_progress:
+                unchanged += 1
+            else:
+                unchanged = 0
+                last_progress = observed.progress
+            if unchanged >= 60:
+                stop_hunt("hunt:no-progress")
+                return observed, None
+        stop_hunt("hunt:time-limit")
+        return observed, "time_limit"
+
     def _current_map(self) -> int:
         data = self._data(["inspect", "character"])
         map_id = data.get("map_id")
@@ -564,36 +688,18 @@ class QuestSupervisor:
         self._ensure_lua_released(request, "hunt:stop")
         self._navigate(request, quest.hunt_map, "hunt:navigate")
         self._write_quest_conf(quest)
-        failure = None
-        unchanged_slices = 0
-        last_progress = state.progress
-        observed = state
-        for segment in range(max(1, (quest.hunt_seconds + 14) // 15)):
-            try:
-                observed = self._inspect_quest(quest)
-            except SupervisorError as error:
-                raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
-            if observed.state == "completed" or (
-                observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
-            ):
-                break
-            if observed.state != "started" or observed.progress is None:
-                return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
-            seconds = min(15, quest.hunt_seconds - segment * 15)
-            _, failure = self._run_script(request, "bot/quest_hunt.lua", seconds, f"hunt:{segment + 1}")
-            try:
-                observed = self._inspect_quest(quest)
-            except SupervisorError as error:
-                raise SupervisorError("狩猎后的任务状态无法确认，未重放。", uncertain=True) from error
-            if failure is not None or observed.state != "started" or observed.progress is None:
-                break
-            if observed.progress == last_progress:
-                unchanged_slices += 1
-            else:
-                unchanged_slices = 0
-                last_progress = observed.progress
-            if unchanged_slices >= 4:
-                break
+        try:
+            observed = self._inspect_quest(quest)
+        except SupervisorError as error:
+            raise SupervisorError("狩猎前的任务状态无法确认，未重放。", uncertain=True) from error
+        if observed.state == "completed":
+            return f"{quest.quest_id} {quest.name}：已完成。"
+        if observed.state != "started" or observed.progress is None:
+            return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
+        if observed.progress >= quest.count:
+            message, _ = self._interaction(request, quest, "turn_in")
+            return message
+        observed, failure = self._run_hunt(request, quest, observed)
         safety_note = ""
         if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
             safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")

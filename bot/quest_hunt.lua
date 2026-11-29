@@ -42,6 +42,7 @@ local function task_definition(root)
         seconds = tonumber(values.seconds) or 240,
         heal_item = tonumber(values.heal_item),
         external_state = values.external_state == "1",
+        stop_path = root .. "/quest.stop",
     }
 end
 
@@ -137,7 +138,7 @@ local function main(context)
         return finish(context, state, "failed", "observation_unavailable")
     end
     if not state.started_at then state.started_at = world.now end
-    if world.now - state.started_at >= state.quest.seconds then
+    if not state.quest.external_state and world.now - state.started_at >= state.quest.seconds then
         return finish(context, state, "failed", "time_limit")
     end
     if not state.graph or state.scene_generation ~= world.scene_generation then
@@ -149,7 +150,21 @@ local function main(context)
         state.loot_target, state.loot_mover = nil, nil
     end
     annotate_platforms(state.graph, world)
-    if not world.character.platform then return finish(context, state, "failed", "player_platform_unknown") end
+    if not world.character.platform then
+        if state.mover and state.mover.status == "running" then
+            local status, reason = move.step(state.mover, context, world)
+            if status == "failed" then return finish(context, state, "failed", reason or "movement_failed") end
+            return nil
+        end
+        return finish(context, state, "failed", "player_platform_unknown")
+    end
+    if state.quest.stop_path then
+        local stop = io.open(state.quest.stop_path, "r")
+        if stop then
+            stop:close()
+            if world.character.on_ground == true then return finish(context, state, "done", "external_stop") end
+        end
+    end
 
     local hp_ratio = world.character.max_hp and world.character.max_hp > 0
         and world.character.hp / world.character.max_hp or nil
