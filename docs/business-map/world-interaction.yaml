@@ -85,16 +85,32 @@ nodes:
     file: cli/beidou_pilot/shop.py
     value: _trade
     description: 拒绝待处理交易、歧义槽位及未覆盖价格形式，提交后双重确认。
+- id: world-interaction.shop-lifecycle
+  kind: scenario
+  name: 原生打开或关闭普通商店
+  summary: 以当前精确 NPC 或唯一商店窗口发布一次性原生请求，游戏线程重验后调用原版交互或关闭处理函数，并以后验窗口状态确认结果。
+  aliases:
+  - shop open
+  - shop close
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/shop.py
+    value: open_shop
+    description: 绑定当前精确 NPC object/template，发布原生打开请求并确认商店模板。
+  - kind: symbol
+    file: cli/beidou_pilot/shop.py
+    value: close_shop
+    description: 绑定当前唯一商店窗口与 token，发布原生关闭请求并确认窗口消失。
 - id: world-interaction.close-shop
   kind: operation
-  name: 取消数量框并关闭商店
-  summary: 确认数量框取消及商店关闭，并核对独立 UI 窗口链；读数冲突或不可用时不声称已关闭，输入恢复仍须另行观察。
+  name: 原生关闭当前商店
+  summary: 数量框存在时拒绝关闭；否则绑定当前唯一商店窗口、token 与 NPC，游戏线程调用原版关闭按钮处理函数，再核对商店与独立 UI 窗口链均已消失。
   aliases: []
   anchors:
   - kind: symbol
     file: cli/beidou_pilot/shop.py
     value: close_shop
-    description: 取消待处理数量框并确认所属商店窗口关闭。
+    description: 拒绝活动数量框并确认所属商店窗口关闭。
 - id: world-interaction.fixed-taxi
   kind: capability
   name: 已验证固定出租车事务
@@ -154,7 +170,7 @@ nodes:
 - id: world-interaction.gui-only
   kind: invariant
   name: 语义交互只属于原版 GUI 客户端
-  summary: NPC 打开、对话、固定出租车和关店仍依赖原版 GUI 窗口；固定出租车仅由停手放键后的外部 CLI 按精确白名单驱动，普通商店买卖由同一客户端的游戏更新线程原生提交。公共 Lua API 不提供这些语义操作。
+  summary: 对话、人工选择和固定出租车仍在原版 GUI 上下文中处理；固定出租车仅由停手放键后的外部 CLI 按精确白名单驱动。普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些语义操作。
   aliases: []
   anchors:
   - kind: symbol
@@ -201,10 +217,14 @@ relations:
   type: part_of
   to: world-interaction.commerce
   summary: 归属世界交互与交易的相应责任。
-- from: world-interaction.close-shop
+- from: world-interaction.shop-lifecycle
   type: part_of
   to: world-interaction.commerce
   summary: 归属世界交互与交易的相应责任。
+- from: world-interaction.close-shop
+  type: part_of
+  to: world-interaction.shop-lifecycle
+  summary: 关闭是普通商店原生生命周期的一个操作。
 - from: world-interaction.current-context
   type: part_of
   to: world-interaction
@@ -253,10 +273,14 @@ relations:
   type: reads
   to: game-observation.facts
   summary: 以本端商店报价、库存和金币观察决定提交及确认。
+- from: world-interaction.shop-lifecycle
+  type: invokes
+  to: game-observation.observe
+  summary: 打开前确认精确 NPC 与阻塞窗口，关闭前后确认当前商店及独立 UI 窗口链。
 - from: world-interaction.close-shop
   type: invokes
   to: game-observation.observe
-  summary: 确认数量框和原商店窗口的关闭。
+  summary: 确认无活动数量框，并核对原商店窗口关闭。
 - from: world-interaction.talk
   type: constrained_by
   to: world-interaction.current-context
@@ -265,6 +289,10 @@ relations:
   type: constrained_by
   to: world-interaction.current-context
   summary: 每页重新依据当前正文和按钮判断。
+- from: world-interaction.shop-lifecycle
+  type: constrained_by
+  to: world-interaction.current-context
+  summary: 打开绑定当前精确 NPC，关闭绑定当前唯一普通商店窗口；现场变化即拒绝或进入未知。
 - from: world-interaction.trade
   type: constrained_by
   to: world-interaction.trade-confirmation
@@ -272,7 +300,7 @@ relations:
 - from: world-interaction
   type: constrained_by
   to: world-interaction.gui-only
-  summary: 语义交互只在原版 GUI 客户端提供；买卖提交在客户端内部走原生游戏线程。
+  summary: 语义交互只在原版 GUI 客户端提供；普通商店开关与买卖在客户端内部走原生游戏线程。
 - from: world-interaction.trade
   type: constrained_by
   to: game-observation.truth
@@ -405,6 +433,77 @@ flows:
   - from: opened
     to: unconfirmed
     when: 未确认目标窗口
+- id: world-interaction.shop-lifecycle.flow
+  name: 原生开关普通商店并确认
+  summary: 以精确 NPC 或唯一窗口发布一次性请求，游戏线程重验并与买卖串行执行，最后按实际窗口状态确认；未知结果不重放。
+  scenario: world-interaction.shop-lifecycle
+  startsAt: observe
+  steps:
+  - id: observe
+    kind: action
+    name: 读取场景、对话与商店
+    summary: 打开时读取角色和精确 NPC object/template；关闭时读取唯一商店窗口、token、NPC 与数量框。
+    concept: world-interaction.shop-lifecycle
+  - id: eligible
+    kind: decision
+    name: 生命周期目标是否可确认
+    summary: 打开要求无阻塞窗口、目标唯一且宿主距离不超过100；关闭要求唯一窗口且无数量框。
+    concept: world-interaction.current-context
+  - id: refused
+    kind: outcome
+    name: 请求发布前拒绝
+    summary: 身份、距离、窗口或 UI 状态不满足时不发布原生请求。
+  - id: publish
+    kind: action
+    name: 发布一次原生生命周期请求
+    summary: 请求绑定实例、运行、场景、角色、期限及 NPC 或窗口身份；游戏线程与买卖串行，打开时再次读取命中节点的 ZRef、vtable、object/template 与坐标，关闭时再次读取窗口 membership/token，完全一致才调用原版函数一次。
+    concept: world-interaction.shop-lifecycle
+  - id: dispatched
+    kind: decision
+    name: 游戏线程是否确认调用
+    summary: 区分明确拒绝、已调用和结果文件未知；没有桌面输入或图形回退。
+  - id: native-refused
+    kind: outcome
+    name: 游戏线程明确拒绝
+    summary: 对象池、角色、输入、UI、窗口、版本或期限变化，原版函数未调用。
+  - id: confirm
+    kind: decision
+    name: 后验窗口是否符合目标
+    summary: 实例、运行、场景和角色必须仍与请求一致；打开确认目标模板的普通商店出现且无对话，关闭确认商店和窗口链均消失。
+  - id: completed
+    kind: outcome
+    name: 商店生命周期已确认
+    summary: 返回本次打开或关闭的请求身份及确认状态。
+  - id: unknown
+    kind: outcome
+    name: 生命周期结果未知
+    summary: 原版函数可能已调用但窗口结果未确认，保留现场并禁止自动重放。
+  transitions:
+  - from: observe
+    to: eligible
+  - from: eligible
+    to: refused
+    when: 精确目标、距离或窗口条件不满足
+  - from: eligible
+    to: publish
+    when: 当前目标可唯一确认
+  - from: publish
+    to: dispatched
+  - from: dispatched
+    to: native-refused
+    when: 游戏线程明确拒绝且未调用
+  - from: dispatched
+    to: confirm
+    when: 原版语义函数已调用
+  - from: dispatched
+    to: unknown
+    when: 原生请求结果文件未知
+  - from: confirm
+    to: completed
+    when: 后验窗口与目标一致
+  - from: confirm
+    to: unknown
+    when: 后验窗口缺失、冲突或读数不可用
 - id: world-interaction.dialogue.flow
   name: 有界推进并停在决策点
   summary: 保留对话关闭、需要调用方决定与无进展等实际结果。
@@ -482,7 +581,7 @@ flows:
   - id: eligible
     kind: decision
     name: 本次交易条件是否明确
-    summary: 检查商店可用、无待处理交易、唯一物品、支持的价格形式及足够库存或金币。
+    summary: 检查商店可用、无待处理交易、唯一物品、支持的价格形式及足够库存或金币；自动出售装备还须绑定正槽内容 fingerprint 和目标负槽支配者 fingerprint，且数量只能为一。
   - id: refused
     kind: outcome
     name: 交易前拒绝
@@ -490,7 +589,7 @@ flows:
   - id: submit
     kind: action
     name: 发布一次原生交易请求
-    summary: 请求绑定实例、运行、场景、角色、窗口、NPC 和期限；游戏更新线程重验 V17 指纹、忙碌状态、商品、槽位、数量与报价后调用原客户端发送函数一次。
+    summary: 请求绑定实例、运行、场景、角色、窗口、NPC 和期限；游戏更新线程重验 V17 指纹、忙碌状态、商品、槽位、数量与报价。装备出售还在同一线程重读目标装备和当前支配者 fingerprint，全部一致才调用原客户端发送函数一次。
     concept: world-interaction.trade
   - id: dispatched
     kind: decision
@@ -503,7 +602,7 @@ flows:
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 发送后同时比对预期库存总量与钱包余额；卖出使用发送前原生重建的报价。
+    summary: 发送后同时比对预期库存总量与钱包余额；装备出售还确认指定正槽已清空，卖出使用发送前原生重建的报价。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome

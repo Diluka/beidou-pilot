@@ -27,6 +27,54 @@ def _properties(node: ET.Element | None) -> JsonObject:
     return result
 
 
+_EQUIPMENT_SLOTS = {
+    100: -1, 101: -2, 102: -3, 103: -4, 104: -5, 105: -5,
+    106: -6, 107: -7, 108: -8, 109: -10, 110: -9,
+}
+_EQUIPMENT_STATS = {
+    "strength": "incSTR", "dexterity": "incDEX", "intelligence": "incINT", "luck": "incLUK",
+    "max_hp": "incMHP", "max_mp": "incMMP", "weapon_attack": "incPAD", "magic_attack": "incMAD",
+    "weapon_defense": "incPDD", "magic_defense": "incMDD", "accuracy": "incACC",
+    "avoidability": "incEVA", "hands": "incCraft", "speed": "incSpeed", "jump": "incJump",
+}
+_EQUIPMENT_REQUIREMENTS = {
+    "level": "reqLevel", "job": "reqJob", "strength": "reqSTR", "dexterity": "reqDEX",
+    "intelligence": "reqINT", "luck": "reqLUK", "pop": "reqPOP",
+}
+_PERMANENT_EQUIPMENT_EXPIRATION = "150842304000000000"
+
+
+def _equipment_projection(item_id: int, info: JsonObject, available: bool) -> JsonObject | None:
+    if item_id // 1_000_000 != 1:
+        return None
+    category = item_id // 10_000
+    destination_slot = _EQUIPMENT_SLOTS.get(category)
+    if destination_slot is None and 121 <= category <= 170:
+        destination_slot = -11
+    optional_fields = [*_EQUIPMENT_STATS.values(), *_EQUIPMENT_REQUIREMENTS.values()]
+    complete = available and destination_slot is not None \
+        and type(info.get("tuc")) is int \
+        and (destination_slot != -11 or type(info.get("attackSpeed")) is int) \
+        and all(key not in info or type(info[key]) is int for key in optional_fields)
+    return {
+        "facts_complete": complete,
+        "ordinary": True if complete else None,
+        "body_slots": [destination_slot] if destination_slot is not None else [],
+        "destination_slot": destination_slot,
+        "weapon_category": category if destination_slot == -11 else None,
+        "remaining_upgrade_slots": int(info.get("tuc", 0)) if complete else None,
+        "upgrade_count": 0 if complete else None,
+        "attack_speed": int(info.get("attackSpeed", 0)) if complete and destination_slot == -11 else None,
+        # V17 ordinary permanent equipment uses this FILETIME sentinel in live instances.
+        "expiration": _PERMANENT_EQUIPMENT_EXPIRATION if complete else None,
+        "requirements_known": complete,
+        "requirements": {
+            field: int(info.get(source, 0)) for field, source in _EQUIPMENT_REQUIREMENTS.items()
+        } if complete else {},
+        "stats": {field: int(info.get(source, 0)) for field, source in _EQUIPMENT_STATS.items()} if complete else {},
+    }
+
+
 class Catalog:
     def __init__(self, client_root: Path) -> None:
         resources = load_resources(client_root)
@@ -242,6 +290,7 @@ class Catalog:
             sources.append(relative_path)
         return {"id": item_id, "name": name, "requirements": requirements,
             "price": info.get("price"), "price_kind": "img-base-price-not-current-shop-price", "info": info,
+            "equipment": _equipment_projection(item_id, info, node is not None),
             "spec": _properties(node.find("./imgdir[@name='spec']") if node is not None else None),
             **self._sources(*sources),
             "unavailable": unavailable}

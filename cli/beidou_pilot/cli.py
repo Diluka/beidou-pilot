@@ -197,11 +197,16 @@ def parser() -> Parser:
     q.add_argument("kind", choices=["item", "skill"])
     q.add_argument("id", type=int)
     q.add_argument("key")
-    q = command("shop", "读取当前普通商店商品，并执行已指定的买卖")
-    q.add_argument("action", choices=["read", "buy", "sell", "close"], default="read", nargs="?")
+    q = command("shop", "读取当前普通商店，并执行原生开关与已指定的买卖")
+    q.add_argument("action", choices=["read", "open", "buy", "sell", "close"], default="read", nargs="?")
     q.add_argument("item", nargs="?", type=int)
     q.add_argument("--count", type=int, default=1)
     q.add_argument("--slot", type=int)
+    q.add_argument("--npc-object-id", type=int)
+    q.add_argument("--npc-template-id", type=int)
+    q.add_argument("--subject-fingerprint")
+    q.add_argument("--dominator-slot", type=int)
+    q.add_argument("--dominator-fingerprint")
     q = command("screenshot", "保存原图及游戏裁剪，不直接向会话加载图片")
     q.add_argument("name", nargs="?")
     q = command("record", "有界采集当前游戏画面与逐帧时间戳，不发送输入")
@@ -684,8 +689,23 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "shop":
         from . import shop
 
+        sale_guard = (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint)
+        npc_target = (args.npc_object_id, args.npc_template_id)
+        if args.action != "sell" and any(value is not None for value in sale_guard):
+            raise ClientError("usage", "装备出售身份门禁只适用于 shop sell。")
+        if args.action != "open" and any(value is not None for value in npc_target):
+            raise ClientError("usage", "NPC 原生身份只适用于 shop open。")
         if args.action == "read":
             return shop.read_shop(backend)
+        if args.action == "open":
+            if (
+                any(value is None for value in npc_target)
+                or args.item is not None
+                or args.count != 1
+                or args.slot is not None
+            ):
+                raise ClientError("usage", "shop open 必须同时指定 --npc-object-id 与 --npc-template-id。")
+            return shop.open_shop(backend, args.npc_object_id, args.npc_template_id)
         if args.action == "close":
             return shop.close_shop(backend)
         if args.item is None:
@@ -693,7 +713,15 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         return (
             shop.buy(backend, args.item, args.count)
             if args.action == "buy"
-            else shop.sell(backend, args.item, args.count, slot=args.slot)
+            else shop.sell(
+                backend,
+                args.item,
+                args.count,
+                slot=args.slot,
+                subject_fingerprint=args.subject_fingerprint,
+                dominator_slot=args.dominator_slot,
+                dominator_fingerprint=args.dominator_fingerprint,
+            )
         )
     if cmd == "screenshot":
         name = args.name or datetime.now(timezone.utc).strftime("shot-%Y%m%dT%H%M%S-") + str(os.getpid())

@@ -126,6 +126,8 @@ def main(argv=None):
             shutil.copytree(source, target)
         (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
         (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
+        for status in ("ready", "pending", "done", "unknown"):
+            (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
         return 0
     if args.command == "send":
         queue = role / "bot/queue"
