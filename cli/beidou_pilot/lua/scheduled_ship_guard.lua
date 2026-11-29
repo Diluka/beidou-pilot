@@ -50,6 +50,7 @@ local function main(context)
         end
         state.generation, state.graph, state.mover = generation, nil, nil
         state.portal_phase, state.portal_started, state.replans = nil, nil, 0
+        state.edge_fallback, state.edge_fallback_started = nil, nil
         return
     end
     if map_id ~= options.deck_map then
@@ -67,6 +68,12 @@ local function main(context)
         if monster.template_id == options.balrog_id then
             return fail(context, "ship_balrog_present")
         end
+    end
+    if state.generation ~= generation then
+        context.game.player.stop()
+        state.generation, state.graph, state.mover, state.replans = generation, nil, nil, 0
+        state.portal_phase, state.portal_started = nil, nil
+        state.edge_fallback, state.edge_fallback_started = nil, nil
     end
     if state.portal_phase then
         local player = context.game.player
@@ -93,22 +100,49 @@ local function main(context)
     if not terrain_scene or terrain_scene.status ~= "available" then
         return fail(context, "ship_terrain_unavailable")
     end
-    if state.generation ~= generation then
+    if not state.graph then
         local graph, reason = terrain.build(terrain_scene.navigation)
         if not graph then return fail(context, reason or "ship_terrain_unavailable") end
-        state.generation, state.graph, state.mover, state.replans = generation, graph, nil, 0
+        state.graph = graph
     end
     local graph = state.graph
+    local target = terrain.platform_at(graph, options.portal_x, options.portal_y, graph.model.stand_height)
+    if not target then return fail(context, "ship_cabin_platform_unknown") end
     local world = movement_world(context, graph)
     local current = world.character
-    if type(current.x) ~= "number" or type(current.y) ~= "number" or current.on_ground ~= true
-        or not current.platform then
+    if state.edge_fallback then
+        local player = context.game.player
+        if type(current.x) ~= "number" or type(current.y) ~= "number" then
+            return fail(context, "ship_cabin_edge_fallback_position_unknown")
+        end
+        if context.tick.time - state.edge_fallback_started > 8 then
+            return fail(context, "ship_cabin_edge_fallback_timeout")
+        end
+        if type(current.on_ground) ~= "boolean" then
+            return fail(context, "ship_cabin_edge_fallback_ground_unknown")
+        end
+        if current.on_ground ~= true then
+            if not player.move(nil) then return fail(context, "ship_cabin_edge_fallback_unsupported") end
+            return
+        end
+        if current.y < 100 then
+            if current.platform ~= 12 or current.x < -30 or current.x > 310 then
+                return fail(context, "ship_cabin_edge_fallback_landing")
+            end
+            if not player.move(current.x <= 305 and "right" or nil) then
+                return fail(context, "ship_cabin_edge_fallback_unsupported")
+            end
+            return
+        end
+        if current.platform ~= target then return fail(context, "ship_cabin_edge_fallback_landing") end
+        state.edge_fallback, state.edge_fallback_started, state.mover = nil, nil, nil
+        player.stop()
         return
     end
     if not state.mover then
-        local target = terrain.platform_at(graph, options.portal_x, options.portal_y, graph.model.stand_height)
+        if type(current.x) ~= "number" or type(current.y) ~= "number" then return end
+        if current.on_ground ~= true or not current.platform then return end
         local movement = character.movement
-        if not target then return fail(context, "ship_cabin_platform_unknown") end
         if not movement or type(movement.max_speed) ~= "number" or type(movement.max_jump_height) ~= "number" then
             return fail(context, "ship_movement_unavailable")
         end
@@ -136,8 +170,42 @@ local function main(context)
         local ok, set_error = move.set_path(state.mover, edges)
         if not ok then return fail(context, set_error or "ship_cabin_path_invalid") end
     end
+    local active_edge = state.mover.edges and state.mover.edges[state.mover.index]
+    if active_edge and active_edge.kind == "walk"
+        and (type(current.x) ~= "number" or type(current.y) ~= "number"
+            or current.on_ground ~= true or current.platform ~= active_edge.from) then
+        return fail(context, "ship_cabin_walk_observation_unknown")
+    end
     local status, reason = move.step(state.mover, context, world)
     if status == "failed" then
+        if reason == "downjump_unavailable" and current.on_ground == true
+            and current.platform == 12 and target == 1 and current.x >= -30 and current.x <= 0
+            and current.y >= -70 and current.y <= -30 then
+            local source, destination = graph.platforms[current.platform], graph.platforms[target]
+            local source_segments = source and source.segments
+            local destination_segments = destination and destination.segments
+            if source and destination and source.left == -153 and source.right == 301
+                and destination.left == -152 and destination.right == 665
+                and type(source_segments) == "table" and #source_segments == 4
+                and source_segments[1] == -153 and source_segments[2] == 301
+                and source_segments[3] == 40 and source_segments[4] == -248
+                and type(destination_segments) == "table" and #destination_segments == 20
+                and destination_segments[1] == -152 and destination_segments[2] == -36
+                and destination_segments[3] == 166 and destination_segments[4] == 166
+                and destination_segments[5] == -36 and destination_segments[6] == 63
+                and destination_segments[7] == 166 and destination_segments[8] == 166
+                and destination_segments[9] == 63 and destination_segments[10] == 152
+                and destination_segments[11] == 166 and destination_segments[12] == 166
+                and destination_segments[13] == 152 and destination_segments[14] == 335
+                and destination_segments[15] == 166 and destination_segments[16] == 156
+                and destination_segments[17] == 335 and destination_segments[18] == 665
+                and destination_segments[19] == 156 and destination_segments[20] == 113 then
+                state.edge_fallback, state.edge_fallback_started = true, context.tick.time
+                state.mover = nil
+                context.game.player.stop()
+                return
+            end
+        end
         if (reason == "landing_mismatch" or reason == "timeout")
             and current.on_ground == true and current.platform and (state.replans or 0) < 3 then
             state.replans = (state.replans or 0) + 1
