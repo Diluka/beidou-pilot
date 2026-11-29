@@ -159,6 +159,18 @@ world.mobs = {entity(12, 50, 2)}
 status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
 assert(status == "failed" and reason == "no_path" and calls[#calls] == "skill_nil")
 
+target = fresh_step(50, 0)
+ctx.state.bot = {mode = "hunt"}
+target.platform = nil
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(status == "failed" and reason == "target_platform_unreachable")
+target.platform = 1
+assert(combat.select(world, {hunt = true, context = ctx}) == nil,
+    "a transient platform mismatch must briefly abandon the target")
+ctx.tick.time = 10
+assert(combat.select(world, {hunt = true, context = ctx}) == target,
+    "a transient platform mismatch must become eligible again after the retry window")
+
 target = fresh_step(100, 0)
 world.owner.x = -301
 status, reason = combat.step(ctx, world, target, path_mover)
