@@ -229,7 +229,12 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
                 and arrived_character.get("id") != record["character_id"]
             ):
                 raise _unknown(pending, "出租车到图快照角色身份已经变化；勿重放。", record)
-            if arrived.get("map_id") == policy.target_map and isinstance(arrived_character, dict):
+            arrived_map = arrived.get("map")
+            if (
+                isinstance(arrived_map, dict)
+                and arrived_map.get("id") == policy.target_map
+                and isinstance(arrived_character, dict)
+            ):
                 after = arrived_character.get("mesos")
                 if arrived_character.get("id") == record["character_id"] and after == mesos - policy.fare:
                     pending.unlink()

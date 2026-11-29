@@ -33,7 +33,7 @@ CONFIRM = {
 
 def scene(map_id=100000000, mesos=20000):
     return {
-        "map_id": map_id,
+        "map": {"id": map_id},
         "character": {"id": 7, "job": 200, "mesos": mesos},
         "dialog": {"open": None},
         "npcs": [{"template_id": 1012000, "visible": True, "dx": 50, "dy": 0}],
