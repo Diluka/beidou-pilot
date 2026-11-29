@@ -156,6 +156,26 @@ workbenches/workbench dev/NAME taxi status
 
 命令在双击 NPC 前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
 
+## 已验证定时船事务
+
+```bash
+workbenches/workbench dev/NAME ship ticket ellinia-orbis
+# 使用普通同图移动靠近另一端检票员后：
+workbenches/workbench dev/NAME ship board ellinia-orbis
+workbenches/workbench dev/NAME ship await ellinia-orbis --seconds 1200
+workbenches/workbench dev/NAME ship status
+```
+
+`ship` 把定时船拆成独立购票、检票和航行等待三阶段，不是通用交通自动接受，也不会把码头、候船室、甲板、船舱或到站事件加入 `world-map route`、`route.json` 或普通门户图。当前只开放真实客户端验证的 `ellinia-orbis`：魔法密林码头 `101000300`，售票员 `1032007`，检票员 `1032008`，普通船票 `4031045`，票价 5000；候船室 `101000301`，航行甲板 `200090010`，安全船舱 `200090011`，目标天空之城售票处 `200000100`。售票员与检票员不在同一交互距离内，调用方须在两个阶段间自行做同图移动。
+
+`ship ticket POLICY` 要求角色在精确源图、没有活动 Lua、输入已释放、无对话或商店、没有同类船票、金币至少 5000、其他栏校验有效且有空位，并且唯一售票员在画面内且距角色不超过 100 像素。命令在首次售票员点击前写入角色稳定实例目录 `/work/runtime/default/scheduled-ship-pending.json`，逐次核对实例、run、角色、场景代次、完整原生分行、票据和金币；最终 `yes` 只点击一次。只有同一场景中船票从 0 变 1、金币精确减少 5000 且窗口关闭，才返回 `status=ticket_purchased` 并清除购票 fence。最终确认后的结果未知会保留 fence，重试只允许核对同一 run 的精确既成结果，不会重放扣费确认。
+
+`ship board POLICY` 要求同一源图中恰有一张船票、没有活动 Lua、输入已释放、无窗口阻塞且唯一检票员在 100 像素内。已采样的“船只已经启程”普通消息会被精确识别并关闭，返回 `status=boarding_unavailable`、保留船票并清除本次 fence；其他未采样页面不会被推断为安全。开放页最终 `yes` 只点击一次，只有船票从 1 变 0、场景代次增加并精确进入候船室，才返回 `status=boarded`。登船 fence 随即转为长时航行 fence，并启动内置受信 tick guard；调用方不可再用 `ticket` 或 `board` 重放 GUI 确认。
+
+guard 在候船室和船舱中保持停手；进入真实甲板后立即用当前地形规划到固定船舱入口并发送一次 `up`，避免甲板后续可能出现的蝙蝠魔。它只接受同一实例、run、角色下的候船室、怪物观察完整且无蝙蝠魔的甲板、安全船舱和目标站。`ship await POLICY` 是观察与恢复入口：预期 guard 正在运行时不抢占它；guard 已停止时只在上述允许地图内短暂取得控制锁并重新挂载，不会点击 NPC。精确到达目标站、船票仍为 0、窗口关闭且 guard 已结束后返回 `status=completed` 并清除 fence；有界等待到期返回 `status=in_progress` 并保留 fence。身份变化、意外地图、甲板已有蝙蝠魔、移动失败或结果不完整均停止输入并保留 `ship_result_unknown`，不自动改走普通门户。
+
+`ship status` 只读返回 `idle`、`in_progress` 或保留的 `unknown` 记录，可在活动 guard 期间检查；它不清除 fence。服务端当前每 15 分钟一班，开放登船约 4 分钟、约第 5 分钟起航、航行约 10 分钟；这些时间只解释当前已验证服务配置，客户端策略仍以实际页面和地图状态为准，不按本地计时器推断班次。
+
 ## 离线检查资源
 
 ```bash
@@ -332,6 +352,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | --- | --- |
 | `talk TARGET`、`dialog` | 原版 NPC 对话与桌面消费者 |
 | `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
+| `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |

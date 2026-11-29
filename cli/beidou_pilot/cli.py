@@ -168,6 +168,22 @@ def parser() -> Parser:
     q = command("taxi", "执行或读取已验证的固定出租车一次性事务")
     q.add_argument("action", choices=["fixed", "status"])
     q.add_argument("policy", nargs="?")
+    q = command("ship", "购买船票、检票并等待已验证定时船安全到站", allow_abbrev=False)
+    ship_actions = q.add_subparsers(dest="action", required=True)
+    for action, description in (
+        ("ticket", "购买精确白名单船票"),
+        ("board", "检票登船并启动安全 guard"),
+    ):
+        ship_action = ship_actions.add_parser(action, help=description, parents=[common], allow_abbrev=False)
+        ship_action.add_argument("policy")
+        ship_action.set_defaults(seconds=None)
+    ship_action = ship_actions.add_parser(
+        "await", help="观察或恢复航行直到安全到站", parents=[common], allow_abbrev=False
+    )
+    ship_action.add_argument("policy")
+    ship_action.add_argument("--seconds", type=float, default=1200, help="等待秒数，默认1200，最多1800")
+    ship_action = ship_actions.add_parser("status", help="读取持久定时船事务状态", parents=[common], allow_abbrev=False)
+    ship_action.set_defaults(policy=None, seconds=None)
     q = command("click", "激活当前控件引用；GUI另可点击根桌面坐标")
     q.add_argument("target", help="当前控件引用；GUI也接受既有引用或x坐标")
     q.add_argument("y", nargs="?", type=int, help="仅GUI坐标点击")
@@ -292,6 +308,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         "click",
         "talk",
         "taxi",
+        "ship",
         "dialog",
         "ui",
         "equip",
@@ -309,6 +326,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         and args.action == "input-status"
         or cmd == "taxi"
         and args.action == "status"
+        or cmd == "ship"
+        and args.action in {"status", "await"}
     ):
         from .bridge import BridgeClient
 
@@ -593,6 +612,25 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.policy is None:
             raise ClientError("usage", "taxi fixed 需要策略ID。")
         return taxi.fixed(backend, args.policy)
+    if cmd == "ship":
+        from . import ship
+
+        if args.action == "status":
+            if args.policy is not None:
+                raise ClientError("usage", "ship status 不接收策略参数。")
+            return ship.status(backend)
+        if args.policy is None:
+            raise ClientError("usage", f"ship {args.action} 需要策略ID。")
+        if args.action == "ticket":
+            return ship.ticket(backend, args.policy)
+        if args.action == "board":
+            return ship.board(backend, args.policy)
+        return ship.await_arrival(
+            backend,
+            args.policy,
+            seconds=args.seconds,
+            control_factory=lambda: control(backend, "ship await"),
+        )
     if cmd == "dialog":
         if args.action == "read":
             return backend.read("dialog")
@@ -824,6 +862,7 @@ def main(argv: list[str] | None = None) -> int:
             or (args.command == "notifications" and args.action == "read")
             or (args.command == "dialog" and args.action == "read")
             or (args.command == "taxi" and args.action == "status")
+            or (args.command == "ship" and args.action in {"status", "await"})
             or (args.command == "ui" and args.action in {"read", "input-status"})
             or (args.command == "shop" and args.action == "read")
             or (args.command == "cashshop" and (args.action == "read" or args.dry_run))
