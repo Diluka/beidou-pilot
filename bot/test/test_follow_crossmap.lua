@@ -40,7 +40,7 @@ end
 files["/cross/follow-find.active"], files["/cross/follow-find.request"], files["/cross/follow-find.result"] = "old", "old", "old"
 ctx.tick.time = 0; crossmap.step(ctx, world)
 assert(not files["/cross/follow-find.active"] and not files["/cross/follow-find.request"] and not files["/cross/follow-find.result"])
-ctx.tick.time = 29; crossmap.step(ctx, world); assert(not files["/cross/follow-find.request"])
+ctx.tick.time = 0.5; crossmap.step(ctx, world); assert(not files["/cross/follow-find.request"])
 local id = request(0)
 result("old", "route_ready"); crossmap.step(ctx, world); assert(steps == 0)
 files["/cross/route.follow.json"] = '{"request_id":"' .. id .. '"}'

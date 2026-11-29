@@ -2,7 +2,7 @@ local travel = require("lib.travel")
 local bot_io = require("lib.io")
 local M = {}
 local request_sequence = 0
-local ABSENCE_DELAY, RESPONSE_TIMEOUT, ARRIVAL_TIMEOUT = 30, 15, 30
+local ABSENCE_DELAY, RESPONSE_TIMEOUT, ARRIVAL_TIMEOUT = 1, 15, 30
 -- 跟随时 owner 刚在近处消失，通常是切换地图；只做防抖，不再等 30 秒。
 local CLOSE_ABSENCE_DELAY, CLOSE_DISTANCE, CLOSE_SEEN_WINDOW = 0.5, 200, 5
 
