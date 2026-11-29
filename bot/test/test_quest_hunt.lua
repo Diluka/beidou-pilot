@@ -163,8 +163,11 @@ assert(tick(ctx) == "done" and logs[1]:find("quest_completed", 1, true),
 
 ctx = context()
 current_world.character.hp = 0
+assert(tick(ctx) == nil and table.concat(calls, ","):find("skill_nil", 1, true),
+    "a first zero-HP observation must release control without trusting a transient sample")
+current_world.now = current_world.now + 1
 assert(tick(ctx) == "failed" and logs[1]:find("player_dead", 1, true),
-    "quest hunting must stop and release instead of auto-reviving after death")
+    "persistent death must fail safely instead of auto-reviving")
 
 ctx = context(nil, {
     attack_mode = "melee", attack_skill_id = 0, skill_mp_cost = 0,
@@ -183,8 +186,8 @@ ctx = context()
 current_world.character.mp = 10
 current_world.inventory = {{item_id = 2000003, quantity = 1}}
 sustain.step = function() calls[#calls + 1] = "sustain"; return true, "mp_potion" end
-assert(tick(ctx) == nil and calls[1] == "sustain", "available MP supplies must preempt combat for one tick")
-assert(table.concat(calls, ","):find("move_nil", 1, true), "sustain takeover must release movement")
+assert(tick(ctx) == nil and calls[#calls] == "sustain", "available MP supplies must preempt combat for one tick")
+assert(table.concat(calls, ","):find("move_nil", 1, true), "sustain takeover must release movement first")
 
 ctx = context()
 ctx.state.quest.heal_item = 2010002
@@ -192,8 +195,8 @@ current_world.character.hp = 50
 current_world.inventory = {{item_id = 2010002, quantity = 1}}
 sustain.step = saved.sustain_step
 assert(tick(ctx) == nil, "the real sustain module must handle the quest heal item")
-assert(table.concat(calls, ","):find("item:2010002", 1, true),
-    "quest heal_item must be passed into the real sustain configuration")
+assert(calls[#calls] == "item:2010002",
+    "quest heal_item must remain the final committed action after releasing combat")
 assert(not table.concat(calls, ","):find("combat", 1, true), "healing must preempt quest combat")
 sustain.step = function() return false end
 

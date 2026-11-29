@@ -137,7 +137,16 @@ local function main(context)
     if not world.ready or not world.character or type(world.mobs) ~= "table" then
         return finish(context, state, "failed", "observation_unavailable")
     end
-    if world.character.hp == 0 then return finish(context, state, "failed", "player_dead") end
+    if world.character.hp == 0 then
+        stop_player(context, state.mover)
+        if not state.dead_seen_at then
+            state.dead_seen_at = world.now
+            return nil
+        end
+        if world.now - state.dead_seen_at >= 1 then return finish(context, state, "failed", "player_dead") end
+        return nil
+    end
+    state.dead_seen_at = nil
     if not state.started_at then state.started_at = world.now end
     if not state.quest.external_state and world.now - state.started_at >= state.quest.seconds then
         return finish(context, state, "failed", "time_limit")
@@ -178,13 +187,14 @@ local function main(context)
         and quantity(world, tonumber(config.mp_item)) == 0 then
         return finish(context, state, "failed", "low_supply_mp")
     end
-    local sustained = sustain.step(context, world)
-    if sustained then
+    local needs_sustain = hp_ratio and hp_ratio * 100 < config.pot_hp
+        or mp_ratio and mp_ratio * 100 < config.pot_mp
+    if needs_sustain then
         stop_player(context, state.mover)
-        state.mover, state.target = nil, nil
+        state.mover, state.target = move.new(state.graph), nil
         state.loot_target, state.loot_mover = nil, nil
-        return nil
     end
+    if sustain.step(context, world) then return nil end
     if world.character.mp < (tonumber(config.skill_mp_cost) or 0) then
         return finish(context, state, "failed", "skill_mp_unavailable")
     end
