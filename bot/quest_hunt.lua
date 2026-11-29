@@ -6,6 +6,7 @@
 
 local combat = require("lib.combat")
 local defaults = require("defaults")
+local hunt = require("lib.hunt")
 local loot = require("lib.loot")
 local move = require("lib.move")
 local sustain = require("lib.sustain")
@@ -192,6 +193,10 @@ local function main(context)
         state.target = combat.select(quest_world, {
             hunt = true, config = config, graph = state.graph, context = context,
         })
+        if state.target and state.mover.status == "running" then
+            move.stop(state.mover)
+            return nil
+        end
     end
     if state.target then
         local status, reason = combat.step(context, quest_world, state.target, state.mover)
@@ -208,6 +213,10 @@ local function main(context)
         abandoned = state.loot_abandoned,
     })
     if drop then
+        if state.mover.status == "running" then
+            move.stop(state.mover)
+            return nil
+        end
         if not state.loot_mover then state.loot_mover = move.new(state.graph) end
         local status, reason = loot.step(context, world, drop, state.loot_mover)
         if status == "failed" then return finish(context, state, "failed", reason or "loot_failed") end
@@ -217,11 +226,11 @@ local function main(context)
     if drop_reason and drop_reason ~= "unsafe" and drop_reason ~= "owner_near" then
         context.game.log("quest loot skipped reason=" .. tostring(drop_reason))
     end
-    stop_player(context, state.mover)
-    if not state.wait_reported then
-        context.game.log(progress and string.format("quest waiting id=%d progress=%d/%d", state.quest.quest_id,
-            progress, state.quest.count) or string.format("quest waiting id=%d", state.quest.quest_id))
-        state.wait_reported = true
+    if state.loot_mover and state.loot_mover.status == "running" then
+        move.stop(state.loot_mover)
+        state.loot_mover = nil
+        return nil
     end
+    hunt.step(context, quest_world, state.graph, state.mover)
     return nil
 end

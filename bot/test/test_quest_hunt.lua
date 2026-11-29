@@ -1,6 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local combat = require("lib.combat")
+local hunt = require("lib.hunt")
 local loot = require("lib.loot")
 local move = require("lib.move")
 local sustain = require("lib.sustain")
@@ -10,6 +11,7 @@ local world_module = require("lib.world")
 local saved = {
     combat_select = combat.select,
     combat_step = combat.step,
+    hunt_step = hunt.step,
     loot_select = loot.select,
     loot_step = loot.step,
     move_new = move.new,
@@ -47,6 +49,11 @@ combat.step = function(_, _, mob)
     assert(mob.template_id == 210100)
     calls[#calls + 1] = "combat_step"
     return "running", "attacking"
+end
+hunt.step = function(_, world)
+    assert(#world.mobs == 0, "patrol starts only when no configured target is selectable")
+    calls[#calls + 1] = "hunt_step"
+    return "running", "planned"
 end
 loot.select = function() return nil end
 loot.step = function() error("loot.step must not run without a selected drop") end
@@ -101,6 +108,12 @@ ctx.state.quest.external_state = true
 ctx.game.quests = {}
 assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "combat_step",
     "an externally verified supervisor slice may hunt when tick quest projection is unavailable")
+
+ctx = context()
+move.new = function() return {status = "running"} end
+assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "move_stop" and calls[3] == nil,
+    "quest combat must release an active patrol route before attacking")
+move.new = function() return {status = "done"} end
 
 ctx = context("8")
 assert(tick(ctx) == "done" and logs[1]:find("objective_complete", 1, true),
@@ -165,7 +178,15 @@ combat.select = function(world) assert(#world.mobs == 0); return nil end
 assert(tick(ctx) == nil and calls[1] == "loot_select" and calls[2] == "loot_step",
     "quest hunting must reuse bounded loot handling when no target is active")
 
+ctx = context()
+current_world.mobs, current_world.drops = {other}, {}
+combat.select = function(world) assert(#world.mobs == 0); return nil end
+loot.select = function() return nil end
+assert(tick(ctx) == nil and calls[1] == "hunt_step",
+    "quest hunting must patrol the terrain until a configured monster is reachable")
+
 combat.select, combat.step = saved.combat_select, saved.combat_step
+hunt.step = saved.hunt_step
 loot.select, loot.step = saved.loot_select, saved.loot_step
 move.new, move.stop = saved.move_new, saved.move_stop
 sustain.step = saved.sustain_step
