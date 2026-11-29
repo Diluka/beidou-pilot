@@ -7,7 +7,7 @@
 namespace BeiDouBridge {
 namespace NativeChatQueue {
 
-enum class Channel { Public, Party, Whisper, Find };
+enum class Channel { Public, Party, Whisper, Find, ChangeChannel };
 
 // Queues one chat line for delivery through the client's native send routine.
 //
@@ -22,6 +22,10 @@ enum class Channel { Public, Party, Whisper, Find };
 // Returns false when the text is too long or the queue is full.
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget = {},
              std::function<bool()> stillValid = {}, std::function<void()> onSent = {});
+
+// Queues a channel switch request (RecvOpcode.CHANGE_CHANNEL). The value is the
+// zero-based in-packet channel index (display channel minus one).
+bool EnqueueChangeChannel(std::uint32_t zeroBasedChannel);
 
 // Drains at most one queued line per call when the throttle window has passed.
 // Must be called from the game update thread.

@@ -46,6 +46,55 @@ assert(status == "failed" and reason == "move_failed" and event.edge.kind == "dr
     and plans == 1 and steps == 1 and commands[#commands] == "stop",
     "a failed mover edge must stop and report details without retrying")
 
+-- Retry at most two distinct failing drop/horizontal edges, only after a
+-- grounded observation; never blacklist other edge kinds or blindly walk.
+local retry_plans=0
+terrain.plan=function(_,from,_,options)
+    retry_plans=retry_plans+1
+    if retry_plans==1 then return {{kind="drop",from=1,to=2}} end
+    assert(options.blocked["1:2:drop"] and from==1)
+    return {{kind="horizontal_jump",from=1,to=2}}
+end
+move.step=function(mover)
+    mover.last_failure={kind=mover.edges[mover.index].kind,from=1,to=2}
+    return "failed","no_progress"
+end
+world.character={x=0,y=0,on_ground=true};ctx.tick.time=1
+local retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+travel.step(retry_state,ctx,world)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.kind=="edge/retry" and event.blocked=="1:2:drop")
+world.character.on_ground=false;ctx.tick.time=1.5
+assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==1)
+world.character.on_ground=true;ctx.tick.time=1.6
+assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==2)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="1:2:horizontal_jump" and retry_state.edge_retries==2)
+terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,to=3}} end
+travel.step(retry_state,ctx,world)
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==2)
+-- A blocked failed edge with no alternative stops instead of reusing it.
+retry_plans=0
+terrain.plan=function(_,_,_,options)
+    retry_plans=retry_plans+1
+    if retry_plans==1 then return {{kind="drop",from=1,to=2}} end
+    assert(options.blocked["1:2:drop"]);return nil,"no_path"
+end
+retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
+travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
+-- A suspended airborne retry must stop after the bounded observation window.
+retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
+retry_state.started,retry_state.edge_retry_wait=2,2
+world.character.on_ground=false;ctx.tick.time=5.1
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="replan_landing_unconfirmed" and commands[#commands]=="stop")
+terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
+ctx.tick.time=0;world.character={x=0,y=0}
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
 ctx.tick.time = 0.3

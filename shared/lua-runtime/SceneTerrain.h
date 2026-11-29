@@ -4,9 +4,12 @@
 #include "Observation.h"
 #include "SceneNavigation.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 namespace MapleControl {
 
@@ -18,12 +21,14 @@ inline bool ReadTerrainIndex(const std::string& name, std::int64_t& value) {
 }
 
 // Node is a read-only IMG view: bool for presence, operator[](const char*),
-// name(), and range-for children. readInteger(node, out) must accept only an
-// actual integer property, never a missing node's default conversion. This
-// keeps the restricted IMG view and the GUI's single-IMG view on one contract.
+// name(), sourceOrder(), and range-for children. readInteger/readString must
+// accept only an actual value property of the requested type, never a missing
+// node's default conversion. This keeps the restricted IMG view and the GUI's single-IMG view
+// on one contract.
 // Scene identity/lifetime belongs to the caller, not to static resource data.
-template <class Node, class ReadInteger>
-Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::string& source, ReadInteger readInteger) {
+template <class Node, class ReadInteger, class ReadString>
+Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::string& source, ReadInteger readInteger,
+                             ReadString readString) {
     const auto unavailable = [&](const char* status, const char* error) {
         return Observation{status, Value::Object({{"map_id", mapId}, {"source", source}}), error};
     };
@@ -77,8 +82,51 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
         }
         ropes.Add(std::move(rope));
     }
-    Value data = Value::Object(
-        {{"map_id", mapId}, {"source", source}, {"footholds", std::move(footholds)}, {"ropes", std::move(ropes)}});
+    std::vector<std::pair<std::uint32_t, Value>> portalRecords;
+    for (const auto& entry : map["portal"]) {
+        auto portal = Value::Object();
+        bool malformed = false;
+        std::int64_t value = 0;
+        std::string text;
+        if (ReadTerrainIndex(entry.name(), value))
+            portal["index"] = value;
+        else
+            malformed = true;
+        const auto integer = [&](const char* sourceName, const char* outputName) {
+            const auto field = entry[sourceName];
+            if (!field) return;
+            if (readInteger(field, value))
+                portal[outputName] = value;
+            else
+                malformed = true;
+        };
+        const auto string = [&](const char* sourceName, const char* outputName) {
+            const auto field = entry[sourceName];
+            if (!field) return;
+            if (readString(field, text))
+                portal[outputName] = text;
+            else
+                malformed = true;
+        };
+        string("pn", "name");
+        integer("x", "x");
+        integer("y", "y");
+        integer("pt", "type");
+        integer("tm", "target_map_id");
+        string("tn", "target_name");
+        string("script", "script");
+        if (malformed) portal["malformed"] = true;
+        portalRecords.emplace_back(entry.sourceOrder(), std::move(portal));
+    }
+    std::stable_sort(portalRecords.begin(), portalRecords.end(),
+                     [](const auto& left, const auto& right) { return left.first < right.first; });
+    Value portals = Value::Array();
+    for (auto& portal : portalRecords) portals.Add(std::move(portal.second));
+    Value data = Value::Object({{"map_id", mapId},
+                                {"source", source},
+                                {"footholds", std::move(footholds)},
+                                {"ropes", std::move(ropes)},
+                                {"portals", std::move(portals)}});
     data["navigation"] = SceneNavigationValue(BuildSceneNavigation(footholdData, ropeData));
     return {"ok", std::move(data), {}};
 }

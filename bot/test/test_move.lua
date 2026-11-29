@@ -62,6 +62,57 @@ local function begin(edge)
     assert(move.set_path(mover, {edge}))
 end
 game.character = {physics = {x = 0, velocity = {x = 0}}}
+local up_count = 0
+game.player.move = function(value)
+    direction = value
+    if value == "up" then up_count = up_count + 1 end
+    return true
+end
+terrain.platform_at = function(_, x) return x < 500 and 1 or 2 end
+world.ready, world.map_id, world.scene_generation = true, 1, 7
+local portal_edge = {kind="portal", shortcut_id="verified", from=1, to=2, x=10, y=100,
+    destination=1000, target_y=200, map_id=1, name="source", target_name="target",
+    activation="up", timeout=3, landing_radius=40}
+begin(portal_edge)
+world.character.y = 100
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal first aligns and releases movement")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and direction == "up" and up_count == 1,
+    "portal submits Up exactly once after settling")
+assert(step(mover, ctx, world) == "running" and direction == nil, "portal releases Up on the next tick")
+world.character.x, world.character.y, world.character.on_ground = 1000, 190, false
+assert(step(mover, ctx, world) == "running", "airborne arrival is not accepted early")
+world.character.y, world.character.on_ground = 200, true
+assert(step(mover, ctx, world) == "done" and up_count == 1 and direction == nil,
+    "portal completes only after landing on the verified target")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.ready, world.map_id, world.scene_generation = 100, true, 1, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+assert(step(mover, ctx, world) == "running" and direction == nil)
+ctx.tick.time = 3.3
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "portal_timeout" and up_count == 1 and direction == nil)
+assert(mover.last_failure.kind == "portal" and mover.last_failure.shortcut_id == "verified"
+    and mover.last_failure.portal_target_y == 200)
+assert(step(mover, ctx, world) == "failed" and up_count == 1, "failed portal never triggers again")
+
+up_count = 0
+begin(portal_edge)
+world.character.y, world.scene_generation = 100, 7
+assert(step(mover, ctx, world) == "running")
+ctx.tick.time = 0.2
+assert(step(mover, ctx, world) == "running" and up_count == 1)
+world.scene_generation = 8
+status, reason = step(mover, ctx, world)
+assert(status == "failed" and reason == "scene_changed" and direction == nil and up_count == 1)
+terrain.platform_at = function() return 1 end
+world.ready, world.map_id, world.scene_generation = nil, nil, nil
+
+game.player.move = function(value) direction = value; return true end
 begin({kind = "jumpup", x = 0, destination = 0, rise = 30})
 assert(step(mover, ctx, world) == "running" and action == "jump")
 ctx.tick.time = 0.1; world.character.y = -11; world.character.on_ground = false
@@ -570,6 +621,23 @@ world.character.x,world.character.y,world.character.on_ground = horizontal_edge.
 assert(terrain.platform_at(map10000,world.character.x,world.character.y,20)==horizontal_edge.to)
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "complete a horizontal jump only after landing on its target platform")
+
+-- Captured town failures: grounded on the requested platform despite drifting
+-- 37/38px from the steering point. The platform, not proximity, proves landing.
+for _,case in ipairs({{4695,4665,4628,-56},{3345,3315,3277,183}}) do
+    local source_x,destination,landing,y=table.unpack(case)
+    local fixture_graph=assert(terrain.build(dofile("bot/test/fixtures/map_100000000.lua").navigation))
+    local from,to = source_x==4695 and 23 or 15, source_x==4695 and 25 or 12
+    assert(terrain.platform_at(fixture_graph,landing,y,20)==to, "observed landing belongs to the captured platform")
+    mover=move.new(fixture_graph)
+    begin({kind="horizontal_jump",from=from,to=to,x=source_x,destination=destination,rise=-60})
+    world.character={x=source_x,y=y-60,on_ground=true};ctx.tick.time=0
+    assert(step(mover,ctx,world)=="running")
+    world.character={x=destination,y=y-10,on_ground=false};ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running", "airborne is not success")
+    world.character={x=landing,y=y,on_ground=true};ctx.tick.time=.5
+    assert(step(mover,ctx,world)=="done", "grounded on target despite steering point drift")
+end
 
 local wrong_landing_graph = {platforms={
     {left=0,right=20,segments={0,20,100,100}},

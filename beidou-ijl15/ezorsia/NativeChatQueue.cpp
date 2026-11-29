@@ -45,6 +45,7 @@ constexpr std::uint32_t kSendPacketAddress = 0x0049637B;
 // Client-to-server chat opcodes from the server packet handlers.
 constexpr unsigned short kGeneralChatOpcode = 0x0031;
 constexpr unsigned short kMultiChatOpcode = 0x0077;
+constexpr unsigned short kChangeChannelOpcode = 0x0027;
 constexpr unsigned short kWhisperSendOpcode = 0x0078;
 constexpr unsigned char kWhisperSendFlag = 0x02 | 0x04; // whisper | request
 constexpr unsigned char kFindRequestFlag = 0x01 | 0x04; // location | request
@@ -110,6 +111,8 @@ const char* ChannelName(Channel channel) {
         return "whisper";
     case Channel::Find:
         return "find";
+    case Channel::ChangeChannel:
+        return "change-channel";
     }
     return "unknown";
 }
@@ -173,11 +176,30 @@ bool SendEntry(const Entry& entry) {
         AppendU16(payload, entry.text.size());
         AppendBytes(payload, entry.text);
         break;
+    case Channel::ChangeChannel:
+        payload.push_back(static_cast<unsigned char>(kChangeChannelOpcode & 0xFF));
+        payload.push_back(static_cast<unsigned char>((kChangeChannelOpcode >> 8) & 0xFF));
+        payload.push_back(static_cast<unsigned char>(entry.text.empty() ? 0 : entry.text[0]));
+        payload.push_back(0);
+        payload.push_back(0);
+        payload.push_back(0);
+        payload.push_back(0);
+        break;
     }
     return SendPayload(payload);
 }
 
 } // namespace
+
+bool EnqueueChangeChannel(std::uint32_t zeroBasedChannel) {
+    if (zeroBasedChannel > 0xFF) return false;
+    if (queue.size() >= kMaxQueueLength) return false;
+    Entry entry;
+    entry.channel = Channel::ChangeChannel;
+    entry.text = std::string(1, static_cast<char>(zeroBasedChannel));
+    queue.push_back(std::move(entry));
+    return true;
+}
 
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget,
              std::function<bool()> stillValid, std::function<void()> onSent) {

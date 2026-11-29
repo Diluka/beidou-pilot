@@ -289,7 +289,9 @@ local function fail(ctx, world, drop, mover, state, reason)
         ctx.state.hunt_failures = (ctx.state.hunt_failures or 0) + 1
         if edge and edge.from and edge.to and edge.from ~= edge.to then
             ctx.state.blocked = ctx.state.blocked or {}
-            ctx.state.blocked[tostring(edge.from) .. ":" .. tostring(edge.to)] = true
+            local key = string.format("%d:%d", edge.from, edge.to)
+            if edge.kind == "portal" then key = key .. ":portal" end
+            ctx.state.blocked[key] = true
         end
     end
     clear_input(ctx, mover)

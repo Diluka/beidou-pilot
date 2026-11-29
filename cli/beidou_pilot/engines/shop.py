@@ -41,6 +41,7 @@ class ShopSnapshot(TypedDict):
     npc_id: int | None
     buy_items: list[ShopItem]
     sell_items: list[ShopItem]
+    buy_tab_index: int | None
     buy_first_index: int | None
     sell_first_index: int | None
     buy_selected_index: int | None
