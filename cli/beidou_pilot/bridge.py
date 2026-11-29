@@ -10,6 +10,7 @@ import time
 from typing import Iterator, Literal, NotRequired, TypedDict, cast
 import uuid
 
+from .control_lease import require_control_lease_owner
 from .errors import ClientError, JsonObject, JsonValue
 from .runtime import load_runtime
 from .strategies import TickGear, parse_script_execution
@@ -211,6 +212,7 @@ class BridgeClient:
         self.instance = instance
         paths = InstancePaths(self.root, backend, instance)
         self.directory = paths.bridge
+        self.control_lease = paths.control_lease
 
     def snapshot(self, max_age: float = 1.0) -> BridgeSnapshot:
         """只读当前登记会话的新鲜采样；文件存在不能证明桥已就绪。"""
@@ -297,6 +299,7 @@ class BridgeClient:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise ClientError("input_busy", "另一个命令正在控制原生桥。") from error
+            require_control_lease_owner(self.control_lease)
             yield
 
     def _publish(self, state: BridgeSnapshot, action: str, argument: int, values: list[str]) -> str:

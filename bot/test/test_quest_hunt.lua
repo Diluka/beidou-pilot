@@ -1,0 +1,165 @@
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+
+local combat = require("lib.combat")
+local loot = require("lib.loot")
+local move = require("lib.move")
+local sustain = require("lib.sustain")
+local terrain = require("lib.terrain")
+local world_module = require("lib.world")
+
+local saved = {
+    combat_select = combat.select,
+    combat_step = combat.step,
+    loot_select = loot.select,
+    loot_step = loot.step,
+    move_new = move.new,
+    move_stop = move.stop,
+    sustain_step = sustain.step,
+    terrain_build = terrain.build,
+    terrain_platform_at = terrain.platform_at,
+    world_observe = world_module.observe,
+}
+
+local file = assert(io.open("bot/quest_hunt.lua"))
+local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/quest_hunt.lua"))()
+file:close()
+
+local calls, logs, current_world
+local target = {object_id = 10, template_id = 210100, x = 20, y = 0, active = true, hp_percent = 100}
+local other = {object_id = 11, template_id = 100100, x = 30, y = 0, active = true, hp_percent = 100}
+
+terrain.build = function() return {platforms = {{left = -100, right = 100}}, model = {}} end
+terrain.platform_at = function() return 1 end
+move.new = function() return {status = "done"} end
+move.stop = function() calls[#calls + 1] = "move_stop" end
+world_module.observe = function() return current_world end
+sustain.step = function() return false end
+combat.select = function(world)
+    assert(#world.mobs == 1 and world.mobs[1].template_id == 210100,
+        "quest selection must expose only configured monster templates")
+    calls[#calls + 1] = "combat_select"
+    return world.mobs[1]
+end
+combat.step = function(_, _, mob)
+    assert(mob.template_id == 210100)
+    calls[#calls + 1] = "combat_step"
+    return "running", "attacking"
+end
+loot.select = function() return nil end
+loot.step = function() error("loot.step must not run without a selected drop") end
+
+local function context(progress, config)
+    calls, logs = {}, {}
+    current_world = {
+        ready = true,
+        map_id = 102050000,
+        scene_generation = 1,
+        now = 1,
+        character = {x = 0, y = 0, hp = 100, max_hp = 100, mp = 100, max_mp = 100},
+        mobs = {target, other},
+        drops = {},
+        inventory = {},
+    }
+    return {
+        state = {
+            quest = {quest_id = 2132, count = 8, mob_ids = {[210100] = true}, seconds = 240},
+            bot = {mode = "hunt", config = config or {
+                attack_mode = "skill",
+                attack_skill_id = 2001005,
+                skill_mp_cost = 14,
+                hp_item = 2000000,
+                mp_item = 2000003,
+                pot_hp = 60,
+                pot_mp = 30,
+                loot_radius = 150,
+            }},
+        },
+        tick = {time = 1},
+        scene = {terrain = {navigation = {}}},
+        game = {
+            quests = {{quest_id = 2132, state = "started", progress = progress or "3"}},
+            player = {
+                move = function(direction) calls[#calls + 1] = direction and "move" or "move_nil"; return true end,
+                skill = function(skill_id) calls[#calls + 1] = skill_id and "skill" or "skill_nil"; return true end,
+                use_item = function(item_id) calls[#calls + 1] = "item:" .. tostring(item_id); return true end,
+            },
+        },
+        log = {info = function(message) logs[#logs + 1] = message end},
+    }
+end
+
+local ctx = context()
+assert(tick(ctx) == nil)
+assert(calls[1] == "combat_select" and calls[2] == "combat_step",
+    "partial progress must continue only the configured quest target")
+
+ctx = context("8")
+assert(tick(ctx) == "done" and logs[1]:find("objective_complete", 1, true),
+    "objective-complete progress must stop without another combat action")
+assert(#calls == 2 and calls[1] == "move_nil" and calls[2] == "skill_nil")
+
+ctx = context("3/8")
+assert(tick(ctx) == "failed" and logs[1]:find("quest_progress_unknown", 1, true),
+    "unverified progress encodings must not be treated as zero")
+
+ctx = context()
+ctx.game.quests = {}
+assert(tick(ctx) == "failed" and logs[1]:find("quest_state_missing", 1, true),
+    "a missing task record must not be treated as an accepted quest")
+
+ctx = context()
+ctx.game.quests[1].state = "completed"
+assert(tick(ctx) == "done" and logs[1]:find("quest_completed", 1, true),
+    "completed quests must not replay combat")
+
+ctx = context(nil, {
+    attack_mode = "melee", attack_skill_id = 0, skill_mp_cost = 0,
+    hp_item = 0, mp_item = 0, pot_hp = 60, pot_mp = 30, loot_radius = 150,
+})
+assert(tick(ctx) == "failed" and logs[1]:find("profession_skill_required", 1, true),
+    "quest combat must refuse basic-attack configuration")
+
+ctx = context()
+current_world.character.mp = 10
+assert(tick(ctx) == "failed" and logs[1]:find("low_supply_mp", 1, true),
+    "low MP without configured supplies must stop before combat")
+assert(not table.concat(calls, ","):find("combat", 1, true))
+
+ctx = context()
+current_world.character.mp = 10
+current_world.inventory = {{item_id = 2000003, quantity = 1}}
+sustain.step = function() calls[#calls + 1] = "sustain"; return true, "mp_potion" end
+assert(tick(ctx) == nil and calls[1] == "sustain", "available MP supplies must preempt combat for one tick")
+assert(table.concat(calls, ","):find("move_nil", 1, true), "sustain takeover must release movement")
+
+ctx = context()
+ctx.state.quest.heal_item = 2010002
+current_world.character.hp = 50
+current_world.inventory = {{item_id = 2010002, quantity = 1}}
+sustain.step = saved.sustain_step
+assert(tick(ctx) == nil, "the real sustain module must handle the quest heal item")
+assert(table.concat(calls, ","):find("item:2010002", 1, true),
+    "quest heal_item must be passed into the real sustain configuration")
+assert(not table.concat(calls, ","):find("combat", 1, true), "healing must preempt quest combat")
+sustain.step = function() return false end
+
+ctx = context()
+current_world.mobs = {other}
+current_world.drops = {{object_id = 20, item_id = 4000004, x = 4, y = 0, landed = true}}
+loot.select = function(world)
+    assert(world.drops[1].platform == 1)
+    calls[#calls + 1] = "loot_select"
+    return world.drops[1]
+end
+loot.step = function() calls[#calls + 1] = "loot_step"; return "running", "approaching" end
+combat.select = function(world) assert(#world.mobs == 0); return nil end
+assert(tick(ctx) == nil and calls[1] == "loot_select" and calls[2] == "loot_step",
+    "quest hunting must reuse bounded loot handling when no target is active")
+
+combat.select, combat.step = saved.combat_select, saved.combat_step
+loot.select, loot.step = saved.loot_select, saved.loot_step
+move.new, move.stop = saved.move_new, saved.move_stop
+sustain.step = saved.sustain_step
+terrain.build, terrain.platform_at = saved.terrain_build, saved.terrain_platform_at
+world_module.observe = saved.world_observe
+print("quest hunt tests passed")

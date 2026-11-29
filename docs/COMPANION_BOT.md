@@ -527,6 +527,23 @@ source=llm
 
 - 加点路线是从游戏攻略固化出的确定性绝对目标；现有点数先填差额，表外同阶投入占用该阶段容量。职业分支、武器默认、四转未解锁技能和 `route_budget_exhausted` 都按 [`bot/README.md`](../bot/README.md) 的当前契约处理。转职仍需人确认。
 
+### 8.6 明确任务的外部编排
+
+`#任务` 是维护/控制权交接路径，不把 NPC GUI 操作塞进常驻 tick Lua。原生聊天桥只负责固定槽请求与私聊回复；GUI 容器中的 `beidou_pilot.quest_supervisor` 解析当前客户端任务记录并编排有界动作。公开最小示例保持为：
+
+```text
+#任务
+#任务 2132
+#任务 新手法师的第一次修炼
+```
+
+- 无参数只列当前可接或已接的已覆盖任务，显示 ID 和名称。首个内容包是 `2132 新手法师的第一次修炼`；记录缺失不能证明实时可接，列表只在已核验的法师职业与等级静态条件满足时标为“可接：静态条件”。
+- 带参数只接受任务 ID 或精确名称。已完成任务只报告完成，不重放；进行中任务从已观察进度继续；达到目标数后进入交付边界。
+- 明确任务在整个 workflow 持有实例级控制租约，CLI 的 GUI 写命令与原生脚本发布在各自短时锁内核对同一 owner token；外部命令无法插入 NPC 步骤或 travel/hunt 会话。交接顺序固定为：读取可信任务状态 → 精确取消活动 Lua → 确认所有会话终态、`control_released=true` 和无持键 → 生成跨图路线并运行 `travel.lua` → 运行专用 `quest_hunt.lua` → 重新观察任务状态。专用狩猎脚本只使用配置的职业技能，不运行 resident，不自动分配 AP/SP，不以普攻兜底；低补给后尝试 `safe_spot.lua`，只有 `already_safe` 或 `arrived_safe` 才报告安全停点已确认。
+- GUI 输入派发前写持久 fence；超时、重启、中断或页面/任务状态无法确认时不盲目重放。NPC 对话必须由真实样本证明接取/交付页和状态变化后才把内容包的 `interaction_verified` 打开；打开后还要关闭残留窗口，并由 `movement_probe.lua` 取得真实位移，才继续同一请求的后续狩猎或交付。
+- 当前 `2132` 的 Hans 接取/交付仍为 `interaction_verified=false`：记录缺失或进度达到 8/8 时保守停下并提示人工确认，零 NPC 点击。城镇/绳索导航的 `landing_mismatch`、`rope_grab_failed` 和交互后输入冻结继续按客户端限制处理。
+- 任务固定槽是每角色本地的 `/work/bot/quest`；请求绑定 `created_ms` 和当前 `run_id`，超过 5 分钟或跨运行的未领取请求只拒绝、不执行。组队频道的 `#任务` 仍会被所有 bot 成员独立接收和执行，不提供单 bot 定向。
+
 ## 9. 多机器人编队
 
 多机器人采用独立的 Bot Coordination Service，当前设计见 [Bot 协调服务 v1 设计](BOT_COORDINATION_SERVICE.md)。本节只保留总体边界：

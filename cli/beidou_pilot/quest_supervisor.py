@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""消费游戏内 ``#任务`` 固定槽请求并编排已覆盖任务。"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+from typing import cast
+import uuid
+
+from .control_lease import TOKEN_ENV
+
+from .errors import JsonObject, JsonValue
+
+
+SLOTS = range(1, 9)
+MAX_REQUEST_BYTES = 16 * 1024
+MAX_REQUEST_AGE_MS = 5 * 60 * 1000
+CLI = "/usr/local/bin/beidou-pilot"
+
+
+@dataclass(frozen=True)
+class InteractionPlan:
+    map_id: int
+    npc: str
+    selector: str
+
+
+@dataclass(frozen=True)
+class QuestDefinition:
+    quest_id: int
+    name: str
+    mob_ids: tuple[int, ...]
+    count: int
+    hunt_map: int
+    hunt_seconds: int
+    eligible_jobs: frozenset[int]
+    max_level: int
+    interaction_verified: bool
+    accept: InteractionPlan
+    turn_in: InteractionPlan
+
+
+QUEST_2132 = QuestDefinition(
+    quest_id=2132,
+    name="新手法师的第一次修炼",
+    mob_ids=(210100,),
+    count=8,
+    hunt_map=102050000,
+    hunt_seconds=240,
+    eligible_jobs=frozenset({200, 210, 211, 212, 220, 221, 222, 230, 231, 232, 1200, 1210, 1211, 1212}),
+    max_level=40,
+    interaction_verified=False,
+    accept=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
+    turn_in=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
+)
+COVERED_QUESTS = (QUEST_2132,)
+
+
+@dataclass(frozen=True)
+class QuestRequest:
+    request_id: str
+    sender: str
+    selector: str
+    created_ms: int = field(default_factory=lambda: int(time.time() * 1000))
+    run_id: str = field(default_factory=lambda: os.environ.get("RUN_ID", "test-run"))
+
+
+@dataclass(frozen=True)
+class QuestState:
+    state: str
+    progress: int | None
+
+
+class SupervisorError(Exception):
+    def __init__(self, message: str, *, uncertain: bool = False) -> None:
+        super().__init__(message)
+        self.message = message
+        self.uncertain = uncertain
+
+
+Runner = Callable[[list[str], float], JsonObject]
+
+
+def run_cli(arguments: list[str], timeout: float) -> JsonObject:
+    """运行镜像内 CLI；传输超时视为可能已经派发，交给上层收敛。"""
+    try:
+        result = subprocess.run(
+            [CLI, "--json", *arguments],
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise SupervisorError("客户端命令超时，结果未知。", uncertain=True) from error
+    except OSError as error:
+        raise SupervisorError("客户端命令不可用。", uncertain=True) from error
+    try:
+        response = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise SupervisorError("客户端命令没有返回可核对结果。", uncertain=True) from error
+    if not isinstance(response, dict):
+        raise SupervisorError("客户端命令结果格式无效。", uncertain=True)
+    return cast(JsonObject, response)
+
+
+def parse_request(path: Path) -> QuestRequest:
+    raw = path.read_bytes()
+    if len(raw) > MAX_REQUEST_BYTES:
+        raise SupervisorError("任务请求过长，已拒绝。")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SupervisorError("任务请求不是 UTF-8，已拒绝。") from error
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line:
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or key not in {"id", "sender", "selector", "created_ms", "run_id"} or key in fields:
+            raise SupervisorError("任务请求格式无效，已拒绝。")
+        fields[key] = value
+    if set(fields) != {"id", "sender", "selector", "created_ms", "run_id"}:
+        raise SupervisorError("任务请求缺少 id、sender、selector、created_ms 或 run_id，已拒绝。")
+    if (
+        not fields["id"]
+        or not fields["sender"]
+        or not fields["run_id"]
+        or not fields["created_ms"].isdecimal()
+        or "\x00" in text
+    ):
+        raise SupervisorError("任务请求身份无效，已拒绝。")
+    return QuestRequest(
+        fields["id"],
+        fields["sender"],
+        fields["selector"].strip(),
+        int(fields["created_ms"]),
+        fields["run_id"],
+    )
+
+
+def _dictionary(value: JsonValue | None) -> JsonObject:
+    if not isinstance(value, dict):
+        raise SupervisorError("客户端结果缺少数据。", uncertain=True)
+    return cast(JsonObject, value)
+
+
+def _error_text(response: JsonObject) -> str:
+    error = response.get("error")
+    if not isinstance(error, dict):
+        return "客户端命令失败"
+    code = error.get("code")
+    message = error.get("message")
+    if isinstance(message, str) and message:
+        return f"{code}: {message}" if isinstance(code, str) and code else message
+    return str(code or "客户端命令失败")
+
+
+class QuestSupervisor:
+    def __init__(self, client_root: Path, runner: Runner = run_cli, quest_root: Path | None = None) -> None:
+        self.client_root = client_root
+        configured = os.environ.get("BEIDOU_QUEST_ROOT")
+        self.root = quest_root or (Path(configured) if configured else client_root / "bot/quest")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.fences = self.root / "fences"
+        self.runner = runner
+        self.active: set[Path] = set()
+        self.input_lock_path = client_root / "state/maple-input.lock"
+        self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
+        self.control_lease_path = client_root / "state/maple-input.lease"
+        self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            self.lock_file.close()
+            raise SupervisorError("已有任务编排器持有该角色固定槽，已停止第二实例。", uncertain=True) from error
+        # 只有成功取得唯一 supervisor 锁后，才可把上一个进程遗留的 workflow 租约视为 stale。
+        self.control_lease_path.unlink(missing_ok=True)
+
+    def _call(self, arguments: list[str], timeout: float = 10) -> JsonObject:
+        return self.runner(arguments, timeout)
+
+    def _data(self, arguments: list[str], timeout: float = 10) -> JsonObject:
+        response = self._call(arguments, timeout)
+        if response.get("ok") is not True:
+            raise SupervisorError(_error_text(response))
+        return _dictionary(response.get("data"))
+
+    def _fence_path(self, request: QuestRequest) -> Path:
+        digest = hashlib.sha256((request.sender + "\x00" + request.request_id).encode("utf-8")).hexdigest()
+        return self.fences / (digest + ".json")
+
+    def _read_fence(self, request: QuestRequest) -> JsonObject | None:
+        path = self._fence_path(request)
+        if not path.is_file():
+            return None
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeError) as error:
+            raise SupervisorError("已有任务防重放记录不可读，已停下。", uncertain=True) from error
+        if (
+            not isinstance(value, dict)
+            or value.get("id") != request.request_id
+            or value.get("sender") != request.sender
+        ):
+            raise SupervisorError("已有任务防重放记录身份不符，已停下。", uncertain=True)
+        return cast(JsonObject, value)
+
+    @contextmanager
+    def _workflow_control(self, request: QuestRequest) -> Iterator[None]:
+        self.bridge_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            self.input_lock_path.open("a+", encoding="utf-8") as input_lock,
+            self.bridge_lock_path.open("a+", encoding="utf-8") as bridge_lock,
+        ):
+            try:
+                fcntl.flock(input_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(bridge_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise SupervisorError("另一个命令正在控制客户端；本次任务未执行。") from error
+            if self.control_lease_path.exists():
+                raise SupervisorError("客户端已有活动控制租约；本次任务未执行。", uncertain=True)
+            token = uuid.uuid4().hex
+            temporary = self.control_lease_path.with_suffix(".lease.tmp")
+            temporary.write_text(
+                json.dumps(
+                    {
+                        "token": token,
+                        "run_id": request.run_id,
+                        "request_id": request.request_id,
+                        "pid": os.getpid(),
+                        "created_ms": int(time.time() * 1000),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(self.control_lease_path)
+        previous_token = os.environ.get(TOKEN_ENV)
+        os.environ[TOKEN_ENV] = token
+        try:
+            yield
+        finally:
+            if previous_token is None:
+                os.environ.pop(TOKEN_ENV, None)
+            else:
+                os.environ[TOKEN_ENV] = previous_token
+            try:
+                lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                lease = None
+            if isinstance(lease, dict) and lease.get("token") == token:
+                self.control_lease_path.unlink(missing_ok=True)
+
+    def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
+        self.fences.mkdir(parents=True, exist_ok=True)
+        value: JsonObject = {
+            "schema": 1,
+            "id": request.request_id,
+            "sender": request.sender,
+            "selector": request.selector,
+            "status": status,
+            "step": step,
+        }
+        if message is not None:
+            value["message"] = message
+        path = self._fence_path(request)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+        temporary.replace(path)
+
+    def _resolve(self, selector: str) -> QuestDefinition | None:
+        if selector.isdecimal():
+            quest_id = int(selector)
+            return next((quest for quest in COVERED_QUESTS if quest.quest_id == quest_id), None)
+        return next((quest for quest in COVERED_QUESTS if quest.name == selector), None)
+
+    def _inspect_quest(self, quest: QuestDefinition) -> QuestState:
+        data = self._data(["inspect", "quests", str(quest.quest_id)])
+        records = data.get("quests")
+        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+            raise SupervisorError("任务状态不可用，已停下。")
+        record = records[0]
+        state = record.get("state")
+        if state not in {"started", "completed", "unknown", "not_in_client_records"}:
+            raise SupervisorError("任务状态无法识别，已停下。")
+        progress_raw = record.get("progress")
+        progress: int | None = None
+        if state == "started":
+            if isinstance(progress_raw, str) and progress_raw.isdecimal():
+                progress = int(progress_raw)
+            else:
+                raise SupervisorError("任务进度无法确认，已停下。")
+        return QuestState(cast(str, state), progress)
+
+    def _eligible(self, quest: QuestDefinition) -> bool:
+        data = self._data(["inspect", "character"])
+        character = data.get("character")
+        if not isinstance(character, dict):
+            raise SupervisorError("角色职业或等级不可用，已停下。")
+        job = character.get("job")
+        level = character.get("level")
+        if not isinstance(job, int) or not isinstance(level, int):
+            raise SupervisorError("角色职业或等级不可用，已停下。")
+        return job in quest.eligible_jobs and level <= quest.max_level
+
+    def _list_message(self) -> str:
+        entries = []
+        unknown = []
+        for quest in COVERED_QUESTS:
+            state = self._inspect_quest(quest)
+            if state.state == "not_in_client_records":
+                if self._eligible(quest):
+                    entries.append(f"{quest.quest_id} {quest.name}（可接：静态条件）")
+                continue
+            if state.state == "unknown":
+                unknown.append(f"{quest.quest_id} {quest.name}")
+                continue
+            if state.state != "started":
+                continue
+            assert state.progress is not None
+            label = (
+                f"待交 {state.progress}/{quest.count}"
+                if state.progress >= quest.count
+                else f"进行中 {state.progress}/{quest.count}"
+            )
+            entries.append(f"{quest.quest_id} {quest.name}（{label}）")
+        messages = ["当前任务：" + "；".join(entries)] if entries else []
+        if unknown:
+            messages.append("状态未知、未列出：" + "；".join(unknown))
+        return "；".join(messages) if messages else "当前没有可接或已接的已覆盖任务。"
+
+    def _script_status(self) -> JsonObject:
+        return self._data(["script", "status"])
+
+    @staticmethod
+    def _script_released(report: JsonObject) -> bool:
+        script = report.get("script")
+        return script is None or (
+            isinstance(script, dict) and script.get("status") != "running" and script.get("control_released") is True
+        )
+
+    @classmethod
+    def _released(cls, report: JsonObject) -> bool:
+        state = report.get("last_state")
+        held_keys = report.get("held_keys")
+        scripts = report.get("scripts")
+        if isinstance(state, dict):
+            if held_keys is None:
+                held_keys = state.get("held_keys")
+            if scripts is None:
+                scripts = state.get("scripts")
+        if isinstance(scripts, list) and any(
+            isinstance(script, dict) and script.get("status") == "running" for script in scripts
+        ):
+            return False
+        return isinstance(held_keys, list) and not held_keys and cls._script_released(report)
+
+    def _ensure_lua_released(self, request: QuestRequest, step: str) -> None:
+        report = self._script_status()
+        scripts = report.get("scripts")
+        running: list[str] = []
+        if isinstance(scripts, list):
+            for script in scripts:
+                if isinstance(script, dict) and script.get("status") == "running" and isinstance(script.get("id"), str):
+                    running.append(cast(str, script["id"]))
+        current = report.get("script")
+        if isinstance(current, dict) and current.get("status") == "running" and isinstance(current.get("id"), str):
+            current_id = cast(str, current["id"])
+            if current_id not in running:
+                running.append(current_id)
+        for script_id in running:
+            self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
+            response = self._call(["script", "cancel", "--session", script_id], 10)
+            cancel_report = response.get("data") if response.get("ok") is True else None
+            if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
+                raise SupervisorError("Lua 未确认终止并释放输入，已停下。", uncertain=True)
+        final = self._script_status()
+        final_scripts = final.get("scripts")
+        if isinstance(final_scripts, list) and any(
+            isinstance(script, dict) and script.get("status") == "running" for script in final_scripts
+        ):
+            raise SupervisorError("仍有 Lua 会话运行，已停下。", uncertain=True)
+        if not self._released(final):
+            raise SupervisorError("Lua 输入释放状态无法确认，已停下。", uncertain=True)
+
+    def _run_script(self, request: QuestRequest, script: str, seconds: int, step: str) -> tuple[JsonObject, str | None]:
+        self._ensure_lua_released(request, step + ":preflight")
+        self._write_fence(request, "processing", step=step + ":dispatch")
+        response = self._call(
+            ["script", "run", script, "--package-root", "/work/scripts/bot", "--seconds", str(seconds)],
+            seconds + 20,
+        )
+        if response.get("ok") is True:
+            report = _dictionary(response.get("data"))
+            failure = None
+        else:
+            error = response.get("error")
+            details = error.get("details") if isinstance(error, dict) else None
+            report = _dictionary(cast(JsonValue | None, details))
+            script_report = report.get("script")
+            return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
+            failure = return_reason if isinstance(return_reason, str) and return_reason else _error_text(response)
+        if not self._released(report):
+            raise SupervisorError("Lua 运行结果未确认放键，已停下。", uncertain=True)
+        return report, failure
+
+    def _current_map(self) -> int:
+        data = self._data(["inspect", "character"])
+        map_id = data.get("map_id")
+        if not isinstance(map_id, int) or map_id <= 0:
+            raise SupervisorError("当前地图无法确认，已停下。")
+        return map_id
+
+    def _write_route(self, start: int, goal: int, route: JsonObject) -> None:
+        legs = route.get("legs")
+        if route.get("status") != "ok" or not isinstance(legs, list):
+            raise SupervisorError("当前地图到任务地图没有可用普通门户路线。")
+        waypoints: list[JsonObject] = []
+        for leg in legs:
+            if not isinstance(leg, dict):
+                raise SupervisorError("任务路线包含无效路径段。")
+            portal_at = leg.get("portal_at")
+            if (
+                not isinstance(portal_at, list)
+                or not portal_at
+                or not isinstance(portal_at[0], list)
+                or len(portal_at[0]) != 2
+                or not all(isinstance(value, (int, float)) for value in portal_at[0])
+                or not isinstance(leg.get("from"), int)
+                or not isinstance(leg.get("portal"), str)
+            ):
+                raise SupervisorError("任务路线缺少可核对的门户坐标。")
+            x, y = portal_at[0]
+            waypoints.append({"map": leg["from"], "portal": leg["portal"], "x": x, "y": y})
+        if start != goal and not waypoints:
+            raise SupervisorError("任务路线为空，未开始移动。")
+        path = self.client_root / "bot/route.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"from": start, "goal": goal, "legs": waypoints}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    def _navigate(self, request: QuestRequest, goal: int, step: str) -> None:
+        start = self._current_map()
+        if start == goal:
+            return
+        self._ensure_lua_released(request, step + ":route-preflight")
+        route = self._data(["world-map", "route", str(start), str(goal)], 20)
+        self._write_route(start, goal, route)
+        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel")
+        if failure is not None:
+            raise SupervisorError("导航脚本失败，已停下：" + failure)
+        try:
+            current = self._current_map()
+        except SupervisorError as error:
+            raise SupervisorError("导航后的地图状态无法确认，未重放。", uncertain=True) from error
+        if current != goal:
+            raise SupervisorError("导航结束但未到任务地图，已停下。")
+
+    def _write_quest_conf(self, quest: QuestDefinition) -> None:
+        path = self.client_root / "bot/quest.conf"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            f"quest_id={quest.quest_id}\n"
+            f"mob_ids={','.join(str(mob_id) for mob_id in quest.mob_ids)}\n"
+            f"count={quest.count}\n"
+            f"seconds={quest.hunt_seconds}\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    def _interaction(self, request: QuestRequest, quest: QuestDefinition, phase: str) -> tuple[str, QuestState | None]:
+        if not quest.interaction_verified:
+            action = "接取" if phase == "accept" else "交付"
+            return f"{quest.quest_id} {quest.name}：完成方式尚未验证，请手动向汉斯{action}。", None
+        plan = quest.accept if phase == "accept" else quest.turn_in
+        self._ensure_lua_released(request, phase + ":stop")
+        self._navigate(request, plan.map_id, phase + ":navigate")
+        for arguments, name, timeout in (
+            (["talk", plan.npc], "talk", 15),
+            (["dialog", "select", plan.selector], "select", 15),
+            (["dialog", "advance", "--accept", "--seconds", "10"], "advance", 15),
+        ):
+            self._ensure_lua_released(request, phase + ":" + name + ":preflight")
+            self._write_fence(request, "processing", step=phase + ":" + name + ":dispatch")
+            response = self._call(arguments, timeout)
+            if response.get("ok") is not True:
+                raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
+        observed = self._inspect_quest(quest)
+        confirmed = observed.state == "started" if phase == "accept" else observed.state == "completed"
+        if not confirmed:
+            raise SupervisorError("NPC 操作后的任务状态无法确认，未重放。", uncertain=True)
+        dialog_open = self._data(["dialog", "read"]).get("dialog_open")
+        if dialog_open is True:
+            self._data(["dialog", "end"])
+            dialog_open = self._data(["dialog", "read"]).get("dialog_open")
+        if dialog_open is not False:
+            raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)
+        movement_report, movement_failure = self._run_script(
+            request, "bot/movement_probe.lua", 5, phase + ":movement-probe"
+        )
+        movement_script = movement_report.get("script")
+        movement_reason = movement_script.get("return_reason") if isinstance(movement_script, dict) else None
+        if movement_failure is not None or movement_reason != "movement_confirmed":
+            raise SupervisorError("NPC 操作后实际移动未确认，未恢复自动任务。", uncertain=True)
+        message = (
+            f"{quest.quest_id} {quest.name}：已确认接取。"
+            if phase == "accept"
+            else f"{quest.quest_id} {quest.name}：已确认完成。"
+        )
+        return message, observed
+
+    def _run_quest(self, request: QuestRequest, quest: QuestDefinition, state: QuestState) -> str:
+        if state.state == "completed":
+            return f"{quest.quest_id} {quest.name}：已完成。"
+        if state.state == "unknown":
+            return f"{quest.quest_id} {quest.name}：状态未知，已停下。"
+        if state.state == "not_in_client_records":
+            if not self._eligible(quest):
+                return f"{quest.quest_id} {quest.name}：当前职业或等级不满足已核验的静态条件。"
+            message, accepted = self._interaction(request, quest, "accept")
+            if accepted is not None:
+                return self._run_quest(request, quest, accepted)
+            return message
+        assert state.progress is not None
+        if state.progress >= quest.count:
+            message, _ = self._interaction(request, quest, "turn_in")
+            return message
+
+        self._write_fence(request, "processing", step="hunt:stop")
+        self._ensure_lua_released(request, "hunt:stop")
+        self._navigate(request, quest.hunt_map, "hunt:navigate")
+        self._write_quest_conf(quest)
+        _, failure = self._run_script(request, "bot/quest_hunt.lua", quest.hunt_seconds, "hunt")
+        safety_note = ""
+        if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
+            safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")
+            safety_script = safety_report.get("script")
+            safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
+            safety_note = (
+                "；安全停点已确认"
+                if safety_failure is None and safety_reason in {"already_safe", "arrived_safe"}
+                else "；安全停点未确认"
+            )
+        try:
+            observed = self._inspect_quest(quest)
+        except SupervisorError as error:
+            raise SupervisorError("狩猎后的任务状态无法确认，未重放。", uncertain=True) from error
+        if observed.state == "completed":
+            return f"{quest.quest_id} {quest.name}：已完成。"
+        if observed.state == "started" and observed.progress is not None and observed.progress >= quest.count:
+            message, _ = self._interaction(request, quest, "turn_in")
+            return message
+        if observed.state == "started" and observed.progress is not None:
+            suffix = f"，狩猎已停下（{failure}）" if failure else "，狩猎已停下"
+            return f"{quest.quest_id} {quest.name}：进行中 {observed.progress}/{quest.count}{suffix}{safety_note}。"
+        return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
+
+    def process(self, request: QuestRequest) -> str:
+        previous = self._read_fence(request)
+        if previous is not None:
+            if previous.get("selector") != request.selector:
+                return "同一请求 ID 的任务参数不同，已拒绝。"
+            if previous.get("status") == "completed" and isinstance(previous.get("message"), str):
+                return cast(str, previous["message"])
+            return "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
+        current_run = os.environ.get("RUN_ID", "test-run")
+        age = int(time.time() * 1000) - request.created_ms
+        if request.run_id != current_run:
+            return "任务请求来自旧客户端会话，未执行；请重新发送 #任务。"
+        if age < 0 or age > MAX_REQUEST_AGE_MS:
+            return "任务请求已过期，未执行；请重新发送 #任务。"
+        if not request.selector:
+            return self._list_message()
+        quest = self._resolve(request.selector)
+        if quest is None:
+            return "未覆盖该任务。可用：2132 新手法师的第一次修炼。"
+        try:
+            with self._workflow_control(request):
+                message = self._run_quest(request, quest, self._inspect_quest(quest))
+        except SupervisorError as error:
+            if error.uncertain:
+                self._write_fence(request, "unknown", step="unknown", message=error.message)
+            else:
+                self._write_fence(request, "completed", step="stopped", message=error.message)
+            return error.message
+        self._write_fence(request, "completed", step="reply", message=message)
+        return message
+
+    @staticmethod
+    def _reply_text(sender: str, message: str) -> str:
+        sender = sender.replace("\r", "").replace("\n", "").replace("\x00", "")
+        message = message.replace("\r", "").replace("\x00", "").strip()
+        first, separator, rest = message.partition("\n")
+        return f"sender={sender}\nmessage={first}\n" + (rest + "\n" if separator else "")
+
+    def _write_reply(self, slot: int, sender: str, message: str) -> None:
+        path = self.root / f"slot{slot}.reply"
+        temporary = self.root / f"slot{slot}.reply.tmp"
+        temporary.write_text(self._reply_text(sender, message), encoding="utf-8")
+        temporary.replace(path)
+
+    def _recover_interrupted(self, slot: int, processing: Path) -> None:
+        try:
+            request = parse_request(processing)
+        except SupervisorError:
+            processing.unlink(missing_ok=True)
+            return
+        previous = self._read_fence(request)
+        if previous is not None and isinstance(previous.get("message"), str):
+            message = cast(str, previous["message"])
+        else:
+            message = "上次任务操作中断，结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
+            self._write_fence(request, "unknown", step="interrupted", message=message)
+        self._write_reply(slot, request.sender, message)
+        processing.unlink(missing_ok=True)
+
+    def poll_once(self) -> int:
+        self.root.mkdir(parents=True, exist_ok=True)
+        handled = 0
+        for slot in SLOTS:
+            request_path = self.root / f"slot{slot}.request"
+            processing = self.root / f"slot{slot}.processing"
+            reply = self.root / f"slot{slot}.reply"
+            if reply.exists():
+                if processing.exists() and processing not in self.active:
+                    processing.unlink(missing_ok=True)
+                continue
+            if processing.exists() and processing not in self.active:
+                self._recover_interrupted(slot, processing)
+                handled += 1
+                continue
+            if processing.exists() or not request_path.exists():
+                continue
+            try:
+                request_path.rename(processing)
+            except FileNotFoundError:
+                continue
+            self.active.add(processing)
+            try:
+                request = parse_request(processing)
+                message = self.process(request)
+                self._write_reply(slot, request.sender, message)
+                processing.unlink(missing_ok=True)
+                handled += 1
+            except SupervisorError as error:
+                try:
+                    request = parse_request(processing)
+                except SupervisorError:
+                    processing.unlink(missing_ok=True)
+                else:
+                    self._write_reply(slot, request.sender, error.message)
+                    processing.unlink(missing_ok=True)
+                    handled += 1
+            finally:
+                self.active.discard(processing)
+        return handled
+
+    def close(self) -> None:
+        if not self.lock_file.closed:
+            fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_UN)
+            self.lock_file.close()
+
+    def __del__(self) -> None:
+        lock_file = getattr(self, "lock_file", None)
+        if lock_file is not None and not lock_file.closed:
+            lock_file.close()
+
+    def stop(self, _signum: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    def serve_forever(self, interval: float = 0.2) -> None:
+        signal.signal(signal.SIGTERM, self.stop)
+        signal.signal(signal.SIGINT, self.stop)
+        while True:
+            self.poll_once()
+            time.sleep(interval)
+
+
+def main() -> None:
+    os.umask(0o077)
+    supervisor = QuestSupervisor(Path(os.environ.get("CLIENT_ROOT", "/work")))
+    try:
+        supervisor.serve_forever()
+    finally:
+        supervisor.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, SupervisorError) as error:
+        print(f"quest supervisor stopped: {error}", file=sys.stderr, flush=True)
+        raise SystemExit(2)

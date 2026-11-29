@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Native whisper location reply.
 //
@@ -330,9 +330,10 @@ bool SendWhisper(const std::string& target, const std::string& message) {
 }
 
 // ---------------------------------------------------------------------------
-// Chat commands: whispered lines starting with @ are parsed by the bridge.
+// Chat commands: whispered lines starting with # are parsed by the bridge.
 // Read-only queries are answered directly; control commands are forwarded to
-// the bot mailbox so the single tick controller stays the only actor.
+// the bot mailbox so the single tick controller stays the only actor. Quest
+// requests use a separate fixed-slot mailbox owned by the external supervisor.
 // ---------------------------------------------------------------------------
 
 std::string ReadFileText(const std::string& path) {
@@ -362,6 +363,152 @@ std::uint64_t NowMilliseconds() {
     GetSystemTimeAsFileTime(&time);
     const auto ticks = (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     return (ticks - 116444736000000000ULL) / 10000;
+}
+
+std::string QuestField(std::string value) {
+    for (char& character : value)
+        if (character == '\r' || character == '\n') character = ' ';
+    return value;
+}
+
+std::string EnvironmentValue(const char* name) {
+    const DWORD size = GetEnvironmentVariableA(name, nullptr, 0);
+    if (size == 0) return {};
+    std::string value(size, '\0');
+    const DWORD written = GetEnvironmentVariableA(name, value.data(), size);
+    if (written == 0 || written >= size) return {};
+    value.resize(written);
+    return value;
+}
+
+bool WriteQuestRequest(const std::string& senderUtf8, const std::string& selectorUtf8) {
+    const std::string directory = "Z:\\work\\bot\\quest";
+    if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    static std::uint32_t sequence = 0;
+    const std::uint64_t created = NowMilliseconds();
+    const std::string runId = QuestField(EnvironmentValue("RUN_ID"));
+    if (runId.empty()) return false;
+    const std::string requestId = "quest_" + std::to_string(created) + "_" + std::to_string(++sequence);
+    const std::string content = "id=" + requestId + "\nsender=" + QuestField(senderUtf8)
+                                + "\nselector=" + QuestField(selectorUtf8) + "\ncreated_ms=" + std::to_string(created)
+                                + "\nrun_id=" + runId + "\n";
+    for (int slot = 1; slot <= 8; ++slot) {
+        const std::string base = directory + "\\slot" + std::to_string(slot);
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if (GetFileAttributesExA((base + ".request").c_str(), GetFileExInfoStandard, &attributes)
+            || GetFileAttributesExA((base + ".processing").c_str(), GetFileExInfoStandard, &attributes)
+            || GetFileAttributesExA((base + ".reply").c_str(), GetFileExInfoStandard, &attributes))
+            continue;
+        const std::string temporary = base + ".request.tmp";
+        HANDLE file =
+            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) continue;
+        DWORD written = 0;
+        const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
+                              && written == content.size();
+        CloseHandle(file);
+        if (complete && MoveFileExA(temporary.c_str(), (base + ".request").c_str(), MOVEFILE_WRITE_THROUGH))
+            return true;
+        DeleteFileA(temporary.c_str());
+    }
+    return false;
+}
+
+std::vector<std::string> QuestReplyParts(const std::string& messageUtf8) {
+    constexpr std::size_t kQuestReplyBytes = 100;
+    std::vector<std::string> parts;
+    std::istringstream lines(messageUtf8);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string cp936 = Utf8ToGbk(line);
+        for (std::size_t begin = 0; begin < cp936.size();) {
+            std::size_t end = begin;
+            while (end < cp936.size()) {
+                const unsigned char lead = static_cast<unsigned char>(cp936[end]);
+                const std::size_t width = lead >= 0x81 && lead <= 0xfe && end + 1 < cp936.size() ? 2 : 1;
+                if (end + width - begin > kQuestReplyBytes) break;
+                end += width;
+            }
+            if (end == begin) break;
+            parts.push_back(cp936.substr(begin, end - begin));
+            begin = end;
+        }
+    }
+    return parts;
+}
+
+struct PendingQuestReply {
+    std::string path;
+    std::string sender;
+    std::vector<std::string> parts;
+    std::size_t next = 0;
+};
+
+bool QueueQuestReply(PendingQuestReply& pending) {
+    while (pending.next < pending.parts.size()) {
+        if (!NativeChatQueue::Enqueue(NativeChatQueue::Channel::Whisper, pending.parts[pending.next], pending.sender)) {
+            AppendLog(Timestamp() + " quest reply: chat queue full after " + std::to_string(pending.next) + " part(s)");
+            return false;
+        }
+        ++pending.next;
+    }
+    return true;
+}
+
+void PollQuestReply() {
+    static PendingQuestReply pending;
+    if (!pending.path.empty()) {
+        if (!QueueQuestReply(pending)) return;
+        DeleteFileA(pending.path.c_str());
+        AppendLog(Timestamp() + " quest reply queued for " + pending.sender);
+        pending = {};
+        return;
+    }
+    for (int slot = 1; slot <= 8; ++slot) {
+        const std::string path = "Z:\\work\\bot\\quest\\slot" + std::to_string(slot) + ".reply";
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes)) continue;
+        std::string content = ReadFileText(path);
+        if (content.empty()) {
+            DeleteFileA(path.c_str());
+            AppendLog(Timestamp() + " quest reply: empty slot " + std::to_string(slot));
+            continue;
+        }
+        const std::size_t senderEnd = content.find('\n');
+        const std::size_t messageStart = senderEnd == std::string::npos ? std::string::npos : senderEnd + 1;
+        const bool valid = content.compare(0, 7, "sender=") == 0 && messageStart != std::string::npos
+                           && content.compare(messageStart, 8, "message=") == 0;
+        if (!valid) {
+            DeleteFileA(path.c_str());
+            AppendLog(Timestamp() + " quest reply: malformed slot " + std::to_string(slot));
+            continue;
+        }
+        std::string sender = content.substr(7, senderEnd - 7);
+        if (!sender.empty() && sender.back() == '\r') sender.pop_back();
+        std::string message = content.substr(messageStart + 8);
+        while (!message.empty() && (message.back() == '\r' || message.back() == '\n')) message.pop_back();
+        if (sender.empty() || message.empty()) {
+            DeleteFileA(path.c_str());
+            AppendLog(Timestamp() + " quest reply: empty sender or message in slot " + std::to_string(slot));
+            continue;
+        }
+        pending.path = path;
+        pending.sender = Utf8ToGbk(sender);
+        pending.parts = QuestReplyParts(message);
+        pending.next = 0;
+        if (pending.sender.empty() || pending.parts.empty()) {
+            DeleteFileA(path.c_str());
+            AppendLog(Timestamp() + " quest reply: encoding failed in slot " + std::to_string(slot));
+            pending = {};
+            return;
+        }
+        if (!QueueQuestReply(pending)) return;
+        DeleteFileA(path.c_str());
+        AppendLog(Timestamp() + " quest reply queued for " + sender);
+        pending = {};
+        return;
+    }
 }
 
 // Writes one bot mailbox command into the first free slot. Content is UTF-8 so
@@ -596,9 +743,28 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     if (verb == "帮助" || lowered == "help") {
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
-        reply("指令：#位置 #状态 #技能 #帮助 #跟随 #过来 #打猎 #停止");
-        reply("用法：#跟随 [玩家名] 省略跟随你；#过来 跨图召唤；组队频道同样可用；无需配置主人");
+        reply("指令：#位置 #状态 #技能 #任务 #帮助 #跟随 #过来 #打猎 #停止");
+        reply("用法：#任务 [ID或名称]；#跟随 [玩家名] 省略跟随你；#过来 跨图召唤");
+        reply("组队频道同样可用；无需配置主人");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
+        return true;
+    }
+    if (verb == "任务" || lowered == "task" || lowered == "quest") {
+        std::string selector;
+        if (!argument.empty()) {
+            selector = GbkToUtf8(argument);
+            if (selector.empty()) {
+                reply("任务ID或名称编码无法识别");
+                return true;
+            }
+        }
+        if (!WriteQuestRequest(senderUtf8, selector)) {
+            reply("任务请求队列已满，稍后重试");
+            AppendLog(Timestamp() + " quest request failed: mailbox full for " + senderUtf8);
+            return true;
+        }
+        reply("任务请求已受理");
+        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": quest " + selector);
         return true;
     }
     if (verb == "技能" || lowered == "skill" || lowered == "skills") {
@@ -976,6 +1142,7 @@ void PollFollowRequest() {
 }
 
 void Tick() {
+    PollQuestReply();
     ReportSummonOutcome();
     if (!summonRouteMaps.empty() && !summonCallerGbk.empty()) {
         const std::uint32_t current = AgentBridge::CurrentMapId();

@@ -1,0 +1,538 @@
+"""GUI 容器任务编排器的离线合同。"""
+
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from beidou_pilot import control_lease, quest_supervisor
+from beidou_pilot.errors import ClientError
+
+
+def response(command: str, data: dict[str, object]) -> dict[str, object]:
+    return {"ok": True, "command": command, "backend": "beidou", "instance": "default", "data": data}
+
+
+def request_text(
+    request_id: str, sender: str, selector: str, *, created_ms: int | None = None, run_id: str = "test-run"
+) -> str:
+    created_ms = created_ms if created_ms is not None else int(time.time() * 1000)
+    return f"id={request_id}\nsender={sender}\nselector={selector}\ncreated_ms={created_ms}\nrun_id={run_id}\n"
+
+
+class FakeCli:
+    def __init__(
+        self,
+        *,
+        quest_state: str = "started",
+        progress: str | None = "003",
+        map_id: int = 101000003,
+        running_script: bool = False,
+        release_on_cancel: bool = True,
+        hunt_progress: str | None = "008",
+        job: int = 200,
+        level: int = 8,
+        hunt_failure: str | None = None,
+        safe_failure: str | None = None,
+        dialog_open_after_advance: bool = False,
+    ) -> None:
+        self.quest_state = quest_state
+        self.progress = progress
+        self.map_id = map_id
+        self.job = job
+        self.level = level
+        self.hunt_failure = hunt_failure
+        self.safe_failure = safe_failure
+        self.dialog_open_after_advance = dialog_open_after_advance
+        self.dialog_open = False
+        self.route_goal = map_id
+        self.release_on_cancel = release_on_cancel
+        self.hunt_progress = hunt_progress
+        self.calls: list[list[str]] = []
+        self.script = {"id": "a" * 32, "status": "running", "control_released": False} if running_script else None
+
+    def __call__(self, arguments: list[str], _timeout: float) -> dict[str, object]:
+        self.calls.append(arguments)
+        if arguments == ["inspect", "quests", "2132"]:
+            return response(
+                "inspect",
+                {
+                    "quests": [{"quest_id": 2132, "state": self.quest_state, "progress": self.progress}],
+                    "unavailable": [],
+                },
+            )
+        if arguments == ["inspect", "character"]:
+            return response(
+                "inspect", {"map_id": self.map_id, "character": {"id": 7, "job": self.job, "level": self.level}}
+            )
+        if arguments == ["script", "status"]:
+            scripts = [self.script] if self.script is not None else []
+            return response("script", {"script": self.script, "scripts": scripts, "held_keys": []})
+        if arguments[:2] == ["script", "cancel"]:
+            assert self.script is not None
+            self.script = {
+                **self.script,
+                "status": "cancelled" if self.release_on_cancel else "running",
+                "control_released": self.release_on_cancel,
+            }
+            return response("script", {"status": self.script["status"], "script": self.script})
+        if arguments[:2] == ["world-map", "route"]:
+            goal = int(arguments[3])
+            self.route_goal = goal
+            return response(
+                "world-map",
+                {
+                    "status": "ok",
+                    "legs": [{"from": self.map_id, "portal": "east00", "portal_at": [[120, 30]], "to": goal}],
+                },
+            )
+        if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+            self.map_id = self.route_goal
+            report = {
+                "status": "completed",
+                "script": {"id": "b" * 32, "status": "completed", "control_released": True},
+                "last_state": {"held_keys": []},
+            }
+            return response("script", report)
+        if arguments[:3] == ["script", "run", "bot/quest_hunt.lua"]:
+            if self.hunt_failure:
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "bridge_script_error",
+                        "message": "script failed",
+                        "details": {
+                            "script": {
+                                "id": "c" * 32,
+                                "status": "failed",
+                                "control_released": True,
+                                "return_reason": self.hunt_failure,
+                            },
+                            "last_state": {"held_keys": []},
+                        },
+                    },
+                }
+            self.progress = self.hunt_progress
+            report = {
+                "status": "completed",
+                "script": {"id": "c" * 32, "status": "completed", "control_released": True},
+                "last_state": {"held_keys": []},
+            }
+            return response("script", report)
+        if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
+            if self.safe_failure:
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "bridge_script_error",
+                        "message": "safe spot failed",
+                        "details": {
+                            "script": {
+                                "id": "d" * 32,
+                                "status": "failed",
+                                "control_released": True,
+                                "return_reason": self.safe_failure,
+                            },
+                            "last_state": {"held_keys": []},
+                        },
+                    },
+                }
+            return response(
+                "script",
+                {
+                    "status": "completed",
+                    "script": {
+                        "id": "d" * 32,
+                        "status": "completed",
+                        "control_released": True,
+                        "return_reason": "arrived_safe",
+                    },
+                    "last_state": {"held_keys": []},
+                },
+            )
+        if arguments[:1] == ["talk"]:
+            return response("talk", {"status": "opened"})
+        if arguments[:2] == ["dialog", "select"]:
+            return response("dialog", {"action": "select"})
+        if arguments[:2] == ["dialog", "advance"]:
+            self.quest_state = "started" if self.quest_state == "not_in_client_records" else "completed"
+            self.progress = "000" if self.quest_state == "started" else None
+            self.dialog_open = self.dialog_open_after_advance
+            return response("dialog", {"status": "closed"})
+        if arguments[:2] == ["dialog", "read"]:
+            return response("dialog", {"dialog_open": self.dialog_open})
+        if arguments[:2] == ["dialog", "end"]:
+            self.dialog_open = False
+            return response("dialog", {"status": "closed"})
+        if arguments[:3] == ["script", "run", "bot/movement_probe.lua"]:
+            return response(
+                "script",
+                {
+                    "status": "completed",
+                    "script": {
+                        "id": "e" * 32,
+                        "status": "completed",
+                        "control_released": True,
+                        "return_reason": "movement_confirmed",
+                    },
+                    "last_state": {"held_keys": []},
+                },
+            )
+        raise AssertionError(f"unexpected CLI call: {arguments}")
+
+
+class QuestSupervisorContract(unittest.TestCase):
+    def make_supervisor(self, root: Path, fake: FakeCli) -> quest_supervisor.QuestSupervisor:
+        return quest_supervisor.QuestSupervisor(root, fake, root / "bot/quest")
+
+    def test_request_and_multiline_reply_preserve_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "request"
+            path.write_text(request_text("请求-1", "玩家甲", "新手法师的第一次修炼"), encoding="utf-8")
+            request = quest_supervisor.parse_request(path)
+        self.assertEqual(
+            ("请求-1", "玩家甲", "新手法师的第一次修炼"), (request.request_id, request.sender, request.selector)
+        )
+        self.assertEqual(
+            "sender=玩家甲\nmessage=第一行\n第二行\n",
+            quest_supervisor.QuestSupervisor._reply_text("玩家甲", "第一行\n第二行"),
+        )
+
+    def test_empty_selector_lists_covered_quest_without_stopping_script(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True, progress="003")
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("list-1", "玩家", ""))
+        self.assertEqual("当前任务：2132 新手法师的第一次修炼（进行中 3/8）", message)
+        self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+
+    def test_empty_selector_lists_only_static_eligible_or_started_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            eligible = FakeCli(quest_state="not_in_client_records", progress=None)
+            eligible_message = self.make_supervisor(root, eligible).process(
+                quest_supervisor.QuestRequest("list-eligible", "玩家", "")
+            )
+        self.assertEqual("当前任务：2132 新手法师的第一次修炼（可接：静态条件）", eligible_message)
+        self.assertEqual([["inspect", "quests", "2132"], ["inspect", "character"]], eligible.calls)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ineligible = FakeCli(quest_state="not_in_client_records", progress=None, job=100)
+            ineligible_message = self.make_supervisor(root, ineligible).process(
+                quest_supervisor.QuestRequest("list-ineligible", "玩家", "")
+            )
+        self.assertEqual("当前没有可接或已接的已覆盖任务。", ineligible_message)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            unknown = FakeCli(quest_state="unknown", progress=None)
+            unknown_message = self.make_supervisor(root, unknown).process(
+                quest_supervisor.QuestRequest("list-unknown", "玩家", "")
+            )
+        self.assertEqual("状态未知、未列出：2132 新手法师的第一次修炼", unknown_message)
+
+    def test_selector_accepts_only_id_or_exact_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(quest_state="completed", progress=None)
+            supervisor = self.make_supervisor(root, fake)
+            by_id = supervisor.process(quest_supervisor.QuestRequest("id-1", "玩家", "2132"))
+            by_name = supervisor.process(quest_supervisor.QuestRequest("id-2", "玩家", "新手法师的第一次修炼"))
+            partial = supervisor.process(quest_supervisor.QuestRequest("id-3", "玩家", "第一次修炼"))
+        self.assertIn("已完成", by_id)
+        self.assertIn("已完成", by_name)
+        self.assertEqual("未覆盖该任务。可用：2132 新手法师的第一次修炼。", partial)
+
+    def test_unaccepted_and_ready_to_turn_in_do_not_click_when_unverified(self) -> None:
+        scenarios = (("not_in_client_records", None, "接取"), ("started", "008", "交付"))
+        for state, progress, action in scenarios:
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake = FakeCli(quest_state=state, progress=progress, running_script=True)
+                supervisor = self.make_supervisor(root, fake)
+                message = supervisor.process(quest_supervisor.QuestRequest("safe-" + state, "玩家", "2132"))
+                self.assertIn("完成方式尚未验证", message)
+                self.assertIn(action, message)
+                expected = [["inspect", "quests", "2132"]]
+                if state == "not_in_client_records":
+                    expected.append(["inspect", "character"])
+                self.assertEqual(expected, fake.calls)
+                self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
+
+    def test_started_task_stops_bot_routes_hunts_and_waits_for_manual_turn_in(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True, progress="003", hunt_progress="008")
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("hunt-1", "玩家", "2132"))
+            route = json.loads((root / "bot/route.json").read_text(encoding="utf-8"))
+            quest_conf = (root / "bot/quest.conf").read_text(encoding="utf-8")
+        self.assertIn("完成方式尚未验证", message)
+        self.assertIn("交付", message)
+        cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
+        route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
+        travel_index = next(
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
+        )
+        hunt_index = next(
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_hunt.lua"]
+        )
+        self.assertLess(cancel_index, route_index)
+        self.assertLess(route_index, travel_index)
+        self.assertLess(travel_index, hunt_index)
+        self.assertEqual(102050000, route["goal"])
+        self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\n", quest_conf)
+        self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))
+
+    def test_unconfirmed_release_fences_request_and_never_navigates(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True, release_on_cancel=False)
+            supervisor = self.make_supervisor(root, fake)
+            request = quest_supervisor.QuestRequest("unknown-1", "玩家", "2132")
+            first = supervisor.process(request)
+            before_duplicate = len(fake.calls)
+            duplicate = supervisor.process(request)
+            fence = json.loads(next((root / "bot/quest/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertIn("未确认终止并释放输入", first)
+        self.assertIn("未重放", duplicate)
+        self.assertEqual(before_duplicate, len(fake.calls))
+        self.assertEqual("unknown", fence["status"])
+        self.assertFalse(any(call[:2] == ["world-map", "route"] for call in fake.calls))
+
+    def test_interrupted_processing_becomes_unknown_reply_without_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            quest_root = root / "bot/quest"
+            quest_root.mkdir(parents=True)
+            processing = quest_root / "slot2.processing"
+            processing.write_text(request_text("stale-1", "玩家乙", "2132"), encoding="utf-8")
+            fake = FakeCli()
+            supervisor = self.make_supervisor(root, fake)
+            self.assertEqual(1, supervisor.poll_once())
+            reply = (quest_root / "slot2.reply").read_text(encoding="utf-8")
+            self.assertEqual(0, supervisor.poll_once())
+        self.assertIn("sender=玩家乙", reply)
+        self.assertIn("结果未知", reply)
+        self.assertFalse(processing.exists())
+        self.assertEqual([], fake.calls)
+
+    def test_unknown_selector_does_not_touch_client(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True)
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("missing-1", "玩家", "213"))
+        self.assertIn("未覆盖", message)
+        self.assertEqual([], fake.calls)
+
+    def test_invalid_progress_stops_before_control_actions(self) -> None:
+        for index, progress in enumerate(("???", "", None)):
+            with self.subTest(progress=progress), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake = FakeCli(progress=progress, running_script=True)
+                supervisor = self.make_supervisor(root, fake)
+                message = supervisor.process(quest_supervisor.QuestRequest(f"progress-{index}", "玩家", "2132"))
+            self.assertIn("进度无法确认", message)
+            self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+
+    def test_partial_hunt_reports_observed_progress_and_releases(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(map_id=102050000, progress="003", hunt_progress="006")
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("partial-1", "玩家", "2132"))
+        self.assertEqual("2132 新手法师的第一次修炼：进行中 6/8，狩猎已停下。", message)
+        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_hunt.lua"])
+        self.assertIn(["--package-root", "/work/scripts/bot"], [hunt_call[index : index + 2] for index in range(len(hunt_call) - 1)])
+        self.assertFalse(any(call[:2] == ["world-map", "route"] for call in fake.calls))
+
+    def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(map_id=102050000, progress="003", hunt_failure="low_supply_mp")
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("supply-1", "玩家", "2132"))
+        self.assertIn("low_supply_mp", message)
+        self.assertIn("安全停点已确认", message)
+        self.assertTrue(any(call[:3] == ["script", "run", "bot/safe_spot.lua"] for call in fake.calls))
+
+    def test_slot_request_is_claimed_and_reply_blocks_reprocessing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            quest_root = root / "bot/quest"
+            quest_root.mkdir(parents=True)
+            (quest_root / "slot1.request").write_text(request_text("list-slot", "玩家丙", ""), encoding="utf-8")
+            fake = FakeCli(progress="002")
+            supervisor = self.make_supervisor(root, fake)
+            self.assertEqual(1, supervisor.poll_once())
+            reply = (quest_root / "slot1.reply").read_text(encoding="utf-8")
+            self.assertEqual(0, supervisor.poll_once())
+            self.assertFalse((quest_root / "slot1.request").exists())
+            self.assertFalse((quest_root / "slot1.processing").exists())
+            self.assertIn("sender=玩家丙", reply)
+            self.assertIn("进行中 2/8", reply)
+            self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+
+    def test_verified_interaction_extension_is_bounded_and_state_confirmed(self) -> None:
+        verified = replace(quest_supervisor.QUEST_2132, interaction_verified=True)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(quest_supervisor, "COVERED_QUESTS", (verified,)):
+            root = Path(temporary)
+            fake = FakeCli(
+                quest_state="not_in_client_records",
+                progress=None,
+                map_id=101000003,
+                dialog_open_after_advance=True,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("accept-1", "玩家", "2132"))
+        self.assertIn("已确认完成", message)
+        self.assertEqual(2, fake.calls.count(["talk", "1032001"]))
+        self.assertIn(["dialog", "select", "新手法师的第一次修炼"], fake.calls)
+        self.assertIn(["dialog", "advance", "--accept", "--seconds", "10"], fake.calls)
+        self.assertEqual(2, fake.calls.count(["dialog", "end"]))
+        self.assertEqual(
+            2,
+            sum(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls),
+        )
+
+    def test_confirmed_accept_state_is_not_resampled_into_reaccept(self) -> None:
+        verified = replace(quest_supervisor.QUEST_2132, interaction_verified=True)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(quest_supervisor, "COVERED_QUESTS", (verified,)):
+            root = Path(temporary)
+            fake = FakeCli(quest_state="not_in_client_records", progress=None, map_id=101000003)
+            inspections = 0
+
+            def fluctuating(arguments: list[str], timeout: float) -> dict[str, object]:
+                nonlocal inspections
+                result = fake(arguments, timeout)
+                if arguments == ["inspect", "quests", "2132"]:
+                    inspections += 1
+                    if inspections == 1 or inspections == 3:
+                        result["data"] = {
+                            "quests": [{"quest_id": 2132, "state": "not_in_client_records", "progress": None}],
+                            "unavailable": [],
+                        }
+                return result
+
+            supervisor = quest_supervisor.QuestSupervisor(root, fluctuating, root / "bot/quest")
+            message = supervisor.process(quest_supervisor.QuestRequest("accept-fluctuate", "玩家", "2132"))
+        self.assertIn("狩猎后状态未知", message)
+        self.assertEqual(1, fake.calls.count(["talk", "1032001"]))
+
+    def test_unconfirmed_interaction_is_fenced_and_not_replayed(self) -> None:
+        verified = replace(quest_supervisor.QUEST_2132, interaction_verified=True)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(quest_supervisor, "COVERED_QUESTS", (verified,)):
+            root = Path(temporary)
+            fake = FakeCli(quest_state="not_in_client_records", progress=None, map_id=101000003)
+
+            def fail_advance(arguments: list[str], timeout: float) -> dict[str, object]:
+                if arguments[:2] == ["dialog", "advance"]:
+                    fake.calls.append(arguments)
+                    return {"ok": False, "error": {"code": "dialog_unchanged", "message": "unchanged"}}
+                return fake(arguments, timeout)
+
+            supervisor = quest_supervisor.QuestSupervisor(root, fail_advance, root / "bot/quest")
+            request = quest_supervisor.QuestRequest("interact-unknown", "玩家", "2132")
+            first = supervisor.process(request)
+            calls = len(fake.calls)
+            second = supervisor.process(request)
+            fence = json.loads(next((root / "bot/quest/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertIn("结果未知", first)
+        self.assertIn("未重放", second)
+        self.assertEqual(calls, len(fake.calls))
+        self.assertEqual("unknown", fence["status"])
+
+    def test_stale_or_cross_run_request_never_touches_client(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli()
+            supervisor = self.make_supervisor(root, fake)
+            expired = supervisor.process(
+                quest_supervisor.QuestRequest(
+                    "expired-1",
+                    "玩家",
+                    "2132",
+                    int(time.time() * 1000) - quest_supervisor.MAX_REQUEST_AGE_MS - 1,
+                    "test-run",
+                )
+            )
+            cross_run = supervisor.process(
+                quest_supervisor.QuestRequest("old-run-1", "玩家", "2132", int(time.time() * 1000), "old-run")
+            )
+        self.assertIn("已过期", expired)
+        self.assertIn("旧客户端会话", cross_run)
+        self.assertEqual([], fake.calls)
+
+    def test_workflow_lease_blocks_other_controller_and_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            request = quest_supervisor.QuestRequest("lease-1", "玩家", "2132")
+            with supervisor._workflow_control(request):
+                lease = json.loads(supervisor.control_lease_path.read_text(encoding="utf-8"))
+                self.assertEqual(os.environ[control_lease.TOKEN_ENV], lease["token"])
+                with patch.dict(os.environ, {control_lease.TOKEN_ENV: "other-token"}):
+                    with self.assertRaises(ClientError):
+                        control_lease.require_control_lease_owner(supervisor.control_lease_path)
+            self.assertFalse(supervisor.control_lease_path.exists())
+
+    def test_second_supervisor_cannot_recover_active_processing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = self.make_supervisor(root, FakeCli())
+            first.control_lease_path.write_text('{"token":"active"}\n', encoding="utf-8")
+            try:
+                with self.assertRaises(quest_supervisor.SupervisorError):
+                    self.make_supervisor(root, FakeCli())
+                self.assertTrue(first.control_lease_path.exists())
+            finally:
+                first.control_lease_path.unlink(missing_ok=True)
+                first.close()
+
+    def test_unique_supervisor_clears_crashed_workflow_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lease = root / "state/maple-input.lease"
+            lease.parent.mkdir(parents=True)
+            lease.write_text('{"token":"stale","run_id":"test-run"}\n', encoding="utf-8")
+            supervisor = self.make_supervisor(root, FakeCli())
+            try:
+                self.assertFalse(lease.exists())
+            finally:
+                supervisor.close()
+
+    def test_interrupted_completed_fence_replays_completed_reply(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            request = quest_supervisor.QuestRequest("completed-1", "玩家", "2132")
+            supervisor._write_fence(request, "completed", step="reply", message="已确认完成。")
+            processing = supervisor.root / "slot1.processing"
+            processing.write_text(
+                request_text(request.request_id, request.sender, request.selector),
+                encoding="utf-8",
+            )
+            supervisor._recover_interrupted(1, processing)
+            reply = (supervisor.root / "slot1.reply").read_text(encoding="utf-8")
+            fence = json.loads(supervisor._fence_path(request).read_text(encoding="utf-8"))
+        self.assertIn("已确认完成。", reply)
+        self.assertEqual("completed", fence["status"])
+
+    def test_bootstrap_starts_and_monitors_supervisor(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        dockerfile = (repo / "docker/gui/Dockerfile").read_text(encoding="utf-8")
+        bootstrap = (repo / "docker/gui/bootstrap.sh").read_text(encoding="utf-8")
+        self.assertIn("BEIDOU_QUEST_ROOT=/work/bot/quest", dockerfile)
+        self.assertIn("python3 -m beidou_pilot.quest_supervisor", bootstrap)
+        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid"', bootstrap)
+
+
+if __name__ == "__main__":
+    unittest.main()

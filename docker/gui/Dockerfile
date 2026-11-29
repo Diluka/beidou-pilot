@@ -54,7 +54,7 @@ LABEL org.opencontainers.image.title="beidou-pilot-gui" \
       beidou.backend=beidou
 ENV LANG=zh_CN.UTF-8 DISPLAY=:97 WINEPREFIX=/work/runtime/prefix WINEARCH=win32 \
     CLIENT_ROOT=/work MAPLE_BACKEND=beidou MAPLE_RESOURCES_CONFIG=/work/config/resources.json \
-    LD_LIBRARY_PATH=/opt/beidou-pilot/lib \
+    BEIDOU_QUEST_ROOT=/work/bot/quest LD_LIBRARY_PATH=/opt/beidou-pilot/lib \
     PYTHONPATH=/opt/beidou-pilot/cli PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
 STOPSIGNAL SIGTERM

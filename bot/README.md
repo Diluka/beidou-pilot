@@ -44,6 +44,24 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。`lib.metrics` 已合入但主流程未接线，安装后不会自动产生指标。
 
+## 明确任务狩猎
+
+`quest_hunt.lua` 是外部 `#任务` 编排器在完成控制权交接后运行的专用脚本，不是 `main.lua` 的新模式。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
+
+```ini
+quest_id=2132
+mob_ids=210100
+count=8
+seconds=240
+heal_item=2000000
+```
+
+- 只处理客户端已观察为 `started` 且进度是十进制数字的任务；记录缺失、已完成、空进度或未知格式全部停下，不把记录缺失解释成未接或可接。
+- `mob_ids` 可写逗号分隔的精确模板 ID；选怪只接受白名单目标，达到 `count` 后以 `objective_complete` 结束，不继续击杀。
+- 必须在 `/work/bot/config.conf` 配置 `attack_mode=skill` 和正数 `attack_skill_id`；脚本不使用普攻兜底，不加载 `lib.resident`，因此不自动分配 AP/SP。
+- 复用 `lib.combat`、`lib.loot`、`lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；低 HP/MP 且没有配置补给、技能 MP 不足或地形不可用会返回具体原因并释放输入。外部编排器在低补给原因后另行运行有界 `safe_spot.lua`，并报告安全停点是否确认。
+- NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
+
 ## 低补给停手
 
 可选的 `/work/bot/supply.conf` 启用低水位检查。例如：

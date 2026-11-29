@@ -171,8 +171,8 @@ local function main(context)
         memory.safe_spot_status = nil
     end
     if not memory.safe_spot_graph then
-        local graph = terrain.build(terrain_scene.navigation)
-        if not graph then return end
+        local graph, reason = terrain.build(terrain_scene.navigation)
+        if not graph then return "failed", reason or "terrain_unavailable" end
         shortcut.attach(graph, scene.map_id, terrain_scene.portals)
         memory.safe_spot_graph = graph
         memory.safe_spot_safe = nil
@@ -187,10 +187,10 @@ local function main(context)
             local platform = graph.platforms[memory.safe_spot_target]
             log_info(string.format("move_failed target=%d center=%.1f,%.1f reason=%s",
                 memory.safe_spot_target, center(platform), height_at(platform, center(platform)), tostring(reason)))
-            return "failed"
+            return "failed", reason or "movement_failed"
         end
         log_info(string.format("arrived platform=%d x=%.1f y=%.1f", memory.safe_spot_target, character.x, character.y))
-        return "done"
+        return "done", "arrived_safe"
     end
 
     local current = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
@@ -212,19 +212,19 @@ local function main(context)
             log_info(string.format("already_safe platform=%d x=%.1f y=%.1f", current, character.x, character.y))
             memory.safe_spot_reported = true
         end
-        return "done"
+        return "done", "already_safe"
     end
 
     local target, path = plan_to(graph, context, current, safe)
     if not target then
         log_info("no_safe_platform reachable from=" .. tostring(current))
-        return "done"
+        return "failed", "no_safe_platform"
     end
     local mover = move.new(graph)
     local set, set_error = move.set_path(mover, path)
     if not set then
         log_info("set_path_failed reason=" .. tostring(set_error))
-        return "failed"
+        return "failed", set_error or "set_path_failed"
     end
     memory.safe_spot_mover = mover
     memory.safe_spot_target = target
