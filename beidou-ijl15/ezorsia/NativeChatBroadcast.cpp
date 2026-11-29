@@ -84,6 +84,8 @@ SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
 bool partyActive = false;
 std::uint32_t pendingPartyId = 0;
 std::string pendingPartyFrom;
+// Party invite awaiting the automatic accept on the next update tick.
+std::uint32_t autoAcceptPartyId = 0;
 std::vector<std::string> partyCommands;
 std::string lastMode;
 std::uint64_t lastPollAt = 0;
@@ -277,6 +279,7 @@ void HandlePartyOperation(const unsigned char* data, std::size_t size) {
         offset += 2;
         if (offset + nameLength > size) return;
         pendingPartyFrom.assign(reinterpret_cast<const char*>(data + offset), nameLength);
+        autoAcceptPartyId = pendingPartyId;
         AppendLog(Timestamp() + " party invite received from " + pendingPartyFrom);
         break;
     }
@@ -414,6 +417,18 @@ void PollPartyCommands() {
 }
 
 void Tick() {
+    if (autoAcceptPartyId != 0) {
+        std::vector<unsigned char> payload{kPartyAcceptOperation};
+        payload.push_back(static_cast<unsigned char>(autoAcceptPartyId & 0xFF));
+        payload.push_back(static_cast<unsigned char>((autoAcceptPartyId >> 8) & 0xFF));
+        payload.push_back(static_cast<unsigned char>((autoAcceptPartyId >> 16) & 0xFF));
+        payload.push_back(static_cast<unsigned char>((autoAcceptPartyId >> 24) & 0xFF));
+        SendPartyPacket(payload);
+        AppendLog(Timestamp() + " party invite auto-accepted for party " + std::to_string(autoAcceptPartyId));
+        autoAcceptPartyId = 0;
+        pendingPartyId = 0;
+        pendingPartyFrom.clear();
+    }
     PollPartyCommands();
     const auto now = static_cast<std::uint64_t>(GetTickCount64());
     if (lastPollAt != 0 && now - lastPollAt < kPollIntervalMs) return;
