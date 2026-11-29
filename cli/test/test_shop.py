@@ -149,6 +149,27 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(["2000000", "0", "2", "50", "0"], fields[11:16])
         self.assertEqual(50, identity["quote"])
 
+    def test_filtered_tab_is_bound_to_one_published_request(self) -> None:
+        request_id = "0123456789abcdef0123456789abcdef"
+        backend = FakeBackend(snapshot(buy_tab_index=1))
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            (bridge / f"shop-action-result-{request_id}.json").write_text(
+                json.dumps(
+                    {
+                        "protocol": 1,
+                        "request_id": request_id,
+                        "status": "sent",
+                        "reason": "shop_packet_sent",
+                        "quote": 50,
+                    }
+                )
+            )
+            with patch.object(shop.uuid, "uuid4", return_value=SimpleNamespace(hex=request_id)):
+                shop._native_trade_request(backend, backend.state, "buy", 2000000, 0, 1, 50)
+            self.assertEqual("1", (bridge / "shop-action.txt").read_text().split()[15])
+
     def test_missing_buy_tab_fails_before_request_publication(self) -> None:
         backend = FakeBackend(snapshot(buy_tab_index=None))
         with patch.object(shop.os, "link") as link, self.assertRaises(shop.ClientError) as error:
@@ -171,6 +192,13 @@ class ShopNativeContract(unittest.TestCase):
         self.assertTrue(result["completed"] and result["trade_result"])
         self.assertEqual(100, result["actual_total_price"])
         self.assertEqual(IDENTITY["request_id"], result["request_id"])
+
+    def test_purchase_pending_dialog_does_not_publish_or_confirm(self) -> None:
+        backend = FakeBackend(snapshot(quantity_dialog={"window": {}, "value": 1}))
+        with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
+            shop.buy(backend, 2000000, 1)
+        self.assertEqual("shop_transaction_pending", error.exception.code)
+        native.assert_not_called()
 
     def test_equipment_buy_confirms_single_inventory_and_gold_delta(self) -> None:
         equipment = {
