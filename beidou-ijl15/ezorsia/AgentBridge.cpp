@@ -118,8 +118,7 @@ bool nativeAutoApConfirmed = false;
 
 bool InvokeNativeSkill(std::uint32_t skillId, int& result, std::string& error);
 bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
-                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident,
-                           const char*& reason);
+                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason);
 bool NativeLogs(const std::string& scriptId, const std::vector<std::string>& lines);
 bool RequestNativeItem(std::uint32_t itemId, BeiDouBridge::NativeItemUse& target, std::string& error);
 const MapleControl::Value& Member(const MapleControl::Value& object, const std::string& name);
@@ -1210,9 +1209,8 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         }
         nativeSkillUpActionAdmission = {};
         std::ostringstream requestId;
-        requestId << std::hex << std::setfill('0') << std::setw(8) << previousState.character.id
-                  << std::setw(8) << request.skillId << std::setw(8)
-                  << static_cast<std::uint32_t>(sceneGeneration) << std::setw(8)
+        requestId << std::hex << std::setfill('0') << std::setw(8) << previousState.character.id << std::setw(8)
+                  << request.skillId << std::setw(8) << static_cast<std::uint32_t>(sceneGeneration) << std::setw(8)
                   << static_cast<std::uint32_t>(++nativeSkillUpActionSequence);
         nativeSkillUpActionAdmission.requestId = requestId.str();
         nativeSkillUpActionAdmission.scene = sceneGeneration;
@@ -1644,9 +1642,8 @@ bool DeliverTickInput() {
     tickInput.MovementFlushed(updatedCharacter, characterUpdates, exited);
     const auto now = GetTickCount64();
     const auto& intent = tickInput.Intent();
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp
-        && !tickInput.movement.Active() && tickInput.HeldKeysSettled()
-        && !tickInput.action.TransitionsPending()) {
+    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp && !tickInput.movement.Active()
+        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
         std::uint32_t context = 0;
         std::string error;
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
@@ -1705,9 +1702,8 @@ bool DeliverTickInput() {
         tickInput.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
         if (sequence != frame || revision != tickInput.IntentRevision()) return false;
     }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp
-        && !tickInput.movement.Active() && tickInput.HeldKeysSettled()
-        && !tickInput.action.TransitionsPending()) {
+    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp && !tickInput.movement.Active()
+        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
         tickInput.TakeDispatch(now); // Consume before validation/native entry; never replay this request.
         const char* reason = "skill_up_state_unavailable";
         nativeSkillUpActionInvoked =
@@ -1853,8 +1849,7 @@ bool SkillUpChannelAvailable(bool resident) {
 }
 
 bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
-                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident,
-                           const char*& reason) {
+                           BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason) {
     using namespace BeiDouBridge::NativeSkillUp;
     namespace Facts = BeiDouBridge::NativeSkillUpFacts;
     if (Expired(request, UnixMilliseconds())) {
@@ -1890,8 +1885,7 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
         }
         if (!state.ready || state.dead != MapleControl::Fact::False || request.scene != sceneGeneration
             || !SkillUpChannelAvailable(resident) || !Facts::CaptureJobSp(state, request, job)
-            || !ReadAt(0x00BE7918, context) || !context || !ReadAt(0x00BE78DC, manager) || !manager
-            || !native.stats) {
+            || !ReadAt(0x00BE7918, context) || !context || !ReadAt(0x00BE78DC, manager) || !manager || !native.stats) {
             reason = "skill_up_state_unavailable";
             return false;
         }
@@ -1901,9 +1895,7 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
             reason = "skill_up_skill_unavailable";
             return false;
         }
-        auto bytes = [](std::uintptr_t address, std::size_t size) {
-            return NativeObservation::Bytes(address, size);
-        };
+        auto bytes = [](std::uintptr_t address, std::size_t size) { return NativeObservation::Bytes(address, size); };
         const bool beginner = BeginnerSkill(request.skill);
         const auto groups = beginner ? std::vector<std::uint32_t>{0} : OrdinaryGroups(job.job);
         if (!Facts::GroupContains(bytes, manager, groups, request.skill, skill, beginner)) {
@@ -1946,8 +1938,7 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
         }
         const auto levels = Facts::SkillLevels(bytes, native.stats, request.skill);
         const auto count = Facts::ResourceCount(skill, request.skill);
-        Eligibility facts{true,   sceneGeneration, job.character, job.job,
-                          job.sp, count,           levels.base,   levels.delta};
+        Eligibility facts{true, sceneGeneration, job.character, job.job, job.sp, count, levels.base, levels.delta};
         if (RequiresMaster(request.skill))
             facts.masterKnown = Facts::SkillMaster(bytes, native.stats, request.skill, facts.master);
         if (const auto failure = BatchFailure(request, facts)) {
@@ -1955,9 +1946,8 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
             return false;
         }
         auto checkStage = [&](const MapleControl::State& snapshot, std::uint32_t character) {
-            if (const auto failure =
-                    StageFailure(bytes, character, snapshot.character.known[0], snapshot.character.values[0],
-                                 request.skill, request.remaining)) {
+            if (const auto failure = StageFailure(bytes, character, snapshot.character.known[0],
+                                                  snapshot.character.values[0], request.skill, request.remaining)) {
                 reason = failure;
                 return false;
             }
@@ -1973,9 +1963,8 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
         Facts::JobSp liveJob{};
         std::uint32_t liveContext = 0, liveManager = 0, liveBlocked = 0;
         if (!live.ready || live.dead != MapleControl::Fact::False || !SkillUpChannelAvailable(resident)
-            || request.scene != sceneGeneration
-            || !Facts::CaptureJobSp(live, request, liveJob) || liveJob.job != job.job
-            || liveNative.field != native.field || liveNative.stats != native.stats
+            || request.scene != sceneGeneration || !Facts::CaptureJobSp(live, request, liveJob)
+            || liveJob.job != job.job || liveNative.field != native.field || liveNative.stats != native.stats
             || liveNative.user != native.user || !ReadAt(0x00BE7918, liveContext) || liveContext != context
             || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager
             || calls.Lookup(manager, request.skill) != skill || !ReadAt(skill + 0x2c, liveBlocked)
@@ -2017,8 +2006,7 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
         Eligibility liveFacts{true,       sceneGeneration, liveJob.character, liveJob.job,
                               liveJob.sp, count,           liveLevels.base,   liveLevels.delta};
         if (RequiresMaster(request.skill)) {
-            liveFacts.masterKnown =
-                Facts::SkillMaster(bytes, liveNative.stats, request.skill, liveFacts.master);
+            liveFacts.masterKnown = Facts::SkillMaster(bytes, liveNative.stats, request.skill, liveFacts.master);
             if (!liveFacts.masterKnown) {
                 reason = "skill_up_master_unavailable";
                 return false;
@@ -2033,16 +2021,15 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
             return false;
         }
         if (!BeginnerSkill(request.skill)) {
-            if (const auto failure = LevelRecheckFailure(live.character.known[0], state.character.values[0],
-                                                         live.character.values[0])) {
+            if (const auto failure =
+                    LevelRecheckFailure(live.character.known[0], state.character.values[0], live.character.values[0])) {
                 reason = failure;
                 return false;
             }
             if (!checkStage(live, liveNative.stats)) return false;
         }
-        if (request.scene != sceneGeneration || !SkillUpChannelAvailable(resident)
-            || !ReadAt(0x00BE7918, liveContext) || liveContext != context
-            || !ReadAt(context + 0x20b8, liveContext) || liveContext != native.stats
+        if (request.scene != sceneGeneration || !SkillUpChannelAvailable(resident) || !ReadAt(0x00BE7918, liveContext)
+            || liveContext != context || !ReadAt(context + 0x20b8, liveContext) || liveContext != native.stats
             || !ReadAt(0x00BE78DC, liveManager) || liveManager != manager) {
             reason = "skill_up_state_changed";
             return false;
@@ -2075,17 +2062,15 @@ void ReconcileResidentSkillUp(bool identityChanged) {
         return;
     }
     try {
-        auto bytes = [](std::uintptr_t address, std::size_t size) {
-            return NativeObservation::Bytes(address, size);
-        };
-        const auto levels = BeiDouBridge::NativeSkillUpFacts::SkillLevels(
-            bytes, currentNative.stats, nativeSkillUpActionPending.skill);
+        auto bytes = [](std::uintptr_t address, std::size_t size) { return NativeObservation::Bytes(address, size); };
+        const auto levels =
+            BeiDouBridge::NativeSkillUpFacts::SkillLevels(bytes, currentNative.stats, nativeSkillUpActionPending.skill);
         if (levels.base == nativeSkillUpActionPending.base) {
             tickInput.result.reason = "skill_up_confirmation_pending";
             return;
         }
-        if (!nativeSkillUpActionPending.ConfirmResident(previousState.character.id,
-                                                        previousState.character.values[1], levels.base)) {
+        if (!nativeSkillUpActionPending.ConfirmResident(previousState.character.id, previousState.character.values[1],
+                                                        levels.base)) {
             tickInput.result.reason = "skill_up_confirmation_unknown";
             tickInput.result.effect = "unknown";
             return;
@@ -2191,11 +2176,10 @@ void Tick() {
             if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab)) return false;
             return SendNativeShop(request, reason, restoreSellTab);
         });
-    BeiDouBridge::NativeSkillUp::Tick(
-        directory, instanceId, runId,
-        [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {
-            return DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason);
-        });
+    BeiDouBridge::NativeSkillUp::Tick(directory, instanceId, runId,
+                                      [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {
+                                          return DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason);
+                                      });
     BeiDouBridge::NativeSkillUp::TickReconcile(
         directory, instanceId, runId,
         [](const BeiDouBridge::NativeSkillUp::Request& request, const std::string& originalId, const char*& reason) {

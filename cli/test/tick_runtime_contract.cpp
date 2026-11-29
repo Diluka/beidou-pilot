@@ -244,8 +244,9 @@ public:
         }
         // A native consumer may admit the current held input when A finishes.
         // Clearing/replacing B removes it here; there is no history to replay.
-        if (armed && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
-                      || desired.kind == ActionKind::SkillUp)) {
+        if (armed
+            && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
+                || desired.kind == ActionKind::SkillUp)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -1411,8 +1412,7 @@ end)lua"));
               && native.requests[0].skillId == 1001004,
           "skill up must bind one positive skill id");
     Step(native, runtime);
-    Check(native.delivered.size() == 1 && native.requests.size() == 1,
-          "same held skill-up request must never replay");
+    Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held skill-up request must never replay");
     Step(native, runtime);
     runtime.Cancel("skill-up", "explicit_cancel");
     Drain(native, runtime, "skill-up", "cancelled");

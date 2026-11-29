@@ -259,11 +259,10 @@ struct NativeTickInput {
         const bool oneShot = intent.kind == MapleControl::ActionKind::Revive
                              || intent.kind == MapleControl::ActionKind::AutoAp
                              || intent.kind == MapleControl::ActionKind::SkillUp;
-        value.dispatched = oneShot
-                               ? dispatched
-                               : itemResult ? item.Dispatched()
-                                            : action.Dispatched()
-                                                  || (value.skillRequested && value.skill.nativeResultKnown);
+        value.dispatched = oneShot ? dispatched
+                           : itemResult
+                               ? item.Dispatched()
+                               : action.Dispatched() || (value.skillRequested && value.skill.nativeResultKnown);
         value.controlReleased = Released();
         return value;
     }
