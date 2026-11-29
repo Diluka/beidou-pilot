@@ -16,6 +16,8 @@ return {
     pot_hp = 60,
     pot_mp = 30,
     loot_radius = 150,
+    idle_threat_radius = 180, -- idle 同平台近身威胁半径
+    idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护
     resident_sp_enabled = 1, -- 1: 按 skill_template 逐点分配 SP
