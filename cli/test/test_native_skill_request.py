@@ -173,6 +173,7 @@ class NativeSkillRequestTest(unittest.TestCase):
             (path / ('skill-up-result-' + request_id + '.json')).write_text(json.dumps(
                 {'protocol': 1, 'request_id': request_id, 'status': 'invoked', 'reason': 'skill_up_event_invoked'}))
             with (patch('beidou_pilot.skill_up.BridgeClient') as bridge,
+                  patch('beidou_pilot.skill_up.reconcile_skill_up', return_value={'status': 'confirmed'}),
                   patch('beidou_pilot.skill_up.uuid.uuid4', return_value=SimpleNamespace(hex=request_id))):
                 bridge.return_value.snapshot.side_effect = [before, after]
                 result = skill_up_once(backend, 1001003)
@@ -380,6 +381,82 @@ class NativeSkillRequestTest(unittest.TestCase):
         publish.assert_called_once_with(backend, 'i', 'r', 8, 7, 2101002, 2)
         self.assertEqual((result['level_after'], result['sp_after']), (4, 2))
         self.assertEqual((result['request_id'], result['run_id']), ('request', 'r'))
+
+    def test_confirmed_point_reconciles_native_pending_before_return(self):
+        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
+        backend.read = lambda _: {'skills_complete': True, 'character_id': 7, 'skills': {'2101002': {'level': 4}}}
+        before = ('i', 'r', 7, 3, 3, 8, 1, (None, 210, None))
+        state = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
+                 'character': {'id': 7, 'job': 210, 'skill_points': 2}}
+        request_id = 'a' * 32
+        with (patch('beidou_pilot.skill_up.preflight_skill_up', return_value=before),
+              patch('beidou_pilot.skill_up._native_skill_request', return_value=(request_id, 1000)),
+              patch('beidou_pilot.skill_up.BridgeClient') as bridge,
+              patch('beidou_pilot.skill_up.reconcile_skill_up', return_value={'status': 'confirmed'}) as reconcile):
+            bridge.return_value.snapshot.return_value = state
+            result = skill_up_once(backend, 2101002, before)
+        self.assertEqual(result['level_after'], 4)
+        reconcile.assert_called_once_with(backend, 2101002, request_id, expected_identity=('i', 'r', 7, 8))
+
+    def test_confirmed_point_preserved_when_reconciliation_is_unavailable(self):
+        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
+        backend.read = lambda _: {'skills_complete': True, 'character_id': 7, 'skills': {'2101002': {'level': 4}}}
+        before = ('i', 'r', 7, 3, 3, 8, 1, (None, 210, None))
+        state = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
+                 'character': {'id': 7, 'job': 210, 'skill_points': 2}}
+        for outcome in ({'status': 'unresolved'}, ClientError('skill_up_reconcile_unknown', 'unknown')):
+            with (self.subTest(outcome=outcome),
+                  patch('beidou_pilot.skill_up.preflight_skill_up', return_value=before),
+                  patch('beidou_pilot.skill_up._native_skill_request', return_value=('a' * 32, 1000)) as publish,
+                  patch('beidou_pilot.skill_up.BridgeClient') as bridge,
+                  patch('beidou_pilot.skill_up.reconcile_skill_up',
+                        side_effect=outcome if isinstance(outcome, Exception) else None,
+                        return_value=outcome)):
+                bridge.return_value.snapshot.return_value = state
+                result = skill_up_once(backend, 2101002, before)
+            self.assertEqual(result['level_after'], 4)
+            self.assertIn(result['fence_status'], ('unresolved', 'unknown'))
+            publish.assert_called_once()
+
+    def test_reconcile_refuses_changed_identity_before_publish(self):
+        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
+        state = {'instance_id': 'i', 'run_id': 'other', 'scene_generation': 8, 'ready': True,
+                 'character': {'id': 7}}
+        with patch('beidou_pilot.skill_up.BridgeClient') as bridge:
+            bridge.return_value.snapshot.return_value = state
+            with self.assertRaises(ClientError) as raised:
+                reconcile_skill_up(backend, 2101002, 'a' * 32, expected_identity=('i', 'r', 7, 8))
+        self.assertEqual(raised.exception.code, 'skill_up_reconcile_identity_changed')
+
+    def test_single_confirmed_point_returns_even_if_fence_unresolved(self):
+        from beidou_pilot.cli import dispatch
+        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
+        args = SimpleNamespace(command='skill-up', skill_id=2101002, points=1)
+        point = {'request_id': 'a' * 32, 'level_after': 4, 'sp_after': 2, 'fence_status': 'unresolved'}
+        before = ('i', 'r', 7, 3, 3, 8, 1, (None, 210, None))
+        with (patch('beidou_pilot.bridge.BridgeClient') as bridge,
+              patch('beidou_pilot.skill_up.preflight_skill_up', return_value=before),
+              patch('beidou_pilot.skill_up.skill_up_once', return_value=point) as once):
+            bridge.return_value.directory = Path('/nonexistent-skill-test')
+            self.assertEqual(dispatch(backend, args), point)
+        once.assert_called_once()
+
+    def test_batch_stops_after_confirmed_point_with_unresolved_fence(self):
+        from beidou_pilot.cli import dispatch
+        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
+        args = SimpleNamespace(command='skill-up', skill_id=2101002, points=2)
+        point = {'skill_id': 2101002, 'request_id': 'a' * 32, 'level_after': 4,
+                 'sp_after': 2, 'fence_status': 'unresolved'}
+        before = ('i', 'r', 7, 3, 3, 8, 2, (None, 210, None))
+        with (patch('beidou_pilot.bridge.BridgeClient') as bridge,
+              patch('beidou_pilot.skill_up.preflight_skill_up', return_value=before),
+              patch('beidou_pilot.skill_up.skill_up_once', return_value=point) as once):
+            bridge.return_value.directory = Path('/nonexistent-skill-test')
+            with self.assertRaises(ClientError) as raised:
+                dispatch(backend, args)
+        self.assertEqual(raised.exception.code, 'skill_up_confirmation_pending')
+        self.assertEqual(raised.exception.details['confirmed'], [point])
+        once.assert_called_once()
 
     def test_rejected_response_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as directory:

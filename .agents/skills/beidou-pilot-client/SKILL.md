@@ -64,7 +64,7 @@ beidou-pilot --json bridge status
 
 技能前置不足由客户端在发包前拦截；开发服不校验该条件，其他服务端的行为不由此推断，不绕过客户端门禁。
 
-确认角色、技能及明确的加点授权后，可用 `beidou-pilot --json skill-up SKILL_ID --points N`；`--points` 默认 1。逐点核对技能等级和 SP 后继续，失败时查看 `details.confirmed`。结果已发布但未知时先观察，不重放；可在同一运行实例用 `beidou-pilot --json skill-up-reconcile SKILL_ID --request-id REQUEST_ID` 只读核对（`confirmed`/`unresolved`），未决记录会阻断当前 run 的后续加点。重启不证明旧请求失败，不得自动重发。
+确认角色、技能及明确的加点授权后，可用 `beidou-pilot --json skill-up SKILL_ID --points N`；`--points` 默认 1。逐点核对技能等级和 SP 后继续，失败时查看 `details.confirmed`。已观察成功的点会立即进行原生门禁核对；`fence_status` 为 `unresolved` 或 `unknown` 时该点已确认但门禁尚未确认，不重发该点，先按请求 ID 核对门禁。结果已发布但未知时先观察，不重放；可在同一运行实例用 `beidou-pilot --json skill-up-reconcile SKILL_ID --request-id REQUEST_ID` 只读核对（`confirmed`/`unresolved`），未决记录会阻断当前 run 的后续加点。重启不证明旧请求失败，不得自动重发。
 
 当前目标是冒险家职业群：`100`–`522` 的祖先组技能及初学者技能 `1000`、`1001`、`1002`；其他职业群不在本阶段范围，GUI 会拒绝。完整范围、门禁与已知限制见 [CLI 技能加点](../../../docs/CLI.md#技能加点)。
 
