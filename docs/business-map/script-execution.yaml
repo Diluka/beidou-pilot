@@ -378,7 +378,7 @@ flows:
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
       - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定地图、Hans 模板、场景代次与唯一对象，有界进入 100 像素范围并放键。}
       - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}
-      - {id: interact, kind: action, name: 执行已验证接取或交付, summary: 打开 Hans 对话；任务列表代理只接受聚焦页面 9010000；精确选择任务、确认状态、关闭窗口并验证真实位移。}
+      - {id: interact, kind: action, name: 执行已验证接取或交付, summary: 打开 Hans 对话；任务列表代理只接受聚焦页面 9010000；精确选择任务及已核验直接接取选项、确认状态、关闭窗口并验证真实位移。}
       - {id: hunt, kind: action, name: 运行专用任务狩猎, summary: 写 quest.conf 后只对白名单目标使用职业技能；低补给另行尝试安全停点。}
       - {id: reobserve, kind: action, name: 重新观察任务记录, summary: 不以脚本完成或 GUI 派发替代接取、目标进度与最终完成状态。}
       - {id: next-state, kind: decision, name: 后置任务状态决定下一阶段, summary: 已接取继续狩猎，达到目标数继续交付，已完成写回复；部分进度或已确认失败保守停下。}

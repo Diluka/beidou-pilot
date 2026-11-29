@@ -41,6 +41,7 @@ class FakeCli:
         safe_failure: str | None = None,
         dialog_open_after_advance: bool = False,
         dialog_closed_observable: bool = True,
+        direct_accept_prompt: bool = False,
         status_failure_after_start: bool = False,
         hunt_start_timeout: bool = False,
         safe_run_timeout: bool = False,
@@ -55,11 +56,13 @@ class FakeCli:
         self.safe_failure = safe_failure
         self.dialog_open_after_advance = dialog_open_after_advance
         self.dialog_closed_observable = dialog_closed_observable
+        self.direct_accept_prompt = direct_accept_prompt
         self.status_failure_after_start = status_failure_after_start
         self.hunt_start_timeout = hunt_start_timeout
         self.safe_run_timeout = safe_run_timeout
         self.skill_level = skill_level
         self.dialog_open = False
+        self.dialog_choices: list[str] = []
         self.route_goal = map_id
         self.release_on_cancel = release_on_cancel
         self.hunt_progress = hunt_progress
@@ -185,18 +188,33 @@ class FakeCli:
                 },
             )
         if arguments[:1] == ["talk"]:
+            self.dialog_open = True
+            self.dialog_choices = (
+                ["我们开始修炼吧。"]
+                if self.quest_state == "not_in_client_records" and self.direct_accept_prompt
+                else ["新手法师的第一次修炼"]
+            )
             return response("talk", {"status": "opened"})
         if arguments[:2] == ["dialog", "select"]:
+            selector = arguments[2]
+            if selector not in self.dialog_choices:
+                return {"ok": False, "error": {"code": "target_not_found", "message": "missing choice"}}
+            self.dialog_choices = (
+                ["我们开始修炼吧。"]
+                if selector == "新手法师的第一次修炼" and self.quest_state == "not_in_client_records"
+                else []
+            )
             return response("dialog", {"action": "select"})
         if arguments[:2] == ["dialog", "advance"]:
             self.quest_state = "started" if self.quest_state == "not_in_client_records" else "completed"
             self.progress = "000" if self.quest_state == "started" else None
             self.dialog_open = self.dialog_open_after_advance
+            self.dialog_choices = []
             return response("dialog", {"status": "closed"})
         if arguments[:2] == ["dialog", "read"]:
             return response(
                 "dialog",
-                {"dialog_open": True}
+                {"dialog_open": True, "choices": [{"text": text} for text in self.dialog_choices]}
                 if self.dialog_open
                 else (
                     {
@@ -212,6 +230,7 @@ class FakeCli:
             )
         if arguments[:2] == ["dialog", "end"]:
             self.dialog_open = False
+            self.dialog_choices = []
             return response("dialog", {"status": "closed"})
         if arguments[:3] == ["script", "run", "bot/movement_probe.lua"]:
             return response(
@@ -608,6 +627,21 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
             self.assertIn(["--budget-ms", "250"], [call[index : index + 2] for index in range(len(call) - 1)])
+
+    def test_direct_accept_prompt_selects_verified_confirmation_before_hunt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(
+                quest_state="not_in_client_records",
+                progress=None,
+                map_id=101000003,
+                direct_accept_prompt=True,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("accept-direct-1", "玩家", "2132"))
+        selects = [call for call in fake.calls if call[:2] == ["dialog", "select"]]
+        self.assertIn("已确认完成", message)
+        self.assertEqual(["dialog", "select", "我们开始修炼吧。"], selects[0])
 
     def test_interaction_stops_when_closed_dialog_cannot_be_observed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

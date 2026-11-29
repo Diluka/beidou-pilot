@@ -34,6 +34,7 @@ class InteractionPlan:
     map_id: int
     npc: str
     selector: str
+    confirmation_selector: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,12 @@ QUEST_2132 = QuestDefinition(
     max_level=40,
     attack_skills=frozenset({2001004, 2001005}),
     interaction_verified=True,
-    accept=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
+    accept=InteractionPlan(
+        map_id=101000003,
+        npc="1032001",
+        selector="新手法师的第一次修炼",
+        confirmation_selector="我们开始修炼吧。",
+    ),
     turn_in=InteractionPlan(map_id=101000003, npc="1032001", selector="新手法师的第一次修炼"),
 )
 COVERED_QUESTS = (QUEST_2132,)
@@ -850,16 +856,35 @@ class QuestSupervisor:
         )
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
-        for arguments, name, timeout in (
-            (["talk", plan.npc], "talk", 15),
-            (["dialog", "select", plan.selector], "select", 15),
-            (["dialog", "advance", "--accept", "--seconds", "10"], "advance", 15),
-        ):
+        def dispatch(arguments: list[str], name: str, timeout: float = 15) -> None:
             self._ensure_lua_released(request, phase + ":" + name + ":preflight")
             self._write_fence(request, "processing", step=phase + ":" + name + ":dispatch")
-            response = self._call(arguments, timeout)
-            if response.get("ok") is not True:
+            if self._call(arguments, timeout).get("ok") is not True:
                 raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
+
+        dispatch(["talk", plan.npc], "talk")
+        dialog = self._data(["dialog", "read"])
+        choices = dialog.get("choices")
+        if not isinstance(choices, list):
+            raise SupervisorError("NPC 任务选项无法确认，未重放。", uncertain=True)
+
+        def has_choice(selector: str) -> bool:
+            return any(isinstance(choice, dict) and str(choice.get("text", "")).strip() == selector for choice in choices)
+
+        if has_choice(plan.selector):
+            dispatch(["dialog", "select", plan.selector], "select-task")
+            dialog = self._data(["dialog", "read"])
+            choices = dialog.get("choices")
+            if not isinstance(choices, list):
+                raise SupervisorError("NPC 任务确认选项无法确认，未重放。", uncertain=True)
+        elif plan.confirmation_selector is None or not has_choice(plan.confirmation_selector):
+            raise SupervisorError("NPC 任务选项与已验证页面不符，未重放。", uncertain=True)
+
+        if plan.confirmation_selector is not None:
+            if not has_choice(plan.confirmation_selector):
+                raise SupervisorError("NPC 任务确认选项与已验证页面不符，未重放。", uncertain=True)
+            dispatch(["dialog", "select", plan.confirmation_selector], "select-confirmation")
+        dispatch(["dialog", "advance", "--accept", "--seconds", "10"], "advance")
         observed = self._inspect_quest(quest)
         confirmed = observed.state == "started" if phase == "accept" else observed.state == "completed"
         if not confirmed:
