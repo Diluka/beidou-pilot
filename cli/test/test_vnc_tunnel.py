@@ -285,6 +285,23 @@ print("must-not-enter-rfb-stdout")
         with (self.root / "state/maple-input.lock").open("a+b") as available:
             fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_host_loss_with_closed_output_and_diagnostics_keeps_lock(self) -> None:
+        process = self.start()
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        self.assertEqual(process.stdout.read(12), b"RFB 003.008\n")
+        process.stdout.close()
+        process.stderr.close()
+        self.write_frame(process, b"ping")
+        process.stdin.close()
+        process.stdin = None
+        time.sleep(0.2)
+        self.assertIsNone(process.poll())
+        with (self.root / "state/maple-input.lock").open("a+b") as competing:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.kill(int(self.x11vnc_pid.read_text()), signal.SIGKILL)
+        self.assertEqual(process.wait(timeout=5), 137)
+
     def test_clean_close_keeps_lock_until_unresponsive_x11vnc_exits(self) -> None:
         process = self.start(X11VNC_IGNORE_TERM="1")
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None

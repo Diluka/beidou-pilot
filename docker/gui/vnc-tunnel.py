@@ -34,6 +34,13 @@ class TunnelUnavailable(RuntimeError):
     """当前客户端状态不允许接管 GUI 输入。"""
 
 
+def report(message: str) -> None:
+    try:
+        os.write(sys.stderr.fileno(), f"{message}\n".encode())
+    except OSError:
+        pass
+
+
 def require_idle_bridge(root: Path, run_id: str) -> None:
     """锁内确认桥状态属于本次运行，且没有活动脚本或残留按键。"""
     try:
@@ -186,11 +193,11 @@ def serve() -> int:
                     while not stop_forwarding.is_set():
                         header = read_exact(4)
                         if header is None:
-                            print("vnc-tunnel: 控制端异常断开，保持输入锁。", file=sys.stderr)
+                            report("vnc-tunnel: 控制端异常断开，保持输入锁。")
                             return
                         length = int.from_bytes(header, "big")
                         if length > MAX_RFB_FRAME:
-                            print(f"vnc-tunnel: RFB 输入帧过大：{length}。保持输入锁。", file=sys.stderr)
+                            report(f"vnc-tunnel: RFB 输入帧过大：{length}。保持输入锁。")
                             return
                         if length == 0:
                             input_eof.set()
@@ -206,25 +213,27 @@ def serve() -> int:
                             return
                         data = read_exact(length)
                         if data is None:
-                            print("vnc-tunnel: RFB 输入帧不完整，保持输入锁。", file=sys.stderr)
+                            report("vnc-tunnel: RFB 输入帧不完整，保持输入锁。")
                             return
                         relay.sendall(data)
                 except OSError as error:
-                    print(f"vnc-tunnel: 输入转发失败，保持输入锁：{error}", file=sys.stderr)
+                    report(f"vnc-tunnel: 输入转发失败，保持输入锁：{error}")
 
             forwarder = threading.Thread(target=forward_input, name="rfb-input", daemon=True)
             forwarder.start()
             output_open = True
+            output_fd = sys.stdout.fileno()
             try:
                 while data := relay.recv(65536):
                     if not output_open:
                         continue
                     try:
-                        sys.stdout.buffer.write(data)
-                        sys.stdout.buffer.flush()
+                        pending = memoryview(data)
+                        while pending:
+                            pending = pending[os.write(output_fd, pending):]
                     except OSError as error:
                         output_open = False
-                        print(f"vnc-tunnel: 控制端输出已关闭，保持输入锁：{error}", file=sys.stderr)
+                        report(f"vnc-tunnel: 控制端输出已关闭，保持输入锁：{error}")
             except OSError:
                 if not terminated_by and not input_eof.is_set() and process.poll() is None:
                     raise
@@ -270,7 +279,7 @@ def serve() -> int:
                     try:
                         release_input()
                     except OSError as error:
-                        print(f"vnc-tunnel: 输入释放失败，保持锁定：{error}", file=sys.stderr)
+                        report(f"vnc-tunnel: 输入释放失败，保持锁定：{error}")
                         if terminated_by:
                             break
                         time.sleep(1)
@@ -281,7 +290,7 @@ def main() -> int:
     try:
         return serve()
     except (KeyError, OSError, TunnelUnavailable) as error:
-        print(f"vnc-tunnel: {error}", file=sys.stderr)
+        report(f"vnc-tunnel: {error}")
         return 2
 
 

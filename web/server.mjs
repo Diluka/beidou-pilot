@@ -170,12 +170,17 @@ server.on("upgrade", (request, socket, head) => {
         webSocket.close(1003, "远程控制只接受二进制 RFB 数据。");
         return;
       }
+      const payload = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+      if (!payload.length) {
+        webSocket.close(1003, "远程控制不接受空 RFB 数据帧。");
+        return;
+      }
       if (!command.stdin.writable) {
         webSocket.close(1011, "远程控制输入流已关闭。");
         return;
       }
-      inputRelease.observe(data);
-      writeTunnelFrame(command.stdin, data);
+      inputRelease.observe(payload);
+      writeTunnelFrame(command.stdin, payload);
     });
     webSocket.on("close", stop);
     webSocket.on("error", stop);

@@ -20,7 +20,8 @@ test("Web Compose 默认只发布到宿主回环地址", () => {
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
   assert.match(server, /command\.stdin\.on\("error"/);
   assert.match(server, /if \(!command\.stdin\.writable\)/);
-  assert.match(server, /inputRelease\.observe\(data\)/);
+  assert.match(server, /if \(!payload\.length\)[\s\S]*不接受空 RFB 数据帧/);
+  assert.match(server, /inputRelease\.observe\(payload\)/);
   assert.match(server, /releaseFrames\(\)[\s\S]*writeTunnelFrame\(command\.stdin, frame\)[\s\S]*writeTunnelFrame\(command\.stdin, Buffer\.alloc\(0\)\)[\s\S]*command\.stdin\.end\(\)/);
   assert.doesNotMatch(server, /command\.kill\(/);
   assert.doesNotMatch(server, /detached:\s*true/);
