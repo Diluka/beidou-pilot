@@ -41,8 +41,7 @@ export function createInputReleaseTracker() {
   let pending = Buffer.alloc(0);
   let stage = "version";
   let invalid = false;
-  let pointerRelease = null;
-  let pointerMask = 0;
+  let pointerRelease = Buffer.from([5, 0, 0, 0, 0, 0]);
 
   function track(message) {
     if (message[0] === 4) {
@@ -68,8 +67,6 @@ export function createInputReleaseTracker() {
       return;
     }
     if (message[0] === 5) {
-      pointerMask = message[1] & 0x7f;
-      if (message.length === 7) pointerMask |= message[6] << 7;
       pointerRelease = Buffer.from([5, 0, message[2], message[3], message[4], message[5]]);
     }
   }
@@ -136,9 +133,7 @@ export function createInputReleaseTracker() {
     releaseFrames() {
       if (invalid || (stage === "normal" && pending.length)) return null;
       if (stage !== "normal") return [];
-      const frames = [...heldKeys.values()];
-      if (pointerMask && pointerRelease) frames.push(pointerRelease);
-      return frames;
+      return [...heldKeys.values(), pointerRelease];
     },
   };
 }

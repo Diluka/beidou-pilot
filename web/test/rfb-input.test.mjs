@@ -40,10 +40,10 @@ test("跨多个 WebSocket 帧拆分的 RFB 消息仍能配对释放", () => {
   tracker.observe(handshake.subarray(0, 5));
   tracker.observe(Buffer.concat([handshake.subarray(5), keyDown.subarray(0, 3)]));
   tracker.observe(keyDown.subarray(3));
-  assert.deepEqual(tracker.releaseFrames(), [standardKey(0x61, false)]);
+  assert.deepEqual(tracker.releaseFrames(), [standardKey(0x61, false), Buffer.from([5, 0, 0, 0, 0, 0])]);
 });
 
-test("已收到的释放不会在断线时重复补发", () => {
+test("已释放按键不重复补发但鼠标始终补发最终零掩码", () => {
   const tracker = createInputReleaseTracker();
   tracker.observe(Buffer.concat([
     handshake,
@@ -52,7 +52,7 @@ test("已收到的释放不会在断线时重复补发", () => {
     Buffer.from([5, 1, 0, 10, 0, 20]),
     Buffer.from([5, 0, 0, 10, 0, 20]),
   ]));
-  assert.deepEqual(tracker.releaseFrames(), []);
+  assert.deepEqual(tracker.releaseFrames(), [Buffer.from([5, 0, 0, 10, 0, 20])]);
 });
 
 test("QEMU 扩展按键按扫描码配对并补发 keyup", () => {
@@ -63,7 +63,7 @@ test("QEMU 扩展按键按扫描码配对并补发 keyup", () => {
     qemuKey(0xffe2, 0x36, true),
     qemuKey(0xffe1, 0x2a, false),
   ]));
-  assert.deepEqual(tracker.releaseFrames(), [qemuKey(0xffe2, 0x36, false)]);
+  assert.deepEqual(tracker.releaseFrames(), [qemuKey(0xffe2, 0x36, false), Buffer.from([5, 0, 0, 0, 0, 0])]);
 });
 
 test("扩展鼠标帧使用普通零掩码帧安全释放", () => {

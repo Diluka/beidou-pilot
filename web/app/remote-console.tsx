@@ -129,7 +129,7 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
         )}
       </div>
       {error && <p className="remote-error">{error}</p>}
-      <p className="hint">接管期间会独占客户端输入锁；断开连接时服务端终止 VNC 会话并释放按键。</p>
+      <p className="hint">接管期间会独占客户端输入锁；清洁断开会先释放键鼠并让单次 VNC 会话自然退出。</p>
     </div>
   );
 }

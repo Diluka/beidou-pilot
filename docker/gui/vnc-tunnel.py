@@ -16,6 +16,7 @@ import time
 
 DISPLAY_SOCKET = Path("/tmp/.X11-unix/X97")
 MAX_RFB_FRAME = 1024 * 1024
+CLEAN_CLOSE_DRAIN_SECONDS = 0.25
 X11VNC_COMMAND = [
     "x11vnc",
     "-inetd",
@@ -201,6 +202,7 @@ def serve() -> int:
                             return
                         if length == 0:
                             input_eof.set()
+                            time.sleep(CLEAN_CLOSE_DRAIN_SECONDS)
                             try:
                                 relay.shutdown(socket.SHUT_WR)
                             except OSError:
