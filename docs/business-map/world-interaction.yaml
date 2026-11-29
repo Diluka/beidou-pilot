@@ -111,6 +111,38 @@ nodes:
     file: cli/beidou_pilot/shop.py
     value: close_shop
     description: 拒绝活动数量框并确认所属商店窗口关闭。
+- id: world-interaction.fixed-taxi
+  kind: capability
+  name: 已验证固定出租车事务
+  summary: 在 Lua 已停手放键后，按精确白名单驱动一个固定 NPC、目的地菜单与确认页；最终以新场景的精确目标地图和费用差确认完成。
+  aliases:
+  - taxi fixed
+  - 固定出租车
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/taxi.py
+    value: fixed
+    description: 执行精确策略、持久结果 fence 与逐页签名核对。
+- id: world-interaction.fixed-taxi-ride
+  kind: scenario
+  name: 乘坐一趟已验证固定出租车
+  summary: 只在源图、角色、NPC、距离、余额和窗口都匹配时开始；首次 NPC 点击后任一未知结果都保留 fence 并禁止重放。
+  aliases: []
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/taxi.py
+    value: fixed
+    description: 当前仅开放射手村到魔法密林的精确事务。
+- id: world-interaction.taxi-confirmation
+  kind: invariant
+  name: 出租车换图与费用共同确认
+  summary: 确认按钮最多点击一次；只有场景代次变化、精确到达绑定目标且金币按固定费用减少才完成，其他结果均保持未知且不自动重试或改走门户。
+  aliases: []
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/taxi.py
+    value: fixed
+    description: 在点击前写持久 fence，成功后才清除。
 - id: world-interaction.current-context
   kind: invariant
   name: 交互只依据当前可确认上下文
@@ -138,7 +170,7 @@ nodes:
 - id: world-interaction.gui-only
   kind: invariant
   name: 语义交互只属于原版 GUI 客户端
-  summary: 对话与人工选择仍在原版 GUI 上下文中处理；普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些商店操作。
+  summary: 对话、人工选择和固定出租车仍在原版 GUI 上下文中处理；固定出租车仅由停手放键后的外部 CLI 按精确白名单驱动。普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些语义操作。
   aliases: []
   anchors:
   - kind: symbol
@@ -157,6 +189,18 @@ relations:
   type: part_of
   to: world-interaction
   summary: 归属世界交互与交易的相应责任。
+- from: world-interaction.fixed-taxi
+  type: part_of
+  to: world-interaction
+  summary: 固定出租车是原版 GUI 世界交互中的窄化跨图事务。
+- from: world-interaction.fixed-taxi-ride
+  type: part_of
+  to: world-interaction.fixed-taxi
+  summary: 每次乘车执行一个精确白名单策略。
+- from: world-interaction.taxi-confirmation
+  type: part_of
+  to: world-interaction.fixed-taxi
+  summary: 费用与到图确认约束固定出租车结果。
 - from: world-interaction.talk
   type: part_of
   to: world-interaction.npc-contact
@@ -205,6 +249,22 @@ relations:
   type: invokes
   to: world-interaction.select
   summary: 逐页调用当前页面选择或确认。
+- from: world-interaction.fixed-taxi-ride
+  type: invokes
+  to: world-interaction.talk
+  summary: 事务只打开当前精确 NPC，并逐页重读真实对话。
+- from: world-interaction.fixed-taxi-ride
+  type: invokes
+  to: world-interaction.select
+  summary: 只点击白名单中的 next、目的地 link 与最终 yes。
+- from: world-interaction.fixed-taxi-ride
+  type: constrained_by
+  to: world-interaction.current-context
+  summary: 源图、角色、NPC、距离、窗口和每页签名都必须仍匹配。
+- from: world-interaction.fixed-taxi-ride
+  type: constrained_by
+  to: world-interaction.taxi-confirmation
+  summary: 第一次可能触发脚本的点击后只确认结果，不重放事务。
 - from: world-interaction.trade
   type: invokes
   to: game-observation.observe
@@ -246,6 +306,72 @@ relations:
   to: game-observation.truth
   summary: 未知库存、报价或钱包读数不能支持交易。
 flows:
+- id: world-interaction.fixed-taxi.flow
+  name: 单次乘坐已验证固定出租车
+  summary: 在任何点击前完成精确准入并建立持久 fence；开始对话后逐页匹配，最终 yes 只点击一次，换图或费用未知时保留现场且不重放。
+  scenario: world-interaction.fixed-taxi-ride
+  startsAt: eligible
+  steps:
+  - id: eligible
+    kind: decision
+    name: 当前现场是否精确匹配策略
+    summary: 核对源图、角色职业、余额、唯一近距离 NPC、无窗口阻塞和 Lua 已释放。
+  - id: rejected
+    kind: outcome
+    name: 点击前拒绝并保留其他路线
+    summary: 未触发 NPC 脚本，可以由调用方继续已有普通门户方案。
+  - id: fence
+    kind: action
+    name: 写入持久事务 fence
+    summary: 在首次 NPC 点击前绑定实例、run、角色、源场景、目标与费用；未知结果阻止重放。
+    concept: world-interaction.taxi-confirmation
+  - id: open
+    kind: action
+    name: 打开精确出租车 NPC
+    summary: 只双击当前唯一、画内且近距离的白名单 NPC，并重新读取实际页面。
+    concept: world-interaction.talk
+  - id: opened
+    kind: decision
+    name: 介绍页是否精确匹配
+    summary: 点击后重新读取 NPC、对话类型和菜单状态。
+  - id: pages
+    kind: action
+    name: 逐页匹配并选择固定目的地
+    summary: 介绍页、完整菜单、目的地 link 和确认正文必须逐项匹配；不使用通用自动接受穿透菜单。
+    concept: world-interaction.select
+  - id: matched
+    kind: decision
+    name: 菜单与确认页是否全部匹配
+    summary: 完整菜单、固定 link、NPC 和确认正文任一变化都停止点击。
+  - id: confirm
+    kind: action
+    name: 最终复核后点击一次 yes
+    summary: 场景、角色和金币仍与 fence 一致时才发送唯一可能扣费换图的确认。
+  - id: result
+    kind: decision
+    name: 换图与费用是否共同确认
+    summary: 等待新场景，核对精确目标地图和固定费用差。
+  - id: success
+    kind: outcome
+    name: 到达固定目标并确认费用
+    summary: 清除 pending fence，返回源图、目标图、场景代次和费用证据。
+  - id: unknown
+    kind: outcome
+    name: 保留 fence 并停止重放
+    summary: 页面不符、超时、错误目标或费用未知都保留现场，不自动重试出租车或切门户。
+  transitions:
+  - {from: eligible, to: rejected, when: 任一点击前条件不匹配}
+  - {from: eligible, to: fence, when: 精确策略与现场全部匹配}
+  - {from: fence, to: open}
+  - {from: open, to: opened}
+  - {from: opened, to: pages, when: 精确介绍页已打开}
+  - {from: opened, to: unknown, when: 点击后页面未知或不匹配}
+  - {from: pages, to: matched}
+  - {from: matched, to: confirm, when: 菜单、目的地与确认正文全部匹配}
+  - {from: matched, to: unknown, when: 任一页面变化未知或不匹配}
+  - {from: confirm, to: result}
+  - {from: result, to: success, when: 新场景、精确目标和固定费用差全部成立}
+  - {from: result, to: unknown, when: 超时、错误目标或费用结果不确定}
 - id: world-interaction.talk.flow
   name: 打开或复用 NPC
   summary: 从当前目标和窗口上下文进入目标对话或商店；未确认时停止点击。

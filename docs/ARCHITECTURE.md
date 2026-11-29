@@ -12,7 +12,7 @@
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
 | `docker/` | GUI 客户端镜像构建和容器启动；`dev-server/` 单独部署开发服 |
-| `web/` | Docker 部署的 Next.js 宿主控制台；只通过工作台和 botctl 参数数组管理生命周期、CLI、日志与有界画面点击 |
+| `web/` | Docker 部署的 Next.js 宿主控制台；通过工作台和 botctl 参数数组管理生命周期、CLI、日志、批量运行状态与认证 noVNC 会话 |
 | `beidou-ijl15/` | 北斗客户端 `ijl15.dll` 工程，新增桥直接实现共同契约，保留必要原生逻辑 |
 | `third_party/` | 固定上游依赖 |
 | `cli/test/` | 客户端离线合同测试 |
@@ -27,7 +27,7 @@ Python 负责参数、静态资料规划、脚本装载/取消和最终结果。
 
 ## 容器、版本与控制生命周期
 
-客户端交付为 GUI 镜像：Wine/VirtualGL、原版客户端运行副本和桥 DLL；镜像安装 Python CLI、辅助引擎、共享 Runtime 和内置 Lua。运行中直接使用镜像内代码，进程与资源管理由宿主入口负责。
+客户端交付为 GUI 镜像：Wine/VirtualGL、原版客户端运行副本和桥 DLL；镜像安装 Python CLI、辅助引擎、共享 Runtime、内置 Lua 与按连接使用的 `x11vnc`。运行中直接使用镜像内代码，进程与资源管理由宿主入口负责；x11vnc 不作为常驻服务启动，也不暴露容器网络端口。
 
 宿主入口按 `live/NAME` 或 `dev/NAME` 选择角色，绑定该分区的服务器。每个角色有自己的 `default` 实例；构建提交、超时和桥工件等新建设置从角色目录的 `workbench.json` 读取。新实例解析 `ref`（默认 `main`）并用对应 Git 树和固定子模块构建或复用镜像；GUI Compose 使用当前宿主启动器的版本。运行登记记录实际源码、镜像、目标、角色和 `run_id`；已有实例继续使用启动时的镜像。
 
@@ -47,11 +47,13 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 ### Web 宿主控制面
 
-[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
+[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；列表状态由一次 `docker ps` 和至多一次批量 `docker inspect` 投影，不进入每个客户端逐项查询。服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口只绑定 loopback，控制令牌来自 Compose secret 文件。该控制面不适合无状态 serverless 平台。
 
-`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 只从活动容器的 Xvfb 根窗口生成 960×540 PNG；浏览器坐标映射回 1920×1080 后走现有 `click` 输入锁。第一版不提供键盘、按键保持、剪贴板或 VNC 会话，避免浏览器输入与 Lua/CLI 形成第二套长期控制生命周期。
+`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
+
+生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验，每个工作台只分配一个进程内控制租约。服务器以固定参数执行宿主 `remote` 命令；GUI 容器只为本次连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关跟踪 RFB 输入字节流，并在正常断线时按顺序补发仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息确认清洁关闭；容器隧道只有收到该控制消息才向 x11vnc 传递 socket EOF。宿主进程消失、输入残缺或未知消息不会被当作清洁关闭，而是继续保留 x11vnc、`maple-input.lock` 和角色租约，直到工作台重启，避免持键断线关闭 X 显示。隧道锁内拒绝活动 Lua 和残留按键，禁用剪贴板；x11vnc 自然退出后再次清理并核对键盘和鼠标按钮，成功后才释放锁。会话失效、令牌轮换或第二个同角色连接都会关闭或拒绝控制。
 
 ## 外部资源与配置
 
@@ -95,6 +97,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 方向与动作意图（移动、跳跃、普攻、技能、拾取、用药、窄化换装） | tick Lua `player` 动作槽；换装绑定已观察实例引用和唯一目标负槽 |
 | 用药与食品 | tick Lua `player.use_item` 持续用药意图；原版 GUI 其他已支持物品按各自路径 |
 | 已验证回城卷轴 | tick Lua `player.return_scroll` 一次性原生事务；当前仅开放 `100030000 + 2030004 → 100000000` 精确白名单，bot 还要求相对普通门户路线至少节省1次跨图，按新场景与目标地图确认，库存差只作支持证据，不进入恢复品重复节奏 |
+| 已验证固定出租车 | 停手后的 GUI CLI 一次性事务；当前仅开放 `taxi fixed henesys-ellinia`，绑定源图、NPC、完整菜单、link、确认正文、固定费用和目标图，并用持久 fence 阻止未知结果重放；尚无 tick Lua 或 bot 混合路线接口 |
 | 自定义移动、战斗与交互脚本 | 由用户 tick Lua 按场景能力组合动作 |
 | 原始按键 | 原版扩展 |
 | 按 ID 技能与方向同窗保持 | tick Lua `player.skill` 持续意图；原生规则决定实际施放 |

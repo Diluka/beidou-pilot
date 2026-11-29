@@ -1,5 +1,5 @@
-import { parseRole } from "./contracts.ts";
-import type { ActionRequest, WorkbenchRole } from "./contracts.ts";
+import { parseWorkbenchListResponse } from "./contracts.ts";
+import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
 
 export interface ProcessStep {
@@ -9,18 +9,16 @@ export interface ProcessStep {
   timeoutMs: number;
 }
 
-export async function listWorkbenches(): Promise<WorkbenchRole[]> {
-  const result = await runText(workbenchProgram(), ["list"], 15_000);
+export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
+  const result = await runText(workbenchProgram(), ["list", "--status-json"], 15_000);
   if (result.code !== 0) throw new Error(result.stderr || result.stdout || "无法列出工作台。");
-  return result.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [environment, name, ...extra] = line.split("/");
-      if (extra.length) throw new Error("工作台列表返回了无效角色标识。");
-      return parseRole(environment, name);
-    });
+  let payload: unknown;
+  try {
+    payload = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("工作台列表没有返回有效 JSON。");
+  }
+  return parseWorkbenchListResponse(payload);
 }
 
 export async function workbenchStatus(role: WorkbenchRole) {

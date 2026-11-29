@@ -63,7 +63,7 @@ workbenches/workbench dev/NAME preview > /tmp/beidou-preview.png
 workbenches/workbench dev/NAME close
 ```
 
-`list [live|dev]` 列出角色。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`close` 只回收所属客户端，不停止游戏服务器。
+`list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
@@ -144,6 +144,17 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 | `legs` | 有序路线段；每段含 `from`、`portal`、`to` 与门户坐标 `portal_at`（二维整数数组，每个元素为 `[x, y]` 门户点） |
 
 `status=ok` 时 `legs` 为按顺序的腿序列，起点与终点相同时为空数组；起点或终点地图号不在模型内时返回 `map_unknown`（`error` 区分 `source_map_unknown` 与 `target_map_unknown`），有向门户不可达返回 `no_route`，超过 24 段返回 `route_too_long`；`no_route`、`map_unknown` 与 `route_too_long` 的 `legs` 为空，且都按正常 JSON 返回（退出码 0）。该查询复用只读观察请求通道（domain `world-route`，请求额外携带 start 与 goal 两个地图号），但不是普通观察领域：不出现在 `capabilities.observation_domains`，也不能用 `inspect` 或领域观察读取。腿序列如何交给 tick 脚本见 [Tick Lua API](LUA_TICK_API.md#当前静态场景与跨图)；付费交通不在路线模型内。
+
+## 已验证固定出租车事务
+
+```bash
+workbenches/workbench dev/NAME taxi fixed henesys-ellinia
+workbenches/workbench dev/NAME taxi status
+```
+
+`taxi fixed POLICY` 是停手后的原版 GUI 一次性事务，不是通用 NPC 自动接受，也不会把出租车边加入普通 `world-map route`。当前只开放精确策略 `henesys-ellinia`：源图 `100000000`、NPC 模板 `1012000`、非初学者角色、目的地 link `2`、固定费用 800、目标图 `101000000`。调用前必须显式取消活动 Lua 并确认 `control_released=true`；角色还须位于源图、金币读数至少 800、没有其他对话或商店，且唯一出租车 NPC 在画面内并距角色不超过 100 像素。任一准入条件不成立时命令在首次点击前拒绝，调用方可继续已有普通门户方案。
+
+命令在双击 NPC 前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
 
 ## 离线检查资源
 
@@ -313,13 +324,14 @@ workbenches/workbench dev/GUI_NAME close
 
 GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核验目标，服务端公告地址保持原样。Wine prefix 的宿主数据位于角色级 `/work/runtime/default/prefix`，并以独立 bind mount 映射到本次 `$CLIENT_ROOT/runtime/prefix`，因此旧提交镜像也能按原路径使用同一角色的持久前缀；运行日志和桥数据仍位于本次 `$CLIENT_ROOT/runtime/`，均需允许 `1000:1000` 读写。旧版运行布局会在所属客户端正常 `close`、下一次启动或 `workbenches/cleanup-runtime --apply` 时迁移最后一次登记的前缀；角色级稳定前缀是后续保留副本，更早的前缀随历史 `RUN_ID` 目录由清理入口显式回收，活动实例始终保留。硬件路径使用 `/dev/dri/renderD128`、`DISPLAY=:97` 的 `1920x1080x24` Xvfb 和窗口管理器、VirtualGL EGL；Wine 虚拟桌面提供原客户端所需显示模式。GUI 启动诊断日志写入本次运行目录。
 
-构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。Docker 部署的 [Web 控制台](../web/README.md) 以认证 API 调用同一宿主入口：画面轮询复用 `preview`，点击映射回 1920×1080 后调用现有 `click TARGET [Y] [--double]`。第一版不接受浏览器原始键盘、按键保持、剪贴板或 VNC 输入。
+构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。GUI 输入仍只允许一名明确操作者。Docker 部署的 [Web 控制台](../web/README.md) 用认证 WebSocket 调用同一宿主 `remote` 入口，noVNC 的鼠标和键盘流在单次 `x11vnc -inetd` 与浏览器之间双向转发。该会话全程持有 `maple-input.lock`；活动 Lua、残留按键或另一个控制会话都会拒绝接管，断线后先释放键鼠再解锁。RFB 不监听容器 TCP 端口，剪贴板保持关闭。
 
 以下列出 GUI 的窗口操作：
 
 | 命令组 | 用途 |
 | --- | --- |
 | `talk TARGET`、`dialog` | 原版 NPC 对话与桌面消费者 |
+| `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
