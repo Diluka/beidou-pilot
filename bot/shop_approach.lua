@@ -11,7 +11,7 @@ local function main(context)
     if not world or not world.ready or world.map_id ~= 100000102 then return fail("wrong_shop_map") end
     if not scene or not scene.terrain or scene.terrain.status ~= "available" then return fail("terrain_unavailable") end
     if not character or type(character.x) ~= "number" or type(character.y) ~= "number"
-        or character.on_ground ~= true or math.abs(character.y - 182) > 15 then
+        or character.on_ground ~= true then
         return fail("character_platform_unknown")
     end
     local npc
@@ -22,9 +22,7 @@ local function main(context)
         end
     end
     if not npc then return fail("npc_unavailable") end
-    if math.abs(npc.x + 258) > 40 or math.abs(npc.y - character.y) > 100 then
-        return fail("npc_distance_unsafe")
-    end
+    if math.abs(npc.y - character.y) > 100 then return fail("npc_distance_unsafe") end
     local graph, reason = terrain.build(scene.terrain.navigation)
     if not graph then return fail(reason or "terrain_unavailable") end
     local from = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)

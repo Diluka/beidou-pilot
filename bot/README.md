@@ -32,15 +32,15 @@
 可选的 `/work/bot/supply.conf` 启用低水位检查。例如：
 
 ```ini
-red_item=2000000
-red_low=5
-blue_item=2000003
-blue_low=3
+red_item=2000002
+red_low=100
+blue_item=2000006
+blue_low=100
 arrow_item=2060000
-arrow_low=50
+arrow_low=2000
 ```
 
-只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。狩猎时低于阈值、库存不可读或配置错误会发布 `supply/low`，停止攻击并继续 sustain，同时按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。缺路线、起点不匹配或旅行失败时原地停手并发布 `supply/retreat` 失败事件，脚本继续尝试喝药，但不保证脱险。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易，补货后通过原有 plan/route 重新启动狩猎。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
+只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。白名单补给工具会按当前最大 HP/MP 和武器选择实际物品，把每类四组作为补足目标，并在应用补货方案时同步 `config.conf` 的 `hp_item/mp_item/ammo_item_id` 与本文件的监控 ID；每类一组作为安全低水位。普通药品在北斗当前规则下省略 `slotMax` 时按 100 一组，箭矢使用资源中的显式堆叠上限。弓箭手未装备弓/弩、飞镖或子弹等当前不支持情况会在移动或购买前停止。狩猎时低于阈值、库存不可读或配置错误会发布 `supply/low`，停止攻击并继续 sustain，同时按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。缺路线、起点不匹配或旅行失败时原地停手并发布 `supply/retreat` 失败事件，脚本继续尝试喝药，但不保证脱险。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易。预算、总数量或背包不足时三类缺口按同一比例减量购买，已确认部分交易保留；只有所有受监控类别至少达到一组才通过原有 plan/route 重新启动狩猎，否则留在安全地图。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
 宿主的单会话白名单补给编排与限制见 [补给工具说明](../tools/BOT_SUPPLY.md)。切勿在活动脚本期间操作商店。
 
 idle 地图绑定 travel 启动前也检查 `supply.conf`：低于配置阈值时保持 idle、放键，限频发布 `supply/low` 和 `travel/wait`；库存不可用或配置非法时发布 `supply/error` 并阻止 travel。恢复后下一次 tick 自动重试；不配置该文件时不增加限制。此检查只影响出发，不改变已经运行的旅行或狩猎撤退逻辑。
