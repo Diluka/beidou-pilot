@@ -20,7 +20,9 @@ struct NativeTickInput {
     bool itemResult = false;
 
     static bool SameIntent(const MapleControl::Action& left, const MapleControl::Action& right) {
-        return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId;
+        return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
+               && left.equipmentReference == right.equipmentReference
+               && left.equipmentDestination == right.equipmentDestination;
     }
 
     const MapleControl::Action& Intent() const { return intent; }
@@ -59,13 +61,15 @@ struct NativeTickInput {
         const auto previousKind = intent.kind;
         const bool oneShotBoundary =
             request.kind == MapleControl::ActionKind::Revive || request.kind == MapleControl::ActionKind::AutoAp
-            || request.kind == MapleControl::ActionKind::SkillUp
+            || request.kind == MapleControl::ActionKind::SkillUp || request.kind == MapleControl::ActionKind::Equip
             || ((previousKind == MapleControl::ActionKind::Revive || previousKind == MapleControl::ActionKind::AutoAp
-                 || previousKind == MapleControl::ActionKind::SkillUp)
+                 || previousKind == MapleControl::ActionKind::SkillUp
+                 || previousKind == MapleControl::ActionKind::Equip)
                 && request.kind == MapleControl::ActionKind::Stop);
         if (SameIntent(intent, request)) {
             // One-shot maintenance actions never transfer ownership across sessions.
-            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp)
+            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
+                 || request.kind == MapleControl::ActionKind::Equip)
                 && intent.sessionId != request.sessionId)
                 return false;
             // Same physical input can transfer between sessions. Only the
@@ -256,9 +260,9 @@ struct NativeTickInput {
 
     MapleControl::ActionResult Result() const {
         auto value = result;
-        const bool oneShot = intent.kind == MapleControl::ActionKind::Revive
-                             || intent.kind == MapleControl::ActionKind::AutoAp
-                             || intent.kind == MapleControl::ActionKind::SkillUp;
+        const bool oneShot =
+            intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
+            || intent.kind == MapleControl::ActionKind::SkillUp || intent.kind == MapleControl::ActionKind::Equip;
         value.dispatched = oneShot ? dispatched
                            : itemResult
                                ? item.Dispatched()

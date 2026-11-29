@@ -14,7 +14,7 @@
 | Lua 脚本执行 | 策略作者运行、观察和取消指定实例中的 tick 脚本 | 会话、档位调度与输入所有权；装载、等待、取消、终态及真实放键 | [script-execution.yaml](script-execution.yaml) |
 | 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、单动作槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
 | 世界交互与交易 | 操作者处理当前 NPC 正文和普通商店买卖 | 对话选择、当前窗口上下文、报价与交易结果核对；打开、推进、需决策时停下、买卖及关闭 | [world-interaction.yaml](world-interaction.yaml) |
-| 角色维护 | 操作者在原版 GUI 中换装、复活并配置快捷键 | 每项变更的前提与结果确认；GUI 专属支持范围，无 AP/SP 自动分配或药品命令 | [character-care.yaml](character-care.yaml) |
+| 角色维护 | 操作者人工维护角色，常驻机器人安全升级装备并分配 AP/SP | 装备实例比较、未来保护、安全换装、复活、快捷键和点数事务的前提与结果确认 | [character-care.yaml](character-care.yaml) |
 
 GUI 是各领域的实现及支持面。Lua 执行管理通用控制生命周期，动作领域决定意图与效果边界；世界交互处理当前正文与交易，角色维护决定特定角色变更的确认方式。
 
@@ -37,7 +37,7 @@ GUI 是各领域的实现及支持面。Lua 执行管理通用控制生命周期
 | 方向与动作意图提交及运动观察 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[shared/scripts/examples](../../shared/scripts/examples/) | 共享 player 与单动作槽；派发、动画与游戏效果分别判断 |
 | 打开 NPC、推进对话、当前引用操作和窗口焦点 | 世界交互；[dialogs.py](../../cli/beidou_pilot/dialogs.py)、[ui.py](../../cli/beidou_pilot/ui.py) | 当前上下文与对话流程；任务、奖励与文本输入的选择由操作者确认 |
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
-| GUI 背包换装、复活与快捷键绑定 | 角色维护；[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | GUI 操作与结果确认；Lua 不提供窗口动作 |
+| 人工换装、常驻装备升级、复活与快捷键绑定 | 角色维护；[equipment.lua](../../bot/lib/equipment.lua)、[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py) | 人工 GUI 操作与常驻窄化原生换装分别确认；未来可用或未知装备默认保护 |
 | tick 动作槽中的技能与用药意图 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 只提交持续输入意图；消耗、恢复与命中由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |

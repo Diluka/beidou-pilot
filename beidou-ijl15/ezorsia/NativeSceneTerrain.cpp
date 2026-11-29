@@ -41,6 +41,15 @@ public:
         return true;
     }
 
+    bool String(std::string& value) const {
+        if (!present || info.type != BEIDOU_IMG_NODE_STRING) return false;
+        std::size_t length = 0;
+        const auto* text = beidou_img_directory_string(owner, info.value_string_id, &length);
+        if (text == nullptr) return false;
+        value.assign(text, length);
+        return true;
+    }
+
     struct Iterator {
         const BeidouImgDirectory* owner;
         std::size_t index;
@@ -94,6 +103,8 @@ MapleControl::Observation BeiDouBridge::ObserveSceneTerrain(const MapleControl::
         return unavailable("hunt_terrain_unavailable", message.data());
     const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(opened,
                                                                                            beidou_img_directory_close);
-    return MapleControl::ReadSceneTerrain(ImgNode(image.get(), 0), state.mapId, source,
-                                          [](const ImgNode& node, std::int64_t& value) { return node.Integer(value); });
+    return MapleControl::ReadSceneTerrain(
+        ImgNode(image.get(), 0), state.mapId, source,
+        [](const ImgNode& node, std::int64_t& value) { return node.Integer(value); },
+        [](const ImgNode& node, std::string& value) { return node.String(value); });
 }

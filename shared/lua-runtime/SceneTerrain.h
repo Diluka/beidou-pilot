@@ -22,8 +22,9 @@ inline bool ReadTerrainIndex(const std::string& name, std::int64_t& value) {
 // actual integer property, never a missing node's default conversion. This
 // keeps the restricted IMG view and the GUI's single-IMG view on one contract.
 // Scene identity/lifetime belongs to the caller, not to static resource data.
-template <class Node, class ReadInteger>
-Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::string& source, ReadInteger readInteger) {
+template <class Node, class ReadInteger, class ReadString>
+Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::string& source, ReadInteger readInteger,
+                             ReadString readString) {
     const auto unavailable = [&](const char* status, const char* error) {
         return Observation{status, Value::Object({{"map_id", mapId}, {"source", source}}), error};
     };
@@ -77,8 +78,22 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
         }
         ropes.Add(std::move(rope));
     }
-    Value data = Value::Object(
-        {{"map_id", mapId}, {"source", source}, {"footholds", std::move(footholds)}, {"ropes", std::move(ropes)}});
+    Value monsterSpawns = Value::Array();
+    for (const auto& entry : map["life"]) {
+        std::string type;
+        if (!readString(entry["type"], type)) return unavailable("unavailable", "hunt_terrain_invalid");
+        if (type != "m") continue;
+        auto spawn = Value::Object();
+        if (!fields(entry, {"x", "y"}, spawn)) return unavailable("unavailable", "hunt_terrain_invalid");
+        std::int64_t foothold = 0;
+        if (readInteger(entry["fh"], foothold)) spawn["foothold"] = foothold;
+        monsterSpawns.Add(std::move(spawn));
+    }
+    Value data = Value::Object({{"map_id", mapId},
+                                {"source", source},
+                                {"footholds", std::move(footholds)},
+                                {"ropes", std::move(ropes)},
+                                {"monster_spawns", std::move(monsterSpawns)}});
     data["navigation"] = SceneNavigationValue(BuildSceneNavigation(footholdData, ropeData));
     return {"ok", std::move(data), {}};
 }

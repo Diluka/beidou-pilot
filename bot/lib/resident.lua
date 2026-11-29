@@ -1,5 +1,6 @@
 local scheduler_module = require("lib.scheduler")
 local sustain = require("lib.sustain")
+local equipment = require("lib.equipment")
 local ap_guard = require("lib.ap_guard")
 local skill_allocator = require("lib.skill_allocator")
 local M = {}
@@ -29,8 +30,22 @@ function M.step(ctx, world)
     result.module = "sustain"
     if stops_lower_priority(result) then return result end
     local last_result = result
+    local equipment_terminal
 
     local config = state.bot and state.bot.config or {}
+    if config.resident_equipment_enabled ~= 0 then
+        result = scheduler_module.run(scheduler, "equipment", now, 1, 0.2, function()
+            return equipment.step(ctx, world)
+        end)
+        result.module = "equipment"
+        if result.block_dynamic then return result end
+        if result.status == "fault" or result.status == "unknown" then
+            equipment_terminal = result
+        else
+            last_result = result
+        end
+    end
+
     if config.resident_ap_enabled ~= 0 then
         result = scheduler_module.run(scheduler, "ap", now, 1, 0.2, function()
             return ap_guard.step(ctx, world)
@@ -49,7 +64,7 @@ function M.step(ctx, world)
         last_result = result
     end
 
-    return last_result
+    return equipment_terminal or last_result
 end
 
 return M

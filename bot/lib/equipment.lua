@@ -1,119 +1,773 @@
--- 装备换装/待卖清单的持久化状态机（配合 lib.memory，客户端观察始终权威）。
--- store.equipment = { equipped = {slot=item_id}, sell_list = { {item_id, slot, source, approved} }, candidates = {item_id} }
+-- 保守装备升级状态机。原生 inventory schema 只在本模块边界读取，内部只消费规范化实例。
 local memory = require("lib.memory")
+local move = require("lib.move")
+local terrain = require("lib.terrain")
 
 local M = {}
 
-local PROTECTED = {
-    [1452051] = true, -- 一转奖励弓：不自动进待卖清单
+local STAT_FIELDS = {
+    "strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp",
+    "weapon_attack", "magic_attack", "weapon_defense", "magic_defense",
+    "accuracy", "avoidability", "hands", "speed", "jump",
 }
+local REQUIREMENT_FIELDS = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
+local RULE_VERSION = 1
 
-local function protected(item_id)
-    return PROTECTED[item_id] == true
+local function disposition(status, reason, block)
+    return {status = status, reason = reason, block_dynamic = block == true}
+end
+
+local function finite_number(value)
+    return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function decimal_string(value)
+    if type(value) ~= "string" or value == "" or value:find("[^0-9]") then return nil end
+    local normalized = value:gsub("^0+", "")
+    return normalized == "" and "0" or normalized
+end
+
+local function decimal_compare(left, right)
+    if #left ~= #right then return #left < #right and -1 or 1 end
+    if left == right then return 0 end
+    return left < right and -1 or 1
+end
+
+local function reference_scope(value)
+    if type(value) ~= "string" then return nil end
+    return value:match("^(eq1|[^|]+|[^|]+|[^|]+|[^|]+)|")
+end
+
+local function dense_singleton(values)
+    if type(values) ~= "table" or #values ~= 1 then return nil end
+    local count = 0
+    for key in pairs(values) do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return nil end
+        count = count + 1
+    end
+    if count ~= 1 or not finite_number(values[1]) or values[1] >= 0 or values[1] % 1 ~= 0 then return nil end
+    return values[1]
+end
+
+local function normalize_item(raw)
+    if type(raw) ~= "table" or raw.inventory_type ~= 1 or not finite_number(raw.item_id)
+        or raw.item_id <= 0 or raw.item_id % 1 ~= 0 or not finite_number(raw.slot) or raw.slot % 1 ~= 0 then
+        return nil
+    end
+    local equipment = raw.equipment
+    local item = {
+        item_id = raw.item_id,
+        slot = raw.slot,
+        raw = raw,
+        schema_complete = type(equipment) == "table",
+    }
+    if type(equipment) ~= "table" then return item end
+    item.object_ref = type(equipment.object_ref) == "string" and equipment.object_ref ~= "" and equipment.object_ref or nil
+    item.reference_scope = reference_scope(item.object_ref)
+    item.fingerprint = type(equipment.instance_fingerprint) == "string"
+        and equipment.instance_fingerprint ~= "" and equipment.instance_fingerprint or nil
+    item.ordinary = equipment.ordinary
+    item.destination_slot = dense_singleton(equipment.body_slots)
+    item.remaining_upgrade_slots = equipment.remaining_upgrade_slots
+    item.upgrade_count = equipment.upgrade_count
+    item.attack_speed = equipment.attack_speed
+    item.expiration = decimal_string(equipment.expiration)
+    item.requirements_known = equipment.requirements_known
+    item.requirements = {}
+    item.stats = {}
+
+    if item.ordinary ~= true or not item.destination_slot or not item.fingerprint or not item.reference_scope
+        or not item.expiration or not finite_number(item.remaining_upgrade_slots) or item.remaining_upgrade_slots < 0
+        or item.remaining_upgrade_slots % 1 ~= 0 or not finite_number(item.upgrade_count)
+        or item.upgrade_count < 0 or item.upgrade_count % 1 ~= 0 then
+        item.schema_complete = false
+    end
+    if item.destination_slot == -11 and (not finite_number(item.attack_speed)
+        or item.attack_speed <= 0 or item.attack_speed % 1 ~= 0) then item.schema_complete = false end
+    for _, field in ipairs(STAT_FIELDS) do
+        local value = equipment[field]
+        if not finite_number(value) then item.schema_complete = false else item.stats[field] = value end
+    end
+    local requirements = equipment.requirements
+    if item.requirements_known ~= true or type(requirements) ~= "table" then
+        item.schema_complete = false
+    else
+        for _, field in ipairs(REQUIREMENT_FIELDS) do
+            local value = requirements[field]
+            if not finite_number(value) or value < 0 or value % 1 ~= 0 then
+                item.schema_complete = false
+            else
+                item.requirements[field] = value
+            end
+        end
+    end
+    return item
+end
+
+-- inventory 顶层完整性在这里一次验证；核心状态机不再直接读取 raw schema。
+function M.normalize_inventory(inventory)
+    if type(inventory) ~= "table" or inventory.status ~= "ok"
+        or inventory.checksums_valid ~= true
+        or type(inventory.unavailable) ~= "table" or #inventory.unavailable ~= 0
+        or type(inventory.items) ~= "table" or type(inventory.equipped) ~= "table" then
+        return nil, "inventory_unavailable"
+    end
+    local snapshot = {items = {}, items_by_slot = {}, equipped = {}, equipped_by_slot = {},
+        by_fingerprint = {}, fingerprint_counts = {}}
+    local function index(item)
+        if not item.fingerprint then return end
+        snapshot.by_fingerprint[item.fingerprint] = item
+        snapshot.fingerprint_counts[item.fingerprint] = (snapshot.fingerprint_counts[item.fingerprint] or 0) + 1
+    end
+    for _, raw in ipairs(inventory.items) do
+        if type(raw) == "table" and raw.inventory_type == 1 then
+            local item = normalize_item(raw)
+            if not item or item.slot <= 0 or snapshot.items_by_slot[item.slot] then
+                return nil, "inventory_unavailable"
+            end
+            snapshot.items[#snapshot.items + 1] = item
+            snapshot.items_by_slot[item.slot] = item
+            index(item)
+        end
+    end
+    for _, raw in ipairs(inventory.equipped) do
+        local item = normalize_item(raw)
+        if not item or item.slot >= 0 or snapshot.equipped_by_slot[item.slot] then
+            return nil, "inventory_unavailable"
+        end
+        snapshot.equipped[#snapshot.equipped + 1] = item
+        snapshot.equipped_by_slot[item.slot] = item
+        index(item)
+    end
+    return snapshot
 end
 
 function M.state(store)
-    if type(store.equipment) ~= "table" then store.equipment = { equipped = {}, sell_list = {}, candidates = {} } end
+    if type(store.equipment) ~= "table" then
+        store.equipment = {schema = 2, sell_list = {}, protected = {}}
+        store.__dirty = true
+    end
     local state = store.equipment
-    state.equipped = state.equipped or {}
-    state.sell_list = state.sell_list or {}
-    state.candidates = state.candidates or {}
+    if state.schema ~= 2 or type(state.sell_list) ~= "table" or type(state.protected) ~= "table"
+        or state.equipped ~= nil or state.candidates ~= nil then store.__dirty = true end
+    state.schema = 2
+    state.sell_list = type(state.sell_list) == "table" and state.sell_list or {}
+    state.protected = type(state.protected) == "table" and state.protected or {}
+    state.equipped, state.candidates = nil, nil -- 清除旧 item_id-only schema。
     return state
 end
 
-local function in_sell_list(state, item_id)
-    for _, entry in ipairs(state.sell_list) do
-        if entry.item_id == item_id then return entry end
-    end
-    return nil
+local function save_store(ctx)
+    local store, path = ctx.state and ctx.state.store, ctx.state and ctx.state.store_path
+    if type(store) ~= "table" or type(path) ~= "string" then return false, "memory_unavailable" end
+    return memory.save(store, path)
 end
 
--- 与客户端观察对账：换装后旧装备自动进待卖清单；清单/候选里不存在的物品自动移除。
-function M.reconcile(store, live)
-    local state = M.state(store)
-    local repairs = {}
-    local live_items = {}
-    for _, item_id in ipairs(live.inventory or {}) do live_items[item_id] = true end
+local function job_mask(job)
+    if not finite_number(job) or job < 0 or job % 1 ~= 0 then return nil end
+    local group = math.floor(job / 100)
+    return ({[1] = 1, [2] = 2, [3] = 4, [4] = 8, [5] = 16})[group]
+end
 
-    -- 1. 已装备变化：旧装备（曾在 equipped 里、现在被替换）→ 待卖清单
-    for slot, live_item in pairs(live.equipped or {}) do
-        local previous = state.equipped[slot]
-        if previous and previous ~= live_item then
-            if not protected(previous) and not in_sell_list(state, previous) then
-                state.sell_list[#state.sell_list + 1] = {
-                    item_id = previous, slot = slot, source = "equipped_change", approved = false,
-                }
-                repairs[#repairs + 1] = { key = "swap", slot = slot, previous = previous, current = live_item }
+local function requirement_state(item, character, snapshot, replacing_slot)
+    if not item.fingerprint then return "unknown", "identity_unknown" end
+    if item.ordinary ~= true then return "unknown", "special_equipment" end
+    if not item.destination_slot then return "unknown", "body_slots_unknown" end
+    if not item.schema_complete or item.requirements_known ~= true then
+        return "unknown", "requirements_or_attributes_unknown"
+    end
+    if type(character) ~= "table" then return "unknown", "character_unknown" end
+    local requirements = item.requirements
+    local required_job = requirements.job
+    if required_job ~= 0 then
+        local mask = job_mask(character.job)
+        if not mask then return "unknown", "job_unknown" end
+        if math.floor(required_job / mask) % 2 ~= 1 then return "incompatible", "job_incompatible" end
+    end
+    if requirements.pop > 0 then
+        local pop = character.pop or character.fame
+        if not finite_number(pop) then return "unknown", "pop_unknown" end
+        if pop < requirements.pop then return "incompatible", "pop_requirement" end
+    end
+
+    local missing = false
+    if not finite_number(character.level) then return "unknown", "level_unknown" end
+    if character.level < requirements.level then missing = true end
+    for _, field in ipairs({"strength", "dexterity", "intelligence", "luck"}) do
+        if not finite_number(character[field]) or type(snapshot) ~= "table" then
+            return "unknown", "attributes_unknown"
+        end
+        local before, after = character[field], character[field]
+        for _, equipped in ipairs(snapshot.equipped) do
+            if equipped.slot >= -19 then
+                if not equipped.schema_complete or not finite_number(equipped.stats[field]) then
+                    return "unknown", "attributes_unknown"
+                end
+                before = before + equipped.stats[field]
+                if equipped.slot ~= replacing_slot then after = after + equipped.stats[field] end
             end
         end
-        if previous ~= live_item then
-            state.equipped[slot] = live_item
-            store.__dirty = true
+        if not finite_number(item.stats[field]) then return "unknown", "attributes_unknown" end
+        after = after + item.stats[field]
+        -- 原生 canWearEquipment 先按当前总属性准入；换装后仍需保持要求，避免旧件或候选自身自举。
+        if before < requirements[field] or after < requirements[field] then missing = true end
+    end
+    return missing and "later" or "now", missing and "future_requirements" or nil
+end
+
+local function weapon_category(item_id)
+    return math.floor(item_id / 10000)
+end
+
+local function strictly_dominates(candidate, current)
+    if not candidate.schema_complete or not current.schema_complete
+        or candidate.destination_slot ~= current.destination_slot then return false end
+    local candidate_category, current_category = weapon_category(candidate.item_id), weapon_category(current.item_id)
+    if candidate.destination_slot == -5 and candidate_category ~= current_category then return false end
+    if candidate.destination_slot == -11 then
+        if candidate_category ~= current_category
+            or not finite_number(candidate.attack_speed) or not finite_number(current.attack_speed)
+            or candidate.attack_speed > current.attack_speed then return false end
+    end
+    local expiration_order = decimal_compare(candidate.expiration, current.expiration)
+    if expiration_order < 0 or candidate.remaining_upgrade_slots < current.remaining_upgrade_slots then return false end
+    local better = expiration_order > 0
+        or candidate.destination_slot == -11 and candidate.attack_speed < current.attack_speed
+    for _, field in ipairs(STAT_FIELDS) do
+        if candidate.stats[field] < current.stats[field] then return false end
+        if candidate.stats[field] > current.stats[field] then better = true end
+    end
+    return better
+end
+
+local function same_entry(left, right)
+    return left and right and left.item_id == right.item_id and left.reason == right.reason
+end
+
+local function sync_persistent(ctx, snapshot, protected)
+    local store = ctx.state and ctx.state.store
+    if type(store) ~= "table" then return false end
+    local state, changed = M.state(store), false
+    for fingerprint in pairs(state.protected) do
+        if not protected[fingerprint] then state.protected[fingerprint], changed = nil, true end
+    end
+    for fingerprint, entry in pairs(protected) do
+        if not same_entry(state.protected[fingerprint], entry) then
+            state.protected[fingerprint], changed = entry, true
         end
     end
-
-    -- 2. 待卖清单/候选物品已不在背包（卖掉/消耗/离线被处理）→ 移除，保持清单与客户端一致
-    local kept_sell = {}
     for _, entry in ipairs(state.sell_list) do
-        if live_items[entry.item_id] then kept_sell[#kept_sell + 1] = entry
-        else repairs[#repairs + 1] = { key = "sell_list_stale", item_id = entry.item_id } end
+        local count = snapshot.fingerprint_counts[entry.instance_fingerprint] or 0
+        local previous = entry.status
+        local status = count > 0 and "present" or "missing"
+        local ambiguous = entry.ambiguous == true or count > 1 or previous == "missing" and status == "present"
+        if previous ~= status then entry.status, changed = status, true end
+        if entry.ambiguous ~= ambiguous then entry.ambiguous, changed = ambiguous, true end
+        if (status == "missing" or ambiguous) and entry.approved then entry.approved, changed = false, true end
     end
-    if #kept_sell ~= #state.sell_list then state.sell_list = kept_sell; store.__dirty = true end
-
-    local kept_candidates = {}
-    for _, item_id in ipairs(state.candidates) do
-        if live_items[item_id] then kept_candidates[#kept_candidates + 1] = item_id
-        else repairs[#repairs + 1] = { key = "candidate_stale", item_id = item_id } end
+    if changed then store.__dirty = true end
+    if store.__dirty then
+        local saved, reason = save_store(ctx)
+        if not saved then return changed, reason or "memory_save_failed" end
     end
-    if #kept_candidates ~= #state.candidates then state.candidates = kept_candidates; store.__dirty = true end
-
-    state.last_reconcile_now = live.now
-    return repairs
+    return changed
 end
 
--- 人工确认待卖物品（离线重登后仍保留）；返回可交给自动清包的清单。
-function M.approve(store, item_id)
-    local state = M.state(store)
-    local entry = in_sell_list(state, item_id)
-    if not entry then
-        entry = { item_id = item_id, source = "manual", approved = false }
-        state.sell_list[#state.sell_list + 1] = entry
+local function queue_old(state, store, old, new, destination_slot, snapshot)
+    if not old or not old.fingerprint or not strictly_dominates(new, old) or state.protected[old.fingerprint] then
+        return
     end
-    entry.approved = true
+    if type(snapshot) ~= "table" or (snapshot.fingerprint_counts[old.fingerprint] or 0) == 0 then return end
+    for _, entry in ipairs(state.sell_list) do
+        if entry.instance_fingerprint == old.fingerprint then return end
+    end
+    state.sell_list[#state.sell_list + 1] = {
+        item_id = old.item_id,
+        instance_fingerprint = old.fingerprint,
+        last_object_ref = old.object_ref,
+        destination_slot = destination_slot,
+        source = "dominated_swap",
+        dominator_fingerprint = new.fingerprint,
+        rule_version = RULE_VERSION,
+        approved = false,
+        -- Ordinary equipment has serial=0, so the content fingerprint is not a
+        -- stable physical-instance identifier. Phase 1 never auto-approves it.
+        ambiguous = true,
+        status = "present",
+    }
     store.__dirty = true
-    return true
 end
 
-function M.add_candidate(store, item_id)
+function M.approve(store, instance_fingerprint)
     local state = M.state(store)
-    if protected(item_id) or in_sell_list(state, item_id) then return false end
-    for _, existing in ipairs(state.candidates) do
-        if existing == item_id then return false end
+    for _, entry in ipairs(state.sell_list) do
+        if entry.instance_fingerprint == instance_fingerprint then
+            if entry.ambiguous then return false, "instance_ambiguous" end
+            entry.approved, store.__dirty = true, true
+            return true
+        end
     end
-    state.candidates[#state.candidates + 1] = item_id
-    store.__dirty = true
-    return true
+    return false
 end
 
 function M.approved_items(store)
-    local state = M.state(store)
     local result = {}
-    for _, entry in ipairs(state.sell_list) do
-        if entry.approved then result[#result + 1] = entry.item_id end
+    for _, entry in ipairs(M.state(store).sell_list) do
+        if entry.approved and not entry.ambiguous and entry.status == "present" then result[#result + 1] = entry end
     end
     return result
 end
 
-function M.mark_sold(store, item_id)
-    local state = M.state(store)
-    local kept = {}
-    local removed = false
+function M.mark_sold(store, instance_fingerprint)
+    local state, kept, removed = M.state(store), {}, false
     for _, entry in ipairs(state.sell_list) do
-        if entry.item_id == item_id then removed = true
-        else kept[#kept + 1] = entry end
+        if entry.instance_fingerprint == instance_fingerprint then
+            if entry.ambiguous then return false, "instance_ambiguous" end
+            removed = true
+        else
+            kept[#kept + 1] = entry
+        end
     end
-    if removed then state.sell_list = kept; store.__dirty = true end
+    if removed then state.sell_list, store.__dirty = kept, true end
     return removed
+end
+
+local function height_at(platform, x)
+    x = math.max(platform.left, math.min(platform.right, x))
+    for index = 1, #platform.segments, 4 do
+        local left, right, y1, y2 = platform.segments[index], platform.segments[index + 1],
+            platform.segments[index + 2], platform.segments[index + 3]
+        if x <= right then
+            if right == left then return y1 end
+            return y1 + (x - left) / (right - left) * (y2 - y1)
+        end
+    end
+end
+
+local function drops_to(source, target, model)
+    local overlap_left, overlap_right = math.max(source.left, target.left), math.min(source.right, target.right)
+    if overlap_right >= overlap_left then
+        local samples = {[overlap_left] = true, [overlap_right] = true}
+        for _, platform in ipairs({source, target}) do
+            for index = 1, #platform.segments, 4 do
+                local left, right = platform.segments[index], platform.segments[index + 1]
+                if left >= overlap_left and left <= overlap_right then samples[left] = true end
+                if right >= overlap_left and right <= overlap_right then samples[right] = true end
+            end
+        end
+        for x in pairs(samples) do
+            local source_y, target_y = height_at(source, x), height_at(target, x)
+            if not source_y or not target_y then return true end
+            if source_y - target_y < -model.drop_min then return true end
+        end
+        return false
+    end
+    local gap, source_x, target_x
+    if source.right < target.left then
+        gap, source_x, target_x = target.left - source.right, source.right - 8, target.left + 8
+    else
+        gap, source_x, target_x = source.left - target.right, source.left + 8, target.right - 8
+    end
+    if gap > model.drop_max then return false end
+    local source_y, target_y = height_at(source, source_x), height_at(target, target_x)
+    return not source_y or not target_y or source_y - target_y < -model.drop_min
+end
+
+local function graph_for(runtime, ctx, world)
+    local scene = ctx.scene
+    local terrain_scene = scene and scene.terrain
+    if not terrain_scene or terrain_scene.status ~= "available" or type(terrain_scene.navigation) ~= "table"
+        or type(terrain_scene.monster_spawns) ~= "table" then return nil, nil, "safe_model_unavailable" end
+    if runtime.graph_generation ~= world.scene_generation then
+        runtime.graph, runtime.graph_generation = nil, world.scene_generation
+    end
+    if not runtime.graph then
+        local graph, reason = terrain.build(terrain_scene.navigation)
+        if not graph then return nil, nil, reason or "safe_model_unavailable" end
+        runtime.graph = graph
+    end
+    return runtime.graph, terrain_scene.monster_spawns
+end
+
+local function safe_platforms(graph, static_spawns, world)
+    local sources = {}
+    local function add_spawn(spawn)
+        if type(spawn) ~= "table" or not finite_number(spawn.x) or not finite_number(spawn.y) then return false end
+        local platform = terrain.platform_at(graph, spawn.x, spawn.y, graph.model.stand_height)
+        if not platform then return false end
+        sources[platform] = true
+        return true
+    end
+    for _, spawn in ipairs(static_spawns) do if not add_spawn(spawn) then return nil end end
+    for _, mob in ipairs(world.mobs or {}) do
+        if mob.active ~= false and not add_spawn(mob) then return nil end
+    end
+    local adjacency = {}
+    for from, source in ipairs(graph.platforms) do
+        adjacency[from] = {}
+        for to, target in ipairs(graph.platforms) do
+            if from ~= to and drops_to(source, target, graph.model) then adjacency[from][#adjacency[from] + 1] = to end
+        end
+    end
+    local reachable, queue = {}, {}
+    for platform in pairs(sources) do reachable[platform], queue[#queue + 1] = true, platform end
+    local cursor = 1
+    while cursor <= #queue do
+        local platform = queue[cursor]
+        cursor = cursor + 1
+        for _, target in ipairs(adjacency[platform]) do
+            if not reachable[target] then reachable[target], queue[#queue + 1] = true, target end
+        end
+    end
+    local safe = {}
+    for index in ipairs(graph.platforms) do if not reachable[index] then safe[index] = true end end
+    return safe
+end
+
+local function safe_proof(runtime, ctx, world)
+    local character = world.character
+    local terrain_scene = ctx.scene and ctx.scene.terrain
+    if not terrain_scene or type(terrain_scene.monster_spawns) ~= "table" then
+        return false, "safe_model_unavailable"
+    end
+    if #terrain_scene.monster_spawns > 0 or #(world.mobs or {}) > 0 then
+        local config = ctx.state and ctx.state.bot and ctx.state.bot.config or {}
+        local text = tostring(config.resident_equipment_safe_maps or ""):match("^%s*(.-)%s*$")
+        local valid = text == "" or not text:find("[^%d,%s]")
+            and not text:match("^,") and not text:match(",$") and not text:match(",%s*,")
+        local allowed = false
+        if valid then
+            for token in text:gmatch("[^,]+") do
+                token = token:match("^%s*(.-)%s*$")
+                local map_id = token:match("^%d+$") and tonumber(token)
+                if not map_id or map_id <= 0 then valid = false; break end
+                if map_id == world.map_id then allowed = true end
+            end
+        end
+        if not valid or not allowed then return false, "field_map_unverified" end
+    end
+    if character.on_rope == true then
+        for _, mob in ipairs(world.mobs or {}) do
+            if mob.active ~= false and finite_number(mob.x) and finite_number(mob.y) then
+                local dx, dy = mob.x - character.x, mob.y - character.y
+                if dx * dx + dy * dy <= 200 * 200 then return false, "rope_monster_nearby" end
+            end
+        end
+        return true, "rope"
+    end
+    if character.on_ground ~= true then return false, "character_not_grounded" end
+    local graph, static_spawns, reason = graph_for(runtime, ctx, world)
+    if not graph then return false, reason end
+    if #static_spawns == 0 and #(world.mobs or {}) == 0 then return true, "town", graph end
+    local safe = safe_platforms(graph, static_spawns, world)
+    if not safe then return false, "safe_model_incomplete", graph end
+    local platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    if not platform then return false, "safe_anchor_unavailable", graph, safe end
+    return safe[platform] == true, "platform:" .. tostring(platform), graph, safe, platform
+end
+
+local function path_to_safe(graph, safe, from, ctx)
+    if not graph or not safe or not from then return nil end
+    local movement = ctx.game and ctx.game.character and ctx.game.character.movement
+    local model = type(movement) == "table" and (type(movement.model) == "table" and movement.model or movement) or nil
+    local speed = model and model.max_speed
+    local jump = model and model.max_jump_height
+    if not finite_number(speed) or speed <= 0 or not finite_number(jump) or jump <= 0 then return nil end
+    local character = ctx.game.character
+    local best
+    for target in pairs(safe) do
+        if target ~= from then
+            local edges = terrain.plan(graph, from, target, {speed = speed, max_jump_height = jump})
+            if edges then
+                local platform = graph.platforms[target]
+                local distance = math.abs((platform.left + platform.right) / 2 - character.x)
+                if not best or #edges < #best.edges or (#edges == #best.edges and distance < best.distance) then
+                    best = {target = target, edges = edges, distance = distance}
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function release_owned_input(ctx, runtime)
+    local player = ctx.game and ctx.game.player
+    if player then
+        if type(player.move) == "function" then player.move(nil) end
+        if type(player.skill) == "function" then player.skill(nil) end
+    end
+    runtime.mover = nil
+end
+
+local function stable(runtime, key, character)
+    local anchor = runtime.stable
+    if not anchor or anchor.key ~= key or math.abs(character.x - anchor.x) > 2 or math.abs(character.y - anchor.y) > 2 then
+        runtime.stable = {key = key, x = character.x, y = character.y, count = 1}
+        return false
+    end
+    anchor.count = anchor.count + 1
+    anchor.x, anchor.y = character.x, character.y
+    return anchor.count >= 2
+end
+
+local SAFE_EMPTY_CATEGORIES = {
+    [100] = true, [101] = true, [102] = true, [103] = true, [104] = true,
+    [106] = true, [107] = true, [108] = true, [110] = true,
+}
+
+local function useful_empty_slot_item(item)
+    if not SAFE_EMPTY_CATEGORIES[weapon_category(item.item_id)] then return false end
+    local better = false
+    for _, field in ipairs(STAT_FIELDS) do
+        if item.stats[field] < 0 then return false end
+        if item.stats[field] > 0 then better = true end
+    end
+    return better
+end
+
+local function select_candidate(snapshot, character)
+    local protected, selected = {}, nil
+    for _, item in ipairs(snapshot.items) do
+        if item.fingerprint then
+            local state, reason = requirement_state(item, character, snapshot, item.destination_slot)
+            if state ~= "now" then protected[item.fingerprint] = {item_id = item.item_id, reason = reason} end
+            if state == "now" and item.object_ref then
+                local current = snapshot.equipped_by_slot[item.destination_slot]
+                local current_state, current_reason = "now", nil
+                if current then
+                    current_state, current_reason = requirement_state(current, character, snapshot, current.slot)
+                    if current_state ~= "now" and current.fingerprint then
+                        protected[current.fingerprint] = {item_id = current.item_id, reason = current_reason}
+                    end
+                end
+                local overall_equipped = snapshot.equipped_by_slot[-5]
+                local linked_safe = item.destination_slot ~= -6 or not overall_equipped
+                    or weapon_category(overall_equipped.item_id) ~= 105
+                local upgrade = linked_safe and (current and current_state == "now" and strictly_dominates(item, current)
+                    or not current and useful_empty_slot_item(item))
+                if upgrade then
+                    if not selected or strictly_dominates(item, selected.item)
+                        or (not strictly_dominates(selected.item, item) and item.fingerprint < selected.item.fingerprint) then
+                        selected = {item = item, current = current}
+                    end
+                end
+            end
+        end
+    end
+    for _, item in ipairs(snapshot.equipped) do
+        if item.fingerprint then
+            local state, reason = requirement_state(item, character, snapshot, item.slot)
+            if state ~= "now" then protected[item.fingerprint] = {item_id = item.item_id, reason = reason} end
+        end
+    end
+    return selected, protected
+end
+
+local function confirm_pending(ctx, runtime, snapshot, pending)
+    local equipped = snapshot.equipped_by_slot[pending.destination_slot]
+    local source = snapshot.items_by_slot[pending.source_slot]
+    if not equipped or equipped.fingerprint ~= pending.target.fingerprint
+        or equipped.reference_scope ~= pending.target.reference_scope
+        or source and source.object_ref == pending.target.object_ref then return end
+    local store = ctx.state and ctx.state.store
+    if type(store) ~= "table" then return disposition("fault", "memory_unavailable") end
+    local state = M.state(store)
+    queue_old(state, store, pending.current, equipped, pending.destination_slot, snapshot)
+    local fence = state.fence
+    state.fence = nil
+    store.__dirty = true
+    local saved, reason = save_store(ctx)
+    if not saved then
+        state.fence = fence or pending.fence
+        store.__dirty = true
+        return disposition("fault", reason or "memory_save_failed")
+    end
+    runtime.pending, runtime.unknown, runtime.intent, runtime.stable, runtime.rejected = nil, nil, nil, nil, nil
+    return disposition("idle", "equipment_confirmed")
+end
+
+local function recover_persistent_fence(ctx, snapshot)
+    local store = ctx.state and ctx.state.store
+    if type(store) ~= "table" then return disposition("fault", "memory_unavailable") end
+    local state = M.state(store)
+    local fence = state.fence
+    if fence == nil then return end
+    if type(fence) ~= "table" or type(fence.target_fingerprint) ~= "string"
+        or type(fence.target_reference_scope) ~= "string" or type(fence.source_object_ref) ~= "string"
+        or not finite_number(fence.source_slot) or fence.source_slot <= 0
+        or not finite_number(fence.destination_slot) or fence.destination_slot >= 0 then
+        return disposition("unknown", "equip_fence_invalid")
+    end
+    local equipped = snapshot.equipped_by_slot[fence.destination_slot]
+    local source = snapshot.items_by_slot[fence.source_slot]
+    if equipped and equipped.fingerprint == fence.target_fingerprint
+        and equipped.reference_scope == fence.target_reference_scope
+        and (not source or source.object_ref ~= fence.source_object_ref) then
+        local old = type(fence.current_fingerprint) == "string" and snapshot.by_fingerprint[fence.current_fingerprint]
+            or nil
+        queue_old(state, store, old, equipped, fence.destination_slot, snapshot)
+        state.fence = nil
+        store.__dirty = true
+        local saved, reason = save_store(ctx)
+        if not saved then
+            state.fence = fence
+            store.__dirty = true
+            return disposition("fault", reason or "memory_save_failed")
+        end
+        return disposition("idle", "equipment_confirmed_after_restart")
+    end
+    if fence.status ~= "unknown" then
+        fence.status = "unknown"
+        store.__dirty = true
+        local saved, reason = save_store(ctx)
+        if not saved then return disposition("fault", reason or "memory_save_failed") end
+    end
+    return disposition("unknown", "equip_result_unknown")
+end
+
+function M.step(ctx, world)
+    ctx.state.equipment_runtime = ctx.state.equipment_runtime or {}
+    local runtime = ctx.state.equipment_runtime
+    local now = world.now or 0
+    local snapshot, snapshot_error = M.normalize_inventory(ctx.game and ctx.game.inventory)
+    if not snapshot then
+        if runtime.pending then
+            if now - runtime.pending.requested_at >= 2 then
+                runtime.unknown, runtime.pending = runtime.pending, nil
+                return disposition("unknown", "equip_result_unknown")
+            end
+            return disposition("waiting", "equip_confirmation_pending", true)
+        end
+        if runtime.unknown then return disposition("unknown", "equip_result_unknown") end
+        if runtime.mover then release_owned_input(ctx, runtime) end
+        return disposition("idle", snapshot_error)
+    end
+
+    if runtime.pending then
+        local confirmed = confirm_pending(ctx, runtime, snapshot, runtime.pending)
+        if confirmed then return confirmed end
+        if world.scene_generation ~= runtime.pending.scene_generation or now - runtime.pending.requested_at >= 2 then
+            runtime.unknown, runtime.pending = runtime.pending, nil
+            return disposition("unknown", "equip_result_unknown")
+        end
+        return disposition("waiting", "equip_confirmation_pending", true)
+    end
+    if runtime.unknown then
+        local confirmed = confirm_pending(ctx, runtime, snapshot, runtime.unknown)
+        if confirmed then return confirmed end
+        return disposition("unknown", "equip_result_unknown")
+    end
+    local recovered = recover_persistent_fence(ctx, snapshot)
+    if recovered then return recovered end
+    if world.monsters_known ~= true then
+        if runtime.mover then release_owned_input(ctx, runtime) end
+        runtime.stable = nil
+        return disposition("idle", "monsters_unavailable")
+    end
+
+    local character = world.character
+    local selected, protected = select_candidate(snapshot, character)
+    local _, persistence_error = sync_persistent(ctx, snapshot, protected)
+    if persistence_error then return disposition("fault", persistence_error) end
+    if not selected then
+        if runtime.mover then release_owned_input(ctx, runtime) end
+        runtime.intent, runtime.stable, runtime.rejected = nil, nil, nil
+        return disposition("idle", "no_strict_upgrade")
+    end
+
+    local intent_key = table.concat({selected.item.fingerprint,
+        selected.current and selected.current.fingerprint or "empty",
+        selected.item.destination_slot, tostring(world.scene_generation)}, "|")
+    if runtime.intent ~= intent_key then
+        if runtime.mover then release_owned_input(ctx, runtime) end
+        runtime.intent, runtime.stable, runtime.rejected = intent_key, nil, nil
+    end
+    if runtime.rejected == intent_key then return disposition("idle", "equip_rejected") end
+
+    local raw_character = ctx.game and ctx.game.character or {}
+    local combat_active = ctx.state.hunt_action == "combat" or raw_character.attacking == true
+        or character and finite_number(character.hp) and character.hp <= 0
+    if combat_active then
+        if runtime.mover then release_owned_input(ctx, runtime) end
+        runtime.stable = nil
+        return disposition("idle", "combat_active")
+    end
+
+    if runtime.mover then
+        local status, reason = move.step(runtime.mover, ctx, world)
+        if status == "running" then return disposition("claiming", "seeking_safe_platform", true) end
+        runtime.mover = nil
+        runtime.stable = nil
+        if status == "failed" then return disposition("fault", reason or "safe_move_failed") end
+        return disposition("claiming", "safe_arrival_pending", true)
+    end
+
+    if not character or not finite_number(character.x) or not finite_number(character.y) then
+        return disposition("idle", "character_unavailable")
+    end
+    local safe, anchor, graph, safe_set, current = safe_proof(runtime, ctx, world)
+    if not safe then
+        if raw_character.action_idle ~= true then return disposition("idle", "action_busy") end
+        local plan = path_to_safe(graph, safe_set, current, ctx)
+        if not plan then return disposition("idle", anchor or "safe_anchor_unavailable") end
+        local mover = move.new(graph)
+        local ok, reason = mover and move.set_path(mover, plan.edges)
+        if not ok then return disposition("fault", reason or "safe_move_failed") end
+        runtime.mover = mover
+        return disposition("claiming", "seeking_safe_platform", true)
+    end
+
+    if raw_character.action_idle ~= true then
+        runtime.stable = nil
+        return disposition("idle", "action_busy")
+    end
+    if not stable(runtime, anchor, character) then return disposition("claiming", "safe_stabilizing", true) end
+
+    local equip = ctx.game and ctx.game.player and ctx.game.player.equip
+    if type(equip) ~= "function" then return disposition("idle", "equip_unsupported") end
+    local store = ctx.state and ctx.state.store
+    if type(store) ~= "table" then return disposition("fault", "memory_unavailable") end
+    local state = M.state(store)
+    local fence = {
+        status = "admitting",
+        target_fingerprint = selected.item.fingerprint,
+        target_reference_scope = selected.item.reference_scope,
+        source_slot = selected.item.slot,
+        source_object_ref = selected.item.object_ref,
+        current_fingerprint = selected.current and selected.current.fingerprint or nil,
+        destination_slot = selected.item.destination_slot,
+        scene_generation = world.scene_generation,
+        rule_version = RULE_VERSION,
+    }
+    state.fence = fence
+    store.__dirty = true
+    local saved, save_reason = save_store(ctx)
+    if not saved then return disposition("fault", save_reason or "memory_save_failed") end
+
+    local accepted, reason = equip(selected.item.object_ref, selected.item.destination_slot)
+    if not accepted then
+        state.fence = nil
+        store.__dirty = true
+        local cleared, clear_reason = save_store(ctx)
+        if not cleared then
+            state.fence = fence
+            store.__dirty = true
+            return disposition("fault", clear_reason or "memory_save_failed")
+        end
+        runtime.rejected = intent_key
+        return disposition("fault", reason or "equip_rejected")
+    end
+    fence.status = "pending"
+    runtime.pending = {
+        target = selected.item,
+        current = selected.current,
+        source_slot = selected.item.slot,
+        destination_slot = selected.item.destination_slot,
+        scene_generation = world.scene_generation,
+        requested_at = now,
+        fence = fence,
+    }
+    return disposition("claiming", reason or "equip_requested", true)
 end
 
 return M

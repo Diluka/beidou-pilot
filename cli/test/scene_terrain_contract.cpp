@@ -34,6 +34,17 @@ public:
         return {text, length};
     }
 
+    bool String(std::string& value) const {
+        if (!*this) return false;
+        const auto info = Info();
+        if (info.type != BEIDOU_IMG_NODE_STRING) return false;
+        std::size_t length = 0;
+        const auto* text = beidou_img_directory_string(directory, info.value_string_id, &length);
+        if (text == nullptr) return false;
+        value.assign(text, length);
+        return true;
+    }
+
     ImgNode operator[](const char* key) const {
         for (const auto& child : *this)
             if (child.name() == key) return child;
@@ -73,14 +84,16 @@ int main(int argc, char** argv) {
     std::array<char, 1024> error{};
     BeidouImgDirectory* parsed = nullptr;
     assert(beidou_img_file_open(source.c_str(), &parsed, error.data(), error.size()) != 0);
-    terrain =
-        MapleControl::ReadSceneTerrain(ImgNode(parsed, 0), mapId, source, [](const ImgNode& node, std::int64_t& value) {
+    terrain = MapleControl::ReadSceneTerrain(
+        ImgNode(parsed, 0), mapId, source,
+        [](const ImgNode& node, std::int64_t& value) {
             if (!node) return false;
             const auto info = node.Info();
             if (info.type != BEIDOU_IMG_NODE_INTEGER) return false;
             value = info.integer;
             return true;
-        });
+        },
+        [](const ImgNode& node, std::string& value) { return node.String(value); });
     beidou_img_directory_close(parsed);
     std::cout << MapleControl::Value::Object(
                      {{"status", terrain.status},

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "stdafx.h"
 #include "NativeObservation.h"
+#include "NativeEquipment.h"
 #include "NativeMotion.h"
 #include "LoginPageObservation.h"
+#include "../../shared/img/ImgResources.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <iomanip>
+#include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -551,21 +557,155 @@ Value Scene() {
     return output;
 }
 
-Value EquipmentProperties(Address character, Address item, std::uint32_t identifier) {
+struct EquipmentRequirements {
+    bool known = false;
+    bool attackSpeedKnown = false;
+    std::int64_t level = 0, job = 0, strength = 0, dexterity = 0, intelligence = 0, luck = 0, pop = 0;
+    std::int64_t attackSpeed = 0;
+};
+
+EquipmentRequirements StaticEquipmentRequirements(std::uint32_t identifier) {
+    static std::string cachedRoot;
+    static std::map<std::uint32_t, EquipmentRequirements> cache;
+    const auto& dataRoot = EquipmentDataRoot();
+    if (dataRoot != cachedRoot) {
+        cachedRoot = dataRoot;
+        cache.clear();
+    }
+    const auto found = cache.find(identifier);
+    if (found != cache.end()) return found->second;
+    EquipmentRequirements result;
+    if (dataRoot.empty()) return cache.emplace(identifier, result).first->second;
+    const auto character = std::filesystem::u8path(dataRoot) / "Character";
+    std::error_code error;
+    std::ostringstream filename;
+    filename << std::setfill('0') << std::setw(8) << identifier << ".img";
+    std::filesystem::path source;
+    for (const auto& group : std::filesystem::directory_iterator(character, error)) {
+        if (error) break;
+        const auto candidate = group.path() / filename.str();
+        if (group.is_directory() && std::filesystem::is_regular_file(candidate, error)) {
+            source = candidate;
+            break;
+        }
+        error.clear();
+    }
+    if (source.empty()) return cache.emplace(identifier, result).first->second;
+    std::array<char, 4096> message{};
+    BeidouImgDirectory* opened = nullptr;
+    const auto native = source.u8string();
+    if (!beidou_img_file_open(native.c_str(), &opened, message.data(), message.size()))
+        return cache.emplace(identifier, result).first->second;
+    const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(opened,
+                                                                                          beidou_img_directory_close);
+    BeidouImgNodeInfo root{};
+    if (!beidou_img_directory_node(image.get(), 0, &root)) return cache.emplace(identifier, result).first->second;
+    std::size_t infoIndex = 0;
+    bool haveInfo = false;
+    for (std::size_t index = root.children; index < root.children + root.child_count; ++index) {
+        BeidouImgNodeInfo node{};
+        if (!beidou_img_directory_node(image.get(), index, &node)) continue;
+        std::size_t length = 0;
+        const auto* name = beidou_img_directory_string(image.get(), node.name_string_id, &length);
+        if (name != nullptr && std::string(name, length) == "info") {
+            infoIndex = index;
+            haveInfo = true;
+            break;
+        }
+    }
+    if (!haveInfo) return cache.emplace(identifier, result).first->second;
+    BeidouImgNodeInfo info{};
+    if (!beidou_img_directory_node(image.get(), infoIndex, &info))
+        return cache.emplace(identifier, result).first->second;
+    for (std::size_t index = info.children; index < info.children + info.child_count; ++index) {
+        BeidouImgNodeInfo property{};
+        if (!beidou_img_directory_node(image.get(), index, &property))
+            return cache.emplace(identifier, result).first->second;
+        std::size_t length = 0;
+        const auto* name = beidou_img_directory_string(image.get(), property.name_string_id, &length);
+        if (name == nullptr) return cache.emplace(identifier, result).first->second;
+        const std::string key(name, length);
+        std::int64_t* destination = nullptr;
+        if (key == "reqLevel") destination = &result.level;
+        else if (key == "reqJob") destination = &result.job;
+        else if (key == "reqSTR") destination = &result.strength;
+        else if (key == "reqDEX") destination = &result.dexterity;
+        else if (key == "reqINT") destination = &result.intelligence;
+        else if (key == "reqLUK") destination = &result.luck;
+        else if (key == "reqPOP") destination = &result.pop;
+        else if (key == "attackSpeed") {
+            if (property.type != BEIDOU_IMG_NODE_INTEGER)
+                return cache.emplace(identifier, result).first->second;
+            result.attackSpeed = property.integer;
+            result.attackSpeedKnown = true;
+            continue;
+        }
+        if (destination == nullptr) continue;
+        if (property.type != BEIDOU_IMG_NODE_INTEGER)
+            return cache.emplace(identifier, result).first->second;
+        *destination = property.integer;
+    }
+    result.known = true;
+    return cache.emplace(identifier, result).first->second;
+}
+
+Value EquipmentProperties(Address character, Address item, std::uint32_t identifier, std::uint32_t inventoryType,
+                          std::int32_t slot) {
     if (identifier == 0 || identifier > 2147483647) throw ReadError("Equipment item identifier is unavailable");
-    // The native equip path 0x4f29f9 uses this serial to select ordinary/cash layers.
-    const bool ordinary = Read<std::uint64_t>(item + 0x18) == 0;
+    BeiDouBridge::NativeEquipment::Instance instance;
+    if (!BeiDouBridge::NativeEquipment::Capture(
+            item, identifier,
+            [](std::uintptr_t address, void* output, std::size_t size) {
+                Copy(address, output, size);
+                return true;
+            },
+            instance))
+        throw ReadError("Equipment instance checksum is unavailable");
+    const auto fingerprint = BeiDouBridge::NativeEquipment::Fingerprint(instance);
     const auto gender = Read<unsigned char>(character + 0x11);
     if (gender > 1) throw ReadError("Equipment character gender is unavailable");
     auto slots = Value::Array();
-    if (ordinary) {
+    if (instance.Ordinary()) {
         // Original equip/drop paths (0x4f1a6f, 0x4f1b43) use this pure
         // item/body/gender predicate before the normal native equip workflow.
         const auto accepts = reinterpret_cast<int(__cdecl*)(int, int, int)>(0x00460358);
-        for (int body = 1; body <= 51; ++body) if (accepts(identifier, body, gender)) slots.Add(-body);
+        for (int body = 1; body <= 51; ++body)
+            if (accepts(identifier, body, gender)) slots.Add(-body);
     }
-    const auto reference = EquipmentReference(item, Read<std::uint32_t>(character));
-    return Value::Object({{"object_ref", reference.empty() ? Value() : Value(reference)}, {"ordinary", ordinary}, {"body_slots", slots}});
+    const auto requirements = StaticEquipmentRequirements(identifier);
+    auto requirementValue = Value::Object({{"level", requirements.level},
+                                           {"job", requirements.job},
+                                           {"strength", requirements.strength},
+                                           {"dexterity", requirements.dexterity},
+                                           {"intelligence", requirements.intelligence},
+                                           {"luck", requirements.luck},
+                                           {"pop", requirements.pop}});
+    const auto reference = EquipmentReference(item, Read<std::uint32_t>(character), inventoryType, slot, fingerprint);
+    return Value::Object({{"object_ref", reference.empty() ? Value() : Value(reference)},
+                          {"ordinary", instance.Ordinary()},
+                          {"body_slots", slots},
+                          {"remaining_upgrade_slots", instance.remainingUpgradeSlots},
+                          {"upgrade_count", instance.upgradeCount},
+                          {"strength", instance.strength},
+                          {"dexterity", instance.dexterity},
+                          {"intelligence", instance.intelligence},
+                          {"luck", instance.luck},
+                          {"max_hp", instance.maxHp},
+                          {"max_mp", instance.maxMp},
+                          {"weapon_attack", instance.weaponAttack},
+                          {"magic_attack", instance.magicAttack},
+                          {"weapon_defense", instance.weaponDefense},
+                          {"magic_defense", instance.magicDefense},
+                          {"accuracy", instance.accuracy},
+                          {"avoidability", instance.avoidability},
+                          {"hands", instance.hands},
+                          {"speed", instance.speed},
+                          {"jump", instance.jump},
+                          {"attack_speed", requirements.attackSpeedKnown ? Value(requirements.attackSpeed) : Value()},
+                          {"expiration", std::to_string(instance.expiration)},
+                          {"instance_fingerprint", fingerprint},
+                          {"requirements_known", requirements.known},
+                          {"requirements", requirements.known ? requirementValue : Value::Object()}});
 }
 
 Value Inventory() {
@@ -591,7 +731,10 @@ Value Inventory() {
             const auto identifier = SecureValue(item + 0x0C);
             if (Read<Address>(pointer) != item) throw ReadError("An equipped slot reference changed during observation.");
             auto entry = Value::Object({{"inventory_type", 1}, {"slot", slot}, {"item_id", identifier}, {"quantity", 1}});
-            if (slot >= -19) entry["equipment"] = EquipmentProperties(character, item, identifier);
+            if (slot >= -19) entry["equipment"] = EquipmentProperties(character, item, identifier, 1, slot);
+            if (Read<Address>(pointer) != item || Read<Address>(item) != 0x00AF310C
+                || SecureValue(item + 0x0C) != identifier)
+                throw ReadError("An equipped item changed during instance observation.");
             output["equipped"].Add(std::move(entry));
         }
         catch (const ReadError& error) {
@@ -626,7 +769,11 @@ Value Inventory() {
                 else if (table == 0x00AF318C) quantity = StackQuantity(item + 0x28);
                 auto entry = Value::Object({{"inventory_type", type}, {"slot", slot},
                     {"item_id", identifier}, {"quantity", quantity}});
-                if (type == 1 && table == 0x00AF310C) entry["equipment"] = EquipmentProperties(character, item, identifier);
+                if (type == 1 && table == 0x00AF310C)
+                    entry["equipment"] = EquipmentProperties(character, item, identifier, type, slot);
+                if (Read<Address>(array + slot * 8 + 4) != item || Read<Address>(item) != table
+                    || SecureValue(item + 0x0C) != identifier)
+                    throw ReadError("An inventory item changed during instance observation.");
                 current.push_back(std::move(entry));
             }
             catch (const ReadError& error) {

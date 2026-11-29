@@ -63,13 +63,17 @@ const char* ActionName(const Action& action) {
         return "auto_ap";
     case ActionKind::SkillUp:
         return "skill_up";
+    case ActionKind::Equip:
+        return "equip";
     default:
         return "stop";
     }
 }
 
 bool SameAction(const Action& left, const Action& right) {
-    return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId;
+    return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
+           && left.equipmentReference == right.equipmentReference
+           && left.equipmentDestination == right.equipmentDestination;
 }
 
 void PushValue(lua_State* lua, const Value& value) {
@@ -524,7 +528,7 @@ struct TickRuntime::Impl {
             if (id < 1 || id > 2147483647) return luaL_error(lua, "action id must be between 1 and 2147483647");
         }
         auto& runtime = session.runtime;
-        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp;
+        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp || kind == ActionKind::Equip;
         if (exclusive
             && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
                 || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
@@ -568,6 +572,34 @@ struct TickRuntime::Impl {
 
     static int SkillUp(lua_State* lua) { return Submit(lua, ActionKind::SkillUp); }
 
+    static int Equip(lua_State* lua) {
+        auto& session = Invocation(lua);
+        if (lua_gettop(lua) != 2) return luaL_error(lua, "equip accepts object_ref and destination_slot");
+        std::size_t length = 0;
+        const auto* reference = luaL_checklstring(lua, 1, &length);
+        if (length == 0 || length > 512 || std::strlen(reference) != length)
+            return luaL_error(lua, "equipment object_ref must be a non-empty opaque string");
+        if (!lua_isinteger(lua, 2)) return luaL_error(lua, "equipment destination_slot must be an integer");
+        const auto destination = lua_tointeger(lua, 2);
+        if (destination > -1 || destination < -51)
+            return luaL_error(lua, "equipment destination_slot must be between -51 and -1");
+        auto& runtime = session.runtime;
+        if ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
+            || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
+                && runtime.draft.actionOwner != &session))
+            return Reply(lua, false, "input_busy");
+        if (!runtime.adapter.Supports(ActionKind::Equip)) return Reply(lua, false, "unsupported");
+        Action requested;
+        requested.kind = ActionKind::Equip;
+        requested.sessionId = session.id;
+        requested.equipmentReference.assign(reference, length);
+        requested.equipmentDestination = static_cast<std::int32_t>(destination);
+        runtime.draft.actionSet = true;
+        runtime.draft.action = std::move(requested);
+        runtime.draft.actionOwner = &session;
+        return Reply(lua, true);
+    }
+
     static int Stop(lua_State* lua) {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 0) return luaL_error(lua, "stop accepts no arguments");
@@ -588,7 +620,7 @@ struct TickRuntime::Impl {
         Value keys = Value::Array();
         for (const auto& key : held) keys.Add(key);
         if (inputActive && input.kind != ActionKind::Revive && input.kind != ActionKind::AutoAp
-            && input.kind != ActionKind::SkillUp)
+            && input.kind != ActionKind::SkillUp && input.kind != ActionKind::Equip)
             keys.Add(ActionName(input));
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
         const bool nativeBusy = active != nullptr || idle == Fact::False;
@@ -890,10 +922,11 @@ struct TickRuntime::Impl {
         // Standard libraries are provided as-is; the runtime owns scheduling, budgets
         // and native I/O only, with no capability trimming for its own scripts.
         luaL_openlibs(lua);
-        static const luaL_Reg player[]{{"move", Move},     {"jump", Jump},           {"attack", Attack},
-                                       {"skill", Skill},   {"use_item", UseItem},    {"pickup", Pickup},
-                                       {"revive", Revive}, {"auto_ap", AutoAp},      {"skill_up", SkillUp},
-                                       {"stop", Stop},     {"status", PlayerStatus}, {nullptr, nullptr}};
+        static const luaL_Reg player[]{{"move", Move},     {"jump", Jump},        {"attack", Attack},
+                                       {"skill", Skill},   {"use_item", UseItem}, {"pickup", Pickup},
+                                       {"revive", Revive}, {"auto_ap", AutoAp},   {"skill_up", SkillUp},
+                                       {"equip", Equip},   {"stop", Stop},        {"status", PlayerStatus},
+                                       {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         luaL_newlib(lua, player);
         Protect(lua);

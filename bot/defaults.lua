@@ -17,6 +17,8 @@ return {
     pot_mp = 30,
     loot_radius = 150,
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
+    resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
+    resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护
     resident_sp_enabled = 1, -- 1: 按 skill_template 逐点分配 SP
     skill_template = "auto", -- auto 或 hero/paladin/...；400/500 一转必须显式选择

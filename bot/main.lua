@@ -57,12 +57,17 @@ local function main(context)
             memory.metrics = nil -- a partially mutated accumulator is not safe to reuse
         elseif result == false and (method ~= "observe" or reason == "invalid_time") then metrics_error(reason) end
     end
-    if (bot.config or defaults).memory_enabled and not memory.store then
-        memory.store = memory_module.load(memory.bot_root .. "/memory.lua", now)
-        memory.store_path = memory.bot_root .. "/memory.lua"
+    local persistence_config = bot.config or defaults
+    local memory_reconcile_enabled = persistence_config.memory_enabled ~= nil
+        and persistence_config.memory_enabled ~= 0
+    local persistence_enabled = memory_reconcile_enabled or persistence_config.resident_equipment_enabled ~= 0
+    if persistence_enabled and not memory.store then
+        local store_root = memory.bot_root or "/work/bot"
+        memory.store = memory_module.load(store_root .. "/memory.lua", now)
+        memory.store_path = store_root .. "/memory.lua"
     end
     local world, observe_error = world_module.observe(context)
-    if (bot.config or defaults).memory_enabled and world and world.ready and world.character then
+    if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
         local live = {
             mode = bot.mode, map_id = world.map_id, level = world.character.level,
@@ -179,6 +184,20 @@ local function main(context)
             io_module.event(context, "resident/" .. bot.resident.status, bot.resident)
             memory.force_publish = true
         end
+    end
+    local equipment_takeover = resident_result.module == "equipment" and resident_result.block_dynamic
+    if equipment_takeover and not memory.equipment_takeover_active then
+        abort_sweep()
+        if memory.mover then move.stop(memory.mover); memory.mover = nil end
+        if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
+        context.game.player.move(nil)
+        context.game.player.skill(nil)
+        memory.path_target, memory.navigation, memory.follow_rope_exit = nil, nil, nil
+        memory.hunt_action, memory.hunt_drop, memory.hunt_patrol, memory.hunt_idle = nil, nil, nil, nil
+        memory.travel_failed, memory.follow_crossmap_defer = nil, nil
+        memory.equipment_takeover_active = true
+    elseif not equipment_takeover then
+        memory.equipment_takeover_active = nil
     end
     if resident_result.block_dynamic then
         metric_call("target", nil)

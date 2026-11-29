@@ -140,7 +140,22 @@ class SceneTerrainContract(unittest.TestCase):
             self.assertIsNone(result["error"])
             self.assertEqual(FOOTHOLDS, result["data"]["footholds"])
             self.assertEqual([ROPE], result["data"]["ropes"])
+            self.assertEqual([], result["data"]["monster_spawns"])
             self.assertNotIn("terrain", result["data"])
+
+    def test_monster_life_records_publish_static_spawn_coordinates(self) -> None:
+        properties = map_properties()
+        properties["life"] = {
+            "0": {"type": "m", "x": -20, "y": 335, "fh": 5},
+            "1": {"type": "n", "x": 10, "y": 335, "fh": 5},
+            "2": {"type": "m", "x": 200, "y": 290},
+        }
+        for result in self.query(properties):
+            self.assertEqual("ok", result["status"])
+            self.assertEqual(
+                [{"x": -20, "y": 335, "foothold": 5}, {"x": 200, "y": 290}],
+                result["data"]["monster_spawns"],
+            )
 
     def test_navigation_uses_foothold_links_for_walls_and_cliff_edges(self) -> None:
         # get_wall follows prev/next (and their neighbours), not arbitrary
