@@ -307,23 +307,48 @@ function M.plan(graph, from_index, to_index, options)
         return finite_number(index) and index % 1 == 0 and index >= 1 and index <= platform_count
     end
     options = type(options) == "table" and options or {}
-    local rope_target, rope_target_node
-    if options.rope_target then
-        local requested = options.rope_target
-        if type(requested) ~= "table" or not finite_number(requested.index) or not finite_number(requested.y) then
-            return nil, "rope_target_invalid"
+    local target_platforms
+    if options.target_platforms ~= nil then
+        if type(options.target_platforms) ~= "table"
+            or options.rope_target ~= nil or options.rope_targets ~= nil then
+            return nil, "invalid_platform"
         end
-        for _, rope in ipairs(graph.ropes or {}) do
-            if rope.index == requested.index and requested.y >= math.min(rope.y1, rope.y2)
-                and requested.y <= math.max(rope.y1, rope.y2) then rope_target = rope; break end
+        target_platforms = {}
+        for index, selected in pairs(options.target_platforms) do
+            if selected and valid_platform(index) then target_platforms[index] = true end
         end
-        if not rope_target then return nil, "rope_target_invalid" end
-        rope_target_node = platform_count + #(graph.rope_nodes or {}) + 1
-        to_index = rope_target_node
+        if next(target_platforms) == nil then return nil, "invalid_platform" end
     end
-    if not valid_platform(from_index) or (not rope_target and not valid_platform(to_index)) then
+    if options.rope_target ~= nil and options.rope_targets ~= nil then return nil, "rope_target_invalid" end
+    local requested_rope_targets = options.rope_target and {options.rope_target} or options.rope_targets
+    local rope_targets, rope_target_by_node
+    if requested_rope_targets ~= nil then
+        if type(requested_rope_targets) ~= "table" then return nil, "rope_target_invalid" end
+        rope_targets, rope_target_by_node = {}, {}
+        local next_node = platform_count + #(graph.rope_nodes or {})
+        for _, requested in ipairs(requested_rope_targets) do
+            if type(requested) ~= "table" or not finite_number(requested.index) or not finite_number(requested.y) then
+                return nil, "rope_target_invalid"
+            end
+            local matched
+            for _, rope in ipairs(graph.ropes or {}) do
+                if rope.index == requested.index and requested.y >= math.min(rope.y1, rope.y2)
+                    and requested.y <= math.max(rope.y1, rope.y2) then matched = rope; break end
+            end
+            if not matched then return nil, "rope_target_invalid" end
+            next_node = next_node + 1
+            local target = {rope = matched, index = matched.index, y = requested.y, node = next_node}
+            rope_targets[#rope_targets + 1] = target
+            rope_target_by_node[next_node] = target
+        end
+        if #rope_targets == 0 then return nil, "rope_target_invalid" end
+        to_index = rope_targets[1].node
+    end
+    if not valid_platform(from_index)
+        or (not rope_targets and not target_platforms and not valid_platform(to_index)) then
         return nil, "invalid_platform"
     end
+    if target_platforms and target_platforms[from_index] then return {}, "same_platform", from_index end
     if from_index == to_index then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
@@ -500,13 +525,15 @@ function M.plan(graph, from_index, to_index, options)
     -- another rope, and left onto a platform.
     local rope_nodes = {}
     for _, entry in ipairs(graph.rope_nodes or {}) do
-        if not (rope_target and entry.rope == rope_target.index and math.abs(entry.y - options.rope_target.y) < 0.001) then
-            rope_nodes[#rope_nodes + 1] = entry
+        local replaced = false
+        for _, target in ipairs(rope_targets or {}) do
+            if entry.rope == target.index and math.abs(entry.y - target.y) < 0.001 then replaced = true; break end
         end
+        if not replaced then rope_nodes[#rope_nodes + 1] = entry end
     end
-    if rope_target then
-        rope_nodes[#rope_nodes + 1] = {node = rope_target_node, rope = rope_target.index, y = options.rope_target.y}
-        platform_x[rope_target_node] = rope_target.x
+    for _, target in ipairs(rope_targets or {}) do
+        rope_nodes[#rope_nodes + 1] = {node = target.node, rope = target.index, y = target.y}
+        platform_x[target.node] = target.rope.x
     end
     local ropes = type(graph.ropes) == "table" and graph.ropes or {}
     local rope_by_index, rope_entries = {}, {}
@@ -528,8 +555,9 @@ function M.plan(graph, from_index, to_index, options)
     local function add_edge(edge)
         -- A portal node must be reached by a confirmed rope climb, not a grab
         -- that can attach at an arbitrary height along the rope.
-        if rope_target and edge.to == rope_target_node and edge.kind ~= "rope_climb" then return end
-        if rope_target and edge.to == rope_target_node then edge.rope_portal = true end
+        local target = rope_target_by_node and rope_target_by_node[edge.to]
+        if target and edge.kind ~= "rope_climb" then return end
+        if target then edge.rope_portal = true end
         if edge_blocked(edge.from, edge.to) then return end
         adjacency[edge.from] = adjacency[edge.from] or {}
         adjacency[edge.from][#adjacency[edge.from] + 1] = edge
@@ -704,6 +732,7 @@ function M.plan(graph, from_index, to_index, options)
     end
     if minimum_cost_per_x == math.huge then minimum_cost_per_x = 0 end
     local function heuristic(index)
+        if target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
         return minimum_cost_per_x * math.abs(platform_x[to_index] - node_x[index])
     end
     local function entry_before(left, right)
@@ -718,9 +747,12 @@ function M.plan(graph, from_index, to_index, options)
     -- Fall back to the full graph only if no such path exists; this avoids a
     -- magic penalty that can be outweighed by map size or walking speed.
     local source_y = height_range(platforms[from_index], platform_x[from_index], platform_x[from_index])
-    local target_y = rope_target and options.rope_target.y
-        or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
-    local prefer_fall = source_y and target_y and target_y > source_y
+    local target_y
+    if not target_platforms and not (rope_targets and #rope_targets > 1) then
+        target_y = rope_targets and rope_targets[1].y
+            or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
+    end
+    local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
     local function search(avoid_descending_rope)
         local distances = {[from_index] = 0}
         local previous = {}
@@ -731,15 +763,16 @@ function M.plan(graph, from_index, to_index, options)
             table.sort(open, entry_before)
             local current = table.remove(open, 1)
             if not closed[current.index] and current.cost == distances[current.index] then
-                if current.index == to_index then
-                    local path, index = {}, to_index
+                local selected_rope = rope_target_by_node and rope_target_by_node[current.index]
+                if current.index == to_index or (target_platforms and target_platforms[current.index]) or selected_rope then
+                    local path, index = {}, current.index
                     while index ~= from_index do
                         local parent = previous[index]
                         table.insert(path, 1, parent.edge)
                         index = parent.from
                     end
                     for _, edge in ipairs(path) do edge.cost = nil end
-                    return path
+                    return path, current.index, selected_rope
                 end
                 closed[current.index] = true
                 for _, edge in ipairs(adjacency[current.index] or {}) do
@@ -767,9 +800,14 @@ function M.plan(graph, from_index, to_index, options)
         end
         return nil
     end
-    local path = prefer_fall and search(true) or nil
-    if not path then path = search(false) end
-    if path then return path end
+    local path, selected, selected_rope
+    if prefer_fall then path, selected, selected_rope = search(true) end
+    if not path then path, selected, selected_rope = search(false) end
+    if path then
+        if target_platforms then return path, nil, selected end
+        if options.rope_targets ~= nil then return path, nil, selected_rope and selected_rope.index end
+        return path
+    end
     return nil, "no_path"
 end
 

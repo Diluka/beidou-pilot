@@ -491,6 +491,54 @@ for _, busy in ipairs({"attacking", "action_idle"}) do
     end
 end
 
+world = make_world()
+world.owner = {present = false}
+world.character.x, world.character.platform = 0, 1
+target = entity(500, 90, 1)
+world.mobs = {target}
+ctx, path_mover = player_context(), mover()
+status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
+assert(status == "failed" and reason == "defense_out_of_range" and #edges == 0,
+    "defensive combat must not approach an out-of-range target")
+
+target = entity(501, 40, 2)
+world.mobs = {target}
+ctx, path_mover = player_context(), mover()
+status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
+assert(status == "failed" and reason == "defense_out_of_range" and #edges == 0,
+    "defensive combat must not pursue across platforms")
+
+target = entity(502, 40, 1)
+world.mobs = {target}
+ctx, path_mover = player_context(), mover()
+ctx.game.world = {facing = "Left"}
+status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
+assert(status == "failed" and reason == "defense_wrong_facing" and calls[1] ~= "move_right",
+    "defensive combat must not use directional movement just to turn")
+assert(combat.select(world, {hunt = true}).object_id == 502,
+    "a temporary idle facing mismatch must not permanently abandon the target for hunt")
+
+ctx, path_mover = player_context(), mover()
+ctx.game.world = {facing = "Right"}
+combat.step(ctx, world, target, path_mover, {defensive = true})
+ctx.tick.time = 0.1
+combat.step(ctx, world, target, path_mover, {defensive = true})
+ctx.game.world.facing, ctx.tick.time = "Left", 0.2
+status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
+assert(status == "failed" and reason == "defense_wrong_facing" and calls[#calls] ~= "move_right",
+    "defensive combat must revalidate observed facing on every tick")
+
+ctx, path_mover = player_context(), mover()
+ctx.game.world = {facing = "Right"}
+combat.step(ctx, world, target, path_mover, {defensive = true})
+ctx.tick.time = 0.1
+combat.step(ctx, world, target, path_mover, {defensive = true})
+edges = {}
+ctx.tick.time = 3.1
+status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
+assert(status == "failed" and reason == "defense_no_progress" and #edges == 0,
+    "defensive combat must not reposition after unconfirmed progress")
+
 movement.set_path, movement.step, movement.stop = original_set_path, original_step, original_stop
 combat_io.event = original_event
 print("combat tests passed")
