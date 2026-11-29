@@ -186,9 +186,12 @@ function M.step(s, context, world)
         end
         s.edge_retry_wait, platform = nil, landed
     end
+    if s.retry_platform then
+        platform = terrain.platform_at(s.graph, c.x, c.y, 20)
+        if platform ~= s.retry_platform then return fail("rope_replan_position_changed") end
+        s.retry_platform = nil
+    end
     platform = platform or terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
-    if s.retry_platform and platform ~= s.retry_platform then return fail("rope_replan_position_changed") end
-    s.retry_platform = nil
     local target = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height)
     if not target then
         local matched
