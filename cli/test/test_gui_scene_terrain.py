@@ -48,6 +48,17 @@ class GuiSceneTerrainContract(unittest.TestCase):
             {
                 "foothold": {"0": {"0": {"17": {"x1": -125, "x2": 490, "y1": 85, "y2": 90, "prev": 0, "next": 18}}}},
                 "ladderRope": {"3": {"x": -24, "y1": 12, "y2": 85, "l": 1}},
+                "portal": {
+                    "12": {
+                        "pn": "hp00",
+                        "x": 1302,
+                        "y": 93,
+                        "pt": 10,
+                        "tm": map_id,
+                        "tn": "hp00_1",
+                        "script": "",
+                    }
+                },
                 **extra,
             },
         )
@@ -80,6 +91,19 @@ class GuiSceneTerrainContract(unittest.TestCase):
             {"id": 17, "x1": -125, "x2": 490, "y1": 85, "y2": 90, "prev": 0, "next": 18}, result["data"]["footholds"][0]
         )
         self.assertEqual({"index": 3, "x": -24, "y1": 12, "y2": 85, "l": 1}, result["data"]["ropes"][0])
+        self.assertEqual(
+            {
+                "index": 12,
+                "name": "hp00",
+                "x": 1302,
+                "y": 93,
+                "type": 10,
+                "target_map_id": 102000000,
+                "target_name": "hp00_1",
+                "script": "",
+            },
+            result["data"]["portals"][0],
+        )
         navigation = result["data"]["navigation"]
         self.assertEqual(1, len(navigation["platforms"]))
         self.assertEqual([], navigation["walls"])
@@ -92,6 +116,24 @@ class GuiSceneTerrainContract(unittest.TestCase):
         self.assertAlmostEqual(85.82113821138212, rope_platforms[1], places=6)
         self.assertEqual([], navigation["candidates"]["walk"])
         self.assertEqual([], navigation["candidates"]["drop"])
+
+    def test_portal_records_keep_order_duplicates_and_missing_fields(self):
+        self.map_file(
+            portal={
+                "7": {"pn": "same", "x": 1, "y": 2, "pt": 2},
+                "bad-index": {"pn": "same", "x": "missing", "y": 4, "pt": "missing"},
+            }
+        )
+        result = self.observe()
+        self.assertEqual("ok", result["status"], result)
+        self.assertEqual(
+            [
+                {"index": 7, "name": "same", "x": 1, "y": 2, "type": 2},
+                {"name": "same", "y": 4, "malformed": True},
+            ],
+            result["data"]["portals"],
+        )
+        self.assertIn("navigation", result["data"])
 
     def test_map_directory_is_used_only_when_map002_directory_is_absent(self):
         selected = self.map_file(directory="Map")
@@ -114,6 +156,7 @@ class GuiSceneTerrainContract(unittest.TestCase):
         for result in (missing, broken):
             self.assertNotIn("footholds", result["data"])
             self.assertNotIn("ropes", result["data"])
+            self.assertNotIn("portals", result["data"])
 
     def test_no_root_or_loading_does_not_guess_working_directory(self):
         self.map_file()

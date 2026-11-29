@@ -1,4 +1,5 @@
 local terrain = require("lib.terrain")
+local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local io_module = require("lib.io")
 local M = {}
@@ -100,6 +101,7 @@ function M.step(s, context, world)
         if context.scene.terrain.status ~= "available" then return retry("terrain_unavailable") end
         local graph, reason = terrain.build(context.scene.terrain.navigation)
         if not graph then return retry(reason or "terrain_unavailable") end
+        shortcut.attach(graph, world.map_id, context.scene.terrain.portals)
         s.graph, s.mover, s.generation = graph, move.new(graph), world.scene_generation
     end
     -- 已规划的跳跃、下落和攀绳途中可能不命中任何平台；继续由移动器完成该边。

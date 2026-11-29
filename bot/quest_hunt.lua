@@ -2,6 +2,7 @@
 -- 平台感知地接近目标怪并普攻；进度从 game.quests 读取，达到 count 后停止。
 package.path = "/work/scripts/bot/?.lua;/work/scripts/bot/?/init.lua;" .. package.path
 local terrain = require("lib.terrain")
+local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local world_mod = require("lib.world")
 
@@ -66,6 +67,7 @@ local function main(context)
     end
     if not s.graph then
         s.graph = assert(terrain.build(context.scene.terrain.navigation))
+        shortcut.attach(s.graph, world.map_id, context.scene.terrain.portals)
         s.mover = move.new(s.graph)
     end
     c.platform = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
