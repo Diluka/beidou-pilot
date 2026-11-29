@@ -362,12 +362,14 @@ local function main(context)
     local scene = context.scene
     local terrain_scene = scene and scene.terrain
     local generation = world.scene_generation
+    local defer_idle_refuge = false
     if memory.follow_rope_exit and (memory.graph_generation ~= generation or bot.mode ~= "follow") then
         context.game.player.move(nil)
         context.game.player.skill(nil)
         memory.follow_rope_exit = nil
     end
     if memory.graph_generation ~= generation then
+        defer_idle_refuge = memory.graph_generation ~= nil
         cancel_idle_combat()
         abort_sweep()
         if memory.mover then move.stop(memory.mover) end
@@ -692,7 +694,10 @@ local function main(context)
     end
 
     if bot.mode == "idle" and terrain_ready then
-        idle.step(context, world, memory.graph, ensure_mover)
+        -- Scene transitions can make graph reconstruction and refuge search land
+        -- in the same tick. Defer only the fresh idle search; command handling
+        -- and stale-route cancellation above still complete immediately.
+        if not defer_idle_refuge then idle.step(context, world, memory.graph, ensure_mover) end
         io_module.publish(context, world, now)
         return
     end

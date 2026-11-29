@@ -247,5 +247,24 @@ assert(
 )
 
 resident_module.step = saved_resident
+ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.graph, ctx.state.graph_generation = graph, 1
+ctx.state.last_poll = nil
+ctx.game.world.scene_generation = 2
+ctx.tick.time, ctx.tick.index = 15, 8
+local idle_before_rebuild = idle_calls
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild and ctx.state.graph_generation == 2,
+    "scene transitions must rebuild terrain without running refuge search in the same tick"
+)
+ctx.state.last_poll = nil
+ctx.tick.time, ctx.tick.index = 16, 9
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild + 1,
+    "idle refuge search must resume on the tick after terrain reconstruction"
+)
+
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game
