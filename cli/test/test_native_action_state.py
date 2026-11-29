@@ -55,5 +55,8 @@ class NativeActionStateContract(unittest.TestCase):
     def test_actual_potion_calls_stay_spaced_across_replace_clear_other_actions_and_cancel(self) -> None:
         self.run_contract("potion-native")
 
+    def test_return_scroll_is_one_shot_and_keeps_session_ownership(self) -> None:
+        self.run_contract("return-scroll")
+
     def test_unstarted_native_attack_and_rejected_skill_recover_without_lua_rewrite(self) -> None:
         self.run_contract("attack-retry")

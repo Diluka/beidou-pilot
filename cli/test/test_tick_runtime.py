@@ -140,6 +140,9 @@ end
     def test_revive_is_dead_only_one_shot_and_does_not_claim_game_effect(self) -> None:
         self.run_contract("revive")
 
+    def test_return_scroll_is_one_shot_and_not_reported_as_held_input(self) -> None:
+        self.run_contract("return-scroll")
+
     def test_busy_and_action_idle_preserve_native_true_false_and_unknown_independent_of_intent(self) -> None:
         self.run_contract("idle-facts")
 

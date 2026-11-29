@@ -191,7 +191,7 @@ public:
         const LONG autoApState = InterlockedCompareExchange(&nativeAutoApReady, 0, 0);
         return kind == MapleControl::ActionKind::Jump || kind == MapleControl::ActionKind::Attack
                || kind == MapleControl::ActionKind::Pickup || kind == MapleControl::ActionKind::UseItem
-               || kind == MapleControl::ActionKind::Revive
+               || kind == MapleControl::ActionKind::ReturnScroll || kind == MapleControl::ActionKind::Revive
                || (kind == MapleControl::ActionKind::AutoAp
                    && tickInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
@@ -1088,9 +1088,18 @@ bool ApplyOwnedKeys(BeiDouBridge::NativeKeyInput& target, const std::vector<unsi
 
 // The native-consumable boundary is shared; the tick adapter owns its own
 // NativeItemUse slot and cancellation/dispatched facts.
-bool RequestNativeItem(std::uint32_t itemId, BeiDouBridge::NativeItemUse& target, std::string& error) {
-    if (itemId / 10000 != 200) {
+bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiDouBridge::NativeItemUse& target,
+                       std::string& error) {
+    if (kind == MapleControl::ActionKind::UseItem && itemId / 10000 != 200) {
         error = "unsupported: ordinary HP/MP potion required";
+        return false;
+    }
+    if (kind == MapleControl::ActionKind::ReturnScroll && itemId != 2030004) {
+        error = "unsupported: verified return scroll required";
+        return false;
+    }
+    if (kind != MapleControl::ActionKind::UseItem && kind != MapleControl::ActionKind::ReturnScroll) {
+        error = "unsupported: consumable action required";
         return false;
     }
     if (!currentState->inventoryKnown) {
@@ -1160,9 +1169,12 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         return false;
     }
     if (BeiDouBridge::NativeTickInput::SameIntent(tickInput.Intent(), request)) {
-        if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp)
+        if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
+             || request.kind == MapleControl::ActionKind::ReturnScroll)
             && tickInput.Intent().sessionId != request.sessionId) {
-            error = request.kind == MapleControl::ActionKind::AutoAp ? "auto_ap_input_busy" : "skill_up_input_busy";
+            error = request.kind == MapleControl::ActionKind::AutoAp    ? "auto_ap_input_busy"
+                    : request.kind == MapleControl::ActionKind::SkillUp ? "skill_up_input_busy"
+                                                                        : "return_scroll_input_busy";
             return false;
         }
         tickInput.SetIntent(request, currentNative.user);
@@ -1249,6 +1261,13 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         error = "state_unavailable_or_dead";
         return false;
     }
+    if (request.kind == MapleControl::ActionKind::ReturnScroll) {
+        if (const auto* reason =
+                BeiDouBridge::NativeTickInput::ReturnScrollBlockReason(previousState, tickInput.movement.Active())) {
+            error = reason;
+            return false;
+        }
+    }
     unsigned int key = 0;
     if (request.kind == MapleControl::ActionKind::Jump) {
         if (!BindingKey(BeiDouBridge::NativeBindingType::Action, 53, key, error)) return false;
@@ -1260,7 +1279,8 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
     // Validate before replacing the existing input. Skill IDs never resolve or
     // mutate hotkeys. Item admission uses a temporary typed request, not native I/O.
     BeiDouBridge::NativeItemUse item;
-    if (request.kind == MapleControl::ActionKind::UseItem && !RequestNativeItem(request.itemId, item, error))
+    if ((request.kind == MapleControl::ActionKind::UseItem || request.kind == MapleControl::ActionKind::ReturnScroll)
+        && !RequestNativeItem(request.kind, request.itemId, item, error))
         return false;
     const auto keys = key == 0 ? std::vector<unsigned int>{} : std::vector<unsigned int>{key};
     BeiDouBridge::NativeKeyInput::Mask desired{};
@@ -1339,7 +1359,7 @@ bool Publish(const MapleControl::State& state) {
         out << ']';
     } else
         out << "null";
-    out << ",\"backend\":\"beidou\",\"capabilities\":{\"move\":true,\"jump\":true,\"attack\":true,\"pickup\":true,\"use_item\":true,\"stop\":true,\"skill\":true,\"events\":true,\"projectiles\":false},\"event_stream_status\":"
+    out << ",\"backend\":\"beidou\",\"capabilities\":{\"move\":true,\"jump\":true,\"attack\":true,\"pickup\":true,\"use_item\":true,\"return_scroll\":true,\"stop\":true,\"skill\":true,\"events\":true,\"projectiles\":false},\"event_stream_status\":"
         << Quote(eventsPublished ? "ok" : "publish_failed") << ",\"inventory\":";
     if (state.inventoryKnown) {
         out << '[';
@@ -1788,11 +1808,20 @@ bool DeliverTickInput() {
             }
         }
     }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::UseItem
+    if (tickInput.DispatchPending()
+        && (intent.kind == MapleControl::ActionKind::UseItem || intent.kind == MapleControl::ActionKind::ReturnScroll)
         && tickInput.ItemDispatchAllowed(now)) {
         const auto request = tickInput.TakeDispatch(now);
         std::string error;
-        if (!RequestNativeItem(request.itemId, tickInput.item, error)) tickInput.result.reason = error;
+        const auto* blocked =
+            request.kind == MapleControl::ActionKind::ReturnScroll
+                ? BeiDouBridge::NativeTickInput::ReturnScrollBlockReason(previousState, tickInput.movement.Active())
+                : nullptr;
+        if (blocked != nullptr) {
+            tickInput.result.reason = blocked;
+        } else if (!RequestNativeItem(request.kind, request.itemId, tickInput.item, error)) {
+            tickInput.result.reason = error;
+        }
     }
     if (tickInput.item.Pending()) {
         std::uint32_t context = 0;
