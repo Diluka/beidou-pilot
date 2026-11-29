@@ -13,6 +13,7 @@ struct Observation {
     MapleControl::MotionVector velocity;
     MapleControl::MovementReference movement;
     MapleControl::Fact onGround = MapleControl::Fact::Unknown;
+    MapleControl::Fact onRope = MapleControl::Fact::Unknown;
     std::vector<std::string> unavailable;
 };
 

@@ -12,6 +12,7 @@ local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
+local equipment = require("lib.equipment")
 local supply = require("lib.supply")
 local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
@@ -60,12 +61,17 @@ local function main(context)
             memory.metrics = nil -- a partially mutated accumulator is not safe to reuse
         elseif result == false and (method ~= "observe" or reason == "invalid_time") then metrics_error(reason) end
     end
-    if (bot.config or defaults).memory_enabled and not memory.store then
-        memory.store = memory_module.load(memory.bot_root .. "/memory.lua", now)
-        memory.store_path = memory.bot_root .. "/memory.lua"
+    local persistence_config = bot.config or defaults
+    local memory_reconcile_enabled = persistence_config.memory_enabled ~= nil
+        and persistence_config.memory_enabled ~= 0
+    local persistence_enabled = memory_reconcile_enabled or persistence_config.resident_equipment_enabled ~= 0
+    if persistence_enabled and not memory.store then
+        local store_root = memory.bot_root or "/work/bot"
+        memory.store = memory_module.load(store_root .. "/memory.lua", now)
+        memory.store_path = store_root .. "/memory.lua"
     end
     local world, observe_error = world_module.observe(context)
-    if (bot.config or defaults).memory_enabled and world and world.ready and world.character then
+    if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
         local live = {
             mode = bot.mode, map_id = world.map_id, level = world.character.level,
@@ -93,9 +99,9 @@ local function main(context)
             loot.step(context, world, {sweep_abort = true, preserve_action = preserve_action}, memory.mover)
         end
     end
-    local function cancel_idle_combat()
+    local function cancel_idle_combat(preserve_action)
         if memory.idle_guard and memory.idle_guard.action == "combat" then
-            combat.step(context, world, nil, memory.mover)
+            combat.step(context, world, nil, memory.mover, {preserve_action = preserve_action == true})
         end
     end
 
@@ -190,7 +196,7 @@ local function main(context)
     end
 
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
-    -- 生存、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
+    -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
     local resident_result = resident.step(context, world)
     bot.resident = {
         module = resident_result.module or "none",
@@ -207,24 +213,52 @@ local function main(context)
             memory.force_publish = true
         end
     end
+    local preserve_resident_action = resident_result.action_owned == true
+    local preserve_resident_movement = resident_result.movement_owned == true
+    if memory.equipment_takeover_active and resident_result.block_dynamic
+        and resident_result.module ~= "equipment" then
+        equipment.interrupt(context)
+        memory.equipment_takeover_active = nil
+    end
+    local equipment_takeover = resident_result.module == "equipment" and resident_result.block_dynamic
+    if equipment_takeover and not memory.equipment_takeover_active then
+        abort_sweep(preserve_resident_action)
+        if memory.mover then
+            if preserve_resident_action then
+                move.stop_preserving_action(memory.mover)
+            else
+                move.stop(memory.mover)
+            end
+            memory.mover = nil
+        end
+        if memory.travel then
+            travel.suspend(memory.travel, context, preserve_resident_action)
+        end
+        memory.path_target, memory.navigation, memory.follow_rope_exit = nil, nil, nil
+        memory.hunt_action, memory.hunt_drop, memory.hunt_patrol, memory.hunt_idle = nil, nil, nil, nil
+        memory.travel_failed, memory.follow_crossmap_defer = nil, nil
+        memory.equipment_takeover_active = true
+    elseif not resident_result.block_dynamic then
+        memory.equipment_takeover_active = nil
+    end
     if resident_result.block_dynamic then
         metric_call("target", nil)
+        -- 动态状态可在 resident 返回后清理，但不能覆盖本 tick 已受理的 resident 输入。
+        if not preserve_resident_movement then context.game.player.move(nil) end
+        if not preserve_resident_action then context.game.player.skill(nil) end
         if memory.travel then
-            context.game.player.move(nil)
             memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
         end
         if bot.mode == "hunt" and memory.hunt_action then
-            abort_sweep(true)
-            context.game.player.move(nil)
+            abort_sweep(preserve_resident_action)
             memory.mover, memory.mover_attempt_generation = nil, nil
             memory.hunt_action, memory.hunt_drop = nil, nil
         elseif bot.mode == "idle" and memory.idle_guard then
-            context.game.player.move(nil)
             local refuge = memory.idle_guard.refuge
             local holding_rope = refuge and refuge.kind == "rope" and memory.mover
                 and memory.mover.on_rope == true and memory.mover.rope_index == refuge.rope
             if not holding_rope then
-                cancel_idle_combat()
+                cancel_idle_combat(preserve_resident_action)
                 memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
             end
         end

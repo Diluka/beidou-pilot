@@ -101,10 +101,10 @@ end
 
 | 属性 | 内容与边界 |
 | --- | --- |
-| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
+| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
-| `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域；任务动态性仍遵循本端来源声明 |
+| `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
 
@@ -115,7 +115,7 @@ buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完�
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：
 
 - `instance_id/character_id/map_id/scene_generation` 表示这份静态场景的身份；每次稳定回调中，地图和代次与 `game.world`、`context.tick.scene_generation` 一致。初始调用方的身份锚点仍先核验，随后不以调用方旧地形作为回退。
-- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；坐标沿用地图原始像素方向，绳梯和门户列表可为空。`portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
+- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；`monster_spawns` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`。坐标沿用地图原始像素方向，各列表可为空。`portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
 - `terrain.navigation` 是本端共享 C++ 在稳定场景读取时从原始地形一次派生的静态导航数据，不占用 Lua 计算时间，并按客户端场景快照跨会话共享；内容只含环境几何和公开的客户端导航模型常量，不含角色属性、边代价或脚本策略：
   - `model`：派生使用的客户端导航模型常量 `stand_height/wall_margin/min_platform_width/jump_rise/drop_min/drop_max/rope_grab`。脚本重建或复核关系时可读取同一组值。
   - `terrain_left/terrain_right`：本图地形左右边界。
@@ -124,7 +124,7 @@ buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完�
   - `ropes[]`：`index/x/y1/y2` 与 `platforms` 相交层。`platforms` 为扁平数组，每 2 个数为平台 `index` 与该平台在绳 x 处的高度；单层也会列出，是否可攀爬由策略按模型常量决定。
   - `candidates`：`walk/step/jumpup/drop` 为每 5 个数 `from,to,x,destination,rise` 的扁平数组，`rope` 为每 6 个数追加 `rope_index`；五个键始终存在，候选数组可以为空。`from/to` 是 `platforms` 的 1 基索引；`x` 为源平台对齐点，`destination` 为目标平台落点。`walk/step` 的 `rise` 为相邻平台边缘高度的源减目标，虽然 `x/destination` 会向平台内部偏移；`jumpup` 取候选 `x/destination` 的高度差（源减目标）；`drop` 为目标落点高度减源开放边缘高度（向下为正）；`rope` 为目标减源高度，负值表示沿绳向上。候选只是几何关系，边成本、禁边、适用筛选与执行由策略维护。
 - `navigation` 仍只包含几何派生关系，不会把 `portals` 自动变成路径边。原始门户记录只能证明静态字段存在，不能证明按上、触碰、脚本、费用、门禁或真实落点语义；调用方必须默认拒绝，只能把经版本化真实证据逐方向核实、且与当前原始记录完整匹配的同图门户加入自己的路径图。当前伴游机器人仅启用文档列出的已验证白名单；一次触发后立即释放输入，以同一地图中的目标平台和落点确认，失败不重复触发。详见 [地图内捷径](MAP_SHORTCUTS.md)。
-- 缺图、坏字段、无法读取等返回 `unavailable`，空自身地形且存在 `info.link` 返回 `unsupported`；`error` 及可用的 `message/details/source` 说明原因。不可用时不带 `footholds/ropes/portals`，不把缺失坐标补零，也不跟链接地图或另一后端拼出地形。有本图完整自身几何时可直接使用，不因额外 `info.link` 拒绝。
+- 缺图、坏字段、无法读取等返回 `unavailable`，空自身地形且存在 `info.link` 返回 `unsupported`；`error` 及可用的 `message/details/source` 说明原因。不可用时不带 `footholds/ropes/monster_spawns/portals`，不把缺失坐标补零，也不跟链接地图或另一后端拼出地形。有本图完整自身几何时可直接使用，不因额外 `info.link` 拒绝。
 - 同一会话可以继续跨图，`context.state` 和已有 `options/route` 不重建。换图沿现有规则暂停回调并清除旧输入；转场立即使当前静态场景不可用，首次稳定到期帧再读取本图。稳定但资料不可用时仍调用 `main`，由策略决定等待或退出；资料结果在当前场景有效期内共享，不逐 tick 重读；`navigation` 与原始几何由客户端场景快照跨会话共享。相同地图ID的新场景代次也重新读取。
 - `scene` 槽及嵌套数据只读，不能由策略替换。旧表引用仍是带旧身份的历史只读快照，不能当成当前图；需要缓存路径等进度时放入 `context.state`，发现代次变化后自行重规划。
 
@@ -154,7 +154,7 @@ end
 
 向量描述本客户端的运动，不承诺服务器权威速度或下一步轨迹。远端玩家位置可能出现追赶跳步；相应区间向量可呈脉冲，不能解释成服务端连续跑速。投射物条目不自动表示碰撞或伤害，也不伪造跨帧稳定ID。已支持的原生飞行集合不代表全部怪物投射物、召唤物或地图危险物，需查看覆盖范围与 `projectiles_complete`；不支持的集合保持未知。掉落物即使 `landed=true` 仍可能悬浮移动，不能据此推断向量为零。
 
-`character.on_ground` 来自本端地面事实，未知时不能靠重复坐标推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
+`character.on_ground` 来自本端地面事实，`character.on_rope` 来自 V17 已校验的绳梯关联，二者未知时都不能靠重复坐标或互相取反推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
 
 `character.physics` 是本角色**同一次原生更新**的整份物理末态，与显示位置、区间均速向量和静止参考分开：
 
@@ -219,19 +219,20 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
+| `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.skill(nil)` | 撤下整个持续动作输入槽，包含此前的跳跃、普攻、技能、用药或拾取；方向保持，不取消或改写已开始的原生动作 |
-| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap` 或 `skill_up` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
+| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |
 
-设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 和 `return_scroll` 必须恰好传一个正int32 ID；`auto_ap` 不接受参数。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须按动作观察同角色的 HP、AP/属性、目标技能等级，或回城卷轴的场景代次与精确目标地图确认实际效果；库存差只作支持证据。
+设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 和 `return_scroll` 必须恰好传一个正int32 ID；`auto_ap` 不接受参数；`equip` 必须传当前 opaque object_ref 和 `-51..-1` 的整数目标槽。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须按动作观察同角色的 HP、AP/属性、目标技能等级、装备源槽与目标槽，或回城卷轴的场景代次与精确目标地图确认实际效果；库存差只作支持证据。
 
 | 状态字段 | 含义 |
 | --- | --- |
 | `moving` | 已提交的方向意图或nil |
-| `input_action`、`input_skill_id/input_item_id` | 当前输入意图；ID只随相应输入提供。`return_scroll`、`revive`、`auto_ap`、`skill_up` 都是一次性请求，不表示按键保持 |
+| `input_action`、`input_skill_id/input_item_id` | 当前输入意图；ID只随相应输入提供。`return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 都是一次性请求，不表示按键保持 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
 | `busy`、`phase` | 原生动作已知忙为true/running，已知闲为false/idle，否则nil/unknown；输入非空不等于busy |
-| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 请求不计入 |
+| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
 `player` 不提供 `input_settled/control_released` 等内部握手字段。`skill(nil)` 或 `input_action=nil` 只表示槽已撤下，不证明所属持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
@@ -247,7 +248,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
-完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话、商店和装备交互仍由 CLI 操作；`auto_ap` 与 `skill_up` 是窄化的原生点数事务，不暴露通用窗口、快捷键或图形操作。
+完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店交互仍由 CLI 操作；`auto_ap`、`skill_up` 与普通唯一槽装备的 `equip` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
 
 回城卷轴调用方必须在提交前完成停手与白名单匹配，并把源场景代次保存到会话状态；以下只展示最小调用边界，生产状态机见 `bot/lib/return_scroll.lua`：
 
@@ -280,6 +281,8 @@ end
 `context.game.player.auto_ap()` 直接调用经整包哈希和入口指纹校验的客户端原版自动分配流程。它不打开属性窗口，不发送 `S` 键，不依赖焦点、坐标或图形点击；Runtime 自动绑定发起时的实例、角色、场景和原生上下文，身份变化时拒绝。原版确认 modal 仍由经布局核验的原生对象处理。请求被派发后，策略必须观察同一角色四项基础属性的非负增量足以覆盖请求前全部 AP；同期升级可以让角色仍保留新 AP。结果不明时不得重试。
 
 `context.game.player.skill_up(skill_id)` 每次只申请1点。原生端复用 CLI `skill-up` 的同一套职业白名单、技能组成员、资源等级、四转 master level、前置、当前 SP、客户端 gate 和分阶累计上限校验；外部 CLI 在活动脚本期间仍保持 `input_busy`，不会与常驻动作槽并发。常驻请求以同角色、同职业、目标技能基础等级恰好增加1作为成功证据；请求期间若升级同时奖励 SP，不要求旧快照满足严格 `SP-1`。未确认请求在原生 fence 中保持防重放，脚本停止或重启也不会自动提交同一点。
+
+`context.game.player.equip(object_ref, destination_slot)` 的 `true` 只表示动作草稿受理；`player.status().dispatched=true` 也只表示原版移动请求已调用一次。策略必须等待新的 `game.inventory`，确认源槽不再持有旧 object_ref，且目标负槽出现相同 `instance_fingerprint`；发送后结果未知时不得重放。非普通装备、过期引用、同场景源槽变化、多兼容槽、目标槽不匹配、角色动作忙或原版背包门禁关闭均 fail closed。
 
 ```lua
 local requested = false

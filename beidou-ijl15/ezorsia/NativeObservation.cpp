@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "stdafx.h"
 #include "NativeObservation.h"
+#include "NativeEquipAction.h"
 #include "../../shared/lua-runtime/WorldMapImage.h"
 
 #include <array>
@@ -10,8 +11,11 @@
 
 namespace NativeObservation {
 namespace {
-std::string equipmentContext;
+std::string equipmentInstance;
+std::string equipmentRun;
+std::string equipmentDataRoot;
 std::uint32_t equipmentCharacter = 0;
+std::uint64_t equipmentScene = 0;
 
 std::uint64_t UnixMs() {
     FILETIME time{};
@@ -21,17 +25,24 @@ std::uint64_t UnixMs() {
 }
 }
 
-void BindEquipmentContext(const std::string& instance, std::uint32_t character, std::uint64_t generation) {
+void BindEquipmentContext(const std::string& instance, const std::string& run, std::uint32_t character,
+                          std::uint64_t generation, const std::string& dataRoot) {
+    equipmentInstance = character == 0 ? "" : instance;
+    equipmentRun = character == 0 ? "" : run;
     equipmentCharacter = character;
-    equipmentContext =
-        character == 0 ? "" : instance + ":" + std::to_string(character) + ":" + std::to_string(generation);
+    equipmentScene = character == 0 ? 0 : generation;
+    equipmentDataRoot = dataRoot;
 }
 
-std::string EquipmentReference(std::uintptr_t item, std::uint32_t character) {
-    if (equipmentContext.empty() || item == 0 || character != equipmentCharacter) return {};
-    std::ostringstream value;
-    value << equipmentContext << ':' << std::hex << item;
-    return value.str();
+const std::string& EquipmentDataRoot() {
+    return equipmentDataRoot;
+}
+
+std::string EquipmentReference(std::uintptr_t item, std::uint32_t character, std::uint32_t inventoryType,
+                               std::int32_t slot, const std::string& fingerprint) {
+    if (equipmentInstance.empty() || equipmentRun.empty() || item == 0 || character != equipmentCharacter) return {};
+    return BeiDouBridge::NativeEquipAction::MakeReference(
+        {equipmentInstance, equipmentRun, character, equipmentScene, inventoryType, slot, fingerprint, item});
 }
 
 void Copy(std::uintptr_t address, void* output, std::size_t size) {

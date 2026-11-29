@@ -29,12 +29,16 @@ local function count_item(ctx, item_id)
 end
 local active_target, active_player, active_mover, active_state
 
-local function release_active()
+local function release_active(preserve_action)
     if active_mover and active_mover.status == "running" then
-        move.stop(active_mover)
+        if preserve_action == true then
+            move.stop_preserving_action(active_mover)
+        else
+            move.stop(active_mover)
+        end
     elseif active_player then
         active_player.move(nil)
-        active_player.skill(nil)
+        if preserve_action ~= true then active_player.skill(nil) end
     end
     if active_state then active_state.combat = nil end
     active_target, active_player, active_mover, active_state = nil, nil, nil, nil
@@ -217,14 +221,18 @@ function M.step(ctx, world, mob, mover, options)
     local defensive = options.defensive == true
     if not player or type(now) ~= "number" or not character
         or type(character.x) ~= "number" or type(character.y) ~= "number" then
-        if player then player.move(nil); player.skill(nil) end
-        release_active()
+        if player then
+            player.move(nil)
+            if options.preserve_action ~= true then player.skill(nil) end
+        end
+        release_active(options.preserve_action)
         if ctx and ctx.state then ctx.state.combat = nil end
         return "failed", "character_unavailable"
     end
     if not mob then
-        release_active()
-        player.move(nil); player.skill(nil)
+        release_active(options.preserve_action)
+        player.move(nil)
+        if options.preserve_action ~= true then player.skill(nil) end
         if ctx.state then ctx.state.combat = nil end
         return "failed", "target_unavailable"
     end

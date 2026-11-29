@@ -116,7 +116,8 @@ void Fixture(bool enhanced = false) {
 void Unavailable(const NativeMotion::Observation& value, const std::string& prefix, const std::string& cause) {
     const auto unknownGroups =
         static_cast<std::size_t>((value.velocity.source == MapleControl::MotionVector::Source::Unknown)
-                                 + (value.onGround == MapleControl::Fact::Unknown) + !value.movement.known);
+                                 + (value.onGround == MapleControl::Fact::Unknown)
+                                 + (value.onRope == MapleControl::Fact::Unknown) + !value.movement.known);
     Check(value.unavailable.size() == unknownGroups, "exactly one diagnostic per unavailable fact group");
     const auto matching = [&](const std::string& reason) { return reason.find(prefix) == 0; };
     Check(std::count_if(value.unavailable.begin(), value.unavailable.end(), matching) == 1,
@@ -129,10 +130,12 @@ void Unknown(const NativeMotion::Observation& value) {
     Check(value.velocity.source == MapleControl::MotionVector::Source::Unknown, "velocity must remain unknown");
     Check(!value.movement.known, "model must remain unknown");
     Check(value.onGround == MapleControl::Fact::Unknown, "grounding must remain unknown");
+    Check(value.onRope == MapleControl::Fact::Unknown, "rope attachment must remain unknown");
     Check(value.velocity.Document().Type() == MapleControl::Value::Kind::Null, "unknown velocity serializes null");
     Check(value.movement.Document().Type() == MapleControl::Value::Kind::Null, "unknown model serializes null");
     Unavailable(value, "native velocity: ", "unavailable");
     Unavailable(value, "native grounding: ", "unavailable");
+    Unavailable(value, "native rope attachment: ", "unavailable");
     Unavailable(value, "native movement reference: ", "unavailable");
 }
 
@@ -146,6 +149,7 @@ void Normal() {
     Near(value.velocity.x, 128.25, "world x velocity is px/s without per-tick conversion");
     Near(value.velocity.y, -360.5, "upward world y velocity is negative");
     Check(value.onGround == MapleControl::Fact::True, "grounding uses the foothold pointer, not vy");
+    Check(value.onRope == MapleControl::Fact::False, "zero ladder association is an explicit non-rope fact");
     Check(value.movement.known && value.movement.model == "v17_normal_continuous_v1", "normal continuous model");
     Check(value.movement.effectiveSpeed == 100 && value.movement.effectiveJump == 100, "effective native attributes");
     Near(value.movement.maxSpeed, 128.5, "base SPEED100 reference");
@@ -173,6 +177,9 @@ void Normal() {
     Near(value.velocity.x, -128.25, "leftward native velocity remains signed");
     Near(value.velocity.y, 0, "authenticated zero velocity is known");
     Check(value.onGround == MapleControl::Fact::False, "zero vy does not invent a foothold");
+    Put(Vector + 0x124, SecureInt(1));
+    value = NativeMotion::Capture(User);
+    Check(value.onRope == MapleControl::Fact::True, "non-zero native ladder association publishes on_rope");
 }
 
 void Missing() {
@@ -220,7 +227,13 @@ void Missing() {
     memory.erase(Vector + 0x50);
     memory.erase(Vector + 0x110);
     memory.erase(0x00BEBFA0);
-    Unknown(NativeMotion::Capture(User));
+    value = NativeMotion::Capture(User);
+    Check(value.velocity.source == MapleControl::MotionVector::Source::Unknown && !value.movement.known
+              && value.onGround == MapleControl::Fact::Unknown && value.onRope == MapleControl::Fact::False,
+          "independent rope fact remains known when velocity, grounding and model reads fail");
+    Unavailable(value, "native velocity: ", "fixture native memory is unavailable");
+    Unavailable(value, "native grounding: ", "fixture native memory is unavailable");
+    Unavailable(value, "native movement reference: ", "unavailable");
 }
 
 void Checksums() {

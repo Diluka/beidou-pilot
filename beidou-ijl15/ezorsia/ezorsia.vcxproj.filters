@@ -36,6 +36,8 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="NativeEquipment.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NativeEquipAction.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeMotion.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeDeath.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeSceneTerrain.h"><Filter>Header Files</Filter></ClInclude>

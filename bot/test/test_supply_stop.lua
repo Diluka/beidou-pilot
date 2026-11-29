@@ -7,7 +7,11 @@ io.open = function(path, mode)
     if path == "/test/plan.conf" then return {read=function() return plan end, close=function() end} end
     return old_open(path, mode)
 end
-sustain.step = function() heals = heals + 1; if potion then return true, "hp_potion" end; return false end
+sustain.step = function()
+    heals = heals + 1
+    if potion then return true, "hp_potion", true end
+    return false
+end
 travel.load_route = function() if route then return {{map=1}}, 2 end end
 travel.new = function() return {} end
 travel.step = function() return travel_result, "blocked" end
@@ -24,7 +28,7 @@ end
 local ctx = {tick = {time=0, script_id="session-1"}, state={bot_root="/test", bot={mode="hunt", config={}}},
     scene={terrain={status="unavailable"}}, game={character={hp=10, max_hp=10, mp=10, max_mp=10},
     world={ready=true, map_id=1, scene_generation=1}, scene={}, inventory={items={}},
-    player={stop=function() stops=stops+1 end, move=function() end}}}
+    player={stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
 ctx.state.bot.player = ctx.game.player
 local file = assert(io.open("bot/main.lua")); local tick = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 assert(tick(ctx) == nil and stops > 0 and heals == 1)

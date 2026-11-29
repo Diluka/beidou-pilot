@@ -12,9 +12,9 @@ function M.step(ctx, world)
     local player = ctx.game.player
     if character.hp == 0 then
         if not memory.revive_at then
-            memory.revive_at = world.now
-            player.revive()
-            return true, "reviving"
+            local accepted, reason = player.revive()
+            if accepted then memory.revive_at = world.now end
+            return true, accepted and "reviving" or reason or "revive_rejected", accepted == true
         end
         if world.now - memory.revive_at >= 10 then
             if not memory.revive_reported then
@@ -32,8 +32,8 @@ function M.step(ctx, world)
 
     if character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
         or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then
-        player.skill(nil)
-        return true, "observation_unavailable"
+        local accepted = player.skill(nil)
+        return true, "observation_unavailable", accepted == true
     end
 
     if not memory.config then
@@ -63,8 +63,9 @@ function M.step(ctx, world)
             if id > 0 and id <= 2147483647 and id % 1 == 0 and item.item_id == id
                 and type(item.quantity) == "number" and item.quantity > 0 then
                 memory.potion = kind
-                player.use_item(id)
-                return true, kind .. "_potion"
+                local accepted, reason = player.use_item(id)
+                return true, accepted and kind .. "_potion" or reason or kind .. "_potion_rejected",
+                    accepted == true
             end
         end
         player.skill(nil)

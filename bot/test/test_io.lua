@@ -222,7 +222,8 @@ local world = world_module.observe({
 })
 assert(world.ready and world.map_id == 7 and world.scene_generation == 2)
 assert(world.owner.present and world.owner.name == "Other" and world.owner.distance == 5)
-assert(world.mobs[1].hp_percent == 50 and world.drops[1].landed and world.inventory[1].quantity == 4)
+assert(world.monsters_known == true and world.mobs[1].hp_percent == 50
+    and world.drops[1].landed and world.inventory[1].quantity == 4)
 assert(world.character.max_hp == nil and world.character.platform == nil)
 assert(world.character.id == 44 and world.character.name == "Bot" and world.character.job == 110)
 assert(world.character.ap == 5 and world.character.ability_points == 5
@@ -234,7 +235,7 @@ local unavailable_owner = world_module.observe({
     state = {bot_root = root, bot = {target = "Missing"}},
     game = {world = {ready = true}, scene = {players = {}, players_complete = false}},
 })
-assert(unavailable_owner.owner == nil)
+assert(unavailable_owner.owner == nil and unavailable_owner.monsters_known == false)
 local absent_owner = world_module.observe({
     state = {bot_root = root, bot = {target = "Missing"}},
     game = {world = {ready = true}, scene = {players = {}, players_complete = true}},
@@ -258,7 +259,7 @@ local rewritten_source, replacements = main_source:gsub("local function main%(co
 assert(replacements == 1, "main entry signature changed")
 local calls, selected_mob, selected_drop = {}, {}, nil
 local created_mover
-local sustain_handled, movement_result = false, "done"
+local sustain_handled, movement_result, resident_module = false, "done", nil
 local combat_result, combat_reason, follow_action = "done", nil, nil
 local target_platform, mover_stopped, pending_commands = 1, false, {}
 local last_set_path_edges
@@ -340,7 +341,7 @@ local fake_modules = {
     },
     ["lib.resident"] = {step = function()
         calls[#calls + 1] = "sustain"
-        return {block_dynamic = sustain_handled}
+        return {module = resident_module, block_dynamic = sustain_handled}
     end},
     ["lib.hunt"] = {step = function() calls[#calls + 1] = "patrol"; return "running" end},
     ["lib.loot"] = {
@@ -388,7 +389,21 @@ calls, sustain_handled = {}, true
 environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,sustain,publish")
 
-calls, sustain_handled = {}, false
+-- equipment 首次接管必须由 main 清理既有动态 mover/follow/hunt 输入，不影响装备自己的 mover。
+calls, resident_module = {}, "equipment"
+pipeline_context.state.mover = {}
+pipeline_context.state.navigation = {active = true}
+pipeline_context.state.path_target = {platform = 2}
+pipeline_context.state.follow_rope_exit = {phase = "wait"}
+pipeline_context.state.hunt_action, pipeline_context.state.hunt_drop = "combat", {object_id = 1}
+environment.__test_main(pipeline_context)
+assert(table.concat(calls, ",") == "observe,sustain,stop,publish")
+assert(pipeline_context.state.mover == nil and pipeline_context.state.navigation == nil
+    and pipeline_context.state.path_target == nil and pipeline_context.state.follow_rope_exit == nil
+    and pipeline_context.state.hunt_action == nil and pipeline_context.state.hunt_drop == nil,
+    "equipment takeover must release every dynamic owner")
+
+calls, sustain_handled, resident_module = {}, false, nil
 local recovery_context = {
     tick = {time = 20},
     state = {bot = {mode = "recover", config = {metrics_enabled = 0}}, last_poll = 20, started_at = 1},

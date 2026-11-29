@@ -2,12 +2,12 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的装备、复活与快捷键维护，白名单补给编排，以及常驻原生 AP/SP 分配；所有不可逆结果都按同角色实际变化确认。
+  summary: 原版 GUI 的人工维护、白名单补给编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 提供背包换装、死亡复活、快捷键绑定、白名单补给和常驻 AP/SP 养成；补给按角色状态选择物品，AP 使用原版自动规则，SP 只执行已固化的冒险家路线，结果按实际变化确认。
+    summary: 提供背包换装、死亡复活、快捷键绑定、白名单补给和常驻角色养成；装备只替换明确更优实例并保护未来可用装备，补给按角色状态选择物品，AP 使用原版自动规则，SP 只执行已固化的冒险家路线，结果按实际变化确认。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
@@ -19,7 +19,7 @@ nodes:
   - id: character-care.equip
     kind: operation
     name: 在 GUI 背包中更换装备
-    summary: 通过原版背包界面点击更换指定装备，随后读取已装备槽位确认物品；Lua 不提供该语义入口。
+    summary: 通过原版背包界面点击更换指定装备，随后读取已装备槽位确认物品；Lua 不提供 GUI 双击或窗口动作入口。
     aliases: [equip, 换装]
     anchors:
       - kind: file
@@ -28,6 +28,42 @@ nodes:
       - kind: document
         value: docs/CLI.md
         description: equip 的 GUI 支持范围。
+  - id: character-care.resident-equipment
+    kind: scenario
+    name: 安全换上明确更优的装备
+    summary: 常驻模块读取实际装备实例；默认只在无怪城镇换装，野外与挂绳地图须先真机验收并显式加入白名单，再在同用途候选严格支配且角色当前可穿时通过原生背包移动事务换装。
+    aliases: [自动换装, 装备升级, resident equipment]
+    anchors:
+      - kind: file
+        value: bot/lib/equipment.lua
+        description: 实例比较、未来保护、安全移动、换装确认和待售证明。
+      - kind: file
+        value: beidou-ijl15/ezorsia/AgentBridge.cpp
+        description: 游戏更新线程中的原生装备移动门禁、身份重验和一次派发。
+      - kind: document
+        value: docs/COMPANION_BOT.md
+        description: 常驻装备模块的优先级与阶段边界。
+  - id: character-care.future-equipment
+    kind: invariant
+    name: 未来可用和未知装备默认保留
+    summary: 仅因等级或四维不足而暂时不能穿的路线兼容装备进入保护前沿；要求、实例属性、职业路线或特殊价值未知时同样保留，不因换下或占用背包就自动出售。
+    aliases: [未来装备保护, 装备保留]
+    anchors:
+      - kind: file
+        value: bot/lib/equipment.lua
+        description: 可穿时机分类、非支配前沿和失败关闭规则。
+  - id: character-care.equipment-sale-proof
+    kind: invariant
+    name: 只有被严格支配的实例才可待售
+    summary: 换下装备须由已确认穿上的同用途实例在全部已覆盖属性、实例有效期、武器静态攻速和剩余升级潜力上严格支配，才按实例指纹加入未批准待售清单；普通装备内容指纹不是跨运行物理 ID，因此 Phase 1 全部固定为歧义、未批准且不可按指纹出售；出售前仍需未来的现场唯一绑定。
+    aliases: [装备待售证明, 支配关系]
+    anchors:
+      - kind: file
+        value: bot/lib/equipment.lua
+        description: 换装后的支配证明和持久待售队列。
+      - kind: file
+        value: tools/bot_supply.py
+        description: 已打开商店中的显式出售与结果确认入口。
   - id: character-care.bind
     kind: operation
     name: 配置物品或技能快捷键
@@ -55,7 +91,7 @@ nodes:
   - id: character-care.inventory-clean
     kind: scenario
     name: 人工确认后清理背包
-    summary: 操作者先预览候选，再确认出售项并在已打开的商店执行；装备实例属性未知，不自动淘汰。
+    summary: 操作者先预览候选，再确认出售项并在已打开的商店执行；自动换装只提供带实例指纹和支配证明的未批准待售项，未来可用或未知装备不进入清单。
     aliases: [清包, junk]
     anchors:
       - kind: file
@@ -78,8 +114,8 @@ nodes:
         description: 补给目标、部分购买和恢复边界。
   - id: character-care.resident-allocation
     kind: scenario
-    name: 常驻调度角色点数
-    summary: 生存保护之后按 AP、SP 的固定优先级检查到期任务；一次性事务接管动作槽时暂停动态行为，确认或进入 unknown 后再恢复。
+    name: 常驻调度角色维护
+    summary: 生存保护之后依次处理装备安全事务、AP 和 SP；扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
     aliases: [常驻加点, resident allocation]
     anchors:
       - kind: file
@@ -133,7 +169,7 @@ nodes:
   - id: character-care.confirmation
     kind: invariant
     name: 以实际变化确认角色维护结果
-    summary: 换装核对槽位，复活核对同角色状态，补给核对库存与金币，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
+    summary: 人工与常驻换装均核对目标槽位，常驻换装还核对实例指纹、引用作用域和源对象消失；复活核对同角色状态，补给核对库存与金币，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
     aliases: [槽位确认, 恢复确认]
     anchors:
       - kind: file
@@ -144,8 +180,8 @@ nodes:
         description: 各维护动作的结果核对边界。
   - id: character-care.support-boundary
     kind: invariant
-    name: 维护入口按 GUI 与常驻事务分层
-    summary: 装备与快捷键仍走 GUI CLI，补给工具只组合观察、普通商店交易与下一次机器人会话配置；AP/SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击或任意职业加点入口。
+    name: 维护入口按人工 GUI 与常驻原生事务分层
+    summary: 人工装备和快捷键仍走 GUI CLI，补给工具只组合观察、普通商店交易与下一次机器人会话配置；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击、任意物品移动或任意职业加点入口。
     aliases: [能力分层, 能力边界]
     anchors:
       - kind: document
@@ -159,16 +195,23 @@ relations:
   - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
-  - {from: character-care.equip, type: part_of, to: character-care, summary: 装备更换归角色维护。}
+  - {from: character-care.equip, type: part_of, to: character-care, summary: 人工装备更换归角色维护。}
+  - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 自动装备升级是生存保护后的最高优先级常驻维护事务。}
+  - {from: character-care.future-equipment, type: part_of, to: character-care.resident-equipment, summary: 暂不可穿和未知装备由自动换装模块负责保护。}
+  - {from: character-care.equipment-sale-proof, type: part_of, to: character-care.resident-equipment, summary: 换下实例只有具备严格支配证明才进入待售。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
-  - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻 AP/SP 调度归角色维护。}
-  - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 是常驻点数事务的第一优先级。}
-  - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在 AP 未接管时逐点执行。}
+  - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
+  - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
+  - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
   - {from: character-care.skill-route, type: part_of, to: character-care.auto-sp, summary: 冒险家路线和阶段容量约束自动 SP。}
   - {from: character-care.confirmation, type: part_of, to: character-care, summary: 角色维护结果以实际变化确认。}
   - {from: character-care.support-boundary, type: part_of, to: character-care, summary: 角色维护明确 GUI 操作与常驻原生事务的分层范围。}
   - {from: character-care.equip, type: reads, to: game-observation.facts, summary: 比较装备背包和已装备槽位。}
+  - {from: character-care.resident-equipment, type: reads, to: game-observation.facts, summary: 读取实际实例属性、装备要求、负槽、动作和绳索事实。}
+  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.future-equipment, summary: 未来可用或未知实例必须保留。}
+  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.equipment-sale-proof, summary: 只有换装成功且旧实例被严格支配才生成待售项。}
+  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.confirmation, summary: 原生派发后必须确认目标负槽实例指纹、引用作用域和提交源槽对象消失，未知结果不重放。}
   - {from: character-care.bind, type: reads, to: game-observation.facts, summary: 读取真实快捷键表确认目标绑定。}
   - {from: character-care.revive, type: invokes, to: game-observation.observe, summary: 核对已识别确认框与同角色恢复状态。}
   - {from: character-care.revive, type: reads, to: game-observation.facts, summary: 复活前后读取角色 HP 与位置。}
@@ -182,6 +225,38 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.resident-equipment.flow
+    name: 发现并安全换上明确升级
+    summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。
+    scenario: character-care.resident-equipment
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 读取装备实例与角色条件, summary: 背包装备、已装备负槽、实际属性、要求、身份和动作事实必须完整。}
+      - {id: comparable, kind: decision, name: 是否存在明确更优且当前可穿的候选, summary: 只处理普通唯一槽位；同用途实例全部已覆盖属性不低、有效期不更早、武器攻速不变慢，且至少一项更优，剩余升级潜力不得降低。}
+      - {id: protect, kind: outcome, name: 保留未来可用或未知装备, summary: 仅差等级或四维的路线兼容实例进入保护前沿；事实或价值未知同样保留。, concept: character-care.future-equipment}
+      - {id: combat, kind: decision, name: 当前是否可安全接管, summary: 战斗、攻击、动作忙、死亡、转场或位置未知时不移动也不换装。}
+      - {id: wait, kind: outcome, name: 保留候选并等待安全时机, summary: 等待期间不阻断正常战斗和 AP/SP 重新评估。}
+      - {id: anchor, kind: decision, name: 是否已在安全锚点, summary: 无怪城镇可继续；野外或挂绳须 map_id 已经真机验收并显式列入白名单，再使用静态刷怪模型或原生绳索事实。}
+      - {id: seek, kind: action, name: 前往最近可达安全平台, summary: 取得动态层控制权，释放旧移动和攻击意图；没有已验证锚点时停止等待。}
+      - {id: request, kind: action, name: 持久化防重放边界并提交一次原生装备移动, summary: 先保存未决 fence，再绑定运行、角色、场景、源槽、对象引用、实例指纹和目标负槽；保存失败不派发，不开背包、不发按键、不做图形点击。}
+      - {id: confirmed, kind: decision, name: 目标负槽与源槽是否共同确认, summary: 目标负槽出现同一实例指纹、引用作用域匹配且提交源槽不再持有同一 object_ref；派发成功本身不算换装成功。, concept: character-care.confirmation}
+      - {id: queue, kind: action, name: 重新证明旧实例是否过时, summary: 新装备确认后，旧装备仍须被严格支配才以实例指纹加入未批准待售清单。, concept: character-care.equipment-sale-proof}
+      - {id: done, kind: outcome, name: 释放装备事务并继续常驻调度, summary: 下一周期重新扫描实际背包和装备。}
+      - {id: unknown, kind: outcome, name: 保留现场且禁止自动重放, summary: 身份变化、确认超时、脚本重启仍有未决 fence 或事实矛盾时停止本次事务；候选与其他装备继续受保护。}
+    transitions:
+      - {from: observe, to: comparable}
+      - {from: comparable, to: protect, when: 保护未知与未来项后仍没有当前可穿的明确升级}
+      - {from: comparable, to: combat, when: 存在一个或多个明确升级并已确定性选出最佳候选}
+      - {from: combat, to: wait, when: 战斗、动作忙或状态不安全}
+      - {from: combat, to: anchor, when: 角色空闲且场景稳定}
+      - {from: anchor, to: request, when: 已在已验证安全平台或稳定绳索}
+      - {from: anchor, to: seek, when: 野外当前平台不安全且存在可达安全平台}
+      - {from: anchor, to: wait, when: 没有已验证安全锚点}
+      - {from: seek, to: anchor}
+      - {from: request, to: confirmed}
+      - {from: confirmed, to: queue, when: 目标负槽指纹与引用作用域匹配且提交源槽已不持有同一 object_ref}
+      - {from: confirmed, to: unknown, when: 超时、身份变化或结果矛盾}
+      - {from: queue, to: done}
   - id: character-care.supply.flow
     name: 选择并补足四组补给
     summary: 先选择满足恢复和武器条件的完整商店，再按预算、数量及背包约束同比减量购买；达到安全低水位才恢复狩猎。
