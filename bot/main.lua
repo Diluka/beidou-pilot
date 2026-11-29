@@ -162,6 +162,10 @@ local function main(context)
         io_module.event(context, "mode", {from = "dead", mode = "recover", reason = "revived"})
     end
 
+    -- 生存/补药是常驻能力：必须早于 follow_crossmap/travel 的 early return，
+    -- 否则等 owner、旅行或 idle 时不会喝药/复活。
+    local sustain_handled, sustain_error = sustain.step(context, world)
+
     if follow_crossmap.step(context, world) then
         io_module.publish(context, world, now)
         return
@@ -352,7 +356,7 @@ local function main(context)
     end
     local kind, name
     if bot.mode == "follow" and not memory.supply_retreat then kind, name = navigate.selector(bot.target) end
-    local handled, sustain_error = sustain.step(context, world)
+    local handled = sustain_handled
     if handled and not kind then
         metric_call("target", nil)
         if memory.travel then
