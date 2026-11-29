@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Outgoing chat queue.
 //
@@ -53,8 +53,9 @@ constexpr unsigned char kFindRequestFlag = 0x01 | 0x04; // location | request
 // character this byte cap stays well below its 127-character limit.
 constexpr std::size_t kMaxTextBytes = 120;
 constexpr std::size_t kMaxQueueLength = 64;
-// Safety margin above the server's 200 ms chat throttle.
-constexpr std::uint64_t kSendIntervalMs = 250;
+// Larger margin above the server's 200 ms chat throttle: bursts of replies
+// were being lost at 250 ms on real clients.
+constexpr std::uint64_t kSendIntervalMs = 500;
 
 SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
 
