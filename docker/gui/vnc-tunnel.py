@@ -184,12 +184,7 @@ def serve() -> int:
                                 relay.shutdown(socket.SHUT_WR)
                             except OSError:
                                 pass
-                            terminate(process)
-                            try:
-                                process.wait(timeout=3)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
-                                process.wait(timeout=3)
+                            process.wait()
                             try:
                                 relay.shutdown(socket.SHUT_RDWR)
                             except OSError:
@@ -210,13 +205,17 @@ def serve() -> int:
                     raise
             finally:
                 stop_forwarding.set()
-                terminate(process)
+                if not input_eof.is_set():
+                    terminate(process)
 
-            try:
-                return_code = process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                return_code = process.wait(timeout=3)
+            if input_eof.is_set():
+                return_code = process.wait()
+            else:
+                try:
+                    return_code = process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    return_code = process.wait(timeout=3)
             if terminated_by:
                 return 128 + terminated_by
             if input_eof.is_set():
@@ -226,17 +225,21 @@ def serve() -> int:
             stop_forwarding.set()
             if child_socket is not None:
                 child_socket.close()
-            terminate(process)
+            if process is not None and not input_eof.is_set():
+                terminate(process)
             if forwarder is not None:
                 forwarder.join(timeout=1)
             if relay is not None:
                 relay.close()
             if process is not None and process.poll() is None:
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=3)
+                if input_eof.is_set():
+                    process.wait()
+                else:
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=3)
             if process is not None:
                 while not input_released.is_set():
                     try:
