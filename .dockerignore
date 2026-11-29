@@ -12,6 +12,11 @@
 !cli/beidou_pilot/
 !cli/beidou_pilot/**/
 !cli/beidou_pilot/**/*.py
+!cli/beidou_pilot/lua/*.lua
+!bot/
+!bot/lib/
+!bot/lib/terrain.lua
+!bot/lib/move.lua
 !LICENSE
 !NOTICE
 !shared/img/
