@@ -19,7 +19,7 @@ services:
       - beidou-web-token
       - beidou-github-token
     ports:
-      - "${BEIDOU_WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${BEIDOU_WEB_PORT:-3000}:3000"
     volumes:
       - type: bind
         source: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"

@@ -16,6 +16,7 @@
 | 诺特勒斯号码头 | 120000000 | 1092014 | (1364,-419) |
 
 - 目的地为魔法密林 `101000000` 或诺特勒斯号码头 `120000000` 时基础票价 800，其余城镇 1,000。
+- 射手村 `100000000` → 魔法密林 `101000000`：NPC `1012000`，目的地 link `2`，基础票价 800。2026-11-29 在隔离开发服 v1.12 与 GUI 客户端 `b7646a7` 实际验证：菜单显示“魔法密林 (800 金币)”，确认后地图变为 `101000000`，金币 `20000 → 19200`，对话关闭；同向普通门户路线为 7 段。该证据只覆盖非初学者和这一方向。
 - 废弃都市 `103000000` → 勇士部落 `102000000`：NPC `1052016`，客户端资源坐标 `(1796,152)`；基础票价 1,000。2026-11-13 在常驻服旧版 GUI 客户端实际验证：NPC 菜单显示 1,000，确认后地图变为 `102000000`，金币减少 1,000。落图后位于西侧 `(85,1690)` 附近；不能据此断定场景内能通往其他位置。
 - 明珠港 NPC `1002007` 的脚本在持有 `4032313` 时继续对话会自动消券并传送射手村，不进入普通目的地菜单。魔法密林 NPC `1032000` 前往射手村时有 `4032288` 可免费消券。券、职业与脚本版本影响实际结果。
 
@@ -38,4 +39,4 @@
 
 ## 来源与范围
 
-地图和 NPC 坐标来自本地 V17 客户端资源。交通目的地、票价和脚本条件参考 [BeiDou-Server 固定版本 00422c2 的中文 NPC 脚本](https://github.com/BeiDouMS/BeiDou-Server/tree/00422c2ec4ccd915f71bbeaf6e38549dbe14efda/gms-server/scripts-zh-CN/npc)和 [Boats 事件脚本](https://github.com/BeiDouMS/BeiDou-Server/blob/00422c2ec4ccd915f71bbeaf6e38549dbe14efda/gms-server/scripts/event/Boats.js)。除上文特别标注的单条 GUI 实测外，均为静态推断，服务器语言、具名脚本、事件配置和角色状态可能改变结果。
+地图和 NPC 坐标来自本地 V17 客户端资源。交通目的地、票价和脚本条件参考 [BeiDou-Server 固定版本 00422c2 的中文 NPC 脚本](https://github.com/BeiDouMS/BeiDou-Server/tree/00422c2ec4ccd915f71bbeaf6e38549dbe14efda/gms-server/scripts-zh-CN/npc)和 [Boats 事件脚本](https://github.com/BeiDouMS/BeiDou-Server/blob/00422c2ec4ccd915f71bbeaf6e38549dbe14efda/gms-server/scripts/event/Boats.js)。除上文特别标注的两条 GUI 实测外，均为静态推断，服务器语言、具名脚本、事件配置和角色状态可能改变结果。

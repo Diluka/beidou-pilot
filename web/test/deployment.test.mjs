@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
+const compose = await readFile(new URL("../compose.yaml", import.meta.url), "utf8");
+const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+
+test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
+  assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
+  assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
+  assert.match(dockerfile, /lib\/rfb-input\.mjs/);
+  assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
+});
+
+test("Web Compose 默认只发布到宿主回环地址", () => {
+  assert.match(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT:-3000\}:3000/);
+});
+
+test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
+  assert.match(server, /command\.stdin\.on\("error"/);
+  assert.match(server, /if \(!command\.stdin\.writable\)/);
+  assert.match(server, /if \(!payload\.length\)[\s\S]*不接受空 RFB 数据帧/);
+  assert.match(server, /inputRelease\.observe\(payload\)/);
+  assert.match(server, /releaseFrames\(\)[\s\S]*writeTunnelFrame\(command\.stdin, frame\)[\s\S]*writeTunnelFrame\(command\.stdin, Buffer\.alloc\(0\)\)[\s\S]*command\.stdin\.end\(\)/);
+  assert.doesNotMatch(server, /command\.kill\(/);
+  assert.doesNotMatch(server, /detached:\s*true/);
+  assert.doesNotMatch(server, /process\.kill\(-command\.pid/);
+  assert.match(server, /if \(shuttingDown\)[\s\S]*await authenticated\(request\)[\s\S]*if \(shuttingDown\)/);
+  assert.match(server, /if \(!sessions\.size\) process\.exit\(0\)/);
+  assert.doesNotMatch(server, /server\.close\(\(\) => process\.exit/);
+  assert.match(server, /\}\)\(\)\.catch\(\(error\) =>/);
+});

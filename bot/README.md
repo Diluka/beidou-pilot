@@ -272,7 +272,7 @@ python3 tools/bot_route.py dev/NAME 10000 20000 \
 workbenches/workbench dev/NAME script run bot/travel.lua --seconds 240
 ```
 
-- 航点来源是客户端原生 `world-map route`，只覆盖普通门户；船、出租车等脚本交通不在图中，找不到路线时返回非零并提示人工分段处理，不能保证识别所有脚本门。
+- 航点来源是客户端原生 `world-map route`，只覆盖普通门户；船、出租车等脚本交通不在图中，找不到路线时返回非零并提示人工分段处理，不能保证识别所有脚本门。CLI 当前有一条停手后的 `taxi fixed henesys-ellinia` 精确事务，但它不会写入 `route.json`，也不能由运行中的 bot 调用；完成后须重新规划并重启脚本。
 - 每个航点执行 `terrain.plan` + `move.step` 到传送门坐标，再按上并确认换图；失败重试一次，仍失败或超时则释放输入并返回原因，`no_path` 不会盲目直走。
 - 执行日志会记录 `leg i/N map=... plan ... -> portal ...` 与换图结果，便于核对。
 

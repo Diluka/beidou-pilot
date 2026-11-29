@@ -6,7 +6,7 @@ umask 077
 usage() {
     cat <<'EOF'
 用法：workbenches/workbench {live|dev}/角色 [COMMAND] [客户端命令参数]
-      workbenches/workbench list [live|dev]
+      workbenches/workbench list [live|dev] [--status-json]
       workbenches/workbench server dev up|status|stop|cli [参数]
 
   build [--ref REF] 从 main、workbench.json.ref 或本次 REF 构建/复用镜像
@@ -18,6 +18,7 @@ usage() {
   status           查询本工作台，省略命令时默认执行
   logs [--tail N]  读取当前容器或最近一次归档日志
   preview          输出当前 960×540 PNG 桌面预览，不保存文件
+  remote           为认证 Web 控制台输出单次 RFB 远程会话
   close            正常关闭并核对所属容器退出
   resources-check  用 GUI 镜像离线检查原版 Data/IMG，不登录
   notes            读取本工作台 README、PLAN/STATE、HANDOFF 和脚本说明
@@ -39,6 +40,8 @@ fail() {
     if [ "${preparing_build-0}" = 1 ] && [ -n "${build_stage-}" ]; then
         build_error_code=$1
         build_error_message=$2
+    elif [ "${command-}" = remote ]; then
+        jq -nc --arg code "$1" --arg message "$2" '{ok:false,error:{code:$code,message:$message}}' >&2
     else
         jq -nc --arg code "$1" --arg message "$2" '{ok:false,error:{code:$code,message:$message}}'
     fi
@@ -118,13 +121,67 @@ resolve_target() {
 
 case "$1" in
 list)
-    [ "$#" -le 2 ] || fail usage 'list [live|dev]'
-    case "${2-}" in '') zones=(live dev);; live|dev) zones=("$2");; *) fail usage '分区须为 live 或 dev。';; esac
+    [ "$#" -le 3 ] || fail usage 'list [live|dev] [--status-json]'
+    zones=(live dev)
+    status_json=false
+    for argument in "${@:2}"; do
+        case "$argument" in
+            live|dev) [ "${zone_selected-}" != 1 ] || fail usage 'list 只接受一个分区。'; zones=("$argument"); zone_selected=1;;
+            --status-json) "$status_json" && fail usage '--status-json 不能重复。'; status_json=true;;
+            *) fail usage 'list 只接受 live、dev 或 --status-json。';;
+        esac
+    done
+    role_ids=()
+    roles_json=()
     for zone in "${zones[@]}"; do
         for directory in "$private_root/$zone"/*; do
-            if [ -d "$directory" ] && [ ! -L "$directory" ] && [ -f "$directory/account.json" ]; then printf '%s/%s\n' "$zone" "${directory##*/}"; fi
+            if [ -d "$directory" ] && [ ! -L "$directory" ] && [ -f "$directory/account.json" ]; then
+                role_id="$zone/${directory##*/}"
+                role_ids+=("$role_id")
+                roles_json+=("$(jq -nc --arg environment "$zone" --arg name "${directory##*/}" --arg id "$role_id" --arg root "$directory" \
+                    '{environment:$environment,name:$name,id:$id,workbench_root:$root}')")
+            fi
         done
     done
+    if ! "$status_json"; then
+        if [ "${#role_ids[@]}" -gt 0 ]; then printf '%s\n' "${role_ids[@]}"; fi
+        exit 0
+    fi
+    container_ids=$(docker ps -aq --filter 'label=beidou.workbench') || fail docker_unavailable '无法批量读取工作台容器。'
+    containers='[]'
+    if [ -n "$container_ids" ]; then
+        mapfile -t container_id_list <<<"$container_ids"
+        containers=$(docker inspect "${container_id_list[@]}") || fail docker_unavailable '无法批量读取工作台容器状态。'
+    fi
+    if [ "${#roles_json[@]}" -eq 0 ]; then
+        roles='[]'
+    else
+        roles=$(printf '%s\n' "${roles_json[@]}" | jq -s '.')
+    fi
+    jq -nc --argjson roles "$roles" --argjson containers "$containers" '
+        {ok:true,command:"list",data:{workbenches:($roles | map(
+            . as $role |
+            ([$containers[] | select(.Config.Labels["beidou.workbench"] == $role.workbench_root)]) as $matches |
+            if ($matches | length) > 1 then
+                del(.workbench_root) + {status:"error",running:false,container_id:null,docker_state:null,
+                    error:"工作台匹配多个客户端容器。"}
+            elif ($matches | length) == 0 then
+                del(.workbench_root) + {status:"stopped",running:false,container_id:null,docker_state:null,error:null}
+            else
+                $matches[0] as $container |
+                if $container.Config.Labels["beidou.client.instance"] != "default" or
+                    $container.Config.Labels["beidou.task"] != "client-v17-maintained" or
+                    $container.HostConfig.Privileged or $container.HostConfig.NetworkMode == "host" or
+                    (($container.HostConfig.PortBindings // {}) | length) != 0 then
+                    del(.workbench_root) + {status:"error",running:false,container_id:$container.Id,
+                        docker_state:($container.State.Status // null),error:"客户端容器的工作台或运行边界不符。"}
+                else
+                    del(.workbench_root) + {status:(if $container.State.Running then "running" else "stopped" end),
+                        running:$container.State.Running,container_id:$container.Id,
+                        docker_state:($container.State.Status // null),error:null}
+                end
+            end
+        ))}}'
     exit 0;;
 server)
     [ "$#" -ge 3 ] && [ "$2" = dev ] || fail usage '服务器管理只接受 server dev up|status|stop|cli。'
@@ -231,7 +288,7 @@ fi
 case "$command" in
     --help|-h) usage; exit 0 ;;
     -*) fail usage '配置从 workbench.json 读取，不接收宿主配置参数。' ;;
-    build|rebuild|plan|open|resources-check|close|notes|logs|preview)
+    build|rebuild|plan|open|resources-check|close|notes|logs|preview|remote)
         [ "$#" -eq 0 ] || fail usage '宿主命令的配置从工作目录读取，不接收额外参数。' ;;
 esac
 if [ "$command" = notes ]; then
@@ -382,6 +439,10 @@ if [ "$command" = preview ]; then
     "$running" || fail client_not_running '该工作台实例没有运行中的客户端。'
     exec docker exec --user 1000:1000 --env DISPLAY=:97 "$id" /bin/bash -lc \
         'set -o pipefail; import -silent -window root png:- | convert png:- -resize 960x540 png:-'
+fi
+if [ "$command" = remote ]; then
+    "$running" || fail client_not_running '该工作台实例没有运行中的客户端。'
+    exec docker exec -i --user 1000:1000 --env DISPLAY=:97 "$id" python3 /opt/beidou/vnc-tunnel.py
 fi
 if [ "$command" = open ] && "$running" && [ -n "$source_ref_override" ]; then
     fail ref_requires_new_instance '运行中的实例沿用原版本；请先 close，再用 --ref 新建。'

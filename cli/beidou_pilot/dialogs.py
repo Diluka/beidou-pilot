@@ -1,6 +1,7 @@
 """按客户端当前正文、选项与投影坐标完成普通鼠标交互。"""
 
 import time
+from collections.abc import Callable
 from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
@@ -15,31 +16,52 @@ def choose(values: list[JsonObject], selector: str, field: str = "text") -> Json
     if not exact:
         exact = [v for v in values if selector in str(v.get(field, ""))]
     if len(exact) != 1:
-        raise ClientError("ambiguous_target" if exact else "target_not_found", "请按当前快照中的文字、ID或引用指定唯一目标。",
-                          {"selector": selector, "candidates": values})
+        raise ClientError(
+            "ambiguous_target" if exact else "target_not_found",
+            "请按当前快照中的文字、ID或引用指定唯一目标。",
+            {"selector": selector, "candidates": values},
+        )
     return exact[0]
 
 
-def click_rect(backend: Backend, rect: JsonObject | None) -> JsonObject:
+def click_rect(
+    backend: Backend, rect: JsonObject | None, before_dispatch: Callable[[], None] | None = None
+) -> JsonObject:
     if rect is None:
         raise ClientError("layout_unavailable", "当前目标没有可用的屏幕矩形，请重新 snapshot。")
     stage = backend.read("stage")
     geometry = cast(JsonObject, stage["game_geometry"])
     x = (cast(int, rect["left"]) + cast(int, rect["right"])) // 2
     y = (cast(int, rect["top"]) + cast(int, rect["bottom"])) // 2
-    if not (cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
-            and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])):
+    if not (
+        cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
+        and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])
+    ):
         raise ClientError("target_offscreen", "目标当前不在游戏窗口内，未发送点击。", {"rect": rect})
+    if before_dispatch is not None:
+        before_dispatch()
     return backend.desktop([{"action": "click", "x": x, "y": y}, {"action": "wait", "seconds": 0.4}])
 
 
-def act(backend: Backend, action: str, selector: str | None = None) -> JsonObject:
+def act(
+    backend: Backend,
+    action: str,
+    selector: str | None = None,
+    before_dispatch: Callable[[JsonObject], None] | None = None,
+) -> JsonObject:
     raw = backend.read("dialog")
     if raw["dialog_open"] is not True:
         raise ClientError("no_dialog", "当前没有已识别的NPC对话。")
-    dialog: JsonObject = {"open": raw["dialog_open"], "choices": raw["choices"],
-                          "buttons": [{**a, "action": BUTTONS.get(cast(int, a["control_id"]), str(a["control_id"]))}
-                                      for a in cast(list[JsonObject], raw["buttons"])]}
+    if before_dispatch is not None:
+        before_dispatch(raw)
+    dialog: JsonObject = {
+        "open": raw["dialog_open"],
+        "choices": raw["choices"],
+        "buttons": [
+            {**a, "action": BUTTONS.get(cast(int, a["control_id"]), str(a["control_id"]))}
+            for a in cast(list[JsonObject], raw["buttons"])
+        ],
+    }
     if selector and selector.startswith("@"):
         snapshot = collect(backend, all_entities=True)
         dialog = cast(JsonObject, snapshot["dialog"])
@@ -48,13 +70,19 @@ def act(backend: Backend, action: str, selector: str | None = None) -> JsonObjec
     else:
         candidates = cast(list[JsonObject], dialog["buttons"])
         if action == "next" and dialog["choices"]:
-            raise ClientError("choice_required", "当前需要选择菜单项，请使用 dialog select。", {"choices": dialog["choices"]})
+            raise ClientError(
+                "choice_required", "当前需要选择菜单项，请使用 dialog select。", {"choices": dialog["choices"]}
+            )
         target = next((a for a in candidates if a["action"] == action), None)
         if target is None and action == "next":
             target = next((a for a in candidates if a["action"] == "confirm"), None)
         if target is None:
             raise ClientError("button_not_available", "当前页没有该按钮。", {"action": action, "buttons": candidates})
-    click_rect(backend, cast(JsonObject | None, target["root_rect"]))
+    click_rect(
+        backend,
+        cast(JsonObject | None, target["root_rect"]),
+        before_dispatch=(None if before_dispatch is None else lambda: before_dispatch(backend.read("dialog"))),
+    )
     return {"action": action, "target": target, "dialog": backend.read("dialog"), "state": backend.read("observe")}
 
 
@@ -80,7 +108,7 @@ def advance(backend: Backend, *, accept: bool = False, seconds: float = 20) -> J
     return {"status": "budget_reached", "pages": pages, "dialog": backend.read("dialog")}
 
 
-def talk(backend: Backend, selector: str) -> JsonObject:
+def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | None = None) -> JsonObject:
     state = collect(backend, all_entities=True)
     npc = choose(cast(list[JsonObject], state.get("npcs", [])), selector, "name")
     current = cast(JsonObject, state["dialog"])
@@ -99,14 +127,20 @@ def talk(backend: Backend, selector: str) -> JsonObject:
     metadata = Catalog(backend.root).npc(cast(int, npc["template_id"]))
     bounds = cast(JsonObject | None, metadata["click_rect"])
     if bounds is None:
-        raise ClientError("npc_hitbox_unavailable", "缺少这个NPC的可点击图形资料，请以当前小截图辅助定位。", {"npc": npc})
+        raise ClientError(
+            "npc_hitbox_unavailable", "缺少这个NPC的可点击图形资料，请以当前小截图辅助定位。", {"npc": npc}
+        )
     offset_x = (cast(int, bounds["left"]) + cast(int, bounds["right"])) // 2
     offset_y = (cast(int, bounds["top"]) + cast(int, bounds["bottom"])) // 2
     x = cast(int, npc["x"]) + offset_x - cast(int, viewport["left"]) + cast(int, geometry["x"])
     y = cast(int, npc["y"]) + offset_y - cast(int, viewport["top"]) + cast(int, geometry["y"])
-    if not (cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
-            and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])):
+    if not (
+        cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
+        and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])
+    ):
         raise ClientError("npc_offscreen", "NPC在画外，请先按 snapshot 的坐标移动靠近。", {"npc": npc})
+    if before_dispatch is not None:
+        before_dispatch()
     backend.desktop([{"action": "double-click", "x": x, "y": y}, {"action": "wait", "seconds": 0.5}])
     d = backend.read("dialog")
     if d["npc_id"] != npc["template_id"]:
