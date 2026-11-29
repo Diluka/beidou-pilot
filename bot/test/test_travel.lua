@@ -32,6 +32,7 @@ end
 local p = {
     stop = function() commands[#commands + 1] = "stop" end,
     move = function(dir) commands[#commands + 1] = dir; return true end,
+    jump = function() commands[#commands + 1] = "jump"; return true end,
     skill = function() end,
 }
 local ctx = {tick = {time = 0}, scene = {terrain = {status = "available", navigation = {}}},
@@ -153,9 +154,64 @@ retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
 retry_state.started,retry_state.edge_retry_wait=2,2
 world.character.on_ground=false;ctx.tick.time=5.1
 status,reason=travel.step(retry_state,ctx,world)
-assert(status=="failed" and reason=="replan_landing_unconfirmed" and commands[#commands]=="stop")
+assert(status=="running" and commands[#commands]=="stop")
+ctx.tick.time=12.1
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="airborne_unrecoverable" and commands[#commands]=="stop")
+-- Fixture position (146,878) is on rope 12 and 2px from P31, not grounded.
+local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+terrain.platform_at=original_at
+ctx.game.character.physics={velocity={x=0,y=0}}
+world={ready=true,map_id=103010000,scene_generation=1,character={x=146,y=878,on_ground=false}}
+local function recovery_state()
+    return {legs={{map=103010000,portal="east00",x=1530,y=1618}},goal=104040000,index=1,
+        graph=actual_graph,generation=1,mover={},edge_retry_wait=20,started=20,
+        blocked={["31:5"]=true},edge_retries=1,
+        edge_recovery={phase="observe",x=146,y=878,stable_since=20,expected=5}}
+end
+local function rec_tick(s,time,y,ground)
+    ctx.tick.time=time;world.character.y=y;world.character.on_ground=ground
+    return travel.step(s,ctx,world)
+end
+assert(original_at(actual_graph,146,878,20)==31)
+local recovery=recovery_state();local before_plans=plans
+assert(rec_tick(recovery,20.3,878,false)=="running" and not recovery.edge_recovery.on_rope)
+assert(rec_tick(recovery,20.7,878,false)=="running" and commands[#commands]=="down")
+assert(rec_tick(recovery,20.73,881,false)=="running")
+assert(rec_tick(recovery,20.76,884,false)=="running" and recovery.edge_recovery.on_rope)
+assert(plans==before_plans, "platform proximity alone never triggers planning")
+local grounded_from
+terrain.plan=function(_,from,_,options)
+    grounded_from=from;assert(options.blocked["31:5"]);return nil,"no_path"
+end
+status,reason=rec_tick(recovery,21,876,true)
+assert(status=="failed" and reason=="no_path" and grounded_from==31,
+    "grounded recovery replans from observed platform with original block")
+recovery=recovery_state()
+rec_tick(recovery,20.7,878,false)
+rec_tick(recovery,22,878,false)
+assert(commands[#commands]=="up")
+rec_tick(recovery,22.4,878,false)
+assert(commands[#commands]=="jump")
+status,reason=rec_tick(recovery,22.5,876,true)
+assert(status=="failed" and grounded_from==31, "jump recovery waits for real ground")
+recovery=recovery_state();rec_tick(recovery,20.7,878,false);rec_tick(recovery,22,878,false)
+rec_tick(recovery,22.4,878,false);rec_tick(recovery,22.8,878,false)
+status,reason=rec_tick(recovery,30.1,878,false)
+assert(status=="failed" and reason=="airborne_unrecoverable" and commands[#commands]=="stop")
+local report=captured_events[#captured_events]
+assert(report.kind=="travel/airborne_recovery" and report.data.actual_platform==31
+    and report.data.expected_platform==5 and report.data.on_ground==false
+    and report.data.velocity_x==0 and report.data.velocity_y==0,
+    "terminal event preserves observed/expected platform and physics")
+-- A fast fall is not climbing, even when the actor happens to be near a rope.
+recovery=recovery_state();rec_tick(recovery,20.7,878,false)
+rec_tick(recovery,20.73,888,false);rec_tick(recovery,20.76,898,false)
+assert(not recovery.edge_recovery.on_rope, "free fall must not establish rope attachment")
+terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
-ctx.tick.time=0;world.character={x=0,y=0}
+world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0}}
+ctx.tick.time=0
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
 ctx.tick.time = 0.3
