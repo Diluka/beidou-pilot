@@ -37,6 +37,13 @@ GATE_CLOSED_PAGE = {
     "choices": [],
     "lines": list(POLICY.gate_closed_lines),
 }
+GATE_REJECTED_PAGE = {
+    "dialog_open": True,
+    "npc_id": POLICY.gate_npc_id,
+    "dialog_type": 0,
+    "choices": [],
+    "lines": list(POLICY.gate_rejected_lines),
+}
 
 
 def scene(
@@ -194,6 +201,10 @@ class ScheduledShipTest(unittest.TestCase):
             self.assertEqual(rejected.exception.code, "usage")
 
     def test_policy_values_are_independent_exact_contract(self):
+        self.assertEqual(
+            POLICY.gate_rejected_lines,
+            ("飞往天空之城的船已经准备好起飞了，请耐心等待下一班。",),
+        )
         self.assertEqual(
             (
                 POLICY.source_map,
@@ -390,6 +401,77 @@ class ScheduledShipTest(unittest.TestCase):
 
             self.assertEqual(result, {"status": "boarding_unavailable", "policy": POLICY_ID, "ticket_retained": True})
             self.assertEqual(calls, [("talk", str(POLICY.gate_npc_id)), ("end", None)])
+            self.assertFalse(ship._pending_path(backend).exists())
+
+    def test_post_confirmation_rejection_retains_ticket_and_clears_fence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [GATE_OPEN_PAGE, GATE_REJECTED_PAGE])
+            bridge = FakeBridge([native(), native(), native(), native(), native(), native()])
+            calls = []
+            rejected = scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id, dialog_open=True)
+            rejected["dialog"] = {
+                "open": True,
+                "npc_id": POLICY.gate_npc_id,
+                "type": 0,
+                "lines": list(POLICY.gate_rejected_lines),
+                "choices": [],
+            }
+            with (
+                patch.object(ship, "BridgeClient", return_value=bridge),
+                patch.object(
+                    ship,
+                    "collect",
+                    side_effect=[
+                        scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id),
+                        scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id),
+                        rejected,
+                        scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id),
+                    ],
+                ),
+                patch.object(ship.dialogs, "talk", side_effect=record_talk(calls)),
+                patch.object(
+                    ship.dialogs,
+                    "act",
+                    side_effect=record_act(calls, {"yes": GATE_OPEN_PAGE, "end": GATE_REJECTED_PAGE}),
+                ),
+            ):
+                result = ship.board(backend, POLICY_ID)
+
+            self.assertEqual(result, {"status": "boarding_unavailable", "policy": POLICY_ID, "ticket_retained": True})
+            self.assertEqual(calls.count(("yes", None)), 1)
+            self.assertEqual(calls.count(("end", None)), 1)
+            self.assertFalse(ship._pending_path(backend).exists())
+
+    def test_pending_post_confirmation_rejection_reconciles_without_yes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [GATE_REJECTED_PAGE])
+            write_pending(backend, board_record("gate_confirmation_sent"))
+            rejected = scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id, dialog_open=True)
+            rejected["dialog"] = {
+                "open": True,
+                "npc_id": POLICY.gate_npc_id,
+                "type": 0,
+                "lines": list(POLICY.gate_rejected_lines),
+                "choices": [],
+            }
+            calls = []
+            with (
+                patch.object(ship, "BridgeClient", return_value=FakeBridge([native(), native()])),
+                patch.object(
+                    ship,
+                    "collect",
+                    side_effect=[rejected, scene(ticket_quantity=1, npc_id=POLICY.gate_npc_id)],
+                ),
+                patch.object(
+                    ship.dialogs,
+                    "act",
+                    side_effect=record_act(calls, {"end": GATE_REJECTED_PAGE}),
+                ),
+            ):
+                result = ship.board(backend, POLICY_ID)
+
+            self.assertEqual(result["status"], "boarding_unavailable")
+            self.assertEqual(calls, [("end", None)])
             self.assertFalse(ship._pending_path(backend).exists())
 
     def test_board_exact_success_consumes_ticket_starts_guard_and_keeps_fence(self):

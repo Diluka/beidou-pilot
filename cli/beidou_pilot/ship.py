@@ -28,6 +28,7 @@ class ScheduledShipPolicy:
     ticket_lines: tuple[str, ...]
     gate_open_lines: tuple[str, ...]
     gate_closed_lines: tuple[str, ...]
+    gate_rejected_lines: tuple[str, ...]
     waiting_map: int
     deck_map: int
     cabin_map: int
@@ -50,6 +51,7 @@ POLICIES = {
         ),
         gate_open_lines=("你想去天空之城吗？",),
         gate_closed_lines=("飞往天空之城的船只已经启程，请耐心等待下一班。",),
+        gate_rejected_lines=("飞往天空之城的船已经准备好起飞了，请耐心等待下一班。",),
         waiting_map=101000301,
         deck_map=200090010,
         cabin_map=200090011,
@@ -209,6 +211,63 @@ def _require_safe_deck(pending: Path, record: JsonObject, live: JsonObject, poli
         raise _unknown(pending, "甲板怪物观察未知，未自动移动；请保留现场。", record)
     if any(monster["template_id"] == 8150000 for monster in monsters):
         raise _unknown(pending, "甲板已经出现蝙蝠魔，未自动移动；请保留现场。", record)
+
+
+def _close_rejected_gate(
+    backend: Backend,
+    bridge: BridgeClient,
+    pending: Path,
+    record: JsonObject,
+    policy: ScheduledShipPolicy,
+    live: JsonObject,
+    scene: JsonObject,
+) -> bool:
+    dialog = scene.get("dialog")
+    if not (
+        isinstance(dialog, dict)
+        and dialog.get("open") is True
+        and dialog.get("npc_id") == policy.gate_npc_id
+        and dialog.get("type") == 0
+        and tuple(cast(list[str], dialog.get("lines", []))) == policy.gate_rejected_lines
+        and dialog.get("choices") == []
+    ):
+        return False
+    _require_identity(pending, record, live, "检票拒绝页核对时客户端或角色身份已经变化；请保留现场。")
+    ticket_before = _record_ticket_before(pending, record)
+    if (
+        live.get("map_id") != policy.source_map
+        or live.get("scene_generation") != record["source_generation"]
+        or _ticket_quantity(scene, policy.ticket_item_id) != ticket_before
+    ):
+        raise _unknown(pending, "检票拒绝页的场景或船票结果不匹配；请保留现场。", record)
+    dialogs.act(
+        backend,
+        "end",
+        before_dispatch=lambda current: _require_page(
+            pending,
+            record,
+            current,
+            policy.gate_npc_id,
+            0,
+            policy.gate_rejected_lines,
+            "检票拒绝页在关闭前变化；已停止点击。",
+        ),
+    )
+    closed_live = bridge.snapshot(max_age=5)
+    _require_identity(pending, record, closed_live, "关闭检票拒绝页后客户端或角色身份已经变化；请保留现场。")
+    closed_scene = collect(backend, all_entities=True)
+    closed_map = closed_scene.get("map")
+    if (
+        closed_live.get("map_id") != policy.source_map
+        or closed_live.get("scene_generation") != record["source_generation"]
+        or not isinstance(closed_map, dict)
+        or closed_map.get("id") != policy.source_map
+        or _ticket_quantity(closed_scene, policy.ticket_item_id) != ticket_before
+        or cast(JsonObject, closed_scene.get("dialog", {})).get("open")
+    ):
+        raise _unknown(pending, "关闭检票拒绝页后的场景、窗口或船票未共同确认；请保留现场。", record)
+    pending.unlink()
+    return True
 
 
 def _start_guard(
@@ -472,6 +531,13 @@ def board(backend: Backend, policy_id: str) -> JsonObject:
         _require_identity(pending, record, live, "检票结果核对时客户端或角色身份已经变化；勿重放。")
         if live.get("map_id") == policy.target_map:
             return {"status": "arrived_unreconciled", "policy": policy_id, "pending": record}
+        if live.get("map_id") == policy.source_map:
+            scene = collect(backend, all_entities=True)
+            if record.get("stage") == "gate_confirmation_sent" and _close_rejected_gate(
+                backend, bridge, pending, record, policy, live, scene
+            ):
+                return {"status": "boarding_unavailable", "policy": policy_id, "ticket_retained": True}
+            raise _unknown(pending, "检票确认后的源图结果不属于已验证拒绝页；勿重放。", record)
         if live.get("map_id") not in (policy.waiting_map, policy.deck_map, policy.cabin_map):
             raise _unknown(pending, "检票后没有观察到允许的候船或航行地图；勿重放。", record)
         scene = collect(backend, all_entities=True)
@@ -624,6 +690,18 @@ def board(backend: Backend, policy_id: str) -> JsonObject:
         if current_character.get("id") != record["character_id"]:
             raise _unknown(pending, "检票结果观察期间角色身份已经变化；勿重放。", record)
         generation = current.get("scene_generation")
+        if generation == record["source_generation"] and current.get("map_id") == policy.source_map:
+            raw = backend.read("dialog")
+            if (
+                raw.get("dialog_open") is True
+                and raw.get("npc_id") == policy.gate_npc_id
+                and raw.get("dialog_type") == 0
+                and tuple(cast(list[str], raw.get("lines", []))) == policy.gate_rejected_lines
+                and raw.get("choices") == []
+            ):
+                rejected_scene = collect(backend, all_entities=True)
+                if _close_rejected_gate(backend, bridge, pending, record, policy, current, rejected_scene):
+                    return {"status": "boarding_unavailable", "policy": policy_id, "ticket_retained": True}
         if generation != record["source_generation"]:
             if (
                 type(generation) is not int

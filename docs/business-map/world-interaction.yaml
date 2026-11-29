@@ -479,11 +479,11 @@ flows:
   - id: gate-page
     kind: decision
     name: 当前班次是否开放登船
-    summary: 精确开放页才允许确认；精确已启程页关闭窗口、保留船票并清除本次检票 fence。
+    summary: 精确开放页才允许确认；确认前的精确已启程页关闭窗口、保留船票并清除本次检票 fence。
   - id: gate-unavailable
     kind: outcome
     name: 当前班次未开放且船票保留
-    summary: 没有发送检票 yes，调用方可等下一开放窗口后重新检票。
+    summary: 可能在确认前观察精确已启程页，或发送一次 yes 后观察精确已准备起飞拒绝页；共同确认仍在源场景且船票未消耗后，调用方可等下一开放窗口。
   - id: gate-confirm
     kind: action
     name: 最终复核后点击一次检票 yes
@@ -491,7 +491,7 @@ flows:
   - id: boarded
     kind: decision
     name: 是否消票并进入候船室
-    summary: 必须同时观察船票减一、场景代次增加和精确候船室；否则保留 fence 且不重放。
+    summary: 正常成功必须同时观察船票减一、场景代次增加和精确候船室；一次 yes 后若观察精确拒绝页、源场景未变且船票仍为一，则安全关闭并返回当前班次不可用；其他结果保留 fence 且不重放。
   - id: guard
     kind: action
     name: 启动受信安全 guard
@@ -529,6 +529,7 @@ flows:
   - {from: gate-page, to: ship-unknown, when: 点击后页面未知或不匹配}
   - {from: gate-confirm, to: boarded}
   - {from: boarded, to: guard, when: 船票减一且进入精确候船室}
+  - {from: boarded, to: gate-unavailable, when: 一次 yes 后精确拒绝页、源场景未变且船票仍为一}
   - {from: boarded, to: ship-unknown, when: 检票结果未共同确认}
   - {from: guard, to: sailing}
   - {from: sailing, to: sailing, when: 仍在候船室、甲板或船舱且等待预算未结束}
