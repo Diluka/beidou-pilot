@@ -70,6 +70,10 @@ local expected = {
         target = 2,
         visit = 2,
     },
+    return_scroll = {
+        match = 4,
+        step = 4,
+    },
 }
 
 local modules = {}
@@ -350,6 +354,8 @@ dofile("bot/test/test_travel.lua")
 dofile("bot/test/test_shortcut.lua")
 dofile("bot/test/test_map_binding.lua")
 dofile("bot/test/test_supply_guard.lua")
+dofile("bot/test/test_return_scroll.lua")
+dofile("bot/test/test_supply_scroll.lua")
 dofile("bot/test/test_supply_stop.lua")
 dofile("bot/test/test_shop_approach.lua")
 dofile("bot/test/test_memory.lua")
@@ -357,4 +363,4 @@ dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
-print("bot smoke ok: 17 modules")
+print("bot smoke ok: 18 modules")

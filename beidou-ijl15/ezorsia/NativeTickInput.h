@@ -23,6 +23,17 @@ struct NativeTickInput {
         return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId;
     }
 
+    static const char* ReturnScrollBlockReason(const MapleControl::State& state, bool movementActive) {
+        if (!state.ready || !state.characterKnown || !state.character.known[6] || state.character.values[6] <= 0)
+            return "state_unavailable_or_dead";
+        if (!state.mapKnown || state.mapId != 100030000) return "unsupported: verified return scroll source required";
+        if (state.onGround != MapleControl::Fact::True) return "return_scroll_not_grounded";
+        if (state.actionIdle != MapleControl::Fact::True || state.attacking == MapleControl::Fact::True)
+            return "return_scroll_not_idle";
+        if (movementActive) return "return_scroll_movement_active";
+        return nullptr;
+    }
+
     const MapleControl::Action& Intent() const { return intent; }
 
     std::uint64_t IntentRevision() const { return intentRevision; }
@@ -60,12 +71,15 @@ struct NativeTickInput {
         const bool oneShotBoundary =
             request.kind == MapleControl::ActionKind::Revive || request.kind == MapleControl::ActionKind::AutoAp
             || request.kind == MapleControl::ActionKind::SkillUp
+            || request.kind == MapleControl::ActionKind::ReturnScroll
             || ((previousKind == MapleControl::ActionKind::Revive || previousKind == MapleControl::ActionKind::AutoAp
-                 || previousKind == MapleControl::ActionKind::SkillUp)
+                 || previousKind == MapleControl::ActionKind::SkillUp
+                 || previousKind == MapleControl::ActionKind::ReturnScroll)
                 && request.kind == MapleControl::ActionKind::Stop);
         if (SameIntent(intent, request)) {
-            // One-shot maintenance actions never transfer ownership across sessions.
-            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp)
+            // One-shot actions never transfer ownership across sessions.
+            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
+                 || request.kind == MapleControl::ActionKind::ReturnScroll)
                 && intent.sessionId != request.sessionId)
                 return false;
             // Same physical input can transfer between sessions. Only the
@@ -76,7 +90,7 @@ struct NativeTickInput {
             return false;
         }
         skill.Cancel("native_skill_replaced");
-        item.Cancel();
+        item.Reset();
         action.Release(!oneShotBoundary);
         intent = request;
         ++intentRevision;
@@ -85,7 +99,8 @@ struct NativeTickInput {
         repeatOnIdle = true;
         retryUnstartedAttack = false;
         repeated = false;
-        itemResult = request.kind == MapleControl::ActionKind::UseItem;
+        itemResult =
+            request.kind == MapleControl::ActionKind::UseItem || request.kind == MapleControl::ActionKind::ReturnScroll;
         result = {};
         result.sessionId = request.sessionId;
         result.reason = HasIntent() ? "native_input_held" : "native_input_cleared";
@@ -175,9 +190,15 @@ struct NativeTickInput {
 
     bool HeldKeysSettled() const { return !movementPending && !movement.TransitionsPending(); }
 
+    bool ReturnScrollInputReleased() const {
+        return movement.Released() && !movement.TransitionsPending() && action.Released()
+               && !action.TransitionsPending();
+    }
+
     bool ActionIntentSettled() const {
         if (intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
-            || intent.kind == MapleControl::ActionKind::SkillUp)
+            || intent.kind == MapleControl::ActionKind::SkillUp
+            || intent.kind == MapleControl::ActionKind::ReturnScroll)
             return !dispatchPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
         return !actionPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
     }

@@ -11,6 +11,7 @@
 
 namespace {
 using BeiDouBridge::NativeActionState;
+using BeiDouBridge::NativeKeyInput;
 using BeiDouBridge::NativeTickInput;
 using MapleControl::Action;
 using MapleControl::ActionKind;
@@ -560,6 +561,102 @@ void InputFences() {
     keyed.Observe(User, User, ++updates, false);
     Check(keyed.Released() && downs == 2 && ups == 2, "clear did not release the actual last held B key");
 }
+
+void ReturnScrollSingleDispatch() {
+    MapleControl::State state;
+    state.ready = state.characterKnown = state.mapKnown = true;
+    state.character.known[6] = true;
+    state.character.values[6] = 1;
+    state.mapId = 100030000;
+    state.onGround = MapleControl::Fact::True;
+    state.actionIdle = MapleControl::Fact::True;
+    Check(NativeTickInput::ReturnScrollBlockReason(state, false) == nullptr,
+          "verified return scroll state was rejected when GUI attacking was unknown");
+    auto changed = state;
+    changed.mapId = 100030001;
+    Check(std::string(NativeTickInput::ReturnScrollBlockReason(changed, false)).find("source") != std::string::npos,
+          "wrong source map was admitted");
+    changed = state;
+    changed.onGround = MapleControl::Fact::False;
+    Check(std::string(NativeTickInput::ReturnScrollBlockReason(changed, false)) == "return_scroll_not_grounded",
+          "airborne return scroll was admitted");
+    changed = state;
+    changed.attacking = MapleControl::Fact::True;
+    Check(std::string(NativeTickInput::ReturnScrollBlockReason(changed, false)) == "return_scroll_not_idle",
+          "attacking return scroll was admitted");
+    changed = state;
+    changed.character.values[6] = 0;
+    Check(std::string(NativeTickInput::ReturnScrollBlockReason(changed, false)) == "state_unavailable_or_dead",
+          "dead return scroll was admitted");
+    Check(std::string(NativeTickInput::ReturnScrollBlockReason(state, true)) == "return_scroll_movement_active",
+          "moving return scroll was admitted");
+
+    NativeTickInput gated;
+    Action attack;
+    attack.kind = ActionKind::Attack;
+    attack.sessionId = "attack-session";
+    Check(gated.SetIntent(attack, User), "attack setup intent was not admitted");
+    NativeKeyInput::Mask attackKey{};
+    attackKey[65] = true;
+    gated.action.Request(attackKey, 0, User, 0);
+    gated.action.Flush([](unsigned int, bool, std::uint64_t) { return true; }, [] { return 0; });
+    Check(gated.action.Held()[65], "attack setup did not hold its native key");
+    Action gatedScroll;
+    gatedScroll.kind = ActionKind::ReturnScroll;
+    gatedScroll.itemId = 2030004;
+    gatedScroll.sessionId = "gated-scroll-session";
+    Check(gated.SetIntent(gatedScroll, User), "return scroll did not replace the attack intent");
+    gated.action.Request({}, 0, User, 0);
+    Check(!gated.ReturnScrollInputReleased(), "return scroll ignored the pending attack key release");
+    gated.action.Flush([](unsigned int, bool down, std::uint64_t) { return down; }, [] { return 0; });
+    Check(!gated.ReturnScrollInputReleased() && gated.DispatchPending(),
+          "failed attack keyup allowed return scroll dispatch");
+    gated.action.Flush([](unsigned int, bool, std::uint64_t) { return true; }, [] { return 0; });
+    Check(!gated.ReturnScrollInputReleased(), "return scroll skipped the native release acknowledgement");
+    gated.Observe(User, User, 1, false);
+    Check(gated.ReturnScrollInputReleased() && gated.DispatchPending(),
+          "confirmed attack key release did not unblock the pending return scroll");
+
+    NativeTickInput input;
+    Action potion;
+    potion.kind = ActionKind::UseItem;
+    potion.itemId = 2000000;
+    Check(input.SetIntent(potion, User), "potion intent was not admitted before return scroll");
+    auto request = input.TakeDispatch(0);
+    input.item.Request({User, 1, 0x1234, 1, request.itemId});
+    Check(input.ConsumeItem(User, 1, 0x1234, 0, [](const BeiDouBridge::NativeItemUse::Item&) {})
+              == BeiDouBridge::NativeItemUse::Consumption::Dispatched,
+          "potion setup did not reach the native item boundary");
+    Check(input.Result().dispatched, "potion setup was not reported as dispatched");
+
+    Action scroll;
+    scroll.kind = ActionKind::ReturnScroll;
+    scroll.itemId = 2030004;
+    scroll.sessionId = "scroll-session";
+    Check(input.SetIntent(scroll, User), "return scroll intent was not admitted");
+    Check(!input.Result().dispatched, "return scroll inherited an earlier item dispatch result");
+    Check(!input.ItemDispatchAllowed(99), "return scroll ignored the native item cooldown");
+    request = input.TakeDispatch(100);
+    input.item.Request({User, 1, 0x1234, 2, request.itemId});
+    std::size_t calls = 0;
+    Check(input.ConsumeItem(User, 1, 0x1234, 100,
+                            [&](const BeiDouBridge::NativeItemUse::Item& item) {
+                                ++calls;
+                                Check(item.itemId == scroll.itemId, "return scroll dispatched the wrong item");
+                            })
+              == BeiDouBridge::NativeItemUse::Consumption::Dispatched,
+          "return scroll did not reach the native item boundary");
+    Check(input.Result().dispatched && calls == 1, "return scroll dispatch was not reported exactly once");
+    input.RepeatDue(100000, {true, 1, 1});
+    Check(!input.DispatchPending(), "return scroll entered the held-item repeat loop");
+    Check(!input.SetIntent(scroll, User) && !input.DispatchPending(), "same-session return scroll replayed");
+    auto other = scroll;
+    other.sessionId = "other-session";
+    Check(!input.SetIntent(other, User) && input.Intent().sessionId == scroll.sessionId,
+          "return scroll ownership transferred across sessions");
+    input.ReleaseAction();
+    Check(!input.DispatchPending() && calls == 1, "return scroll replayed while releasing control");
+}
 }
 
 int main(int argc, char** argv) {
@@ -579,6 +676,8 @@ int main(int argc, char** argv) {
         InputFences();
     else if (scenario == "potion-native")
         PotionConsumptionBoundary();
+    else if (scenario == "return-scroll")
+        ReturnScrollSingleDispatch();
     else if (scenario == "attack-retry")
         UnstartedAttackRetry();
     else

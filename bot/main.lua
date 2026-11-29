@@ -13,6 +13,7 @@ local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
 local supply = require("lib.supply")
+local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
 local idle = require("lib.idle")
@@ -512,10 +513,15 @@ local function main(context)
             if key == "retreat_route" and value ~= "" then route = value end
         end
         route = route or (memory.bot_root or "/work/bot") .. "/route.retreat.json"
-        if world.ready and safe_map and world.map_id == safe_map then
+        local scroll_pending = type(retreat.scroll) == "table"
+        local destination = scroll_pending and retreat.scroll.target_map or safe_map
+        local destination_confirmed = not scroll_pending
+            or (type(world.scene_generation) == "number"
+                and world.scene_generation ~= retreat.scroll.source_generation)
+        if not retreat.failed and world.ready and destination and world.map_id == destination and destination_confirmed then
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             context.game.player.stop()
-            io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = safe_map,
+            io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = destination,
                 reason = retreat.reason, result = "arrived", session_id = context.tick.script_id})
             memory.force_publish = true
             io_module.publish(context, world, now)
@@ -524,13 +530,39 @@ local function main(context)
         if not retreat.failed then
             if memory.travel_suspended then
                 retreat.failed = "operator_stopped"
-            elseif not safe_map then
+            elseif not destination then
                 retreat.failed = "safe_map_unavailable"
             elseif not world.ready or not world.map_id then
                 context.game.player.stop()
                 io_module.publish(context, world, now)
                 return
-            elseif not memory.travel then
+            end
+            if not retreat.failed and retreat.scroll == nil and not memory.travel then
+                retreat.scroll = retreat.reason == "low"
+                    and (return_scroll.match(world, safe_map, world.inventory_info, now) or false)
+                    or false
+            end
+            if not retreat.failed and retreat.scroll then
+                local status, reason = return_scroll.step(retreat.scroll, context, world, now)
+                if reason == "requested" and not retreat.scroll_announced then
+                    retreat.scroll_announced = true
+                    io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = retreat.scroll.target_map,
+                        item_id = retreat.scroll.item_id, saved_maps_lower_bound = retreat.scroll.saved_maps_lower_bound, result = "requested"})
+                elseif status == "fallback" then
+                    io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = retreat.scroll.target_map,
+                        item_id = retreat.scroll.item_id, saved_maps_lower_bound = retreat.scroll.saved_maps_lower_bound, result = "fallback", reason = reason})
+                    retreat.scroll = false
+                elseif status == "failed" then
+                    io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = retreat.scroll.target_map,
+                        item_id = retreat.scroll.item_id, saved_maps_lower_bound = retreat.scroll.saved_maps_lower_bound, result = "failed", reason = reason})
+                    retreat.failed = "return_scroll_" .. (reason or "failed")
+                end
+                if status == "running" or status == "done" then
+                    io_module.publish(context, world, now)
+                    return
+                end
+            end
+            if not retreat.failed and not memory.travel then
                 local legs, goal = travel.load_route(route)
                 if not legs or goal ~= safe_map or not legs[1] or legs[1].map ~= world.map_id then
                     retreat.failed = "route_unavailable"
@@ -550,7 +582,7 @@ local function main(context)
             end
             if retreat.failed then
                 bot.last_error = "supply_retreat_" .. retreat.failed
-                io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = safe_map,
+                io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = destination,
                     reason = retreat.failed, result = "failed"})
             end
         end

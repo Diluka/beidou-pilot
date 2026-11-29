@@ -31,7 +31,10 @@ class CatalogResourceContract(unittest.TestCase):
         )
         write_img(self.data / "String/Mob.img", {"100100": {"name": "绿蜗牛"}})
         write_img(self.data / "String/Npc.img", {"2003": {"name": "罗宾"}})
-        write_img(self.data / "String/Consume.img", {"2000000": {"name": "红色药水"}})
+        write_img(
+            self.data / "String/Consume.img",
+            {"2000000": {"name": "红色药水"}, "2030004": {"name": "射手村回城卷"}},
+        )
         write_img(self.data / "String/Eqp.img", {"1322005": {"name": "木棍"}})
         write_img(
             self.data / "Map002/Map/Map0/000050000.img",
@@ -49,6 +52,10 @@ class CatalogResourceContract(unittest.TestCase):
         write_img(
             self.data / "Item/Consume/0200.img",
             {"02000000": {"info": {"zMarker": 1, "price": 50}, "spec": {"hp": 50}}},
+        )
+        write_img(
+            self.data / "Item/Consume/0203.img",
+            {"02030004": {"info": {"price": 250}, "spec": {"moveTo": 100000000}}},
         )
         write_img(
             self.data / "Character/Weapon/01322005.img",
@@ -78,6 +85,7 @@ class CatalogResourceContract(unittest.TestCase):
         monster = catalog.monster(100100)
         npc = catalog.npc(2003)
         potion = catalog.item(2000000)
+        return_scroll = catalog.item(2030004)
         weapon = catalog.item(1322005)
 
         self.assertEqual(("蜗牛树林", "彩虹岛"), (map_data["name"], map_data["street_name"]))
@@ -105,6 +113,10 @@ class CatalogResourceContract(unittest.TestCase):
         self.assertEqual("罗宾", npc["name"])
         self.assertEqual({"left": -20, "top": -50, "right": 20, "bottom": 10}, npc["click_rect"])
         self.assertEqual(("红色药水", {"hp": 50}, 50), (potion["name"], potion["spec"], potion["price"]))
+        self.assertEqual(
+            ("射手村回城卷", {"moveTo": 100000000}, 250),
+            (return_scroll["name"], return_scroll["spec"], return_scroll["price"]),
+        )
         self.assertEqual(("木棍", {"reqLevel": 0, "reqSTR": 0}), (weapon["name"], weapon["requirements"]))
 
         item_tree, _ = ImgDirectory(self.data / "Item").read_tree(("Consume", "0200.img"))
@@ -123,6 +135,7 @@ class CatalogResourceContract(unittest.TestCase):
             "monster": {self.data / "Mob/0100100.img", self.data / "String/Mob.img"},
             "npc": {self.data / "Npc/0002003.img", self.data / "Npc/0002004.img", self.data / "String/Npc.img"},
             "potion": {self.data / "Item/Consume/0200.img", self.data / "String/Consume.img"},
+            "return_scroll": {self.data / "Item/Consume/0203.img", self.data / "String/Consume.img"},
             "weapon": {self.data / "Character/Weapon/01322005.img", self.data / "String/Eqp.img"},
         }
         for key, result in (
@@ -130,6 +143,7 @@ class CatalogResourceContract(unittest.TestCase):
             ("monster", monster),
             ("npc", npc),
             ("potion", potion),
+            ("return_scroll", return_scroll),
             ("weapon", weapon),
         ):
             with self.subTest(id=result["id"]):

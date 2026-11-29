@@ -27,6 +27,12 @@ public:
 
     void Cancel() { pending = false; }
 
+    void Reset() {
+        requested = {};
+        pending = false;
+        dispatched = false;
+    }
+
     bool Pending() const { return pending; }
 
     bool Dispatched() const { return dispatched; }
