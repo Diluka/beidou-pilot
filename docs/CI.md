@@ -5,9 +5,10 @@
 | 检查名称 | 执行内容 |
 | --- | --- |
 | `Python offline tests` | Ubuntu 24.04、Python 3.14，运行现有 CLI 离线合同测试 |
+| `Web console` | Ubuntu 24.04、Node 24 与 pnpm 11.29.0，运行 Web 单测、ESLint、TypeScript、Next.js production build，并构建控制台镜像 |
 | `GUI image build` | Ubuntu 24.04，使用 `docker/gui/Dockerfile` 和占位桥工件构建包含 CLI、Lua 与 GUI 运行环境的镜像 |
 
-客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。Python 测试只使用标准库；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
+客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。Python 测试只使用标准库；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。Web 检查使用锁文件冻结依赖并构建 Next.js standalone 产物和多阶段 Docker 镜像。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
 
 [Windows 桥工作流](../.github/workflows/agent-bridge.yml) 另在 PR、`main` 推送和手动触发时执行 `Windows bridge build`。它在 Windows 2022 / VS2022 中从固定 Detours 源码构建 x86 库及桥 DLL，并上传含来源清单、日志和许可证的 `maple-agent-bridge-win32` 工件。构建与下载说明见[桥构建文档](../beidou-ijl15/docs/agent-bridge-build.md)。
 
@@ -53,7 +54,7 @@ docker run --rm --entrypoint beidou-pilot "$image" --help
 gh pr checks PR编号 --repo Diluka/beidou-pilot
 ```
 
-代码或构建改动按惯例在 PR 当前提交的 `Python offline tests` 和 `GUI image build` 均通过后合并。失败、缺失、未运行或跳过的检查如实记录并处理；远端 CI 结果作为 CI 通过的依据。探索调试可先做本地检查和有界客户端试验；正式验收使用对应提交的检查结果。
+代码或构建改动按惯例在 PR 当前提交适用的 `Python offline tests`、`Web console` 和 `GUI image build` 均通过后合并。失败、缺失、未运行或跳过的检查如实记录并处理；远端 CI 结果作为 CI 通过的依据。探索调试可先做本地检查和有界客户端试验；正式验收使用对应提交的检查结果。
 
 纯文档修改按 [AGENTS.md](../AGENTS.md#开发与交付流程) 的简易流程直接提交并推送 `main`，以内容核对与差异检查为准。推送触发的自动检查仍保留，结果按实际状态记录。
 

@@ -9,8 +9,10 @@ function M.set_path(mover, edges)
     mover.edges, mover.index, mover.status = edges, 1, "running"
     mover.started, mover.retries, mover.reason, mover.downjump_preheld, mover.last_failure = nil, 0, nil, nil, nil
     mover.runup_failure_detail, mover.runup_launch_speed, mover.runup_launch_at = nil, nil, nil
+    mover.rope_retry_platform = nil
     mover.runup_lead, mover.runup_wall_x, mover.runup_wall_hit = nil, nil, nil
     mover.on_rope, mover.rope_index = nil, nil
+    mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
     return true
 end
 
@@ -20,6 +22,7 @@ function M.stop(mover)
     mover.stop_pending = mover.stop_pending or mover.jump_held or nil
     mover.status, mover.started, mover.jump_held, mover.downjump_preheld = "done", nil, nil, nil
     mover.on_rope, mover.rope_index = nil, nil
+    mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
 end
 
 -- 绳梯攀爬每 30ms 直接把 y 写 3px，GUI 下 physics.velocity 可能是 0 或未知，不能用于判定附着。
@@ -93,13 +96,17 @@ local function step(mover, ctx, world)
     if type(edge) ~= "table" or type(edge.kind) ~= "string" then
         reason = "invalid_edge"
     elseif edge.kind ~= "walk" and edge.kind ~= "step" and edge.kind ~= "jumpup" and edge.kind ~= "horizontal_jump" and edge.kind ~= "downjump" and edge.kind ~= "drop" and edge.kind ~= "rope"
-        and edge.kind ~= "rope_grab" and edge.kind ~= "rope_climb" and edge.kind ~= "rope_leave" and edge.kind ~= "rope_hop" then
+        and edge.kind ~= "rope_grab" and edge.kind ~= "rope_climb" and edge.kind ~= "rope_leave" and edge.kind ~= "rope_hop"
+        and edge.kind ~= "portal" then
         reason = "unsupported_edge"
-    elseif (edge.kind ~= "rope_climb" and type(edge.destination) ~= "number") or (edge.kind == "step" and type(edge.to) ~= "number") then
+    elseif (edge.kind ~= "rope_climb" and type(edge.destination) ~= "number") or (edge.kind == "step" and type(edge.to) ~= "number")
+        or (edge.kind == "portal" and (type(edge.from) ~= "number" or type(edge.to) ~= "number"
+            or type(edge.x) ~= "number" or type(edge.y) ~= "number" or type(edge.target_y) ~= "number"
+            or type(edge.map_id) ~= "number" or type(edge.shortcut_id) ~= "string" or edge.activation ~= "up")) then
         reason = "invalid_edge"
     end
     local character = world and world.character
-    if not reason and (not character or type(character.x) ~= "number" or type(character.y) ~= "number" or ((edge.kind == "jumpup" or edge.kind == "horizontal_jump" or edge.kind == "downjump" or edge.kind == "drop" or edge.kind == "rope" or edge.kind == "rope_grab" or edge.kind == "rope_climb" or edge.kind == "rope_leave" or edge.kind == "rope_hop") and type(character.on_ground) ~= "boolean")) then
+    if not reason and (not character or type(character.x) ~= "number" or type(character.y) ~= "number" or ((edge.kind == "jumpup" or edge.kind == "horizontal_jump" or edge.kind == "downjump" or edge.kind == "drop" or edge.kind == "rope" or edge.kind == "rope_grab" or edge.kind == "rope_climb" or edge.kind == "rope_leave" or edge.kind == "rope_hop" or edge.kind == "portal") and type(character.on_ground) ~= "boolean")) then
         reason = "character_unavailable"
     end
     if reason then
@@ -109,6 +116,73 @@ local function step(mover, ctx, world)
         return "failed", reason
     end
     local now = (ctx.tick and ctx.tick.time) or world.now
+    if edge.kind == "portal" then
+        local p, terrain = ctx.game.player, require("lib.terrain")
+        local function fail(failure)
+            p.move(nil)
+            mover.status, mover.reason = "failed", failure
+            return mover.status, mover.reason
+        end
+        if world.ready ~= true or world.map_id ~= edge.map_id or type(world.scene_generation) ~= "number" then
+            return fail("scene_changed")
+        end
+        if mover.active_edges ~= mover.edges or mover.active_index ~= mover.index then
+            mover.active_edges, mover.active_index, mover.edge_started = mover.edges, mover.index, now
+            mover.portal_phase, mover.portal_generation, mover.portal_started = "align", world.scene_generation, nil
+            mover.progress_time, mover.progress_x = now, character.x
+        end
+        if world.scene_generation ~= mover.portal_generation then return fail("scene_changed") end
+        local platform = character.on_ground == true
+            and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
+        if mover.portal_phase == "align" then
+            if character.on_ground ~= true or platform ~= edge.from then return fail("landing_mismatch") end
+            if math.abs(character.x - edge.x) <= 12 then
+                p.move(nil)
+                mover.portal_phase, mover.portal_started = "settle", now
+                return "running"
+            end
+            if now - mover.edge_started >= 10 then return fail("timeout") end
+            if now - mover.progress_time >= 2 then
+                if math.abs(character.x - mover.progress_x) < 5 then return fail("no_progress") end
+                mover.progress_time, mover.progress_x = now, character.x
+            end
+            if not p.move(character.x < edge.x and "right" or "left") then return fail("unsupported_edge") end
+            return "running"
+        end
+        if mover.portal_phase == "settle" then
+            p.move(nil)
+            if character.on_ground ~= true or platform ~= edge.from then return fail("landing_mismatch") end
+            if math.abs(character.x - edge.x) > 16 then
+                mover.portal_phase, mover.portal_started = "align", nil
+                mover.progress_time, mover.progress_x = now, character.x
+                return "running"
+            end
+            if now - mover.portal_started < 0.15 then return "running" end
+            if not p.move("up") then return fail("unsupported_edge") end
+            mover.portal_phase, mover.portal_started = "release", now
+            return "running"
+        end
+        if mover.portal_phase == "release" then
+            p.move(nil)
+            mover.portal_phase = "waiting"
+            return "running"
+        end
+        p.move(nil)
+        local dx, dy = character.x - edge.destination, character.y - edge.target_y
+        local radius = type(edge.landing_radius) == "number" and edge.landing_radius or 40
+        if character.on_ground == true and platform == edge.to and dx * dx + dy * dy <= radius * radius then
+            mover.index, mover.started, mover.retries = mover.index + 1, nil, 0
+            mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
+            if mover.index > #mover.edges then mover.status = "done"; return "done" end
+            return "running"
+        end
+        local timeout = type(edge.timeout) == "number" and edge.timeout or 3
+        if now - mover.portal_started >= timeout then
+            return fail(character.on_ground == true and platform and platform ~= edge.from
+                and "portal_landing_mismatch" or "portal_timeout")
+        end
+        return "running"
+    end
     if edge.kind == "horizontal_jump" then
         local p, terrain = ctx.game.player, require("lib.terrain")
         if type(edge.from) ~= "number" or type(edge.to) ~= "number" or type(edge.x) ~= "number" then
@@ -146,7 +220,9 @@ local function step(mover, ctx, world)
                 p.move(nil)
                 if mover.jump_held then p.skill(nil); mover.jump_held = nil end
                 local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
-                if platform ~= edge.to or math.abs(character.x - edge.destination) > 32 then
+                -- destination is a steering point, not a landing strip: a
+                -- grounded actor on the planned platform has crossed the gap.
+                if platform ~= edge.to then
                     failure = "landing_mismatch"
                 else
                     mover.phase = "complete"
@@ -237,8 +313,24 @@ local function step(mover, ctx, world)
             if mover.retries == 0 then mover.edge_started, mover.airborne = now, nil end
             mover.started, mover.phase_time = now, now
             mover.rope_last_y, mover.rope_step_streak = nil, 0
-            mover.leave_preheld, mover.rope_align_wait = nil, nil
+            mover.leave_preheld, mover.rope_align_wait, mover.rope_align_x, mover.rope_align_time = nil, nil, nil, nil
             if edge.kind == "rope_grab" then
+                local source = mover.graph.platforms and mover.graph.platforms[edge.from]
+                if source and character.on_ground then
+                    local actual = terrain.platform_at(mover.graph, character.x, character.y, 20)
+                    local launch_supported = false
+                    for i = 1, #(source.segments or {}), 4 do
+                        if edge.x >= source.segments[i] and edge.x <= source.segments[i+1] then
+                            launch_supported = true; break
+                        end
+                    end
+                    if actual ~= edge.from or not launch_supported then
+                        p.move(nil); p.skill(nil)
+                        mover.rope_retry_platform = actual
+                        mover.status, mover.reason = "failed", "rope_source_mismatch"
+                        return "failed", mover.reason
+                    end
+                end
                 mover.rope_grab_start_phase, mover.runup_target, mover.runup_observed_speed, mover.rope_grab_steer = nil, nil, nil, nil
                 local rope = rope_at(mover.graph, edge.rope_index)
                 local top, bottom
@@ -246,8 +338,17 @@ local function step(mover, ctx, world)
                     top, bottom = math.min(rope.y1, rope.y2), math.max(rope.y1, rope.y2)
                 end
                 local grab_y = type(edge.grab_y) == "number" and edge.grab_y or edge.destination
-                if top and bottom and bottom >= character.y - 20 and top <= character.y then
-                    -- 绳段进入脚下 20px 的原版地面向上抓取区间：走到绳轴后按上即可附着，无需跳跃。
+                local source = mover.graph.platforms and mover.graph.platforms[edge.from]
+                local axis_supported = false
+                if source and type(source.segments) == "table" then
+                    for i = 1, #source.segments, 4 do
+                        if edge.destination >= source.segments[i] and edge.destination <= source.segments[i+1] then
+                            axis_supported = true; break
+                        end
+                    end
+                end
+                if top and bottom and bottom >= character.y - 20 and top <= character.y and axis_supported then
+                    -- 地面按上仅适用于绳轴位于源平台的情况；轴在外侧必须跳抓。
                     mover.phase = "ground"
                 elseif grab_y - character.y > 10 then
                     -- 抓点明显低于平台：走到平台边缘走出后下落抓取。
@@ -302,7 +403,19 @@ local function step(mover, ctx, world)
             end
         end
         local failure
-        if now - mover.edge_started >= mover.edge_timeout then
+        if edge.kind == "rope_grab"
+            and (mover.phase == "ground" or mover.phase == "align"
+                or mover.phase == "rope_runup_prepare" or mover.phase == "rope_runup_approach"
+                or mover.phase == "rope_runup_settle" or mover.phase == "rope_runup")
+            and mover.graph.platforms and mover.graph.platforms[edge.from] then
+            local attached_candidate = mover.phase == "ground" and character.on_ground == false
+                and math.abs(character.x - edge.destination) <= 8
+            if not attached_candidate then
+                local actual = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
+                if actual ~= edge.from then mover.rope_retry_platform, failure = actual, "rope_source_mismatch" end
+            end
+        end
+        if not failure and now - mover.edge_started >= mover.edge_timeout then
             if edge.kind == "rope_leave" then
                 failure = "landing_mismatch"
             elseif edge.kind == "rope_grab" or edge.kind == "rope_hop" then
@@ -315,10 +428,18 @@ local function step(mover, ctx, world)
             if character.on_ground == false then
                 mover.phase, mover.phase_time, mover.airborne = "grab", now, true
                 if not p.move("up") then failure = "unsupported_edge" end
-            elseif math.abs(character.x - edge.destination) > 8 then
-                if not p.move(character.x < edge.destination and "right" or "left") then failure = "unsupported_edge" end
-            elseif not p.move("up") then
-                failure = "unsupported_edge"
+            else
+                local physics = ctx.game.character and ctx.game.character.physics
+                local vx = physics and physics.velocity and physics.velocity.x
+                local delta = edge.destination - character.x
+                local braking = type(vx) == "number" and delta * vx > 0 and math.abs(delta) <= vx * vx / 1600 + 8
+                if braking or (math.abs(delta) <= 8 and type(vx) == "number" and math.abs(vx) > 1) then
+                    if not p.move(nil) then failure = "unsupported_edge" end
+                elseif math.abs(delta) > 8 then
+                    if not p.move(delta > 0 and "right" or "left") then failure = "unsupported_edge" end
+                elseif not p.move("up") then
+                    failure = "unsupported_edge"
+                end
             end
         elseif not failure and mover.phase == "rope_runup_prepare" then
             if not character.on_ground then
@@ -410,17 +531,25 @@ local function step(mover, ctx, world)
             if character.on_ground == false then
                 -- 起跳前先落回平台；不在地面时不推进相位，超时兜底。
                 if not p.move(nil) then failure = "unsupported_edge" end
-            elseif math.abs(character.x - edge.x) > 8 then
-                mover.rope_align_wait = nil
-                if not p.move(character.x < edge.x and "right" or "left") then failure = "unsupported_edge" end
             else
-                -- 走动惯性会把起跳点带离绳轴，导致下落段错过 ±10 抓取窗口；先刹停再跳。
+                -- Anticipate the braking distance: waiting until ±8px from a
+                -- rope at a platform edge lets residual speed carry us off it.
                 local physics = ctx.game.character and ctx.game.character.physics
                 local velocity_x = physics and physics.velocity and physics.velocity.x
-                local settled = type(velocity_x) ~= "number" or math.abs(velocity_x) <= 1
-                if not settled and (mover.rope_align_wait or 0) < 10 then
+                local delta = edge.x - character.x
+                local stationary = type(velocity_x) == "number" and math.abs(velocity_x) <= 1
+                    or type(velocity_x) ~= "number" and mover.rope_align_x ~= nil
+                        and now > mover.rope_align_time and character.x == mover.rope_align_x
+                mover.rope_align_x, mover.rope_align_time = character.x, now
+                local braking = type(velocity_x) == "number" and delta * velocity_x > 0
+                    and math.abs(delta) <= velocity_x * velocity_x / 1600 + 8
+                if braking or (math.abs(delta) <= 8 and not stationary) then
                     mover.rope_align_wait = (mover.rope_align_wait or 0) + 1
-                    if not p.move(nil) then failure = "unsupported_edge" end
+                    if mover.rope_align_wait > 20 then failure = "rope_grab_failed"
+                    elseif not p.move(nil) then failure = "unsupported_edge" end
+                elseif math.abs(delta) > 8 then
+                    mover.rope_align_wait = nil
+                    if not p.move(delta > 0 and "right" or "left") then failure = "unsupported_edge" end
                 else
                     local direction
                     if edge.destination - edge.x > 6 then direction = "right"
@@ -613,7 +742,14 @@ local function step(mover, ctx, world)
         if failure then
             p.move(nil)
             if mover.jump_held then p.skill(nil); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
-            if failure ~= "timeout" and failure ~= "landing_mismatch" and mover.retries < 1 then
+            local can_retry = true
+            if edge.kind == "rope_grab" and failure == "rope_grab_failed" then
+                local landed = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20)
+                can_retry = landed == edge.from
+                if not can_retry then mover.rope_retry_platform = landed end
+            end
+            if can_retry and failure ~= "timeout" and failure ~= "landing_mismatch"
+                and failure ~= "rope_source_mismatch" and mover.retries < 1 then
                 mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil
                 return "running"
             end
@@ -1070,12 +1206,17 @@ function M.step(mover, ctx, world)
             rise = type(edge) == "table" and edge.rise or nil, landing_platform = platform,
             landing_x = character and character.x, landing_y = character and character.y,
             phase = mover.phase, attempts = (mover.retries or 0) + 1,
+            actual_platform = mover.rope_retry_platform,
             grab_start_phase = mover.rope_grab_start_phase, grab_y = type(edge) == "table" and edge.grab_y or nil,
             runup_target = mover.runup_target, runup_speed = mover.runup_observed_speed,
             runup_min_speed = mover.runup_min_speed,
             launch_x = mover.runup_launch_at, launch_speed = mover.runup_launch_speed,
             launch_lead = mover.runup_lead, wall_x = mover.runup_wall_x, wall_hit = mover.runup_wall_hit,
             rope_index = type(edge) == "table" and edge.rope_index or nil,
+            shortcut_id = type(edge) == "table" and edge.shortcut_id or nil,
+            portal_name = type(edge) == "table" and edge.name or nil,
+            portal_target_name = type(edge) == "table" and edge.target_name or nil,
+            portal_target_y = type(edge) == "table" and edge.target_y or nil,
             rope_top = rope and math.min(rope.y1, rope.y2), rope_bottom = rope and math.max(rope.y1, rope.y2),
             target_y = target_y, target_left = target and target.left, target_right = target and target.right,
             leave_target_x = leaving and mover.leave_target_x or nil,

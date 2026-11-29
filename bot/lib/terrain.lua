@@ -456,6 +456,43 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
 
+    for _, shortcut in ipairs(graph.shortcuts or {}) do
+        local from, to = shortcut.from, shortcut.to
+        if shortcut.kind == "portal" and valid_platform(from) and valid_platform(to) and from ~= to
+            and finite_number(shortcut.x) and finite_number(shortcut.destination)
+            and finite_number(shortcut.y) and finite_number(shortcut.target_y)
+            and finite_number(shortcut.trigger_cost) and shortcut.trigger_cost >= 0
+            and type(shortcut.shortcut_id) == "string" and type(shortcut.name) == "string"
+            and type(shortcut.target_name) == "string" and shortcut.activation == "up"
+            and not edge_blocked(from, to) then
+            local cost = shortcut.trigger_cost
+                + (math.abs(shortcut.x - platform_x[from]) + math.abs(shortcut.destination - platform_x[to]))
+                    / effective_speed
+            local edge = {
+                kind = "portal",
+                shortcut_id = shortcut.shortcut_id,
+                catalog_version = shortcut.catalog_version,
+                from = from,
+                to = to,
+                x = shortcut.x,
+                y = shortcut.y,
+                destination = shortcut.destination,
+                target_x = shortcut.destination,
+                target_y = shortcut.target_y,
+                map_id = shortcut.map_id,
+                name = shortcut.name,
+                target_name = shortcut.target_name,
+                activation = "up",
+                timeout = shortcut.timeout,
+                landing_radius = shortcut.landing_radius,
+                cost = cost,
+            }
+            adjacency[from] = adjacency[from] or {}
+            adjacency[from][#adjacency[from] + 1] = edge
+            edges[#edges + 1] = edge
+        end
+    end
+
     -- Derive horizontal jumps from supported platform strips; reject ceilings and walls.
     local walls = type(graph.walls) == "table" and graph.walls or {}
     for from, source in ipairs(platforms) do
@@ -780,7 +817,9 @@ function M.plan(graph, from_index, to_index, options)
                         or edge.kind == "rope_grab" or edge.kind == "rope_leave" or edge.kind == "rope_hop")
                         and edge.rise and edge.rise > 0
                     local kind_key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
-                    if not closed[edge.to] and not blocked[kind_key] and not (avoid_descending_rope and descending_rope) then
+                    local raw_kind_key = tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind
+                    if not closed[edge.to] and not blocked[kind_key] and not blocked[raw_kind_key]
+                        and not (avoid_descending_rope and descending_rope) then
                         local distance = current.cost + edge.cost
                         if distances[edge.to] == nil or distance < distances[edge.to] then
                             distances[edge.to] = distance

@@ -7,8 +7,23 @@
 -- 绳上避险兜底；到达安全平台或确认当前平台安全后结束。
 
 local terrain = require("lib.terrain")
+local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local refuge = require("lib.refuge")
+
+local function movement_world(context)
+    local character = context.game and context.game.character or {}
+    local physics = character.physics or {}
+    local on_ground = character.on_ground
+    if on_ground == nil then on_ground = physics.on_ground end
+    local scene = context.scene or {}
+    return {
+        ready = scene.map_id ~= nil and scene.scene_generation ~= nil,
+        map_id = scene.map_id,
+        scene_generation = scene.scene_generation,
+        character = {x = character.x, y = character.y, on_ground = on_ground},
+    }
+end
 
 local function log_info(message)
     if game and game.log then game.log("safe_spot:" .. message) end
@@ -28,11 +43,12 @@ local function main(context)
     local generation = scene.scene_generation
     if memory.safe_spot_generation ~= generation then
         memory.safe_spot_generation, memory.safe_spot_graph = generation, nil
-        memory.safe_spot_mover, memory.safe_spot_target = nil, nil
+        memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = nil, nil, nil
     end
     if not memory.safe_spot_graph then
         local graph = terrain.build(terrain_scene.navigation)
         if not graph then return end
+        shortcut.attach(graph, scene.map_id, terrain_scene.portals)
         memory.safe_spot_graph = graph
     end
     local graph = memory.safe_spot_graph
@@ -54,11 +70,11 @@ local function main(context)
         world.mobs[#world.mobs + 1] = projected
     end
 
-    if memory.safe_spot_mover then
-        local status, reason = move.step(memory.safe_spot_mover, context, world)
+    if memory.safe_spot_status == "moving" and memory.safe_spot_mover then
+        local status, reason = move.step(memory.safe_spot_mover, context, movement_world(context))
         if status == "running" then return end
         local target = memory.safe_spot_target
-        memory.safe_spot_mover, memory.safe_spot_target = nil, nil
+        memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = nil, nil, nil
         if status == "failed" or not target or world.character.platform ~= target.platform then
             log_info("move_failed reason=" .. tostring(reason or "landing_mismatch"))
             return "failed"
@@ -83,7 +99,9 @@ local function main(context)
         log_info("set_path_failed reason=" .. tostring(set_error))
         return "failed"
     end
-    memory.safe_spot_mover, memory.safe_spot_target = mover, target
+    memory.safe_spot_mover, memory.safe_spot_target, memory.safe_spot_status = mover, target, "moving"
     log_info(string.format("moving from=%d to=%d target_x=%.1f target_y=%.1f edges=%d",
         world.character.platform, target.platform, target.x, target.y, #target.path))
 end
+
+return main

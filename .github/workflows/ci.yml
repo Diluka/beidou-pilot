@@ -27,6 +27,30 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest discover -s cli/test -t cli -v
           python3 docker/dev-server/test_cli.py
 
+  web-console:
+    name: Web console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.29.0 --activate
+      - name: Install web dependencies
+        run: pnpm --dir web install --frozen-lockfile
+      - name: Test and build web console
+        run: |
+          pnpm --dir web test
+          pnpm --dir web lint
+          pnpm --dir web typecheck
+          pnpm --dir web build
+      - name: Build web console image
+        run: docker build --file web/Dockerfile --tag local/beidou-pilot-web:ci web
+
   gui-image:
     name: GUI image build
     runs-on: ubuntu-24.04

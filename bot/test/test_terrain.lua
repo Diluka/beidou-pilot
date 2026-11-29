@@ -10,6 +10,14 @@ end
 local route69 = assert(terrain.plan(route_map, 69, 33, {speed=125, max_jump_height=77.00625}))
 assert(route69[1].kind == "jumpup" and route69[1].from == 69 and route69[1].to == 67
     and route69[1].x == -3285 and route69[1].destination == -3269)
+-- Read-only GUI captures contain only navigation and scene identity. Check that
+-- each requested travel map is accepted by the production planner.
+for _,map_id in ipairs({100000000,100000100,100010000,104040001}) do
+    local fixture=dofile("bot/test/fixtures/map_"..map_id..".lua")
+    assert(fixture.map_id==map_id)
+    local captured=assert(terrain.build(fixture.navigation))
+    assert(#captured.platforms>0 and terrain.plan(captured,1,1))
+end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))
@@ -113,6 +121,33 @@ for kind, values in pairs(candidate_examples) do
         and planned[1].rise == values[5], kind .. " edge metadata must be retained")
     if kind == "rope" then assert(planned[1].rope_index == values[6], "rope index must be retained") end
 end
+
+local portal_navigation = navigation_with_platforms({
+    {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
+    {index=2,left=1000,right=1100,open_left=true,open_right=true,segments={1000,1100,100,100}},
+    {index=3,left=2000,right=2100,open_left=true,open_right=true,segments={2000,2100,100,100}},
+})
+portal_navigation.walls = {}
+portal_navigation.candidates.walk = {1,2,100,1000,0, 2,3,1100,2000,0}
+local portal_graph = assert(terrain.build(portal_navigation))
+portal_graph.shortcuts = {{kind="portal", shortcut_id="verified", from=1.0, to=3.0, x=50, y=100,
+    destination=2050, target_y=100, map_id=1, name="source", target_name="target",
+    activation="up", trigger_cost=0.2, timeout=3, landing_radius=40}}
+local portal_path = assert(terrain.plan(portal_graph, 1, 3, {speed=100}))
+assert(#portal_path == 1 and portal_path[1].kind == "portal" and portal_path[1].shortcut_id == "verified",
+    "a verified low-cost shortcut must be preferred")
+local portal_fallback = assert(terrain.plan(portal_graph, 1, 3,
+    {speed=100, blocked={["1:3:portal"]=true}}))
+assert(#portal_fallback == 2 and portal_fallback[1].kind == "walk" and portal_fallback[2].kind == "walk",
+    "blocking a portal must retain ordinary physical edges")
+local raw_portal_fallback = assert(terrain.plan(portal_graph, 1, 3,
+    {speed=100, blocked={["1.0:3.0:portal"]=true}}))
+assert(#raw_portal_fallback == 2 and raw_portal_fallback[1].kind == "walk",
+    "kind-specific blocked keys retain float navigation compatibility")
+portal_graph.shortcuts[1].trigger_cost = 30
+local physical_path = assert(terrain.plan(portal_graph, 1, 3, {speed=100}))
+assert(#physical_path == 2 and physical_path[1].kind == "walk",
+    "portal cost includes approach and must not force an unnecessary detour")
 
 local horizontal_navigation = navigation_with_platforms({
     {index=1,left=0,right=40,open_left=true,open_right=true,segments={0,40,100,100}},
