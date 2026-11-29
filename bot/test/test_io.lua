@@ -387,7 +387,7 @@ local recovery_context = {
 }
 environment.__test_main(recovery_context)
 assert(recovery_context.state.bot.mode == "idle")
-assert(table.concat(calls, ",") == "observe,build,event,sustain,publish")
+assert(table.concat(calls, ",") == "observe,sustain,build,event,publish")
 assert(recovery_context.state.mover == nil, "recovery must not require or create a mover")
 
 follow_action = nil
@@ -434,7 +434,7 @@ assert(table.concat(calls, ",") == "observe,sustain,follow,publish", "do not ret
 
 scene_generation, recovery_context.tick.time, calls = 2, 20.49, {}
 environment.__test_main(recovery_context)
-assert(table.concat(calls, ",") == "observe,build,sustain,follow,new,publish")
+assert(table.concat(calls, ",") == "observe,sustain,build,follow,new,publish")
 assert(recovery_context.state.graph_generation == 2 and recovery_context.state.mover_attempt_generation == 2,
     "a new scene generation permits one new mover attempt")
 scene_generation = 1
