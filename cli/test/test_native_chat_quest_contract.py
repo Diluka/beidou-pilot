@@ -16,6 +16,9 @@ class NativeChatQuestContract(unittest.TestCase):
         cls.source = SOURCE.read_text(encoding="utf-8")
         cls.header = HEADER.read_text(encoding="utf-8")
 
+    def test_source_keeps_utf8_bom_for_msvc(self) -> None:
+        self.assertTrue(SOURCE.read_bytes().startswith(b"\xef\xbb\xbf"))
+
     def test_task_aliases_queue_empty_or_named_selector_and_acknowledge(self) -> None:
         branch = re.search(
             r'if \(verb == "任务".*?\n    }\n    if \(verb == "技能"',
