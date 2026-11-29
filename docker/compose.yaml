@@ -31,6 +31,7 @@ services:
       MAPLE_INSTANCE: ${MAPLE_INSTANCE:-default}
       MAPLE_LOGIN_MODE: ${MAPLE_LOGIN_MODE:-character}
       CLIENT_ROOT: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}
+      BEIDOU_QUEST_ROOT: /work/bot/quest
       MAPLE_RESOURCES_CONFIG: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}/config/resources.json
       WINEPREFIX: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}/runtime/prefix
       WINEDEBUG: ${WINEDEBUG:--all}

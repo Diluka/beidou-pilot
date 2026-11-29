@@ -529,7 +529,9 @@ class QuestSupervisorContract(unittest.TestCase):
         repo = Path(__file__).resolve().parents[2]
         dockerfile = (repo / "docker/gui/Dockerfile").read_text(encoding="utf-8")
         bootstrap = (repo / "docker/gui/bootstrap.sh").read_text(encoding="utf-8")
+        compose = (repo / "docker/compose.yaml").read_text(encoding="utf-8")
         self.assertIn("BEIDOU_QUEST_ROOT=/work/bot/quest", dockerfile)
+        self.assertIn("BEIDOU_QUEST_ROOT: /work/bot/quest", compose)
         self.assertIn("python3 -m beidou_pilot.quest_supervisor", bootstrap)
         self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid"', bootstrap)
 
