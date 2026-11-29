@@ -375,7 +375,7 @@ std::string EnvironmentValue(const char* name) {
     const DWORD size = GetEnvironmentVariableA(name, nullptr, 0);
     if (size == 0) return {};
     std::string value(size, '\0');
-    const DWORD written = GetEnvironmentVariableA(name, value.data(), size);
+    const DWORD written = GetEnvironmentVariableA(name, &value[0], size);
     if (written == 0 || written >= size) return {};
     value.resize(written);
     return value;

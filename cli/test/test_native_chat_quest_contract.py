@@ -43,6 +43,7 @@ class NativeChatQuestContract(unittest.TestCase):
         self.assertIn('"\\nselector=" + QuestField(selectorUtf8) + "\\ncreated_ms="', self.source)
         self.assertIn('"\\nrun_id=" + runId + "\\n"', self.source)
         self.assertIn('EnvironmentValue("RUN_ID")', self.source)
+        self.assertIn("GetEnvironmentVariableA(name, &value[0], size)", self.source)
         self.assertIn("MOVEFILE_WRITE_THROUGH", self.source)
 
     def test_reply_reads_sender_and_multiline_message_then_polls_from_tick(self) -> None:
