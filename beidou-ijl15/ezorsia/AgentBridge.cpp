@@ -257,7 +257,7 @@ using NativeShopBuildSellItems = void(__thiscall*)(void*, int, void*);
 const auto nativeShopSend = reinterpret_cast<NativeShopSend>(0x0049637B);
 const auto nativeShopBuildSellItems = reinterpret_cast<NativeShopBuildSellItems>(0x007543F5);
 
-bool NativeShopFingerprintsMatch() {
+const char* NativeShopFingerprintMismatch() {
     const std::array<unsigned char, 16> send{
         {0xb8, 0x6c, 0x12, 0xa8, 0x00, 0xe8, 0x13, 0xa8, 0x5c, 0x00, 0x51, 0x56, 0x57, 0x8b, 0xf9, 0x8d}};
     const std::array<unsigned char, 16> buy{
@@ -267,8 +267,15 @@ bool NativeShopFingerprintsMatch() {
     const std::array<unsigned char, 16> build{
         {0xb8, 0x40, 0x34, 0xab, 0x00, 0xe8, 0x99, 0xc7, 0x30, 0x00, 0x83, 0xec, 0x48, 0x83, 0x7d, 0x08}};
     std::array<unsigned char, 16> actual{};
-    return ReadAt(0x0049637B, actual) && actual == send && ReadAt(0x00756944, actual) && actual == buy
-           && ReadAt(0x00756BAC, actual) && actual == sell && ReadAt(0x007543F5, actual) && actual == build;
+    if (!ReadAt(0x0049637B, actual)) return "shop_send_fingerprint_unavailable";
+    if (actual != send) return "shop_send_fingerprint_changed";
+    if (!ReadAt(0x00756944, actual)) return "shop_buy_fingerprint_unavailable";
+    if (actual != buy) return "shop_buy_fingerprint_changed";
+    if (!ReadAt(0x00756BAC, actual)) return "shop_sell_fingerprint_unavailable";
+    if (actual != sell) return "shop_sell_fingerprint_changed";
+    if (!ReadAt(0x007543F5, actual)) return "shop_sell_builder_fingerprint_unavailable";
+    if (actual != build) return "shop_sell_builder_fingerprint_changed";
+    return nullptr;
 }
 
 bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& request, const char*& reason,
@@ -1910,8 +1917,14 @@ void Tick() {
                 reason = "shop_action_busy_or_scene_changed";
                 return false;
             }
-            if (NativeAutoApExecutableMatches() != NativeAutoApHash::Match || !NativeShopFingerprintsMatch()) {
-                reason = "shop_action_unsupported";
+            const auto executable = NativeAutoApExecutableMatches();
+            if (executable != NativeAutoApHash::Match) {
+                reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed"
+                                                                  : "shop_executable_unavailable";
+                return false;
+            }
+            if (const auto mismatch = NativeShopFingerprintMismatch()) {
+                reason = mismatch;
                 return false;
             }
             NativeContext native;
