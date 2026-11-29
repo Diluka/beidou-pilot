@@ -47,8 +47,12 @@ class NativeChatQuestContract(unittest.TestCase):
         self.assertIn("MOVEFILE_WRITE_THROUGH", self.source)
 
     def test_reply_reads_sender_and_multiline_message_then_polls_from_tick(self) -> None:
-        self.assertIn('content.compare(0, 7, "sender=") == 0', self.source)
+        self.assertIn('content.compare(0, 7, "run_id=") == 0', self.source)
+        self.assertIn('content.compare(createdStart, 11, "created_ms=") == 0', self.source)
+        self.assertIn('content.compare(senderStart, 7, "sender=") == 0', self.source)
         self.assertIn('content.compare(messageStart, 8, "message=") == 0', self.source)
+        self.assertIn('runId != currentRun', self.source)
+        self.assertIn('now - created > 300000ULL', self.source)
         self.assertIn("std::string message = content.substr(messageStart + 8)", self.source)
         self.assertIn("constexpr std::size_t kQuestReplyBytes = 100", self.source)
         self.assertIn("struct PendingQuestReply", self.source)

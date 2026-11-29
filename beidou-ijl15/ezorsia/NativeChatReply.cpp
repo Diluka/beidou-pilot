@@ -365,6 +365,18 @@ std::uint64_t NowMilliseconds() {
     return (ticks - 116444736000000000ULL) / 10000;
 }
 
+bool ParseMilliseconds(const std::string& text, std::uint64_t& value) {
+    if (text.empty()) return false;
+    value = 0;
+    for (const unsigned char character : text) {
+        if (character < '0' || character > '9') return false;
+        const std::uint64_t digit = character - '0';
+        if (value > (UINT64_MAX - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    return true;
+}
+
 std::string QuestField(std::string value) {
     for (char& character : value)
         if (character == '\r' || character == '\n') character = ' ';
@@ -475,17 +487,38 @@ void PollQuestReply() {
             AppendLog(Timestamp() + " quest reply: empty slot " + std::to_string(slot));
             continue;
         }
-        const std::size_t senderEnd = content.find('\n');
+        const std::size_t runEnd = content.find('\n');
+        const std::size_t createdStart = runEnd == std::string::npos ? std::string::npos : runEnd + 1;
+        const std::size_t createdEnd =
+            createdStart == std::string::npos ? std::string::npos : content.find('\n', createdStart);
+        const std::size_t senderStart = createdEnd == std::string::npos ? std::string::npos : createdEnd + 1;
+        const std::size_t senderEnd =
+            senderStart == std::string::npos ? std::string::npos : content.find('\n', senderStart);
         const std::size_t messageStart = senderEnd == std::string::npos ? std::string::npos : senderEnd + 1;
-        const bool valid = content.compare(0, 7, "sender=") == 0 && messageStart != std::string::npos
+        const bool valid = content.compare(0, 7, "run_id=") == 0 && createdStart != std::string::npos
+                           && content.compare(createdStart, 11, "created_ms=") == 0 && senderStart != std::string::npos
+                           && content.compare(senderStart, 7, "sender=") == 0 && messageStart != std::string::npos
                            && content.compare(messageStart, 8, "message=") == 0;
         if (!valid) {
             DeleteFileA(path.c_str());
             AppendLog(Timestamp() + " quest reply: malformed slot " + std::to_string(slot));
             continue;
         }
-        std::string sender = content.substr(7, senderEnd - 7);
+        std::string runId = content.substr(7, runEnd - 7);
+        std::string createdText = content.substr(createdStart + 11, createdEnd - createdStart - 11);
+        std::string sender = content.substr(senderStart + 7, senderEnd - senderStart - 7);
+        if (!runId.empty() && runId.back() == '\r') runId.pop_back();
+        if (!createdText.empty() && createdText.back() == '\r') createdText.pop_back();
         if (!sender.empty() && sender.back() == '\r') sender.pop_back();
+        std::uint64_t created = 0;
+        const std::uint64_t now = NowMilliseconds();
+        const std::string currentRun = EnvironmentValue("RUN_ID");
+        if (currentRun.empty() || runId != currentRun || !ParseMilliseconds(createdText, created) || now < created
+            || now - created > 300000ULL) {
+            DeleteFileA(path.c_str());
+            AppendLog(Timestamp() + " quest reply: stale slot " + std::to_string(slot));
+            continue;
+        }
         std::string message = content.substr(messageStart + 8);
         while (!message.empty() && (message.back() == '\r' || message.back() == '\n')) message.pop_back();
         if (sender.empty() || message.empty()) {

@@ -1,6 +1,7 @@
 """GUI 容器任务编排器的离线合同。"""
 
 from dataclasses import replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,9 @@ class FakeCli:
         safe_failure: str | None = None,
         dialog_open_after_advance: bool = False,
         status_failure_after_start: bool = False,
+        hunt_start_timeout: bool = False,
+        safe_run_timeout: bool = False,
+        skill_level: int = 20,
     ) -> None:
         self.quest_state = quest_state
         self.progress = progress
@@ -50,6 +54,9 @@ class FakeCli:
         self.safe_failure = safe_failure
         self.dialog_open_after_advance = dialog_open_after_advance
         self.status_failure_after_start = status_failure_after_start
+        self.hunt_start_timeout = hunt_start_timeout
+        self.safe_run_timeout = safe_run_timeout
+        self.skill_level = skill_level
         self.dialog_open = False
         self.route_goal = map_id
         self.release_on_cancel = release_on_cancel
@@ -70,6 +77,15 @@ class FakeCli:
         if arguments == ["inspect", "character"]:
             return response(
                 "inspect", {"map_id": self.map_id, "character": {"id": 7, "job": self.job, "level": self.level}}
+            )
+        if arguments == ["inspect", "skills"]:
+            return response(
+                "inspect",
+                {
+                    "character_id": 7,
+                    "skills_complete": True,
+                    "skills": {"2001004": {"level": self.skill_level}},
+                },
             )
         if arguments == ["script", "status"]:
             if (
@@ -117,11 +133,16 @@ class FakeCli:
                 self.script["return_reason"] = self.hunt_failure
             else:
                 self.progress = self.hunt_progress
+            if self.hunt_start_timeout:
+                raise quest_supervisor.SupervisorError("script start timeout", uncertain=True)
             return response(
                 "script",
                 {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": True},
             )
         if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
+            if self.safe_run_timeout:
+                self.script = {"id": "d" * 32, "status": "running", "control_released": False}
+                raise quest_supervisor.SupervisorError("safe spot timeout", uncertain=True)
             if self.safe_failure:
                 return {
                     "ok": False,
@@ -184,7 +205,13 @@ class FakeCli:
 
 
 class QuestSupervisorContract(unittest.TestCase):
+    def write_bot_config(self, root: Path) -> None:
+        config = root / "bot/config.conf"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("attack_mode=skill\nattack_skill_id=2001004\n", encoding="utf-8")
+
     def make_supervisor(self, root: Path, fake: FakeCli) -> quest_supervisor.QuestSupervisor:
+        self.write_bot_config(root)
         return quest_supervisor.QuestSupervisor(root, fake, root / "bot/quest", lambda _: None)
 
     def test_request_and_multiline_reply_preserve_utf8(self) -> None:
@@ -196,8 +223,8 @@ class QuestSupervisorContract(unittest.TestCase):
             ("请求-1", "玩家甲", "新手法师的第一次修炼"), (request.request_id, request.sender, request.selector)
         )
         self.assertEqual(
-            "sender=玩家甲\nmessage=第一行\n第二行\n",
-            quest_supervisor.QuestSupervisor._reply_text("玩家甲", "第一行\n第二行"),
+            "run_id=test-run\ncreated_ms=12345\nsender=玩家甲\nmessage=第一行\n第二行\n",
+            quest_supervisor.QuestSupervisor._reply_text(request, "第一行\n第二行", created_ms=12345),
         )
 
     def test_empty_selector_lists_covered_quest_without_stopping_script(self) -> None:
@@ -296,6 +323,7 @@ class QuestSupervisorContract(unittest.TestCase):
             client_root = root / "runtime/default/run-id"
             quest_root = root / "bot/quest"
             fake = FakeCli(progress="003", hunt_progress="008")
+            self.write_bot_config(root)
             supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root, lambda _: None)
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
             self.assertTrue((root / "bot/route.json").is_file())
@@ -313,10 +341,12 @@ class QuestSupervisorContract(unittest.TestCase):
             before_duplicate = len(fake.calls)
             duplicate = supervisor.process(request)
             fence = json.loads(next((root / "bot/quest/fences").glob("*.json")).read_text(encoding="utf-8"))
+            lease_exists = supervisor.control_lease_path.exists()
         self.assertIn("未确认终止并释放输入", first)
         self.assertIn("未重放", duplicate)
         self.assertEqual(before_duplicate, len(fake.calls))
         self.assertEqual("unknown", fence["status"])
+        self.assertTrue(lease_exists)
         self.assertFalse(any(call[:2] == ["world-map", "route"] for call in fake.calls))
 
     def test_interrupted_processing_becomes_unknown_reply_without_cli(self) -> None:
@@ -354,6 +384,26 @@ class QuestSupervisorContract(unittest.TestCase):
                 message = supervisor.process(quest_supervisor.QuestRequest(f"progress-{index}", "玩家", "2132"))
             self.assertIn("进度无法确认", message)
             self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+
+    def test_started_quest_requires_eligible_mage_and_learned_profession_skill(self) -> None:
+        cases = (
+            (FakeCli(job=100), None),
+            (FakeCli(skill_level=0), None),
+            (FakeCli(), "attack_mode=basic\nattack_skill_id=2001004\n"),
+            (FakeCli(), "attack_mode=skill\nattack_skill_id=1000\n"),
+            (FakeCli(), "attack_mode=skill\nattack_skill_id=2001002\n"),
+        )
+        for index, (fake, config) in enumerate(cases):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                supervisor = self.make_supervisor(root, fake)
+                if config is not None:
+                    (root / "bot/config.conf").write_text(config, encoding="utf-8")
+                message = supervisor.process(
+                    quest_supervisor.QuestRequest(f"hunting-ready-{index}", "玩家", "2132")
+                )
+            self.assertIn("未确认当前法师职业已学会配置的职业攻击技能", message)
+            self.assertFalse(any(call[:2] == ["script", "start"] for call in fake.calls))
 
     def test_partial_hunt_reports_observed_progress_and_releases(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -409,6 +459,67 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("保留控制租约", message)
         self.assertEqual(request.request_id, lease["request_id"])
         self.assertIn(["script", "cancel", "--session", "c" * 32], fake.calls)
+
+    def test_hunt_start_timeout_cancels_dispatched_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(map_id=102050000, progress="003", hunt_start_timeout=True)
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("start-timeout-1", "玩家", "2132"))
+            lease_exists = supervisor.control_lease_path.exists()
+            stop_exists = (root / "bot/quest.stop").exists()
+        self.assertIn("start timeout", message)
+        self.assertIn(["script", "cancel", "--session", "c" * 32], fake.calls)
+        self.assertFalse(lease_exists)
+        self.assertFalse(stop_exists)
+
+    def test_hunt_start_timeout_keeps_stop_marker_when_cancel_is_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(
+                map_id=102050000,
+                progress="003",
+                hunt_start_timeout=True,
+                release_on_cancel=False,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            try:
+                message = supervisor.process(quest_supervisor.QuestRequest("start-timeout-2", "玩家", "2132"))
+                lease_exists = supervisor.control_lease_path.exists()
+                stop_exists = (root / "bot/quest.stop").exists()
+            finally:
+                supervisor.control_lease_path.unlink(missing_ok=True)
+                supervisor.close()
+        self.assertIn("保留控制租约", message)
+        self.assertTrue(lease_exists)
+        self.assertTrue(stop_exists)
+
+    def test_safe_spot_timeout_cancels_dispatched_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(
+                map_id=102050000,
+                progress="003",
+                hunt_failure="low_supply_mp",
+                safe_run_timeout=True,
+            )
+            supervisor = self.make_supervisor(root, fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("safe-timeout-1", "玩家", "2132"))
+            lease_exists = supervisor.control_lease_path.exists()
+        self.assertIn("safe spot timeout", message)
+        self.assertIn(["script", "cancel", "--session", "d" * 32], fake.calls)
+        self.assertFalse(lease_exists)
+
+    def test_released_rejects_terminal_session_without_release_confirmation(self) -> None:
+        report = {
+            "script": {"id": "x", "status": "completed", "control_released": True},
+            "scripts": [
+                {"id": "x", "status": "completed", "control_released": True},
+                {"id": "y", "status": "failed", "control_released": False},
+            ],
+            "held_keys": [],
+        }
+        self.assertFalse(quest_supervisor.QuestSupervisor._released(report))
 
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -478,6 +589,7 @@ class QuestSupervisorContract(unittest.TestCase):
                         }
                 return result
 
+            self.write_bot_config(root)
             supervisor = quest_supervisor.QuestSupervisor(root, fluctuating, root / "bot/quest", lambda _: None)
             message = supervisor.process(quest_supervisor.QuestRequest("accept-fluctuate", "玩家", "2132"))
         self.assertIn("狩猎后状态未知", message)
@@ -511,18 +623,20 @@ class QuestSupervisorContract(unittest.TestCase):
             root = Path(temporary)
             fake = FakeCli()
             supervisor = self.make_supervisor(root, fake)
-            expired = supervisor.process(
-                quest_supervisor.QuestRequest(
-                    "expired-1",
-                    "玩家",
-                    "2132",
-                    int(time.time() * 1000) - quest_supervisor.MAX_REQUEST_AGE_MS - 1,
-                    "test-run",
-                )
+            expired_request = quest_supervisor.QuestRequest(
+                "expired-1",
+                "玩家",
+                "2132",
+                int(time.time() * 1000) - quest_supervisor.MAX_REQUEST_AGE_MS - 1,
+                "test-run",
             )
-            cross_run = supervisor.process(
-                quest_supervisor.QuestRequest("old-run-1", "玩家", "2132", int(time.time() * 1000), "old-run")
+            cross_run_request = quest_supervisor.QuestRequest(
+                "old-run-1", "玩家", "2132", int(time.time() * 1000), "old-run"
             )
+            supervisor._write_fence(expired_request, "completed", step="reply", message="不得重放")
+            supervisor._write_fence(cross_run_request, "completed", step="reply", message="不得重放")
+            expired = supervisor.process(expired_request)
+            cross_run = supervisor.process(cross_run_request)
         self.assertIn("已过期", expired)
         self.assertIn("旧客户端会话", cross_run)
         self.assertEqual([], fake.calls)
@@ -539,6 +653,39 @@ class QuestSupervisorContract(unittest.TestCase):
                     with self.assertRaises(ClientError):
                         control_lease.require_control_lease_owner(supervisor.control_lease_path)
             self.assertFalse(supervisor.control_lease_path.exists())
+
+    def test_next_workflow_recovers_retained_lease_with_original_token(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True, release_on_cancel=False, map_id=102050000, hunt_progress="008")
+            unlocked_cancels = 0
+
+            def lock_checking_runner(arguments: list[str], timeout: float) -> dict[str, object]:
+                nonlocal unlocked_cancels
+                if arguments[:2] == ["script", "cancel"]:
+                    with (
+                        (root / "state/maple-input.lock").open("a+", encoding="utf-8") as input_lock,
+                        (root / "runtime/bridge/control.lock").open("a+", encoding="utf-8") as bridge_lock,
+                    ):
+                        fcntl.flock(input_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(bridge_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        unlocked_cancels += 1
+                return fake(arguments, timeout)
+
+            self.write_bot_config(root)
+            supervisor = quest_supervisor.QuestSupervisor(
+                root, lock_checking_runner, root / "bot/quest", lambda _: None
+            )
+            first = supervisor.process(quest_supervisor.QuestRequest("recover-1", "玩家", "2132"))
+            self.assertTrue(supervisor.control_lease_path.exists())
+            fake.release_on_cancel = True
+            second = supervisor.process(quest_supervisor.QuestRequest("recover-2", "玩家", "2132"))
+            lease_exists = supervisor.control_lease_path.exists()
+        self.assertIn("保留控制租约", first)
+        self.assertIn("完成方式尚未验证", second)
+        self.assertGreaterEqual(fake.calls.count(["script", "cancel", "--session", "a" * 32]), 2)
+        self.assertGreaterEqual(unlocked_cancels, 2)
+        self.assertFalse(lease_exists)
 
     def test_second_supervisor_cannot_recover_active_processing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -578,6 +725,25 @@ class QuestSupervisorContract(unittest.TestCase):
                 lease.unlink(missing_ok=True)
                 supervisor.close()
 
+    def test_unique_supervisor_recovers_unconfirmed_terminal_session_before_new_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lease = root / "state/maple-input.lease"
+            lease.parent.mkdir(parents=True)
+            lease.write_text('{"token":"stale","run_id":"test-run"}\n', encoding="utf-8")
+            fake = FakeCli()
+            fake.script = {"id": "terminal", "status": "failed", "control_released": False}
+            supervisor = self.make_supervisor(root, fake)
+            try:
+                self.assertTrue(lease.exists())
+                with supervisor._workflow_control(quest_supervisor.QuestRequest("terminal-recovery", "玩家", "2132")):
+                    self.assertTrue(lease.exists())
+                self.assertFalse(lease.exists())
+            finally:
+                lease.unlink(missing_ok=True)
+                supervisor.close()
+        self.assertIn(["script", "cancel", "--session", "terminal"], fake.calls)
+
     def test_interrupted_completed_fence_replays_completed_reply(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -586,7 +752,13 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor._write_fence(request, "completed", step="reply", message="已确认完成。")
             processing = supervisor.root / "slot1.processing"
             processing.write_text(
-                request_text(request.request_id, request.sender, request.selector),
+                request_text(
+                    request.request_id,
+                    request.sender,
+                    request.selector,
+                    created_ms=request.created_ms,
+                    run_id=request.run_id,
+                ),
                 encoding="utf-8",
             )
             supervisor._recover_interrupted(1, processing)
