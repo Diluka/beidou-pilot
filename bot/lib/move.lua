@@ -425,7 +425,8 @@ local function step(mover, ctx, world)
                     local direction
                     if edge.destination - edge.x > 6 then direction = "right"
                     elseif edge.x - edge.destination > 6 then direction = "left" end
-                    if not (p.move(direction) and p.jump()) then failure = "unsupported_edge" else
+                    -- 同柱绳抓取：先按住上再起跳，避免上升段错过绳底。
+                    if not (p.move(direction or "up") and p.jump()) then failure = "unsupported_edge" else
                         mover.phase, mover.phase_time, mover.jump_held = "grab", now, true
                         mover.airborne, mover.rope_align_wait = nil, nil
                     end

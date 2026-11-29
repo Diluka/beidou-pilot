@@ -1065,8 +1065,8 @@ assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.ki
 -- 原地跳抓 → 爬到绳顶 → 方向跳落到目标平台。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, climb_up_edge, leave_edge})
-assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump"
-    and mover.phase == "grab", "a near-vertical rope_grab jumps from the aligned launch point")
+assert(step(mover, ctx, world) == "running" and direction == "up" and action == "jump"
+    and mover.phase == "grab", "a near-vertical rope_grab holds Up from the aligned launch point")
 assert(rope_tick(0.1, 92, 186, false) == "running" and direction == "up" and action == "jump",
     "hold Up in the air after the directional jump")
 assert(rope_tick(0.4, 98, 172, false) == "running" and direction == "up" and action == nil,
@@ -1168,8 +1168,8 @@ assert(rope_tick(0.1, 92, 186, false) == "running" and action == "jump")
 status, reason = rope_tick(0.2, 95, 200, true)
 assert(status == "running" and reason == nil and mover.retries == 1 and direction == nil and action == nil,
     "an unattached grab retries once after releasing the jump")
-assert(rope_tick(0.23, 95, 200, true) == "running" and direction == nil and action == "jump",
-    "the retry realigns and jumps again")
+assert(rope_tick(0.23, 95, 200, true) == "running" and direction == "up" and action == "jump",
+    "the retry realigns and jumps again with Up held")
 assert(rope_tick(0.3, 92, 186, false) == "running")
 status, reason = rope_tick(0.36, 95, 200, true)
 assert(status == "failed" and reason == "rope_grab_failed" and direction == nil and action == nil,
@@ -1183,7 +1183,7 @@ assert(mover.last_failure.reason == "rope_grab_failed" and mover.last_failure.ki
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
     rise = 30, target_y = 190, rope_index = 1}})
-assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump")
+assert(step(mover, ctx, world) == "running" and direction == "up" and action == "jump")
 assert(rope_tick(0.1, 92, 186, false) == "running")
 assert(rope_tick(0.4, 100, 176, false) == "running")
 assert(rope_tick(0.43, 100, 179, false) == "running")
