@@ -657,6 +657,14 @@ def _atomic_json(path: Path, payload: dict[str, object]) -> None:
     os.replace(temporary, path)
 
 
+def _json_integer(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return None
+
+
 def _equipment_fingerprint(item: dict[str, object]) -> str | None:
     equipment = item.get("equipment")
     value = equipment.get("instance_fingerprint") if isinstance(equipment, dict) else None
@@ -727,22 +735,25 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
         try:
             proof = json.loads(pending.read_text(encoding="utf-8"))
             dominator = proof.get("dominator") if isinstance(proof, dict) else None
+            item_id = _json_integer(proof.get("item_id")) if isinstance(proof, dict) else None
+            dominator_item_id = _json_integer(dominator.get("item_id")) if isinstance(dominator, dict) else None
+            dominator_slot = _json_integer(dominator.get("slot")) if isinstance(dominator, dict) else None
             if (
                 not isinstance(proof, dict)
                 or proof.get("schema") != 1
                 or proof.get("proof_id") != source.stem
                 or proof.get("quantity") != 1
                 or proof.get("inventory_type") != 1
-                or type(proof.get("item_id")) is not int
+                or item_id is None
                 or not isinstance(proof.get("content_signature"), str)
                 or re.fullmatch(r"[0-9a-f]{32}", str(proof.get("content_signature"))) is None
                 or proof.get("source") != "dominated_swap"
                 or proof.get("rule_version") != 1
                 or not isinstance(dominator, dict)
                 or dominator.get("inventory_type") != 1
-                or type(dominator.get("item_id")) is not int
-                or type(dominator.get("slot")) is not int
-                or int(dominator["slot"]) >= 0
+                or dominator_item_id is None
+                or dominator_slot is None
+                or dominator_slot >= 0
                 or not isinstance(dominator.get("content_signature"), str)
                 or re.fullmatch(r"[0-9a-f]{32}", str(dominator.get("content_signature"))) is None
             ):
@@ -754,7 +765,7 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
                 item
                 for item in items
                 if item.get("inventory_type") == 1
-                and item.get("item_id") == proof["item_id"]
+                and item.get("item_id") == item_id
                 and type(item.get("slot")) is int
                 and int(item["slot"]) > 0
                 and item.get("quantity") == 1
@@ -764,8 +775,8 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
                 item
                 for item in equipped
                 if item.get("inventory_type") == 1
-                and item.get("item_id") == dominator["item_id"]
-                and item.get("slot") == dominator["slot"]
+                and item.get("item_id") == dominator_item_id
+                and item.get("slot") == dominator_slot
                 and item.get("quantity") == 1
                 and _equipment_fingerprint(item) == dominator["content_signature"]
             ]
@@ -779,11 +790,11 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
         try:
             transaction = sell(
                 workbench_name,
-                int(proof["item_id"]),
+                item_id,
                 1,
                 int(subject["slot"]),
                 subject_fingerprint=str(proof["content_signature"]),
-                dominator_slot=int(dominator["slot"]),
+                dominator_slot=dominator_slot,
                 dominator_fingerprint=str(dominator["content_signature"]),
             )
             if (
