@@ -35,11 +35,14 @@ class CatalogResourceContract(unittest.TestCase):
             self.data / "String/Consume.img",
             {"2000000": {"name": "红色药水"}, "2030004": {"name": "射手村回城卷"}},
         )
-        write_img(self.data / "String/Eqp.img", {
-            "1322005": {"name": "木棍"},
-            "1322006": {"name": "缺少升级槽的武器"},
-            "1322007": {"name": "缺少攻速的武器"},
-        })
+        write_img(
+            self.data / "String/Eqp.img",
+            {
+                "1322005": {"name": "木棍"},
+                "1322006": {"name": "缺少升级槽的武器"},
+                "1322007": {"name": "缺少攻速的武器"},
+            },
+        )
         write_img(
             self.data / "Map002/Map/Map0/000050000.img",
             {

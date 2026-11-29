@@ -11,22 +11,49 @@ from tools import bot_supply
 
 
 STATS = {
-    "strength": 0, "dexterity": 0, "intelligence": 0, "luck": 0,
-    "max_hp": 0, "max_mp": 0, "weapon_attack": 0, "magic_attack": 0,
-    "weapon_defense": 0, "magic_defense": 0, "accuracy": 0, "avoidability": 0,
-    "hands": 0, "speed": 0, "jump": 0,
+    "strength": 0,
+    "dexterity": 0,
+    "intelligence": 0,
+    "luck": 0,
+    "max_hp": 0,
+    "max_mp": 0,
+    "weapon_attack": 0,
+    "magic_attack": 0,
+    "weapon_defense": 0,
+    "magic_defense": 0,
+    "accuracy": 0,
+    "avoidability": 0,
+    "hands": 0,
+    "speed": 0,
+    "jump": 0,
 }
 
 
 def equipment_item(slot, item_id, fingerprint, object_ref, *, attack=10, speed=6):
     return {
-        "inventory_type": 1, "slot": slot, "item_id": item_id, "quantity": 1,
+        "inventory_type": 1,
+        "slot": slot,
+        "item_id": item_id,
+        "quantity": 1,
         "equipment": {
-            "object_ref": object_ref, "instance_fingerprint": fingerprint, "ordinary": True,
-            "body_slots": [-11], "remaining_upgrade_slots": 7, "upgrade_count": 0,
-            "attack_speed": speed, "expiration": "150842304000000000", "requirements_known": True,
-            "requirements": {"level": 0, "job": 4, "strength": 0, "dexterity": 0,
-                             "intelligence": 0, "luck": 0, "pop": 0},
+            "object_ref": object_ref,
+            "instance_fingerprint": fingerprint,
+            "ordinary": True,
+            "body_slots": [-11],
+            "remaining_upgrade_slots": 7,
+            "upgrade_count": 0,
+            "attack_speed": speed,
+            "expiration": "150842304000000000",
+            "requirements_known": True,
+            "requirements": {
+                "level": 0,
+                "job": 4,
+                "strength": 0,
+                "dexterity": 0,
+                "intelligence": 0,
+                "luck": 0,
+                "pop": 0,
+            },
             **{**STATS, "weapon_attack": attack},
         },
     }
@@ -38,13 +65,29 @@ def equipment_ref(slot, fingerprint, pointer="abc"):
 
 def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
     return {
-        "id": item_id, "name": "升级弓", "metadata_sources": [{"path": "weapon.img", "sha256": "a" * 64}],
+        "id": item_id,
+        "name": "升级弓",
+        "metadata_sources": [{"path": "weapon.img", "sha256": "a" * 64}],
         "equipment": {
-            "facts_complete": True, "ordinary": True, "body_slots": [-11], "destination_slot": -11,
-            "weapon_category": item_id // 10000, "remaining_upgrade_slots": 7, "upgrade_count": 0,
-            "attack_speed": speed, "expiration": "150842304000000000", "requirements_known": True,
-            "requirements": {"level": 20, "job": 4, "strength": 0, "dexterity": 0,
-                             "intelligence": 0, "luck": 0, "pop": 0},
+            "facts_complete": True,
+            "ordinary": True,
+            "body_slots": [-11],
+            "destination_slot": -11,
+            "weapon_category": item_id // 10000,
+            "remaining_upgrade_slots": 7,
+            "upgrade_count": 0,
+            "attack_speed": speed,
+            "expiration": "150842304000000000",
+            "requirements_known": True,
+            "requirements": {
+                "level": 20,
+                "job": 4,
+                "strength": 0,
+                "dexterity": 0,
+                "intelligence": 0,
+                "luck": 0,
+                "pop": 0,
+            },
             "stats": {**STATS, "weapon_attack": attack},
         },
     }
@@ -681,12 +724,22 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_restock_consumes_ready_equipment_proofs_in_open_shop_window(self) -> None:
         plan = {
-            "map_id": 1, "shop_map": 1, "shop": "shop", "shop_npc_id": 101,
-            "gaps": {}, "roles": {}, "items": {}, "complete": True, "safe_to_resume": True,
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "shop_npc_id": 101,
+            "gaps": {},
+            "roles": {},
+            "items": {},
+            "complete": True,
+            "safe_to_resume": True,
         }
         preview = {"ready": ["equipment-00000001"], "dry_run": True, "results": []}
-        applied = {"ready": ["equipment-00000001"], "dry_run": False,
-                   "results": [{"proof_id": "equipment-00000001", "receipt": {"completed": True}}]}
+        applied = {
+            "ready": ["equipment-00000001"],
+            "dry_run": False,
+            "results": [{"proof_id": "equipment-00000001", "receipt": {"completed": True}}],
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
@@ -826,10 +879,16 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({
-                "safe_towns": [1], "allowed_legs": [], "equipment_enabled": True,
-                "equipment_shops": [{"map_id": 1, "npc_id": 999, "items": [1302007]}],
-            }))
+            (bot_dir / "supply_host.json").write_text(
+                json.dumps(
+                    {
+                        "safe_towns": [1],
+                        "allowed_legs": [],
+                        "equipment_enabled": True,
+                        "equipment_shops": [{"map_id": 1, "npc_id": 999, "items": [1302007]}],
+                    }
+                )
+            )
             with patch.object(bot_supply, "REPO_ROOT", root):
                 with self.assertRaisesRegex(SystemExit, "代码内真机核验注册表"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
@@ -1008,24 +1067,42 @@ class BotSupplyContract(unittest.TestCase):
             (bot_dir / "supply_host.json").write_text(json.dumps(config))
             (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             events = [
-                {"type": "supply/low", "data": {"session_id": "session1", "reason": "low", "map_id": 1,
-                                                     "items": [{"item_id": 2000002, "threshold": 5}]}},
-                {"type": "supply/retreat", "data": {"session_id": "session1", "result": "arrived",
-                                                         "map_id": 1, "goal": 1}},
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "map_id": 1,
+                        "items": [{"item_id": 2000002, "threshold": 5}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
             ]
             (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
-            (bot_dir / "route.json").write_text(json.dumps({
-                "from": 100000101, "goal": 2, "legs": [{"map": 100000101, "portal": "return"}],
-            }))
+            (bot_dir / "route.json").write_text(
+                json.dumps(
+                    {
+                        "from": 100000101,
+                        "goal": 2,
+                        "legs": [{"map": 100000101, "portal": "return"}],
+                    }
+                )
+            )
             status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
             current = {"map": 1}
             fingerprint = "d" * 32
             purchased_instance = {
-                "fingerprint": fingerprint, "slot": 2,
+                "fingerprint": fingerprint,
+                "slot": 2,
                 "object_ref": equipment_ref(2, fingerprint),
             }
             purchase = {
-                "status": "confirmed", "item_id": 1302007, "destination_slot": -11,
+                "status": "confirmed",
+                "item_id": 1302007,
+                "destination_slot": -11,
                 "purchased_instance": purchased_instance,
             }
             done = bot_dir / "equipment-purchases/done"
@@ -1050,34 +1127,46 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "travel", side_effect=travel) as traveled,
                 patch.object(bot_supply, "open_shop") as opened,
                 patch.object(bot_supply, "close_shop") as closed,
-                patch.object(bot_supply, "purchase_equipment_at_open_shop", return_value={
-                    "purchase": purchase,
-                }) as purchased,
-                patch.object(bot_supply, "read_inventory", side_effect=[
-                    {
-                        "items": [],
-                        "equipped": [
-                            equipment_item(
-                                -11, 1302007, fingerprint, equipment_ref(-11, fingerprint, "def"), attack=12
-                            )
-                        ],
-                        "capacities": {"1": 24},
+                patch.object(
+                    bot_supply,
+                    "purchase_equipment_at_open_shop",
+                    return_value={
+                        "purchase": purchase,
                     },
-                    {
-                        "items": [],
-                        "equipped": [
-                            equipment_item(-11, 1302007, fingerprint, equipment_ref(-11, fingerprint), attack=12)
-                        ],
-                        "capacities": {"1": 24},
-                    },
-                ]) as inventories,
+                ) as purchased,
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    side_effect=[
+                        {
+                            "items": [],
+                            "equipped": [
+                                equipment_item(
+                                    -11, 1302007, fingerprint, equipment_ref(-11, fingerprint, "def"), attack=12
+                                )
+                            ],
+                            "capacities": {"1": 24},
+                        },
+                        {
+                            "items": [],
+                            "equipped": [
+                                equipment_item(-11, 1302007, fingerprint, equipment_ref(-11, fingerprint), attack=12)
+                            ],
+                            "capacities": {"1": 24},
+                        },
+                    ],
+                ) as inventories,
                 patch.object(bot_supply.time, "sleep"),
-                patch.object(bot_supply.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as call,
+                patch.object(
+                    bot_supply.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+                ) as call,
             ):
                 report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertEqual("resume_requested", report["status"])
             self.assertTrue(report["equipment_equip"]["confirmed"])
-            self.assertEqual(2, inventories.call_count, "same fingerprint with a different object pointer must not confirm")
+            self.assertEqual(
+                2, inventories.call_count, "same fingerprint with a different object pointer must not confirm"
+            )
             opened.assert_called_once_with("dev/test", 1011000, 100000101)
             closed.assert_called_once_with("dev/test")
             purchased.assert_called_once_with("dev/test", "session1", 1011000, [1302007, 1322007], 2000, 3000, True)
@@ -1169,9 +1258,14 @@ class BotSupplyContract(unittest.TestCase):
         self.assertIn("-- @tick.budget_ms 250", (bot_supply.WORKTREE / "bot/shop_approach.lua").read_text())
         responses = [
             {"status": "completed", "script": {"control_released": True}},
-            {"map_id": 100000102, "instance_id": "scene-1", "scene_generation": 3, "unavailable": [],
-             "player": {"x": -280, "y": 84},
-             "npcs": [{"object_id": 1002, "template_id": 1011100, "x": -258, "y": 84}]},
+            {
+                "map_id": 100000102,
+                "instance_id": "scene-1",
+                "scene_generation": 3,
+                "unavailable": [],
+                "player": {"x": -280, "y": 84},
+                "npcs": [{"object_id": 1002, "template_id": 1011100, "x": -258, "y": 84}],
+            },
             {"opened": True, "changed": True, "already_open": False},
         ]
         with tempfile.TemporaryDirectory() as directory:
@@ -1196,17 +1290,24 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_open_shop_rejects_ambiguous_or_distant_npc_before_native_request(self) -> None:
         script = {"status": "completed", "script": {"control_released": True}}
-        scene = {"map_id": 100000101, "instance_id": "scene-1", "scene_generation": 3, "unavailable": [],
-                 "player": {"x": 0, "y": 0}, "npcs": [
-                     {"object_id": 1, "template_id": 1011000, "x": 5, "y": 0},
-                     {"object_id": 2, "template_id": 1011000, "x": 6, "y": 0},
-                 ]}
+        scene = {
+            "map_id": 100000101,
+            "instance_id": "scene-1",
+            "scene_generation": 3,
+            "unavailable": [],
+            "player": {"x": 0, "y": 0},
+            "npcs": [
+                {"object_id": 1, "template_id": 1011000, "x": 5, "y": 0},
+                {"object_id": 2, "template_id": 1011000, "x": 6, "y": 0},
+            ],
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
-            with patch.object(bot_supply, "REPO_ROOT", root), patch.object(
-                bot_supply, "cli_json", side_effect=[script, scene]
-            ) as cli:
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "cli_json", side_effect=[script, scene]) as cli,
+            ):
                 with self.assertRaisesRegex(SystemExit, "无法唯一确认"):
                     bot_supply.open_shop("dev/test", 1011000, 100000101)
         self.assertEqual(2, cli.call_count)
@@ -1314,11 +1415,20 @@ class BotSupplyContract(unittest.TestCase):
     def test_ready_equipment_sale_claims_and_uses_native_identity_guard(self) -> None:
         subject_fingerprint, dominator_fingerprint = "1" * 32, "2" * 32
         proof = {
-            "schema": 1, "proof_id": "equipment-00000001", "quantity": 1, "inventory_type": 1,
-            "item_id": 1452000, "content_signature": subject_fingerprint,
-            "source": "dominated_swap", "rule_version": 1,
-            "dominator": {"inventory_type": 1, "item_id": 1452001,
-                           "content_signature": dominator_fingerprint, "slot": -11},
+            "schema": 1,
+            "proof_id": "equipment-00000001",
+            "quantity": 1,
+            "inventory_type": 1,
+            "item_id": 1452000,
+            "content_signature": subject_fingerprint,
+            "source": "dominated_swap",
+            "rule_version": 1,
+            "dominator": {
+                "inventory_type": 1,
+                "item_id": 1452001,
+                "content_signature": dominator_fingerprint,
+                "slot": -11,
+            },
         }
         inventory = {
             "items": [
@@ -1336,15 +1446,26 @@ class BotSupplyContract(unittest.TestCase):
             with (
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
-                patch.object(bot_supply, "sell", return_value={
-                    "completed": True, "trade_result": True, "slot_cleared": True,
-                }) as sold,
+                patch.object(
+                    bot_supply,
+                    "sell",
+                    return_value={
+                        "completed": True,
+                        "trade_result": True,
+                        "slot_cleared": True,
+                    },
+                ) as sold,
             ):
                 report = bot_supply.sell_ready_equipment("dev/test", True)
-            self.assertTrue((root / "private/workbenches/dev/test/bot/equipment-sales/done/equipment-00000001.json").is_file())
+            self.assertTrue(
+                (root / "private/workbenches/dev/test/bot/equipment-sales/done/equipment-00000001.json").is_file()
+            )
         self.assertEqual("equipment-00000001", report["results"][0]["proof_id"])
         sold.assert_called_once_with(
-            "dev/test", 1452000, 1, 3,
+            "dev/test",
+            1452000,
+            1,
+            3,
             subject_fingerprint=subject_fingerprint,
             dominator_slot=-11,
             dominator_fingerprint=dominator_fingerprint,
@@ -1353,27 +1474,36 @@ class BotSupplyContract(unittest.TestCase):
     def test_ready_equipment_sale_unknown_is_isolated_and_not_replayed(self) -> None:
         fingerprint = "3" * 32
         proof = {
-            "schema": 1, "proof_id": "equipment-00000002", "quantity": 1, "inventory_type": 1,
-            "item_id": 1452000, "content_signature": fingerprint,
-            "source": "dominated_swap", "rule_version": 1,
-            "dominator": {"inventory_type": 1, "item_id": 1452001,
-                           "content_signature": "4" * 32, "slot": -11},
+            "schema": 1,
+            "proof_id": "equipment-00000002",
+            "quantity": 1,
+            "inventory_type": 1,
+            "item_id": 1452000,
+            "content_signature": fingerprint,
+            "source": "dominated_swap",
+            "rule_version": 1,
+            "dominator": {"inventory_type": 1, "item_id": 1452001, "content_signature": "4" * 32, "slot": -11},
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             ready = root / "private/workbenches/dev/test/bot/equipment-sales/ready"
             ready.mkdir(parents=True)
             (ready / "equipment-00000002.json").write_text(json.dumps(proof))
-            with patch.object(bot_supply, "REPO_ROOT", root), patch.object(
-                bot_supply, "read_inventory", side_effect=SystemExit("observation failed")
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "read_inventory", side_effect=SystemExit("observation failed")),
             ):
                 with self.assertRaisesRegex(SystemExit, "不得重放"):
                     bot_supply.sell_ready_equipment("dev/test", True)
-            self.assertTrue((root / "private/workbenches/dev/test/bot/equipment-sales/unknown/equipment-00000002.json").is_file())
+            self.assertTrue(
+                (root / "private/workbenches/dev/test/bot/equipment-sales/unknown/equipment-00000002.json").is_file()
+            )
             self.assertFalse((ready / "equipment-00000002.json").exists())
-            with patch.object(bot_supply, "REPO_ROOT", root), self.assertRaisesRegex(
-                SystemExit, "禁止继续自动交易"
-            ), patch.object(bot_supply, "read_inventory") as inventory:
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                self.assertRaisesRegex(SystemExit, "禁止继续自动交易"),
+                patch.object(bot_supply, "read_inventory") as inventory,
+            ):
                 bot_supply.sell_ready_equipment("dev/test", True)
             inventory.assert_not_called()
 
@@ -1384,18 +1514,17 @@ class BotSupplyContract(unittest.TestCase):
             pending.mkdir(parents=True)
             (pending / "equipment-00000003.json").write_text("{}")
             for apply in (False, True):
-                with self.subTest(apply=apply), patch.object(
-                    bot_supply, "REPO_ROOT", root
-                ), self.assertRaisesRegex(SystemExit, "禁止继续自动交易"), patch.object(
-                    bot_supply, "read_inventory"
-                ) as inventory:
+                with (
+                    self.subTest(apply=apply),
+                    patch.object(bot_supply, "REPO_ROOT", root),
+                    self.assertRaisesRegex(SystemExit, "禁止继续自动交易"),
+                    patch.object(bot_supply, "read_inventory") as inventory,
+                ):
                     bot_supply.sell_ready_equipment("dev/test", apply)
                 inventory.assert_not_called()
 
     def test_expiration_encoding_alone_is_not_a_strict_upgrade(self) -> None:
-        current = bot_supply._equipment_instance(
-            equipment_item(-11, 1452000, "e" * 32, "current", attack=10)
-        )
+        current = bot_supply._equipment_instance(equipment_item(-11, 1452000, "e" * 32, "current", attack=10))
         candidate = bot_supply._static_equipment(catalog_weapon(1452000, attack=10))
         self.assertIsNotNone(current)
         self.assertIsNotNone(candidate)
@@ -1405,20 +1534,37 @@ class BotSupplyContract(unittest.TestCase):
     def test_equipment_purchase_plan_requires_strict_current_upgrade_and_budget(self) -> None:
         current = equipment_item(-11, 1452000, "5" * 32, "current", attack=10)
         inventory = {"items": [], "equipped": [current], "capacities": {"1": 24}}
-        character = {"level": 30, "job": 310, "strength": 50, "dexterity": 50,
-                     "intelligence": 10, "luck": 10, "mesos": 5000}
-        shop = {"open": True, "npc_id": 1011000, "busy": False, "quantity_dialog": None,
-                "unavailable": [], "buy_items": [
-                    {"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1},
-                    {"item_id": 1462001, "unit_price": 1, "bundle_quantity": 1},
-                ]}
+        character = {
+            "level": 30,
+            "job": 310,
+            "strength": 50,
+            "dexterity": 50,
+            "intelligence": 10,
+            "luck": 10,
+            "mesos": 5000,
+        }
+        shop = {
+            "open": True,
+            "npc_id": 1011000,
+            "busy": False,
+            "quantity_dialog": None,
+            "unavailable": [],
+            "buy_items": [
+                {"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1},
+                {"item_id": 1462001, "unit_price": 1, "bundle_quantity": 1},
+            ],
+        }
         with (
             patch.object(bot_supply, "read_shop", return_value=shop),
             patch.object(bot_supply, "read_inventory", return_value=inventory),
             patch.object(bot_supply, "read_character", return_value=character),
-            patch.object(bot_supply, "cli_json", side_effect=lambda _workbench, *_args: (
-                catalog_weapon(1452001, attack=12) if _args[-1] == "1452001" else catalog_weapon(1462001, attack=99)
-            )),
+            patch.object(
+                bot_supply,
+                "cli_json",
+                side_effect=lambda _workbench, *_args: (
+                    catalog_weapon(1452001, attack=12) if _args[-1] == "1452001" else catalog_weapon(1462001, attack=99)
+                ),
+            ),
         ):
             plan = bot_supply.equipment_purchase_plan("dev/test", 1011000, [1452001, 1462001], 2000, 3000)
         self.assertEqual(1452001, plan["candidate"]["item_id"])
@@ -1435,13 +1581,26 @@ class BotSupplyContract(unittest.TestCase):
     def test_equipment_purchase_plan_uses_unique_pareto_maximum_not_cheapest(self) -> None:
         current = equipment_item(-11, 1452000, "a" * 32, "current", attack=10)
         inventory = {"items": [], "equipped": [current], "capacities": {"1": 24}}
-        character = {"level": 30, "job": 310, "strength": 50, "dexterity": 50,
-                     "intelligence": 10, "luck": 10, "mesos": 10000}
-        shop = {"open": True, "npc_id": 1011000, "busy": False, "quantity_dialog": None,
-                "unavailable": [], "buy_items": [
-                    {"item_id": 1452001, "unit_price": 100, "bundle_quantity": 1},
-                    {"item_id": 1452002, "unit_price": 500, "bundle_quantity": 1},
-                ]}
+        character = {
+            "level": 30,
+            "job": 310,
+            "strength": 50,
+            "dexterity": 50,
+            "intelligence": 10,
+            "luck": 10,
+            "mesos": 10000,
+        }
+        shop = {
+            "open": True,
+            "npc_id": 1011000,
+            "busy": False,
+            "quantity_dialog": None,
+            "unavailable": [],
+            "buy_items": [
+                {"item_id": 1452001, "unit_price": 100, "bundle_quantity": 1},
+                {"item_id": 1452002, "unit_price": 500, "bundle_quantity": 1},
+            ],
+        }
         catalogs = {1452001: catalog_weapon(1452001, attack=11), 1452002: catalog_weapon(1452002, attack=12)}
         with (
             patch.object(bot_supply, "read_shop", return_value=shop),
@@ -1469,10 +1628,23 @@ class BotSupplyContract(unittest.TestCase):
         current = equipment_item(-11, 1452000, "b" * 32, "current", attack=10)
         owned = equipment_item(2, 1452002, "c" * 32, "owned", attack=13)
         inventory = {"items": [owned], "equipped": [current], "capacities": {"1": 24}}
-        character = {"level": 30, "job": 310, "strength": 50, "dexterity": 50,
-                     "intelligence": 10, "luck": 10, "mesos": 10000}
-        shop = {"open": True, "npc_id": 1011000, "busy": False, "quantity_dialog": None,
-                "unavailable": [], "buy_items": [{"item_id": 1452001, "unit_price": 100, "bundle_quantity": 1}]}
+        character = {
+            "level": 30,
+            "job": 310,
+            "strength": 50,
+            "dexterity": 50,
+            "intelligence": 10,
+            "luck": 10,
+            "mesos": 10000,
+        }
+        shop = {
+            "open": True,
+            "npc_id": 1011000,
+            "busy": False,
+            "quantity_dialog": None,
+            "unavailable": [],
+            "buy_items": [{"item_id": 1452001, "unit_price": 100, "bundle_quantity": 1}],
+        }
         with (
             patch.object(bot_supply, "read_shop", return_value=shop),
             patch.object(bot_supply, "read_inventory", return_value=inventory),
@@ -1487,13 +1659,35 @@ class BotSupplyContract(unittest.TestCase):
         before = {"items": [], "equipped": [current], "capacities": {"1": 24}}
         purchased = equipment_item(2, 1452001, "7" * 32, "purchased", attack=12)
         after = {"items": [purchased], "equipped": [current], "capacities": {"1": 24}}
-        character = {"level": 30, "job": 310, "strength": 50, "dexterity": 50,
-                     "intelligence": 10, "luck": 10, "mesos": 5000, "map_id": 100000101}
-        shop = {"open": True, "npc_id": 1011000, "busy": False, "quantity_dialog": None,
-                "unavailable": [], "window": {"instance_ref": "shop-window"},
-                "buy_items": [{"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1}]}
-        receipt = {"completed": True, "trade_result": True, "count": 1, "shop_quote": 1000,
-                   "quantity_before": 0, "quantity_after": 1, "mesos_before": 5000, "mesos_after": 4000}
+        character = {
+            "level": 30,
+            "job": 310,
+            "strength": 50,
+            "dexterity": 50,
+            "intelligence": 10,
+            "luck": 10,
+            "mesos": 5000,
+            "map_id": 100000101,
+        }
+        shop = {
+            "open": True,
+            "npc_id": 1011000,
+            "busy": False,
+            "quantity_dialog": None,
+            "unavailable": [],
+            "window": {"instance_ref": "shop-window"},
+            "buy_items": [{"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1}],
+        }
+        receipt = {
+            "completed": True,
+            "trade_result": True,
+            "count": 1,
+            "shop_quote": 1000,
+            "quantity_before": 0,
+            "quantity_after": 1,
+            "mesos_before": 5000,
+            "mesos_after": 4000,
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
@@ -1502,10 +1696,15 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_shop", return_value=shop),
                 patch.object(bot_supply, "read_inventory", side_effect=[before, before, after]),
                 patch.object(bot_supply, "read_character", return_value=character),
-                patch.object(bot_supply, "cli_json", side_effect=lambda _workbench, *args: (
-                    {"map_id": 100000101, "scene_generation": 9, "instance_id": "scene-1"}
-                    if args == ("inspect", "scene") else catalog_weapon()
-                )),
+                patch.object(
+                    bot_supply,
+                    "cli_json",
+                    side_effect=lambda _workbench, *args: (
+                        {"map_id": 100000101, "scene_generation": 9, "instance_id": "scene-1"}
+                        if args == ("inspect", "scene")
+                        else catalog_weapon()
+                    ),
+                ),
                 patch.object(bot_supply, "buy", return_value=receipt) as bought,
             ):
                 result = bot_supply.purchase_equipment_at_open_shop(
@@ -1522,11 +1721,25 @@ class BotSupplyContract(unittest.TestCase):
     def test_equipment_purchase_unknown_blocks_later_automatic_buy(self) -> None:
         current = equipment_item(-11, 1452000, "8" * 32, "current", attack=10)
         inventory = {"items": [], "equipped": [current], "capacities": {"1": 24}}
-        character = {"level": 30, "job": 310, "strength": 50, "dexterity": 50,
-                     "intelligence": 10, "luck": 10, "mesos": 5000, "map_id": 100000101}
-        shop = {"open": True, "npc_id": 1011000, "busy": False, "quantity_dialog": None,
-                "unavailable": [], "window": {"instance_ref": "shop-window"},
-                "buy_items": [{"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1}]}
+        character = {
+            "level": 30,
+            "job": 310,
+            "strength": 50,
+            "dexterity": 50,
+            "intelligence": 10,
+            "luck": 10,
+            "mesos": 5000,
+            "map_id": 100000101,
+        }
+        shop = {
+            "open": True,
+            "npc_id": 1011000,
+            "busy": False,
+            "quantity_dialog": None,
+            "unavailable": [],
+            "window": {"instance_ref": "shop-window"},
+            "buy_items": [{"item_id": 1452001, "unit_price": 1000, "bundle_quantity": 1}],
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
@@ -1535,17 +1748,24 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_shop", return_value=shop),
                 patch.object(bot_supply, "read_inventory", return_value=inventory),
                 patch.object(bot_supply, "read_character", return_value=character),
-                patch.object(bot_supply, "cli_json", side_effect=lambda _workbench, *args: (
-                    {"map_id": 100000101, "scene_generation": 9, "instance_id": "scene-1"}
-                    if args == ("inspect", "scene") else catalog_weapon()
-                )),
+                patch.object(
+                    bot_supply,
+                    "cli_json",
+                    side_effect=lambda _workbench, *args: (
+                        {"map_id": 100000101, "scene_generation": 9, "instance_id": "scene-1"}
+                        if args == ("inspect", "scene")
+                        else catalog_weapon()
+                    ),
+                ),
                 patch.object(bot_supply, "buy", side_effect=SystemExit("unknown")) as bought,
             ):
                 with self.assertRaisesRegex(SystemExit, "不得重放"):
                     bot_supply.purchase_equipment_at_open_shop(
                         "dev/test", "cycle-2", 1011000, [1452001], 2000, 3000, True
                     )
-                self.assertTrue((root / "private/workbenches/dev/test/bot/equipment-purchases/unknown/cycle-2.json").is_file())
+                self.assertTrue(
+                    (root / "private/workbenches/dev/test/bot/equipment-purchases/unknown/cycle-2.json").is_file()
+                )
                 with self.assertRaisesRegex(SystemExit, "未决或未知装备购买"):
                     bot_supply.purchase_equipment_at_open_shop(
                         "dev/test", "cycle-3", 1011000, [1452001], 2000, 3000, True

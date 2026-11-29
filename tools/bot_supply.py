@@ -524,19 +524,28 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
     os.replace(temporary, target)
     result = cli_json(workbench_name, "script", "run", "bot/shop_approach.lua", "--seconds", "40")
     script = result.get("script")
-    if result.get("status") != "completed" or not isinstance(script, dict) \
-            or script.get("control_released") is not True:
+    if (
+        result.get("status") != "completed"
+        or not isinstance(script, dict)
+        or script.get("control_released") is not True
+    ):
         raise SystemExit(f"NPC 接近未确认完成与放键，尚未交易；请核对位置和会话：{result}")
     scene = cli_json(workbench_name, "inspect", "scene")
     player = scene.get("player")
     npcs = scene.get("npcs")
-    matches = [
-        npc for npc in npcs
-        if isinstance(npc, dict) and npc.get("template_id") == npc_id
-    ] if isinstance(npcs, list) else []
-    if scene.get("map_id") != shop_map or scene.get("unavailable") not in (None, []) \
-            or not isinstance(scene.get("instance_id"), str) or type(scene.get("scene_generation")) is not int \
-            or not isinstance(player, dict) or len(matches) != 1:
+    matches = (
+        [npc for npc in npcs if isinstance(npc, dict) and npc.get("template_id") == npc_id]
+        if isinstance(npcs, list)
+        else []
+    )
+    if (
+        scene.get("map_id") != shop_map
+        or scene.get("unavailable") not in (None, [])
+        or not isinstance(scene.get("instance_id"), str)
+        or type(scene.get("scene_generation")) is not int
+        or not isinstance(player, dict)
+        or len(matches) != 1
+    ):
         raise SystemExit("接近后场景或精确 NPC 身份无法唯一确认，尚未交易")
     npc = matches[0]
     object_id = npc.get("object_id")
@@ -548,13 +557,21 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
         raise SystemExit("接近后角色仍超出 NPC 安全交互距离，尚未交易")
     opened = cli_json(
         workbench_name,
-        "shop", "open",
-        "--npc-object-id", str(object_id),
-        "--npc-template-id", str(npc_id),
+        "shop",
+        "open",
+        "--npc-object-id",
+        str(object_id),
+        "--npc-template-id",
+        str(npc_id),
     )
     shop = read_shop(workbench_name)
-    if opened.get("opened") is not True or opened.get("changed") is not True \
-            or opened.get("already_open") is not False or shop.get("open") is not True or shop.get("npc_id") != npc_id:
+    if (
+        opened.get("opened") is not True
+        or opened.get("changed") is not True
+        or opened.get("already_open") is not False
+        or shop.get("open") is not True
+        or shop.get("npc_id") != npc_id
+    ):
         raise SystemExit("原生商店必须由本次精确对象请求新打开且 NPC 身份确认，尚未交易")
 
 
@@ -580,14 +597,22 @@ def sell(
     if slot is not None:
         arguments.extend(["--slot", str(slot)])
     if any(value is not None for value in (subject_fingerprint, dominator_slot, dominator_fingerprint)):
-        if not isinstance(subject_fingerprint, str) or type(dominator_slot) is not int \
-                or not isinstance(dominator_fingerprint, str):
+        if (
+            not isinstance(subject_fingerprint, str)
+            or type(dominator_slot) is not int
+            or not isinstance(dominator_fingerprint, str)
+        ):
             raise SystemExit("装备出售身份门禁参数不完整")
-        arguments.extend([
-            "--subject-fingerprint", subject_fingerprint,
-            "--dominator-slot", str(dominator_slot),
-            "--dominator-fingerprint", dominator_fingerprint,
-        ])
+        arguments.extend(
+            [
+                "--subject-fingerprint",
+                subject_fingerprint,
+                "--dominator-slot",
+                str(dominator_slot),
+                "--dominator-fingerprint",
+                dominator_fingerprint,
+            ]
+        )
     return cli_json(workbench_name, *arguments)
 
 
@@ -608,9 +633,21 @@ def close_shop(workbench_name: str) -> None:
 
 
 EQUIPMENT_STAT_FIELDS = (
-    "strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp",
-    "weapon_attack", "magic_attack", "weapon_defense", "magic_defense",
-    "accuracy", "avoidability", "hands", "speed", "jump",
+    "strength",
+    "dexterity",
+    "intelligence",
+    "luck",
+    "max_hp",
+    "max_mp",
+    "weapon_attack",
+    "magic_attack",
+    "weapon_defense",
+    "magic_defense",
+    "accuracy",
+    "avoidability",
+    "hands",
+    "speed",
+    "jump",
 )
 
 
@@ -630,8 +667,13 @@ def _equipment_reference_identity(reference: object) -> tuple[str, str, str, str
     if not isinstance(reference, str):
         return None
     fields = reference.split("|")
-    if len(fields) != 9 or fields[0] != "eq1" or not all(fields[index] for index in (1, 2, 3, 4, 7, 8)) \
-            or re.fullmatch(r"[0-9a-f]{32}", fields[7]) is None or re.fullmatch(r"[0-9a-fA-F]+", fields[8]) is None:
+    if (
+        len(fields) != 9
+        or fields[0] != "eq1"
+        or not all(fields[index] for index in (1, 2, 3, 4, 7, 8))
+        or re.fullmatch(r"[0-9a-f]{32}", fields[7]) is None
+        or re.fullmatch(r"[0-9a-fA-F]+", fields[8]) is None
+    ):
         return None
     return fields[1], fields[2], fields[3], fields[4], fields[7], fields[8].lower()
 
@@ -663,13 +705,13 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
     ready = sorted(directories["ready"].glob("*.json")) if directories["ready"].is_dir() else []
     blocked = sorted((*directories["pending"].glob("*.json"), *directories["unknown"].glob("*.json")))
     report: dict[str, object] = {
-        "ready": [path.stem for path in ready], "blocked": [path.stem for path in blocked],
-        "dry_run": not apply, "results": [],
+        "ready": [path.stem for path in ready],
+        "blocked": [path.stem for path in blocked],
+        "dry_run": not apply,
+        "results": [],
     }
     if blocked:
-        raise SystemExit(
-            "存在未决或未知装备出售，禁止继续自动交易：" + ", ".join(path.stem for path in blocked)
-        )
+        raise SystemExit("存在未决或未知装备出售，禁止继续自动交易：" + ", ".join(path.stem for path in blocked))
     if not apply:
         return report
     for directory in directories.values():
@@ -709,15 +751,18 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
             items = cast(list[dict[str, object]], inventory["items"])
             equipped = cast(list[dict[str, object]], inventory["equipped"])
             subjects = [
-                item for item in items
+                item
+                for item in items
                 if item.get("inventory_type") == 1
                 and item.get("item_id") == proof["item_id"]
-                and type(item.get("slot")) is int and int(item["slot"]) > 0
+                and type(item.get("slot")) is int
+                and int(item["slot"]) > 0
                 and item.get("quantity") == 1
                 and _equipment_fingerprint(item) == proof["content_signature"]
             ]
             dominators = [
-                item for item in equipped
+                item
+                for item in equipped
                 if item.get("inventory_type") == 1
                 and item.get("item_id") == dominator["item_id"]
                 and item.get("slot") == dominator["slot"]
@@ -741,8 +786,11 @@ def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
                 dominator_slot=int(dominator["slot"]),
                 dominator_fingerprint=str(dominator["content_signature"]),
             )
-            if transaction.get("completed") is not True or transaction.get("trade_result") is not True \
-                    or transaction.get("slot_cleared") is not True:
+            if (
+                transaction.get("completed") is not True
+                or transaction.get("trade_result") is not True
+                or transaction.get("slot_cleared") is not True
+            ):
                 raise SystemExit(f"装备出售结果未确认：{source.stem}")
             os.rename(pending, done)
             results.append({"proof_id": source.stem, "slot": subject["slot"], "receipt": transaction})
@@ -764,8 +812,12 @@ def _equipment_instance(item: dict[str, object]) -> dict[str, object] | None:
     requirements = equipment.get("requirements")
     if (
         equipment.get("ordinary") is not True
-        or not isinstance(slots, list) or len(slots) != 1 or type(slots[0]) is not int or slots[0] >= 0
-        or not isinstance(stats, dict) or any(type(stats.get(field)) not in (int, float) for field in EQUIPMENT_STAT_FIELDS)
+        or not isinstance(slots, list)
+        or len(slots) != 1
+        or type(slots[0]) is not int
+        or slots[0] >= 0
+        or not isinstance(stats, dict)
+        or any(type(stats.get(field)) not in (int, float) for field in EQUIPMENT_STAT_FIELDS)
         or not isinstance(requirements, dict)
         or equipment.get("requirements_known") is not True
         or type(equipment.get("remaining_upgrade_slots")) is not int
@@ -775,10 +827,15 @@ def _equipment_instance(item: dict[str, object]) -> dict[str, object] | None:
     if slots[0] == -11 and type(equipment.get("attack_speed")) is not int:
         return None
     return {
-        "item_id": item["item_id"], "slot": item.get("slot"), "destination_slot": slots[0],
-        "fingerprint": _equipment_fingerprint(item), "stats": stats, "requirements": requirements,
+        "item_id": item["item_id"],
+        "slot": item.get("slot"),
+        "destination_slot": slots[0],
+        "fingerprint": _equipment_fingerprint(item),
+        "stats": stats,
+        "requirements": requirements,
         "remaining_upgrade_slots": equipment["remaining_upgrade_slots"],
-        "attack_speed": equipment.get("attack_speed"), "expiration": equipment["expiration"],
+        "attack_speed": equipment.get("attack_speed"),
+        "expiration": equipment["expiration"],
     }
 
 
@@ -787,22 +844,28 @@ def _static_equipment(item: dict[str, object]) -> dict[str, object] | None:
     if not isinstance(equipment, dict) or equipment.get("facts_complete") is not True:
         return None
     synthetic = {
-        "inventory_type": 1, "item_id": item.get("id"), "slot": 1,
+        "inventory_type": 1,
+        "item_id": item.get("id"),
+        "slot": 1,
         "equipment": {**equipment, "instance_fingerprint": "0" * 32},
     }
     return _equipment_instance(synthetic)
 
 
 def _equipment_equivalent(left: dict[str, object], right: dict[str, object]) -> bool:
-    if left["destination_slot"] != right["destination_slot"] \
-            or int(left["item_id"]) // 10000 != int(right["item_id"]) // 10000 \
-            or left["remaining_upgrade_slots"] != right["remaining_upgrade_slots"] \
-            or left.get("attack_speed") != right.get("attack_speed"):
+    if (
+        left["destination_slot"] != right["destination_slot"]
+        or int(left["item_id"]) // 10000 != int(right["item_id"]) // 10000
+        or left["remaining_upgrade_slots"] != right["remaining_upgrade_slots"]
+        or left.get("attack_speed") != right.get("attack_speed")
+    ):
         return False
-    left_expiration, right_expiration = str(left["expiration"]).lstrip("0") or "0", str(right["expiration"]).lstrip("0") or "0"
+    left_expiration, right_expiration = (
+        str(left["expiration"]).lstrip("0") or "0",
+        str(right["expiration"]).lstrip("0") or "0",
+    )
     return left_expiration == right_expiration and all(
-        float(cast(dict[str, object], left["stats"])[field])
-        == float(cast(dict[str, object], right["stats"])[field])
+        float(cast(dict[str, object], left["stats"])[field]) == float(cast(dict[str, object], right["stats"])[field])
         for field in EQUIPMENT_STAT_FIELDS
     )
 
@@ -821,8 +884,11 @@ def _equipment_requirement_now(
         return False
     if type(requirements.get("pop")) is not int or int(requirements["pop"]) > 0:
         return False
-    if type(requirements.get("level")) is not int or type(character.get("level")) is not int \
-            or int(character["level"]) < int(requirements["level"]):
+    if (
+        type(requirements.get("level")) is not int
+        or type(character.get("level")) is not int
+        or int(character["level"]) < int(requirements["level"])
+    ):
         return False
     replacement = int(candidate["destination_slot"])
     candidate_stats = cast(dict[str, object], candidate["stats"])
@@ -859,23 +925,35 @@ def _strict_equipment_upgrade(candidate: dict[str, object], current: dict[str, o
         return False
     if candidate["destination_slot"] == -11 and (
         candidate_category != current_category
-        or type(candidate.get("attack_speed")) is not int or type(current.get("attack_speed")) is not int
+        or type(candidate.get("attack_speed")) is not int
+        or type(current.get("attack_speed")) is not int
         or int(candidate["attack_speed"]) > int(current["attack_speed"])
     ):
         return False
     candidate_expiration, current_expiration = str(candidate["expiration"]), str(current["expiration"])
     if not candidate_expiration.isdecimal() or not current_expiration.isdecimal():
         return False
-    candidate_expiration, current_expiration = candidate_expiration.lstrip("0") or "0", current_expiration.lstrip("0") or "0"
+    candidate_expiration, current_expiration = (
+        candidate_expiration.lstrip("0") or "0",
+        current_expiration.lstrip("0") or "0",
+    )
     # 与 resident 相同，按原生 FILETIME 十进制值比较；永久装备使用 V17 的实际哨兵值。
-    expiration_order = (len(candidate_expiration) > len(current_expiration)) - (len(candidate_expiration) < len(current_expiration))
+    expiration_order = (len(candidate_expiration) > len(current_expiration)) - (
+        len(candidate_expiration) < len(current_expiration)
+    )
     if expiration_order == 0:
         expiration_order = (candidate_expiration > current_expiration) - (candidate_expiration < current_expiration)
     if expiration_order < 0 or int(candidate["remaining_upgrade_slots"]) < int(current["remaining_upgrade_slots"]):
         return False
-    better = expiration_order > 0 or candidate["destination_slot"] == -11 \
+    better = (
+        expiration_order > 0
+        or candidate["destination_slot"] == -11
         and int(candidate["attack_speed"]) < int(current["attack_speed"])
-    candidate_stats, current_stats = cast(dict[str, object], candidate["stats"]), cast(dict[str, object], current["stats"])
+    )
+    candidate_stats, current_stats = (
+        cast(dict[str, object], candidate["stats"]),
+        cast(dict[str, object], current["stats"]),
+    )
     for field in EQUIPMENT_STAT_FIELDS:
         if float(candidate_stats[field]) < float(current_stats[field]):
             return False
@@ -895,8 +973,13 @@ def equipment_purchase_plan(
     if npc_id <= 0 or max_cost < 0 or mesos_reserve < 0 or not item_ids or any(item <= 0 for item in item_ids):
         raise SystemExit("装备商店配置无效")
     shop = read_shop(workbench_name)
-    if shop.get("open") is not True or shop.get("npc_id") != npc_id or shop.get("busy") is True \
-            or shop.get("quantity_dialog") is not None or shop.get("unavailable") not in (None, []):
+    if (
+        shop.get("open") is not True
+        or shop.get("npc_id") != npc_id
+        or shop.get("busy") is True
+        or shop.get("quantity_dialog") is not None
+        or shop.get("unavailable") not in (None, [])
+    ):
         raise SystemExit("当前打开商店与已核验装备商店不一致")
     inventory = read_inventory(workbench_name)
     items = cast(list[dict[str, object]], inventory["items"])
@@ -929,9 +1012,12 @@ def equipment_purchase_plan(
         if candidate is None:
             continue
         current = equipped_by_slot.get(int(candidate["destination_slot"]))
-        if current is None or not isinstance(current.get("fingerprint"), str) \
-                or not _equipment_requirement_now(candidate, character, equipped_raw) \
-                or not _strict_equipment_upgrade(candidate, current):
+        if (
+            current is None
+            or not isinstance(current.get("fingerprint"), str)
+            or not _equipment_requirement_now(candidate, character, equipped_raw)
+            or not _strict_equipment_upgrade(candidate, current)
+        ):
             continue
         if price > max_cost or wallet - price < mesos_reserve:
             continue
@@ -940,30 +1026,46 @@ def equipment_purchase_plan(
             owned = _equipment_instance(raw)
             if owned is None or owned["destination_slot"] != candidate["destination_slot"]:
                 continue
-            if _equipment_requirement_now(owned, character, equipped_raw) \
-                    and _strict_equipment_upgrade(owned, current) \
-                    and (_equipment_equivalent(owned, candidate) or _strict_equipment_upgrade(owned, candidate)):
+            if (
+                _equipment_requirement_now(owned, character, equipped_raw)
+                and _strict_equipment_upgrade(owned, current)
+                and (_equipment_equivalent(owned, candidate) or _strict_equipment_upgrade(owned, candidate))
+            ):
                 already_owned = True
                 break
         if already_owned:
             continue
-        eligible_internal.append(({
-            "item_id": item_id, "name": catalog.get("name"), "unit_price": price,
-            "npc_id": npc_id, "destination_slot": candidate["destination_slot"],
-            "current_item_id": current["item_id"], "current_fingerprint": current["fingerprint"],
-            "metadata_sources": catalog.get("metadata_sources", []),
-        }, candidate))
+        eligible_internal.append(
+            (
+                {
+                    "item_id": item_id,
+                    "name": catalog.get("name"),
+                    "unit_price": price,
+                    "npc_id": npc_id,
+                    "destination_slot": candidate["destination_slot"],
+                    "current_item_id": current["item_id"],
+                    "current_fingerprint": current["fingerprint"],
+                    "metadata_sources": catalog.get("metadata_sources", []),
+                },
+                candidate,
+            )
+        )
     maximal = [
-        pair for pair in eligible_internal
+        pair
+        for pair in eligible_internal
         if not any(other is not pair and _strict_equipment_upgrade(other[1], pair[1]) for other in eligible_internal)
     ]
     eligible = [entry for entry, _candidate in eligible_internal]
     eligible.sort(key=lambda entry: (int(entry["destination_slot"]), int(entry["item_id"])))
     selected = maximal[0][0] if len(maximal) == 1 else None
     return {
-        "npc_id": npc_id, "wallet": wallet, "mesos_reserve": mesos_reserve,
-        "equipment_capacity": equipment_capacity, "equipment_used": used_slots,
-        "candidate": selected, "eligible": eligible,
+        "npc_id": npc_id,
+        "wallet": wallet,
+        "mesos_reserve": mesos_reserve,
+        "equipment_capacity": equipment_capacity,
+        "equipment_used": used_slots,
+        "candidate": selected,
+        "eligible": eligible,
         "ambiguous": len(maximal) > 1,
     }
 
@@ -996,8 +1098,7 @@ def purchase_equipment_at_open_shop(
             continue
         if not isinstance(stored, dict) or stored.get("status") != "resident_equipped":
             unsettled_done.append(path)
-    if any(directories["unknown"].glob("*.json")) or any(directories["pending"].glob("*.json")) \
-            or unsettled_done:
+    if any(directories["unknown"].glob("*.json")) or any(directories["pending"].glob("*.json")) or unsettled_done:
         raise SystemExit("存在未决或未知装备购买，禁止继续自动购买")
     paths = {status: directory / f"{transaction_id}.json" for status, directory in directories.items()}
     if any(path.exists() for path in paths.values()):
@@ -1006,7 +1107,8 @@ def purchase_equipment_at_open_shop(
     before = read_inventory(workbench_name)
     before_items = cast(list[dict[str, object]], before["items"])
     current_matches = [
-        item for item in cast(list[dict[str, object]], before["equipped"])
+        item
+        for item in cast(list[dict[str, object]], before["equipped"])
         if item.get("slot") == candidate["destination_slot"]
         and item.get("item_id") == candidate["current_item_id"]
         and _equipment_fingerprint(item) == candidate["current_fingerprint"]
@@ -1018,35 +1120,51 @@ def purchase_equipment_at_open_shop(
     if not isinstance(current_buy_items, list) or any(not isinstance(offer, dict) for offer in current_buy_items):
         raise SystemExit("revalidation_rejected:商店商品观察无效，未发布购买")
     offers = [
-        offer for offer in cast(list[dict[str, object]], current_buy_items)
-        if offer.get("item_id") == candidate["item_id"] and offer.get("unit_price") == candidate["unit_price"]
+        offer
+        for offer in cast(list[dict[str, object]], current_buy_items)
+        if offer.get("item_id") == candidate["item_id"]
+        and offer.get("unit_price") == candidate["unit_price"]
         and offer.get("bundle_quantity") == 1
     ]
     if shop.get("open") is not True or shop.get("npc_id") != npc_id or len(offers) != 1:
         raise SystemExit("revalidation_rejected:商店身份、商品或报价已变化，未发布购买")
     scene = cli_json(workbench_name, "inspect", "scene")
     character = read_character(workbench_name)
-    if character.get("map_id") != scene.get("map_id") or type(scene.get("scene_generation")) is not int \
-            or not isinstance(scene.get("instance_id"), str) or character.get("mesos") != plan["wallet"]:
+    if (
+        character.get("map_id") != scene.get("map_id")
+        or type(scene.get("scene_generation")) is not int
+        or not isinstance(scene.get("instance_id"), str)
+        or character.get("mesos") != plan["wallet"]
+    ):
         raise SystemExit("revalidation_rejected:地图、场景或钱包已变化，未发布购买")
     before_refs = {
         equipment.get("object_ref")
-        for item in before_items if item.get("item_id") == candidate["item_id"]
-        for equipment in [item.get("equipment")] if isinstance(equipment, dict)
+        for item in before_items
+        if item.get("item_id") == candidate["item_id"]
+        for equipment in [item.get("equipment")]
+        if isinstance(equipment, dict)
         if isinstance(equipment.get("object_ref"), str)
     }
     window = shop.get("window") if isinstance(shop.get("window"), dict) else {}
     if not isinstance(window.get("instance_ref"), str):
         raise SystemExit("revalidation_rejected:商店窗口身份未知，未发布购买")
     fence: dict[str, object] = {
-        "schema": 1, "transaction_id": transaction_id, "status": "pending", "npc_id": npc_id,
-        "item_id": candidate["item_id"], "quote": candidate["unit_price"], "quantity": 1,
-        "mesos_before": plan["wallet"], "map_id": character["map_id"],
-        "scene_generation": scene["scene_generation"], "scene_instance_id": scene.get("instance_id"),
+        "schema": 1,
+        "transaction_id": transaction_id,
+        "status": "pending",
+        "npc_id": npc_id,
+        "item_id": candidate["item_id"],
+        "quote": candidate["unit_price"],
+        "quantity": 1,
+        "mesos_before": plan["wallet"],
+        "map_id": character["map_id"],
+        "scene_generation": scene["scene_generation"],
+        "scene_instance_id": scene.get("instance_id"),
         "shop_window": window.get("instance_ref"),
         "destination_slot": candidate["destination_slot"],
         "current_item_id": candidate["current_item_id"],
-        "current_fingerprint": candidate["current_fingerprint"], "metadata_sources": candidate["metadata_sources"],
+        "current_fingerprint": candidate["current_fingerprint"],
+        "metadata_sources": candidate["metadata_sources"],
     }
     try:
         with paths["pending"].open("x", encoding="utf-8") as file:
@@ -1057,8 +1175,10 @@ def purchase_equipment_at_open_shop(
     try:
         transaction = buy(workbench_name, int(candidate["item_id"]), 1)
         if (
-            transaction.get("completed") is not True or transaction.get("trade_result") is not True
-            or transaction.get("count") != 1 or transaction.get("shop_quote") != candidate["unit_price"]
+            transaction.get("completed") is not True
+            or transaction.get("trade_result") is not True
+            or transaction.get("count") != 1
+            or transaction.get("shop_quote") != candidate["unit_price"]
             or transaction.get("quantity_after") != int(transaction.get("quantity_before", -1)) + 1
             or transaction.get("mesos_before") != plan["wallet"]
             or transaction.get("mesos_after") != int(plan["wallet"]) - int(candidate["unit_price"])
@@ -1068,12 +1188,20 @@ def purchase_equipment_at_open_shop(
         added = []
         for item in cast(list[dict[str, object]], after["items"]):
             equipment = item.get("equipment")
-            if item.get("inventory_type") != 1 or item.get("item_id") != candidate["item_id"] \
-                    or not isinstance(equipment, dict) or equipment.get("object_ref") in before_refs:
+            if (
+                item.get("inventory_type") != 1
+                or item.get("item_id") != candidate["item_id"]
+                or not isinstance(equipment, dict)
+                or equipment.get("object_ref") in before_refs
+            ):
                 continue
             fingerprint = _equipment_fingerprint(item)
-            if type(item.get("slot")) is int and int(item["slot"]) > 0 and fingerprint is not None \
-                    and isinstance(equipment.get("object_ref"), str):
+            if (
+                type(item.get("slot")) is int
+                and int(item["slot"]) > 0
+                and fingerprint is not None
+                and isinstance(equipment.get("object_ref"), str)
+            ):
                 added.append({"slot": item["slot"], "object_ref": equipment["object_ref"], "fingerprint": fingerprint})
         if len(added) != 1:
             raise SystemExit("成交后新增装备实例不唯一")
@@ -1392,8 +1520,10 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         or type(max_count) is not int
         or max_count < 1
         or type(equipment_enabled) is not bool
-        or type(equipment_max_cost) is not int or equipment_max_cost < 0
-        or type(equipment_mesos_reserve) is not int or equipment_mesos_reserve < 0
+        or type(equipment_max_cost) is not int
+        or equipment_max_cost < 0
+        or type(equipment_mesos_reserve) is not int
+        or equipment_mesos_reserve < 0
         or not isinstance(equipment_shops, list)
     ):
         raise SystemExit("安全城镇或路线白名单无效；未移动、未购买")
@@ -1409,14 +1539,18 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         if (
             not isinstance(shop, dict)
             or type(shop.get("map_id")) is not int
-            or type(shop.get("npc_id")) is not int or shop["npc_id"] <= 0
-            or not isinstance(shop.get("items"), list) or not shop["items"]
+            or type(shop.get("npc_id")) is not int
+            or shop["npc_id"] <= 0
+            or not isinstance(shop.get("items"), list)
+            or not shop["items"]
             or any(type(item_id) is not int or item_id <= 0 for item_id in shop["items"])
             or len(set(shop["items"])) != len(shop["items"])
             or (shop.get("map_id"), shop.get("npc_id")) not in VERIFIED_EQUIPMENT_SHOPS
-            or not set(shop["items"]).issubset(VERIFIED_EQUIPMENT_SHOPS.get(
-                (cast(int, shop.get("map_id")), cast(int, shop.get("npc_id"))), frozenset()
-            ))
+            or not set(shop["items"]).issubset(
+                VERIFIED_EQUIPMENT_SHOPS.get(
+                    (cast(int, shop.get("map_id")), cast(int, shop.get("npc_id"))), frozenset()
+                )
+            )
         ):
             raise SystemExit("装备商店或商品不在代码内真机核验注册表；未移动、未购买")
     if equipment_enabled and not equipment_shops:
@@ -1526,18 +1660,28 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             equipment_map = int(shop["map_id"])
             if equipment_map not in towns:
                 raise SystemExit("已核验装备商店不在安全地图白名单；未移动、未购买")
-            to_equipment = authorized_route(workbench_name, shop_map, equipment_map, allowed) \
-                if shop_map != equipment_map else None
-            to_hunt = authorized_route(workbench_name, equipment_map, hunt_map, allowed) \
-                if equipment_map != hunt_map else None
-            choices.append((
-                len(cast(list[object], to_equipment["legs"])) if to_equipment else 0,
-                equipment_map,
-                shop,
-                to_equipment,
-                to_hunt,
-            ))
-        _, _, selected_shop, to_equipment, to_hunt = min(choices, key=lambda entry: (entry[0], entry[1], int(entry[2]["npc_id"])))
+            to_equipment = (
+                authorized_route(workbench_name, shop_map, equipment_map, allowed)
+                if shop_map != equipment_map
+                else None
+            )
+            to_hunt = (
+                authorized_route(workbench_name, equipment_map, hunt_map, allowed)
+                if equipment_map != hunt_map
+                else None
+            )
+            choices.append(
+                (
+                    len(cast(list[object], to_equipment["legs"])) if to_equipment else 0,
+                    equipment_map,
+                    shop,
+                    to_equipment,
+                    to_hunt,
+                )
+            )
+        _, _, selected_shop, to_equipment, to_hunt = min(
+            choices, key=lambda entry: (entry[0], entry[1], int(entry[2]["npc_id"]))
+        )
         equipment_stop = {"shop": selected_shop, "route": to_equipment, "return_route": to_hunt}
     report = {
         "session_id": session_id,
@@ -1611,8 +1755,11 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                         purchased_fence = purchase
                         purchased_instance = cast(dict[str, object], purchase["purchased_instance"])
                 except SystemExit as error:
-                    if "revalidation_rejected" in str(error) or "装备栏没有空槽" in str(error) \
-                            or "金币观察未知" in str(error):
+                    if (
+                        "revalidation_rejected" in str(error)
+                        or "装备栏没有空槽" in str(error)
+                        or "金币观察未知" in str(error)
+                    ):
                         report["equipment_purchase"] = {"status": "skipped", "reason": str(error)}
                     else:
                         raise
@@ -1651,8 +1798,12 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             expected_identity = _equipment_reference_identity(purchased_instance.get("object_ref"))
             expected_item = purchased_fence.get("item_id")
             expected_slot = purchased_fence.get("destination_slot")
-            if expected_identity is None or type(expected_item) is not int or type(expected_slot) is not int \
-                    or expected_slot >= 0:
+            if (
+                expected_identity is None
+                or type(expected_item) is not int
+                or type(expected_slot) is not int
+                or expected_slot >= 0
+            ):
                 _freeze_purchase_fence(bot_dir, session_id, "resident_equip_identity_invalid")
                 raise SystemExit("购买实例身份或目标槽无效；已冻结 fence，保持停手")
             equip_deadline = time.monotonic() + 30
@@ -1661,33 +1812,45 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 equipped = cast(list[dict[str, object]], inventory["equipped"])
                 items = cast(list[dict[str, object]], inventory["items"])
                 matches = [
-                    item for item in equipped
-                    if item.get("item_id") == expected_item and item.get("slot") == expected_slot
+                    item
+                    for item in equipped
+                    if item.get("item_id") == expected_item
+                    and item.get("slot") == expected_slot
                     and _equipment_fingerprint(item) == fingerprint
                     and _equipment_item_identity(item) == expected_identity
                 ]
                 source_present = any(
-                    type(item.get("slot")) is int and int(item["slot"]) > 0
+                    type(item.get("slot")) is int
+                    and int(item["slot"]) > 0
                     and _equipment_item_identity(item) == expected_identity
                     for item in items
                 )
                 if len(matches) == 1 and not source_present:
                     report["equipment_equip"] = {
-                        "confirmed": True, "slot": matches[0]["slot"], "item_id": expected_item,
-                        "fingerprint": fingerprint, "object_identity": expected_identity[-1],
+                        "confirmed": True,
+                        "slot": matches[0]["slot"],
+                        "item_id": expected_item,
+                        "fingerprint": fingerprint,
+                        "object_identity": expected_identity[-1],
                     }
                     fence_path = bot_dir / "equipment-purchases/done" / f"{session_id}.json"
                     if not fence_path.is_file():
                         raise SystemExit("购买 fence 缺失；保持停手")
                     fence = json.loads(fence_path.read_text(encoding="utf-8"))
-                    if not isinstance(fence, dict) or fence.get("purchased_instance") != purchased_instance \
-                            or fence.get("destination_slot") != expected_slot:
+                    if (
+                        not isinstance(fence, dict)
+                        or fence.get("purchased_instance") != purchased_instance
+                        or fence.get("destination_slot") != expected_slot
+                    ):
                         _freeze_purchase_fence(bot_dir, session_id, "resident_equip_fence_mismatch")
                         raise SystemExit("购买 fence 与 resident 装备实例不一致；已冻结 fence，保持停手")
-                    fence.update({
-                        "status": "resident_equipped", "equipped_slot": matches[0]["slot"],
-                        "equipped_object_identity": expected_identity[-1],
-                    })
+                    fence.update(
+                        {
+                            "status": "resident_equipped",
+                            "equipped_slot": matches[0]["slot"],
+                            "equipped_object_identity": expected_identity[-1],
+                        }
+                    )
                     _atomic_json(fence_path, fence)
                     break
                 if time.monotonic() >= equip_deadline:

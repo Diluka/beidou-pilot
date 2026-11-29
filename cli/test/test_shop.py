@@ -248,8 +248,10 @@ class ShopNativeContract(unittest.TestCase):
             FakeBridgeClient.state = {**FakeBridgeClient.state, "scene_generation": 8}
             return dict(IDENTITY)
 
-        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native, \
-                self.assertRaises(shop.ClientError) as raised:
+        with (
+            patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native,
+            self.assertRaises(shop.ClientError) as raised,
+        ):
             shop.open_shop(backend, 77, 11100)
         self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
         self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
@@ -302,8 +304,10 @@ class ShopNativeContract(unittest.TestCase):
             FakeBridgeClient.state = {**FakeBridgeClient.state, "character": {"id": 124}}
             return dict(IDENTITY)
 
-        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native, \
-                self.assertRaises(shop.ClientError) as raised:
+        with (
+            patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle) as native,
+            self.assertRaises(shop.ClientError) as raised,
+        ):
             shop.close_shop(backend)
         self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
         self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
@@ -324,9 +328,10 @@ class ShopNativeContract(unittest.TestCase):
             backend.state = snapshot(open=False, window=None, npc_id=None)
             return dict(IDENTITY)
 
-        with patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle), self.assertRaises(
-            shop.ClientError
-        ) as raised:
+        with (
+            patch.object(shop, "_native_lifecycle_request", side_effect=lifecycle),
+            self.assertRaises(shop.ClientError) as raised,
+        ):
             shop.close_shop(backend)
         self.assertEqual("shop_lifecycle_not_confirmed", raised.exception.code)
         self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
