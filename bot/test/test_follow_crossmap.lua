@@ -47,6 +47,12 @@ files["/cross/route.follow.json"] = '{"request_id":"' .. id .. '"}'
 ctx.tick.time = 44.999
 result(id, "route_ready"); assert(crossmap.step(ctx, world) and steps == 1)
 assert(not files["/cross/follow-find.active"] and not files["/cross/follow-find.result"])
+local active_travel=ctx.state.follow_crossmap.travel
+for _,t in ipairs({45.5,48,54}) do
+    ctx.tick.time=t
+    assert(crossmap.step(ctx,world) and ctx.state.follow_crossmap.travel==active_travel
+        and not ctx.state.follow_crossmap.failed, "airborne recovery stays in running travel")
+end
 world.owner = {present = true}; crossmap.step(ctx, world); assert(not ctx.state.follow_crossmap and stops >= 2)
 world.owner = {present = false}; local id2 = request(31); assert(id2 ~= id)
 result(id2, "timeout"); crossmap.step(ctx, world); assert(ctx.state.bot.last_error == "follow_find_timeout")

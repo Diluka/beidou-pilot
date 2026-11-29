@@ -29,7 +29,7 @@ function M.stop(s, context)
     context.game.player.stop()
     s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
     s.rope_portal, s.rope_portal_armed, s.pending_rope_retry, s.retry_platform = nil, nil, nil, nil
-    s.edge_retries, s.edge_retry_wait = nil, nil
+    s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
 end
 
 -- Route state is owned by the caller and persists across ticks.
@@ -67,7 +67,7 @@ function M.step(s, context, world)
             s.index, s.retries, s.started = s.index + 1, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
-            s.edge_retries, s.edge_retry_wait = nil, nil
+            s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
             return "running", nil, event
         end
         return fail("unexpected_map")
@@ -97,7 +97,7 @@ function M.step(s, context, world)
         return "running"
     end
     if s.generation and s.generation ~= world.scene_generation then
-        s.edge_retries, s.edge_retry_wait = nil, nil
+        s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
         s.graph, s.mover, s.path, s.blocked = nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
     end
@@ -175,6 +175,8 @@ function M.step(s, context, world)
                 s.blocked[key] = true
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
+                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
+                    x=c.x, y=c.y, stable_since=now, phase="observe"}
                 context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
                 io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
                     reason=reason, edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries})
@@ -204,13 +206,76 @@ function M.step(s, context, world)
     local c = world.character
     local platform
     if s.edge_retry_wait then
-        p.stop()
-        local landed = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
-        if not landed then
-            if now - s.edge_retry_wait >= 3 then return fail("replan_landing_unconfirmed") end
+        local recovery = s.edge_recovery or {phase="observe",x=c.x,y=c.y,stable_since=now}
+        s.edge_recovery = recovery
+        local actual = terrain.platform_at(s.graph, c.x, c.y, 20)
+        local landed = c.on_ground == true and actual
+        local physics = context.game.character and context.game.character.physics
+        local velocity = physics and physics.velocity or {}
+        local function report(phase, rope)
+            io_module.event(context, "travel/airborne_recovery", {index=s.index,map=world.map_id,
+                phase=phase,actual_platform=actual,expected_platform=recovery.expected,
+                on_ground=c.on_ground,on_rope=recovery.on_rope or false,rope=rope,
+                x=c.x,y=c.y,velocity_x=velocity.x,velocity_y=velocity.y})
+        end
+        if landed then
+            p.stop(); p.skill(nil); report("grounded",recovery.rope_index)
+            s.edge_retry_wait, s.edge_recovery, platform = nil, nil, landed
+        elseif now - s.edge_retry_wait >= 10 then
+            p.stop(); p.skill(nil); report("airborne_unrecoverable",recovery.rope_index)
+            return fail("airborne_unrecoverable")
+        elseif recovery.phase == "observe" then
+            p.stop()
+            if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
+                recovery.x,recovery.y,recovery.stable_since=c.x,c.y,now
+            elseif now-recovery.stable_since>=0.6 then
+                local matched, ambiguous
+                for _,rope in ipairs(s.graph.ropes or {}) do
+                    if math.abs(c.x-rope.x)<=6 and c.y>=math.min(rope.y1,rope.y2)-5
+                        and c.y<=math.max(rope.y1,rope.y2)+5 then
+                        if matched then ambiguous=true else matched=rope end
+                    end
+                end
+                if matched and not ambiguous then
+                    recovery.phase,recovery.started,recovery.rope_index,recovery.start_y = "down",now,matched.index,c.y
+                    recovery.last_y,recovery.last_time,recovery.down_steps = c.y,now,0
+                    report("probe_down",matched.index)
+                    if not p.move("down") then return fail("airborne_recovery_input_failed") end
+                end
+            end
+            return "running"
+        elseif recovery.phase == "down" then
+            local dy, dt = c.y-recovery.last_y, now-(recovery.last_time or now)
+            -- Rope movement is near 100px/s; ordinary falling can also move
+            -- down, so a direction alone is not evidence of attachment.
+            if dy > 0.5 and dt > 0 and dy >= 55*dt and dy <= 145*dt
+                and math.abs(c.x-recovery.x)<=6 then
+                recovery.down_steps=recovery.down_steps+1
+            elseif math.abs(dy)>0.5 then recovery.down_steps=0 end
+            if dy ~= 0 then recovery.last_y,recovery.last_time=c.y,now end
+            if recovery.down_steps>=2 and not recovery.on_rope then
+                recovery.on_rope=true; report("climb_confirmed",recovery.rope_index)
+            end
+            if not recovery.on_rope and now-recovery.started>=1.2 then
+                p.stop();recovery.phase,recovery.started="up",now
+                report("probe_up",recovery.rope_index)
+                if not p.move("up") then return fail("airborne_recovery_input_failed") end
+            elseif not p.move("down") then return fail("airborne_recovery_input_failed") end
+            return "running"
+        elseif recovery.phase == "up" then
+            if now-recovery.started>=0.3 then
+                if not p.move("up") or not p.jump() then return fail("airborne_recovery_input_failed") end
+                recovery.phase,recovery.started="jump",now
+                report("probe_jump",recovery.rope_index)
+            elseif not p.move("up") then return fail("airborne_recovery_input_failed") end
+            return "running"
+        elseif recovery.phase == "jump" then
+            if now-recovery.started>=0.3 then p.stop();p.skill(nil);recovery.phase="wait" end
+            return "running"
+        else
+            p.stop()
             return "running"
         end
-        s.edge_retry_wait, platform = nil, landed
     end
     if s.retry_platform then
         platform = terrain.platform_at(s.graph, c.x, c.y, 20)
