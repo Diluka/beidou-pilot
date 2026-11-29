@@ -314,11 +314,13 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
-| `shop read/buy/sell/close` | 普通商店读取与指定买卖；数量框和关店按实际 UI 收尾 |
+| `shop read/buy/sell/close` | 普通商店读取与指定买卖；买卖由游戏线程原生请求提交，关店仍按实际 UI 收尾 |
 | `cashshop read` | 只读商城余额、页码、当前页商品索引及确认窗候选；购买输入尚未开放 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
 
 `cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
+
+`shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。NPC 打开和 `shop close` 仍属于 GUI 窗口操作。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
