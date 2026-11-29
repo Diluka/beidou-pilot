@@ -26,5 +26,8 @@ test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
   assert.doesNotMatch(server, /command\.kill\(/);
   assert.doesNotMatch(server, /detached:\s*true/);
   assert.doesNotMatch(server, /process\.kill\(-command\.pid/);
+  assert.match(server, /if \(shuttingDown\)[\s\S]*await authenticated\(request\)[\s\S]*if \(shuttingDown\)/);
+  assert.match(server, /if \(!sessions\.size\) process\.exit\(0\)/);
+  assert.doesNotMatch(server, /server\.close\(\(\) => process\.exit/);
   assert.match(server, /\}\)\(\)\.catch\(\(error\) =>/);
 });

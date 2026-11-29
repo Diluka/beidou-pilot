@@ -71,6 +71,7 @@ const server = http.createServer((request, response) => handle(request, response
 server.on("upgrade", (request, socket, head) => {
   let upgraded = false;
   void (async () => {
+    if (shuttingDown) return rejectUpgrade(socket, "503 Service Unavailable", "Web 控制台正在停止。");
     const role = parseRemotePath(request.url);
     if (!role) return rejectUpgrade(socket, "404 Not Found", "远程控制路径不存在。");
     if (!request.headers.origin || request.headers.origin !== expectedOrigin(request)) {
@@ -85,6 +86,7 @@ server.on("upgrade", (request, socket, head) => {
       return rejectUpgrade(socket, "503 Service Unavailable", "暂时无法核验控制台会话。");
     }
     if (!authorized) return rejectUpgrade(socket, "401 Unauthorized", "控制台会话未认证。");
+    if (shuttingDown) return rejectUpgrade(socket, "503 Service Unavailable", "Web 控制台正在停止。");
     if (sessions.has(role)) return rejectUpgrade(socket, "409 Conflict", "该工作台已被另一个浏览器接管。");
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
@@ -192,9 +194,16 @@ server.on("upgrade", (request, socket, head) => {
   });
 });
 
+let shuttingDown = false;
+
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const session of sessions.values()) session.close(1001, "Web 控制台正在停止。");
-  server.close(() => process.exit(0));
+  server.close();
+  setInterval(() => {
+    if (!sessions.size) process.exit(0);
+  }, 50);
   setTimeout(() => process.exit(1), 5000).unref();
 }
 
