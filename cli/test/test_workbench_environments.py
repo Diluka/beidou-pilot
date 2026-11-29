@@ -272,6 +272,19 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
             self.assert_error(self.command("server", "dev", op), "target_invalid")
         self.assertFalse(any(c[0] == "compose" for c in self.calls()))
 
+    def test_archived_logs_are_bounded_without_touching_servers(self):
+        state = self.workbench / "runtime/default"
+        state.mkdir(parents=True)
+        (state / "container.log").write_text("one\ntwo\nthree\n")
+        result = self.invoke("logs", "--tail", "2")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("two\nthree\n", result.stdout)
+        self.assertEqual({"ps"}, {call[0] for call in self.calls()})
+
+    def test_preview_requires_an_active_owned_instance(self):
+        self.assert_error(self.invoke("preview"), "client_not_running")
+        self.assertEqual({"ps"}, {call[0] for call in self.calls()})
+
     def test_closing_stopped_role_does_not_touch_servers(self):
         result = self.invoke("close")
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)

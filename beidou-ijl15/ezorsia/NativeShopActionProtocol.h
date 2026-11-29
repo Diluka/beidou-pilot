@@ -30,8 +30,23 @@ struct Request {
     std::uint32_t target = 0;
     std::uint32_t count = 0;
     std::uint32_t price = 0;
+    std::uint32_t buyTab = 0;
     std::uint64_t deadlineMs = 0;
 };
+
+inline bool ValidBuyList(std::uint32_t expectedTab, std::uint32_t currentTab, std::uint32_t array, std::uint32_t length,
+                         std::uint32_t index, std::uint32_t stride) {
+    return currentTab <= 1 && currentTab == expectedTab && array >= 4 && length <= 4096 && index < length
+           && static_cast<std::uint64_t>(array) + static_cast<std::uint64_t>(index) * stride + stride <= 0x100000000ULL;
+}
+
+inline bool MappedBuyTarget(const Request& request, std::uint32_t currentTab, std::uint32_t mapped, Request& packet) {
+    if (request.direction != Direction::Buy || request.buyTab != 1 || currentTab != request.buyTab || mapped > 0x7fff)
+        return false;
+    packet = request;
+    packet.target = mapped;
+    return true;
+}
 
 inline bool Expired(const Request& request, std::uint64_t nowMs) {
     return nowMs >= request.deadlineMs;
@@ -98,22 +113,23 @@ inline bool Parse(const std::string& line, Request& request) {
     std::string target;
     std::string count;
     std::string price;
+    std::string buyTab;
     std::string deadline;
     std::string extra;
     if (!(stream >> version >> request.instance >> request.run >> request.requestId >> scene >> character >> window
-          >> windowTokenA >> windowTokenB >> npc >> direction >> item >> target >> count >> price >> deadline)
-        || version != "1" || (stream >> extra) || !LoginAction::ValidRequestId(request.requestId))
+          >> windowTokenA >> windowTokenB >> npc >> direction >> item >> target >> count >> price >> buyTab >> deadline)
+        || version != "2" || (stream >> extra) || !LoginAction::ValidRequestId(request.requestId))
         return false;
     for (const char value : request.requestId)
         if (value >= 'A' && value <= 'F') return false;
-    const std::string fields[]{scene,     character, window, windowTokenA, windowTokenB, npc,
-                               direction, item,      target, count,        price,        deadline};
-    const std::uint64_t maximums[]{UINT64_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-                                   1,          UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT64_MAX};
-    std::uint64_t values[12]{};
-    for (int index = 0; index < 12; ++index)
+    const std::string fields[]{scene, character, window, windowTokenA, windowTokenB, npc,     direction,
+                               item,  target,    count,  price,        buyTab,       deadline};
+    const std::uint64_t maximums[]{UINT64_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1,
+                                   UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1,          UINT64_MAX};
+    std::uint64_t values[13]{};
+    for (int index = 0; index < 13; ++index)
         if (!ParseUnsigned(fields[index], maximums[index], values[index])) return false;
-    if (values[1] == 0 || values[2] == 0 || values[5] == 0 || values[7] == 0 || values[9] == 0 || values[11] == 0)
+    if (values[1] == 0 || values[2] == 0 || values[5] == 0 || values[7] == 0 || values[9] == 0 || values[12] == 0)
         return false;
     request.scene = values[0];
     request.character = static_cast<std::uint32_t>(values[1]);
@@ -126,7 +142,8 @@ inline bool Parse(const std::string& line, Request& request) {
     request.target = static_cast<std::uint32_t>(values[8]);
     request.count = static_cast<std::uint32_t>(values[9]);
     request.price = static_cast<std::uint32_t>(values[10]);
-    request.deadlineMs = values[11];
+    request.buyTab = static_cast<std::uint32_t>(values[11]);
+    request.deadlineMs = values[12];
     std::vector<unsigned char> payload;
     return Payload(request, payload);
 }

@@ -1,0 +1,105 @@
+schemaVersion: 1
+map:
+  id: companion-bot
+  title: 伴游机器人应用策略
+  summary: 伴游机器人在客户端动作与观察能力之上运行；idle 在野外持续寻找当前模型下的避险点，并在无路线时进行不追击的有限防御。
+nodes:
+  - id: companion-bot
+    kind: domain
+    name: 伴游机器人应用策略
+    summary: 负责角色长期运行时的模式、避险、跟随、狩猎和恢复决策；它是 Lua 应用层，不改变客户端动作与效果确认契约。
+    aliases: [伴游机器人, bot 应用层, 长期策略]
+    anchors:
+      - kind: document
+        value: docs/COMPANION_BOT.md
+        description: 机器人模式、优先级、安全与恢复设计。
+      - kind: document
+        value: bot/README.md
+        description: 当前已实现模块、配置、事件和运行限制。
+  - id: companion-bot.idle-defense
+    kind: scenario
+    name: 空闲时保护野外角色
+    summary: 无任务时先持续到达并复核安全平台或绳内点；被击飞后从新落点重规划，无避险路线时才原地攻击已进入范围的同平台威胁。
+    aliases: [idle 防御, 安全挂机, 击飞恢复]
+    anchors:
+      - kind: symbol
+        file: bot/lib/idle.lua
+        value: M.step
+        description: idle 防御状态、击飞恢复、避险和有限反击入口。
+      - kind: symbol
+        file: bot/main.lua
+        value: main
+        description: 常驻优先级、命令抢占和 idle 模式接线。
+  - id: companion-bot.refuge
+    kind: operation
+    name: 选择当前模型下的避险点
+    summary: 先找当前怪物按同平台行走和向下掉落无法到达的玩家可达平台；没有平台时才找有足够净空且顶部可回平台的绳内点。
+    aliases: [安全平台, 绳上避险, refuge]
+    anchors:
+      - kind: symbol
+        file: bot/lib/refuge.lua
+        value: M.find
+        description: 动态平台安全和绳内点候选选择。
+      - kind: file
+        value: bot/safe_spot.lua
+        description: 复用同一平台规则的一次性诊断脚本。
+  - id: companion-bot.defensive-combat
+    kind: operation
+    name: 无避险路线时原地防御
+    summary: 只处理同平台近身活动怪；角色接地且动作空闲时提交攻击，禁止靠近、跨平台追击和无进展换位。
+    aliases: [有限反击, defensive combat, 原地防御]
+    anchors:
+      - kind: symbol
+        file: bot/lib/combat.lua
+        value: M.step
+        description: defensive 选项约束现有战斗执行器。
+  - id: companion-bot.refuge-model
+    kind: invariant
+    name: 避险结论保持有限
+    summary: 动态安全只使用当前怪物和地形近似，不承诺远程、飞行、瞬移、召唤、机关或静态刷怪后的绝对安全；未知怪物平台不判为安全平台。
+    aliases: [当前模型安全, 未知失败关闭, 非绝对安全]
+    anchors:
+      - kind: document
+        value: docs/CLIENT_LIMITATIONS.md
+        description: 怪物观察和 idle 避险模型限制。
+relations:
+  - {from: companion-bot.idle-defense, type: part_of, to: companion-bot, summary: 空闲防御是伴游机器人模式决策的一部分。}
+  - {from: companion-bot.refuge, type: part_of, to: companion-bot, summary: 避险点选择服务于机器人安全与恢复。}
+  - {from: companion-bot.defensive-combat, type: part_of, to: companion-bot, summary: 原地防御是无避险路线时的降级动作。}
+  - {from: companion-bot.refuge-model, type: part_of, to: companion-bot, summary: 模型限制约束所有避险结论。}
+  - {from: companion-bot.idle-defense, type: invokes, to: companion-bot.refuge, summary: idle 先选择并前往避险点。}
+  - {from: companion-bot.idle-defense, type: invokes, to: companion-bot.defensive-combat, summary: 没有可达避险点且目标已在范围内时才反击。}
+  - {from: companion-bot.idle-defense, type: reads, to: game-observation.facts, summary: 平台、角色动作和怪物位置来自当前场景观察。}
+  - {from: companion-bot.idle-defense, type: invokes, to: field-play.primitive, summary: 避险移动与攻击通过共享 player 动作槽提交。}
+  - {from: companion-bot.refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 候选只能表达当前近似模型下的避险。}
+  - {from: companion-bot.defensive-combat, type: constrained_by, to: field-play.effect, summary: 攻击受理不等于命中或击杀，目标消失等效果另行观察。}
+flows:
+  - id: companion-bot.idle-defense.flow
+    name: 空闲时避险与有限反击
+    summary: 持续执行已有避险边，到点复核；失去锚点后从新落点重规划，无路线时才原地反击，其他情况放键等待。
+    scenario: companion-bot.idle-defense
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 读取角色地形与当前怪物, summary: 只使用同一场景代次中的接地、平台、动作空闲、怪物位置和活动状态。}
+      - {id: moving, kind: decision, name: 是否已有避险移动, summary: 已开始的路径保持到当前边结束，不停下来清怪。}
+      - {id: continue, kind: action, name: 继续完成避险路径, summary: 执行平台、跳跃、掉落或攀绳边，并保留实际失败原因。}
+      - {id: verify, kind: decision, name: 避险锚点是否仍成立, summary: 核对真实平台或 mover 确认的绳附着；击飞、掉层和掉绳都使旧锚点失效。}
+      - {id: choose, kind: action, name: 从当前落点选择最近避险点, summary: 平台优先，平台不可用时才选择有顶部出口和足够净空的绳内点。, concept: companion-bot.refuge}
+      - {id: route, kind: decision, name: 是否有可达避险路线, summary: 有路线就开始移动；未知怪物平台不宣称平台安全。}
+      - {id: attackable, kind: decision, name: 近身威胁能否原地攻击, summary: 仅同平台、活动、进入配置半径，且角色接地、动作空闲、无需靠近时成立。}
+      - {id: defend, kind: action, name: 提交有限防御攻击, summary: 不追击、不跨平台、不换位；超出实际攻击范围或无进展就停止。, concept: companion-bot.defensive-combat}
+      - {id: wait, kind: action, name: 在避险点或降级放键等待, summary: 保持安全锚点；观察未知、腾空或候选失败时停止输入并限频报告。}
+    transitions:
+      - {from: observe, to: moving}
+      - {from: moving, to: continue, when: mover 正在执行避险路径}
+      - {from: moving, to: verify, when: 没有活动路径或当前边结束}
+      - {from: continue, to: observe}
+      - {from: verify, to: wait, when: 平台或绳锚点仍成立}
+      - {from: verify, to: choose, when: 未到避险点或被击飞、掉层、掉绳}
+      - {from: choose, to: route}
+      - {from: route, to: continue, when: 找到可达平台或绳路线}
+      - {from: route, to: attackable, when: 没有可达避险路线}
+      - {from: attackable, to: defend, when: 同平台威胁已在可攻击状态}
+      - {from: attackable, to: wait, when: 威胁不可可靠攻击}
+      - {from: defend, to: observe}
+      - {from: wait, to: observe}

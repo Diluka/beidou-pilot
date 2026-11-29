@@ -16,6 +16,7 @@ local supply = require("lib.supply")
 local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
+local idle = require("lib.idle")
 local travel = require("lib.travel")
 local defaults = require("defaults")
 local memory_module = require("lib.memory")
@@ -92,6 +93,11 @@ local function main(context)
             loot.step(context, world, {sweep_abort = true, preserve_action = preserve_action}, memory.mover)
         end
     end
+    local function cancel_idle_combat()
+        if memory.idle_guard and memory.idle_guard.action == "combat" then
+            combat.step(context, world, nil, memory.mover)
+        end
+    end
 
     if memory.last_poll == nil or now - memory.last_poll >= 0.5 then
         memory.last_poll = now
@@ -118,18 +124,35 @@ local function main(context)
                     bot.last_error = nil
                     if command.kind == "stop" or command.kind == "stay" then
                         memory.travel_suspended = true
+                        memory.idle_rope_exit = nil
                     elseif command.kind == "hunt" then
                         memory.travel_suspended = nil
                     end
                 end
                 if command._ok and (command.kind == "stop" or command.kind == "stay"
                     or bot.mode ~= previous_mode or bot.target ~= previous_target) then
+                    local refuge = memory.idle_guard and memory.idle_guard.refuge
+                    local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
+                        and memory.mover and memory.mover.on_rope == true
+                    local leave_idle_rope = on_idle_rope and bot.mode ~= "idle"
+                    local preserve_idle_rope = on_idle_rope and bot.mode == "idle"
+                    cancel_idle_combat()
                     abort_sweep()
-                    if memory.mover then move.stop(memory.mover) end
+                    if leave_idle_rope then
+                        memory.idle_rope_exit = {started = now, map_id = world.map_id,
+                            scene_generation = world.scene_generation, rope = refuge.rope,
+                            exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
+                        context.game.player.skill(nil)
+                        context.game.player.move("up")
+                        memory.mover, memory.mover_attempt_generation = nil, nil
+                    elseif memory.mover and not preserve_idle_rope then
+                        move.stop(memory.mover)
+                    end
                     if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
                     memory.travel_failed = nil
                     memory.path_target, memory.navigation, memory.hunt_retry_at, memory.hunt_empty_since = nil, nil, nil, nil
                     memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+                    if not preserve_idle_rope then memory.idle_guard = nil end
                 end
                 local event_ok, event_error = io_module.event(context, "command/" .. tostring(command.kind or "invalid"), {
                     id = command.id, kind = command.kind, target = command.target,
@@ -140,6 +163,7 @@ local function main(context)
                     io_module.event(context, "mode", {from = previous_mode, mode = bot.mode, reason = command.kind})
                 end
                 if command.kind == "status" then memory.force_publish = true end
+                if command.kind == "supply" and command._ok then bot.supply_requested = true end
                 if not command._skip_receipt then
                     memory.pending_receipts = memory.pending_receipts or {}
                     memory.pending_receipts[#memory.pending_receipts + 1] = command
@@ -152,6 +176,7 @@ local function main(context)
     local character = world.character or {}
     if character.hp ~= nil and character.hp <= 0 and bot.mode ~= "dead" then
         local previous = bot.mode
+        cancel_idle_combat()
         abort_sweep()
         bot.player.stop()
         if memory.mover then move.stop(memory.mover) end
@@ -193,9 +218,70 @@ local function main(context)
             context.game.player.move(nil)
             memory.mover, memory.mover_attempt_generation = nil, nil
             memory.hunt_action, memory.hunt_drop = nil, nil
+        elseif bot.mode == "idle" and memory.idle_guard then
+            context.game.player.move(nil)
+            local refuge = memory.idle_guard.refuge
+            local holding_rope = refuge and refuge.kind == "rope" and memory.mover
+                and memory.mover.on_rope == true and memory.mover.rope_index == refuge.rope
+            if not holding_rope then
+                cancel_idle_combat()
+                memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
+            end
         end
         io_module.publish(context, world, now)
         return
+    end
+
+    if memory.idle_rope_exit then
+        local exit = memory.idle_rope_exit
+        local landing_platform
+        if character.on_ground == true and memory.graph and memory.graph_generation == world.scene_generation then
+            landing_platform = terrain.platform_at(memory.graph, character.x, character.y,
+                memory.graph.model and memory.graph.model.stand_height)
+        end
+        if world.map_id ~= exit.map_id or world.scene_generation ~= exit.scene_generation then
+            context.game.player.move(nil)
+            memory.idle_rope_exit = nil
+        elseif bot.mode == "dead" then
+            context.game.player.move(nil)
+            memory.idle_rope_exit = nil
+        elseif landing_platform then
+            context.game.player.move(nil)
+            io_module.event(context, "idle/refuge", {
+                result = landing_platform == exit.exit_platform and "left_rope" or "left_rope_fallback",
+                rope = exit.rope, expected_platform = exit.exit_platform, platform = landing_platform,
+                elapsed = now - exit.started,
+            })
+            memory.idle_rope_exit = nil
+        elseif now - exit.started >= 8 then
+            context.game.player.move(nil)
+            local previous, exit_reason = bot.mode, "idle_rope_exit_timeout"
+            bot.target = nil
+            state_module.transition(bot, "idle", exit_reason)
+            bot.last_error = exit_reason
+            memory.follow_crossmap_defer = nil
+            memory.travel_suspended = true
+            if exit.reason == "rope_threatened" then
+                memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil
+            end
+            io_module.event(context, "idle/recover", {reason = exit_reason, rope = exit.rope,
+                expected_platform = exit.exit_platform})
+            if previous ~= "idle" then
+                io_module.event(context, "mode", {from = previous, mode = "idle", reason = exit_reason})
+            end
+            memory.idle_rope_exit = nil
+            io_module.publish(context, world, now)
+            return
+        elseif character.on_ground == true then
+            context.game.player.move(nil)
+            io_module.publish(context, world, now)
+            return
+        else
+            context.game.player.skill(nil)
+            context.game.player.move("up")
+            io_module.publish(context, world, now)
+            return
+        end
     end
 
     if follow_crossmap.step(context, world) then
@@ -283,9 +369,11 @@ local function main(context)
         memory.follow_rope_exit = nil
     end
     if memory.graph_generation ~= generation then
+        cancel_idle_combat()
         abort_sweep()
         if memory.mover then move.stop(memory.mover) end
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+        memory.idle_guard, memory.idle_rope_exit = nil, nil
         memory.loot_abandoned, memory.loot_abandoned_scope = nil, nil
         memory.blocked, memory.hunt_failures = nil, nil
         memory.graph, memory.mover, memory.path_target, memory.follow_unreachable = nil, nil, nil, nil
@@ -393,6 +481,22 @@ local function main(context)
     if supply_blocked then
         io_module.publish(context, world, now)
         return
+    end
+
+    if bot.supply_requested then
+        bot.supply_requested = nil
+        local inventory = context.game.inventory
+        local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
+            and world.inventory or nil
+        local low = supply.check(memory.bot_root or "/work/bot", items)
+        if low then
+            memory.supply_retreat = {reason = "command"}
+            memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+            io_module.event(context, "supply/command", {result = "retreat", reason = low.reason})
+        else
+            io_module.event(context, "supply/command", {result = "already_full"})
+        end
+        memory.force_publish = true
     end
 
     if memory.supply_retreat then
@@ -543,6 +647,18 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel) then
+        local refuge = memory.idle_guard and memory.idle_guard.refuge
+        if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
+            and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
+            memory.idle_rope_exit = {started = now, map_id = world.map_id,
+                scene_generation = world.scene_generation, rope = refuge.rope,
+                exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
+            memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil
+            context.game.player.skill(nil)
+            context.game.player.move("up")
+            io_module.publish(context, world, now)
+            return
+        end
         if not memory.travel and not memory.travel_failed and not terrain_ready then
             context.game.player.stop()
             io_module.publish(context, world, now)
@@ -605,6 +721,12 @@ local function main(context)
             memory.blocked[key] = nil
         end
         return status, reason
+    end
+
+    if bot.mode == "idle" and terrain_ready then
+        idle.step(context, world, memory.graph, ensure_mover)
+        io_module.publish(context, world, now)
+        return
     end
 
     if bot.mode == "hunt" and terrain_ready then
@@ -774,6 +896,17 @@ local function main(context)
             -- A character already on a rope is not a valid grounded planner start.
             -- Do not disturb an edge that this mover itself is executing.
             local action, follow_error = follow.update(context, world)
+            local current_edge = memory.mover and memory.mover.edges
+                and memory.mover.edges[memory.mover.index or 1]
+            local rope_active = memory.mover and memory.mover.status == "running" and memory.path_target
+                and memory.path_target.scene_generation == generation and current_edge
+                and (current_edge.kind == "rope" or current_edge.kind == "rope_grab"
+                    or current_edge.kind == "rope_climb" or current_edge.kind == "rope_leave"
+                    or current_edge.kind == "rope_hop")
+                and (character.on_ground == false or memory.mover.on_rope == true)
+            -- Do not replace or stop a rope edge while attached or airborne.
+            -- Re-evaluate the moving target after the edge safely completes.
+            if rope_active then action, follow_error = nil, nil end
             if memory.follow_rope_exit and (not action or action.kind ~= "move") then
                 context.game.player.move(nil); context.game.player.skill(nil)
                 memory.follow_rope_exit = nil
@@ -783,8 +916,9 @@ local function main(context)
             local vertical = physics and physics.velocity and physics.velocity.y
             local unknown_falling = character.on_ground == nil and type(vertical) == "number"
                 and math.abs(vertical) > 10
+            local unknown_rope = character.on_ground == nil and physics and vertical == nil
             if action and action.kind == "move"
-                and (character.on_ground == false or unknown_falling) and not active then
+                and (character.on_ground == false or unknown_falling or unknown_rope) and not active then
                 local p = context.game.player
                 local exit = memory.follow_rope_exit
                 if not exit then
@@ -792,7 +926,7 @@ local function main(context)
                     local physics = context.game.character and context.game.character.physics
                     local velocity = physics and physics.velocity
                     local rope
-                    if character.on_ground == false and physics and (not velocity or velocity.y == nil) then
+                    if character.on_ground ~= true and physics and (not velocity or velocity.y == nil) then
                         for _, candidate in ipairs(memory.graph.ropes or {}) do
                             if math.abs(character.x - candidate.x) <= 10
                                 and character.y >= math.min(candidate.y1, candidate.y2)

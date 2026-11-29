@@ -1,6 +1,6 @@
 # 业务地图
 
-这套地图面向客户端操作者（包括 AI）、Lua 策略作者和客户端维护者，按当前实现承担的业务责任组织。它描述客户端工具的现有业务边界，不是产品路线图；伴游机器人是建立在这些领域之上的应用层，设计与阶段见[伴游机器人设计与路线](../COMPANION_BOT.md)，不单独作为客户端领域。每个领域的 YAML 定义一个独立领域根，各领域共同组成一张 Semantic Atlas 图；跨领域共享概念只在拥有方定义一次。
+这套地图面向客户端操作者（包括 AI）、Lua 策略作者和客户端维护者，按当前实现承担的业务责任组织。它主要描述客户端工具的现有业务边界，不是产品路线图；伴游机器人是建立在这些领域之上的应用层，设计与阶段见[伴游机器人设计与路线](../COMPANION_BOT.md)。机器人不伪装成客户端内建能力，但已实现且会独立改变角色结果的应用策略以单独的应用层流程记录。每个领域的 YAML 定义一个独立领域根，各领域共同组成一张 Semantic Atlas 图；跨领域共享概念只在拥有方定义一次。
 
 地图提供业务导航和调查线索。行为判断仍需回到锚点所指的当前源码、测试及正式文档；这里不记录账号、角色运行数据或实际游戏验收结论。
 
@@ -14,9 +14,10 @@
 | Lua 脚本执行 | 策略作者运行、观察和取消指定实例中的 tick 脚本 | 会话、档位调度与输入所有权；装载、等待、取消、终态及真实放键 | [script-execution.yaml](script-execution.yaml) |
 | 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、单动作槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
 | 世界交互与交易 | 操作者处理当前 NPC 正文和普通商店买卖 | 对话选择、当前窗口上下文、报价与交易结果核对；打开、推进、需决策时停下、买卖及关闭 | [world-interaction.yaml](world-interaction.yaml) |
-| 角色维护 | 操作者在原版 GUI 中换装、复活并配置快捷键 | 每项变更的前提与结果确认；GUI 专属支持范围，无 AP/SP 自动分配或药品命令 | [character-care.yaml](character-care.yaml) |
+| 角色维护 | 操作者维护装备、复活、快捷键与补给，机器人执行窄化的常驻 AP/SP 事务 | 每项变更的前提与结果确认；补给选择、比例交易、配置同步及固定养成路线 | [character-care.yaml](character-care.yaml) |
+| 伴游机器人应用策略 | 长期运行角色在无任务时避免站桩受击，并保持命令可抢占 | Lua 应用层模式、动态避险、击飞恢复和无路线时的有限反击；不改变客户端动作契约 | [companion-bot.yaml](companion-bot.yaml) |
 
-GUI 是各领域的实现及支持面。Lua 执行管理通用控制生命周期，动作领域决定意图与效果边界；世界交互处理当前正文与交易，角色维护决定特定角色变更的确认方式。
+GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通用控制生命周期，动作领域决定意图与效果边界；世界交互处理当前正文与交易，角色维护决定特定角色变更的确认方式。
 
 游戏服务器拥有真实游戏状态和不可逆结果，服务端与数据库业务由游戏服务器承担。Docker、外部原客户端及第三方引擎是协作者；图中只描述本仓库可证实的集成责任。
 
@@ -38,6 +39,9 @@ GUI 是各领域的实现及支持面。Lua 执行管理通用控制生命周期
 | 打开 NPC、推进对话、当前引用操作和窗口焦点 | 世界交互；[dialogs.py](../../cli/beidou_pilot/dialogs.py)、[ui.py](../../cli/beidou_pilot/ui.py) | 当前上下文与对话流程；任务、奖励与文本输入的选择由操作者确认 |
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
 | GUI 背包换装、复活与快捷键绑定 | 角色维护；[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | GUI 操作与结果确认；Lua 不提供窗口动作 |
+| 按当前上限和武器补足四组补给 | 角色维护；[bot_supply.py](../../tools/bot_supply.py)、[补给工具说明](../../tools/BOT_SUPPLY.md) | 完整商店选择、同比减量、成交确认、配置同步和安全恢复判断；飞镖/子弹不支持 |
+| 常驻分配 AP 与 SP | 角色维护；[resident.lua](../../bot/lib/resident.lua)、[ap_guard.lua](../../bot/lib/ap_guard.lua)、[skill_allocator.lua](../../bot/lib/skill_allocator.lua) | AP 使用原版自动规则，SP 按固化冒险家路线逐点确认；unknown 不重放 |
+| idle 野外避险、击飞后回安全点与无路线时的有限反击 | 伴游机器人应用策略；[idle.lua](../../bot/lib/idle.lua)、[refuge.lua](../../bot/lib/refuge.lua) | 避险移动不中断；平台优先、绳子降级；失去锚点从新落点重规划；攻击不追击或换位 |
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |

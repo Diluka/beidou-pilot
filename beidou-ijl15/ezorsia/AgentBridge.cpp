@@ -420,8 +420,10 @@ bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& requ
     std::uint32_t tab = 0;
     std::uint32_t array = 0;
     std::uint32_t length = 0;
-    if (!ReadAt(shop + 0x9C, tabControl) || !tabControl || !ReadAt(tabControl + 0x3C, tab) || tab != 0
-        || !ReadAt(shop + 0xC4, array) || !array || !ReadAt(array - 4, length) || request.target >= length) {
+    if (!ReadAt(shop + 0x9C, tabControl) || !tabControl || !ReadAt(tabControl + 0x3C, tab) || tab > 1
+        || tab != request.buyTab || !ReadAt(shop + (tab == 0 ? 0xC4 : 0xC8), array) || array < 4
+        || !ReadAt(array - 4, length)
+        || !BeiDouBridge::NativeShopAction::ValidBuyList(request.buyTab, tab, array, length, request.target, 0x48)) {
         reason = "shop_buy_list_changed";
         return false;
     }
@@ -454,8 +456,39 @@ bool SendNativeShop(const BeiDouBridge::NativeShopAction::Request& request, cons
         nativeShopBuildSellItems(reinterpret_cast<void*>(request.window), static_cast<int>(restoreSellTab + 1),
                                  reinterpret_cast<void*>(request.window + 0xD4));
     };
+    auto packetRequest = request;
+    if (request.direction == BeiDouBridge::NativeShopAction::Direction::Buy && request.buyTab == 1) {
+        std::uint32_t mapping = 0, length = 0, mapped = 0, tabControl = 0, tab = 0;
+        if (!ReadAt(request.window + 0x9C, tabControl) || !tabControl || !ReadAt(tabControl + 0x3C, tab)
+            || tab != request.buyTab || !ReadAt(request.window + 0xCC, mapping) || mapping < 4
+            || !ReadAt(mapping - 4, length)
+            || !BeiDouBridge::NativeShopAction::ValidBuyList(request.buyTab, tab, mapping, length, request.target, 4)
+            || !ReadAt(mapping + request.target * 4, mapped)
+            || !BeiDouBridge::NativeShopAction::MappedBuyTarget(request, tab, mapped, packetRequest)) {
+            reason = "shop_buy_mapping_unavailable";
+            return false;
+        }
+        std::uint32_t source = 0, sourceLength = 0, originalItem = 0;
+        std::uint32_t originalPrice = 0;
+        if (!ReadAt(request.window + 0xC4, source) || source < 4 || !ReadAt(source - 4, sourceLength)
+            || !BeiDouBridge::NativeShopAction::ValidBuyList(0, 0, source, sourceLength, mapped, 0x48)) {
+            reason = "shop_buy_mapping_unavailable";
+            return false;
+        }
+        try {
+            originalItem = NativeObservation::SecureValue(source + mapped * 0x48);
+        } catch (const NativeObservation::ReadError&) {
+            reason = "shop_buy_mapping_unavailable";
+            return false;
+        }
+        if (!ReadAt(source + mapped * 0x48 + 0x18, originalPrice) || originalItem != request.item
+            || originalPrice != request.price) {
+            reason = "shop_buy_mapping_changed";
+            return false;
+        }
+    }
     std::vector<unsigned char> payload;
-    if (!BeiDouBridge::NativeShopAction::Payload(request, payload)) {
+    if (!BeiDouBridge::NativeShopAction::Payload(packetRequest, payload)) {
         restoreSellList();
         reason = "shop_packet_invalid";
         return false;

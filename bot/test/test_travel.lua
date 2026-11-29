@@ -46,6 +46,55 @@ assert(status == "failed" and reason == "move_failed" and event.edge.kind == "dr
     and plans == 1 and steps == 1 and commands[#commands] == "stop",
     "a failed mover edge must stop and report details without retrying")
 
+-- Retry at most two distinct failing drop/horizontal edges, only after a
+-- grounded observation; never blacklist other edge kinds or blindly walk.
+local retry_plans=0
+terrain.plan=function(_,from,_,options)
+    retry_plans=retry_plans+1
+    if retry_plans==1 then return {{kind="drop",from=1,to=2}} end
+    assert(options.blocked["1:2:drop"] and from==1)
+    return {{kind="horizontal_jump",from=1,to=2}}
+end
+move.step=function(mover)
+    mover.last_failure={kind=mover.edges[mover.index].kind,from=1,to=2}
+    return "failed","no_progress"
+end
+world.character={x=0,y=0,on_ground=true};ctx.tick.time=1
+local retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+travel.step(retry_state,ctx,world)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.kind=="edge/retry" and event.blocked=="1:2:drop")
+world.character.on_ground=false;ctx.tick.time=1.5
+assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==1)
+world.character.on_ground=true;ctx.tick.time=1.6
+assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==2)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="1:2:horizontal_jump" and retry_state.edge_retries==2)
+terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,to=3}} end
+travel.step(retry_state,ctx,world)
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==2)
+-- A blocked failed edge with no alternative stops instead of reusing it.
+retry_plans=0
+terrain.plan=function(_,_,_,options)
+    retry_plans=retry_plans+1
+    if retry_plans==1 then return {{kind="drop",from=1,to=2}} end
+    assert(options.blocked["1:2:drop"]);return nil,"no_path"
+end
+retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
+travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
+-- A suspended airborne retry must stop after the bounded observation window.
+retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
+retry_state.started,retry_state.edge_retry_wait=2,2
+world.character.on_ground=false;ctx.tick.time=5.1
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="failed" and reason=="replan_landing_unconfirmed" and commands[#commands]=="stop")
+terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
+ctx.tick.time=0;world.character={x=0,y=0}
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
 ctx.tick.time = 0.3
@@ -99,6 +148,10 @@ local path = assert(terrain.plan(rope_graph, 1, nil, {speed=125, max_jump_height
     rope_target={index=1,y=-120}}))
 assert(path[#path].kind == "rope_climb" and path[#path].rope_portal and path[#path].target_y == -120)
 assert(path[1].kind == "rope_grab", "plan must establish rope attachment")
+local multi_path, multi_reason, multi_rope = terrain.plan(rope_graph, 1, nil, {speed=125, max_jump_height=77,
+    rope_targets={{index=1,y=-120},{index=1,y=-80}}})
+assert(multi_path and multi_reason == nil and multi_rope == 1 and multi_path[#multi_path].rope_portal,
+    "multi-target rope planning must stop at one reachable verified rope target")
 local down_path = assert(terrain.plan(rope_graph, 2, nil, {speed=125, max_jump_height=77,
     drop_policy="conservative", rope_target={index=1,y=-120}}))
 assert(down_path[#down_path].kind=="rope_climb" and down_path[#down_path].rise>0,
@@ -159,6 +212,60 @@ assert(state.rope_portal_armed and not state.portal_wait)
 world.map_id=fixture.map_id+1
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="portal/confirmed")
+
+-- A real mover detects that its rope-grab source was lost in midair.
+-- Travel must release input and wait for a real landing before replanning.
+world.map_id=fixture.map_id;world.character={x=260,y=0,on_ground=true};ctx.tick.time=10
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+move.step=original_step
+assert(travel.step(state,ctx,world)=="running")
+local old_edge=state.mover.edges[state.mover.index]
+assert(old_edge.kind=="rope_grab")
+assert(travel.step(state,ctx,world)=="running")
+world.character={x=330,y=100,on_ground=false};ctx.tick.time=10.1
+status,reason=travel.step(state,ctx,world)
+assert(status=="running" and state.pending_rope_retry==10.1 and commands[#commands]=="stop")
+local planned_from, blocked_edge, tolerances
+terrain.platform_at=function(g,x,y,tolerance)
+    tolerances[#tolerances+1]={x=x,y=y,tolerance=tolerance}
+    return original_at(g,x,y,tolerance)
+end
+tolerances={}
+terrain.plan=function(g,from,to,options)
+    planned_from,blocked_edge=from,options.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)]
+    return {{kind="rope_grab",from=from,to=old_edge.to,x=330,destination=330,rope_index=1}}
+end
+ctx.tick.time=11
+assert(travel.step(state,ctx,world)=="running" and #tolerances==0 and commands[#commands]=="stop")
+world.character={x=330,y=200,on_ground=true};ctx.tick.time=11.1
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="retry" and event.reason=="rope_source_mismatch"
+    and state.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)] and state.retry_platform==3)
+assert(tolerances[1].x==330 and tolerances[1].y==200 and tolerances[1].tolerance==20)
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and planned_from==3 and blocked_edge
+    and tolerances[2].tolerance==20, "replan must start at the exact landed platform and block the old edge")
+-- A second mismatch exhausts the single retry instead of planning again.
+move.step=function() return "failed","rope_source_mismatch" end
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_source_mismatch" and commands[#commands]=="stop")
+terrain.platform_at,terrain.plan=original_at,original_plan
+
+-- Mocked mover: no platform (even while reporting grounded) must wait at most
+-- three seconds without issuing another mover step or replanning.
+world.character={x=260,y=0,on_ground=true};ctx.tick.time=20
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+assert(travel.step(state,ctx,world)=="running")
+local mismatch_steps=0
+move.step=function() mismatch_steps=mismatch_steps+1;return "failed","rope_source_mismatch" end
+world.character={x=700,y=500,on_ground=false}
+assert(travel.step(state,ctx,world)=="running" and state.pending_rope_retry==20)
+world.character.on_ground=true;ctx.tick.time=22.99
+assert(travel.step(state,ctx,world)=="running" and mismatch_steps==1 and commands[#commands]=="stop")
+ctx.tick.time=23
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_replan_not_grounded" and mismatch_steps==1
+    and commands[#commands]=="stop")
 
 -- Unreachable rope, failed climb, uncertain attachment, and timeout fail closed.
 world.map_id=fixture.map_id;world.character={x=260,y=0,on_ground=true};ctx.tick.time=3
