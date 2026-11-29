@@ -39,6 +39,7 @@ COPY third_party/detours/LICENSE.md /usr/share/licenses/beidou-pilot/detours.LIC
 COPY third_party/lua/lua.h /usr/share/licenses/beidou-pilot/lua.LICENSE.h
 COPY cli/beidou-pilot cli/runtime-ui.py /opt/beidou-pilot/cli/
 COPY cli/beidou_pilot/ /opt/beidou-pilot/cli/beidou_pilot/
+COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/
 COPY --from=img-parser-build /libbeidou-img.so /opt/beidou-pilot/lib/libbeidou-img.so
 COPY shared/scripts/ /opt/beidou-pilot/shared/scripts/
 COPY docker/runtime/entrypoint.py /opt/beidou-pilot/entrypoint.py

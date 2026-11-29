@@ -2,7 +2,7 @@ schemaVersion: 1
 map:
   id: world-interaction
   title: 世界交互与交易
-  summary: 原版 GUI 的 NPC 对话、普通商店和可确认窗口上下文。
+  summary: 原版 GUI 的 NPC 对话、普通商店、固定交通和可确认窗口上下文。
 nodes:
 - id: world-interaction
   kind: domain
@@ -143,6 +143,57 @@ nodes:
     file: cli/beidou_pilot/taxi.py
     value: fixed
     description: 在点击前写持久 fence，成功后才清除。
+- id: world-interaction.scheduled-ship
+  kind: capability
+  name: 已验证定时船事务
+  summary: 按精确白名单分别完成船票购买和检票登船；登船后由受信 tick guard 等候启航、立即进入安全船舱并观察服务端按班次送达。
+  aliases:
+  - ship ticket
+  - ship board
+  - ship await
+  - 定时船
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/ship.py
+    value: ticket
+    description: 购买绑定路线的一张精确船票并核对票据与费用。
+  - kind: symbol
+    file: cli/beidou_pilot/ship.py
+    value: board
+    description: 检票后建立跨等待与航行阶段的持久事务。
+  - kind: symbol
+    file: cli/beidou_pilot/ship.py
+    value: await_arrival
+    description: 只观察或恢复安全 guard，精确到站后才完成事务。
+- id: world-interaction.scheduled-ship-trip
+  kind: scenario
+  name: 乘坐魔法密林至天空之城定时船
+  summary: 购票与检票是两个独立精确 GUI 阶段；成功检票后只允许候船室、航行甲板、安全船舱和目标站序列，未知结果保留 fence 且不重放确认。
+  aliases: []
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/ship.py
+    value: POLICIES
+    description: 当前仅开放魔法密林至天空之城的真实客户端白名单。
+- id: world-interaction.scheduled-ship-confirmation
+  kind: invariant
+  name: 船票、检票与到站分别确认
+  summary: 购票必须同时确认票据加一和金币减去固定费用；检票必须同时确认票据减一和进入候船室；到站必须保持同一实例、run、角色与允许地图序列，任一未知都不重放经济或检票确认。
+  aliases: []
+  anchors:
+  - kind: symbol
+    file: cli/beidou_pilot/ship.py
+    value: _pending_path
+    description: 跨 CLI 中断和长时航行保留精确阶段、身份、票据与地图事实。
+- id: world-interaction.scheduled-ship-safety
+  kind: invariant
+  name: 启航后立即进入安全船舱
+  summary: 魔法密林至天空之城的甲板可能刷新蝙蝠魔；成功登船后受信 tick guard 只在怪物观察完整且无蝙蝠魔的精确甲板走向已验证船舱门户，精确斜平台下跳不可用时仅在平台几何和落点全部匹配后有界走出右缘落到底层，并在静态船舱门户记录精确匹配、入口附近放键且水平速度归零后才按上；船舱与候船室只等待，目标站完成，怪物观察未知、其他地图或蝙蝠魔已出现时停止并保留现场。
+  aliases: []
+  anchors:
+  - kind: file
+    value: cli/beidou_pilot/lua/scheduled_ship_guard.lua
+    description: 只覆盖候船室、甲板、船舱和天空之城售票处的固定安全 guard。
 - id: world-interaction.current-context
   kind: invariant
   name: 交互只依据当前可确认上下文
@@ -170,7 +221,7 @@ nodes:
 - id: world-interaction.gui-only
   kind: invariant
   name: 语义交互只属于原版 GUI 客户端
-  summary: 对话、人工选择和固定出租车仍在原版 GUI 上下文中处理；固定出租车仅由停手放键后的外部 CLI 按精确白名单驱动。普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些语义操作。
+  summary: NPC 对话、固定出租车和定时船购票检票仍在原版 GUI 上下文中处理；固定交通仅由停手放键后的外部 CLI 按精确白名单驱动，定时船成功检票后另启动内部受信 tick guard 进入安全船舱。普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些交通语义操作。
   aliases: []
   anchors:
   - kind: symbol
@@ -201,6 +252,22 @@ relations:
   type: part_of
   to: world-interaction.fixed-taxi
   summary: 费用与到图确认约束固定出租车结果。
+- from: world-interaction.scheduled-ship
+  type: part_of
+  to: world-interaction
+  summary: 定时船是原版 GUI 经济与检票事务、受信导航 guard 和服务端班次共同完成的跨图交通。
+- from: world-interaction.scheduled-ship-trip
+  type: part_of
+  to: world-interaction.scheduled-ship
+  summary: 每次航行只执行一个精确白名单策略。
+- from: world-interaction.scheduled-ship-confirmation
+  type: part_of
+  to: world-interaction.scheduled-ship
+  summary: 票据、费用、检票换图与最终到站共同约束结果。
+- from: world-interaction.scheduled-ship-safety
+  type: part_of
+  to: world-interaction.scheduled-ship
+  summary: 安全 guard 将危险甲板暴露限制为进入船舱所需的已验证局部导航。
 - from: world-interaction.talk
   type: part_of
   to: world-interaction.npc-contact
@@ -265,6 +332,26 @@ relations:
   type: constrained_by
   to: world-interaction.taxi-confirmation
   summary: 第一次可能触发脚本的点击后只确认结果，不重放事务。
+- from: world-interaction.scheduled-ship-trip
+  type: invokes
+  to: world-interaction.talk
+  summary: 购票和检票阶段分别打开当前精确 NPC，并在每次桌面派发前重读真实页面。
+- from: world-interaction.scheduled-ship-trip
+  type: invokes
+  to: world-interaction.select
+  summary: 只点击白名单购票确认、检票确认或已验证无副作用的关闭按钮。
+- from: world-interaction.scheduled-ship-trip
+  type: constrained_by
+  to: world-interaction.current-context
+  summary: 两个 NPC 阶段都要求精确源图、角色、票据、距离、窗口和页面签名仍匹配。
+- from: world-interaction.scheduled-ship-trip
+  type: constrained_by
+  to: world-interaction.scheduled-ship-confirmation
+  summary: 任何可能扣费或消票的确认最多发送一次，后续只观察或恢复 guard。
+- from: world-interaction.scheduled-ship-trip
+  type: constrained_by
+  to: world-interaction.scheduled-ship-safety
+  summary: 成功检票后必须保持安全 guard，不能把危险甲板上的被动等待作为完成路径。
 - from: world-interaction.trade
   type: invokes
   to: game-observation.observe
@@ -372,6 +459,111 @@ flows:
   - {from: confirm, to: result}
   - {from: result, to: success, when: 新场景、精确目标和固定费用差全部成立}
   - {from: result, to: unknown, when: 超时、错误目标或费用结果不确定}
+- id: world-interaction.scheduled-ship.flow
+  name: 乘坐已验证定时船并安全到站
+  summary: 分别完成一次船票经济事务和一次检票事务；成功登船后由受信 guard 穿过危险甲板进入船舱，长时等待可跨 CLI 中断恢复，但任何可能扣费或消票的确认都不重放。
+  scenario: world-interaction.scheduled-ship-trip
+  startsAt: ticket-eligible
+  steps:
+  - id: ticket-eligible
+    kind: decision
+    name: 购票现场是否精确匹配
+    summary: 核对码头、角色、金币、空余其他栏、没有既有船票、唯一近距离售票员、无窗口阻塞和 Lua 已释放。
+  - id: ticket-rejected
+    kind: outcome
+    name: 购票前拒绝且不收费
+    summary: 未触发售票脚本，可以补足条件后重新开始。
+  - id: ticket-fence
+    kind: action
+    name: 写入购票持久 fence
+    summary: 在首次售票员点击前绑定实例、run、角色、场景、票据数量、金币和固定费用。
+    concept: world-interaction.scheduled-ship-confirmation
+  - id: ticket-confirm
+    kind: action
+    name: 匹配购票页并点击一次 yes
+    summary: 售票员、YesNo 类型、真实分行和票据仍匹配时才发送唯一扣费确认。
+    concept: world-interaction.select
+  - id: ticket-result
+    kind: decision
+    name: 票据和费用是否共同确认
+    summary: 必须仍在同一场景并观察船票加一、金币精确减少五千。
+  - id: ticket-ready
+    kind: action
+    name: 确认一张船票已准备
+    summary: 清除购票 fence；调用方使用普通同图导航靠近另一端的检票员。
+  - id: gate-eligible
+    kind: decision
+    name: 检票现场是否精确匹配
+    summary: 核对同一码头、同一角色、恰有一张绑定船票、唯一近距离检票员、无窗口阻塞和 Lua 已释放。
+  - id: gate-rejected
+    kind: outcome
+    name: 检票前拒绝且保留船票
+    summary: 未触发检票员脚本，可以修正位置、窗口或输入状态后重新开始检票。
+  - id: gate-fence
+    kind: action
+    name: 写入检票与航行 fence
+    summary: 在首次检票员点击前记录票据、源场景、允许地图序列和目标站，直到到站才清除。
+    concept: world-interaction.scheduled-ship-confirmation
+  - id: gate-page
+    kind: decision
+    name: 当前班次是否开放登船
+    summary: 精确开放页才允许确认；确认前的精确已启程页关闭窗口、保留船票并清除本次检票 fence。
+  - id: gate-unavailable
+    kind: outcome
+    name: 当前班次未开放且船票保留
+    summary: 可能在确认前观察精确已启程页，或发送一次 yes 后观察精确已准备起飞拒绝页；共同确认仍在源场景且船票未消耗后，调用方可等下一开放窗口。
+  - id: gate-confirm
+    kind: action
+    name: 最终复核后点击一次检票 yes
+    summary: 实例、run、角色、场景、票据和开放页仍匹配时才发送唯一可能消票换图的确认。
+  - id: boarded
+    kind: decision
+    name: 是否消票并进入候船室
+    summary: 正常成功必须同时观察船票减一、场景代次增加和精确候船室；一次 yes 后若观察精确拒绝页、源场景未变且船票仍为一，则安全关闭并返回当前班次不可用；其他结果保留 fence 且不重放。
+  - id: guard
+    kind: action
+    name: 启动受信安全 guard
+    summary: guard 在候船室停手等候，只在精确航行甲板规划至已验证船舱门户；CLI 中断后只可在允许地图内重新挂载。
+    concept: world-interaction.scheduled-ship-safety
+  - id: sailing
+    kind: decision
+    name: 当前是否仍在允许航行序列
+    summary: 只接受候船室、怪物观察完整且无蝙蝠魔的精确甲板、安全船舱或目标站，并保持同一实例、run 和角色。
+  - id: still-sailing
+    kind: outcome
+    name: 本次等待结束且航行仍继续
+    summary: 有界等待到期只返回进行中并保留航行 fence，后续可继续用 await 观察同一事务。
+  - id: arrived
+    kind: outcome
+    name: 到达天空之城售票处
+    summary: 确认场景代次继续增加、目标地图精确匹配、对话关闭和 guard 终止后清除航行 fence。
+  - id: ship-unknown
+    kind: outcome
+    name: 保留 fence 并停止重放
+    summary: 购票或检票结果未知、身份变化、意外地图、甲板已出现蝙蝠魔或 guard 失败都不重放经济与检票确认。
+  transitions:
+  - {from: ticket-eligible, to: ticket-rejected, when: 任一购票前条件不匹配}
+  - {from: ticket-eligible, to: ticket-fence, when: 精确购票现场全部匹配}
+  - {from: ticket-fence, to: ticket-confirm}
+  - {from: ticket-confirm, to: ticket-result}
+  - {from: ticket-result, to: ticket-ready, when: 船票加一且金币精确减五千}
+  - {from: ticket-result, to: ship-unknown, when: 页面、票据、金币或身份结果未知}
+  - {from: ticket-ready, to: gate-eligible}
+  - {from: gate-eligible, to: gate-rejected, when: 任一检票前条件不匹配且尚未联系 NPC}
+  - {from: gate-eligible, to: gate-fence, when: 精确检票现场全部匹配}
+  - {from: gate-fence, to: gate-page}
+  - {from: gate-page, to: gate-unavailable, when: 精确已启程页且未发送 yes}
+  - {from: gate-page, to: gate-confirm, when: 精确开放页仍匹配}
+  - {from: gate-page, to: ship-unknown, when: 点击后页面未知或不匹配}
+  - {from: gate-confirm, to: boarded}
+  - {from: boarded, to: guard, when: 船票减一且进入精确候船室}
+  - {from: boarded, to: gate-unavailable, when: 一次 yes 后精确拒绝页、源场景未变且船票仍为一}
+  - {from: boarded, to: ship-unknown, when: 检票结果未共同确认}
+  - {from: guard, to: sailing}
+  - {from: sailing, to: sailing, when: 仍在候船室、甲板或船舱且等待预算未结束}
+  - {from: sailing, to: still-sailing, when: 本次等待预算结束但事务仍在允许地图内}
+  - {from: sailing, to: arrived, when: 同一身份精确到达目标站}
+  - {from: sailing, to: ship-unknown, when: 身份、地图、蝙蝠魔或 guard 结果未知}
 - id: world-interaction.talk.flow
   name: 打开或复用 NPC
   summary: 从当前目标和窗口上下文进入目标对话或商店；未确认时停止点击。
