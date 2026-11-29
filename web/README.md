@@ -15,7 +15,7 @@
 
 容器中的工作台脚本会把绝对路径传给宿主 Docker daemon。因此主检出、原客户端目录和 Data 目录必须以**与宿主相同的绝对路径**挂载进 Web 容器。以下变量应与主检出 `private/workbenches/config/resources.json` 一致。
 
-先创建至少 16 字符的随机控制台令牌，并准备只读 GitHub Actions 令牌。后者用于指定提交没有本地桥工件时调用 `gh run list/download`；令牌至少需要读取本仓库 Actions 工件：
+先创建至少 6 字符的控制台令牌，并准备只读 GitHub Actions 令牌。控制台可使用便于本地输入的短令牌，但监听非回环地址时应改用高强度随机值。GitHub 令牌用于指定提交没有本地桥工件时调用 `gh run list/download`，至少需要读取本仓库 Actions 工件：
 
 ```bash
 mkdir -p private/workbenches/web
@@ -71,7 +71,7 @@ docker compose --file web/compose.yaml down
 cd web
 corepack pnpm install --frozen-lockfile
 BEIDOU_REPOSITORY_ROOT="$(git rev-parse --show-toplevel)" \
-BEIDOU_WEB_TOKEN='replace-with-at-least-16-characters' \
+BEIDOU_WEB_TOKEN='123456' \
 corepack pnpm dev
 ```
 

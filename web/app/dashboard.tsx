@@ -272,7 +272,7 @@ export default function Dashboard() {
           <p className="eyebrow">WORKBENCH CONTROL</p>
           <h1>工作台控制台</h1>
           <p className="muted">
-            {session.configured ? "输入 BEIDOU_WEB_TOKEN 以继续。" : "服务端尚未配置至少 16 字符的 BEIDOU_WEB_TOKEN。"}
+            {session.configured ? "输入 BEIDOU_WEB_TOKEN 以继续。" : "服务端尚未配置至少 6 字符的 BEIDOU_WEB_TOKEN。"}
           </p>
           <label>
             控制台令牌

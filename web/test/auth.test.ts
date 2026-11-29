@@ -7,7 +7,10 @@ test("登录会话随机、可撤销且随令牌轮换失效", (context) => {
   const previousToken = process.env.BEIDOU_WEB_TOKEN;
   const previousFile = process.env.BEIDOU_WEB_TOKEN_FILE;
   delete process.env.BEIDOU_WEB_TOKEN_FILE;
-  process.env.BEIDOU_WEB_TOKEN = "test-token-at-least-16-characters";
+  process.env.BEIDOU_WEB_TOKEN = "12345";
+  assert.equal(login(process.env.BEIDOU_WEB_TOKEN), null);
+  assert.equal(authState(new NextRequest("https://console.example/api/session")).configured, false);
+  process.env.BEIDOU_WEB_TOKEN = "123456";
   context.after(() => {
     if (previousToken === undefined) delete process.env.BEIDOU_WEB_TOKEN;
     else process.env.BEIDOU_WEB_TOKEN = previousToken;
@@ -31,8 +34,8 @@ test("登录会话随机、可撤销且随令牌轮换失效", (context) => {
   const rotatedRequest = new NextRequest("https://console.example/api/session", {
     headers: { cookie: `${sessionCookie}=${second}` },
   });
-  process.env.BEIDOU_WEB_TOKEN = "different-token-at-least-16-characters";
+  process.env.BEIDOU_WEB_TOKEN = "654321";
   assert.equal(authState(rotatedRequest).authenticated, false);
-  process.env.BEIDOU_WEB_TOKEN = "test-token-at-least-16-characters";
+  process.env.BEIDOU_WEB_TOKEN = "123456";
   assert.equal(authState(rotatedRequest).authenticated, false);
 });
