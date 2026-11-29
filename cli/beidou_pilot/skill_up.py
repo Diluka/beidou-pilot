@@ -15,7 +15,8 @@ BEGINNER_SKILLS = (1000, 1001, 1002, 10001000, 10001001, 10001002,
                    20001000, 20001001, 20001002, 20011000, 20011001, 20011002)
 
 
-def reconcile_skill_up(backend: Backend, skill_id: int, original_id: str) -> JsonObject:
+def reconcile_skill_up(backend: Backend, skill_id: int, original_id: str, *,
+                       expected_identity: tuple[str, str, int, int] | None = None) -> JsonObject:
     """显式核对本运行中原请求的结果，不调用加点事件。"""
     if backend.name != "beidou":
         raise ClientError("unsupported_capability", "该客户端不提供原生加点核对。")
@@ -25,6 +26,8 @@ def reconcile_skill_up(backend: Backend, skill_id: int, original_id: str) -> Jso
     character = state["character"]
     if not state["ready"] or character is None or character["id"] <= 0:
         raise ClientError("character_unavailable", "角色状态不可用。")
+    if expected_identity is not None and (state["instance_id"], state["run_id"], character["id"], state["scene_generation"]) != expected_identity:
+        raise ClientError("skill_up_reconcile_identity_changed", "确认门禁前角色或运行身份已变化。")
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 2000
     directory = backend.paths.bridge
@@ -192,8 +195,16 @@ def skill_up_once(backend: Backend, skill_id: int, expected: tuple | None = None
             else:
                 current_sp = current["skill_points"]
             if updated is not None and updated["level"] == level + 1 and current_sp == sp - 1:
-                return {"skill_id": skill_id, "level_before": level, "level_after": level + 1,
-                        "sp_before": sp, "sp_after": sp - 1, "request_id": request_id, "run_id": run}
+                result = {"skill_id": skill_id, "level_before": level, "level_after": level + 1,
+                          "sp_before": sp, "sp_after": sp - 1, "request_id": request_id, "run_id": run}
+                try:
+                    reconciliation = reconcile_skill_up(backend, skill_id, request_id,
+                                                        expected_identity=(instance, run, character, scene))
+                    result["fence_status"] = reconciliation["status"]
+                except ClientError as error:
+                    result["fence_status"] = "unknown"
+                    result["fence_error"] = error.code
+                return result
         except ClientError as error:
             if error.code == "skill_up_unknown":
                 raise
