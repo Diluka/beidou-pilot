@@ -478,7 +478,7 @@ class QuestSupervisor:
         self._ensure_lua_released(request, step + ":route-preflight")
         route = self._data(["world-map", "route", str(start), str(goal)], 20)
         self._write_route(start, goal, route)
-        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=300)
+        _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=500)
         if failure is not None:
             raise SupervisorError("导航脚本失败，已停下：" + failure)
         try:
@@ -563,7 +563,36 @@ class QuestSupervisor:
         self._ensure_lua_released(request, "hunt:stop")
         self._navigate(request, quest.hunt_map, "hunt:navigate")
         self._write_quest_conf(quest)
-        _, failure = self._run_script(request, "bot/quest_hunt.lua", quest.hunt_seconds, "hunt")
+        failure = None
+        unchanged_slices = 0
+        last_progress = state.progress
+        observed = state
+        for segment in range(max(1, (quest.hunt_seconds + 14) // 15)):
+            try:
+                observed = self._inspect_quest(quest)
+            except SupervisorError as error:
+                raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
+            if observed.state == "completed" or (
+                observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
+            ):
+                break
+            if observed.state != "started" or observed.progress is None:
+                return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
+            seconds = min(15, quest.hunt_seconds - segment * 15)
+            _, failure = self._run_script(request, "bot/quest_hunt.lua", seconds, f"hunt:{segment + 1}")
+            try:
+                observed = self._inspect_quest(quest)
+            except SupervisorError as error:
+                raise SupervisorError("狩猎后的任务状态无法确认，未重放。", uncertain=True) from error
+            if failure is not None or observed.state != "started" or observed.progress is None:
+                break
+            if observed.progress == last_progress:
+                unchanged_slices += 1
+            else:
+                unchanged_slices = 0
+                last_progress = observed.progress
+            if unchanged_slices >= 4:
+                break
         safety_note = ""
         if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
             safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")
@@ -574,10 +603,6 @@ class QuestSupervisor:
                 if safety_failure is None and safety_reason in {"already_safe", "arrived_safe"}
                 else "；安全停点未确认"
             )
-        try:
-            observed = self._inspect_quest(quest)
-        except SupervisorError as error:
-            raise SupervisorError("狩猎后的任务状态无法确认，未重放。", uncertain=True) from error
         if observed.state == "completed":
             return f"{quest.quest_id} {quest.name}：已完成。"
         if observed.state == "started" and observed.progress is not None and observed.progress >= quest.count:

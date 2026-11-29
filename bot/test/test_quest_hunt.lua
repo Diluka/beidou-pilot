@@ -78,13 +78,13 @@ local function context(progress, config)
         scene = {terrain = {navigation = {}}},
         game = {
             quests = {{quest_id = 2132, state = "started", progress = progress or "3"}},
+            log = function(message) logs[#logs + 1] = message end,
             player = {
                 move = function(direction) calls[#calls + 1] = direction and "move" or "move_nil"; return true end,
                 skill = function(skill_id) calls[#calls + 1] = skill_id and "skill" or "skill_nil"; return true end,
                 use_item = function(item_id) calls[#calls + 1] = "item:" .. tostring(item_id); return true end,
             },
         },
-        log = {info = function(message) logs[#logs + 1] = message end},
     }
 end
 
@@ -92,6 +92,11 @@ local ctx = context()
 assert(tick(ctx) == nil)
 assert(calls[1] == "combat_select" and calls[2] == "combat_step",
     "partial progress must continue only the configured quest target")
+
+ctx = context()
+ctx.game.quests = nil
+assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "combat_step",
+    "an externally verified supervisor slice may hunt when tick quest projection is unavailable")
 
 ctx = context("8")
 assert(tick(ctx) == "done" and logs[1]:find("objective_complete", 1, true),

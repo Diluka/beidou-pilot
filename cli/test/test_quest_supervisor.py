@@ -287,7 +287,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertLess(cancel_index, route_index)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
-        self.assertIn(["--budget-ms", "300"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
+        self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(102050000, route["goal"])
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=8\nseconds=240\n", quest_conf)
         self.assertFalse(any(call[0] in {"talk", "dialog"} for call in fake.calls))

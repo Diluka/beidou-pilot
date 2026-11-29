@@ -65,7 +65,7 @@ end
 
 local function finish(context, state, status, reason)
     stop_player(context, state.mover)
-    context.log.info(string.format("quest %s reason=%s", status, reason))
+    context.game.log(string.format("quest %s reason=%s", status, reason))
     return status, reason
 end
 
@@ -115,14 +115,20 @@ local function main(context)
         return finish(context, state, "failed", "profession_skill_required")
     end
 
-    local record = progress_record(context, state.quest.quest_id)
-    if not record then return finish(context, state, "failed", "quest_state_missing") end
-    if record.state == "completed" then return finish(context, state, "done", "quest_completed") end
-    if record.state ~= "started" or type(record.progress) ~= "string" or not record.progress:match("^%d+$") then
-        return finish(context, state, "failed", "quest_progress_unknown")
+    local progress
+    if context.game.quests ~= nil then
+        if type(context.game.quests) ~= "table" then
+            return finish(context, state, "failed", "quest_progress_unknown")
+        end
+        local record = progress_record(context, state.quest.quest_id)
+        if not record then return finish(context, state, "failed", "quest_state_missing") end
+        if record.state == "completed" then return finish(context, state, "done", "quest_completed") end
+        if record.state ~= "started" or type(record.progress) ~= "string" or not record.progress:match("^%d+$") then
+            return finish(context, state, "failed", "quest_progress_unknown")
+        end
+        progress = tonumber(record.progress)
+        if progress >= state.quest.count then return finish(context, state, "done", "objective_complete") end
     end
-    local progress = tonumber(record.progress)
-    if progress >= state.quest.count then return finish(context, state, "done", "objective_complete") end
 
     local world = world_module.observe(context)
     if not world.ready or not world.character or type(world.mobs) ~= "table" then
@@ -208,12 +214,12 @@ local function main(context)
         return nil
     end
     if drop_reason and drop_reason ~= "unsafe" and drop_reason ~= "owner_near" then
-        context.log.info("quest loot skipped reason=" .. tostring(drop_reason))
+        context.game.log("quest loot skipped reason=" .. tostring(drop_reason))
     end
     stop_player(context, state.mover)
     if not state.wait_reported then
-        context.log.info(string.format("quest waiting id=%d progress=%d/%d", state.quest.quest_id, progress,
-            state.quest.count))
+        context.game.log(progress and string.format("quest waiting id=%d progress=%d/%d", state.quest.quest_id,
+            progress, state.quest.count) or string.format("quest waiting id=%d", state.quest.quest_id))
         state.wait_reported = true
     end
     return nil
