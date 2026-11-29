@@ -38,6 +38,10 @@ local player = {
         moves[#moves + 1] = "attack"
         return true
     end,
+    equip = function()
+        moves[#moves + 1] = "equip"
+        return true
+    end,
     stop = function()
         moves[#moves + 1] = "player_stop"
         return true
@@ -243,8 +247,41 @@ ctx.state.last_poll = nil
 tick(ctx)
 assert(
     ctx.state.combat == nil and ctx.state.idle_guard == nil and moves[#moves] == "skill_stop",
-    "resident takeover must release idle defensive combat and its shared action state"
+    "resident takeover without a new action must release idle defensive combat"
 )
+
+ctx.state.mover = {status = "done"}
+ctx.state.travel = {}
+defensive_world.now = 15
+assert(
+    combat_module.step(ctx, defensive_world, defensive_world.mobs[1], ctx.state.mover, {defensive = true})
+        == "running"
+)
+ctx.state.idle_guard = {
+    scope = tostring(fixture.map_id) .. ":1",
+    action = "combat",
+    target = 7,
+    combat_platform = 1,
+    ignored = {},
+    failed = {},
+    next_scan = 15,
+}
+local first_new_action = #moves + 1
+resident_module.step = function(context)
+    context.game.player.equip("test-ref", -11)
+    return {module = "equipment", status = "claiming", block_dynamic = true,
+        action_submitted = true}
+end
+ctx.tick.time, ctx.tick.index = 15, 8
+ctx.state.last_poll = nil
+tick(ctx)
+local saw_equip, overwritten = false, false
+for index = first_new_action, #moves do
+    if moves[index] == "equip" then saw_equip = true end
+    if saw_equip and moves[index] == "skill_stop" then overwritten = true end
+end
+assert(ctx.state.combat == nil and ctx.state.idle_guard == nil and saw_equip and not overwritten,
+    "idle cleanup must preserve a resident one-shot action submitted in the same tick")
 
 resident_module.step = saved_resident
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event

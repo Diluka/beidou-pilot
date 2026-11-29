@@ -10,8 +10,11 @@ local function stops_lower_priority(result)
 end
 
 local function sustain_step(ctx, world)
-    local handled, reason = sustain.step(ctx, world)
-    if handled then return {status = "claiming", block_dynamic = true, reason = reason} end
+    local handled, reason, action_submitted = sustain.step(ctx, world)
+    if handled then
+        return {status = "claiming", block_dynamic = true, reason = reason,
+            action_submitted = action_submitted == true}
+    end
     if reason and reason ~= "not_implemented" then
         return {status = "fault", block_dynamic = false, reason = reason}
     end

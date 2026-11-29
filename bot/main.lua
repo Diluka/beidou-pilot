@@ -97,9 +97,9 @@ local function main(context)
             loot.step(context, world, {sweep_abort = true, preserve_action = preserve_action}, memory.mover)
         end
     end
-    local function cancel_idle_combat()
+    local function cancel_idle_combat(preserve_action)
         if memory.idle_guard and memory.idle_guard.action == "combat" then
-            combat.step(context, world, nil, memory.mover)
+            combat.step(context, world, nil, memory.mover, {preserve_action = preserve_action == true})
         end
     end
 
@@ -194,7 +194,7 @@ local function main(context)
     end
 
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
-    -- 生存、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
+    -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
     local resident_result = resident.step(context, world)
     bot.resident = {
         module = resident_result.module or "none",
@@ -211,13 +211,28 @@ local function main(context)
             memory.force_publish = true
         end
     end
+    local preserve_resident_action = resident_result.action_submitted == true
     local equipment_takeover = resident_result.module == "equipment" and resident_result.block_dynamic
     if equipment_takeover and not memory.equipment_takeover_active then
-        abort_sweep()
-        if memory.mover then move.stop(memory.mover); memory.mover = nil end
-        if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
+        abort_sweep(preserve_resident_action)
+        if memory.mover then
+            if preserve_resident_action then
+                move.stop_preserving_action(memory.mover)
+            else
+                move.stop(memory.mover)
+            end
+            memory.mover = nil
+        end
+        if memory.travel then
+            if preserve_resident_action then
+                travel.stop_preserving_action(memory.travel, context)
+            else
+                travel.stop(memory.travel, context)
+            end
+            memory.travel = nil
+        end
         context.game.player.move(nil)
-        context.game.player.skill(nil)
+        if not preserve_resident_action then context.game.player.skill(nil) end
         memory.path_target, memory.navigation, memory.follow_rope_exit = nil, nil, nil
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol, memory.hunt_idle = nil, nil, nil, nil
         memory.travel_failed, memory.follow_crossmap_defer = nil, nil
@@ -232,7 +247,7 @@ local function main(context)
             memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
         end
         if bot.mode == "hunt" and memory.hunt_action then
-            abort_sweep(true)
+            abort_sweep(preserve_resident_action)
             context.game.player.move(nil)
             memory.mover, memory.mover_attempt_generation = nil, nil
             memory.hunt_action, memory.hunt_drop = nil, nil
@@ -242,7 +257,7 @@ local function main(context)
             local holding_rope = refuge and refuge.kind == "rope" and memory.mover
                 and memory.mover.on_rope == true and memory.mover.rope_index == refuge.rope
             if not holding_rope then
-                cancel_idle_combat()
+                cancel_idle_combat(preserve_resident_action)
                 memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
             end
         end

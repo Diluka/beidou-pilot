@@ -11,15 +11,15 @@ local ctx = {state = {sustain = {config = {hp_item = 1, mp_item = 2}}}, game = {
 }}}
 local world = {now = 0, character = {hp = 50, max_hp = 100, mp = 100, max_mp = 100},
     inventory = {{item_id = 1, quantity = 1}, {item_id = 2, quantity = 1}}}
-local handled, reason = sustain.step(ctx, world)
-assert(handled and reason == "hp_potion" and calls[#calls] == 1)
+local handled, reason, action_submitted = sustain.step(ctx, world)
+assert(handled and action_submitted and reason == "hp_potion" and calls[#calls] == 1)
 world.character.hp = 65
 assert(sustain.step(ctx, world))
 world.character.hp = 66
 assert(not sustain.step(ctx, world) and calls[#calls] == "clear")
 world.character.mp = 20
-handled, reason = sustain.step(ctx, world)
-assert(handled and reason == "mp_potion" and calls[#calls] == 2)
+handled, reason, action_submitted = sustain.step(ctx, world)
+assert(handled and action_submitted and reason == "mp_potion" and calls[#calls] == 2)
 world.inventory = {{item_id = 2}, {item_id = 2, quantity = 0}}
 handled, reason = sustain.step(ctx, world)
 assert(not handled and reason == nil and calls[#calls] == "clear")
@@ -31,8 +31,8 @@ world.now = 40
 sustain.step(ctx, world)
 assert(#events == no_potion_events + 1, "no_potion event must reappear after interval")
 world.character.hp = 0
-handled, reason = sustain.step(ctx, world)
-assert(handled and reason == "reviving" and calls[#calls] == "revive")
+handled, reason, action_submitted = sustain.step(ctx, world)
+assert(handled and action_submitted and reason == "reviving" and calls[#calls] == "revive")
 world.now = 60
 handled, reason = sustain.step(ctx, world)
 assert(handled and reason == "revive_unknown" and events[#events] == "revive_unknown")

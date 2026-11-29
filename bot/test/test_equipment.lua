@@ -89,7 +89,8 @@ local result = equipment.step(ctx, world)
 assert(result.block_dynamic and result.reason == "safe_stabilizing" and calls.equip == 0)
 world.now, ctx.tick.time = 0.2, 0.2
 result = equipment.step(ctx, world)
-assert(result.block_dynamic and calls.equip == 1 and calls.object_ref == same_best.equipment.object_ref and calls.destination == -11,
+assert(result.block_dynamic and result.action_submitted and calls.equip == 1
+    and calls.object_ref == same_best.equipment.object_ref and calls.destination == -11,
     "the strictly stronger instance must be selected precisely")
 
 -- 目标负槽出现 fingerprint 仍不够；提交源槽必须不再持有同一 object_ref。

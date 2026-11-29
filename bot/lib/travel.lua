@@ -25,11 +25,23 @@ function M.new(legs, goal)
     return {legs = legs, goal = goal, index = 1}
 end
 
-function M.stop(s, context)
-    context.game.player.stop()
+local function stop(s, context, preserve_action)
+    if preserve_action then
+        context.game.player.move(nil)
+    else
+        context.game.player.stop()
+    end
     s.graph, s.mover, s.path, s.portal_wait, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil, nil
     s.rope_portal, s.rope_portal_armed, s.pending_rope_retry, s.retry_platform = nil, nil, nil, nil
     s.edge_retries, s.edge_retry_wait = nil, nil
+end
+
+function M.stop(s, context)
+    stop(s, context, false)
+end
+
+function M.stop_preserving_action(s, context)
+    stop(s, context, true)
 end
 
 -- Route state is owned by the caller and persists across ticks.

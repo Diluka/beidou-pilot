@@ -5,7 +5,7 @@ local sustain_block, equipment_block, equipment_status, ap_block, ap_status = fa
 package.loaded["lib.resident"] = nil
 package.loaded["lib.sustain"] = {step = function()
     sustain_calls = sustain_calls + 1
-    return sustain_block, sustain_block and "hp_potion" or nil
+    return sustain_block, sustain_block and "hp_potion" or nil, sustain_block
 end}
 package.loaded["lib.equipment"] = {step = function()
     equipment_calls = equipment_calls + 1
@@ -34,7 +34,7 @@ sustain_calls, equipment_calls, ap_calls, sp_calls = 0, 0, 0, 0
 sustain_block, equipment_block, ap_block = true, true, true
 ctx = {state = {bot = {config = {}}}, game = {}}
 local result = resident.step(ctx, {now = 0})
-assert(result.block_dynamic and result.module == "sustain")
+assert(result.block_dynamic and result.action_submitted and result.module == "sustain")
 assert(sustain_calls == 1 and equipment_calls == 0 and ap_calls == 0 and sp_calls == 0,
     "sustain must have first priority")
 result = resident.step(ctx, {now = 0.1})

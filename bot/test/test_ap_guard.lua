@@ -21,7 +21,7 @@ assert(not result.block_dynamic and calls == 0 and result.reason == "ap_empty")
 
 world.character = character(100, 5)
 result = guard.step(ctx, world)
-assert(result.block_dynamic and calls == 1)
+assert(result.block_dynamic and result.action_submitted and calls == 1)
 world.now, world.ready, world.character = 0.1, false, nil
 result = guard.step(ctx, world)
 assert(result.block_dynamic and calls == 1 and result.reason == "ap_confirmation_pending",

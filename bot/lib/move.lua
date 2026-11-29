@@ -16,13 +16,21 @@ function M.set_path(mover, edges)
     return true
 end
 
-function M.stop(mover)
+local function stop(mover, preserve_action)
     game.player.move(nil)
-    game.player.skill(nil)
+    if not preserve_action then game.player.skill(nil) end
     mover.stop_pending = mover.stop_pending or mover.jump_held or nil
     mover.status, mover.started, mover.jump_held, mover.downjump_preheld = "done", nil, nil, nil
     mover.on_rope, mover.rope_index = nil, nil
     mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
+end
+
+function M.stop(mover)
+    stop(mover, false)
+end
+
+function M.stop_preserving_action(mover)
+    stop(mover, true)
 end
 
 -- 绳梯攀爬每 30ms 直接把 y 写 3px，GUI 下 physics.velocity 可能是 0 或未知，不能用于判定附着。

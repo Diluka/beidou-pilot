@@ -11,6 +11,7 @@ local expected = {
         set_path = 2,
         step = 3,
         stop = 1,
+        stop_preserving_action = 1,
     },
     follow = {
         update = 2,

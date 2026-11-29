@@ -13,8 +13,9 @@ local STAT_FIELDS = {
 local REQUIREMENT_FIELDS = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
 local RULE_VERSION = 1
 
-local function disposition(status, reason, block)
-    return {status = status, reason = reason, block_dynamic = block == true}
+local function disposition(status, reason, block, action_submitted)
+    return {status = status, reason = reason, block_dynamic = block == true,
+        action_submitted = action_submitted == true}
 end
 
 local function finite_number(value)
@@ -768,7 +769,7 @@ function M.step(ctx, world)
         requested_at = now,
         fence = fence,
     }
-    return disposition("claiming", reason or "equip_requested", true)
+    return disposition("claiming", reason or "equip_requested", true, true)
 end
 
 return M
