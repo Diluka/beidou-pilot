@@ -70,11 +70,72 @@ world.character.on_ground=true;ctx.tick.time=1.6
 assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==2)
 status,reason,event=travel.step(retry_state,ctx,world)
 assert(status=="running" and event.blocked=="1:2:horizontal_jump" and retry_state.edge_retries==2)
+retry_state.edge_retries=4
 terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,to=3}} end
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
-assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==2)
+assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+-- The real 32->39 failure is blocked by platform pair; the second plan starts
+-- from the actual confirmed platform and preserves the three-edge alternative.
+local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+local actual_plan=original_plan
+terrain.build=function() return actual_graph end
+terrain.platform_at=original_at
+terrain.plan=function(g,from,to,options)
+    if options.blocked["32:39"] then assert(from==32, "replan must use grounded platform") end
+    return actual_plan(g,from,to,options)
+end
+ctx.scene.terrain.navigation={};ctx.tick.time=20
+ctx.game.character={movement={max_speed=125,max_jump_height=77},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=103010000,scene_generation=1,character={x=445,y=696,on_ground=true}}
+retry_state=travel.new({{map=103010000,portal="east00",x=1530,y=1618}},104040000)
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and retry_state.mover.edges[1].from==32 and retry_state.mover.edges[1].to==39)
+move.step=function(mover)
+    mover.last_failure={kind="downjump",from=32,to=39,phase="wait",velocity_x=0,velocity_y=0}
+    return "failed","downjump_unavailable"
+end
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="32:39" and event.edge.phase=="wait")
+status,reason,event=travel.step(retry_state,ctx,world)
+local replanned=retry_state.mover.edges
+assert(status=="running" and #replanned==3 and replanned[1].to==31 and replanned[2].to==5 and replanned[3].to==39)
+-- If an ostensibly completed first edge lands on the wrong platform, abandon
+-- the remaining chain and block that edge before re-evaluating the live floor.
+move.step=function(mover)
+    mover.last_failure=nil;mover.index=2
+    world.character={x=445,y=696,on_ground=true}
+    return "running"
+end
+status,reason,event=travel.step(retry_state,ctx,world)
+assert(status=="running" and event.blocked=="32:31" and event.edge.phase=="edge_complete"
+    and retry_state.path==nil, "wrong platform must abandon the stale path")
+local replanned_from
+terrain.plan=function(g,from,to,options)
+    replanned_from=from
+    assert(options.blocked["32:31"] and options.blocked["32:39"])
+    return actual_plan(g,from,to,options)
+end
+status=travel.step(retry_state,ctx,world)
+assert(replanned_from==32, "deviation must replan from the actual grounded platform")
+-- Intermediate rope nodes are not grounded platform landings.
+retry_state=travel.new({{map=103010000,portal="east00",x=1530,y=1618}},104040000)
+retry_state.graph,retry_state.generation=actual_graph,1
+retry_state.path=true;retry_state.mover={index=1,edges={{kind="rope_climb",from=51,to=52,rope_index=1}}}
+world.character={x=445,y=696,on_ground=false}
+move.step=function(mover) mover.index=2;return "running" end
+status,reason=travel.step(retry_state,ctx,world)
+assert(status=="running" and retry_state.path and not retry_state.edge_retries,
+    "intermediate rope nodes must not be checked as platform landings")
+terrain.build=function() return graph end
+terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
+world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
+ctx.tick.time=1.7
 -- A blocked failed edge with no alternative stops instead of reusing it.
+move.step=function(mover)
+    mover.last_failure={kind=mover.edges[mover.index].kind,from=1,to=2}
+    return "failed","no_progress"
+end
 retry_plans=0
 terrain.plan=function(_,_,_,options)
     retry_plans=retry_plans+1

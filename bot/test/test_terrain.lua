@@ -18,6 +18,16 @@ for _,map_id in ipairs({100000000,100000100,100010000,104040001}) do
     local captured=assert(terrain.build(fixture.navigation))
     assert(#captured.platforms>0 and terrain.plan(captured,1,1))
 end
+local construction=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+assert(terrain.platform_at(construction,445,696,20)==32)
+assert(terrain.platform_at(construction,1530,1618,70)==39)
+local direct=assert(terrain.plan(construction,32,39,{blocked={}}))
+assert(#direct==1 and direct[1].kind=="downjump" and direct[1].rise==810)
+local alternative=assert(terrain.plan(construction,32,39,{blocked={["32:39"]=true}}))
+assert(#alternative==3 and alternative[1].from==32 and alternative[1].to==31
+    and alternative[2].from==31 and alternative[2].to==5
+    and alternative[3].from==5 and alternative[3].to==39)
+for _,edge in ipairs(alternative) do assert(edge.kind=="downjump") end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))

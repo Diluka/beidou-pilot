@@ -130,7 +130,24 @@ function M.step(s, context, world)
             -- final rope edge completes; only the expected destination counts.
             s.rope_portal_armed = true
         end
+        local old_index = s.mover.index
         local status, reason = move.step(s.mover, context, world)
+        local platform_edge = edge and (edge.kind == "walk" or edge.kind == "step" or edge.kind == "jumpup"
+            or edge.kind == "horizontal_jump" or edge.kind == "downjump" or edge.kind == "drop"
+            or edge.kind == "rope_leave")
+        if status ~= "failed" and platform_edge and (status == "done" or s.mover.index ~= old_index) then
+            local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
+            if not actual or actual ~= edge.to then
+                status, reason = "failed", "landing_mismatch"
+                s.mover.last_failure = {kind=edge.kind,from=edge.from,to=edge.to,x=edge.x,
+                    destination=edge.destination,rise=edge.rise,phase="edge_complete",reason=reason,
+                    landing_x=c.x,landing_y=c.y,landing_platform=actual,on_ground=c.on_ground,
+                    velocity_x=context.game.character.physics and context.game.character.physics.velocity
+                        and context.game.character.physics.velocity.x,
+                    velocity_y=context.game.character.physics and context.game.character.physics.velocity
+                        and context.game.character.physics.velocity.y}
+            end
+        end
         if status == "failed" then
             if reason == "rope_source_mismatch" and c.on_ground == false then
                 p.stop(); s.pending_rope_retry = now; return "running"
@@ -144,20 +161,29 @@ function M.step(s, context, world)
                     return retry(reason)
                 end
             end
-            if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress")
-                and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop")
+            if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress"
+                or reason == "downjump_unavailable" or reason == "timeout" and edge and edge.kind == "downjump")
+                and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"
+                    or reason == "landing_mismatch" and platform_edge)
                 and type(edge.from) == "number" and type(edge.to) == "number"
-                and (s.edge_retries or 0) < 2 then
+                and (s.edge_retries or 0) < 4 then
                 p.stop()
                 s.blocked = s.blocked or {}
-                local key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
+                local key = edge.kind == "downjump" and string.format("%d:%d", edge.from, edge.to)
+                    or string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
                 if s.blocked[key] then return fail(reason) end
                 s.blocked[key] = true
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
                 context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
+                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
+                    reason=reason, edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries})
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
+            end
+            if s.mover.last_failure then
+                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
+                    reason=reason, edge=s.mover.last_failure})
             end
             return fail(reason or "move_failed")
         end

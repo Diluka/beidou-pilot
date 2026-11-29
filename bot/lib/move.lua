@@ -806,6 +806,12 @@ local function step(mover, ctx, world)
         end
         if (edge.kind == "jumpup" or edge.kind == "downjump" or edge.kind == "drop") and mover.phase ~= "align" and character.on_ground == false then mover.airborne = true end
         if now - mover.edge_started >= mover.edge_timeout then failure = "timeout" end
+        if not failure and edge.kind == "downjump" and mover.phase_time
+            and (mover.phase == "launch" or mover.phase == "wait")
+            and not mover.airborne and character.on_ground == true
+            and character.y - mover.start_y < 10 and now - mover.phase_time >= 0.8 then
+            failure = "downjump_unavailable"
+        end
         if not failure and mover.phase == "prepare_runup" and character.on_ground == false then
             -- A newly planned edge can begin while the actor is still falling.
             -- Keep the original edge deadline and wait without issuing movement.
@@ -1122,7 +1128,8 @@ local function step(mover, ctx, world)
             p.move(nil)
             mover.downjump_preheld = nil
             if mover.jump_held then p.skill(nil); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
-            if failure ~= "timeout" and failure ~= "landing_mismatch" and mover.retries < 1 then mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil; return "running" end
+            if failure ~= "timeout" and failure ~= "landing_mismatch" and failure ~= "downjump_unavailable"
+                and mover.retries < 1 then mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil; return "running" end
             mover.status, mover.reason = "failed", failure; return "failed", failure
         end
         if mover.phase == "complete" then
