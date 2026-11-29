@@ -514,7 +514,11 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                         raise ClientError("skill_state_changed", "批量加点期间角色或实例发生变化。")
                     confirmed.append(skill_up_once(backend, args.skill_id, expected))
                 if remaining > 1 and confirmed[-1].get("fence_status") != "confirmed":
-                    raise ClientError("skill_up_confirmation_pending", "加点效果已确认，但原生确认门禁尚未核实；不要重发本点。", {"request_id": confirmed[-1]["request_id"]})
+                    raise ClientError(
+                        "skill_up_confirmation_pending",
+                        "加点效果已确认，但原生确认门禁尚未核实；不要重发本点。",
+                        {"request_id": confirmed[-1]["request_id"]},
+                    )
         except ClientError as error:
             raise ClientError(error.code, error.message, {**error.details, "confirmed": confirmed}) from error
         if args.points == 1:
