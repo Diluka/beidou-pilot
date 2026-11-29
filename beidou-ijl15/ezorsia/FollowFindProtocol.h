@@ -3,7 +3,7 @@
 #include <string>
 #include <sstream>
 #include <cstdint>
-#include <unordered_set>
+#include <unordered_map>
 
 namespace BeiDouBridge { namespace FollowFindProtocol {
 struct Identity { std::string id; std::string target; };
@@ -38,17 +38,24 @@ inline bool CanSend(const Identity& request, const Identity& active, bool pendin
     return pending && elapsed <= 8000 && from != 0 && from == current && Matches(request, active);
 }
 // The wire response has a name but no request ID. A sent request that times
-// out poisons that name for this process lifetime, even if its reply arrives later.
+// out blocks that name briefly; after the cooldown a new explicit request may
+// retry. The old generation can no longer be consumed as the new result.
 struct FindFlight {
     std::uint64_t generation = 0;
     std::uint64_t started = 0;
     bool pending = false;
     bool sent = false;
     std::string target;
-    std::unordered_set<std::string> uncertain;
+    static constexpr std::uint64_t UNCERTAIN_COOLDOWN_MS = 10000;
+    std::unordered_map<std::string, std::uint64_t> uncertain_until;
 
     bool Begin(const std::string& name, std::uint64_t now) {
-        if (pending || uncertain.count(name)) return false;
+        if (pending) return false;
+        const auto blocked = uncertain_until.find(name);
+        if (blocked != uncertain_until.end()) {
+            if (now < blocked->second) return false;
+            uncertain_until.erase(blocked);
+        }
         ++generation;
         started = now;
         pending = true;
@@ -63,8 +70,8 @@ struct FindFlight {
         return Current(generation, now) && sent && target == name;
     }
     bool Expired(std::uint64_t now) const { return pending && now - started > 8000; }
-    void Finish(bool timedOut) {
-        if (pending && sent && timedOut) uncertain.insert(target);
+    void Finish(bool timedOut, std::uint64_t now = 0) {
+        if (pending && sent && timedOut) uncertain_until[target] = now + UNCERTAIN_COOLDOWN_MS;
         pending = false;
         sent = false;
     }
