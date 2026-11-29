@@ -20,9 +20,10 @@ class FixedTaxiPolicy:
     npc_id: int
     fare: int
     choice_id: int
-    introduction: str
+    introduction_lines: tuple[str, ...]
+    menu_lines: tuple[str, ...]
     choices: tuple[tuple[int, str], ...]
-    confirmation: str
+    confirmation_lines: tuple[str, ...]
 
 
 POLICIES = {
@@ -32,7 +33,17 @@ POLICIES = {
         npc_id=1012000,
         fare=800,
         choice_id=2,
-        introduction="你好，我开着普通出租车。如果你想安全快速地从一个城镇到另一个城镇，那就乘坐我们的出租车吧。我们很乐意以实惠的价格带你到达目的地。",
+        introduction_lines=(
+            "你好，我开着普通出租车。如果你想安全快速地从一个城镇到另一个城镇，那就乘坐我们的出租车吧。我们很乐意以实惠的价格带你到达目的地。",
+        ),
+        menu_lines=(
+            "选择您的目的地，因为费用将因地点而异。",
+            "明珠港 (1000 金币)",
+            "勇士部落 (1000 金币)",
+            "魔法密林 (800 金币)",
+            "废弃都市 (1000 金币)",
+            "诺特勒斯号码头 (800 金币)",
+        ),
         choices=(
             (0, "明珠港 (1000 金币)"),
             (1, "勇士部落 (1000 金币)"),
@@ -40,7 +51,10 @@ POLICIES = {
             (3, "废弃都市 (1000 金币)"),
             (4, "诺特勒斯号码头 (800 金币)"),
         ),
-        confirmation="你在这里没有其他事情要做了，是吗？你真的想去魔法密林吗？这将花费你800金币。",
+        confirmation_lines=(
+            "你在这里没有其他事情要做了，是吗？你真的想去魔法密林",
+            "吗？这将花费你800金币。",
+        ),
     )
 }
 
@@ -152,7 +166,7 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
     def require_page(
         raw: JsonObject,
         dialog_type: int,
-        text: str,
+        lines: tuple[str, ...],
         choices: tuple[tuple[int, str], ...],
         message: str,
     ) -> None:
@@ -163,7 +177,7 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
             raw.get("dialog_open") is not True
             or raw.get("npc_id") != policy.npc_id
             or raw.get("dialog_type") != dialog_type
-            or "".join(cast(list[str], raw.get("lines", []))) != text
+            or tuple(cast(list[str], raw.get("lines", []))) != lines
             or actual_choices != choices
         ):
             raise _unknown(pending, message, record)
@@ -174,30 +188,30 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
     record["stage"] = "npc_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    require_page(raw, 0, policy.introduction, (), "出租车介绍页与白名单不匹配；已停止点击。")
+    require_page(raw, 0, policy.introduction_lines, (), "出租车介绍页与白名单不匹配；已停止点击。")
     dialogs.act(
         backend,
         "next",
         before_dispatch=lambda current: require_page(
-            current, 0, policy.introduction, (), "出租车介绍页在点击前已变化；已停止点击。"
+            current, 0, policy.introduction_lines, (), "出租车介绍页在点击前已变化；已停止点击。"
         ),
     )
     record["stage"] = "menu_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    require_page(raw, 4, "", policy.choices, "出租车目的地菜单与白名单不匹配；已停止点击。")
+    require_page(raw, 4, policy.menu_lines, policy.choices, "出租车目的地菜单与白名单不匹配；已停止点击。")
     dialogs.act(
         backend,
         "select",
         str(policy.choice_id),
         before_dispatch=lambda current: require_page(
-            current, 4, "", policy.choices, "出租车目的地菜单在点击前已变化；已停止点击。"
+            current, 4, policy.menu_lines, policy.choices, "出租车目的地菜单在点击前已变化；已停止点击。"
         ),
     )
     record["stage"] = "confirmation_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    require_page(raw, 1, policy.confirmation, (), "出租车确认页与白名单不匹配；已停止点击。")
+    require_page(raw, 1, policy.confirmation_lines, (), "出租车确认页与白名单不匹配；已停止点击。")
 
     require_input_idle(bridge, record["instance_id"], record["run_id"])
     live = bridge.snapshot()
@@ -222,7 +236,7 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
         backend,
         "yes",
         before_dispatch=lambda current: require_page(
-            current, 1, policy.confirmation, (), "出租车确认页在最终点击前已变化；已停止点击。"
+            current, 1, policy.confirmation_lines, (), "出租车确认页在最终点击前已变化；已停止点击。"
         ),
     )
 

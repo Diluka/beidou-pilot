@@ -16,13 +16,13 @@ INTRO = {
     "npc_id": 1012000,
     "dialog_type": 0,
     "choices": [],
-    "lines": [taxi.POLICIES["henesys-ellinia"].introduction],
+    "lines": list(taxi.POLICIES["henesys-ellinia"].introduction_lines),
 }
 MENU = {
     "dialog_open": True,
     "npc_id": 1012000,
     "dialog_type": 4,
-    "lines": [],
+    "lines": list(taxi.POLICIES["henesys-ellinia"].menu_lines),
     "choices": [{"link_id": link, "text": text} for link, text in taxi.POLICIES["henesys-ellinia"].choices],
 }
 CONFIRM = {
@@ -30,7 +30,7 @@ CONFIRM = {
     "npc_id": 1012000,
     "dialog_type": 1,
     "choices": [],
-    "lines": [taxi.POLICIES["henesys-ellinia"].confirmation],
+    "lines": list(taxi.POLICIES["henesys-ellinia"].confirmation_lines),
 }
 
 
