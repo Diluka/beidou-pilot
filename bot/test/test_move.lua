@@ -1419,7 +1419,17 @@ do
     move.stop(mover)
 
     local edge19 = {kind="rope_grab", from=19, to=72, x=958, destination=958,
-        grab_y=-668, rise=-36, rope_index=8}
+        grab_y=-703, rise=-71, rope_index=8}
+    mover = move.new(graph); rope_reset({edge19})
+    world.character={x=975,y=-632,on_ground=true}
+    game.character={physics={velocity={x=-125}}}
+    assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
+        "brake before a 125px/s approach reaches the left edge")
+    world.character={x=953,y=-630,on_ground=false}; ctx.tick.time=0.1
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="rope_source_mismatch" and direction==nil and action==nil,
+        "falling off the source edge must not continue the old grab")
+    assert(mover.last_failure.from==19 and mover.last_failure.kind=="rope_grab")
     mover = move.new(graph); rope_reset({edge19})
     world.character = {x=958, y=-632, on_ground=true}
     game.character = nil
