@@ -88,6 +88,12 @@ action = follow.update(context({{character_id = 12, name = "Owner", x = 100, y =
     world(121, 12, "Owner", false))
 assert_wait(action, "owner_platform_unknown")
 
+-- Owner airborne: do not replan toward an intermediate jump position.
+local air_ctx = context({{character_id = 12, name = "Owner", x = 221, y = 250,
+    velocity = {x = 0, y = -120}}})
+action = follow.update(air_ctx, world(121, 12, "Owner"))
+assert_wait(action, "owner_airborne")
+
 -- An absent owner is recorded after the initial 30-second interval, then throttled.
 local absent_context = context({})
 local absent_world = {character = {x = 0, y = 0}, owner = {present = false, character_id = 12, name = "Owner"}}
