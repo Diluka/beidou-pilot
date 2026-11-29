@@ -396,6 +396,7 @@ class QuestSupervisorContract(unittest.TestCase):
             index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", "bot/quest_hunt.lua"]
         )
         self.assertLess(cancel_index, route_index)
+        self.assertIn(["world-map", "route", "101000003", "101010000"], fake.calls)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
         self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
@@ -511,7 +512,7 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_partial_hunt_reports_observed_progress_and_releases(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(map_id=102050000, progress="003", hunt_progress="006")
+            fake = FakeCli(map_id=101010000, progress="003", hunt_progress="006")
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("partial-1", "玩家", "2132"))
         self.assertEqual("2132 新手法师的第一次修炼：进行中 6/8，狩猎已停下。", message)
@@ -526,7 +527,7 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(
-                map_id=102050000,
+                map_id=101010000,
                 progress="003",
                 hunt_progress="003",
                 status_failure_after_start=True,
@@ -545,7 +546,7 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(
-                map_id=102050000,
+                map_id=101010000,
                 progress="003",
                 hunt_progress="003",
                 status_failure_after_start=True,
@@ -566,7 +567,7 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_hunt_start_timeout_cancels_dispatched_session(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(map_id=102050000, progress="003", hunt_start_timeout=True)
+            fake = FakeCli(map_id=101010000, progress="003", hunt_start_timeout=True)
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("start-timeout-1", "玩家", "2132"))
             lease_exists = supervisor.control_lease_path.exists()
@@ -580,7 +581,7 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(
-                map_id=102050000,
+                map_id=101010000,
                 progress="003",
                 hunt_start_timeout=True,
                 release_on_cancel=False,
@@ -601,7 +602,7 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(
-                map_id=102050000,
+                map_id=101010000,
                 progress="003",
                 hunt_failure="low_supply_mp",
                 safe_run_timeout=True,
@@ -627,7 +628,7 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(map_id=102050000, progress="003", hunt_failure="low_supply_mp")
+            fake = FakeCli(map_id=101010000, progress="003", hunt_failure="low_supply_mp")
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("supply-1", "玩家", "2132"))
         self.assertIn("low_supply_mp", message)
@@ -791,7 +792,7 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_next_workflow_recovers_retained_lease_with_original_token(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(running_script=True, release_on_cancel=False, map_id=102050000, hunt_progress="008")
+            fake = FakeCli(running_script=True, release_on_cancel=False, map_id=101010000, hunt_progress="008")
             unlocked_cancels = 0
 
             def lock_checking_runner(arguments: list[str], timeout: float) -> dict[str, object]:
