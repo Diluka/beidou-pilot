@@ -40,8 +40,13 @@ function M.step(ctx, world)
         memory.follow_crossmap_initialized = true
     end
     local config = bot.config or {}
-    local owner_name, owner_id = config.owner_name, config.owner_character_id
-    local eligible = bot.mode == "follow" and owner_name and owner_name ~= ""
+    local owner_id = config.owner_character_id
+    local configured_name = config.owner_name
+    local ownerless = (configured_name == nil or configured_name == "")
+        and (owner_id == nil or owner_id <= 0)
+    local owner_name = (configured_name ~= nil and configured_name ~= "") and configured_name
+        or (ownerless and bot.target or nil)
+    local eligible = bot.mode == "follow" and owner_name ~= nil and owner_name ~= ""
         and (bot.target == owner_name or (owner_id and owner_id > 0 and bot.target == tostring(owner_id)))
     local cross = memory.follow_crossmap
     local binding = memory.follow_owner_binding

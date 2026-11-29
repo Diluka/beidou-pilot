@@ -739,7 +739,12 @@ local function main(context)
                 memory.follow_rope_exit = nil
             end
             local active = memory.mover and memory.mover.status == "running" and memory.path_target
-            if action and action.kind == "move" and character.on_ground ~= true and not active then
+            local physics = context.game.character and context.game.character.physics
+            local vertical = physics and physics.velocity and physics.velocity.y
+            local unknown_falling = character.on_ground == nil and type(vertical) == "number"
+                and math.abs(vertical) > 10
+            if action and action.kind == "move"
+                and (character.on_ground == false or unknown_falling) and not active then
                 local p = context.game.player
                 local exit = memory.follow_rope_exit
                 if not exit then
@@ -911,8 +916,10 @@ local function main(context)
                             end
                         end
                     end
-                elseif not (memory.mover and memory.mover.status == "running" and memory.path_target) then
+                else
                     if memory.mover then move.stop(memory.mover) end
+                    context.game.player.move(nil)
+                    context.game.player.skill(nil)
                     memory.path_target = nil
                     skip_movement = true
                 end

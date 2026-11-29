@@ -48,6 +48,12 @@ function M.update(ctx, world)
 
     ctx.state.follow_owner_absent_since = nil
     ctx.state.follow_owner_absent_event_at = nil
+    local velocity = matched_owner.velocity
+    local velocity_y = type(velocity) == "table" and velocity.y or nil
+    if (type(velocity_y) == "number" and math.abs(velocity_y) > 10)
+        or matched_owner.on_ground == false then
+        return wait("owner_airborne")
+    end
     if owner.platform == nil then return wait("owner_platform_unknown") end
 
     local character = world.character
