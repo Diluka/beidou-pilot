@@ -93,7 +93,12 @@ server.on("upgrade", (request, socket, head) => {
       if (stopping) return;
       stopping = true;
       if (!command.stdin.writable) return;
-      for (const frame of inputRelease.releaseFrames()) command.stdin.write(frame);
+      const releaseFrames = inputRelease.releaseFrames();
+      if (!releaseFrames) {
+        console.error(`远程控制 ${role} 的 RFB 输入流不完整；保持输入锁直至工作台重启。`);
+        return;
+      }
+      for (const frame of releaseFrames) command.stdin.write(frame);
       command.stdin.end();
     };
 

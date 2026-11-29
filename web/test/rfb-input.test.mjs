@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createInputReleaseTracker } from "../lib/rfb-input.mjs";
 
+const handshake = Buffer.concat([Buffer.from("RFB 003.008\n", "ascii"), Buffer.from([1, 1])]);
+
 function standardKey(keysym, down) {
   const frame = Buffer.alloc(8);
   frame[0] = 4;
@@ -19,42 +21,69 @@ function qemuKey(keysym, scancode, down) {
   return frame;
 }
 
-test("断线补发标准按键与鼠标释放帧", () => {
+test("合并在同一 WebSocket 帧的握手、按键和鼠标仍按 RFB 字节流解析", () => {
   const tracker = createInputReleaseTracker();
-  tracker.observe(standardKey(0xffe1, true));
-  tracker.observe(Buffer.from([5, 1, 0, 200, 0, 199]));
+  tracker.observe(Buffer.concat([
+    handshake,
+    standardKey(0xffe1, true),
+    Buffer.from([5, 1, 0, 200, 0, 199]),
+  ]));
   assert.deepEqual(tracker.releaseFrames(), [
     standardKey(0xffe1, false),
     Buffer.from([5, 0, 0, 200, 0, 199]),
   ]);
 });
 
+test("跨多个 WebSocket 帧拆分的 RFB 消息仍能配对释放", () => {
+  const tracker = createInputReleaseTracker();
+  const keyDown = standardKey(0x61, true);
+  tracker.observe(handshake.subarray(0, 5));
+  tracker.observe(Buffer.concat([handshake.subarray(5), keyDown.subarray(0, 3)]));
+  tracker.observe(keyDown.subarray(3));
+  assert.deepEqual(tracker.releaseFrames(), [standardKey(0x61, false)]);
+});
+
 test("已收到的释放不会在断线时重复补发", () => {
   const tracker = createInputReleaseTracker();
-  tracker.observe(standardKey(0x61, true));
-  tracker.observe(standardKey(0x61, false));
-  tracker.observe(Buffer.from([5, 1, 0, 10, 0, 20]));
-  tracker.observe(Buffer.from([5, 0, 0, 10, 0, 20]));
+  tracker.observe(Buffer.concat([
+    handshake,
+    standardKey(0x61, true),
+    standardKey(0x61, false),
+    Buffer.from([5, 1, 0, 10, 0, 20]),
+    Buffer.from([5, 0, 0, 10, 0, 20]),
+  ]));
   assert.deepEqual(tracker.releaseFrames(), []);
 });
 
 test("QEMU 扩展按键按扫描码配对并补发 keyup", () => {
   const tracker = createInputReleaseTracker();
-  tracker.observe(qemuKey(0xffe1, 0x2a, true));
-  tracker.observe(qemuKey(0xffe2, 0x36, true));
-  tracker.observe(qemuKey(0xffe1, 0x2a, false));
+  tracker.observe(Buffer.concat([
+    handshake,
+    qemuKey(0xffe1, 0x2a, true),
+    qemuKey(0xffe2, 0x36, true),
+    qemuKey(0xffe1, 0x2a, false),
+  ]));
   assert.deepEqual(tracker.releaseFrames(), [qemuKey(0xffe2, 0x36, false)]);
 });
 
 test("扩展鼠标帧使用普通零掩码帧安全释放", () => {
   const tracker = createInputReleaseTracker();
-  tracker.observe(Buffer.from([5, 0x81, 0x01, 0x02, 0x03, 0x04, 0x01]));
+  tracker.observe(Buffer.concat([handshake, Buffer.from([5, 0x81, 0x01, 0x02, 0x03, 0x04, 0x01])]));
   assert.deepEqual(tracker.releaseFrames(), [Buffer.from([5, 0, 0x01, 0x02, 0x03, 0x04])]);
 });
 
-test("未知或畸形帧不影响输入释放状态", () => {
+test("正常消息可跨帧，断线时残缺或未知消息则保持锁定", () => {
+  const partial = createInputReleaseTracker();
+  partial.observe(Buffer.concat([handshake, standardKey(0x61, true).subarray(0, 3)]));
+  assert.equal(partial.releaseFrames(), null);
+
+  const unknown = createInputReleaseTracker();
+  unknown.observe(Buffer.concat([handshake, Buffer.from([9, 1, 2, 3])]));
+  assert.equal(unknown.releaseFrames(), null);
+});
+
+test("握手尚未进入输入阶段时断线无需补发", () => {
   const tracker = createInputReleaseTracker();
-  tracker.observe(Buffer.from([4, 1]));
-  tracker.observe(Buffer.from([9, 1, 2, 3]));
+  tracker.observe(Buffer.from("RFB 003.008\n", "ascii"));
   assert.deepEqual(tracker.releaseFrames(), []);
 });
