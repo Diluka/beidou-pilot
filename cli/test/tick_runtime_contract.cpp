@@ -120,7 +120,11 @@ public:
         return {"unsupported", {}, "unsupported_observation_domain"};
     }
 
-    bool Supports(ActionKind kind) const override { return kind != ActionKind::UseItem || supportsItems; }
+    bool Supports(ActionKind kind) const override {
+        if (kind == ActionKind::UseItem) return supportsItems;
+        if (kind == ActionKind::ReturnScroll) return supportsReturnScroll;
+        return true;
+    }
 
     bool SupportsSkill() const override { return supportsSkills; }
 
@@ -255,12 +259,14 @@ public:
         // Clearing/replacing B removes it here; there is no history to replay.
         if (armed
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
-                || desired.kind == ActionKind::SkillUp)) {
+                || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::ReturnScroll)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
             result.sessionId = desired.sessionId;
-            result.reason = "revive_request_dispatched";
+            result.reason = desired.kind == ActionKind::Revive         ? "revive_request_dispatched"
+                            : desired.kind == ActionKind::ReturnScroll ? "return_scroll_request_dispatched"
+                                                                       : "native_dispatched";
             result.effect = "unknown";
         } else if (armed && allowStart && !actionActive) {
             active = desired;
@@ -286,7 +292,8 @@ public:
     State state;
     mutable std::map<std::string, int> queries;
     std::map<std::uint32_t, Observation> terrains;
-    bool supportsItems = true, supportsSkills = true, rejectClear = false, nativeNpcDomain = true;
+    bool supportsItems = true, supportsReturnScroll = true, supportsSkills = true, rejectClear = false,
+         nativeNpcDomain = true;
     bool calibration = false;
     bool calibrationJumping = false, calibrationLanded = false;
     int calibrationAirTicks = 0;
@@ -1268,13 +1275,14 @@ end)lua"));
     Drain(replaced, replacing, "replace", "cancelled");
 
     NativeBoundary unsupported;
-    unsupported.supportsSkills = unsupported.supportsItems = false;
+    unsupported.supportsSkills = unsupported.supportsItems = unsupported.supportsReturnScroll = false;
     TickRuntime other(unsupported);
     Start(other, "unsupported", Source(R"lua(function main(c)
   local p=c.game.player
   assert(p.attack())
   local ok,r=p.skill(1001004); assert(not ok and r=='unsupported')
   ok,r=p.use_item(2000000); assert(not ok and r=='unsupported')
+  ok,r=p.return_scroll(2030004); assert(not ok and r=='unsupported')
   assert(p.status().input_action=='attack')
   ok,r=p.skill(nil); assert(ok and r==nil and p.status().input_action==nil)
   return 'done'
@@ -1285,7 +1293,8 @@ end)lua"));
     for (const auto& bad :
          {"p.move('LEFT')", "p.move(1)", "p.skill()", "p.skill(nil, 1)", "p.skill(1, nil)", "p.skill(0)", "p.skill(-1)",
           "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item(nil)",
-          "p.use_item(2147483648)", "p.jump(1)", "p.revive(1)", "p.stop(1)"}) {
+          "p.use_item(2147483648)", "p.return_scroll(nil)", "p.return_scroll(2147483648)", "p.jump(1)", "p.revive(1)",
+          "p.stop(1)"}) {
         const auto id = "invalid-" + std::to_string(other.Statuses().Elements().size());
         Start(other, id, Source("function main(c) local p=c.game.player; " + std::string(bad) + " end"));
         Step(unsupported, other);
@@ -1361,6 +1370,41 @@ end)lua"));
     Step(unavailable, unavailableRuntime);
     StatusIs(unavailableRuntime, "revive-unavailable", "completed");
     Check(unavailable.requests.empty(), "known-unrequestable revive must not dispatch");
+}
+
+void ReturnScrollAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "return-scroll", Source(R"lua(
+function main(c)
+  local p=c.game.player
+  if c.tick.index==1 then
+    local ok,reason=p.return_scroll(2030004); assert(ok and reason==nil)
+    local status=p.status()
+    assert(status.input_action=='return_scroll' and status.input_item_id==2030004 and not status.dispatched)
+    for _,name in ipairs(status.held) do assert(name~='return_scroll') end
+  elseif c.tick.index==2 then
+    local ok,reason=p.return_scroll(2030004); assert(ok and reason=='already_requested')
+    local status=p.status()
+    assert(status.input_action=='return_scroll' and status.input_item_id==2030004 and status.dispatched)
+  elseif c.tick.index==3 then
+    local ok,reason=p.return_scroll(2030004); assert(ok and reason=='already_requested')
+    return 'done'
+  end
+end
+)lua"));
+    Step(native, runtime);
+    Check(native.requests.size() == 1 && native.requests.front().kind == ActionKind::ReturnScroll
+              && native.requests.front().itemId == 2030004,
+          "return scroll must admit one native item request");
+    Step(native, runtime);
+    Check(native.delivered.size() == 1 && native.delivered.front().kind == ActionKind::ReturnScroll
+              && !native.actionActive,
+          "return scroll dispatch must not become a held animation");
+    Step(native, runtime);
+    Drain(native, runtime, "return-scroll", "completed");
+    Check(native.requests.size() == 1 && native.delivered.size() == 1,
+          "same-session return scroll calls replayed the one-shot request");
 }
 
 void AutoApAction() {
@@ -2250,6 +2294,8 @@ int main(int argc, char** argv) {
         Actions();
     else if (scenario == "revive")
         ReviveAction();
+    else if (scenario == "return-scroll")
+        ReturnScrollAction();
     else if (scenario == "auto-ap")
         AutoApAction();
     else if (scenario == "skill-up")

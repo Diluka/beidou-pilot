@@ -21,7 +21,13 @@ local expected = {
     },
     combat = {
         select = 2,
+        step = 5,
+    },
+    idle = {
         step = 4,
+    },
+    refuge = {
+        find = 4,
     },
     sustain = {
         step = 2,
@@ -64,6 +70,10 @@ local expected = {
         target = 2,
         visit = 2,
     },
+    return_scroll = {
+        match = 4,
+        step = 4,
+    },
 }
 
 local modules = {}
@@ -89,7 +99,7 @@ end
 
 local main_chunk, main_error = loadfile("bot/main.lua")
 assert(main_chunk, main_error)
-for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/safe_spot.lua"}) do
+for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/safe_spot.lua"}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -290,6 +300,8 @@ local expected_defaults = {
     pot_hp = 60,
     pot_mp = 30,
     loot_radius = 150,
+    idle_threat_radius = 180,
+    idle_rope_clearance = 50,
     metrics_enabled = 1,
     attack_mode = "melee",
     attack_range = 110,
@@ -334,6 +346,10 @@ dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_loot.lua")
 dofile("bot/test/test_combat.lua")
+dofile("bot/test/test_refuge.lua")
+dofile("bot/test/test_safe_spot.lua")
+dofile("bot/test/test_idle.lua")
+dofile("bot/test/test_idle_main.lua")
 dofile("bot/test/test_hunt.lua")
 dofile("bot/test/test_quest_hunt.lua")
 dofile("bot/test/test_movement_probe.lua")
@@ -341,6 +357,8 @@ dofile("bot/test/test_travel.lua")
 dofile("bot/test/test_shortcut.lua")
 dofile("bot/test/test_map_binding.lua")
 dofile("bot/test/test_supply_guard.lua")
+dofile("bot/test/test_return_scroll.lua")
+dofile("bot/test/test_supply_scroll.lua")
 dofile("bot/test/test_supply_stop.lua")
 dofile("bot/test/test_shop_approach.lua")
 dofile("bot/test/test_memory.lua")
@@ -348,4 +366,4 @@ dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
-print("bot smoke ok: 15 modules")
+print("bot smoke ok: 18 modules")

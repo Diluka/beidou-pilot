@@ -10,6 +10,24 @@ end
 local route69 = assert(terrain.plan(route_map, 69, 33, {speed=125, max_jump_height=77.00625}))
 assert(route69[1].kind == "jumpup" and route69[1].from == 69 and route69[1].to == 67
     and route69[1].x == -3285 and route69[1].destination == -3269)
+-- Read-only GUI captures contain only navigation and scene identity. Check that
+-- each requested travel map is accepted by the production planner.
+for _,map_id in ipairs({100000000,100000100,100010000,104040001}) do
+    local fixture=dofile("bot/test/fixtures/map_"..map_id..".lua")
+    assert(fixture.map_id==map_id)
+    local captured=assert(terrain.build(fixture.navigation))
+    assert(#captured.platforms>0 and terrain.plan(captured,1,1))
+end
+local construction=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+assert(terrain.platform_at(construction,445,696,20)==32)
+assert(terrain.platform_at(construction,1530,1618,70)==39)
+local direct=assert(terrain.plan(construction,32,39,{blocked={}}))
+assert(#direct==1 and direct[1].kind=="downjump" and direct[1].rise==810)
+local alternative=assert(terrain.plan(construction,32,39,{blocked={["32:39"]=true}}))
+assert(#alternative==3 and alternative[1].from==32 and alternative[1].to==31
+    and alternative[2].from==31 and alternative[2].to==5
+    and alternative[3].from==5 and alternative[3].to==39)
+for _,edge in ipairs(alternative) do assert(edge.kind=="downjump") end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))
@@ -194,6 +212,10 @@ for index, edge in ipairs(planned) do
     assert(repeated[index].kind == edge.kind and repeated[index].from == edge.from
         and repeated[index].to == edge.to, "repeated planning must return the same edge sequence")
 end
+local nearest, nearest_reason, nearest_platform = terrain.plan(plan_graph, 1, nil,
+    {speed = 125, target_platforms = {[2] = true, [4] = true}})
+assert(nearest and nearest_reason == nil and nearest_platform == 2 and nearest[#nearest].to == 2,
+    "multi-target planning must build one graph and stop at the cheapest reachable platform")
 local same_platform, same_reason = terrain.plan(plan_graph, 2, 2)
 assert(same_platform and #same_platform == 0 and same_reason == "same_platform",
     "planning on one platform returns a successful zero-edge path")

@@ -138,6 +138,8 @@ bot/
 | `pot_hp` | `60` |
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
+| `idle_threat_radius` | `180` |
+| `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1`（0 为关闭） |
 
 ### 6.4 世界模型
@@ -181,7 +183,12 @@ function M.update(ctx, world) -> action
 
 -- combat
 function M.select(world, options) -> mob | nil
-function M.step(ctx, world, mob, mover) -> "running"|"done"|"failed", reason
+function M.step(ctx, world, mob, mover, options) -> "running"|"done"|"failed", reason
+-- options.defensive=true 禁止靠近、跨平台追击和无进展换位
+
+-- idle/refuge
+function M.step(ctx, world, graph, ensure_mover) -> "running"|"waiting"|"failed", reason
+function M.find(ctx, world, graph, options) -> refuge | nil, reason
 
 -- sustain
 function M.step(ctx, world) -> handled, reason
@@ -207,7 +214,7 @@ function M.observe(ctx) -> world
 local function main(context) ... end
 ```
 
-主流程用 `terrain.platform_at` 填充 `character/owner/mobs/drops.platform`；仅在 `follow`/`hunt` 实际需要动作时尝试创建唯一 `mover = move.new(graph)`，并把可用 mover 传给 `combat.step`/`loot.step`。恢复到 `idle` 不依赖 mover。
+主流程用 `terrain.platform_at` 填充 `character/owner/mobs/drops.platform`；仅在 `follow`/`hunt` 或 idle 防御实际需要动作时尝试创建唯一 `mover = move.new(graph)`，并把可用 mover 传给 `combat.step`/`loot.step`。空地图、怪物观察未知和已确认安全的平台不创建 mover。idle 到达避险点后持续复核；被击飞、掉层或从绳上掉落时从新落点重规划。
 
 ### 6.6 文件与命令
 
@@ -262,7 +269,7 @@ local function main(context) ... end
 
 ### 当前实现与待验证能力
 
-- 已合入的平台巡逻、绳梯/水平跳、顺路拾取、远程最小距离与窄平台筛选、跨平台驻留选怪、掉层恢复及低补给停手，由 [bot 主包](../bot/README.md) 的地形、移动、战斗、拾取和自保模块共同执行。无药时记录事件并让主流程继续；不是自动补货。
+- 已合入的 idle 野外避险与击飞恢复、平台巡逻、绳梯/水平跳、顺路拾取、远程最小距离与窄平台筛选、跨平台驻留选怪、掉层恢复及低补给停手，由 [bot 主包](../bot/README.md) 的地形、移动、避险、战斗、拾取和自保模块共同执行。无药时记录事件并让主流程继续；不是自动补货。
 - 地图绑定使用 `plan.conf` 和普通门户航线；idle/hunt 回图已有现场验证，但城镇门户 `landing_mismatch` 仍限制可用路线。远程跨平台弹道与命中未真机确认。
 - `lib.metrics` 数据模块已合入，主流程尚未接线，安装 bot 不会自动采集。拾取扫荡 [PR #439](https://github.com/Diluka/beidou-pilot/pull/439) 尚未合入且待真实验证；补给白名单编排 [PR #433](https://github.com/Diluka/beidou-pilot/pull/433) 为 Draft，均不是当前主包能力。
 - 大图 `tick_overrun` 的 IO 优化已合入，根因仍未知；NPC/商店交互后输入冻结的现场 workaround 和常驻服注意见[客户端能力](CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
@@ -272,7 +279,7 @@ local function main(context) ... end
 | 模式 | 行为 | 退出 |
 | --- | --- | --- |
 | `recover` | 观察、确认身份/位置、等安全；世界就绪且本场景有可用地形图后进入 `idle`，不依赖移动模块已实现 | 安全后按计划/指令 |
-| `idle` | 停手等待；配置绑定地图且未暂停时可回图 | 收到指令 |
+| `idle` | 绑定地图时先回图；野外优先前往当前模型下的安全平台，平台不可用时可挂到有顶部出口的安全绳内点；避险移动不中断。无可达避险点且同平台威胁已在攻击范围内时原地防御；击飞或掉落后从新落点重规划 | 收到指令；绳上优先回顶部平台，被击落到其他已识别平台时从该平台交接，超时回受保护 idle |
 | `follow` | 跟随 owner，保持 40～120px | `stay`/`hunt`/危险 |
 | `hunt` | 在当前狩猎点打怪/拾取 | `follow`/`stay`/升级阈值 |
 | `dead` | 复活一次、等待 | HP>0 |

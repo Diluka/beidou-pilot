@@ -12,6 +12,7 @@
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
 | `docker/` | GUI 客户端镜像构建和容器启动；`dev-server/` 单独部署开发服 |
+| `web/` | Docker 部署的 Next.js 宿主控制台；只通过工作台和 botctl 参数数组管理生命周期、CLI、日志与有界画面点击 |
 | `beidou-ijl15/` | 北斗客户端 `ijl15.dll` 工程，新增桥直接实现共同契约，保留必要原生逻辑 |
 | `third_party/` | 固定上游依赖 |
 | `cli/test/` | 客户端离线合同测试 |
@@ -43,6 +44,14 @@ Python 负责参数、静态资料规划、脚本装载/取消和最终结果。
 [GUI Dockerfile](../docker/gui/Dockerfile) 以根上下文构建客户端镜像，[GUI Compose](../docker/compose.yaml) 装配设备、只读资源与角色工作目录。开发服部署与客户端镜像分离，见[工作台指南](../workbenches/README.md)。
 
 GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 `gh` 获取所选提交成功 CI 的 DLL 与清单，开发时可在 `workbench.json.bridge_artifact` 指定匹配工件。启动器核对原生构建输入，匹配后接受；显式工件路径直接使用，无需 `gh`。
+
+### Web 宿主控制面
+
+[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
+
+Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口只绑定 loopback，控制令牌来自 Compose secret 文件。该控制面不适合无状态 serverless 平台。
+
+`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 只从活动容器的 Xvfb 根窗口生成 960×540 PNG；浏览器坐标映射回 1920×1080 后走现有 `click` 输入锁。第一版不提供键盘、按键保持、剪贴板或 VNC 会话，避免浏览器输入与 Lua/CLI 形成第二套长期控制生命周期。
 
 ## 外部资源与配置
 
@@ -85,6 +94,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 任务观察 | 当前原生任务对象 |
 | 方向与动作意图（移动、跳跃、普攻、技能、拾取、用药） | tick Lua `player` 动作槽 |
 | 用药与食品 | tick Lua `player.use_item` 持续用药意图；原版 GUI 其他已支持物品按各自路径 |
+| 已验证回城卷轴 | tick Lua `player.return_scroll` 一次性原生事务；当前仅开放 `100030000 + 2030004 → 100000000` 精确白名单，bot 还要求相对普通门户路线至少节省1次跨图，按新场景与目标地图确认，库存差只作支持证据，不进入恢复品重复节奏 |
 | 自定义移动、战斗与交互脚本 | 由用户 tick Lua 按场景能力组合动作 |
 | 原始按键 | 原版扩展 |
 | 按 ID 技能与方向同窗保持 | tick Lua `player.skill` 持续意图；原生规则决定实际施放 |

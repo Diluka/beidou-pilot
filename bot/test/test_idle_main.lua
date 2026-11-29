@@ -1,0 +1,270 @@
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+
+local io_module = require("lib.io")
+local idle = require("lib.idle")
+local follow_crossmap = require("lib.follow_crossmap")
+local terrain = require("lib.terrain")
+local saved_poll, saved_publish, saved_event = io_module.poll, io_module.publish, io_module.event
+local saved_idle, saved_crossmap, saved_game = idle.step, follow_crossmap.step, game
+local events, commands, moves, idle_calls = {}, {}, {}, 0
+io_module.poll = function()
+    local current = commands
+    commands = {}
+    return current
+end
+io_module.publish = function() return true end
+io_module.event = function(_, kind, data)
+    events[#events + 1] = { kind = kind, data = data }
+    return true
+end
+follow_crossmap.step = function() return false end
+idle.step = function()
+    idle_calls = idle_calls + 1
+    return "waiting", "test"
+end
+
+local fixture = dofile("bot/test/fixtures/synthetic.lua")
+local graph = assert(terrain.build(fixture.navigation))
+local player = {
+    move = function(direction)
+        moves[#moves + 1] = direction or "stop"
+        return true
+    end,
+    skill = function(skill_id)
+        moves[#moves + 1] = skill_id and "skill" or "skill_stop"
+        return true
+    end,
+    attack = function()
+        moves[#moves + 1] = "attack"
+        return true
+    end,
+    stop = function()
+        moves[#moves + 1] = "player_stop"
+        return true
+    end,
+    revive = function() return true end,
+}
+local ctx = {
+    tick = { time = 0, index = 1, script_id = "idle-main" },
+    state = {
+        bot_root = "/idle-main",
+        started_at = 0,
+        last_poll = nil,
+        graph = graph,
+        graph_generation = 1,
+        bot = {
+            mode = "idle",
+            player = player,
+            config = {
+                metrics_enabled = 0,
+                resident_ap_enabled = 0,
+                resident_sp_enabled = 0,
+                hp_item = 0,
+                mp_item = 0,
+            },
+        },
+    },
+    scene = { terrain = { status = "available", navigation = fixture.navigation } },
+    game = {
+        player = player,
+        character = {
+            x = 20,
+            y = 100,
+            on_ground = true,
+            action_idle = true,
+            hp = 100,
+            max_hp = 100,
+            mp = 100,
+            max_mp = 100,
+        },
+        world = { ready = true, map_id = fixture.map_id, scene_generation = 1 },
+        scene = {
+            players = {},
+            monsters = { { object_id = 7, template_id = 100, x = 30, y = 100, active = true } },
+            drops = {},
+        },
+        inventory = { status = "ok", items = {} },
+    },
+}
+game = ctx.game
+local file = assert(io.open("bot/main.lua"))
+local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/main.lua"))()
+file:close()
+local dependencies = {}
+for index = 1, math.huge do
+    local name, value = debug.getupvalue(tick, index)
+    if name == nil then break end
+    dependencies[name] = value
+end
+local resident_module, combat_module = assert(dependencies.resident), assert(dependencies.combat)
+local saved_resident = resident_module.step
+tick(ctx)
+assert(idle_calls == 1, "main must route terrain-ready idle ticks through the defense controller")
+
+ctx.state.idle_guard = {
+    scope = tostring(fixture.map_id) .. ":1",
+    refuge = {
+        kind = "rope",
+        rope = 1,
+        exit_platform = 3,
+        exit_y = 120,
+        x = 260,
+        y = 140,
+    },
+}
+ctx.state.mover = { status = "done", on_rope = true, rope_index = 1 }
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 260, 140, false
+ctx.tick.time, ctx.tick.index = 1, 2
+ctx.state.last_poll = nil
+commands = { { id = "follow", kind = "follow", target = "Owner", source = "test", _ok = true } }
+tick(ctx)
+assert(
+    ctx.state.bot.mode == "follow"
+        and ctx.state.idle_rope_exit
+        and ctx.state.idle_rope_exit.exit_platform == 3
+        and ctx.state.idle_guard == nil
+        and moves[#moves] == "up",
+    "leaving idle rope refuge must climb to the verified top platform before follow"
+)
+
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 220, 120, true
+ctx.tick.time, ctx.tick.index = 2, 3
+ctx.state.last_poll = nil
+tick(ctx)
+assert(ctx.state.idle_rope_exit == nil, "landing after rope refuge must release the pending mode transition")
+local left = false
+for _, event in ipairs(events) do
+    if event.kind == "idle/refuge" and event.data.result == "left_rope" then left = true end
+end
+assert(left, "rope exit must publish a confirmed landing event")
+
+ctx.state.idle_rope_exit =
+    { started = 2, map_id = fixture.map_id, scene_generation = 1, rope = 1, exit_platform = 3, exit_y = 120 }
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 280, 160, true
+ctx.tick.time, ctx.tick.index = 3, 4
+ctx.state.last_poll = nil
+tick(ctx)
+local fallback = false
+for _, event in ipairs(events) do
+    if event.kind == "idle/refuge" and event.data.result == "left_rope_fallback" and event.data.platform == 4 then
+        fallback = true
+    end
+end
+assert(
+    fallback and ctx.state.idle_rope_exit == nil,
+    "a knock-off landing must be reported as a fallback platform instead of the verified rope top"
+)
+
+ctx.state.bot.mode, ctx.state.bot.target = "follow", "Owner"
+ctx.state.idle_guard = {
+    scope = tostring(fixture.map_id) .. ":1",
+    refuge = {
+        kind = "rope",
+        rope = 1,
+        exit_platform = 3,
+        exit_y = 120,
+        x = 260,
+        y = 140,
+    },
+    ignored = {},
+    failed = {},
+    next_scan = math.huge,
+}
+ctx.state.idle_rope_exit = {
+    started = 4,
+    map_id = fixture.map_id,
+    scene_generation = 1,
+    rope = 1,
+    exit_platform = 3,
+    exit_y = 120,
+    reason = "rope_threatened",
+}
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 260, 140, false
+ctx.tick.time, ctx.tick.index = 4, 5
+ctx.state.last_poll = nil
+commands = { { id = "stop", kind = "stop", source = "test", _ok = true } }
+tick(ctx)
+assert(
+    ctx.state.bot.mode == "idle" and ctx.state.idle_rope_exit == nil and moves[#moves] ~= "up",
+    "stop must cancel a pending rope exit instead of resubmitting upward movement: mode="
+        .. tostring(ctx.state.bot.mode)
+        .. " pending="
+        .. tostring(ctx.state.idle_rope_exit ~= nil)
+        .. " move="
+        .. tostring(moves[#moves])
+)
+
+ctx.state.bot.mode, ctx.state.bot.target = "follow", "Owner"
+ctx.state.idle_rope_exit =
+    { started = 4, map_id = fixture.map_id, scene_generation = 1, rope = 1, exit_platform = 3, exit_y = 120 }
+ctx.game.character.on_ground = false
+ctx.tick.time, ctx.tick.index = 13, 6
+ctx.state.last_poll = nil
+tick(ctx)
+assert(
+    ctx.state.bot.mode == "idle"
+        and ctx.state.bot.target == nil
+        and ctx.state.idle_rope_exit == nil
+        and ctx.state.bot.last_error == "idle_rope_exit_timeout"
+        and ctx.state.travel_suspended == true
+        and ctx.state.travel == nil,
+    "rope exit timeout must fall back to protected idle instead of starting the requested mode in the air"
+)
+
+ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.mover = { status = "done" }
+ctx.game.world.facing = "Right"
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 20, 100, true
+local defensive_world = {
+    map_id = fixture.map_id,
+    scene_generation = 1,
+    now = 14,
+    character = { x = 20, y = 100, platform = 1, on_ground = true, mp = 100 },
+    mobs = { { object_id = 7, template_id = 100, x = 30, y = 100, platform = 1, active = true } },
+    owner = { present = false },
+}
+assert(
+    combat_module.step(ctx, defensive_world, defensive_world.mobs[1], ctx.state.mover, { defensive = true })
+        == "running"
+)
+assert(ctx.state.combat ~= nil)
+ctx.state.idle_guard = {
+    scope = tostring(fixture.map_id) .. ":1",
+    action = "combat",
+    target = 7,
+    combat_platform = 1,
+    ignored = {},
+    failed = {},
+    next_scan = 14,
+}
+resident_module.step = function() return { module = "sustain", status = "running", block_dynamic = true } end
+ctx.tick.time, ctx.tick.index = 14, 7
+ctx.state.last_poll = nil
+tick(ctx)
+assert(
+    ctx.state.combat == nil and ctx.state.idle_guard == nil and moves[#moves] == "skill_stop",
+    "resident takeover must release idle defensive combat and its shared action state"
+)
+
+resident_module.step = saved_resident
+ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.graph, ctx.state.graph_generation = graph, 1
+ctx.state.last_poll = nil
+ctx.game.world.scene_generation = 2
+ctx.tick.time, ctx.tick.index = 15, 8
+local idle_before_rebuild = idle_calls
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild and ctx.state.graph_generation == 2,
+    "scene transitions must rebuild terrain without running refuge search in the same tick"
+)
+ctx.state.last_poll = nil
+ctx.tick.time, ctx.tick.index = 16, 9
+tick(ctx)
+assert(
+    idle_calls == idle_before_rebuild + 1,
+    "idle refuge search must resume on the tick after terrain reconstruction"
+)
+
+io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
+idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

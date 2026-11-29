@@ -14,6 +14,7 @@
 | 能力 | 状态 |
 | --- | --- |
 | 原版 GUI 客户端、登录、建角与实例生命周期 | 已交付 |
+| Docker 部署的 Web 工作台控制台：生命周期、版本、CLI、日志与画面预览 | 已交付 |
 | CLI 观察：角色、场景、背包、任务、同图玩家、通知 | 已交付 |
 | tick Lua：动作槽、预算、会话、取消与放键 | 已交付 |
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 |
@@ -27,6 +28,7 @@
 
 ```text
 workbenches/                    宿主统一入口、部署说明和公开配置示例
+web/                            Docker 部署的 Next.js 工作台控制台
 cli/                            容器内 beidou-pilot、观察和测试
 docker/                         GUI 客户端镜像和运行入口、独立开发服部署
 beidou-ijl15/                   原版客户端 DLL 工程和适配器
@@ -71,10 +73,14 @@ workbenches/workbench dev/NAME open
 workbenches/workbench dev/NAME snapshot
 workbenches/workbench dev/NAME capabilities
 workbenches/workbench dev/NAME script run control.lua --seconds 20
+workbenches/workbench dev/NAME rebuild --ref main
+workbenches/workbench dev/NAME logs --tail 200
 workbenches/workbench dev/NAME close
 ```
 
 `script run` 同步等结果，`script start` 等原生受理；中断等待不会取消已受理会话。需要停止时先 `script status`，再按 `script.id` 显式 `script cancel --session` 并核对终态/放键；客户端关闭另用 `close`。完整参数见 [CLI](docs/CLI.md)，操作流程见 [使用指引](docs/PLAY_GUIDE.md)。
+
+需要浏览器管理时，按 [Web 控制台](web/README.md) 使用 Docker Compose 部署。它复用同一工作台入口，可启动、退出、构建或重建指定本地 ref，发送机器人邮箱快捷指令、执行角色 CLI、读取日志并查看 Xvfb 画面；浏览器只提供有界坐标点击，不开放原始键盘或裸 VNC。
 
 ## 文档
 

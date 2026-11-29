@@ -149,6 +149,9 @@ def _native_trade_request(
             raise ValueError("window identity mismatch")
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ClientError("shop_unavailable", "当前商店窗口身份无效。") from error
+    buy_tab = snapshot.get("buy_tab_index") if direction == "buy" else 0
+    if type(buy_tab) is not int or buy_tab not in (0, 1):
+        raise ClientError("shop_unavailable", "购买页签未知，未提交交易。")
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 2000
     request_identity: JsonObject = {
@@ -164,9 +167,9 @@ def _native_trade_request(
     request = directory / "shop-action.txt"
     result = directory / ("shop-action-result-" + request_id + ".json")
     line = (
-        f"1 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
+        f"2 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
         f"{character['id']} {window_address} {window_identity[1]} {window_identity[2]} {npc_id} "
-        f"{0 if direction == 'buy' else 1} {item_id} {target} {count} {raw_price} {deadline_ms}\n"
+        f"{0 if direction == 'buy' else 1} {item_id} {target} {count} {raw_price} {buy_tab} {deadline_ms}\n"
     )
     try:
         with temporary.open("x", encoding="ascii") as handle:

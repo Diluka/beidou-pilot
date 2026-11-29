@@ -554,6 +554,21 @@ status, reason = step(mover,ctx,world)
 assert(status=="failed" and reason=="no_progress" and direction==nil,
     "a drop that cannot leave the edge reports no_progress")
 
+-- A rejected Down+Jump fails promptly rather than waiting for the full edge deadline.
+local down_fixture=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
+mover=move.new(down_fixture)
+begin({kind="downjump",from=32,to=39,x=450,destination=450,rise=810})
+world.character={x=445,y=696,on_ground=true}
+game.character={physics={x=445,velocity={x=0,y=0}}}
+ctx.tick.time=0;direction,action=nil,nil
+assert(step(mover,ctx,world)=="running" and direction=="down")
+ctx.tick.time=.04;assert(step(mover,ctx,world)=="running" and action=="jump")
+ctx.tick.time=.4;assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
+ctx.tick.time=.85;status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="downjump_unavailable" and direction==nil and action==nil
+    and mover.last_failure.phase=="wait" and mover.last_failure.velocity_y==0,
+    "a grounded rejected downjump must fail with diagnostics")
+
 -- A downjump must wait for horizontal approach momentum to settle before Down+Jump.
 local downjump_graph = {platforms={
     {left=534,right=765,segments={534,765,365,365}},
@@ -621,6 +636,23 @@ world.character.x,world.character.y,world.character.on_ground = horizontal_edge.
 assert(terrain.platform_at(map10000,world.character.x,world.character.y,20)==horizontal_edge.to)
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "complete a horizontal jump only after landing on its target platform")
+
+-- Captured town failures: grounded on the requested platform despite drifting
+-- 37/38px from the steering point. The platform, not proximity, proves landing.
+for _,case in ipairs({{4695,4665,4628,-56},{3345,3315,3277,183}}) do
+    local source_x,destination,landing,y=table.unpack(case)
+    local fixture_graph=assert(terrain.build(dofile("bot/test/fixtures/map_100000000.lua").navigation))
+    local from,to = source_x==4695 and 23 or 15, source_x==4695 and 25 or 12
+    assert(terrain.platform_at(fixture_graph,landing,y,20)==to, "observed landing belongs to the captured platform")
+    mover=move.new(fixture_graph)
+    begin({kind="horizontal_jump",from=from,to=to,x=source_x,destination=destination,rise=-60})
+    world.character={x=source_x,y=y-60,on_ground=true};ctx.tick.time=0
+    assert(step(mover,ctx,world)=="running")
+    world.character={x=destination,y=y-10,on_ground=false};ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running", "airborne is not success")
+    world.character={x=landing,y=y,on_ground=true};ctx.tick.time=.5
+    assert(step(mover,ctx,world)=="done", "grounded on target despite steering point drift")
+end
 
 local wrong_landing_graph = {platforms={
     {left=0,right=20,segments={0,20,100,100}},
@@ -1093,7 +1125,11 @@ for _, sign in ipairs({1, -1}) do
 end
 -- GUI-observed 2482→2524 edge; the platform segment height is a flat test approximation.
 local instance_platforms = {}
+for i=1,10 do
+    instance_platforms[i] = {left=-1000,right=-900,segments={-1000,-900,1000+i,1000+i}}
+end
 instance_platforms[11] = {left=1208,right=2482,segments={1208,2482,211,211}}
+terrain.platform_at = platform_at
 mover=move.new({platforms=instance_platforms,ropes={{index=3,x=2524,y1=-54,y2=152}}})
 rope_reset({{kind="rope_grab",from=11,to=36,x=2482,destination=2524,rise=-62,grab_y=152,rope_index=3}})
 world.character={x=2482,y=211,on_ground=true}; game.character=nil
@@ -1114,6 +1150,7 @@ assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.ki
     and mover.last_failure.from==1 and mover.last_failure.x==0 and mover.last_failure.destination==42)
 
 -- 原地跳抓 → 爬到绳顶 → 方向跳落到目标平台。
+game.character = {physics = {velocity = {x = 0}}}
 mover = move.new(rope_graph)
 rope_reset({grab_edge, climb_up_edge, leave_edge})
 assert(step(mover, ctx, world) == "running" and direction == "up" and action == "jump"
@@ -1166,6 +1203,7 @@ local walkoff_graph = {
 mover = move.new(walkoff_graph)
 rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = 60,
     rope_index = 1, grab_y = 300}})
+world.character.x = 80
 assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
     and mover.phase == "walkoff", "a lower grab point is reached by walking off the platform edge")
 assert(rope_tick(0.1, 95, 200, false) == "running" and direction == "up" and action == nil
@@ -1179,7 +1217,7 @@ assert(rope_tick(0.25, 100, 235, false) == "done" and mover.on_rope == true
 -- 绳段进入脚下 20px：走到绳轴按上即可地面抓取，不提交跳跃。
 local ground_graph = {
     ropes = {{index = 1, x = 100, y1 = -100, y2 = 199, platforms = {}}},
-    platforms = {{left = 0, right = 90, segments = {0, 90, 200, 200}}},
+    platforms = {{left = 0, right = 120, segments = {0, 120, 200, 200}}},
 }
 mover = move.new(ground_graph)
 rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = -1,
@@ -1446,5 +1484,56 @@ for _, edge in ipairs({
     status, reason = step(mover, ctx, world)
     assert(status == "failed" and reason == "rope_mismatch" and direction == nil,
         "a rope-only edge without tracked attachment fails closed")
+end
+-- Captured training-map geometry: raised rope8 approaches and failed landings.
+do
+    local graph = assert(terrain.build(dofile("bot/test/fixtures/map_104040000.lua")))
+    terrain.platform_at = platform_at
+    assert(platform_at(graph, 1009, -687, 70) == 20)
+    assert(platform_at(graph, 958, -632, 70) == 19)
+    assert(platform_at(graph, 776, -565, 70) == 18)
+    local edge20 = {kind="rope_grab", from=20, to=71, x=1009, destination=958,
+        grab_y=-743, rise=-56, rope_index=8}
+    mover = move.new(graph); rope_reset({edge20})
+    game.character = nil
+    world.character = {x=1009, y=-687, on_ground=true}
+    assert(step(mover,ctx,world)=="running" and mover.rope_grab_start_phase=="rope_runup_prepare" and action==nil,
+        "P20 to rope8 requires a directional runup, not a ground grab")
+    move.stop(mover)
+
+    local edge19 = {kind="rope_grab", from=19, to=72, x=958, destination=958,
+        grab_y=-703, rise=-71, rope_index=8}
+    mover = move.new(graph); rope_reset({edge19})
+    world.character={x=975,y=-632,on_ground=true}
+    game.character={physics={velocity={x=-125}}}
+    assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
+        "brake before a 125px/s approach reaches the left edge")
+    world.character={x=953,y=-630,on_ground=false}; ctx.tick.time=0.1
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="rope_source_mismatch" and direction==nil and action==nil,
+        "falling off the source edge must not continue the old grab")
+    assert(mover.last_failure.from==19 and mover.last_failure.kind=="rope_grab")
+    mover = move.new(graph); rope_reset({edge19})
+    world.character = {x=958, y=-632, on_ground=true}
+    game.character = nil
+    assert(step(mover,ctx,world)=="running" and action==nil,
+        "unknown velocity must be sampled before an aligned jump")
+    assert(rope_tick(0.1,958,-632,true)=="running" and direction=="up" and action=="jump",
+        "an aligned stationary character jumps while holding Up")
+    assert(rope_tick(0.2,958,-620,false)=="running")
+    status,reason=rope_tick(0.4,776,-565,true)
+    assert(status=="failed" and direction==nil and action==nil,
+        "landing on P18 must fail and release inputs rather than retry P19's edge")
+    assert(mover.last_failure and mover.last_failure.landing_platform==18,
+        "the failed grab records the observed landing platform")
+
+    mover = move.new(graph); rope_reset({edge19})
+    game.character = nil
+    world.character = {x=958, y=-632, on_ground=true}
+    assert(step(mover,ctx,world)=="running" and action==nil)
+    assert(rope_tick(0.1,970,-632,true)=="running" and action==nil,
+        "moving on P19 is not stable enough to jump")
+    assert(direction ~= "right", "stabilization must not steer toward the P19 edge")
+    move.stop(mover)
 end
 print("move tests ok")

@@ -1,0 +1,139 @@
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import path from "node:path";
+import { repositoryRoot, signalProcessGroup } from "./processes";
+import type { ProcessStep } from "./workbenches";
+
+export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+
+export interface JobSnapshot {
+  id: string;
+  role: string;
+  label: string;
+  status: JobStatus;
+  output: string;
+  exitCode: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+interface JobStore {
+  jobs: Map<string, JobSnapshot>;
+  activeByRole: Map<string, string>;
+}
+
+const globalJobs = globalThis as typeof globalThis & { __beidouWorkbenchJobs?: JobStore };
+const store = (globalJobs.__beidouWorkbenchJobs ??= { jobs: new Map(), activeByRole: new Map() });
+const maximumJobOutput = 256 * 1024;
+
+function append(job: JobSnapshot, text: string): void {
+  job.output += text;
+  if (job.output.length > maximumJobOutput) {
+    job.output = `[较早输出已截断]\n${job.output.slice(-maximumJobOutput)}`;
+  }
+}
+
+function publicCommand(step: ProcessStep): string {
+  return `${path.basename(step.program)} ${step.display}`;
+}
+
+function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
+  return new Promise((resolve, reject) => {
+    append(job, `\n$ ${publicCommand(step)}\n`);
+    const child = spawn(step.program, step.arguments, {
+      cwd: repositoryRoot(),
+      env: process.env,
+      shell: false,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let timedOut = false;
+    let settled = false;
+    let killTimeout: ReturnType<typeof setTimeout> | null = null;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      signalProcessGroup(child, "SIGTERM");
+      killTimeout = setTimeout(() => signalProcessGroup(child, "SIGKILL"), 5_000);
+      killTimeout.unref();
+    }, step.timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => append(job, chunk.toString("utf8")));
+    child.stderr.on("data", (chunk: Buffer) => append(job, chunk.toString("utf8")));
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (killTimeout) clearTimeout(killTimeout);
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (killTimeout) clearTimeout(killTimeout);
+      if (timedOut) {
+        append(job, `\n命令等待超过 ${step.timeoutMs}ms，已请求停止。\n`);
+        resolve(124);
+        return;
+      }
+      resolve(code ?? (signal ? 128 : 1));
+    });
+  });
+}
+
+async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
+  job.status = "running";
+  job.startedAt = new Date().toISOString();
+  try {
+    for (const step of steps) {
+      const code = await runStep(job, step);
+      job.exitCode = code;
+      if (code !== 0) {
+        job.status = "failed";
+        return;
+      }
+    }
+    job.status = "succeeded";
+  } catch (error) {
+    append(job, `\n${error instanceof Error ? error.message : "后台作业失败。"}\n`);
+    job.exitCode = 1;
+    job.status = "failed";
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    store.activeByRole.delete(job.role);
+  }
+}
+
+export function startJob(role: string, label: string, steps: ProcessStep[]): JobSnapshot {
+  const active = store.activeByRole.get(role);
+  if (active) throw new Error(`该工作台已有运行中的 Web 作业：${active}`);
+  if (store.activeByRole.size >= 32) throw new Error("Web 控制台已有过多运行中的作业，请等待现有作业结束。");
+  const job: JobSnapshot = {
+    id: crypto.randomUUID(),
+    role,
+    label,
+    status: "queued",
+    output: "",
+    exitCode: null,
+    createdAt: new Date().toISOString(),
+    startedAt: null,
+    finishedAt: null,
+  };
+  store.jobs.set(job.id, job);
+  store.activeByRole.set(role, job.id);
+  while (store.jobs.size > 100) {
+    const completed = [...store.jobs].find(
+      ([id, candidate]) => id !== job.id && candidate.status !== "queued" && candidate.status !== "running",
+    )?.[0];
+    if (!completed) break;
+    store.jobs.delete(completed);
+  }
+  queueMicrotask(() => void runJob(job, steps));
+  return { ...job };
+}
+
+export function getJob(id: string): JobSnapshot | null {
+  const job = store.jobs.get(id);
+  return job ? { ...job } : null;
+}

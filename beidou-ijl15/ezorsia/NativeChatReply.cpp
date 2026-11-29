@@ -743,9 +743,10 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     if (verb == "帮助" || lowered == "help") {
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
-        reply("指令：#位置 #状态 #技能 #任务 #帮助 #跟随 #过来 #打猎 #停止");
-        reply("用法：#任务 [ID或名称]；#跟随 [玩家名] 省略跟随你；#过来 跨图召唤");
-        reply("组队频道同样可用；无需配置主人");
+        reply("指令：#位置 #状态 #技能 #任务 #帮助");
+        reply("指令：#频道 #补给 #跟随 #过来 #打猎 #停止");
+        reply("用法：#任务 [ID或名称]；#跟随 [玩家名] 省略跟随你");
+        reply("#过来 跨图召唤；组队频道同样可用；无需配置主人");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
@@ -834,6 +835,42 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         }
         if (stats.skillPoints > 0) reply("未使用技能点：" + std::to_string(stats.skillPoints));
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": skills");
+        return true;
+    }
+
+    if (verb == "补给" || lowered == "supply" || lowered == "restock") {
+        if (!WriteBotCommand("supply", senderUtf8)) {
+            reply("指令队列已满，稍后重试");
+            return true;
+        }
+        reply("收到补给指令");
+        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": supply");
+        return true;
+    }
+
+    if (verb == "频道" || lowered == "channel") {
+        const auto channel = static_cast<std::uint32_t>(std::strtoul(argument.c_str(), nullptr, 10));
+        if (channel == 0) {
+            reply("用法：#频道 数字（从 1 开始）");
+            return true;
+        }
+        std::uint32_t currentChannel = 0;
+        const auto stage = NativeObservation::Stage();
+        if (stage.Type() == MapleControl::Value::Kind::Object) {
+            const auto* current = Member(stage, "channel");
+            if (current != nullptr && current->Type() == MapleControl::Value::Kind::Number)
+                currentChannel = static_cast<std::uint32_t>(current->Number());
+        }
+        if (currentChannel == channel) {
+            reply("已经在频道 " + std::to_string(channel));
+            return true;
+        }
+        if (!NativeChatQueue::EnqueueChangeChannel(channel - 1)) {
+            reply("指令队列已满，稍后重试");
+            return true;
+        }
+        reply("正在切换到频道 " + std::to_string(channel));
+        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": change channel to " + std::to_string(channel));
         return true;
     }
 
