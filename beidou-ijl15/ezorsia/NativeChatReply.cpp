@@ -679,8 +679,8 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         }
         std::uint32_t currentChannel = 0;
         const auto stage = NativeObservation::Stage();
-        if (stage.status == "ok") {
-            const auto* current = Member(stage.data, "channel");
+        if (stage.Type() == MapleControl::Value::Kind::Object) {
+            const auto* current = Member(stage, "channel");
             if (current != nullptr && current->Type() == MapleControl::Value::Kind::Number)
                 currentChannel = static_cast<std::uint32_t>(current->Number());
         }
