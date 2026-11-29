@@ -70,6 +70,8 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual((role / "bot/state.json").read_text(), "state")
             self.assertTrue((role / "bot/queue/done").is_dir())
             self.assertTrue((role / "bot/queue/rejected").is_dir())
+            for status in ("ready", "pending", "done", "unknown"):
+                self.assertTrue((role / "bot/equipment-sales" / status).is_dir())
 
     def test_plan_generates_route_and_updates_plan(self):
         with tempfile.TemporaryDirectory() as temp:

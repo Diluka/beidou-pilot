@@ -10,6 +10,7 @@
 #include "NativeSkillUpFacts.h"
 #include "NativeSkillUpStage.h"
 #include "NativeShopAction.h"
+#include "NativeShopLifecycleProtocol.h"
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
@@ -93,6 +94,7 @@ bool nativeSkillUpActionInvoked = false;
 BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
 std::uint64_t nativeEquipSequence = 0;
 bool nativeEquipInvoked = false;
+bool nativeShopLaneBusy = false;
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput.action};
 bool scriptCommand = false;
 bool stopCommand = false;
@@ -270,8 +272,21 @@ struct NativeShopPacket {
 
 using NativeShopSend = void(__fastcall*)(void*, void*, NativeShopPacket*);
 using NativeShopBuildSellItems = void(__thiscall*)(void*, int, void*);
+using NativeShopButton = void(__thiscall*)(void*, int);
+
+struct NativeNpcReference {
+    std::uint32_t owner = 0;
+    std::uint32_t npc = 0;
+};
+
+static_assert(sizeof(NativeNpcReference) == 8, "V17 ZRef<CNpc> must be passed as two x86 words");
+using NativeNpcAddRef = void(__thiscall*)(NativeNpcReference*);
+using NativeNpcTalk = void(__thiscall*)(void*, NativeNpcReference);
 const auto nativeShopSend = reinterpret_cast<NativeShopSend>(0x0049637B);
 const auto nativeShopBuildSellItems = reinterpret_cast<NativeShopBuildSellItems>(0x007543F5);
+const auto nativeShopButton = reinterpret_cast<NativeShopButton>(0x00754087);
+const auto nativeNpcAddRef = reinterpret_cast<NativeNpcAddRef>(0x006D9BAD);
+const auto nativeNpcTalk = reinterpret_cast<NativeNpcTalk>(0x0095FE9E);
 
 const char* NativeEquipFingerprintMismatch() {
     const std::array<unsigned char, 18> callSite{
@@ -307,6 +322,72 @@ const char* NativeShopFingerprintMismatch() {
     if (!ReadAt(0x007543F5, actual)) return "shop_sell_builder_fingerprint_unavailable";
     if (actual != build) return "shop_sell_builder_fingerprint_changed";
     return nullptr;
+}
+
+bool NativeShopEquipmentGuardMatches(const BeiDouBridge::NativeShopAction::Request& request, std::uint32_t character,
+                                     const char*& reason) {
+    using namespace BeiDouBridge::NativeShopAction;
+    const auto capture = [character](std::int32_t slot, std::uint32_t& itemId, std::string& fingerprint) {
+        std::uint32_t pointerAddress = 0;
+        if (slot > 0) {
+            std::uint32_t array = 0;
+            std::uint32_t count = 0;
+            if (!ReadAt(character + 0x44B, array) || array == 0 || !ReadAt(array - 4, count) || count == 0
+                || count > 257 || static_cast<std::uint32_t>(slot) >= count)
+                return false;
+            pointerAddress = array + static_cast<std::uint32_t>(slot) * 8 + 4;
+        } else {
+            if (slot < -51) return false;
+            pointerAddress = character + 0xEB + static_cast<std::uint32_t>(-slot) * 8;
+        }
+        std::uint32_t object = 0;
+        std::uint32_t table = 0;
+        if (!ReadAt(pointerAddress, object) || object == 0 || !ReadAt(object, table)
+            || table != BeiDouBridge::NativeEquipment::Vtable)
+            return false;
+        try {
+            itemId = NativeObservation::SecureValue(object + 0x0C);
+        } catch (const NativeObservation::ReadError&) {
+            return false;
+        }
+        if (itemId == 0) return false;
+        BeiDouBridge::NativeEquipment::Instance instance;
+        const auto read = [](std::uintptr_t address, void* output, std::size_t size) {
+            SIZE_T copied = 0;
+            return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), output, size, &copied)
+                   && copied == size;
+        };
+        if (!BeiDouBridge::NativeEquipment::Capture(object, itemId, read, instance)) return false;
+        std::uint32_t verifyObject = 0;
+        std::uint32_t verifyTable = 0;
+        std::uint32_t verifyItem = 0;
+        if (!ReadAt(pointerAddress, verifyObject) || verifyObject != object || !ReadAt(object, verifyTable)
+            || verifyTable != table)
+            return false;
+        try {
+            verifyItem = NativeObservation::SecureValue(object + 0x0C);
+        } catch (const NativeObservation::ReadError&) {
+            return false;
+        }
+        if (verifyItem != itemId) return false;
+        fingerprint = BeiDouBridge::NativeEquipment::Fingerprint(instance);
+        return true;
+    };
+    switch (MatchEquipmentGuard(request, capture)) {
+    case EquipmentGuardResult::Match:
+        return true;
+    case EquipmentGuardResult::Invalid:
+        reason = "shop_sale_guard_invalid";
+        return false;
+    case EquipmentGuardResult::SubjectChanged:
+        reason = "shop_sell_subject_changed";
+        return false;
+    case EquipmentGuardResult::DominatorChanged:
+        reason = "shop_sell_dominator_changed";
+        return false;
+    }
+    reason = "shop_sale_guard_invalid";
+    return false;
 }
 
 bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& request, const char*& reason,
@@ -1064,6 +1145,288 @@ MapleControl::State CaptureState(NativeContext& native) {
     // The ordinary bullet display list is not a proved complete Projectile
     // motion collection. Leave projectilesKnown/Complete unknown, not empty.
     return state;
+}
+
+struct NativeShopLifecycleAdmission {
+    BeiDouBridge::NativeShopLifecycle::Request request;
+    NativeNpcReference npc;
+    BeiDouBridge::NativeShopLifecycle::NpcIdentity npcIdentity;
+    std::uint32_t npcNode = 0;
+    std::uint32_t user = 0;
+    std::uint32_t shop = 0;
+};
+
+bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
+    if (tickRuntime.Running() || tickInput.HasIntent() || tickInput.movement.Active()
+        || state.actionIdle != MapleControl::Fact::True)
+        return false;
+    for (unsigned int key = 0; key < 256; ++key)
+        if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
+    return true;
+}
+
+bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request& request,
+                                NativeShopLifecycleAdmission& admission, const char*& reason) {
+    std::array<std::uint32_t, 3> membership{};
+    if (!ReadAt(0x00BF1650, membership) || membership[0] > 256) {
+        reason = "shop_lifecycle_windows_unavailable";
+        return false;
+    }
+    auto node = membership[1];
+    std::set<std::uint32_t> visited;
+    std::uint32_t shops = 0;
+    std::uint32_t talks = 0;
+    std::uint32_t shop = 0;
+    for (std::uint32_t index = 0; index < membership[0]; ++index) {
+        if (node == 0 || !visited.insert(node).second) {
+            reason = "shop_lifecycle_windows_changed";
+            return false;
+        }
+        std::uint32_t address = 0;
+        std::uint32_t table = 0;
+        std::uint32_t next = 0;
+        if (!ReadAt(node, address) || address == 0 || !ReadAt(address, table) || !ReadAt(node - 12, next)) {
+            reason = "shop_lifecycle_windows_unavailable";
+            return false;
+        }
+        if (table == 0x00AFE110) {
+            ++shops;
+            shop = address;
+        } else if (table == 0x00B3E100) {
+            ++talks;
+            std::uint32_t dialogType = 0;
+            if (!ReadAt(address + 0x7C, dialogType)) {
+                reason = "shop_lifecycle_dialog_unavailable";
+                return false;
+            }
+            if (dialogType == 2) {
+                reason = "shop_quantity_dialog_open";
+                return false;
+            }
+        }
+        node = next == 0 ? 0 : next + 16;
+    }
+    std::array<std::uint32_t, 3> after{};
+    if (node != 0 || !ReadAt(0x00BF1650, after) || after != membership) {
+        reason = "shop_lifecycle_windows_changed";
+        return false;
+    }
+    if (request.action == BeiDouBridge::NativeShopLifecycle::Action::Open) {
+        if (shops != 0 || talks != 0) {
+            reason = "shop_lifecycle_blocked_by_window";
+            return false;
+        }
+        return true;
+    }
+    if (shops != 1 || talks != 0 || shop != request.window) {
+        reason = "shop_close_window_changed";
+        return false;
+    }
+    std::uint32_t table = 0;
+    std::uint32_t tokenA = 0;
+    std::uint32_t tokenB = 0;
+    std::uint32_t npc = 0;
+    std::uint32_t busy = 0;
+    if (!ReadAt(shop, table) || table != 0x00AFE110 || !ReadAt(shop + 0x18, tokenA) || tokenA != request.windowTokenA
+        || !ReadAt(shop + 0x5C, tokenB) || tokenB != request.windowTokenB || !ReadAt(shop + 0xBC, npc)
+        || npc != request.shopNpc || !ReadAt(shop + 0xFC, busy) || busy != 0) {
+        reason = "shop_close_state_changed";
+        return false;
+    }
+    admission.shop = shop;
+    return true;
+}
+
+bool NativeShopLifecycleNpc(const BeiDouBridge::NativeShopLifecycle::Request& request, const MapleControl::State& state,
+                            NativeShopLifecycleAdmission& admission, const char*& reason) {
+    std::uint32_t pool = 0;
+    std::uint32_t table = 0;
+    std::array<std::uint32_t, 3> membership{};
+    if (!ReadAt(0x00BED780, pool) || pool == 0 || !ReadAt(pool, table) || table != 0x00AFC9F8
+        || !ReadAt(pool + 0x24, membership) || membership[0] > 512) {
+        reason = "shop_open_npc_pool_unavailable";
+        return false;
+    }
+    auto node = membership[1];
+    std::set<std::uint32_t> visited;
+    std::uint32_t matches = 0;
+    std::array<std::int32_t, 2> coordinates{};
+    NativeNpcReference reference;
+    BeiDouBridge::NativeShopLifecycle::NpcIdentity identity;
+    std::uint32_t matchedNode = 0;
+    for (std::uint32_t index = 0; index < membership[0]; ++index) {
+        if (node == 0 || !visited.insert(node).second) {
+            reason = "shop_open_npc_pool_changed";
+            return false;
+        }
+        // The pool node stores the 8-byte ZRef<CNpc> at +0x0C; its second word
+        // is the same CNpc pointer observed by ObserveWorld at node +0x10.
+        NativeNpcReference candidate;
+        std::array<std::uint32_t, 3> tables{};
+        std::uint32_t definition = 0;
+        std::uint32_t object = 0;
+        std::uint32_t templateId = 0;
+        std::uint32_t next = 0;
+        if (!ReadAt(node + 0x0C, candidate) || candidate.npc == 0 || !ReadAt(candidate.npc, tables)
+            || tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
+            || !ReadAt(candidate.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, templateId)
+            || !ReadAt(candidate.npc + 0xA4, object) || !ReadAt(node + 4, next)) {
+            reason = "shop_open_npc_unavailable";
+            return false;
+        }
+        if (object == request.npcObject && templateId == request.npcTemplate) {
+            if (!ReadAt(candidate.npc + 0x150, coordinates)) {
+                reason = "shop_open_npc_unavailable";
+                return false;
+            }
+            reference = candidate;
+            identity = {candidate.owner, candidate.npc, tables, object, templateId, coordinates};
+            matchedNode = node;
+            ++matches;
+        }
+        node = next;
+    }
+    std::uint32_t afterPool = 0;
+    std::array<std::uint32_t, 3> after{};
+    if (node != 0 || !ReadAt(0x00BED780, afterPool) || afterPool != pool || !ReadAt(pool + 0x24, after)
+        || after != membership) {
+        reason = "shop_open_npc_pool_changed";
+        return false;
+    }
+    if (matches != 1) {
+        reason = "shop_open_npc_changed";
+        return false;
+    }
+    const auto dx = static_cast<double>(coordinates[0]) - state.x;
+    const auto dy = static_cast<double>(coordinates[1]) - state.y;
+    const auto maximum = BeiDouBridge::NativeShopLifecycle::NativeMaximumOpenDistance;
+    if (dx * dx + dy * dy > static_cast<double>(maximum) * maximum) {
+        reason = "shop_open_npc_out_of_range";
+        return false;
+    }
+    admission.npc = reference;
+    admission.npcIdentity = identity;
+    admission.npcNode = matchedNode;
+    return true;
+}
+
+bool NativeShopLifecycleNpcStillMatches(const NativeShopLifecycleAdmission& admission) {
+    using namespace BeiDouBridge::NativeShopLifecycle;
+    if (admission.npcNode == 0 || admission.npc.npc == 0) return false;
+    NativeNpcReference reference;
+    NpcIdentity current;
+    std::uint32_t definition = 0;
+    if (!ReadAt(admission.npcNode + 0x0C, reference) || reference.npc == 0 || !ReadAt(reference.npc, current.tables)
+        || current.tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
+        || !ReadAt(reference.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, current.npcTemplate)
+        || !ReadAt(reference.npc + 0xA4, current.object) || !ReadAt(reference.npc + 0x150, current.coordinates))
+        return false;
+    current.owner = reference.owner;
+    current.npc = reference.npc;
+    return SameNpcIdentity(admission.npcIdentity, current);
+}
+
+bool ValidateNativeShopLifecycle(const BeiDouBridge::NativeShopLifecycle::Request& request,
+                                 NativeShopLifecycleAdmission& admission, const char*& reason) {
+    using namespace BeiDouBridge::NativeShopLifecycle;
+    if (Expired(request, UnixMilliseconds())) {
+        reason = "shop_lifecycle_expired";
+        return false;
+    }
+    const auto executable = NativeAutoApExecutableMatches();
+    if (executable != NativeAutoApHash::Match) {
+        reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed" : "shop_executable_unavailable";
+        return false;
+    }
+    NativeContext native;
+    const auto state = CaptureState(native);
+    if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+        || state.character.id != request.character || request.scene != sceneGeneration
+        || !NativeShopLifecycleInputIdle(state)) {
+        reason = "shop_lifecycle_state_changed";
+        return false;
+    }
+    admission.request = request;
+    admission.user = native.user;
+    if (!NativeShopLifecycleWindows(request, admission, reason)) return false;
+    if (request.action == Action::Close) return true;
+    if (!state.positionKnown || native.user == 0) {
+        reason = "shop_open_player_unavailable";
+        return false;
+    }
+    std::uint32_t talking = 0;
+    if (!ReadAt(native.user + 0x3134, talking) || talking != 0) {
+        reason = "shop_open_dialog_state_changed";
+        return false;
+    }
+    return NativeShopLifecycleNpc(request, state, admission, reason);
+}
+
+bool InvokeNativeShopLifecycle(const NativeShopLifecycleAdmission& admission, const char*& reason) {
+    using namespace BeiDouBridge::NativeShopLifecycle;
+    if (admission.request.action == Action::Close) {
+        nativeShopLaneBusy = true;
+        nativeShopButton(reinterpret_cast<void*>(admission.shop), 2);
+        nativeShopLaneBusy = false;
+        reason = "shop_close_called";
+        return true;
+    }
+    if (admission.user == 0 || admission.npc.npc == 0) {
+        reason = "shop_open_call_unavailable";
+        return false;
+    }
+    if (!NativeShopLifecycleNpcStillMatches(admission)) {
+        reason = "shop_open_npc_changed";
+        return false;
+    }
+    nativeShopLaneBusy = true;
+    InvokeNpcTalk(
+        reinterpret_cast<void*>(admission.user), admission.npc,
+        [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
+        [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
+    nativeShopLaneBusy = false;
+    reason = "shop_open_called";
+    return true;
+}
+
+bool TickNativeShopLifecycle() {
+    using namespace BeiDouBridge::NativeShopLifecycle;
+    const std::string path = directory + "\\shop-lifecycle-action.txt";
+    const std::string claimed = directory + "\\shop-lifecycle-action-claimed.txt";
+    if (!MoveFileExA(path.c_str(), claimed.c_str(), MOVEFILE_WRITE_THROUGH)) return false;
+    HANDLE file = CreateFileA(claimed.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return true;
+    std::array<char, 4097> bytes{};
+    DWORD size = 0;
+    const bool complete = ReadFile(file, bytes.data(), 4096, &size, nullptr) && size < 4096;
+    const bool closed = CloseHandle(file) != FALSE;
+    if (!complete || !closed) return true;
+    Request request;
+    if (!Parse(std::string(bytes.data(), size), request) || request.instance != instanceId || request.run != runId)
+        return true;
+    const char* reason = "shop_lifecycle_rejected";
+    NativeShopLifecycleAdmission admission;
+    Result result;
+    if (!ValidateNativeShopLifecycle(request, admission, reason))
+        result = {false, reason};
+    else {
+        static RequestGuard guard;
+        result = DispatchOnce(guard, request, [&](const Request&, const char*& dispatchReason) {
+            return InvokeNativeShopLifecycle(admission, dispatchReason);
+        });
+    }
+    const auto encoded = EncodeResult(request, result);
+    const auto prefix = directory + "\\shop-lifecycle-result-" + request.requestId;
+    file = CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                       nullptr);
+    if (file == INVALID_HANDLE_VALUE) return true;
+    DWORD written = 0;
+    const bool ok = WriteFile(file, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
+                    && written == encoded.size();
+    const bool resultClosed = CloseHandle(file) != FALSE;
+    if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+    return true;
 }
 
 unsigned int __fastcall KeyPressedHook(InputSystem* input, void*, int key) {
@@ -2361,40 +2724,48 @@ void Tick() {
     }
     NativeObservation::Tick(directory, instanceId, runId, sceneGeneration, sequence, sceneDataRoot);
     BeiDouBridge::LoginAction::Tick(directory, instanceId, runId);
-    BeiDouBridge::NativeShopAction::Tick(
-        directory, instanceId, runId,
-        [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {
-            using namespace BeiDouBridge::NativeShopAction;
-            if (Expired(request, UnixMilliseconds())) {
-                reason = "shop_action_expired";
-                return false;
-            }
-            if (tickRuntime.Running() || tickInput.HasIntent() || request.scene != sceneGeneration) {
-                reason = "shop_action_busy_or_scene_changed";
-                return false;
-            }
-            const auto executable = NativeAutoApExecutableMatches();
-            if (executable != NativeAutoApHash::Match) {
-                reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed"
-                                                                  : "shop_executable_unavailable";
-                return false;
-            }
-            if (const auto mismatch = NativeShopFingerprintMismatch()) {
-                reason = mismatch;
-                return false;
-            }
-            NativeContext native;
-            const auto state = CaptureState(native);
-            if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
-                || state.character.id != request.character || request.scene != sceneGeneration || tickRuntime.Running()
-                || tickInput.HasIntent()) {
-                reason = "shop_action_state_changed";
-                return false;
-            }
-            std::uint32_t restoreSellTab = UINT32_MAX;
-            if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab)) return false;
-            return SendNativeShop(request, reason, restoreSellTab);
-        });
+    if (!nativeShopLaneBusy) {
+        const bool shopLifecycleClaimed = TickNativeShopLifecycle();
+        if (!shopLifecycleClaimed)
+            BeiDouBridge::NativeShopAction::Tick(
+                directory, instanceId, runId,
+                [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {
+                    using namespace BeiDouBridge::NativeShopAction;
+                    if (Expired(request, UnixMilliseconds())) {
+                        reason = "shop_action_expired";
+                        return false;
+                    }
+                    if (tickRuntime.Running() || tickInput.HasIntent() || request.scene != sceneGeneration) {
+                        reason = "shop_action_busy_or_scene_changed";
+                        return false;
+                    }
+                    const auto executable = NativeAutoApExecutableMatches();
+                    if (executable != NativeAutoApHash::Match) {
+                        reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed"
+                                                                          : "shop_executable_unavailable";
+                        return false;
+                    }
+                    if (const auto mismatch = NativeShopFingerprintMismatch()) {
+                        reason = mismatch;
+                        return false;
+                    }
+                    NativeContext native;
+                    const auto state = CaptureState(native);
+                    if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+                        || state.character.id != request.character || request.scene != sceneGeneration
+                        || tickRuntime.Running() || tickInput.HasIntent()) {
+                        reason = "shop_action_state_changed";
+                        return false;
+                    }
+                    if (!NativeShopEquipmentGuardMatches(request, native.stats, reason)) return false;
+                    std::uint32_t restoreSellTab = UINT32_MAX;
+                    if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab)) return false;
+                    nativeShopLaneBusy = true;
+                    const bool sent = SendNativeShop(request, reason, restoreSellTab);
+                    nativeShopLaneBusy = false;
+                    return sent;
+                });
+    }
     BeiDouBridge::NativeSkillUp::Tick(directory, instanceId, runId,
                                       [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {
                                           return DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason);

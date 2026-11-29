@@ -35,7 +35,14 @@ class CatalogResourceContract(unittest.TestCase):
             self.data / "String/Consume.img",
             {"2000000": {"name": "红色药水"}, "2030004": {"name": "射手村回城卷"}},
         )
-        write_img(self.data / "String/Eqp.img", {"1322005": {"name": "木棍"}})
+        write_img(
+            self.data / "String/Eqp.img",
+            {
+                "1322005": {"name": "木棍"},
+                "1322006": {"name": "缺少升级槽的武器"},
+                "1322007": {"name": "缺少攻速的武器"},
+            },
+        )
         write_img(
             self.data / "Map002/Map/Map0/000050000.img",
             {
@@ -59,7 +66,15 @@ class CatalogResourceContract(unittest.TestCase):
         )
         write_img(
             self.data / "Character/Weapon/01322005.img",
-            {"info": {"reqLevel": 0, "reqSTR": 0, "attackSpeed": 5, "price": 50}},
+            {"info": {"reqLevel": 0, "reqSTR": 0, "attackSpeed": 5, "tuc": 7, "incPAD": 12, "price": 50}},
+        )
+        write_img(
+            self.data / "Character/Weapon/01322006.img",
+            {"info": {"reqLevel": 0, "attackSpeed": 5, "price": 50}},
+        )
+        write_img(
+            self.data / "Character/Weapon/01322007.img",
+            {"info": {"reqLevel": 0, "tuc": 7, "price": 50}},
         )
         write_img(self.data / "Mob/0100100.img", {"info": {"level": 1, "maxHP": 8, "exp": 3}})
         write_img(
@@ -118,6 +133,17 @@ class CatalogResourceContract(unittest.TestCase):
             (return_scroll["name"], return_scroll["spec"], return_scroll["price"]),
         )
         self.assertEqual(("木棍", {"reqLevel": 0, "reqSTR": 0}), (weapon["name"], weapon["requirements"]))
+        self.assertEqual(-11, weapon["equipment"]["destination_slot"])
+        self.assertEqual(132, weapon["equipment"]["weapon_category"])
+        self.assertEqual(7, weapon["equipment"]["remaining_upgrade_slots"])
+        self.assertEqual(5, weapon["equipment"]["attack_speed"])
+        self.assertEqual("150842304000000000", weapon["equipment"]["expiration"])
+        self.assertEqual(12, weapon["equipment"]["stats"]["weapon_attack"])
+        self.assertTrue(weapon["equipment"]["facts_complete"])
+        incomplete = catalog.item(1322006)["equipment"]
+        self.assertFalse(incomplete["facts_complete"])
+        self.assertIsNone(incomplete["remaining_upgrade_slots"])
+        self.assertFalse(catalog.item(1322007)["equipment"]["facts_complete"])
 
         item_tree, _ = ImgDirectory(self.data / "Item").read_tree(("Consume", "0200.img"))
         info = item_tree.find("./imgdir[@name='02000000']/imgdir[@name='info']")
