@@ -178,18 +178,18 @@ _, slow_count = files[root .. "/events.jsonl"]:gsub('"type":"tick/slow"', "")
 assert(slow_count == 2, "a new candidate is recorded after the rate limit")
 os.time = saved_time
 
-files["/work/bot/config.conf"] = "owner_name=Owner\nowner_character_id=12\nfollow_distance=99\n"
+files["/work/bot/config.conf"] = "follow_distance=99\n"
 files["/work/bot/checkpoint.conf"] = "mode=hunt\ntarget=12\nmap_id=7\n"
 local state = state_module.new()
 assert(state.mode == "recover" and state.config.follow_distance == 99)
 assert(state.checkpoint.mode == "hunt" and state.last_error == nil)
 files["/work/bot/checkpoint.conf"] = nil
 assert(state_module.new().last_error == "checkpoint_invalid_or_missing")
-assert(state_module.apply(state, {kind = "follow"}))
+assert(state_module.apply(state, {kind = "follow", target = "12"}))
 assert(state.mode == "follow" and state.target == "12")
 assert(state_module.apply(state, {kind = "status"}) and state.mode == "follow")
 assert(state_module.apply(state, {kind = "hunt"}) and state.mode == "hunt" and state.target == nil)
-assert(state_module.apply(state, {kind = "follow"}) and state.mode == "follow" and state.target == "12")
+assert(state_module.apply(state, {kind = "follow", target = "12"}) and state.mode == "follow" and state.target == "12")
 local stopped = 0
 state.player = {stop = function() stopped = stopped + 1; return true end}
 assert(state_module.apply(state, {kind = "stay"}) and state.mode == "idle" and stopped == 1)
@@ -197,7 +197,7 @@ assert(state_module.apply(state, {kind = "stop"}) and state.mode == "idle" and s
 assert(not state_module.transition(state, "invalid", "test"))
 assert(state_module.transition(state, "dead", "test") and state.mode == "dead")
 
-files[root .. "/config.conf"] = "owner_name=Owner\nowner_character_id=12\n"
+files[root .. "/config.conf"] = "follow_distance=99\n"
 local world = world_module.observe({
     tick = {time = 1}, state = {bot_root = root, bot = {target = "Other"}},
     game = {
@@ -268,7 +268,7 @@ local fake_modules = {
         new = function() error("unexpected state initialization") end,
         apply = function(state, command)
             if command.kind == "follow" then
-                state.mode, state.target = "follow", command.target or state.owner_target
+                state.mode, state.target = "follow", command.target
             elseif command.kind == "hunt" then
                 state.mode, state.target = "hunt", nil
             else
@@ -282,7 +282,7 @@ local fake_modules = {
         end,
     },
     ["lib.world"] = {observe = function() calls[#calls + 1] = "observe"; return {
-        ready = true, scene_generation = scene_generation, character = {x = 1, y = 2, hp = 50},
+        ready = true, scene_generation = scene_generation, character = {x = 1, y = 2, hp = 50, on_ground = true},
     } end},
     ["lib.terrain"] = {
         build = function() calls[#calls + 1] = "build"; return {} end,

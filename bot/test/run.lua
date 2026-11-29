@@ -269,8 +269,6 @@ end
 
 local defaults = require("defaults")
 local expected_defaults = {
-    owner_name = "",
-    owner_character_id = 0,
     attack_skill_id = 0,
     hp_item = 0,
     mp_item = 0,
@@ -312,12 +310,16 @@ dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_follow.lua")
+dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_loot.lua")
 dofile("bot/test/test_combat.lua")
 dofile("bot/test/test_hunt.lua")
 dofile("bot/test/test_travel.lua")
+dofile("bot/test/test_shortcut.lua")
 dofile("bot/test/test_map_binding.lua")
+dofile("bot/test/test_supply_guard.lua")
 dofile("bot/test/test_supply_stop.lua")
+dofile("bot/test/test_shop_approach.lua")
 dofile("bot/test/test_memory.lua")
 dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")

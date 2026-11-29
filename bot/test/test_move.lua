@@ -593,13 +593,15 @@ terrain.platform_at = function(_, _, y) return y < -5 and 2 or 1 end
 game.player.move = function(value) direction = value; return true end
 game.player.jump = function() action = "jump"; return true end
 game.player.skill = function() action = nil; return true end
-local function runup(sign, distance)
+local function runup(sign, distance, max_speed)
+    game.character = max_speed and {movement={max_speed=max_speed}} or nil
     local extent = distance + 8
     mover = move.new({platforms={{left=sign == 1 and -extent or -100,
         right=sign == 1 and 100 or extent, segments={-100,100,0,0}}}})
     begin({kind="jumpup",from=1,to=2,x=0,destination=sign*40})
     action, direction = nil, nil
     assert(step(mover,ctx,world)=="running" and action==nil)
+    assert(mover.runup_target == -sign*distance, "select the longest safe runup candidate")
     assert(step(mover,ctx,world)=="running" and direction==(sign==1 and "left" or "right") and action==nil)
     world.character.x=-sign*distance; ctx.tick.time=0.5
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
@@ -608,9 +610,10 @@ local function runup(sign, distance)
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
     ctx.tick.time=0.52
     assert(step(mover,ctx,world)=="running" and direction==(sign==1 and "right" or "left") and action==nil)
+    game.character.physics.velocity = nil -- exercise the sampled-position fallback
 end
 for _, sign in ipairs({1,-1}) do
-    for _, distance in ipairs({32,20,12}) do
+    for _, distance in ipairs({100,80,32,20,12}) do
         runup(sign,distance)
         -- A large displacement outside the launch window is insufficient.
         if distance == 32 then
@@ -634,6 +637,49 @@ assert(step(mover,ctx,world)=="running" and action==nil)
 world.character.x=-7; ctx.tick.time=1.125
 assert(step(mover,ctx,world)=="running" and action=="jump")
 move.stop(mover)
+-- With a known maximum speed, reaching the old 40px/s threshold is not enough.
+runup(1,20,125)
+world.character.x=-8; ctx.tick.time=0.72 -- 60px/s, below 80% of 125
+assert(step(mover,ctx,world)=="running" and action==nil,
+    "do not launch below 80% of the known maximum speed")
+world.character.x=-2; ctx.tick.time=0.77 -- 120px/s
+assert(step(mover,ctx,world)=="running" and action=="jump",
+    "launch once the measured speed exceeds 80% of maximum")
+move.stop(mover)
+-- A slow short runup must fail with a useful diagnostic after both attempts.
+runup(1,12,125)
+game.character.movement = {max_speed=125}
+for attempt=1,2 do
+    world.character.x=-8; ctx.tick.time=ctx.tick.time+0.2
+    assert(step(mover,ctx,world)=="running" and action==nil)
+    world.character.x=13; ctx.tick.time=ctx.tick.time+0.5
+    status,reason=step(mover,ctx,world)
+    if attempt==1 then
+        assert(status=="running" and action==nil)
+        world.character.x=0; ctx.tick.time=ctx.tick.time+0.01
+        assert(step(mover,ctx,world)=="running")
+        world.character.x=-12; ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=ctx.tick.time+0.01
+        assert(step(mover,ctx,world)=="running")
+    end
+end
+assert(status=="failed" and reason=="runup_unavailable" and action==nil
+    and mover.last_failure.detail=="launch_overshoot" and mover.last_failure.attempts==2,
+    "insufficient speed must never jump and the final failure identifies the overshoot")
+-- A long runup at low max_speed needs more than the old fixed 1.5 seconds.
+runup(1,100,40)
+for i=1,8 do
+    world.character.x=-100+i*10; ctx.tick.time=0.52+i*0.3
+    assert(step(mover,ctx,world)=="running" and action==nil and mover.retries==0,
+        "distance-scaled runup timeout must allow a slow long approach")
+end
+world.character.x=-8; ctx.tick.time=3.22
+assert(step(mover,ctx,world)=="running" and action=="jump",
+    "a long runup can launch after the former fixed timeout")
+move.stop(mover)
 -- A path may be planned while descending inside platform_at's tolerance.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
 begin({kind="jumpup",from=1,to=2,x=0,destination=40})
@@ -644,11 +690,11 @@ assert(step(mover,ctx,world)=="running" and mover.phase=="prepare_runup" and dir
     "airborne start must wait instead of failing")
 ctx.tick.time=0.1; world.character.y=0; world.character.on_ground=true
 assert(step(mover,ctx,world)=="running" and mover.phase=="to_runup_start")
-assert(step(mover,ctx,world)=="running" and direction=="right")
-world.character.x=-32; ctx.tick.time=0.2
+assert(step(mover,ctx,world)=="running" and direction=="left")
+world.character.x=-80; ctx.tick.time=0.2
 assert(step(mover,ctx,world)=="running" and mover.phase=="runup_settle")
 ctx.tick.time=0.23; assert(step(mover,ctx,world)=="running" and mover.phase=="runup")
-ctx.tick.time=0.3; world.character.x=-8
+ctx.tick.time=0.3; world.character.x=-8; game.character.physics.velocity.x=125
 assert(step(mover,ctx,world)=="running" and action=="jump", "runup launches after landing")
 move.stop(mover)
 -- An actor that never lands remains bounded by the existing edge deadline.
@@ -669,16 +715,16 @@ assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.ph
     "runup failure identifies the exact branch without changing its public reason")
 -- A stalled approach times out, retries, and can subsequently succeed.
 runup(1,32)
-ctx.tick.time=2.1
+ctx.tick.time=3.2
 assert(step(mover,ctx,world)=="running" and action==nil)
 assert(step(mover,ctx,world)=="running")
-world.character.x=-32; ctx.tick.time=2.2
+world.character.x=-32; ctx.tick.time=3.3
 assert(step(mover,ctx,world)=="running" and direction==nil)
-ctx.tick.time=2.3
+game.character.physics.velocity={x=0}; ctx.tick.time=3.4
 assert(step(mover,ctx,world)=="running" and direction==nil)
-world.character.x=-8; ctx.tick.time=2.4
+world.character.x=-8; game.character.physics.velocity.x=100; ctx.tick.time=3.5
 assert(step(mover,ctx,world)=="running" and action=="jump")
-world.character.on_ground=false; world.character.y=-11; ctx.tick.time=2.5
+world.character.on_ground=false; world.character.y=-11; ctx.tick.time=3.6
 step(mover,ctx,world)
 world.character.on_ground=true; world.character.y=0
 status,reason=step(mover,ctx,world)
@@ -691,7 +737,7 @@ world.character.x = 3398
 game.character = {physics={x=3398,velocity={x=0}}}
 action, direction = nil, nil
 assert(step(mover,ctx,world)=="running" and action==nil)
-for i, x in ipairs({3298,2798,2298,1798,1298,1000}) do
+for i, x in ipairs({3298,2798,2298,1798,1298,1100}) do
     ctx.tick.time = i
     world.character.x = x
     game.character.physics.x = x
@@ -700,7 +746,7 @@ for i, x in ipairs({3298,2798,2298,1798,1298,1000}) do
     assert(status=="running" and direction=="left" and action==nil and mover.retries==0,
         "far approach must walk left without failing, jumping or retrying")
 end
-world.character.x = 976; game.character.physics.x = 976; ctx.tick.time = 6.25
+world.character.x = 1044; game.character.physics.x = 1044; ctx.tick.time = 6.25
 status, reason = step(mover,ctx,world)
 assert(status=="running" and direction==nil and action==nil and mover.retries==0,
     "stop at the safe run-up point before settling")
@@ -712,7 +758,7 @@ ctx.tick.time = 6.45
 status, reason = step(mover,ctx,world)
 assert(status=="running" and direction=="left" and action==nil and mover.retries==0,
     "run up left after settling")
-world.character.x = 952; game.character.physics.x = 952; ctx.tick.time = 6.65
+world.character.x = 952; game.character.physics.x = 952; game.character.physics.velocity.x = -100; ctx.tick.time = 6.65
 assert(step(mover,ctx,world)=="running" and direction=="left" and action=="jump" and mover.retries==0,
     "jump left inside the launch window")
 world.character.on_ground=false; world.character.y=-11; ctx.tick.time=6.75
@@ -732,19 +778,92 @@ action, direction = nil, nil
 assert(step(mover,ctx,world)=="running" and action==nil and mover.retries==0)
 assert(step(mover,ctx,world)=="running" and direction=="right" and action==nil and mover.retries==0,
     "move inward from the source platform edge")
-world.character.x=3496; ctx.tick.time=0.4
+world.character.x=3564; ctx.tick.time=0.4
 assert(step(mover,ctx,world)=="running" and direction==nil and action==nil and mover.retries==0)
 ctx.tick.time=0.5
 assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
 ctx.tick.time=0.6
 assert(step(mover,ctx,world)=="running" and direction=="left" and action==nil)
-world.character.x=3472; ctx.tick.time=0.8
+world.character.x=3472; game.character.physics.velocity.x=-100; ctx.tick.time=0.8
 assert(step(mover,ctx,world)=="running" and direction=="left" and action=="jump" and mover.retries==0)
 world.character.on_ground=false; world.character.y=380; ctx.tick.time=0.9
 assert(step(mover,ctx,world)=="running")
 world.character.on_ground=true; world.character.x=3448; world.character.y=334
 assert(step(mover,ctx,world)=="done" and direction==nil and mover.retries==0)
 terrain.platform_at = platform_at
+-- Adjacent 60px ledges require a modeled early launch, in both directions.
+for _, sign in ipairs({1, -1}) do
+    local function span(a, b, y)
+        local left, right = math.min(sign*a, sign*b), math.max(sign*a, sign*b)
+        return {left=left,right=right,segments={left,right,y,y}}
+    end
+    local platforms = {}
+    for i=1,12 do platforms[i] = span(0,1,1000+i*50) end
+    platforms[10], platforms[12] = span(2482,2662,154), span(2662,5168,94)
+    local graph = {platforms=platforms}
+    local edge = {kind="jumpup",from=10,to=12,x=sign*2656,destination=sign*2672,rise=60}
+    local function prepare(model)
+        mover=move.new(graph); begin(edge)
+        world.character={x=sign*2600,y=154,on_ground=true}
+        game.character={movement=model,physics={velocity={x=0}}}
+        action,direction=nil,nil
+        return step(mover,ctx,world)
+    end
+    local function start_runup()
+        world.character.x=mover.runup_target; ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running" and action==nil)
+        ctx.tick.time=ctx.tick.time+0.1
+        assert(step(mover,ctx,world)=="running" and action==nil)
+    end
+    local model={max_speed=125,max_jump_height=77}
+    assert(prepare(model)=="running")
+    local launch=sign*(2662-125*(0.2775*(1-math.sqrt(1-60/77))+0.06))
+    assert(math.abs(mover.runup_launch_x-launch)<0.001 and (edge.x-launch)*sign>0,
+        "the adjacent ledge launch is calculated before the probe")
+    start_runup()
+    game.character.physics.velocity.x=sign*125
+    world.character.x=launch-sign*9; ctx.tick.time=0.3
+    assert(step(mover,ctx,world)=="running" and action==nil, "too early must not jump")
+    world.character.x=launch; ctx.tick.time=0.4
+    assert(step(mover,ctx,world)=="running" and action=="jump", "launch in the modeled window")
+    world.character.x=sign*2660; world.character.y=110; world.character.on_ground=false; ctx.tick.time=0.5
+    assert(step(mover,ctx,world)=="running")
+    world.character.x=sign*2672; world.character.y=94; world.character.on_ground=true
+    assert(step(mover,ctx,world)=="done", "landing on the target completes the jump")
+
+    assert(prepare(model)=="running"); start_runup()
+    game.character.physics.velocity.x=sign*125
+    world.character.x=launch; ctx.tick.time=0.4
+    assert(step(mover,ctx,world)=="running" and action=="jump")
+    world.character.y=110; world.character.on_ground=false; ctx.tick.time=0.5
+    assert(step(mover,ctx,world)=="running")
+    world.character.x=sign*2600; world.character.y=154; world.character.on_ground=true
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="landing_mismatch", "landing on the source is not success")
+
+    assert(prepare(model)=="running"); start_runup()
+    for attempt=1,2 do
+        game.character.physics.velocity.x=sign*125
+        world.character.x=launch+sign*5; ctx.tick.time=ctx.tick.time+0.1
+        status,reason=step(mover,ctx,world)
+        assert(action==nil, "an overshot launch window must not jump")
+        if attempt==1 then
+            assert(status=="running")
+            world.character.x=sign*2600; game.character.physics.velocity.x=0
+            ctx.tick.time=ctx.tick.time+0.1
+            assert(step(mover,ctx,world)=="running")
+            start_runup()
+        end
+    end
+    assert(status=="failed" and reason=="runup_unavailable" and mover.last_failure.detail=="launch_overshoot")
+
+    for _, missing in ipairs({{}, {max_speed=125}, {max_jump_height=100}}) do
+        assert(prepare(missing)=="running" and action==nil)
+        status,reason=step(mover,ctx,world)
+        assert(status=="failed" and reason=="runup_unavailable" and action==nil
+            and mover.last_failure.detail=="launch_model_unavailable", "missing model must fail safely")
+    end
+end
 -- Raised rope: brake before jumping, hold Up, then finish on the target platform.
 local rope_graph = {ropes={{y2=356}}, platforms={
     {left=400,right=600,segments={400,600,395,395}},
@@ -813,7 +932,7 @@ for _, x in ipairs({-3914, -3295}) do
                 skill = function() return true end,
             }
             local fake_context = {tick={time=0,index=0},game={player=fake_player,
-                character={movement={max_speed=125},physics={velocity={x=velocity}}}}}
+                character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=velocity}}}}}
             local fake_mover = move.new(captured)
             move.set_path(fake_mover, {captured_edge})
             local old_game = game
@@ -864,14 +983,14 @@ end
 -- 附着判定只用位置步进，不依赖 GUI 下不可靠的攀爬速度字段。
 -- 绳 1 下端比地面高 40px（走跳抓），绳 2 用于 rope_hop；目标平台覆盖绳轴附近，便于低水平距离跳离。
 local rope_platforms = {
-    {left = 0, right = 90, segments = {0, 90, 200, 200}},
+    {left = 0, right = 100, segments = {0, 100, 200, 200}},
     {left = 98, right = 200, segments = {98, 200, 100, 100}},
 }
 local rope_graph = {ropes = {
     {index = 1, x = 100, y1 = 0, y2 = 160, platforms = {}},
     {index = 2, x = 190, y1 = 0, y2 = 200, platforms = {}},
 }, platforms = rope_platforms}
-local grab_edge = {kind = "rope_grab", from = 1, to = 3, x = 85, destination = 100, rise = -10,
+local grab_edge = {kind = "rope_grab", from = 1, to = 3, x = 95, destination = 100, rise = -10,
     rope_index = 1, grab_y = 190}
 local climb_up_edge = {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100, rise = -110,
     target_y = 60, rope_index = 1}
@@ -880,7 +999,7 @@ local leave_edge = {kind = "rope_leave", from = 4, to = 2, x = 100, destination 
 local function rope_reset(edges)
     ctx.tick.time = 0
     direction, action = nil, nil
-    world.character = {x = 85, y = 200, on_ground = true}
+    world.character = {x = 95, y = 200, on_ground = true}
     assert(move.set_path(mover, edges))
     assert(mover.on_rope == nil and mover.rope_index == nil, "a new path clears rope attachment")
 end
@@ -894,11 +1013,60 @@ game.character = nil
 game.player.move = function(value) direction = value; return true end
 game.player.jump = function() action = "jump"; return true end
 game.player.skill = function(value) assert(value == nil); action = nil; return true end
+-- Directional grabs use a safe source-platform runup in either direction.
+for _, sign in ipairs({1, -1}) do
+    for _, distance in ipairs({100, 80, 32, 20, 12}) do
+        local left = sign == 1 and -distance - 8 or -120
+        local right = sign == 1 and 120 or distance + 8
+        mover = move.new({platforms={{left=left,right=right,segments={left,right,200,200}}},
+            ropes={{x=sign*42,y1=0,y2=160}}})
+        rope_reset({{kind="rope_grab",from=1,to=3,x=0,destination=sign*42,grab_y=190,rope_index=1}})
+        world.character.x = 0
+        game.character = {movement={max_speed=125},physics={velocity={x=0}}}
+        assert(step(mover,ctx,world)=="running" and mover.runup_target == -sign*distance and action==nil)
+        assert(step(mover,ctx,world)=="running" and direction==(sign==1 and "left" or "right"))
+        world.character.x=-sign*distance; ctx.tick.time=0.5
+        assert(step(mover,ctx,world)=="running" and direction==nil)
+        ctx.tick.time=0.51; assert(step(mover,ctx,world)=="running" and mover.phase=="rope_runup")
+        world.character.x=-sign*8; game.character.physics.velocity.x=sign*99; ctx.tick.time=0.6
+        assert(step(mover,ctx,world)=="running" and action==nil, "speed below 80% cannot launch")
+        game.character.physics.velocity.x=sign*100; ctx.tick.time=0.61
+        assert(step(mover,ctx,world)=="running" and action=="jump" and mover.phase=="grab"
+            and direction==(sign==1 and "right" or "left"), "runup launches in the rope direction")
+        assert(rope_tick(0.7,sign*20,185,false)=="running" and direction==(sign==1 and "right" or "left"),
+            "keep steering until close to the rope")
+        assert(rope_tick(0.8,sign*35,175,false)=="running" and direction=="up",
+            "hold up once within the grab window")
+        move.stop(mover)
+    end
+end
+-- GUI-observed 2482→2524 edge; the platform segment height is a flat test approximation.
+local instance_platforms = {}
+instance_platforms[11] = {left=1208,right=2482,segments={1208,2482,211,211}}
+mover=move.new({platforms=instance_platforms,ropes={{index=3,x=2524,y1=-54,y2=152}}})
+rope_reset({{kind="rope_grab",from=11,to=36,x=2482,destination=2524,rise=-62,grab_y=152,rope_index=3}})
+world.character={x=2482,y=211,on_ground=true}; game.character=nil
+assert(step(mover,ctx,world)=="running" and mover.runup_target==2382 and action==nil)
+assert(step(mover,ctx,world)=="running" and direction=="left")
+assert(rope_tick(0.5,2382,211,true)=="running" and direction==nil)
+assert(rope_tick(0.6,2382,211,true)=="running" and mover.phase=="rope_runup")
+assert(rope_tick(0.7,2474,211,true)=="running" and action=="jump" and direction=="right")
+move.stop(mover)
+-- No 12px runup with the 8px platform margin: retry, release, and retain diagnostics.
+mover=move.new({platforms={{left=-19,right=8,segments={-19,8,200,200}}},ropes={{x=42,y1=0,y2=160}}})
+rope_reset({{kind="rope_grab",from=1,to=3,x=0,destination=42,grab_y=190,rope_index=1}})
+world.character.x=0; game.character=nil; direction="right"
+assert(step(mover,ctx,world)=="running" and direction==nil and action==nil)
+status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="runup_unavailable" and direction==nil and action==nil)
+assert(mover.last_failure.detail=="insufficient_space" and mover.last_failure.kind=="rope_grab"
+    and mover.last_failure.from==1 and mover.last_failure.x==0 and mover.last_failure.destination==42)
+
 -- 原地跳抓 → 爬到绳顶 → 方向跳落到目标平台。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, climb_up_edge, leave_edge})
-assert(step(mover, ctx, world) == "running" and direction == "right" and action == "jump"
-    and mover.phase == "grab", "rope_grab jumps toward the rope from the aligned launch point")
+assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump"
+    and mover.phase == "grab", "a near-vertical rope_grab jumps from the aligned launch point")
 assert(rope_tick(0.1, 92, 186, false) == "running" and direction == "up" and action == "jump",
     "hold Up in the air after the directional jump")
 assert(rope_tick(0.4, 98, 172, false) == "running" and direction == "up" and action == nil,
@@ -926,6 +1094,19 @@ assert(rope_tick(0.7, 120, 80, false) == "running" and direction == "right" and 
 assert(rope_tick(1.0, 150, 100, true) == "done" and direction == nil and action == nil
     and mover.on_rope == nil and mover.status == "done",
     "landing on the target platform completes the leave and clears the rope state")
+-- A portal endpoint completes on the confirmed rope rather than stepping off.
+mover = move.new(rope_graph)
+rope_reset({grab_edge, {kind="rope_climb",from=3,to=4,x=100,destination=100,rise=-110,
+    target_y=60,rope_index=1,rope_portal=true}})
+step(mover,ctx,world)
+rope_tick(0.1,92,186,false);rope_tick(0.4,98,172,false)
+rope_tick(0.43,100,176,false);rope_tick(0.46,100,179,false)
+rope_tick(0.49,100,176,false);rope_tick(0.52,100,173,false);rope_tick(0.55,100,170,false)
+assert(mover.on_rope==true)
+assert(rope_tick(0.58,100,160,false)=="running" and direction=="up")
+assert(rope_tick(0.61,100,60,false)=="done" and mover.on_rope==true and direction==nil,
+    "portal climb stops attached at the target height")
+
 -- 目标抓点明显低于平台：走出边缘下落抓取，不再按 Jump。
 local walkoff_graph = {
     ropes = {{index = 1, x = 100, y1 = 210, y2 = 320, platforms = {}}},
@@ -952,6 +1133,7 @@ local ground_graph = {
 mover = move.new(ground_graph)
 rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = -1,
     rope_index = 1, grab_y = -100}})
+world.character.x = 85
 assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
     and mover.phase == "ground", "a rope reaching the platform is grabbed from the ground")
 assert(rope_tick(0.1, 100, 200, true) == "running" and direction == "up" and action == nil,
@@ -979,29 +1161,29 @@ assert(rope_tick(0.6, 100, 150, false) == "done" and mover.on_rope == true,
 ctx.tick.delta = nil
 -- 没有附着就落回平台：按现有约定重试一次，第二次失败明确报 rope_grab_failed。
 mover = move.new(rope_graph)
-rope_reset({{kind = "rope_grab", from = 1, to = 3, x = 85, destination = 100, rise = -10,
+rope_reset({{kind = "rope_grab", from = 1, to = 3, x = 95, destination = 100, rise = -10,
     rope_index = 1, grab_y = 190}})
 assert(step(mover, ctx, world) == "running" and action == "jump")
 assert(rope_tick(0.1, 92, 186, false) == "running" and action == "jump")
-status, reason = rope_tick(0.2, 85, 200, true)
+status, reason = rope_tick(0.2, 95, 200, true)
 assert(status == "running" and reason == nil and mover.retries == 1 and direction == nil and action == nil,
     "an unattached grab retries once after releasing the jump")
-assert(rope_tick(0.23, 85, 200, true) == "running" and direction == "right" and action == "jump",
+assert(rope_tick(0.23, 95, 200, true) == "running" and direction == nil and action == "jump",
     "the retry realigns and jumps again")
 assert(rope_tick(0.3, 92, 186, false) == "running")
-status, reason = rope_tick(0.36, 85, 200, true)
+status, reason = rope_tick(0.36, 95, 200, true)
 assert(status == "failed" and reason == "rope_grab_failed" and direction == nil and action == nil,
     "a second unattached grab fails explicitly")
 assert(mover.last_failure.reason == "rope_grab_failed" and mover.last_failure.kind == "rope_grab"
     and mover.last_failure.from == 1 and mover.last_failure.to == 3
-    and mover.last_failure.x == 85 and mover.last_failure.destination == 100
+    and mover.last_failure.x == 95 and mover.last_failure.destination == 100
     and mover.last_failure.landing_platform == 1,
     "a failed grab records the edge and observed landing details")
 -- 向下攀爬：同一条绳上按 down 到更低的绳节点。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
     rise = 30, target_y = 190, rope_index = 1}})
-assert(step(mover, ctx, world) == "running" and direction == "right" and action == "jump")
+assert(step(mover, ctx, world) == "running" and direction == nil and action == "jump")
 assert(rope_tick(0.1, 92, 186, false) == "running")
 assert(rope_tick(0.4, 100, 176, false) == "running")
 assert(rope_tick(0.43, 100, 179, false) == "running")
@@ -1013,6 +1195,13 @@ assert(step(mover, ctx, world) == "running" and direction == "down" and mover.ph
 assert(rope_tick(0.55, 100, 180, false) == "running" and direction == "down")
 assert(rope_tick(0.58, 100, 189, false) == "done" and direction == nil and mover.status == "done",
     "downward rope_climb completes within 6px of the target height")
+-- Downward movement near the top must not trigger the upward top-exit path.
+mover = move.new(rope_graph)
+rope_reset({{kind="rope_climb",from=3,to=4,x=100,destination=100,rise=9,target_y=9,rope_index=1}})
+mover.on_rope, mover.rope_index = true, 1
+world.character = {x=100,y=0,on_ground=false}
+assert(step(mover,ctx,world)=="running" and direction=="down" and not mover.climb_top_exit)
+assert(rope_tick(0.1,100,9,false)=="done" and direction==nil)
 -- 目标接近绳顶：继续按上直到原版顶端退出把角色放到上层平台。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
@@ -1046,8 +1235,11 @@ assert(rope_tick(0.58, 100, -4, false) == "running")
 assert(rope_tick(0.61, 100, -4, false) == "running")
 assert(rope_tick(0.64, 100, -4, false) == "done" and direction == nil and mover.status == "done",
     "a clamped top exit completes after the position stops changing")
--- 落点与绳轴同列：按上到绳顶自然脱绳落地，不做无意义跳跃。
-mover = move.new(rope_graph)
+-- 绳顶同轴目标：按上自然脱绳落地，不做无意义跳跃。
+local top_exit_graph = {ropes = rope_graph.ropes, platforms = {
+    rope_platforms[1], {left = 98, right = 200, segments = {98, 200, -4, -4}},
+}}
+mover = move.new(top_exit_graph)
 rope_reset({grab_edge, {kind = "rope_leave", from = 4, to = 2, x = 100, destination = 100,
     rise = -70, rope_index = 1}})
 assert(step(mover, ctx, world) == "running" and action == "jump")
@@ -1057,9 +1249,10 @@ assert(rope_tick(0.43, 100, 179, false) == "running")
 assert(rope_tick(0.46, 100, 176, false) == "running")
 assert(rope_tick(0.49, 100, 173, false) == "running")
 assert(rope_tick(0.52, 100, 170, false) == "running" and mover.on_rope == true)
+world.character.y = -4
 assert(step(mover, ctx, world) == "running" and direction == "up" and action == nil,
     "a nearly vertical leave holds Up to climb out of the rope top")
-assert(rope_tick(0.55, 100, 100, true) == "done" and direction == nil and action == nil
+assert(rope_tick(0.55, 100, -4, true) == "done" and direction == nil and action == nil
     and mover.on_rope == nil and mover.status == "done",
     "climbing out of the top lands on the target platform and completes the leave")
 -- 攀爬途中掉离绳梯：落地即失败，重试一次后终态仍是 rope_mismatch。
@@ -1146,6 +1339,38 @@ assert(status == "failed" and reason == "landing_mismatch" and direction == nil 
 assert(mover.last_failure.reason == "landing_mismatch" and mover.last_failure.kind == "rope_leave"
     and mover.last_failure.landing_platform == 1,
     "a rejected rope landing records the observed platform")
+-- 实例复现：中段同轴目标不能沿绳爬到 P2，须向 P10 内侧跳离 16px。
+local same_axis_platforms = {}
+for i=1,10 do same_axis_platforms[i]={left=0,right=1,segments={0,1,0,0}} end
+same_axis_platforms[2] = {left = 2482, right = 2662, segments = {2482, 2662, -56, -56}}
+same_axis_platforms[10] = {left = 2482, right = 2662, segments = {2482, 2662, 154, 154}}
+local same_axis_graph = {platforms = same_axis_platforms,
+    ropes = {{index = 3, x = 2524, y1 = -54, y2 = 152}}}
+local same_axis_leave = {kind = "rope_leave", from = 36, to = 10, x = 2524,
+    destination = 2524, rise = 10, rope_index = 3}
+for _, landing in ipairs({{2575,154,true}, {2650,154,false}, {2540,-56,false}}) do
+    mover = move.new(same_axis_graph)
+    rope_reset({same_axis_leave})
+    mover.on_rope, mover.rope_index = true, 3
+    world.character = {x = 2524, y = 144, on_ground = false}
+    game.character = nil
+    assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
+        and mover.leave_target_x == 2540,
+        "an intermediate same-axis leave pre-holds direction toward a 16px inner offset")
+    assert(step(mover, ctx, world) == "running" and direction == "right" and action == "jump",
+        "the direction must be held before the rope jump")
+    assert(rope_tick(0.1, 2532, 135, false) == "running", "the rope jump is airborne")
+    status, reason = rope_tick(0.3, landing[1], landing[2], true)
+    if landing[3] then
+        assert(status == "done" and direction == nil and action == nil and mover.on_rope == nil,
+            "landing safely inside P10 completes the leave")
+    else
+        assert(status == "failed" and reason == "landing_mismatch" and direction == nil and action == nil
+            and mover.on_rope == nil and mover.last_failure.target_y == 154
+            and mover.last_failure.rope_top == -54 and mover.last_failure.target_left == 2482,
+            "wrong platform or unsafe edge fails and records geometry")
+    end
+end
 -- 字段校验：四类 edge 缺少执行所需字段时报 invalid_edge。
 for _, edge in ipairs({
     {kind = "rope_grab", destination = 100, to = 3},

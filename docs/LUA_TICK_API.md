@@ -101,7 +101,7 @@ end
 
 | 属性 | 内容与边界 |
 | --- | --- |
-| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习 |
+| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域；任务动态性仍遵循本端来源声明 |
@@ -123,6 +123,7 @@ buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完�
   - `walls`：合并后的竖直墙扁平数组，每 3 个数为 `x,top,bottom`。
   - `ropes[]`：`index/x/y1/y2` 与 `platforms` 相交层。`platforms` 为扁平数组，每 2 个数为平台 `index` 与该平台在绳 x 处的高度；单层也会列出，是否可攀爬由策略按模型常量决定。
   - `candidates`：`walk/step/jumpup/drop` 为每 5 个数 `from,to,x,destination,rise` 的扁平数组，`rope` 为每 6 个数追加 `rope_index`；五个键始终存在，候选数组可以为空。`from/to` 是 `platforms` 的 1 基索引；`x` 为源平台对齐点，`destination` 为目标平台落点。`walk/step` 的 `rise` 为相邻平台边缘高度的源减目标，虽然 `x/destination` 会向平台内部偏移；`jumpup` 取候选 `x/destination` 的高度差（源减目标）；`drop` 为目标落点高度减源开放边缘高度（向下为正）；`rope` 为目标减源高度，负值表示沿绳向上。候选只是几何关系，边成本、禁边、适用筛选与执行由策略维护。
+- 当前 `navigation` 不包含地图内门户或传送捷径；不能从该快照推导门户可用性。候选设计与未接入的离线原型见 [地图内捷径研究](MAP_SHORTCUTS.md)，它们不是本接口的已交付字段。
 - 缺图、坏字段、无法读取等返回 `unavailable`，空自身地形且存在 `info.link` 返回 `unsupported`；`error` 及可用的 `message/details/source` 说明原因。不可用时不带 `footholds/ropes`，不把缺失坐标补零，也不跟链接地图或另一后端拼出地形。有本图完整自身几何时可直接使用，不因额外 `info.link` 拒绝。
 - 同一会话可以继续跨图，`context.state` 和已有 `options/route` 不重建。换图沿现有规则暂停回调并清除旧输入；转场立即使当前静态场景不可用，首次稳定到期帧再读取本图。稳定但资料不可用时仍调用 `main`，由策略决定等待或退出；资料结果在当前场景有效期内共享，不逐 tick 重读；`navigation` 与原始几何由客户端场景快照跨会话共享。相同地图ID的新场景代次也重新读取。
 - `scene` 槽及嵌套数据只读，不能由策略替换。旧表引用仍是带旧身份的历史只读快照，不能当成当前图；需要缓存路径等进度时放入 `context.state`，发现代次变化后自行重规划。

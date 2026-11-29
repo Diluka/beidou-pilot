@@ -10,13 +10,17 @@
 // client's dispatch order.
 #include "stdafx.h"
 #include "NativeChatReply.h"
+#include "FollowFindProtocol.h"
 #include "AgentBridge.h"
 #include "NativeChatQueue.h"
+#include "NativeBuffs.h"
 #include "NativeObservation.h"
 
 #include "../../shared/img/ImgResources.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <sstream>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +28,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace BeiDouBridge {
@@ -46,18 +51,21 @@ struct InPacket {
     void* unknownTail;
 };
 
-// Client V17 receive opcode verified by the existing receive hook.
+// Client V17 receive opcodes verified by the existing receive hook.
 constexpr unsigned short kWhisperReceiveOpcode = 0x0087;
 constexpr unsigned char kWhisperReceiveFlag = 0x02 | 0x10; // whisper | receive
+constexpr unsigned short kMultiChatReceiveOpcode = 0x0086;
+constexpr unsigned char kPartyChatMode = 1;
 
 constexpr std::uint32_t kMinimumReplyIntervalMilliseconds = 1500;
 constexpr std::size_t kLogLimitBytes = 1024 * 1024;
 
 std::uint32_t lastReplyAt = 0;
 bool repliedOnce = false;
-// Summon flow: @过来 queues a location lookup, then the result is turned into a
+// Summon flow: #过来 queues a location lookup, then the result is turned into a
 // follow (same map) or a travel route (same channel, other map) on the next tick.
 bool summonPending = false;
+FollowFindProtocol::FindFlight findFlight;
 bool summonResultReady = false;
 unsigned char summonResultType = 0;
 std::uint32_t summonResultField = 0;
@@ -66,6 +74,10 @@ std::string summonRequesterGbk;
 std::string summonRequesterUtf8;
 // Caller of the travel in progress, used to report the bot outcome later.
 std::string summonCallerGbk;
+std::string followRequestId;
+std::unordered_set<std::string> handledFollowRequestIds;
+std::uint32_t followRequestMap = 0;
+std::uint64_t lastFollowPollAt = 0;
 
 std::string DataRoot() {
     std::array<char, MAX_PATH> value{};
@@ -228,6 +240,48 @@ std::string MapDescription(std::uint32_t mapId) {
     return description;
 }
 
+// Reads one skill's display name from the local String/Skill resource. Names
+// are cached per skill id; the IMG decoder returns UTF-8 text.
+std::string ReadSkillName(std::uint32_t skillId) {
+    static std::unordered_map<std::uint32_t, std::string> cache;
+    const auto cached = cache.find(skillId);
+    if (cached != cache.end()) return cached->second;
+    std::string name;
+    const std::string root = DataRoot();
+    if (!root.empty() && skillId != 0) {
+        const std::string path = root + "\\String\\Skill.img";
+        std::array<char, 512> message{};
+        BeidouImgDirectory* opened = nullptr;
+        if (beidou_img_file_open(path.c_str(), &opened, message.data(), message.size())) {
+            const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(
+                opened, beidou_img_directory_close);
+            BeidouImgNodeInfo imageRoot{};
+            BeidouImgNodeInfo skillNode{};
+            if (beidou_img_directory_node(image.get(), 0, &imageRoot)
+                && FindMapNode(image.get(), imageRoot.children, imageRoot.child_count, std::to_string(skillId),
+                               skillNode)) {
+                for (std::uint32_t child = skillNode.children; child < skillNode.children + skillNode.child_count;
+                     ++child) {
+                    BeidouImgNodeInfo property{};
+                    if (!beidou_img_directory_node(image.get(), child, &property)) continue;
+                    if (property.type != BEIDOU_IMG_NODE_STRING) continue;
+                    std::size_t propertyNameLength = 0;
+                    const char* propertyName =
+                        beidou_img_directory_string(image.get(), property.name_string_id, &propertyNameLength);
+                    std::size_t valueLength = 0;
+                    const char* value =
+                        beidou_img_directory_string(image.get(), property.value_string_id, &valueLength);
+                    if (propertyName != nullptr && value != nullptr
+                        && std::string(propertyName, propertyNameLength) == "name")
+                        name.assign(value, valueLength);
+                }
+            }
+        }
+    }
+    cache[skillId] = name;
+    return name;
+}
+
 bool ContainsKeyword(const std::string& text, const char* keyword) {
     return text.find(keyword) != std::string::npos;
 }
@@ -287,17 +341,6 @@ std::string ReadFileText(const std::string& path) {
     return std::string(buffer.data(), read);
 }
 
-std::string ReadBotConfig(const char* key) {
-    const std::string content = ReadFileText("Z:\\work\\bot\\config.conf");
-    const std::string prefix = std::string(key) + "=";
-    std::size_t start = content.find(prefix);
-    if (start == std::string::npos) return {};
-    start += prefix.size();
-    std::size_t end = content.find_first_of("\r\n", start);
-    if (end == std::string::npos) end = content.size();
-    return content.substr(start, end - start);
-}
-
 std::string ReadBotStateText(const char* key) {
     const std::string content = ReadFileText("Z:\\work\\bot\\state.json");
     const std::string prefix = std::string("\"") + key + "\":\"";
@@ -306,17 +349,6 @@ std::string ReadBotStateText(const char* key) {
     start += prefix.size();
     std::size_t end = content.find('"', start);
     if (end == std::string::npos) return {};
-    return content.substr(start, end - start);
-}
-
-std::string ReadBotStateNumber(const char* key) {
-    const std::string content = ReadFileText("Z:\\work\\bot\\state.json");
-    const std::string prefix = std::string("\"") + key + "\":";
-    std::size_t start = content.find(prefix);
-    if (start == std::string::npos) return {};
-    start += prefix.size();
-    std::size_t end = content.find_first_of("},", start);
-    if (end == std::string::npos) end = content.size();
     return content.substr(start, end - start);
 }
 
@@ -362,14 +394,21 @@ const MapleControl::Value* Member(const MapleControl::Value& object, const char*
 
 // Generates /work/bot/route.summon.json from the native world-map route so the
 // bot travel mode can walk the legs through the client's own portal map.
-bool WriteSummonRoute(std::uint32_t from, std::uint32_t goal) {
+bool WriteSummonRoute(std::uint32_t from, std::uint32_t goal,
+                      const std::string& path = "Z:\\work\\bot\\route.summon.json", const std::string& requestId = {}) {
     const auto observation =
         NativeObservation::WorldRoute(DataRoot(), static_cast<std::int64_t>(from), static_cast<std::int64_t>(goal));
     if (observation.status != "ok") return false;
+    const auto* status = Member(observation.data, "status");
     const auto* legs = Member(observation.data, "legs");
-    if (legs == nullptr || legs->Type() != MapleControl::Value::Kind::Array) return false;
+    if (status == nullptr || status->Type() != MapleControl::Value::Kind::String || status->Text() != "ok"
+        || legs == nullptr || legs->Type() != MapleControl::Value::Kind::Array
+        || (from != goal && legs->Elements().empty()))
+        return false;
     std::ostringstream route;
-    route << "{\"from\":" << from << ",\"goal\":" << goal << ",\"legs\":[";
+    route << "{";
+    if (!requestId.empty()) route << "\"request_id\":\"" << requestId << "\",";
+    route << "\"from\":" << from << ",\"goal\":" << goal << ",\"legs\":[";
     bool first = true;
     for (const auto& leg : legs->Elements()) {
         const auto* map = Member(leg, "from");
@@ -385,22 +424,68 @@ bool WriteSummonRoute(std::uint32_t from, std::uint32_t goal) {
               << "}";
     }
     route << "]}";
-    const std::string path = "Z:\\work\\bot\\route.summon.json";
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::string temporary = path + ".tmp";
+    HANDLE file =
+        CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     const std::string content = route.str();
     DWORD written = 0;
     const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) != 0
                           && written == content.size();
     CloseHandle(file);
-    return complete;
+    if (!complete || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
+// Experience needed to reach the next level (server ExpTable, V0.83). The index
+// is the current level; the server caps the requirement above level 200.
+const std::uint32_t kExpTable[] = {
+    15,         15,         34,         57,         92,         135,        372,        560,        840,
+    1144,       1242,       1573,       2144,       2800,       3640,       4700,       5893,       7360,
+    9144,       11120,      13477,      16268,      19320,      22880,      27008,      31477,      36600,
+    42444,      48720,      55813,      63800,      86784,      98208,      110932,     124432,     139372,
+    155865,     173280,     192400,     213345,     235372,     259392,     285532,     312928,     342624,
+    374760,     408336,     445544,     483532,     524160,     567772,     598886,     631704,     666321,
+    702836,     741351,     781976,     824828,     870028,     917625,     967995,     1021041,    1076994,
+    1136013,    1198266,    1263930,    1333194,    1406252,    1483314,    1564600,    1650340,    1740778,
+    1836173,    1936794,    2042930,    2154882,    2272970,    2397528,    2528912,    2667496,    2813674,
+    2967863,    3130502,    3302053,    3483005,    3673873,    3875201,    4087562,    4311559,    4547832,
+    4797053,    5059931,    5337215,    5629694,    5938202,    6263614,    6606860,    6968915,    7350811,
+    7753635,    8178534,    8626718,    9099462,    9598112,    10124088,   10678888,   11264090,   11881362,
+    12532461,   13219239,   13943653,   14707765,   15513750,   16363902,   17260644,   18206527,   19204245,
+    20256637,   21366700,   22537594,   23772654,   25075395,   26449526,   27898960,   29427822,   31040466,
+    32741483,   34535716,   36428273,   38424542,   40530206,   42751262,   45094030,   47565183,   50171755,
+    52921167,   55821246,   58880250,   62106888,   65510344,   69100311,   72887008,   76881216,   81094306,
+    85594273,   90225770,   95170142,   100385466,  105886589,  111689174,  117809740,  124265714,  131075474,
+    138258410,  145834970,  153826726,  162256430,  171148082,  180526997,  190419876,  200854885,  211861732,
+    223471711,  223471711,  248635353,  262260570,  276632449,  291791906,  307782102,  324648562,  342439302,
+    361204976,  380999008,  401877754,  423900654,  447130410,  471633156,  497478653,  524740482,  553496261,
+    583827855,  615821622,  649568646,  685165008,  722712050,  762316670,  804091623,  848155844,  894634784,
+    943660770,  995373379,  1049919840, 1107455447, 1168144006, 1232158297, 1299680571, 1370903066, 1446028554,
+    1525246918, 1608855764, 1697021059,
+};
+
+// Formats the experience percentage with two decimals, e.g. "36.75".
+std::string ExperiencePercent(std::uint32_t level, std::uint32_t experience) {
+    constexpr std::size_t count = sizeof(kExpTable) / sizeof(kExpTable[0]);
+    if (level >= count) return {};
+    const std::uint32_t needed = kExpTable[level];
+    if (needed == 0) return {};
+    std::uint64_t scaled = static_cast<std::uint64_t>(experience) * 10000 / needed;
+    if (scaled > 10000) scaled = 10000;
+    const std::string fraction = scaled % 100 < 10 ? "0" + std::to_string(scaled % 100) : std::to_string(scaled % 100);
+    return std::to_string(scaled / 100) + "." + fraction;
 }
 
 // Returns true when the whisper was a chat command and has been handled.
 // Chinese command words below are CP936 literals (bridge execution charset) and
 // are compared against the raw CP936 message body; English aliases are lowercased.
-bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8) {
-    if (message.size() < 2 || message[0] != '@') return false;
+bool HandleChatCommand(const std::string& sender, const std::string& message, const std::string& senderUtf8,
+                       bool fromParty = false) {
+    if (message.size() < 2 || message[0] != '#') return false;
     std::string command = message.substr(1);
     while (!command.empty()
            && (command.back() == ' ' || command.back() == '\r' || command.back() == '\n' || command.back() == '\t'))
@@ -428,39 +513,171 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         return true;
     }
     if (verb == "状态" || lowered == "status" || lowered == "state") {
+        // 状态分多条回复：单条悄悄话有长度上限，队列会自动按间隔发送。
         const std::string mode = ReadBotStateText("mode");
-        const std::string hp = ReadBotStateNumber("hp");
-        const std::string maxHp = ReadBotStateNumber("max_hp");
-        reply("模式 " + (mode.empty() ? std::string("未知") : mode) + " HP " + (hp.empty() ? std::string("?") : hp)
-              + "/" + (maxHp.empty() ? std::string("?") : maxHp) + " 地图 " + Utf8ToGbk(MapDescription(mapId)));
+        const auto stats = AgentBridge::CurrentCharacterStats();
+        std::string head =
+            "模式 " + (mode.empty() ? std::string("未知") : mode) + " 地图 " + Utf8ToGbk(MapDescription(mapId));
+        if (stats.known)
+            head += " HP " + std::to_string(stats.hp) + "/" + std::to_string(stats.maxHp) + " MP "
+                    + std::to_string(stats.mp) + "/" + std::to_string(stats.maxMp);
+        reply(head);
+        std::string progress = "等级 " + std::to_string(stats.level) + " 经验 " + std::to_string(stats.experience);
+        const std::string percent = ExperiencePercent(stats.level, stats.experience);
+        if (!percent.empty()) progress += " (" + percent + "%)";
+        const auto character = NativeObservation::Collect("character");
+        if (character.status == "ok") {
+            const auto* mesos = Member(character.data, "mesos");
+            if (mesos != nullptr && mesos->Type() == MapleControl::Value::Kind::Number)
+                progress += " 金币 " + std::to_string(static_cast<std::uint64_t>(mesos->Number()));
+            else
+                progress += " 金币 未知";
+        } else {
+            progress += " 金币 未知";
+        }
+        reply(progress);
+        const auto inventory = NativeObservation::Collect("inventory");
+        if (inventory.status == "ok") {
+            std::uint32_t capacity = 0;
+            std::uint32_t consumed = 0;
+            std::uint32_t potions = 0;
+            std::uint32_t ammo = 0;
+            const auto* capacities = Member(inventory.data, "capacities");
+            if (capacities != nullptr) {
+                const auto* capacity2 = Member(*capacities, "2");
+                if (capacity2 != nullptr && capacity2->Type() == MapleControl::Value::Kind::Number)
+                    capacity = static_cast<std::uint32_t>(capacity2->Number());
+            }
+            const auto* items = Member(inventory.data, "items");
+            if (items != nullptr && items->Type() == MapleControl::Value::Kind::Array) {
+                for (const auto& item : items->Elements()) {
+                    const auto* type = Member(item, "inventory_type");
+                    const auto* identifier = Member(item, "item_id");
+                    if (type == nullptr || identifier == nullptr) continue;
+                    if (static_cast<std::uint32_t>(type->Number()) != 2) continue;
+                    ++consumed;
+                    const auto id = static_cast<std::uint32_t>(identifier->Number());
+                    const auto* quantity = Member(item, "quantity");
+                    const auto count = quantity != nullptr && quantity->Type() == MapleControl::Value::Kind::Number
+                                           ? static_cast<std::uint32_t>(quantity->Number())
+                                           : 1;
+                    if (id >= 2000000 && id < 2060000)
+                        potions += count;
+                    else if (id >= 2060000 && id < 2080000)
+                        ammo += count;
+                }
+            }
+            reply("背包 消耗 " + std::to_string(consumed) + "/" + std::to_string(capacity) + " 药品 "
+                  + std::to_string(potions) + " 弹药 " + std::to_string(ammo));
+        } else {
+            reply("背包观察不可用");
+        }
+        reply(BeiDouBridge::NativeBuffs::Summary());
+        reply("点券暂不支持观察");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": status");
         return true;
     }
     if (verb == "帮助" || lowered == "help") {
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
-        reply("指令：@位置 @状态 @帮助 @跟随 @过来 @打猎 @停止");
-        reply("用法：@跟随 [玩家名] 省略跟随你；@过来 跨图召唤；动作类仅主人可用");
+        reply("指令：#位置 #状态 #技能 #帮助 #跟随 #过来 #打猎 #停止");
+        reply("用法：#跟随 [玩家名] 省略跟随你；#过来 跨图召唤；组队频道同样可用；无需配置主人");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
-    if (verb == "过来" || lowered == "come" || lowered == "summon") {
-        const std::string owner = ReadBotConfig("owner_name");
-        if (!owner.empty() && owner != senderUtf8) {
-            reply("只有主人可以召唤我");
-            AppendLog(Timestamp() + " summon rejected from non-owner " + senderUtf8);
-            return true;
+    if (verb == "技能" || lowered == "skill" || lowered == "skills") {
+        const auto stats = AgentBridge::CurrentCharacterStats();
+
+        struct LearnedSkill {
+            std::uint32_t id = 0;
+            std::uint32_t level = 0;
+        };
+
+        std::vector<LearnedSkill> learned;
+        const auto character = NativeObservation::Collect("character");
+        if (character.status == "ok") {
+            const auto* skills = Member(character.data, "skills");
+            if (skills != nullptr && skills->Type() == MapleControl::Value::Kind::Object) {
+                for (const auto& member : skills->Members()) {
+                    const auto id = static_cast<std::uint32_t>(std::strtoul(member.first.c_str(), nullptr, 10));
+                    if (id == 0) continue;
+                    // Beginner skills sit in the job-0 segment (e.g. 1000xxx);
+                    // only first to fourth job skills are reported.
+                    if (id / 10000 == 0) continue;
+                    const auto* level = Member(member.second, "level");
+                    if (level == nullptr || level->Type() != MapleControl::Value::Kind::Number) continue;
+                    learned.push_back({id, static_cast<std::uint32_t>(level->Number())});
+                }
+            }
         }
+        std::sort(learned.begin(), learned.end(),
+                  [](const LearnedSkill& left, const LearnedSkill& right) { return left.id < right.id; });
+        // Group by job stage: 1st job skills are in whole-hundred job segments,
+        // 2nd/3rd/4th job skills end with 0/1/2 in the job segment.
+        std::vector<LearnedSkill> stages[5];
+        for (const auto& skill : learned) {
+            const std::uint32_t jobSegment = skill.id / 10000;
+            int stage = 0;
+            if (jobSegment % 100 == 0)
+                stage = 1;
+            else if (jobSegment % 10 == 0)
+                stage = 2;
+            else if (jobSegment % 10 == 1)
+                stage = 3;
+            else if (jobSegment % 10 == 2)
+                stage = 4;
+            if (stage >= 1 && stage <= 4) stages[stage].push_back(skill);
+        }
+        reply("技能点 " + std::to_string(stats.skillPoints));
+        for (int stage = 1; stage <= 4; ++stage) {
+            const std::string prefix = std::to_string(stage) + "转：";
+            if (stages[stage].empty()) {
+                reply(prefix + "无");
+                continue;
+            }
+            std::string line = prefix;
+            bool firstEntry = true;
+            for (const auto& skill : stages[stage]) {
+                std::string name = Utf8ToGbk(ReadSkillName(skill.id));
+                if (name.empty()) name = std::to_string(skill.id);
+                const std::string entry = (firstEntry ? "" : " ") + name + std::to_string(skill.level);
+                if (line.size() + entry.size() > 100) {
+                    reply(line);
+                    line = std::to_string(stage) + "转续：" + name + std::to_string(skill.level);
+                } else {
+                    line += entry;
+                }
+                firstEntry = false;
+            }
+            reply(line);
+        }
+        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": skills");
+        return true;
+    }
+
+    if (verb == "过来" || lowered == "come" || lowered == "summon") {
         if (summonPending) {
             reply("正在处理上一个召唤请求");
             return true;
         }
-        if (!NativeChatQueue::Enqueue(NativeChatQueue::Channel::Find, sender)) {
+        const auto now = GetTickCount64();
+        if (!findFlight.Begin(sender, now)) {
+            reply("之前的位置查询结果不确定，本次运行无法再次查询该角色");
+            return true;
+        }
+        const auto generation = findFlight.generation;
+        if (!NativeChatQueue::Enqueue(
+                NativeChatQueue::Channel::Find, sender, {},
+                [generation]() { return findFlight.Current(generation, GetTickCount64()); },
+                [generation]() {
+                    if (findFlight.pending && findFlight.generation == generation) findFlight.sent = true;
+                })) {
+            findFlight.Finish(false);
             reply("召唤请求排队失败");
             return true;
         }
         summonPending = true;
-        summonRequestAt = GetTickCount64();
+        summonRequestAt = now;
         summonRequesterGbk = sender;
         summonRequesterUtf8 = senderUtf8;
         AppendLog(Timestamp() + " summon: location lookup for " + senderUtf8);
@@ -480,15 +697,8 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         label = "停止";
     }
     if (kind == nullptr) {
-        reply("未知指令，发送 @帮助 查看");
+        reply("未知指令，发送 #帮助 查看");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + " unknown: " + command);
-        return true;
-    }
-    const std::string owner = ReadBotConfig("owner_name");
-    // owner_name 为空表示不限制（任何私聊均可触发操作指令）；非空时只接受该角色名。
-    if (!owner.empty() && owner != senderUtf8) {
-        reply("只有主人可以下达操作指令");
-        AppendLog(Timestamp() + " chat command rejected from non-owner " + senderUtf8);
         return true;
     }
     std::string target = senderUtf8;
@@ -507,6 +717,25 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         reply("收到：" + label);
     AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": " + kind);
     return true;
+}
+
+// Party channel messages follow the multi-chat packet: byte mode, then the
+// sender name and text as server strings (CP936). Only the party mode (1) is
+// handled. Commands still reply through whisper so a group of bots does not
+// flood the party channel.
+void HandlePartyChat(const unsigned char* data, std::size_t size) {
+    if (size < 9) return;
+    if (data[6] != kPartyChatMode) return;
+    std::size_t offset = 7;
+    std::string sender;
+    std::string message;
+    if (!ReadString(data, size, offset, sender)) return;
+    if (!ReadString(data, size, offset, message)) return;
+    const std::string senderUtf8 = GbkToUtf8(sender);
+    const std::string messageUtf8 = GbkToUtf8(message);
+    AppendLog(Timestamp() + " party chat from " + (senderUtf8.empty() ? sender : senderUtf8) + ": " + messageUtf8);
+    if (senderUtf8.empty()) return;
+    HandleChatCommand(sender, message, senderUtf8, true);
 }
 
 void HandleReceiveWhisper(const unsigned char* data, std::size_t size) {
@@ -559,6 +788,7 @@ void HandleLocationResult(const unsigned char* data, std::size_t size) {
     std::size_t offset = 7;
     std::string name;
     if (!ReadString(data, size, offset, name)) return;
+    if (!findFlight.Accept(name, GetTickCount64())) return;
     if (offset + 5 > size) return;
     const unsigned char type = data[offset];
     offset += 1;
@@ -580,6 +810,14 @@ void OnPacket(void* packet) {
     const auto* data = static_cast<const unsigned char*>(incoming->data);
     unsigned short opcode = 0;
     std::memcpy(&opcode, data + 4, sizeof(opcode));
+    if (opcode == kMultiChatReceiveOpcode) {
+        __try {
+            HandlePartyChat(data, static_cast<std::size_t>(incoming->size));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return;
+        }
+        return;
+    }
     if (opcode != kWhisperReceiveOpcode) return;
     if (incoming->size < 7) return;
     if (data[6] == 0x09) {
@@ -631,17 +869,122 @@ void ReportSummonOutcome() {
     summonCallerGbk.clear();
 }
 
+// The bot publishes a single atomic request and verifies the id, target and
+// starting map again before consuming a result. No chat or bot command is sent.
+void WriteFollowResult(const std::string& id, const std::string& target, const std::string& status,
+                       std::uint32_t from = 0, std::uint32_t goal = 0) {
+    const std::string path = "Z:\\work\\bot\\follow-find.result";
+    const std::string temporary = path + ".tmp";
+    std::string content = "id=" + id + "\ntarget=" + target + "\nstatus=" + status + "\n";
+    if (status == "route_ready") content += "from=" + std::to_string(from) + "\ngoal=" + std::to_string(goal) + "\n";
+    HANDLE file =
+        CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        AppendLog(Timestamp() + " follow find: cannot create result");
+        return;
+    }
+    DWORD written = 0;
+    const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
+                          && written == content.size();
+    CloseHandle(file);
+    if (!complete || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(temporary.c_str());
+        AppendLog(Timestamp() + " follow find: cannot publish result");
+    }
+}
+
+bool FollowRequestActive(const std::string& id, const std::string& target) {
+    FollowFindProtocol::Identity active;
+    return FollowFindProtocol::ParseIdentity(ReadFileText("Z:\\work\\bot\\follow-find.active"), active)
+           && FollowFindProtocol::Matches(active, {id, target});
+}
+
+void PollFollowRequest() {
+    const auto now = GetTickCount64();
+    if (now - lastFollowPollAt < 500) return;
+    lastFollowPollAt = now;
+    const std::string path = "Z:\\work\\bot\\follow-find.request";
+    const std::string processing = path + ".processing";
+    if (!MoveFileExA(path.c_str(), processing.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+    const std::string content = ReadFileText(processing);
+    DeleteFileA(processing.c_str());
+    FollowFindProtocol::Identity request;
+    if (!FollowFindProtocol::ParseIdentity(content, request)) {
+        AppendLog(Timestamp() + " follow find: invalid request");
+        return;
+    }
+    const std::string& id = request.id;
+    const std::string& target = request.target;
+    if (!FollowRequestActive(id, target) || !handledFollowRequestIds.insert(id).second) return;
+    const std::string targetGbk = Utf8ToGbk(target);
+    const std::uint32_t map = AgentBridge::CurrentMapId();
+    if (target != ReadBotConfig("owner_name") || targetGbk.empty() || GbkToUtf8(targetGbk) != target || map == 0) {
+        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "invalid");
+    } else if (summonPending) {
+        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "busy");
+    } else if (!FollowRequestActive(id, target)) {
+        return;
+    } else if (!findFlight.Begin(targetGbk, now)) {
+        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "uncertain");
+    } else {
+        const auto generation = findFlight.generation;
+        if (!NativeChatQueue::Enqueue(
+                NativeChatQueue::Channel::Find, targetGbk, {},
+                [id, target, map, generation]() {
+                    FollowFindProtocol::Identity active;
+                    if (!FollowFindProtocol::ParseIdentity(ReadFileText("Z:\\work\\bot\\follow-find.active"), active))
+                        return false;
+                    return FollowFindProtocol::CanSend(
+                        {id, target}, active,
+                        summonPending && followRequestId == id && summonRequesterUtf8 == target
+                            && findFlight.Current(generation, GetTickCount64()),
+                        GetTickCount64() - summonRequestAt, map, AgentBridge::CurrentMapId());
+                },
+                [generation]() {
+                    if (findFlight.pending && findFlight.generation == generation) findFlight.sent = true;
+                })) {
+            findFlight.Finish(false);
+            if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "send_failed");
+        } else {
+            followRequestId = id;
+            followRequestMap = map;
+            summonRequesterGbk = targetGbk;
+            summonRequesterUtf8 = target;
+            summonPending = true;
+            summonRequestAt = now;
+        }
+    }
+}
+
 void Tick() {
     ReportSummonOutcome();
-    if (summonPending && !summonResultReady && GetTickCount64() - summonRequestAt > 8000) {
+    if (summonPending && !followRequestId.empty() && !FollowRequestActive(followRequestId, summonRequesterUtf8)) {
+        findFlight.Finish(true);
         summonPending = false;
-        SendWhisper(summonRequesterGbk, "无法确认你的位置（查询超时）");
+        summonResultReady = false;
+        followRequestId.clear();
+        summonRequesterGbk.clear();
+        summonRequesterUtf8.clear();
+    }
+    PollFollowRequest();
+    if (summonPending && findFlight.Expired(GetTickCount64())) {
+        findFlight.Finish(true);
+        summonPending = false;
+        summonResultReady = false;
+        if (!followRequestId.empty()) {
+            if (FollowRequestActive(followRequestId, summonRequesterUtf8))
+                WriteFollowResult(followRequestId, summonRequesterUtf8, "timeout_or_offline");
+            followRequestId.clear();
+        } else {
+            SendWhisper(summonRequesterGbk, "无法确认你的位置（查询超时）");
+        }
         AppendLog(Timestamp() + " summon: location lookup timed out for " + summonRequesterUtf8);
         summonRequesterGbk.clear();
         summonRequesterUtf8.clear();
         return;
     }
-    if (!summonResultReady) return;
+    if (!summonResultReady || !findFlight.Accept(summonRequesterGbk, GetTickCount64())) return;
+    findFlight.Finish(false);
     summonResultReady = false;
     summonPending = false;
     const std::string requesterGbk = summonRequesterGbk;
@@ -652,6 +995,35 @@ void Tick() {
         if (!gbk.empty()) SendWhisper(requesterGbk, gbk);
     };
     const std::uint32_t currentMap = AgentBridge::CurrentMapId();
+    if (!followRequestId.empty()) {
+        if (!FollowRequestActive(followRequestId, requesterUtf8)) {
+            followRequestId.clear();
+            return;
+        }
+        std::string status;
+        if (currentMap != followRequestMap || requesterUtf8 != ReadBotConfig("owner_name"))
+            status = "invalid";
+        else if (summonResultType == 1) {
+            if (summonResultField == currentMap)
+                status = "same_map";
+            else if (WriteSummonRoute(currentMap, summonResultField, "Z:\\work\\bot\\route.follow.json",
+                                      followRequestId))
+                status = "route_ready";
+            else
+                status = "no_route";
+        } else if (summonResultType == 3)
+            status = "different_channel";
+        else if (summonResultType == 2)
+            status = "cash_shop";
+        else if (summonResultType == 0)
+            status = "itc";
+        else
+            status = "invalid";
+        if (FollowRequestActive(followRequestId, requesterUtf8) && AgentBridge::CurrentMapId() == followRequestMap)
+            WriteFollowResult(followRequestId, requesterUtf8, status, currentMap, summonResultField);
+        followRequestId.clear();
+        return;
+    }
     if (summonResultType == 1) {
         // Same channel: field is the requester's map id.
         const std::uint32_t targetMap = summonResultField;

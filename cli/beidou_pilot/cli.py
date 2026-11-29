@@ -186,7 +186,7 @@ def parser() -> Parser:
     q = command("batch", "从JSON文件或stdin执行一组CLI命令，任一步失败立即停止")
     q.add_argument("--file", type=Path)
     q = command("ui", "只读当前已识别窗口与场景焦点")
-    q.add_argument("action", choices=["read"], default="read", nargs="?")
+    q.add_argument("action", choices=["read", "input-status"], default="read", nargs="?")
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
@@ -301,6 +301,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         or cmd == "cashshop"
         and args.action == "expand"
         and args.dry_run
+        or cmd == "ui"
+        and args.action == "input-status"
     ):
         from .bridge import BridgeClient
 
@@ -642,6 +644,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             completed.append({"command": parsed.command, "result": concise(result) if result is not None else None})
         return {"status": "completed", "steps": completed}
     if cmd == "ui":
+        if args.action == "input-status":
+            from .ui import input_status
+
+            return input_status(backend)
         return backend.read("ui")
     if cmd == "equip":
         from . import items
@@ -795,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
             or (args.command == "script" and args.action in {"status", "describe"})
             or (args.command == "notifications" and args.action == "read")
             or (args.command == "dialog" and args.action == "read")
-            or (args.command == "ui" and args.action == "read")
+            or (args.command == "ui" and args.action in {"read", "input-status"})
             or (args.command == "shop" and args.action == "read")
             or (args.command == "cashshop" and (args.action == "read" or args.dry_run))
         )

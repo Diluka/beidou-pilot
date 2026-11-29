@@ -121,8 +121,6 @@ bot/
 
 | 键 | 默认值 |
 | --- | --- |
-| `owner_name` | `""` |
-| `owner_character_id` | `0` |
 | `attack_skill_id` | `0` |
 | `attack_mode` | `"melee"` |
 | `attack_range` | `110` |

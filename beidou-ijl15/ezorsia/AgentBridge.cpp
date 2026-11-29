@@ -18,6 +18,7 @@
 #include "NativeSceneTerrain.h"
 #include "NativeChatBroadcast.h"
 #include "NativeChatQueue.h"
+#include "NativeBuffs.h"
 #include "NativeChatReply.h"
 #include "LoginAction.h"
 
@@ -170,11 +171,10 @@ public:
         if (domain == "ui") observation.data = TickUiView(observation.data);
         if (domain == "character") {
             observation.data = TickCharacterView(observation.data);
-            // CharacterData's verified maps are learned skill levels, not active
-            // TemporaryStat/buff records. Do not infer buffs from those maps.
-            observation.data["buffs"] = MapleControl::Value{};
-            observation.data["buffs_status"] = "unsupported";
-            observation.data["buffs_unavailable"] = "native_buff_details_unavailable";
+            // Active temporary stats come from the GIVE_BUFF/CANCEL_BUFF packets
+            // the bridge tracks, not from the skill maps.
+            observation.data["buffs"] = BeiDouBridge::NativeBuffs::Snapshot();
+            observation.data["buffs_status"] = "ok";
         }
         return observation;
     }
@@ -2044,4 +2044,20 @@ std::uint32_t AgentBridge::CurrentMapId() {
 
 std::uint32_t AgentBridge::CurrentCharacterId() {
     return currentState != nullptr && currentState->characterKnown ? currentState->character.id : 0;
+}
+
+AgentBridge::CharacterStats AgentBridge::CurrentCharacterStats() {
+    CharacterStats stats;
+    if (currentState == nullptr || !currentState->characterKnown) return stats;
+    const auto& character = currentState->character;
+    // values order: level, job, str, dex, int, luk, hp, max_hp, mp, max_mp, ap, sp, exp
+    stats.level = character.values[0];
+    stats.hp = character.values[6];
+    stats.maxHp = character.values[7];
+    stats.mp = character.values[8];
+    stats.maxMp = character.values[9];
+    stats.experience = character.values[12];
+    stats.skillPoints = character.values[11];
+    stats.known = character.known[0] && character.known[6] && character.known[7] && character.known[12];
+    return stats;
 }

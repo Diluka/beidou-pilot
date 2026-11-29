@@ -41,6 +41,9 @@ arrow_low=50
 ```
 
 只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。狩猎时低于阈值、库存不可读或配置错误会发布 `supply/low`，停止攻击并继续 sustain，同时按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。缺路线、起点不匹配或旅行失败时原地停手并发布 `supply/retreat` 失败事件，脚本继续尝试喝药，但不保证脱险。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易，补货后通过原有 plan/route 重新启动狩猎。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
+宿主的单会话白名单补给编排与限制见 [补给工具说明](../tools/BOT_SUPPLY.md)。切勿在活动脚本期间操作商店。
+
+idle 地图绑定 travel 启动前也检查 `supply.conf`：低于配置阈值时保持 idle、放键，限频发布 `supply/low` 和 `travel/wait`；库存不可用或配置非法时发布 `supply/error` 并阻止 travel。恢复后下一次 tick 自动重试；不配置该文件时不增加限制。此检查只影响出发，不改变已经运行的旅行或狩猎撤退逻辑。
 
 ## 地形平台定位
 
@@ -100,8 +103,6 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 
 | 键 | 默认值 |
 | --- | --- |
-| `owner_name` | `""` |
-| `owner_character_id` | `0` |
 | `attack_skill_id` | `0` |
 | `attack_mode` | `"melee"` |
 | `attack_range` | `110` |
@@ -121,7 +122,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `loot_radius` | `150` |
 | `metrics_enabled` | `1` |
 
-将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `owner_name=Owner`、`owner_character_id=123`。缺失或无法解析的值使用表中默认值。
+将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。缺失或无法解析的值使用表中默认值。
 
 ## 指令、状态与事件
 
@@ -150,11 +151,13 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 门户坐标须从当前实例的 `inspect scene`/`inspect map <map_id>` 唯一匹配后导出；实例、地图或场景代次不符时不会复用。所有导航复用当前场景地形图的 `terrain.plan` 与 `move`；同平台仍执行末段移动。只有角色接地、位于目标平台且进入目标范围才发 `target/arrived`；门户范围使用自身边界，NPC/点目标使用 `stop_distance`。到达后不代做 NPC 对话或门户交互；目标缺失/消失、坐标或平台未知、无路及执行失败以 `target/wait` 给出原因，并停止输入、回到 idle。
 
+跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；未来已确认安全城镇/商店的内部调用方可在传给 `target.step` 的导航状态显式设置 `nav.drop_policy = "conservative"`，未设置则保持原行为。当前补给独立脚本尚未接入该 NPC 导航，不能据此声称商店路线已经可靠。
+
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
-拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；清单不能证明物品可安全出售，人工核对候选后才可使用 `junk --apply`；装备实例属性不可读时不自动淘汰。
+拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`，不自动出售物品。必要时在安全商店用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 检查清理候选；清单不能证明物品可安全出售，人工核对后以 `junk --apply --sell-etc 物品ID` 或 `--equipment-slot 槽位` 明确指定出售项；装备实例属性不可读，不自动比较或淘汰。清包不自动旅行或开关商店，失败不重试，详见 [补给与清包](../tools/BOT_SUPPLY.md)。
 
 `/work/bot/state.json` 常规间隔约 1 秒更新，Windows 覆盖回退时有短暂缺失窗口；`/work/bot/events.jsonl` 记录命令、模式和错误事件，单文件达到 1 MiB 时滚动到 `events.1.jsonl`。启动进入 `recover`；世界就绪且当前场景有可用地形图时转为 `idle`，不要求 `move.new` 已实现。mover 仅在 follow/hunt 产生实际移动或目标动作时才按场景代次尝试创建。checkpoint 当前只校验并保留，不重放上次动作或恢复旧模式/目标。
 
