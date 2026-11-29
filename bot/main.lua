@@ -144,6 +144,7 @@ local function main(context)
                     io_module.event(context, "mode", {from = previous_mode, mode = bot.mode, reason = command.kind})
                 end
                 if command.kind == "status" then memory.force_publish = true end
+                if command.kind == "supply" and command._ok then bot.supply_requested = true end
                 if not command._skip_receipt then
                     memory.pending_receipts = memory.pending_receipts or {}
                     memory.pending_receipts[#memory.pending_receipts + 1] = command
@@ -411,6 +412,22 @@ local function main(context)
     if supply_blocked then
         io_module.publish(context, world, now)
         return
+    end
+
+    if bot.supply_requested then
+        bot.supply_requested = nil
+        local inventory = context.game.inventory
+        local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
+            and world.inventory or nil
+        local low = supply.check(memory.bot_root or "/work/bot", items)
+        if low then
+            memory.supply_retreat = {reason = "command"}
+            memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+            io_module.event(context, "supply/command", {result = "retreat", reason = low.reason})
+        else
+            io_module.event(context, "supply/command", {result = "already_full"})
+        end
+        memory.force_publish = true
     end
 
     if memory.supply_retreat then
