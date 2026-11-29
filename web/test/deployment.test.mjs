@@ -21,7 +21,7 @@ test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
   assert.match(server, /command\.stdin\.on\("error"/);
   assert.match(server, /if \(!command\.stdin\.writable\)/);
   assert.match(server, /inputRelease\.observe\(data\)/);
-  assert.match(server, /releaseFrames\(\)[\s\S]*command\.stdin\.write\(frame\)[\s\S]*command\.stdin\.end\(\)/);
+  assert.match(server, /releaseFrames\(\)[\s\S]*writeTunnelFrame\(command\.stdin, frame\)[\s\S]*writeTunnelFrame\(command\.stdin, Buffer\.alloc\(0\)\)[\s\S]*command\.stdin\.end\(\)/);
   assert.doesNotMatch(server, /command\.kill\(/);
   assert.doesNotMatch(server, /detached:\s*true/);
   assert.doesNotMatch(server, /process\.kill\(-command\.pid/);

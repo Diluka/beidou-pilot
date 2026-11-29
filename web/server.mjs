@@ -18,6 +18,16 @@ const handle = app.getRequestHandler();
 const sessions = new Map();
 const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
+function writeTunnelFrame(stream, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const header = Buffer.allocUnsafe(4);
+  header.writeUInt32BE(data.length);
+  stream.cork();
+  stream.write(header);
+  if (data.length) stream.write(data);
+  stream.uncork();
+}
+
 function rejectUpgrade(socket, status, message) {
   const body = `${message}\n`;
   socket.end(
@@ -98,7 +108,8 @@ server.on("upgrade", (request, socket, head) => {
         console.error(`远程控制 ${role} 的 RFB 输入流不完整；保持输入锁直至工作台重启。`);
         return;
       }
-      for (const frame of releaseFrames) command.stdin.write(frame);
+      for (const frame of releaseFrames) writeTunnelFrame(command.stdin, frame);
+      writeTunnelFrame(command.stdin, Buffer.alloc(0));
       command.stdin.end();
     };
 
@@ -164,7 +175,7 @@ server.on("upgrade", (request, socket, head) => {
         return;
       }
       inputRelease.observe(data);
-      command.stdin.write(data);
+      writeTunnelFrame(command.stdin, data);
     });
     webSocket.on("close", stop);
     webSocket.on("error", stop);

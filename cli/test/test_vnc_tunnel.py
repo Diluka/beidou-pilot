@@ -189,6 +189,11 @@ print("must-not-enter-rfb-stdout")
         self.addCleanup(cleanup)
         return process
 
+    def write_frame(self, process: subprocess.Popen[bytes], payload: bytes) -> None:
+        assert process.stdin is not None
+        process.stdin.write(len(payload).to_bytes(4, "big") + payload)
+        process.stdin.flush()
+
     def assert_mouse_buttons_released(self) -> None:
         calls = [json.loads(line) for line in self.mouse.read_text().splitlines()]
         self.assertEqual(calls, [["mouseup", str(button)] for button in range(1, 10)])
@@ -226,9 +231,9 @@ print("must-not-enter-rfb-stdout")
         with (self.root / "state/maple-input.lock").open("a+b") as competing:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        process.stdin.write(b"ping")
-        process.stdin.flush()
+        self.write_frame(process, b"ping")
         self.assertEqual(process.stdout.read(8), b"PONGping")
+        self.write_frame(process, b"")
         process.stdin.close()
         process.stdin = None
         self.assertEqual(process.wait(timeout=5), 0, process.stderr.read().decode())
@@ -242,9 +247,9 @@ print("must-not-enter-rfb-stdout")
         process = self.start(MOUSE_FAIL_ONCE="1")
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None
         self.assertEqual(process.stdout.read(12), b"RFB 003.008\n")
-        process.stdin.write(b"ping")
-        process.stdin.flush()
+        self.write_frame(process, b"ping")
         self.assertEqual(process.stdout.read(8), b"PONGping")
+        self.write_frame(process, b"")
         process.stdin.close()
         process.stdin = None
         for _attempt in range(100):
@@ -263,7 +268,7 @@ print("must-not-enter-rfb-stdout")
         with (self.root / "state/maple-input.lock").open("a+b") as available:
             fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def test_stdin_eof_keeps_lock_instead_of_signaling_an_unresponsive_x11vnc(self) -> None:
+    def test_host_eof_keeps_lock_instead_of_signaling_x11vnc(self) -> None:
         process = self.start(X11VNC_IGNORE_TERM="1")
         assert process.stdin is not None and process.stdout is not None and process.stderr is not None
         self.assertEqual(process.stdout.read(12), b"RFB 003.008\n")
@@ -275,10 +280,26 @@ print("must-not-enter-rfb-stdout")
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.kill(int(self.x11vnc_pid.read_text()), signal.SIGKILL)
-        self.assertEqual(process.wait(timeout=5), 0, process.stderr.read().decode())
+        self.assertEqual(process.wait(timeout=5), 137, process.stderr.read().decode())
         self.assert_mouse_buttons_released()
         with (self.root / "state/maple-input.lock").open("a+b") as available:
             fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_clean_close_keeps_lock_until_unresponsive_x11vnc_exits(self) -> None:
+        process = self.start(X11VNC_IGNORE_TERM="1")
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        self.assertEqual(process.stdout.read(12), b"RFB 003.008\n")
+        self.write_frame(process, b"")
+        process.stdin.close()
+        process.stdin = None
+        time.sleep(0.2)
+        self.assertIsNone(process.poll())
+        with (self.root / "state/maple-input.lock").open("a+b") as competing:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.kill(int(self.x11vnc_pid.read_text()), signal.SIGKILL)
+        self.assertEqual(process.wait(timeout=5), 0, process.stderr.read().decode())
+        self.assert_mouse_buttons_released()
 
     def test_sigterm_stops_x11vnc_releases_mouse_and_unlocks(self) -> None:
         process = self.start()

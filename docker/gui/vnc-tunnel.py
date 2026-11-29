@@ -6,7 +6,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import socket
 import subprocess
@@ -16,6 +15,7 @@ import time
 
 
 DISPLAY_SOCKET = Path("/tmp/.X11-unix/X97")
+MAX_RFB_FRAME = 1024 * 1024
 X11VNC_COMMAND = [
     "x11vnc",
     "-inetd",
@@ -173,12 +173,26 @@ def serve() -> int:
                 terminate(process)
 
             def forward_input() -> None:
+                def read_exact(length: int) -> bytes | None:
+                    data = bytearray()
+                    while len(data) < length:
+                        chunk = os.read(sys.stdin.fileno(), length - len(data))
+                        if not chunk:
+                            return None
+                        data.extend(chunk)
+                    return bytes(data)
+
                 try:
                     while not stop_forwarding.is_set():
-                        if not select.select([sys.stdin.buffer], [], [], 0.1)[0]:
-                            continue
-                        data = sys.stdin.buffer.read1(65536)
-                        if not data:
+                        header = read_exact(4)
+                        if header is None:
+                            print("vnc-tunnel: 控制端异常断开，保持输入锁。", file=sys.stderr)
+                            return
+                        length = int.from_bytes(header, "big")
+                        if length > MAX_RFB_FRAME:
+                            print(f"vnc-tunnel: RFB 输入帧过大：{length}。保持输入锁。", file=sys.stderr)
+                            return
+                        if length == 0:
                             input_eof.set()
                             try:
                                 relay.shutdown(socket.SHUT_WR)
@@ -190,16 +204,27 @@ def serve() -> int:
                             except OSError:
                                 pass
                             return
+                        data = read_exact(length)
+                        if data is None:
+                            print("vnc-tunnel: RFB 输入帧不完整，保持输入锁。", file=sys.stderr)
+                            return
                         relay.sendall(data)
-                except OSError:
-                    return
+                except OSError as error:
+                    print(f"vnc-tunnel: 输入转发失败，保持输入锁：{error}", file=sys.stderr)
 
-            forwarder = threading.Thread(target=forward_input, name="rfb-input")
+            forwarder = threading.Thread(target=forward_input, name="rfb-input", daemon=True)
             forwarder.start()
+            output_open = True
             try:
                 while data := relay.recv(65536):
-                    sys.stdout.buffer.write(data)
-                    sys.stdout.buffer.flush()
+                    if not output_open:
+                        continue
+                    try:
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+                    except OSError as error:
+                        output_open = False
+                        print(f"vnc-tunnel: 控制端输出已关闭，保持输入锁：{error}", file=sys.stderr)
             except OSError:
                 if not terminated_by and not input_eof.is_set() and process.poll() is None:
                     raise

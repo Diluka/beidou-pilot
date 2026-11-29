@@ -53,7 +53,7 @@ Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把
 
 `rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 
-生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验，每个工作台只分配一个进程内控制租约。服务器以固定参数执行宿主 `remote` 命令；GUI 容器只为本次连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。隧道持有现有 `maple-input.lock`，锁内拒绝活动 Lua 和残留按键，禁用剪贴板；断线时终止 x11vnc、清理按键与鼠标按钮后释放锁。会话失效、令牌轮换或第二个同角色连接都会关闭或拒绝控制。
+生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验，每个工作台只分配一个进程内控制租约。服务器以固定参数执行宿主 `remote` 命令；GUI 容器只为本次连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关跟踪 RFB 输入字节流，并在正常断线时按顺序补发仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息确认清洁关闭；容器隧道只有收到该控制消息才向 x11vnc 传递 socket EOF。宿主进程消失、输入残缺或未知消息不会被当作清洁关闭，而是继续保留 x11vnc、`maple-input.lock` 和角色租约，直到工作台重启，避免持键断线关闭 X 显示。隧道锁内拒绝活动 Lua 和残留按键，禁用剪贴板；x11vnc 自然退出后再次清理并核对键盘和鼠标按钮，成功后才释放锁。会话失效、令牌轮换或第二个同角色连接都会关闭或拒绝控制。
 
 ## 外部资源与配置
 

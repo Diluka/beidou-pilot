@@ -10,7 +10,7 @@
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
 - 每个工作台一次只允许一个 noVNC 控制租约。GUI 容器按连接启动 `x11vnc -inetd`，RFB 只经过 `docker exec` 的标准流，不监听或发布 5900/6080 端口，也不开放剪贴板。
-- 远程会话持有现有 `maple-input.lock`，活动 Lua 或残留按键会阻止接管；正常或异常断线会终止单次 x11vnc、释放按键和鼠标按钮后再解锁。接管期间其他 CLI 输入命令返回 `input_busy`。
+- 远程会话持有现有 `maple-input.lock`，活动 Lua 或残留按键会阻止接管；清洁断线会先按 RFB 顺序补发键鼠释放，再让单次 x11vnc 按 socket EOF 自然退出并复核输入状态。宿主意外消失或 RFB 输入残缺时保留进程和锁，直到重启工作台，避免持键断线关闭 X 显示。接管期间其他 CLI 输入命令返回 `input_busy`。
 
 ## Docker 部署
 
