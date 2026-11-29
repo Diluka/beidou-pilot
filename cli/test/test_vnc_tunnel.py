@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -110,6 +111,7 @@ class VncTunnelProcessTest(unittest.TestCase):
         self.bin.mkdir()
         self.arguments = self.root / "x11vnc-arguments.json"
         self.mouse = self.root / "mouse.jsonl"
+        self.mouse_failure = self.root / "mouse-failure"
         self.x11vnc_pid = self.root / "x11vnc.pid"
         self.write_executable("x11vnc", """#!/usr/bin/env python3
 import json
@@ -143,6 +145,10 @@ except ProcessLookupError:
     pass
 else:
     raise SystemExit("x11vnc was still alive during input release")
+failure_marker = Path(os.environ["MOUSE_FAILURE_MARKER"])
+if os.environ.get("MOUSE_FAIL_ONCE") and not failure_marker.exists():
+    failure_marker.write_text("failed")
+    raise SystemExit(1)
 with Path(os.environ["MOUSE_LOG"]).open("a") as output:
     output.write(json.dumps(sys.argv[1:]) + "\\n")
 print("must-not-enter-rfb-stdout")
@@ -162,6 +168,7 @@ print("must-not-enter-rfb-stdout")
             "X11VNC_ARGUMENTS": str(self.arguments),
             "X11VNC_PID_FILE": str(self.x11vnc_pid),
             "MOUSE_LOG": str(self.mouse),
+            "MOUSE_FAILURE_MARKER": str(self.mouse_failure),
             **environment_changes,
         }
         process = subprocess.Popen(
@@ -228,6 +235,31 @@ print("must-not-enter-rfb-stdout")
         self.assertEqual(process.stdout.read(), b"")
         self.assertEqual(json.loads(self.arguments.read_text()), vnc_tunnel.X11VNC_COMMAND[1:])
         self.assert_mouse_buttons_released()
+        with (self.root / "state/maple-input.lock").open("a+b") as available:
+            fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_release_failure_retries_while_retaining_input_lock(self) -> None:
+        process = self.start(MOUSE_FAIL_ONCE="1")
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        self.assertEqual(process.stdout.read(12), b"RFB 003.008\n")
+        process.stdin.write(b"ping")
+        process.stdin.flush()
+        self.assertEqual(process.stdout.read(8), b"PONGping")
+        process.stdin.close()
+        process.stdin = None
+        for _attempt in range(100):
+            if self.mouse_failure.exists():
+                break
+            time.sleep(0.01)
+        self.assertTrue(self.mouse_failure.exists())
+        with (self.root / "state/maple-input.lock").open("a+b") as competing:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(process.wait(timeout=5), 0, process.stderr.read().decode())
+        calls = [json.loads(line) for line in self.mouse.read_text().splitlines()]
+        self.assertEqual(calls, [["mouseup", str(button)] for button in range(2, 10)] + [
+            ["mouseup", str(button)] for button in range(1, 10)
+        ])
         with (self.root / "state/maple-input.lock").open("a+b") as available:
             fcntl.flock(available, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

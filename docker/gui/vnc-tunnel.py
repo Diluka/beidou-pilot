@@ -109,7 +109,7 @@ def release_mouse_buttons() -> None:
         )
         if result.returncode:
             failed.append(button)
-    if failed and DISPLAY_SOCKET.exists():
+    if failed:
         raise OSError(f"未能确认释放鼠标按钮 {failed}")
 
 
@@ -129,9 +129,9 @@ def serve() -> int:
     def release_input() -> None:
         if input_released.is_set():
             return
-        input_released.set()
         release_pressed_keys()
         release_mouse_buttons()
+        input_released.set()
 
     with lock_path.open("a+b") as lock:
         try:
