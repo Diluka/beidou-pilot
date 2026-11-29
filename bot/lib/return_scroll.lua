@@ -59,7 +59,7 @@ function M.step(state, context, world, now)
         if now - state.started_at >= 3 then return "fallback", "preflight_timeout" end
         local character = context.game.character or {}
         local status = context.game.player.status()
-        if character.on_ground ~= true or character.action_idle ~= true or character.attacking ~= false
+        if character.on_ground ~= true or character.action_idle ~= true or character.attacking == true
             or status.input_action ~= nil or status.busy ~= false or status.blocked_reason ~= nil then
             return "running"
         end

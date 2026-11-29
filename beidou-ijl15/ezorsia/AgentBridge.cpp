@@ -1843,6 +1843,7 @@ bool DeliverTickInput() {
     }
     if (tickInput.DispatchPending()
         && (intent.kind == MapleControl::ActionKind::UseItem || intent.kind == MapleControl::ActionKind::ReturnScroll)
+        && (intent.kind != MapleControl::ActionKind::ReturnScroll || tickInput.ReturnScrollInputReleased())
         && tickInput.ItemDispatchAllowed(now)) {
         const auto request = tickInput.TakeDispatch(now);
         std::string error;

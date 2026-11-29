@@ -21,7 +21,7 @@ travel.load_route = function() route_loads = route_loads + 1 end
 local player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx = {tick={time=0, script_id="scroll-session"}, state={bot_root="/test", bot={mode="hunt", config={}}},
     scene={terrain={status="unavailable"}}, game={
-        character={hp=10, max_hp=10, mp=10, max_mp=10, on_ground=true, action_idle=true, attacking=false},
+        character={hp=10, max_hp=10, mp=10, max_mp=10, on_ground=true, action_idle=true},
         world={ready=true, map_id=100030000, scene_generation=1}, scene={},
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=2}}},
         player={

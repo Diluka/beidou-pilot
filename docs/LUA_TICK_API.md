@@ -215,7 +215,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.move(nil)` | 只清移动意图 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 将跳跃、普攻、拾取放入持续动作输入槽，直到替换或撤下 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正int32 ID，**保持**该技能或普通恢复品意图；实际准入由本端原生决定。注意这是持续输入而非一次性动作：不撤下时原生会按自身节奏重复使用，满血/满蓝也可能继续消耗恢复品（live 实测单次提交后未撤下消耗 6 瓶红药）；恢复品应“提交一次→下一 tick 或短延时后 `player.skill(nil)` 撤下”，再按 HP/MP 变化核对 |
-| `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、未攻击、未保持移动，且消费栏精确物品数量已知并大于零。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
+| `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
@@ -262,7 +262,7 @@ local function main(context)
     if not state.requested then
         assert(context.game.world.map_id == 100030000)
         local character, status = context.game.character, context.game.player.status()
-        assert(character.on_ground == true and character.action_idle == true and character.attacking == false)
+        assert(character.on_ground == true and character.action_idle == true and character.attacking ~= true)
         assert(status.input_action == nil and status.busy == false and status.blocked_reason == nil)
         local ok, reason = context.game.player.return_scroll(2030004)
         if not ok then error(reason or "return_scroll_rejected") end

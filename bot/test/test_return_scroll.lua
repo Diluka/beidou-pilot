@@ -16,7 +16,7 @@ assert(scroll.match(world, 100000000, {status="ok", items={{inventory_type=1, it
 local calls = {stop = 0, request = 0}
 local status = {input_action = nil, busy = false, blocked_reason = nil, dispatched = false, reason = nil}
 local context = {game = {
-    character = {on_ground = true, action_idle = true, attacking = false},
+    character = {on_ground = true, action_idle = true},
     inventory = inventory(2),
     player = {
         stop = function() calls.stop = calls.stop + 1 end,
@@ -36,6 +36,12 @@ phase = scroll.step(state, context, world, 11)
 assert(phase == "running" and calls.request == 1, "waiting must not submit a second scroll")
 phase = scroll.step(state, context, {ready=true, map_id=100000000, scene_generation=8}, 11.1)
 assert(phase == "done", "expected target in a new scene confirms success")
+
+local attacking = assert(scroll.match(world, 100000000, inventory(2), 12))
+context.game.character.attacking = true
+phase = scroll.step(attacking, context, world, 12)
+assert(phase == "running" and calls.request == 1, "explicit attack state must block scroll submission")
+context.game.character.attacking = nil
 
 local unknown = assert(scroll.match(world, 100000000, inventory(2), 20))
 status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}

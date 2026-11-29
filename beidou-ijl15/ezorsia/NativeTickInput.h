@@ -28,7 +28,7 @@ struct NativeTickInput {
             return "state_unavailable_or_dead";
         if (!state.mapKnown || state.mapId != 100030000) return "unsupported: verified return scroll source required";
         if (state.onGround != MapleControl::Fact::True) return "return_scroll_not_grounded";
-        if (state.actionIdle != MapleControl::Fact::True || state.attacking != MapleControl::Fact::False)
+        if (state.actionIdle != MapleControl::Fact::True || state.attacking == MapleControl::Fact::True)
             return "return_scroll_not_idle";
         if (movementActive) return "return_scroll_movement_active";
         return nullptr;
@@ -189,6 +189,11 @@ struct NativeTickInput {
     }
 
     bool HeldKeysSettled() const { return !movementPending && !movement.TransitionsPending(); }
+
+    bool ReturnScrollInputReleased() const {
+        return movement.Released() && !movement.TransitionsPending() && action.Released()
+               && !action.TransitionsPending();
+    }
 
     bool ActionIntentSettled() const {
         if (intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp

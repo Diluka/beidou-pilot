@@ -11,6 +11,7 @@
 
 namespace {
 using BeiDouBridge::NativeActionState;
+using BeiDouBridge::NativeKeyInput;
 using BeiDouBridge::NativeTickInput;
 using MapleControl::Action;
 using MapleControl::ActionKind;
@@ -569,9 +570,8 @@ void ReturnScrollSingleDispatch() {
     state.mapId = 100030000;
     state.onGround = MapleControl::Fact::True;
     state.actionIdle = MapleControl::Fact::True;
-    state.attacking = MapleControl::Fact::False;
     Check(NativeTickInput::ReturnScrollBlockReason(state, false) == nullptr,
-          "verified return scroll state was rejected");
+          "verified return scroll state was rejected when GUI attacking was unknown");
     auto changed = state;
     changed.mapId = 100030001;
     Check(std::string(NativeTickInput::ReturnScrollBlockReason(changed, false)).find("source") != std::string::npos,
@@ -590,6 +590,32 @@ void ReturnScrollSingleDispatch() {
           "dead return scroll was admitted");
     Check(std::string(NativeTickInput::ReturnScrollBlockReason(state, true)) == "return_scroll_movement_active",
           "moving return scroll was admitted");
+
+    NativeTickInput gated;
+    Action attack;
+    attack.kind = ActionKind::Attack;
+    attack.sessionId = "attack-session";
+    Check(gated.SetIntent(attack, User), "attack setup intent was not admitted");
+    NativeKeyInput::Mask attackKey{};
+    attackKey[65] = true;
+    gated.action.Request(attackKey, 0, User, 0);
+    gated.action.Flush([](unsigned int, bool, std::uint64_t) { return true; }, [] { return 0; });
+    Check(gated.action.Held()[65], "attack setup did not hold its native key");
+    Action gatedScroll;
+    gatedScroll.kind = ActionKind::ReturnScroll;
+    gatedScroll.itemId = 2030004;
+    gatedScroll.sessionId = "gated-scroll-session";
+    Check(gated.SetIntent(gatedScroll, User), "return scroll did not replace the attack intent");
+    gated.action.Request({}, 0, User, 0);
+    Check(!gated.ReturnScrollInputReleased(), "return scroll ignored the pending attack key release");
+    gated.action.Flush([](unsigned int, bool down, std::uint64_t) { return down; }, [] { return 0; });
+    Check(!gated.ReturnScrollInputReleased() && gated.DispatchPending(),
+          "failed attack keyup allowed return scroll dispatch");
+    gated.action.Flush([](unsigned int, bool, std::uint64_t) { return true; }, [] { return 0; });
+    Check(!gated.ReturnScrollInputReleased(), "return scroll skipped the native release acknowledgement");
+    gated.Observe(User, User, 1, false);
+    Check(gated.ReturnScrollInputReleased() && gated.DispatchPending(),
+          "confirmed attack key release did not unblock the pending return scroll");
 
     NativeTickInput input;
     Action potion;
