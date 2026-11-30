@@ -342,7 +342,9 @@ function M.step(s, context, world)
     end
     if platform == target then
         s.path = nil
-        p.skill(nil)
+        -- Walking to the portal is an exclusive phase: a prior up intent or
+        -- a jump from the completed path must not survive the horizontal set.
+        p.stop()
         p.move(dx > 0 and "right" or "left")
         return "running"
     end

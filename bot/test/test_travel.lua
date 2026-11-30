@@ -223,6 +223,10 @@ terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
 world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0}}
 ctx.tick.time=0
+local alignment = travel.new({{map=1,portal="out",x=30,y=0}}, 2)
+assert(travel.step(alignment, ctx, world) == "running"
+    and commands[#commands-1] == "stop" and commands[#commands] == "right",
+    "horizontal portal alignment must release stale vertical and action intents")
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
 assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
 ctx.tick.time = 0.3
