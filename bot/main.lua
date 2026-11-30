@@ -48,8 +48,14 @@ local function main(context)
         current_phase = phase
         if profile_mark then profile_mark(phase) end
     end
+    local metric_call, metrics_sampled
     local function publish(current_world)
         mark("publish")
+        if memory.metrics and not metrics_sampled then
+            -- An early return skipped the platform projection; do not bridge the gap.
+            metric_call("observe", context, {ready = false})
+            memory.metrics_visit = nil
+        end
         mob_hp.observe(context, current_world)
         -- One observation after each decision, including ticks that return early
         -- for resident work, retreat or a mode change. Never use a route target.
@@ -90,8 +96,9 @@ local function main(context)
         end
     end
     mark("entry")
-    local function metric_call(method, ...)
+    metric_call = function(method, ...)
         if not memory.metrics then return end
+        if method == "observe" then metrics_sampled = true end
         local previous_phase = current_phase
         mark("metrics")
         local ok, result, reason = pcall(metrics_module[method], memory.metrics, ...)
@@ -595,6 +602,8 @@ local function main(context)
         for _, drop in ipairs(world.drops or {}) do set_platform(drop) end
     end
 
+    -- Terrain projection alone can also match an airborne character.
+    if character.on_ground ~= true then world.metrics_complete = false end
     metric_call("observe", context, world)
     if memory.metrics then
         local platform = world.character and world.character.platform
