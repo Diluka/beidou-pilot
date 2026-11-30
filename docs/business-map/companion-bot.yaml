@@ -101,6 +101,15 @@ nodes:
       - {kind: symbol, file: bot/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
       - {kind: symbol, file: bot/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
       - {kind: symbol, file: bot/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
+  - id: companion-bot.travel-jump-recovery
+    kind: scenario
+    name: 跨图途中跳错平台后恢复路线
+    summary: 结合本次跳跃提交后的掉血观察决定是否暂时排除动作；从实际接地平台有限重算。
+    aliases: [跨图跳跃, 落点偏差, 跳跃受扰]
+    notes: HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
+    anchors:
+      - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
+      - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
   - id: companion-bot.supply-retreat
     kind: scenario
     name: 低补给时撤退或保持保护
@@ -118,6 +127,8 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
 relations:
+  - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
+  - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
   - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
   - {from: companion-bot.supply-retreat, type: invokes, to: companion-bot.refuge, summary: 路线失败后只复用同图避险，不以避险替代安全地图到达。}
   - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
@@ -140,20 +151,53 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.travel-jump-recovery.flow
+    name: 从实际落点恢复跨图路线
+    summary: 跳错平台就放键，按本次跳跃的证据保留或暂时排除动作，再从确认接地的平台有限重算。
+    scenario: companion-bot.travel-jump-recovery
+    startsAt: observe
+    steps:
+      - {id: observe, kind: decision, name: 本次跨平台跳跃落在哪里, summary: 持续核对是否提交跳跃、接地平台及 HP 变化。}
+      - {id: advance, kind: outcome, name: 在目标平台接续原路线, summary: 落地已确认，继续前往本段门户。}
+      - {id: stop, kind: action, name: 释放方向与跳跃并记录落点, summary: 记录预期与实际平台，丢弃旧路径。}
+      - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用本段最多四次动作恢复。}
+      - {id: evidence, kind: decision, name: 本次跳跃提交后观察到掉血吗, summary: 只看本次提交到落地之间的连续观测。}
+      - {id: retain, kind: action, name: 保留可能受扰的动作, summary: 重算时仍可选择该动作。}
+      - {id: exclude, kind: action, name: 本段路线暂时排除失败动作, summary: 重算时仍可使用其他有效动作。}
+      - {id: replan, kind: outcome, name: 从实际接地平台重算, summary: 没有可确认接地点就有限等待；没有可走路线则结束。}
+      - {id: failed, kind: outcome, name: 停止本段移动并报告失败, summary: 保留预期平台、实际落点和已观察到的受扰线索。}
+    transitions:
+      - {from: observe, to: observe, when: 尚未落地}
+      - {from: observe, to: advance, when: 接地且到达预期平台}
+      - {from: observe, to: stop, when: 接地但落点偏离}
+      - {from: stop, to: budget}
+      - {from: budget, to: evidence, when: 有}
+      - {from: budget, to: failed, when: 无}
+      - {from: evidence, to: retain, when: 有掉血线索}
+      - {from: evidence, to: exclude, when: 未观察到掉血}
+      - {from: retain, to: replan}
+      - {from: exclude, to: replan}
   - id: companion-bot.travel.flow
     name: 选择可达出口并确认跨图
     summary: 优先尝试原定出口；在触发前确认图内无可执行路径时，才考虑能接回剩余行程的本图普通出口。
     scenario: companion-bot.travel
     startsAt: check
     steps:
-      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先处理已观测换图；对话开启且无待确认门时放键并失败，不规划或归因当前边；已发门仍只读等待明确结果。}
+      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，不规划或归因当前边；已发门仍只读等待明确结果。}
+      - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 跳错平台时先放键，再按实际落点有限重算。, concept: companion-bot.travel-jump-recovery}
+      - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
       - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入。}
       - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。}
       - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
       - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
     transitions:
-      - {from: check, to: activate, when: 路径可执行且已到达出口}
+      - {from: check, to: traverse, when: 有可执行路径但尚未到达出口}
+      - {from: check, to: activate, when: 已在出口触发范围}
+      - {from: traverse, to: progress}
+      - {from: progress, to: activate, when: 确认到达出口}
+      - {from: progress, to: alternate, when: 触发前确认实际位置无可执行路径}
+      - {from: progress, to: failed, when: 跳跃可能受扰且恢复额度已耗尽}
       - {from: check, to: alternate, when: 触发前从实际落点确认没有可执行路径}
       - {from: check, to: failed, when: 位置不明或动作执行无法安全判定}
       - {from: alternate, to: check, when: 有尚未检查的合格出口}
