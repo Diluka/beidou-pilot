@@ -450,15 +450,16 @@ inline void Connect(const std::vector<NavigationWall>& walls, double terrainLeft
                 if (left > right) continue;
 
                 // Subtract walls that intersect the alignment and jump envelope.
-                const double bottom = std::max(SegmentHeight(source, left - kAlignment),
-                                               SegmentHeight(source, right + kAlignment));
-                const double top = std::min(SegmentHeight(source, left - kAlignment),
-                                            SegmentHeight(source, right + kAlignment)) - kJumpRise - kBodyHeight;
+                const double bottom =
+                    std::max(SegmentHeight(source, left - kAlignment), SegmentHeight(source, right + kAlignment));
+                const double top =
+                    std::min(SegmentHeight(source, left - kAlignment), SegmentHeight(source, right + kAlignment))
+                    - kJumpRise - kBodyHeight;
                 const double keepout = kAlignment + kWallMargin;
                 std::vector<double> obstacles;
                 for (const auto& wall : walls)
-                    if (wall.x + keepout >= left && wall.x - keepout <= right
-                        && wall.top <= bottom && wall.bottom >= top)
+                    if (wall.x + keepout >= left && wall.x - keepout <= right && wall.top <= bottom
+                        && wall.bottom >= top)
                         obstacles.push_back(wall.x);
                 std::sort(obstacles.begin(), obstacles.end());
                 const auto retain = [&](double from, double to) {
@@ -473,8 +474,7 @@ inline void Connect(const std::vector<NavigationWall>& walls, double terrainLeft
                 }
                 retain(left, right);
             }
-            if (bestWidth >= 0)
-                add(navigation.jumpup, i + 1, j + 1, bestX, bestX, height(a, bestX) - height(b, bestX));
+            if (bestWidth >= 0) add(navigation.jumpup, i + 1, j + 1, bestX, bestX, height(a, bestX) - height(b, bestX));
         }
     }
     for (auto& rope : navigation.ropes) {

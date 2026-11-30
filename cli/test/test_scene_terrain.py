@@ -350,12 +350,19 @@ class SceneTerrainContract(unittest.TestCase):
 
     def test_overlapping_sloped_platform_samples_safe_jump_strip(self) -> None:
         rows = [(1, -662, 572, 500, 500), (2, -527, 797, -34, 603)]
-        properties = {"info": {}, "foothold": {"1": {"0": {
-            str(i): {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": 0, "next": 0}
-            for i, x1, x2, y1, y2 in rows
-        }}}}
+        properties = {
+            "info": {},
+            "foothold": {
+                "1": {
+                    "0": {
+                        str(i): {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": 0, "next": 0}
+                        for i, x1, x2, y1, y2 in rows
+                    }
+                }
+            },
+        }
         edges = self.query(properties)[0]["data"]["navigation"]["candidates"]["jumpup"]
-        tuples = [edges[i:i + 5] for i in range(0, len(edges), 5)]
+        tuples = [edges[i : i + 5] for i in range(0, len(edges), 5)]
         self.assertTrue(any(edge[:2] == [1, 2] and 6 < edge[4] <= 75 for edge in tuples), tuples)
         self.assertFalse(any(edge[:2] == [2, 1] for edge in tuples), tuples)
 
@@ -369,13 +376,20 @@ class SceneTerrainContract(unittest.TestCase):
                 rows = [(1, 0, 140, source_y, source_y), (2, 0, 100, 100, 500)]
                 if wall:
                     rows.append((3, 90, 90, 499, 350))
-                properties = {"info": {}, "foothold": {"1": {"0": {
-                    str(i): {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": 0, "next": 0}
-                    for i, x1, x2, y1, y2 in rows
-                }}}}
+                properties = {
+                    "info": {},
+                    "foothold": {
+                        "1": {
+                            "0": {
+                                str(i): {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": 0, "next": 0}
+                                for i, x1, x2, y1, y2 in rows
+                            }
+                        }
+                    },
+                }
                 navigation = self.query(properties)[0]["data"]["navigation"]
                 edges = navigation["candidates"]["jumpup"]
-                stationary = [edges[i:i + 5] for i in range(0, len(edges), 5) if edges[i + 2] == edges[i + 3]]
+                stationary = [edges[i : i + 5] for i in range(0, len(edges), 5) if edges[i + 2] == edges[i + 3]]
                 self.assertEqual(bool(stationary), expected, stationary)
                 if expected:
                     [edge] = stationary
