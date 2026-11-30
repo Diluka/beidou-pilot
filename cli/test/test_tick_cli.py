@@ -73,6 +73,18 @@ class TickCliContract(unittest.TestCase):
             code = main(["--json", "--root", str(self.files.root), *arguments])
         return code, json.loads(output.getvalue())
 
+    def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
+        for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):
+            with (
+                self.subTest(command=command),
+                patch("beidou_pilot.cli.control", side_effect=AssertionError("must not acquire the outer input lock")),
+                patch(f"beidou_pilot.{function}", return_value={"status": "confirmed", "message": "done"}) as workflow,
+            ):
+                code, response = self.cli("quick", command, "--instance-id", "run-native", "--character-id", "22")
+                self.assertEqual(code, 0)
+                self.assertEqual(response["data"]["status"], "confirmed")
+                self.assertEqual(workflow.call_args.args[1:], ("run-native", 22))
+
     def start_cli(self, *arguments: str) -> subprocess.Popen[str]:
         environment = {
             **os.environ,

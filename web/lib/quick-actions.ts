@@ -1,0 +1,67 @@
+export type CharacterIdentity = { instanceId: string; characterId: number };
+export type QuickContext = CharacterIdentity & { hp: number | null; runId: string };
+export type QuestOption = { id: number; name: string };
+export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function positiveInt32(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
+export function parseCharacterIdentity(instanceId: unknown, characterId: unknown): CharacterIdentity {
+  if (typeof instanceId !== "string" || !/^[\w-]{1,128}$/.test(instanceId) || !positiveInt32(characterId)) {
+    throw new Error("无法核对运行实例和当前角色，请刷新后再试。");
+  }
+  return { instanceId, characterId };
+}
+
+export function quickContext(payload: unknown): QuickContext | null {
+  const outer = record(payload);
+  const data = record(outer?.data);
+  const character = record(data?.character);
+  if (outer?.ok !== true || data?.running !== true || data.stage !== "IN_GAME" ||
+    typeof data.instance_id !== "string" || !data.instance_id || typeof data.run_id !== "string" || !data.run_id ||
+    !positiveInt32(character?.id)) return null;
+  const hp = data.native_values_valid === true && typeof character?.hp === "number" && character.hp >= 0 ? character.hp : null;
+  return { instanceId: data.instance_id, runId: data.run_id, characterId: character.id, hp };
+}
+
+export function parseQuestChoices(data: unknown): QuestChoices {
+  const choices = record(data);
+  if (!choices || typeof choices.incomplete !== "boolean") throw new Error("任务列表返回格式无效。");
+  function options(value: unknown): QuestOption[] {
+    if (!Array.isArray(value)) throw new Error("任务分组返回格式无效。");
+    return value.map((item: unknown) => {
+      const quest = record(item);
+      if (!quest || !positiveInt32(quest.id) || typeof quest.name !== "string" || !quest.name) {
+        throw new Error("任务选项返回格式无效。");
+      }
+      return { id: quest.id, name: quest.name };
+    });
+  }
+  return { accepted: options(choices.accepted), available: options(choices.available), incomplete: choices.incomplete };
+}
+
+export function filterQuests(choices: QuestChoices, search: string): QuestChoices {
+  const term = search.trim().toLowerCase();
+  const matches = (quest: QuestOption) => quest.name.toLowerCase().includes(term) || String(quest.id).includes(term);
+  return { ...choices, accepted: choices.accepted.filter(matches), available: choices.available.filter(matches) };
+}
+
+export function quickJobReceipt(payload: unknown): { message: string; confirmed: boolean } | null {
+  const response = record(payload);
+  const data = record(response?.data);
+  const error = record(response?.error);
+  if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
+    return { message: data.message, confirmed: true };
+  }
+  if (response?.ok === false && typeof error?.message === "string") {
+    return { message: error.message, confirmed: false };
+  }
+  return null;
+}

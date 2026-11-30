@@ -13,6 +13,7 @@ private/workbenches/                 # 整体忽略，不进镜像
     live.server.json                 # 常驻服的项目和游戏服务
     dev.server.json                  # 开发服的项目和游戏服务
     dev-server.env                   # 仅开发服的本机参数与密钥，0600
+    chat/chat-shortcuts.conf          # 可选，全局游戏 # 指令附加别名
   live/warrior/                      # 已授权的常驻服账号角色，不是测试夹具
     account.json                     # 0600，凭据及角色绑定
     workbench.json                   # 可选，客户端选项；不能覆盖服务器
@@ -59,6 +60,12 @@ workbenches/cleanup-runtime --apply dev           # 删除开发角色历史，�
 角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。镜像里的示例须显式指定容器绝对路径。`tools/botctl install dev/NAME` 只准备角色的持久 Bot 邮箱和状态目录；已有完整邮箱的角色无需重装。启用后，`open` 确认入图便自动启动当前镜像的 `/opt/beidou-pilot/bot`（与无路径 `script start` 相同），每次运行最多自动提交一次；只放临时脚本不会启用自动启动。更新公共 Bot 要重建到新提交，已运行或被固定到旧 `ref` 的客户端不会自动换版本。角色的脚本、配置、计划、邮箱和存档原地保留。启动未确认时，`open` 报告原因并保留已入图的客户端，不重发、不回退到角色副本。`build/open --ref REF` 只覆盖本次准备或新建，不写回 `workbench.json`；运行中实例拒绝用 `open --ref` 偷换版本。`rebuild --ref REF` 默认使用 `main`，先按不可变提交准备镜像，准备成功后才正常关闭旧实例并新建；本地 ref 不会自动 fetch。`logs` 读取当前容器或最近一次归档日志，`preview` 从 `DISPLAY=:97` 输出一张缩放后的 PNG，不保存截图文件也不发送输入。Web 控制台专用的 `remote` 以固定参数进入所属容器并输出单次 RFB 标准流；它不接受额外参数，不启动网络监听，由认证网关持有每角色租约。
 
 Docker 部署的浏览器入口见 [Web 工作台控制台](../web/README.md)。它仍调用本脚本和 `tools/botctl`，不会把 Docker socket、账号文件或角色路径直接交给浏览器。
+
+## 全局游戏聊天指令别名
+
+在主检出的 `private/workbenches/config/chat/chat-shortcuts.conf` 写入 UTF-8 配置；[示例](examples/chat-shortcuts.conf.example) 中的 `revive=救我` 会让 `#救我` 和默认的 `#复活` 执行同一动作。`live`、`dev` 共用这一份配置，不能在角色目录覆盖。新版客户端由工作台只读挂载该目录，下一条指令读取最新内容，不用重建或重启已使用新挂载的实例。未提供文件时使用默认词表。
+
+每行 `动作ID=别名1,别名2`，别名不带 `#` 且不能含空白。支持动作 `where`、`status`、`help`、`quest`、`skills`、`supply`、`channel`、`summon`、`follow`、`hunt`、`stop`、`revive`。未知动作、别名冲突和格式错误会让客户端忽略此文件并继续使用默认词表，原因记入客户端日志。别名只能指向已有动作，不能添加脚本、改变动作规则或放宽复活确认。
 
 ## 半常驻开发服
 

@@ -194,6 +194,8 @@ def role_directory(workbench_name: str) -> Path:
 
 
 def bot_directory(workbench_name: str) -> Path:
+    if CLIENT_ROOT is not None and "BEIDOU_BOT_ROOT" in os.environ:
+        return Path(os.environ["BEIDOU_BOT_ROOT"])
     return role_directory(workbench_name) / "bot"
 
 
