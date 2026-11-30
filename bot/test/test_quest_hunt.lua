@@ -123,6 +123,12 @@ assert(tick(ctx) == nil and calls[2] == "combat_retry" and ctx.state.target == n
 combat.step = quest_combat_step
 
 ctx = context()
+combat.step = function() calls[#calls + 1] = "combat_rejected"; return "failed", "combat_action_cooldown" end
+assert(tick(ctx) == "failed" and logs[1]:find("combat_action_cooldown", 1, true),
+    "a native combat action rejection must propagate instead of being treated as a transient target failure")
+combat.step = quest_combat_step
+
+ctx = context()
 local platform_at, patrol_step = terrain.platform_at, hunt.step
 terrain.platform_at = function() return nil end
 move.new = function() return {status = "running"} end
@@ -135,6 +141,13 @@ move.new = function() return {status = "done"} end
 ctx = context("8")
 assert(tick(ctx) == "done" and logs[1]:find("objective_complete", 1, true),
     "objective-complete progress must stop without another combat action")
+assert(#calls == 2 and calls[1] == "move_nil" and calls[2] == "skill_nil")
+
+ctx = context()
+ctx.state.quest.item_targets = {[4000003] = 2}
+current_world.inventory = {{item_id = 4000003, quantity = 2}}
+assert(tick(ctx) == "done" and logs[1]:find("item_objectives_complete", 1, true),
+    "configured item objectives must stop as soon as inventory reaches the required quantities")
 assert(#calls == 2 and calls[1] == "move_nil" and calls[2] == "skill_nil")
 
 ctx = context()
@@ -180,11 +193,27 @@ assert(tick(ctx) == "failed" and logs[1]:find("player_dead", 1, true),
     "persistent death must fail safely instead of auto-reviving")
 
 ctx = context(nil, {
-    attack_mode = "melee", attack_skill_id = 0, skill_mp_cost = 0,
+    attack_mode = "melee", attack_skill_id = 0, skill_mp_cost = 14,
     hp_item = 0, mp_item = 0, pot_hp = 60, pot_mp = 30, loot_radius = 150,
 })
-assert(tick(ctx) == "failed" and logs[1]:find("profession_skill_required", 1, true),
-    "quest combat must refuse basic-attack configuration")
+current_world.character.mp = 0
+assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "combat_step",
+    "melee quest combat must not require a skill or MP")
+
+ctx = context(nil, {
+    attack_mode = "ranged", attack_skill_id = 0, skill_mp_cost = 14,
+    hp_item = 0, mp_item = 0, pot_hp = 60, pot_mp = 30, loot_radius = 150,
+})
+current_world.character.mp = 0
+assert(tick(ctx) == nil and calls[1] == "combat_select" and calls[2] == "combat_step",
+    "ranged quest combat must not require a configured active skill or MP")
+
+ctx = context(nil, {
+    attack_mode = "basic", attack_skill_id = 0, skill_mp_cost = 0,
+    hp_item = 0, mp_item = 0, pot_hp = 60, pot_mp = 30, loot_radius = 150,
+})
+assert(tick(ctx) == "failed" and logs[1]:find("attack_mode_unsupported", 1, true),
+    "unknown attack modes must still fail explicitly")
 
 ctx = context()
 current_world.character.mp = 10

@@ -1,8 +1,8 @@
 -- @tick.gear 3
 -- @tick.budget_ms 100
 --
--- 仅执行一个已开始任务的击杀目标。任务接取、跨图导航、NPC 交付和未知结果防重放
--- 由外部任务编排器负责；本脚本不运行 resident，因此不会自动分配 AP/SP。
+-- 执行一个已开始任务的怪物狩猎和掉落拾取步骤。任务接取、跨图导航、目标进度、
+-- NPC 交付和未知结果防重放由外部任务编排器负责；本脚本不运行 resident，因此不会自动分配 AP/SP。
 
 local combat = require("lib.combat")
 local defaults = require("defaults")
@@ -33,12 +33,18 @@ local function task_definition(root)
         local id = tonumber(value)
         if id then ids[id] = true end
     end
+    local item_targets = {}
+    for item_id, count in string.gmatch(values.item_targets or "", "(%d+):(%d+)") do
+        item_id, count = tonumber(item_id), tonumber(count)
+        if item_id and count and item_id > 0 and count > 0 then item_targets[item_id] = count end
+    end
     local quest_id, count = tonumber(values.quest_id), tonumber(values.count)
     if not quest_id or not count or count <= 0 or next(ids) == nil then return nil end
     return {
         quest_id = quest_id,
         count = count,
         mob_ids = ids,
+        item_targets = item_targets,
         seconds = tonumber(values.seconds) or 240,
         heal_item = tonumber(values.heal_item),
         external_state = values.external_state == "1",
@@ -105,6 +111,7 @@ local function main(context)
     local root = state.bot_root or "/work/bot"
     if not state.quest then state.quest = task_definition(root) end
     if not state.quest then return finish(context, state, "failed", "invalid_config") end
+    state.quest.item_targets = state.quest.item_targets or {}
     if not state.bot then state.bot = {mode = "hunt", config = bot_config(root)} end
     state.bot.mode = "hunt"
     local config = state.bot.config
@@ -114,7 +121,10 @@ local function main(context)
         hp_item = tonumber(config.hp_item) or 0,
         mp_item = tonumber(config.mp_item) or 0,
     }
-    if config.attack_mode ~= "skill" or not tonumber(config.attack_skill_id) or config.attack_skill_id <= 0 then
+    if config.attack_mode ~= "melee" and config.attack_mode ~= "ranged" and config.attack_mode ~= "skill" then
+        return finish(context, state, "failed", "attack_mode_unsupported")
+    end
+    if config.attack_mode == "skill" and (not tonumber(config.attack_skill_id) or config.attack_skill_id <= 0) then
         return finish(context, state, "failed", "profession_skill_required")
     end
 
@@ -147,6 +157,16 @@ local function main(context)
         return nil
     end
     state.dead_seen_at = nil
+    if next(state.quest.item_targets) ~= nil then
+        local complete = true
+        for item_id, required in pairs(state.quest.item_targets) do
+            if quantity(world, item_id) < required then
+                complete = false
+                break
+            end
+        end
+        if complete then return finish(context, state, "done", "item_objectives_complete") end
+    end
     if not state.started_at then state.started_at = world.now end
     if not state.quest.external_state and world.now - state.started_at >= state.quest.seconds then
         return finish(context, state, "failed", "time_limit")
@@ -189,19 +209,18 @@ local function main(context)
     end
     local mp_ratio = world.character.max_mp and world.character.max_mp > 0
         and world.character.mp / world.character.max_mp or nil
-    if mp_ratio and mp_ratio * 100 < config.pot_mp
-        and quantity(world, tonumber(config.mp_item)) == 0 then
+    local needs_mp = config.attack_mode == "skill" and mp_ratio and mp_ratio * 100 < config.pot_mp
+    if needs_mp and quantity(world, tonumber(config.mp_item)) == 0 then
         return finish(context, state, "failed", "low_supply_mp")
     end
-    local needs_sustain = hp_ratio and hp_ratio * 100 < config.pot_hp
-        or mp_ratio and mp_ratio * 100 < config.pot_mp
+    local needs_sustain = hp_ratio and hp_ratio * 100 < config.pot_hp or needs_mp
     if needs_sustain then
         stop_player(context, state.mover)
         state.mover, state.target = move.new(state.graph), nil
         state.loot_target, state.loot_mover = nil, nil
     end
     if sustain.step(context, world) then return nil end
-    if world.character.mp < (tonumber(config.skill_mp_cost) or 0) then
+    if config.attack_mode == "skill" and world.character.mp < (tonumber(config.skill_mp_cost) or 0) then
         return finish(context, state, "failed", "skill_mp_unavailable")
     end
 
@@ -230,13 +249,16 @@ local function main(context)
         end
     end
     if state.target then
-        local status = combat.step(context, quest_world, state.target, state.mover)
+        local status, reason = combat.step(context, quest_world, state.target, state.mover)
         if status == "done" then
             state.target = nil
             return nil
         end
         if status == "failed" then
             state.target = nil
+            if type(reason) == "string" and reason:match("^combat_action_") then
+                return finish(context, state, "failed", reason)
+            end
             return nil
         end
         return nil

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server.js";
-import { authState, login, revokeSession, sessionCookie } from "../lib/auth.ts";
+import { authState, login, revokeSession, sessionCookie, sessionCookieMaxAge } from "../lib/auth.ts";
 
 test("登录会话随机、可撤销且随令牌轮换失效", (context) => {
+  assert.equal(sessionCookieMaxAge, 400 * 24 * 60 * 60);
   const previousToken = process.env.BEIDOU_WEB_TOKEN;
   const previousFile = process.env.BEIDOU_WEB_TOKEN_FILE;
   delete process.env.BEIDOU_WEB_TOKEN_FILE;

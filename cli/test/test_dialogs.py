@@ -59,17 +59,18 @@ class ActionBackend:
 
 class DialogTalkContract(unittest.TestCase):
     def setUp(self) -> None:
-        self.npc = {"template_id": 1032001, "object_id": 1000000002, "name": "汉斯", "x": -7, "y": -77}
+        self.npc = {"template_id": 1012100, "object_id": 1000000002, "name": "赫丽娜", "x": -7, "y": -77}
         self.snapshot = {"npcs": [self.npc], "dialog": {"open": False}}
 
-    def test_verified_hans_quest_proxy_confirms_new_focused_talk_dialog(self) -> None:
+    def test_verified_generic_quest_proxy_confirms_new_focused_non_hans_dialog(self) -> None:
         backend = FakeBackend(
             {"npc_id": 9010000, "dialog_open": True, "focused_talk_dialog_open": True, "lines": ["任务列表"]}
         )
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "Catalog", return_value=FakeCatalog()
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "Catalog", return_value=FakeCatalog()),
         ):
-            result = dialogs.talk(backend, "1032001")
+            result = dialogs.talk(backend, "1012100")
         self.assertEqual("opened", result["status"])
         self.assertIs(result["npc"], self.npc)
         self.assertIs(result["dialog_npc_proxy"], True)
@@ -83,10 +84,12 @@ class DialogTalkContract(unittest.TestCase):
         for dialog in scenarios:
             with self.subTest(dialog=dialog):
                 backend = FakeBackend(dialog)
-                with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-                    dialogs, "Catalog", return_value=FakeCatalog()
-                ), self.assertRaises(ClientError) as raised:
-                    dialogs.talk(backend, "1032001")
+                with (
+                    patch.object(dialogs, "collect", return_value=self.snapshot),
+                    patch.object(dialogs, "Catalog", return_value=FakeCatalog()),
+                    self.assertRaises(ClientError) as raised,
+                ):
+                    dialogs.talk(backend, "1012100")
                 self.assertEqual("talk_not_confirmed", raised.exception.code)
 
 
