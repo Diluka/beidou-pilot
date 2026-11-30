@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -131,11 +132,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "send" and (args.ttl < 0 or (args.target and ("\n" in args.target or "\r" in args.target))):
         parser.error("ttl 必须非负且 target 不能包含换行")
-    if (
-        not (args.name.startswith("live/") or args.name.startswith("dev/"))
-        or len(args.name.split("/")) != 2
-        or not args.name.split("/")[1]
-    ):
+    if not re.fullmatch(r"(live|dev)/[^\W_][\w.-]*", args.name):
         parser.error("NAME 必须是 live/NAME 或 dev/NAME")
     role = ROOT / "private/workbenches" / args.name
     workbench = ROOT / "workbenches/workbench"
@@ -195,10 +192,17 @@ def main(argv=None):
                 temporary.unlink(missing_ok=True)
         return 0
     if args.command == "install":
-        (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
-        (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
-        for status in ("ready", "pending", "done", "unknown"):
-            (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
+        if not role.is_dir() or role.resolve() != role:
+            print("工作台须为所属分区内的现存目录。", file=sys.stderr)
+            return 1
+        try:
+            (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
+            (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
+            for status in ("ready", "pending", "done", "unknown"):
+                (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(f"无法准备机器人邮箱或售卖目录：{error}", file=sys.stderr)
+            return 1
         return 0
     if args.command == "ready":
         ready, reason, _ = readiness()

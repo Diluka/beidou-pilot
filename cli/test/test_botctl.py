@@ -81,7 +81,7 @@ class BotctlTests(unittest.TestCase):
             self.assertIn(command, output.getvalue())
 
     def test_name_requires_partition(self):
-        for name in ("hero", "live/", "live/hero/extra", "/hero"):
+        for name in ("hero", "live/", "live/hero/extra", "/hero", "dev/.."):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 botctl.main(["status", name])
 
@@ -111,6 +111,20 @@ class BotctlTests(unittest.TestCase):
             self.assertTrue((bot / "queue/rejected").is_dir())
             for status in ("ready", "pending", "done", "unknown"):
                 self.assertTrue((bot / "equipment-sales" / status).is_dir())
+
+    def test_install_rejects_a_missing_or_redirected_workbench(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dev = root / "private/workbenches/dev"
+            dev.mkdir(parents=True)
+            outside = root / "other"
+            outside.mkdir()
+            (dev / "redirected").symlink_to(outside, target_is_directory=True)
+            with patch.object(botctl, "ROOT", root), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(botctl.main(["install", "dev/missing"]), 1)
+                self.assertEqual(botctl.main(["install", "dev/redirected"]), 1)
+            self.assertFalse((dev / "missing").exists())
+            self.assertFalse((outside / "bot").exists())
 
     def test_install_is_idempotent_without_rebuilding_existing_state(self):
         with tempfile.TemporaryDirectory() as temp:
