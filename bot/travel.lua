@@ -15,10 +15,15 @@ local function main(context)
         context.state.travel = travel.new(legs, goal)
     end
     local observed = world.observe(context)
-    local handled = sustain.step(context, observed)
+    local handled, sustain_reason = sustain.step(context, observed)
     if handled then
-        context.game.player.move(nil)
         context.state.travel.graph, context.state.travel.mover, context.state.travel.path = nil, nil, nil
+        if sustain_reason == "character_dead" then
+            context.game.player.stop()
+            context.game.log("travel failed: character_dead")
+            return "failed", "character_dead"
+        end
+        context.game.player.move(nil)
         return
     end
     local status, reason = travel.step(context.state.travel, context, observed)

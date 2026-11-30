@@ -81,6 +81,7 @@ class TravelLuaContract(unittest.TestCase):
 local builds, moves, stops = 0, {}, 0
 local no_path, fail_move = false, false
 local plans, steps = {}, 0
+local sustain_handled, sustain_reason = false, nil
 local missing_character_platform, missing_target_platform = false, false
 package.loaded["lib.terrain"] = {
     build = function(nav) builds = builds + 1; return {model = {stand_height = 1}, nav = nav} end,
@@ -100,7 +101,7 @@ package.loaded["lib.move"] = {
     step = function() steps = steps + 1; if fail_move then return "failed", "no_progress" end; return "running" end,
 }
 package.loaded["lib.world"] = {observe = function(c) return c.world end}
-package.loaded["lib.sustain"] = {step = function() return false end}
+package.loaded["lib.sustain"] = {step = function() return sustain_handled, sustain_reason end}
 local c = {
     state = {goal = 3, legs = {{map=1, x=0, y=0, portal="a"}, {map=2, x=0, y=0, portal="b"}}},
     world = {ready=true, map_id=1, character={x=0, y=0}},
@@ -128,6 +129,26 @@ return main
             self.assertEqual(0, rc, lua.lua_tolstring(state, -1, None) if rc else None)
         finally:
             lua.lua_close(state)
+
+    def test_character_death_fails_immediately_and_releases_input(self) -> None:
+        self.run_lua(r"""
+c.state.graph, c.state.mover, c.state.path = {}, {}, {}
+sustain_handled, sustain_reason = true, "character_dead"
+local status, reason = main(c)
+assert(status == "failed" and reason == "character_dead", "death must fail travel immediately")
+assert(stops == 1 and steps == 0, "death must stop input without resuming travel")
+assert(not c.state.graph and not c.state.mover and not c.state.path, "death must discard stale movement state")
+""")
+
+    def test_nonfatal_sustain_handling_keeps_existing_pause_semantics(self) -> None:
+        self.run_lua(r"""
+c.state.graph, c.state.mover, c.state.path = {}, {}, {}
+sustain_handled, sustain_reason = true, "hp_potion"
+local status, reason = main(c)
+assert(status == nil and reason == nil, "nonfatal sustain handling must keep travel running")
+assert(stops == 0 and steps == 0 and moves[#moves] == "release", "sustain must only release movement")
+assert(not c.state.graph and not c.state.mover and not c.state.path, "sustain must discard stale movement state")
+""")
 
     def test_portal_retry_waits_for_map_change_and_rebuilds_graph(self) -> None:
         self.run_lua(r"""
