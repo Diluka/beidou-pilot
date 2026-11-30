@@ -267,6 +267,52 @@ class SceneTerrainContract(unittest.TestCase):
                         drop = result["data"]["navigation"]["candidates"]["drop"]
                         self.assertIn((1, 2), [(drop[i], drop[i + 1]) for i in range(0, len(drop), 5)])
 
+    def test_one_way_foothold_join_preserves_separate_platforms_and_direction(self) -> None:
+        # The branch ends exactly at an interior junction on the main chain,
+        # but the receiving foothold's reverse link leads to the main chain.
+        main = [(1, 0, 100, 100, 100, 0, 3), (3, 100, 200, 100, 100, 1, 0)]
+        branch = (2, 20, 100, 101, 100, 0, 3)
+        reversed_branch = (2, 100, 20, 100, 101, 3, 0)
+        detached_branch = (2, 20, 100, 101, 100, 0, 0)
+        offset_branch = (2, 20, 100, 101, 101, 0, 3)
+        for rows, source, target, walk in (
+            ([*main, branch], (20, 100), (0, 200), [92, 114, 0]),
+            (
+                [(1, 20, 100, 101, 100, 0, 3), (2, 0, 100, 100, 100, 0, 3), (3, 100, 200, 100, 100, 2, 0)],
+                (20, 100),
+                (0, 200),
+                [92, 114, 0],
+            ),
+            ([*main, reversed_branch], (20, 100), (0, 200), [92, 114, 0]),
+            ([*main, detached_branch], (20, 100), (0, 200), []),
+            ([*main, offset_branch], (20, 100), (0, 200), []),
+            (
+                [(1, 0, 100, 100, 100, 0, 2), (2, 100, 200, 100, 100, 3, 0), (3, 100, 100, 50, 120, 0, 2)],
+                (0, 100),
+                (100, 200),
+                [],
+            ),
+            ([(1, 100, 200, 100, 100, 2, 0), (2, 0, 100, 100, 100, 0, 0)], (100, 200), (0, 100), [108, 86, 0]),
+        ):
+            with self.subTest(rows=rows):
+                properties = {
+                    "foothold": {
+                        "1": {
+                            "0": {
+                                str(i): {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": prev, "next": next_}
+                                for i, x1, x2, y1, y2, prev, next_ in rows
+                            }
+                        }
+                    }
+                }
+                for result in self.query(properties):
+                    nav = result["data"]["navigation"]
+                    indices = {(p["left"], p["right"]): p["index"] for p in nav["platforms"]}
+                    self.assertEqual({source, target}, set(indices))
+                    self.assertEqual(
+                        [indices[source], indices[target], *walk] if walk else [], nav["candidates"]["walk"]
+                    )
+
     def test_map_102000000_linked_wall_steps_have_descending_candidates(self) -> None:
         # Real IMG footholds around the 485 -> 545 -> 605 descent. Vertical
         # links comprise two segments at each ledge, not a free-standing wall.

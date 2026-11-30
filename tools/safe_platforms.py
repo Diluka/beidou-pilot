@@ -134,7 +134,7 @@ def _foothold_fields(foothold: object) -> tuple[int, int, int, int, int, int]:
 
 
 def merge_platforms(footholds: list[object]) -> list[Platform]:
-    """按原生导航图相同的 foothold 链式合并规则组装水平平台。"""
+    """独立近似组装诊断平台；编号和拓扑不等同于原生导航图。"""
 
     segments: list[dict[str, object]] = []
     for foothold in footholds:

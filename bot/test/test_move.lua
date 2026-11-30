@@ -655,14 +655,18 @@ assert(terrain.platform_at(map10000,world.character.x,world.character.y,20)==hor
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "complete a horizontal jump only after landing on its target platform")
 
--- Planner-declared insufficient space is terminal for the edge and preserves
--- the corridor contract in structured diagnostics without submitting Jump.
+-- Defend against a caller-supplied rejected contract even though terrain.plan
+-- now filters these jumps. Fail once and preserve the diagnostic without Jump.
 local narrow_graph=assert(terrain.build({model=map10000.model,terrain_left=0,terrain_right=88,
     platforms={
         {index=1,left=0,right=24,open_left=true,open_right=true,segments={0,24,100,100}},
         {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
     },walls={},ropes={},candidates={walk={},step={},jumpup={},drop={},rope={}}}))
-local narrow_edge=assert(terrain.plan(narrow_graph,1,2))[1]
+local narrow_edge={kind="horizontal_jump", from=1, to=2, x=18, destination=54, rise=0,
+    directional_launch={mode="horizontal_jump", direction="right", sign=1, model_speed=100,
+        model_jump_height=75, source={platform=1,x=18,y=100,left=0,right=24},
+        target={platform=2,node=2,x=54,y=100,left=48,right=88},
+        launch_x=16,corridor_left=0,corridor_right=24,available_distance=8,unavailable="insufficient_space"}}
 mover=move.new(narrow_graph);begin(narrow_edge)
 world.character={x=narrow_edge.x,y=100,on_ground=true};game.character=nil
 ctx.tick.time=0;direction,action="right",nil
@@ -1613,8 +1617,20 @@ assert(status == "failed" and reason == "rope_grab_failed" and direction == nil 
 assert(mover.last_failure.reason == "rope_grab_failed" and mover.last_failure.kind == "rope_grab"
     and mover.last_failure.from == 1 and mover.last_failure.to == 3
     and mover.last_failure.x == 95 and mover.last_failure.destination == 100
-    and mover.last_failure.landing_platform == 1,
-    "a failed grab records the edge and observed landing details")
+    and mover.last_failure.landing_platform == 1 and mover.last_failure.grab_attempted == true,
+    "a failed grab records the attempted action, edge and observed landing details")
+-- The same terminal reason can be emitted by the pre-launch braking phase.
+-- In that case no grab was attempted, even after the mover's internal retry.
+local before_braking=game.character
+mover=move.new(rope_graph);rope_reset({grab_edge})
+game.character={physics={velocity={x=40,y=0}}}
+for index=1,42 do
+    status,reason=rope_tick(index*.03,95,200,true)
+    assert(direction==nil and action==nil)
+end
+assert(status=="failed" and reason=="rope_grab_failed" and mover.last_failure.grab_attempted==false,
+    "a braking timeout must not claim a grab was attempted")
+game.character=before_braking
 -- 向下攀爬：同一条绳上按 down 到更低的绳节点。
 mover = move.new(rope_graph)
 rope_reset({grab_edge, {kind = "rope_climb", from = 3, to = 4, x = 100, destination = 100,
@@ -1867,7 +1883,9 @@ do
     status,reason=step(mover,ctx,world)
     assert(status=="failed" and reason=="rope_source_mismatch" and direction==nil and action==nil,
         "falling off the source edge must not continue the old grab")
-    assert(mover.last_failure.from==19 and mover.last_failure.kind=="rope_grab")
+    assert(mover.last_failure.from==19 and mover.last_failure.kind=="rope_grab"
+        and mover.last_failure.grab_attempted==false and mover.last_failure.landing_platform==nil,
+        "losing the source in midair is neither a completed grab attempt nor a landing")
     mover = move.new(graph); rope_reset({edge19})
     world.character = {x=958, y=-632, on_ground=true}
     game.character = nil
@@ -1957,8 +1975,15 @@ do
     world.character={x=50,y=110,on_ground=false};ctx.tick.time=.1
     status,reason=step(mover,ctx,world)
     assert(status=="failed" and reason=="rope_source_mismatch"
-        and direction==nil and action==nil,
+        and direction==nil and action==nil and mover.last_failure.actual_platform==nil,
         "an equal-distance airborne projection must not be treated as unique source support")
+    mover=move.new(ambiguous_graph)
+    rope_reset({{kind="rope_grab",from=1,to=3,x=50,destination=50,rise=-50,rope_index=1,grab_y=50}})
+    world.character={x=50,y=110,on_ground=true}
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="rope_source_mismatch"
+        and direction==nil and action==nil and not mover.last_failure.grab_attempted,
+        "grounded is not enough to launch a grab if two source platforms tie")
 end
 
 -- PR583 exact HEAD 2bf303a: execute the complete captured 103020000 P3->P5

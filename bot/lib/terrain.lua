@@ -240,6 +240,84 @@ local function height_range(platform, left, right, require_floor)
     return low, high
 end
 
+-- Intersect the interaction circle with each platform's actual floor, then
+-- retain points whose entire final-walk tolerance stays on that floor in range.
+function M.approach_points(graph, x, y, radius, walk_tolerance)
+    local points, radius2 = {}, radius * radius
+    for index, platform in ipairs(graph.platforms) do
+        local first, last, best
+        local function keep_interval()
+            if not first or last - first < 2 * walk_tolerance then return end
+            local px = math.max(first + walk_tolerance, math.min(x, last - walk_tolerance))
+            local py = height_range(platform, px, px)
+            local distance = (px - x)^2 + (py - y)^2
+            if not best or distance < best then
+                points[index], best = {x=px,y=py,platform=index}, distance
+            end
+        end
+        local segments = platform.segments
+        for i = 1, #segments, 4 do
+            local left, right, y1, y2 = segments[i], segments[i+1], segments[i+2], segments[i+3]
+            if right > left then
+                local slope = (y2 - y1) / (right - left)
+                local norm2 = 1 + slope * slope
+                local projection = ((x - left) + slope * (y - y1)) / norm2
+                local remaining = radius2 - (left + projection - x)^2 - (y1 + slope * projection - y)^2
+                if remaining >= 0 then
+                    local extent = math.sqrt(remaining / norm2)
+                    local low, high = math.max(left, left + projection - extent), math.min(right, left + projection + extent)
+                    if low <= high then
+                        if last and low <= last then
+                            last = math.max(last, high)
+                        else
+                            keep_interval()
+                            first, last = low, high
+                        end
+                    end
+                end
+            end
+        end
+        keep_interval()
+    end
+    return points
+end
+
+-- Intersect the ordinary portal window with real floor segments, preferring
+-- a point inside the platform rather than the unsupported portal centre line.
+function M.portal_stands(graph, x, y)
+    local points = {}
+    local left, right, top, bottom = x - 24.5, x + 24.5, y - 99.5, y + 24.5
+    for index, platform in ipairs(graph.platforms) do
+        if platform.left <= right and platform.right >= left then
+            local inset = math.min(3, (platform.right - platform.left) / 2)
+            local preferred = math.max(platform.left + inset, math.min(x, platform.right - inset))
+            local segments, point = platform.segments, nil
+            for i = 1, #segments, 4 do
+                local a, b, y1, y2 = segments[i], segments[i+1], segments[i+2], segments[i+3]
+                local lo, hi = math.max(left, a), math.min(right, b)
+                if lo <= hi and b > a and math.max(y1, y2) >= top and math.min(y1, y2) <= bottom then
+                    local slope = (y2 - y1) / (b - a)
+                    if slope ~= 0 then
+                        local at_top, at_bottom = a + (top - y1) / slope, a + (bottom - y1) / slope
+                        lo, hi = math.max(lo, math.min(at_top, at_bottom)), math.min(hi, math.max(at_top, at_bottom))
+                    end
+                    if lo <= hi then
+                        local px = math.max(lo, math.min(preferred, hi))
+                        local score = (px - x)^2 + (y1 + (px - a) * slope - y)^2
+                        if not point or score < point.score then point = {x=px,index=index,score=score} end
+                    end
+                end
+            end
+            if point then points[#points + 1] = point end
+        end
+    end
+    table.sort(points, function(a, b)
+        if a.score == b.score then return a.index < b.index end
+        return a.score < b.score
+    end)
+    return points
+end
+
 local function vertical_launch(platforms, from, to, probe, max_rise, apex)
     local source, target = platforms[from], platforms[to]
     -- move aligns to within 8px. Check the whole strip, not just its midpoint.
@@ -595,6 +673,13 @@ function M.plan(graph, from_index, to_index, options)
                         valid = rise ~= 0
                     end
                 end
+                local launch
+                if valid and (planned_kind == "jumpup" or planned_kind == "horizontal_jump") and x ~= destination then
+                    launch = directional_launch(platforms[from], platforms[to], from, to, x, destination,
+                        rise, walls, speed, math.min(model.jump_rise, max_jump_height), planned_kind)
+                    -- The mover cannot start a directional jump with a rejected runup contract.
+                    valid = not launch.unavailable
+                end
                 if valid then
                     local dx = math.abs(platform_x[to] - platform_x[from])
                     if platforms[from].right==platforms[to].left
@@ -635,11 +720,8 @@ function M.plan(graph, from_index, to_index, options)
                         rise = rise,
                         cost = cost,
                         provenance = provenance,
+                        directional_launch = launch,
                     }
-                    if (planned_kind=="jumpup" or planned_kind=="horizontal_jump") and x~=destination then
-                        edge.directional_launch=directional_launch(platforms[from],platforms[to],from,to,x,
-                            destination,rise,walls,speed,math.min(model.jump_rise,max_jump_height),planned_kind)
-                    end
                     if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge
@@ -694,14 +776,16 @@ function M.plan(graph, from_index, to_index, options)
                 local x, destination, rise = horizontal_launch(source, target, from, to, platforms, walls,
                     model, math.min(model.jump_rise, max_jump_height))
                 if x then
-                    local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
-                        rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
-                        provenance="derived_horizontal"}
-                    edge.directional_launch = directional_launch(source, target, from, to, x, destination, rise,
+                    local launch = directional_launch(source, target, from, to, x, destination, rise,
                         walls, speed, math.min(model.jump_rise,max_jump_height), "horizontal_jump")
-                    adjacency[from] = adjacency[from] or {}
-                    adjacency[from][#adjacency[from] + 1] = edge
-                    edges[#edges + 1] = edge
+                    if not launch.unavailable then
+                        local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
+                            rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
+                            provenance="derived_horizontal", directional_launch=launch}
+                        adjacency[from] = adjacency[from] or {}
+                        adjacency[from][#adjacency[from] + 1] = edge
+                        edges[#edges + 1] = edge
+                    end
                 end
             end
         end

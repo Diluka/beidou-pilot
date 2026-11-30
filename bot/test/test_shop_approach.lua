@@ -47,7 +47,7 @@ io.open = function(path, mode)
 end
 local stops = 0
 local ctx = {state={},tick={time=0},scene={instance_id="scene-1",terrain={status="available",navigation={}}},
-    game={player={stop=function() stops=stops+1 end},scene={npcs={
+    game={player={stop=function() stops=stops+1 end},dialog={dialog_open=false},scene={npcs={
         {object_id=1002,template_id=1011000,x=-258,y=84},
     }}}}
 assert(tick(ctx) == nil, "184px must keep approaching toward the host 100px gate")
@@ -104,7 +104,7 @@ ctx.state={}; ctx.game.scene.npcs[2] = {object_id=1003,template_id=1011000,x=53,
 local duplicate, duplicate_reason = quest_tick(ctx)
 assert(duplicate == "failed" and duplicate_reason == "npc_identity_not_unique", "duplicate identity must fail closed")
 ctx.game.scene.npcs[2] = nil
-ctx.state={npc_generation=3,npc_navigation={object_id=999}}
+ctx.state={npc_generation=3,npc_navigation={object_id=999,instance_id=ctx.scene.instance_id}}
 local replaced, replaced_reason = quest_tick(ctx)
 assert(replaced == "failed" and replaced_reason == "npc_identity_changed", "changed object must fail closed")
 ctx.state={npc_generation=2}; local changed, changed_reason = quest_tick(ctx)

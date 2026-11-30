@@ -25,6 +25,47 @@ function M.new(legs, goal)
     return {legs = legs, goal = goal, index = 1}
 end
 
+-- The ordinary activation window also used by lib.target for portal approach.
+local function in_portal_range(x, y, portal)
+    local dy = y - portal.y
+    return math.abs(x - portal.x) < 25 and dy > -100 and dy < 25
+end
+
+-- Only use ordinary up portals from the observed scene, and only if their
+-- declared target reconnects to the already planned forward itinerary.
+local function alternate_exits(s, portals)
+    local alternatives = {}
+    if not portals then return alternatives end
+    local remaining = {[s.goal] = #s.legs + 1}
+    for index = #s.legs, s.index + 1, -1 do remaining[s.legs[index].map] = index end
+    local names, points = {}, {}
+    for _, portal in ipairs(portals) do
+        if portal.name then names[portal.name] = (names[portal.name] or 0) + 1 end
+        if portal.x and portal.y then
+            local key = string.format("%d:%d", portal.x, portal.y)
+            points[key] = (points[key] or 0) + 1
+        end
+    end
+    local original = s.legs[s.index]
+    for _, portal in ipairs(portals) do
+        local next_index = remaining[portal.target_map_id]
+        if next_index and portal.target_map_id ~= original.map and not portal.malformed
+            and portal.type == 2 and (portal.script == nil or portal.script == "")
+            and portal.name and portal.name ~= "" and names[portal.name] == 1
+            and portal.target_name and portal.target_name ~= ""
+            and portal.x and portal.y and points[string.format("%d:%d", portal.x, portal.y)] == 1
+            and (portal.x ~= original.x or portal.y ~= original.y) then
+            alternatives[#alternatives + 1] = {map = original.map, portal = portal.name, x = portal.x, y = portal.y,
+                next_index = next_index, to = portal.target_map_id}
+        end
+    end
+    table.sort(alternatives, function(a, b)
+        if a.next_index ~= b.next_index then return a.next_index < b.next_index end
+        return a.portal < b.portal
+    end)
+    return alternatives
+end
+
 local function stop(s, context, preserve_action, preserve_portal_confirmation)
     if preserve_action then
         context.game.player.move(nil)
@@ -32,11 +73,11 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
     else
         context.game.player.stop()
     end
-    s.graph, s.mover, s.path, s.platform_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
+    s.graph, s.mover, s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil, nil, nil
     if not preserve_portal_confirmation then
-        s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at = nil, nil, nil, nil
+        s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
+        s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
     end
-    s.pending_rope_retry, s.retry_platform = nil, nil
     s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
 end
 
@@ -72,8 +113,9 @@ function M.step(s, context, world)
         return "failed", reason, {kind = "failed", reason = reason, index = s.index, edge = edge}
     end
     s.index = s.index or 1
-    local leg = s.legs[s.index]
-    if not leg then p.stop(); context.game.log("route complete"); return "done", nil, {kind = "done", index = s.index} end
+    local original = s.legs[s.index]
+    if not original then p.stop(); context.game.log("route complete"); return "done", nil, {kind = "done", index = s.index} end
+    local leg = s.alternate or original
     if not world.ready or not world.character or world.map_id == nil then
         return fail("world_unavailable")
     end
@@ -111,19 +153,39 @@ function M.step(s, context, world)
         s.suspended_at = nil
     end
     s.started = s.started or now
-    local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
     if world.map_id ~= leg.map then
+        local next_index = leg.next_index or s.index + 1
+        local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
         if (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
-            s.index, s.retries, s.started = s.index + 1, 0, now
+            s.index, s.retries, s.started = next_index, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
             s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
+            s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
             return "running", nil, event
         end
         return fail("unexpected_map")
+    end
+    local function try_other_exit(reason)
+        -- Once a transition may have been issued, no different exit may be
+        -- tried until the actual destination is known. A grounded observation
+        -- is required before invalidating any untriggered exit.
+        if s.portal_wait or s.rope_portal_armed or world.character.on_ground ~= true then return fail(reason) end
+        s.alternatives = s.alternatives or alternate_exits(s, context.scene.terrain.portals)
+        local index = (s.alternate_index or 0) + 1
+        local alternate = s.alternatives[index]
+        if not alternate then return fail(reason) end
+        p.stop()
+        s.alternate, s.alternate_index = alternate, index
+        s.path, s.platform_wait, s.rope_portal, s.portal_settling = nil, nil, nil, nil
+        s.mover = move.new(s.graph)
+        local event = {index = s.index, map_id = world.map_id, rejected = leg.portal,
+            portal = alternate.portal, to = alternate.to, reason = reason}
+        io_module.event(context, "travel/exit_alternate", event)
+        return "running"
     end
     local function retry(reason)
         p.stop()
@@ -140,19 +202,26 @@ function M.step(s, context, world)
         context.game.log(string.format("leg %d retry: %s", s.index, reason))
         return "running", nil, {kind = "retry", index = s.index, reason = reason}
     end
-    if now - s.started > 120 then return retry("timeout") end
     if s.portal_wait then
+        if s.generation and s.generation ~= world.scene_generation then return fail("portal_result_unconfirmed") end
         if now - s.portal_wait >= 0.2 then p.stop() end
         if now - s.portal_wait >= 3 then
-            if s.rope_portal then return fail("rope_portal_timeout") end
-            return retry("portal_timeout")
+            return fail(s.rope_portal and "rope_portal_timeout" or "portal_timeout")
         end
         return "running"
     end
+    if s.rope_portal_armed then
+        if not s.path then return fail("rope_portal_result_unconfirmed") end
+        if now - s.started > 120 then return fail("rope_portal_timeout") end
+    end
+    if now - s.started > 120 then return retry("timeout") end
     if s.generation and s.generation ~= world.scene_generation then
+        if s.rope_portal_armed then return fail("rope_portal_result_unconfirmed") end
         s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
-        s.graph, s.mover, s.path, s.blocked = nil, nil, nil, nil
+        s.graph, s.mover, s.path, s.blocked, s.portal_settling = nil, nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
+        s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
+        leg = original
     end
     if not s.graph then
         if context.scene.terrain.status ~= "available" then return retry("terrain_unavailable") end
@@ -160,17 +229,6 @@ function M.step(s, context, world)
         if not graph then return retry(reason or "terrain_unavailable") end
         shortcut.attach(graph, world.map_id, context.scene.terrain.portals)
         s.graph, s.mover, s.generation = graph, move.new(graph), world.scene_generation
-    end
-    if s.pending_rope_retry then
-        p.stop()
-        local c = world.character
-        local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
-        if actual then
-            s.retry_platform, s.pending_rope_retry = actual, nil
-            return retry("rope_source_mismatch")
-        end
-        if now - s.pending_rope_retry >= 3 then s.pending_rope_retry = nil; return fail("rope_replan_not_grounded") end
-        return "running"
     end
     -- 已规划的跳跃、下落和攀绳途中可能不命中任何平台；继续由移动器完成该边。
     if s.path then
@@ -222,18 +280,6 @@ function M.step(s, context, world)
             end
         end
         if status == "failed" then
-            if reason == "rope_source_mismatch" and c.on_ground == false then
-                p.stop(); s.pending_rope_retry = now; return "running"
-            end
-            if (reason == "rope_source_mismatch" or reason == "rope_grab_failed") and c.on_ground == true then
-                local actual = terrain.platform_at(s.graph, c.x, c.y, 20)
-                if actual then
-                    s.retry_platform = actual
-                    context.game.log(string.format("rope replan reason=%s from=%s actual=%s to=%s",
-                        reason, tostring(edge and edge.from), tostring(actual), tostring(edge and edge.to)))
-                    return retry(reason)
-                end
-            end
             local failure = s.mover.last_failure
             if not s.rope_portal and edge and edge.kind == "drop" and reason == "landing_mismatch"
                 and c.on_ground == true and failure and failure.phase == "wait"
@@ -256,19 +302,23 @@ function M.step(s, context, world)
                 and (edge.destination - edge.x) * failure.launch_velocity_x < 0
             local detached_rope = edge and edge.kind == "rope_climb" and reason == "rope_mismatch"
                 and c.on_ground == false and failure and failure.phase == "climb" and math.abs(c.x - edge.x) > 10
-            local interrupted = interrupted_runup or interrupted_drop or detached_rope
-            if not s.rope_portal and edge
-                and (interrupted
+            local failed_rope_grab = edge and edge.kind == "rope_grab"
+                and (reason == "rope_source_mismatch" or reason == "rope_grab_failed")
+            local interrupted_grab = failed_rope_grab
+                and (reason == "rope_source_mismatch" or not (failure and failure.grab_attempted))
+            local interrupted = interrupted_runup or interrupted_drop or detached_rope or interrupted_grab
+            if edge and not s.rope_portal_armed
+                and (failed_rope_grab or not s.rope_portal and (interrupted
                     or (reason == "landing_mismatch" or reason == "no_progress"
                         or reason == "downjump_unavailable" or reason == "timeout")
                     and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"
-                        or reason == "landing_mismatch" and platform_edge))
+                        or reason == "landing_mismatch" and platform_edge)))
                 and type(edge.from) == "number" and type(edge.to) == "number"
                 and (s.edge_retries or 0) < 4 then
                 p.stop()
                 local key
                 if interrupted then
-                    -- 受击中断或脱绳，不证明原路径边不可达。
+                    -- 动作未提交或被打断，不能据此禁用这条边。
                     context.game.log(string.format("travel replan after interrupted %s %d:%d", edge.kind, edge.from, edge.to))
                 else
                     s.blocked = s.blocked or {}
@@ -280,8 +330,8 @@ function M.step(s, context, world)
                 end
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
-                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
-                    x=c.x, y=c.y, stable_since=now, phase=interrupted and "wait" or "observe"}
+                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, rope_grab=failed_rope_grab,
+                    x=c.x, y=c.y, stable_since=now, phase=(interrupted or s.rope_portal) and "wait" or "observe"}
                 io_module.event(context, "travel/edge_failed",
                     edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
@@ -289,6 +339,9 @@ function M.step(s, context, world)
             end
             if s.mover.last_failure then
                 io_module.event(context, "travel/edge_failed", edge_failure_data(reason, s.mover.last_failure))
+            end
+            if reason == "landing_mismatch" or reason == "no_progress" or reason == "downjump_unavailable" then
+                return try_other_exit(reason)
             end
             return fail(reason or "move_failed")
         end
@@ -311,8 +364,11 @@ function M.step(s, context, world)
     if s.edge_retry_wait then
         local recovery = s.edge_recovery or {phase="observe",x=c.x,y=c.y,stable_since=now}
         s.edge_recovery = recovery
-        local actual = terrain.platform_at(s.graph, c.x, c.y, 20)
+        local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, recovery.rope_grab == true)
         local landed = c.on_ground == true and actual
+        local candidates = match and match.candidates
+        if recovery.rope_grab and candidates and candidates[2]
+            and math.abs(candidates[1].distance - candidates[2].distance) < 0.001 then landed = nil end
         local physics = context.game.character and context.game.character.physics
         local velocity = physics and physics.velocity or {}
         local function report(phase, rope)
@@ -324,9 +380,9 @@ function M.step(s, context, world)
         if landed then
             p.stop(); p.jump(false); report("grounded",recovery.rope_index)
             s.edge_retry_wait, s.edge_recovery, platform = nil, nil, landed
-        elseif now - s.edge_retry_wait >= 10 then
+        elseif now - s.edge_retry_wait >= (recovery.rope_grab and 3 or 10) then
             p.stop(); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
-            return fail("airborne_unrecoverable")
+            return fail(recovery.rope_grab and "rope_replan_not_grounded" or "airborne_unrecoverable")
         elseif recovery.phase == "observe" then
             p.stop()
             if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
@@ -380,27 +436,35 @@ function M.step(s, context, world)
             return "running"
         end
     end
-    if s.retry_platform then
-        platform = terrain.platform_at(s.graph, c.x, c.y, 20)
-        if platform ~= s.retry_platform then return fail("rope_replan_position_changed") end
-        s.retry_platform = nil
+    platform = platform or terrain.platform_at(s.graph, c.x, c.y, 20)
+    local target, stand_x, other_platforms
+    for _, point in ipairs(terrain.portal_stands(s.graph, leg.x, leg.y)) do
+        if point.index == platform then
+            target, stand_x = platform, point.x
+            break
+        elseif not target then
+            target = point.index
+        else
+            other_platforms = other_platforms or {[target] = 1}
+            other_platforms[point.index] = 2
+        end
     end
-    platform = platform or terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
-    local target = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height)
+    if s.alternate and not target then return try_other_exit("exit_platform_unavailable") end
     if not target then
         local matched
         for _, rope in ipairs(s.graph.ropes or {}) do
             if math.abs(rope.x - leg.x) <= 10 and leg.y >= math.min(rope.y1, rope.y2)
                 and leg.y <= math.max(rope.y1, rope.y2) then
-                if matched then return fail("rope_portal_ambiguous") end
+                if matched then return try_other_exit("rope_portal_ambiguous") end
                 matched = rope
             end
         end
-        if not matched then return retry("platform_unavailable") end
+        if not matched then return try_other_exit("exit_platform_unavailable") end
         s.rope_portal = matched
     end
-    if not platform or (s.rope_portal and c.on_ground ~= true) then
+    if not platform or c.on_ground ~= true then
         p.stop()
+        s.portal_settling = nil
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
             s.platform_wait = nil
@@ -410,14 +474,38 @@ function M.step(s, context, world)
         return "running"
     end
     s.platform_wait = nil
-    local dx = leg.x - c.x
-    if platform == target and math.abs(dx) <= 6 then
+    local dx = stand_x and stand_x - c.x
+    -- Once the direction is released, tolerate a small inertial drift inside
+    -- the same activation window instead of immediately reversing direction.
+    if platform == target and in_portal_range(c.x, c.y, leg)
+        and math.abs(dx) <= (s.portal_settling and 16 or 6) then
+        local matched = false
+        for _, portal in ipairs(context.scene.terrain.portals or {}) do
+            if portal.type ~= 0 and portal.x and portal.y and in_portal_range(c.x, c.y, portal) then
+                if matched or portal.name ~= leg.portal or portal.x ~= leg.x or portal.y ~= leg.y then
+                    return try_other_exit("portal_activation_ambiguous")
+                end
+                matched = true
+            end
+        end
         p.stop()
-        p.move("up")
-        s.portal_wait = now
+        local actor = context.game.character
+        local velocity = actor.physics and actor.physics.velocity or actor.velocity
+        local vx = velocity and velocity.x
+        if (vx == nil or math.abs(vx) >= 1) and not s.portal_settling then
+            s.portal_settling = now
+            return "running"
+        end
+        if s.portal_settling and (now - s.portal_settling < 0.15 or vx and math.abs(vx) >= 1) then
+            return "running"
+        end
+        if not p.move("up") then return fail("portal_input_failed") end
+        s.portal_wait, s.portal_settling = now, nil
         return "running"
     end
+    s.portal_settling = nil
     if platform == target then
+        if math.abs(dx) < 0.5 then return try_other_exit("portal_outside_range") end
         s.path = nil
         -- Walking to the portal is an exclusive phase: a prior up intent or
         -- a jump from the completed path must not survive the horizontal set.
@@ -428,17 +516,21 @@ function M.step(s, context, world)
     if not s.path then
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
         local rejections = {}
-        local edges, reason = terrain.plan(s.graph, platform, target,
-            { speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
-                rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
-                drop_policy = "conservative", drop_rejections = rejections })
+        local options = {speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
+            target_platforms = other_platforms,
+            rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
+            drop_policy = "conservative", drop_rejections = rejections}
+        local single_target = not other_platforms and target or nil
+        local edges, reason, selected = terrain.plan(s.graph, platform, single_target, options)
+        if other_platforms and selected then target = selected end
         if rejections.count then
             io_module.event(context, "drop_rejected_unproven", {map_id = world.map_id,
                 from = platform, to = target, count = rejections.count, first = rejections.first})
         end
         if not edges or #edges == 0 then
-            if s.rope_portal then return fail(reason == "no_path" and "rope_portal_no_path" or reason or "rope_portal_no_path") end
-            return fail(reason == "no_path" and rejections.count and "no_path:drop_rejected_unproven" or reason or "no_path")
+            if reason and reason ~= "no_path" then return fail(reason) end
+            if s.rope_portal then return try_other_exit("rope_portal_no_path") end
+            return try_other_exit(rejections.count and "no_path:drop_rejected_unproven" or "no_path")
         end
         local ok, set_reason = move.set_path(s.mover, edges)
         if not ok then return retry(set_reason or "no_path") end

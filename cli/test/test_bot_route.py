@@ -89,6 +89,10 @@ package.loaded["lib.terrain"] = {
         if x < 50 then if missing_character_platform then return nil end; return 1 end
         if missing_target_platform then return nil end; return 2
     end,
+    portal_stands = function(_, x)
+        if x >= 50 and missing_target_platform then return {} end
+        return {{index = x < 50 and 1 or 2, x = x}}
+    end,
     plan = function(graph, from, to, options)
         plans[#plans + 1] = options.blocked
         if no_path then return nil, "no_path" end
@@ -104,10 +108,10 @@ package.loaded["lib.world"] = {observe = function(c) return c.world end}
 package.loaded["lib.sustain"] = {step = function() return sustain_handled, sustain_reason end}
 local c = {
     state = {goal = 3, legs = {{map=1, x=0, y=0, portal="a"}, {map=2, x=0, y=0, portal="b"}}},
-    world = {ready=true, map_id=1, character={x=0, y=0}},
+    world = {ready=true, map_id=1, scene_generation=1, character={x=0, y=0, on_ground=true}},
     scene = {scene_generation=1, terrain={status="available", navigation={}}}, tick={time=0, index=1},
-    game = {player={move=function(key) moves[#moves+1]=key or "release" end,
-        stop=function() stops=stops+1 end}, character={}, log=function() end},
+    game = {player={move=function(key) moves[#moves+1]=key or "release"; return true end,
+        stop=function() stops=stops+1 end}, character={velocity={x=0}}, log=function() end},
 }
 package.path = "bot/?.lua;" .. package.path
 c.state.travel = c.state
@@ -150,20 +154,16 @@ assert(stops == 0 and steps == 0 and moves[#moves] == "release", "sustain must o
 assert(not c.state.graph and not c.state.mover and not c.state.path, "sustain must discard stale movement state")
 """)
 
-    def test_portal_retry_waits_for_map_change_and_rebuilds_graph(self) -> None:
+    def test_portal_waits_for_map_change_and_rebuilds_graph(self) -> None:
         self.run_lua(r"""
 main(c)
 c.tick.time = 0.3; main(c)
 assert(c.state.index == 1, "must not advance without a map transition")
-c.tick.time = 3.1; main(c)
-assert(c.state.index == 1 and c.state.retries == 1, "portal timeout must retry the same leg")
-main(c)
-assert(moves[#moves] == "up", "retry must attempt the portal again")
 c.world.map_id = 2; c.scene.terrain.navigation = {}; main(c)
 main(c)
 assert(c.state.index == 2, "map transition must advance exactly one leg")
-assert(builds == 3, "retry and new map require fresh navigation graphs")
-c.tick.time = 3.4; main(c)
+assert(builds == 2, "each new map requires a fresh navigation graph")
+c.tick.time = 0.6; main(c)
 assert(c.state.index == 2, "last leg must also wait for a transition")
 c.world.map_id = 3; main(c)
 local status = main(c)
@@ -230,12 +230,13 @@ c.tick.time = 3.1; main(c)
 assert(c.state.retries == 1 and #plans == 0, "persistent missing platform must retry")
 """)
 
-    def test_missing_target_platform_retries_immediately(self) -> None:
+    def test_missing_target_platform_without_alternative_fails(self) -> None:
         self.run_lua(r"""
 c.state.legs[1].x = 100
 missing_target_platform = true
-main(c)
-assert(c.state.retries == 1 and stops > 0 and #plans == 0, "missing target requires immediate retry")
+local status, reason = main(c)
+assert(status == "failed" and reason == "exit_platform_unavailable" and stops > 0 and #plans == 0,
+    "an unapproachable exit must stop when no alternative is known")
 """)
 
     def test_failed_edge_stops_without_replanning(self) -> None:
