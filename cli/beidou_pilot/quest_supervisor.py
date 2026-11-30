@@ -1136,7 +1136,7 @@ class QuestSupervisor:
         self._navigate(request, plan.map_id, phase + ":navigate")
         self._write_quest_target(plan)
         _, approach_failure = self._run_script(
-            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=250
+            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=500
         )
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)

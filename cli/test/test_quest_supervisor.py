@@ -969,7 +969,7 @@ class QuestSupervisorContract(unittest.TestCase):
         approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_approach.lua"]]
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
-            self.assertIn(["--budget-ms", "250"], [call[index : index + 2] for index in range(len(call) - 1)])
+            self.assertIn(["--budget-ms", "500"], [call[index : index + 2] for index in range(len(call) - 1)])
 
     def test_direct_accept_prompt_selects_verified_confirmation_before_hunt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
