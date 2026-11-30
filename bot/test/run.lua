@@ -4,6 +4,8 @@ local expected = {
     terrain = {
         build = 1,
         platform_at = 4,
+        approach_points = 5,
+        portal_stands = 3,
         plan = 4,
     },
     move = {
@@ -367,6 +369,7 @@ dofile("bot/test/test_return_scroll.lua")
 dofile("bot/test/test_supply_scroll.lua")
 dofile("bot/test/test_supply_stop.lua")
 dofile("bot/test/test_shop_approach.lua")
+dofile("bot/test/test_quest_approach.lua")
 dofile("bot/test/test_scheduled_ship_guard.lua")
 dofile("bot/test/test_memory.lua")
 dofile("bot/test/test_equipment.lua")

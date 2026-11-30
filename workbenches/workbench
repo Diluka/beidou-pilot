@@ -29,6 +29,7 @@ usage() {
 目录内维护 account.json、可选 workbench.json、计划、脚本与运行数据。
 workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
 默认 main、90秒；build/open 的 --ref 只覆盖本次新建或准备，不写回配置。
+缺少 Windows 桥时默认限时等待目标提交的 CI，成功后自动下载并继续。
 --skip-ci 仅为本次复用目标镜像或兼容的本地桥工件，不查询 GitHub Actions。
 --reuse-image 优先沿用此工作台的现用或上次镜像；找不到时才解析本次 REF。
 客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
@@ -593,20 +594,21 @@ fi
 native_paths=(beidou-ijl15/ezorsia beidou-ijl15/ezorsia.sln beidou-ijl15/tools/build-agent-bridge.ps1
     shared/lua-runtime shared/img third_party/lua third_party/detours .github/workflows/agent-bridge.yml)
 bridge_matches_revision() {
-    local directory=$1 commit tree actual_tree digest checksum
+    local directory=$1 expected_commit=${2-} commit tree actual_tree digest checksum
     [ -f "$directory/manifest.json" ] && [ -s "$directory/ijl15.dll" ] || return 1
     read -r commit tree digest < <(jq -er 'select(.schema_version == 1 and .artifact.file == "ijl15.dll" and .artifact.machine == "I386") |
         [.source.commit_sha, .source.tree_sha, .artifact.sha256] |
         select(.[0] | strings | test("^[0-9a-f]{40}$")) |
         select(.[1] | strings | test("^[0-9a-f]{40}$")) |
         select(.[2] | strings | test("^[0-9a-f]{64}$")) | join(" ")' "$directory/manifest.json") || return 1
+    [ -z "$expected_commit" ] || [ "$commit" = "$expected_commit" ] || return 1
     actual_tree=$(git -C "$repository" rev-parse --verify "$commit^{commit}^{tree}" 2>/dev/null) && [ "$tree" = "$actual_tree" ] || return 1
     git -C "$repository" diff --quiet --no-ext-diff --ignore-submodules=none "$commit" "$revision" -- "${native_paths[@]}" || return 1
     checksum=$(sha256sum < "$directory/ijl15.dll") && [ "$digest" = "${checksum%% *}" ]
 }
 
 build_image() {
-    local bridge_cache candidate
+    local bridge_cache candidate attempt ci_snapshot run run_status run_conclusion run_url last_ci_snapshot download_dir
     mkdir -p "$main_root/tmp/client-images"
     exec 9>"$main_root/tmp/client-images/$revision.lock"
     flock 9
@@ -662,38 +664,86 @@ build_image() {
     bridge_source=artifact
     bridge_run=null
     bridge_cache="$main_root/tmp/client-images/bridges"
-    if "$skip_ci"; then
-        if [ -n "$bridge" ]; then
-            bridge_matches_revision "$bridge" || fail bridge_artifact_mismatch '配置的 bridge_artifact 缺失、校验失败或与目标提交的原生输入不匹配。'
-        else
-            for candidate in "$bridge_cache/$revision" "$bridge_cache"/*; do
-                if bridge_matches_revision "$candidate"; then
-                    bridge=$candidate
-                    break
-                fi
-            done
-            [ -n "$bridge" ] || fail bridge_local_unavailable '已跳过 CI，但没有兼容的本地 Windows 桥工件。请提供匹配的 bridge_artifact，或取消跳过并等待目标提交的 Windows 桥 CI 成功。'
-            bridge_source=local-cache
-        fi
-        printf '本次不查询 CI；目标提交 %s 使用与原生输入匹配的本地桥 %s。\n' \
-            "$revision" "$(jq -r '.source.commit_sha' "$bridge/manifest.json")" >&2
-    elif [ -z "$bridge" ]; then
+    if [ -n "$bridge" ]; then
+        bridge_matches_revision "$bridge" ||
+            fail bridge_artifact_mismatch '配置的 bridge_artifact 缺失、校验失败或与目标提交的原生输入不匹配。'
+    elif "$skip_ci"; then
+        for candidate in "$bridge_cache/$revision" "$bridge_cache"/*; do
+            if bridge_matches_revision "$candidate"; then
+                bridge=$candidate
+                break
+            fi
+        done
+        [ -n "$bridge" ] || fail bridge_local_unavailable '已跳过 CI，但没有兼容的本地 Windows 桥工件。请提供匹配的 bridge_artifact，或取消跳过并等待目标提交的 Windows 桥 CI 成功。'
+        bridge_source=local-cache
+    else
         bridge="$bridge_cache/$revision"
-        if [ ! -f "$bridge/manifest.json" ]; then
+        bridge_source=local-cache
+        if ! bridge_matches_revision "$bridge" "$revision"; then
             if [ -n "${GH_TOKEN_FILE-}" ]; then
-                [ -r "$GH_TOKEN_FILE" ] || fail bridge_download_failed 'GH_TOKEN_FILE 不可读。'
+                [ -r "$GH_TOKEN_FILE" ] || fail bridge_ci_query_failed '无法查询 Windows 桥 CI：GH_TOKEN_FILE 不可读。'
                 GH_TOKEN=$(<"$GH_TOKEN_FILE")
-                [ -n "$GH_TOKEN" ] || fail bridge_download_failed 'GH_TOKEN_FILE 不能为空。'
+                [ -n "$GH_TOKEN" ] || fail bridge_ci_query_failed '无法查询 Windows 桥 CI：GH_TOKEN_FILE 为空。'
                 export GH_TOKEN
             fi
-            run=$(gh run list --repo Diluka/beidou-pilot --workflow agent-bridge.yml --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-            [ -n "$run" ] || fail bridge_build_required '该提交的 Windows 桥工件尚未就绪；可等待 CI，或选择「本次不等待 CI」（--skip-ci）尝试复用兼容的本地桥工件。'
-            mkdir -p "$bridge"
-            gh run download "$run" --repo Diluka/beidou-pilot --name maple-agent-bridge-win32 --dir "$bridge" >&2
+            printf '本机没有提交 %s 的可用 Windows 桥，正在检查 CI。\n' "${revision:0:12}" >&2
+            last_ci_snapshot=
+            for ((attempt=1; attempt<=30; attempt++)); do
+                ci_snapshot=$(timeout --foreground --kill-after=2s 10s gh run list --repo Diluka/beidou-pilot \
+                    --workflow agent-bridge.yml --commit "$revision" --limit 20 --json databaseId,status,conclusion,url | jq -r '
+                    (first(.[] | select(.conclusion == "success")) //
+                     first(.[] | select(.status != "completed")) // .[0] // {}) |
+                    [.databaseId // 0, .status // "not_found", (.conclusion | if . then . else "-" end), .url // "-"] |
+                    map(if . == "" then "-" else . end) | @tsv') ||
+                    fail bridge_ci_query_failed '查询 Windows 桥 CI 失败或超时，请检查控制台的 GitHub 读取权限或网络。'
+                IFS=$'\t' read -r run run_status run_conclusion run_url <<< "$ci_snapshot"
+                [ "$run_conclusion" != success ] || break
+                if [ "$run_status" = completed ]; then
+                    fail bridge_ci_failed "Windows 桥 CI 未成功（$run_conclusion）：$run_url"
+                fi
+                if [ "$ci_snapshot" != "$last_ci_snapshot" ]; then
+                    if [ "$run_status" = not_found ]; then
+                        printf '正在等待 GitHub 登记该提交的 Windows 桥构建。\n' >&2
+                    else
+                        printf '正在等待 Windows 桥 CI 完成（%s）：%s\n' "$run_status" "$run_url" >&2
+                    fi
+                    last_ci_snapshot=$ci_snapshot
+                fi
+                [ "$attempt" -eq 30 ] || sleep 10
+            done
+            if [ "$run_status" = not_found ]; then
+                fail bridge_ci_not_found "未找到提交 ${revision:0:12} 的 Windows 桥 CI；请确认该版本已推送并触发构建。"
+            fi
+            [ "$run_conclusion" = success ] || fail bridge_ci_timeout "等待 Windows 桥 CI 超时：$run_url"
+            mkdir -p "$bridge_cache"
+            printf 'Windows 桥 CI 已成功，正在下载工件：%s\n' "$run_url" >&2
+            for ((attempt=1; attempt<=3; attempt++)); do
+                # gh 不覆盖已解压的文件；每次从空目录开始，验证后才发布到正式缓存。
+                download_dir=$(mktemp -d "$bridge_cache/.download.XXXXXXXX")
+                if timeout --foreground --kill-after=2s 45s gh run download "$run" --repo Diluka/beidou-pilot \
+                    --name maple-agent-bridge-win32 --dir "$download_dir" >&2; then
+                    if ! bridge_matches_revision "$download_dir" "$revision"; then
+                        rm -rf -- "$download_dir"
+                        fail bridge_artifact_mismatch "下载的 Windows 桥工件不完整，或版本、校验和不匹配：$run_url"
+                    fi
+                    # $bridge 是受当前提交锁保护、已判定无效的提交缓存。
+                    rm -rf -- "$bridge"
+                    mv -T -- "$download_dir" "$bridge"
+                    break
+                fi
+                rm -rf -- "$download_dir"
+                [ "$attempt" -lt 3 ] || fail bridge_download_failed "Windows 桥工件连续下载失败或超时：$run_url"
+                printf 'Windows 桥工件下载失败，5 秒后自动重试。\n' >&2
+                sleep 5
+            done
             bridge_outcome=downloaded
             bridge_source=ci
             bridge_run=$run
         fi
+    fi
+    if "$skip_ci"; then
+        printf '本次不查询 CI；目标提交 %s 使用与原生输入匹配的本地桥 %s。\n' \
+            "$revision" "$(jq -r '.source.commit_sha' "$bridge/manifest.json")" >&2
     fi
     bridge=$(realpath "$bridge")
     mkdir -p "$context/build-input"

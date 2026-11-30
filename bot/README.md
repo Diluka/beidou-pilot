@@ -125,7 +125,7 @@ game.log("platform=" .. tostring(platform))
 
 ## 安全挂机平台分析
 
-宿主工具 `tools/safe_platforms.py` 读取当前场景和静态地图，列出满足以下条件的平台：平台内没有静态刷怪点或当前场景怪物、怪物无法到达、玩家可从当前平台到达。它不发送游戏输入，只调用工作台的只读 `inspect scene` 与 `inspect map <id>`：
+宿主工具 `tools/safe_platforms.py` 读取当前场景和静态地图，按近似模型列出同时满足以下条件的平台：平台内没有静态刷怪点或当前场景怪物、怪物无法到达、玩家可从当前平台到达。它不发送游戏输入，只调用工作台的只读 `inspect scene` 与 `inspect map <id>`：
 
 ```bash
 tools/safe_platforms.py dev/NAME
@@ -134,7 +134,7 @@ tools/safe_platforms.py dev/NAME --json
 
 默认输出按路径代价排序的安全平台（平台号、x 范围、y、路径边摘要与长度）、推荐平台，以及被排除平台的原因（`spawn`、`monster_reachable`、`player_unreachable`、`monster_unlocated`）。刷怪来源同时包含 `inspect map` 的静态刷怪点和 `inspect scene` 的当前怪物快照，避免把已经站怪的平台判成安全。`--json` 额外给出平台、移动边、刷怪点、怪物可达集合与玩家可达集合。
 
-平台由 footholds 按与原生 `shared/lua-runtime/SceneNavigation.h` 相同的链式合并规则组装，因此平台号与 `context.scene.terrain.navigation.platforms` 对齐。移动边在本工具内重建：
+工具从原始 footholds 独立组装诊断平台，平台号仅在这份报告内有效。它不读取客户端的导航图，也不识别仅单向接入的原生地面分支；不能用报告的平台号或可达结果代替 Bot 的实测。移动边在本工具内近似重建：
 
 - 同平台行走；
 - 下落：目标平台更低，且 x 范围重叠或水平边缘距离不超过 `drop_max`；
@@ -209,6 +209,8 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 ### 一次性场景目标与无目标等待
 
+跟随可靠的玩家目标时，完整场景确认目标消失后，Bot 默认等待 1 秒；最近在近处见过目标时等待 0.5 秒。随后自动发起一次位置查询，拿到与当前会话和地图匹配的同频道路线后复用普通跨图执行；新场景重新观察到目标后继续同图跟随。查询、路线或跨图失败会报告原因，不反复查询或盲走，也不需要手动发 `@过来`。
+
 在普通 `kind=follow` 邮箱命令的 `target` 字段中可指定 `npc:<名称>`（也可用 NPC 模板 ID）、`portal:<名称>` 或 `point:<名称>`。NPC 从当前场景按精确名称/模板 ID 定位并锁定实体；门户与练级点坐标由角色 `/work/bot/targets.conf` 只读提供：
 
 ```text
@@ -218,7 +220,7 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 门户坐标须从当前实例的 `inspect scene`/`inspect map <map_id>` 唯一匹配后导出；实例、地图或场景代次不符时不会复用。所有导航复用当前场景地形图的 `terrain.plan` 与 `move`；同平台仍执行末段移动。只有角色接地、位于目标平台且进入目标范围才发 `target/arrived`；门户范围使用自身边界，NPC/点目标使用 `stop_distance`。到达后不代做 NPC 对话或门户交互；目标缺失/消失、坐标或平台未知、无路及执行失败以 `target/wait` 给出原因，并停止输入、回到 idle。
 
-跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；补给的 `shop_approach.lua` 以精确 NPC 模板 ID 调用 `target.step` 并显式设置 `nav.drop_policy = "conservative"`，地图、场景身份、目标或安全路径变化即停手。商店内部场景仍须逐店真机验收后才加入自动装备购买目录。
+跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。`quest_approach.lua` 将任务 NPC 的原生 200 像素交互范围内可站立的地形点作为目标，不要求走到 NPC 脚下；始终以实际接地位置核对距离。若已确认起始无对话、接近途中自然打开唯一且匹配目标的对话，脚本返回 `done/target_dialog_opened` 并放键，不点击窗口，也不表示任务或转职完成。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；补给的 `shop_approach.lua` 以精确 NPC 模板 ID 调用 `target.step` 并显式设置 `nav.drop_policy = "conservative"`，地图、场景身份、目标或安全路径变化即停手。商店内部场景仍须逐店真机验收后才加入自动装备购买目录。
 
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
@@ -290,7 +292,8 @@ workbenches/workbench dev/NAME script run /opt/beidou-pilot/bot/travel.lua --sec
 
 - 航点来源是客户端原生 `world-map route`，只覆盖普通门户；船、出租车等脚本交通不在图中，找不到路线时返回非零并提示调用方分段处理，不能保证识别所有脚本门。CLI 当前提供停手后的 `taxi fixed henesys-ellinia` 精确事务，以及分阶段的 `ship ticket/board/await ellinia-orbis` 精确定时船事务；它们都不会写入 `route.json`，也不能由普通运行中 bot 直接调用。定时船检票成功后会单独启动内置受信 guard，在甲板立即进入安全船舱并等待到站；事务完成后普通 bot 仍须重新规划并重启。
 - 每个航点执行 `terrain.plan` + `move.step` 到传送门坐标，再按上并确认换图。靠近地面绳索时短暂腾空、且仍能唯一定位到源平台，就先收方向等落地。若助跑上跳、水平跳或走出平台的下落边在离地前被击飞打断，或普通跨图路线攀绳时确认脱离绳轴，等待确认落点后从实际平台重规划，不因这次中断禁用原边；每段路线最多进行四次这类边级重规划（与其他可恢复边失败共用额度）。下落实际抵达目标平台但偏离预定落点时，从实际坐标重规划，不消耗失败重试次数，也不沿用旧路径。重试用完或超时时释放输入并返回原因，`no_path` 不会盲目直走。
-- 执行日志会记录 `leg i/N map=... plan ... -> portal ...` 与换图结果，便于核对。
+- 每张图在出发前从确认接地的实际平台检查图内可达。原出口尚未触发且确认走不到时，按顺序检查本图其他身份唯一、无脚本的普通按上门；它们必须通往原路线后续地图或最终目标。先从触发区与真实地面的交集选可达站位，再靠近并停稳。无论原定门还是替代门，站位同时落在其他门户的触发区时都不按上。无法从当前场景预检其他地图的地形，找不到能接回原路线的出口时仍报告失败。按上提交后，以客户端实际落图推进路段；结果未确认、超时或进入意外地图时放键结束，不重试原门或盲换另一扇门。
+- 执行日志会记录 `leg i/N map=... plan ... -> portal ...` 与换图结果；`travel/exit_alternate` 记录原出口不能继续的原因及待检查的替代出口。上层模式可以在失败后避险；进入 `idle` 或到达避险点不代表跨图成功。
 
 ## 持久化状态（memory）
 

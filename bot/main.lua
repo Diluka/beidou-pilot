@@ -263,7 +263,7 @@ local function main(context)
         if command._ok and (retreat or bot.supply_requested)
             and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel") then
             leave_supply_hold = retreat and retreat.failed and not bot.supply_requested
-                and world.ready and check_supply().status == "full"
+                and retreat_observed and check_supply().status == "full"
             if not leave_supply_hold then command._ok, command._reason = false, "supply_protected" end
         end
         if command._ok and (command.kind == "revive" or command.kind == "supply") then

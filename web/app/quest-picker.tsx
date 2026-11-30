@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useState } from "react";
 import { filterQuests, type CharacterIdentity, type QuestChoices } from "@/lib/quick-actions";
 
 type QuestQuery = { state: "idle" | "loading" } | { state: "error"; message: string } | { state: "ready"; choices: QuestChoices };
@@ -14,7 +14,6 @@ export default function QuestPicker({ endpoint, identity, disabled, run }: {
   const [query, setQuery] = useState<QuestQuery>({ state: "idle" });
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const selectId = useId();
   const filtered = query.state === "ready" ? filterQuests(query.choices, search) : null;
   const options = (filtered?.accepted.length ?? 0) + (filtered?.available.length ?? 0);
   const selection = [...(filtered?.accepted ?? []), ...(filtered?.available ?? [])].find((quest) => String(quest.id) === selectedId);
@@ -37,12 +36,9 @@ export default function QuestPicker({ endpoint, identity, disabled, run }: {
 
   return (
     <div className="quest-picker">
-      <div className="ref-row">
-        <label className="field-label" htmlFor={selectId}>任务</label>
-        <button onClick={() => void load()} disabled={disabled || query.state === "loading"}>
-          {query.state === "idle" ? "读取任务" : "刷新任务"}
-        </button>
-      </div>
+      <button className="quest-query" onClick={() => void load()} disabled={disabled || query.state === "loading"}>
+        {query.state === "idle" ? "读取任务" : "刷新任务"}
+      </button>
       {query.state === "loading" && <p className="hint" role="status">正在读取当前角色的任务…</p>}
       {query.state === "error" && <p className="hint warning" role="alert">{query.message}</p>}
       {filtered && (
@@ -52,7 +48,7 @@ export default function QuestPicker({ endpoint, identity, disabled, run }: {
             setSelectedId("");
           }} />
           <div className="ref-row">
-            <select id={selectId} value={selection ? selectedId : ""} disabled={!options || disabled} onChange={(event) => setSelectedId(event.target.value)}>
+            <select aria-label="选择任务" value={selection ? selectedId : ""} disabled={!options || disabled} onChange={(event) => setSelectedId(event.target.value)}>
               <option value="">请选择任务</option>
               {filtered.accepted.length > 0 && <optgroup label="已接">
                 {filtered.accepted.map(({ id, name }) => <option key={id} value={id}>{name}（{id}）</option>)}
@@ -69,9 +65,9 @@ export default function QuestPicker({ endpoint, identity, disabled, run }: {
           </div>
           {!options && <p className="hint" role="status">{search.trim() ? "没有匹配的任务。" : "当前没有可选任务。"}</p>}
           {filtered.incomplete && <p className="hint warning">原版任务记录不完整，未列出静态可接任务。</p>}
+          {filtered.available.length > 0 && <p className="hint">可接任务只核对客户端可见条件，不是服务端完整清单。</p>}
         </>
       )}
-      <p className="hint">可接任务只核对客户端可见条件，不是服务端完整清单。</p>
     </div>
   );
 }
