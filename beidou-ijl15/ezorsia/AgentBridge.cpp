@@ -1072,6 +1072,18 @@ MapleControl::State CaptureState(NativeContext& native) {
                 if (checksum != expected) state.characterKnown = false;
                 state.character.values[field] = value;
             }
+            // CharacterData stores the server/base maxima. The V17 stat window reads
+            // CWvsContext::m_basicStat at +0x20BC instead; those authenticated values
+            // already include the client-applied equipment and skill contributions.
+            std::uint32_t effectiveMaxHp = 0;
+            std::uint32_t effectiveMaxMp = 0;
+            if (!SecureInteger(context + 0x20BC + 0x60, effectiveMaxHp)
+                || !SecureInteger(context + 0x20BC + 0x6C, effectiveMaxMp)) {
+                state.characterKnown = false;
+            } else {
+                state.character.values[7] = effectiveMaxHp;
+                state.character.values[9] = effectiveMaxMp;
+            }
         }
     }
     if (ReadAt(0x00BEBF98, native.user) && native.user != 0) {
