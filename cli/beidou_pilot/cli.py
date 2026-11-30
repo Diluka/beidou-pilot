@@ -1092,7 +1092,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.command == "close":
             result = dispatch(backend, args)
-        elif args.command == "script" and not readonly or args.command == "events" and args.action == "watch":
+        elif (
+            args.command == "quick"
+            or args.command == "script"
+            and not readonly
+            or args.command == "events"
+            and args.action == "watch"
+        ):
+            # Quick workflows own their short submission lock and long-running workflow lease.
             previous_handler = signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
                 result = dispatch(backend, args)
