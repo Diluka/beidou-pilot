@@ -27,6 +27,10 @@ test("Web 登录会话持久化并在重新打开控制台时续期", () => {
   assert.match(compose, /BEIDOU_WEB_SESSION_FILE: \/var\/lib\/beidou-web\/sessions\.json/);
   assert.match(compose, /source: "\$\{BEIDOU_WEB_STATE_DIR:\?设置 Web 持久状态目录\}"/);
   assert.match(sessionRoute, /state\.authenticated && value/);
+  assert.match(sessionRoute, /httpOnly: true/);
+  assert.match(sessionRoute, /sameSite: "strict"/);
+  assert.match(sessionRoute, /secure: isSecureRequest\(request\)/);
+  assert.match(sessionRoute, /path: "\/"/);
   assert.match(sessionRoute, /maxAge: sessionCookieMaxAge/);
 });
 

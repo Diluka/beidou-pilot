@@ -7,7 +7,7 @@ nodes:
   - id: web-console
     kind: domain
     name: Web 工作台控制台
-    summary: 负责浏览器登录、工作台列表与管理动作的认证边界；浏览器不接触宿主 Docker socket、账号文件或控制台令牌。
+    summary: 负责浏览器登录、工作台列表与管理动作的认证边界；浏览器不接触宿主 Docker socket 或账号文件，控制台令牌只在登录表单中短暂提交，不写入浏览器持久存储。
     aliases: [工作台控制台, Web 控制台]
     anchors:
       - kind: document
@@ -41,7 +41,7 @@ nodes:
   - id: web-console.access-boundary
     kind: invariant
     name: 未认证浏览器不能操作工作台
-    summary: 所有 API 和远程控制连接都先验证随机会话；变更请求和 WebSocket 握手另核对同源，令牌始终留在服务端和登录请求边界。
+    summary: 所有工作台操作 API 和远程控制连接都先验证随机会话；变更请求和 WebSocket 握手另核对同源，令牌只在服务端配置与登录请求边界出现。
     aliases: [Web 认证边界, 控制台访问控制]
     anchors:
       - kind: symbol
@@ -64,7 +64,7 @@ flows:
     scenario: web-console.login
     startsAt: open
     steps:
-      - {id: open, kind: action, name: 打开工作台控制台, summary: 浏览器请求当前会话状态，不向页面脚本暴露控制台令牌或会话记录。}
+      - {id: open, kind: action, name: 打开工作台控制台, summary: 浏览器请求当前会话状态；响应不包含控制台令牌或服务端会话记录。}
       - {id: existing, kind: decision, name: 是否携带已登记随机会话, summary: 服务端按 cookie 查找持久会话，并核对当前控制台令牌指纹。}
       - {id: renew, kind: action, name: 续期浏览器会话 cookie, summary: 保持同一随机会话；每次重新打开控制台时按浏览器允许的最长 400 天续期。}
       - {id: enter, kind: action, name: 进入已认证控制台, summary: 后续 API 和远程控制继续验证同一服务端会话。}
