@@ -22,6 +22,7 @@ from beidou_pilot.profile import (
     validate_character_creation,
     validate_login_request,
 )
+from beidou_pilot.session import open_game
 from .test_bridge import BridgeFiles
 
 
@@ -156,6 +157,9 @@ class LoginProfileContract(unittest.TestCase):
                         },
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0}},
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 1}},
+                        {**running, "stage": "CHARACTER_SELECT",
+                         "login": {**roster, "selected_index": 1},
+                         "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}]},
                         {**running, "stage": "IN_GAME", "world_id": 0, "channel": 2},
                     )
                 )
@@ -180,6 +184,13 @@ class LoginProfileContract(unittest.TestCase):
                 with (
                     patch.object(Backend, "_run", side_effect=engine) as invoke,
                     patch.object(Backend, "desktop") as desktop,
+                    patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                          return_value={"instance_id": "client-1",
+                                        "run_id": self.files.environment["RUN_ID"], "pid": os.getpid()}),
+                    patch("beidou_pilot.bridge.BridgeClient.login_action",
+                          return_value={"status": "dispatched"}) as login_action,
+                    patch("beidou_pilot.session.os.fsync", wraps=os.fsync) as file_sync,
+                    patch("beidou_pilot.session._fsync_directory") as directory_sync,
                     patch("beidou_pilot.session.time.sleep"),
                     redirect_stdout(output),
                 ):
@@ -203,6 +214,17 @@ class LoginProfileContract(unittest.TestCase):
                 actions = [action for invoked in desktop.call_args_list for action in invoked.args[0]]
                 self.assertEqual([["Right"]], [action["keys"] for action in actions if action["action"] == "hold"])
                 self.assertIn({"action": "double-click", "x": 30, "y": 10}, actions)
+                self.assertFalse(any(action.get("action") == "click" and action.get("x") == 866
+                                     and action.get("y") == 223 for action in actions),
+                                 "最终选角不得再使用固定桌面坐标")
+                self.assertEqual(1, file_sync.call_count, "attempt 文件须在发布前 fsync")
+                directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))
+                self.assertEqual(("select_character", "0x12340000", "1", "7"), login_action.call_args.args)
+                self.assertEqual(self.files.environment["RUN_ID"], login_action.call_args.kwargs["expected_run_id"])
+                self.assertEqual(os.getpid(), login_action.call_args.kwargs["expected_pid"])
+                self.assertEqual(login_action.call_args.kwargs["request_id"],
+                                 json.loads((Path(self.files.runtime["run_dir"]) /
+                                             "open-character-attempt.json").read_text())["request_id"])
                 self.assertEqual(
                     [
                         call("runtime-ui", ["type-private"], payload=secret)
@@ -215,3 +237,185 @@ class LoginProfileContract(unittest.TestCase):
                     ],
                 )
                 self.assertNotIn("fixture-password", output.getvalue())
+
+    def test_character_submit_timeout_is_fenced_across_open_calls(self) -> None:
+        desired = {"id": 7, "name": "Desired", "index": 1}
+        running = {
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
+            "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+        }
+        character = {
+            **running, "stage": "CHARACTER_SELECT",
+            "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
+            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+        }
+        stages = iter((character, character, {**running, "stage": "STOPPED"}))
+
+        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+            del arguments, payload
+            if name == "stage":
+                return json.dumps(next(stages))
+            self.fail(f"未预期的引擎调用：{name}")
+
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        with (
+            patch.object(Backend, "_run", side_effect=engine),
+            patch.object(Backend, "desktop") as desktop,
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action",
+                  side_effect=ClientError("gui_native_action_timeout", "timeout")) as login_action,
+            patch("beidou_pilot.session.time.sleep"),
+            self.assertRaises(ClientError) as first,
+        ):
+            open_game(backend, profile=profile, server=self.server, timeout=5)
+        self.assertEqual("open_character_result_unknown", first.exception.code)
+        self.assertEqual(1, login_action.call_count)
+        desktop.assert_not_called()
+        attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
+        self.assertTrue(attempt.is_file())
+
+        stages = iter((character, {**running, "stage": "STOPPED"}))
+        with (
+            patch.object(Backend, "_run", side_effect=engine),
+            patch.object(Backend, "desktop") as second_desktop,
+            patch("beidou_pilot.bridge.BridgeClient.login_action") as second_login_action,
+            patch("beidou_pilot.session.time.sleep"),
+            self.assertRaises(ClientError) as second,
+        ):
+            open_game(backend, profile=profile, server=self.server, timeout=5)
+        self.assertEqual("open_character_result_unknown", second.exception.code)
+        second_login_action.assert_not_called()
+        second_desktop.assert_not_called()
+
+    def test_character_submit_directory_sync_failure_never_dispatches(self) -> None:
+        desired = {"id": 7, "name": "Desired", "index": 1}
+        running = {
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
+            "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+        }
+        character = {
+            **running, "stage": "CHARACTER_SELECT",
+            "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
+            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+        }
+        stages = iter((character, character))
+
+        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+            del arguments, payload
+            if name == "stage":
+                return json.dumps(next(stages))
+            self.fail(f"未预期的引擎调用：{name}")
+
+        with (
+            patch.object(Backend, "_run", side_effect=engine),
+            patch.object(Backend, "desktop") as desktop,
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action") as login_action,
+            patch("beidou_pilot.session._fsync_directory", side_effect=OSError("fsync failed")),
+            self.assertRaises(ClientError) as raised,
+        ):
+            open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
+        self.assertEqual("open_character_attempt_write_failed", raised.exception.code)
+        desktop.assert_not_called()
+        login_action.assert_not_called()
+        self.assertTrue((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").is_file())
+
+    def test_explicit_native_rejection_clears_fence_for_retry(self) -> None:
+        desired = {"id": 7, "name": "Desired", "index": 1}
+        running = {
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
+            "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+        }
+        character = {
+            **running, "stage": "CHARACTER_SELECT",
+            "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
+            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+        }
+        stages = iter((character, character))
+
+        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+            del arguments, payload
+            if name == "stage":
+                return json.dumps(next(stages))
+            self.fail(f"未预期的引擎调用：{name}")
+
+        with (
+            patch.object(Backend, "_run", side_effect=engine),
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action",
+                  side_effect=ClientError("gui_native_action_rejected", "not invoked")),
+            self.assertRaises(ClientError) as raised,
+        ):
+            open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
+        self.assertEqual("gui_native_action_rejected", raised.exception.code)
+        self.assertFalse((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").exists())
+
+    def test_rejection_fence_clear_failures_remain_fail_closed(self) -> None:
+        desired = {"id": 7, "name": "Desired", "index": 1}
+        running = {
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
+            "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+        }
+        character = {
+            **running, "stage": "CHARACTER_SELECT",
+            "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
+            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+        }
+        attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
+        real_unlink = Path.unlink
+
+        for failure in ("unlink", "directory_fsync"):
+            with self.subTest(failure=failure):
+                stages = iter((character, character))
+
+                def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+                    del arguments, payload
+                    if name == "stage":
+                        return json.dumps(next(stages))
+                    self.fail(f"未预期的引擎调用：{name}")
+
+                if failure == "unlink":
+                    clear_failure = patch("pathlib.Path.unlink", side_effect=OSError("unlink failed"))
+                else:
+                    clear_failure = patch("beidou_pilot.session._fsync_directory",
+                                          side_effect=(None, OSError("fsync failed"), None))
+                with (
+                    patch.object(Backend, "_run", side_effect=engine),
+                    patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                          return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                        "pid": os.getpid()}),
+                    patch("beidou_pilot.bridge.BridgeClient.login_action",
+                          side_effect=ClientError("gui_native_action_rejected", "not invoked")),
+                    clear_failure,
+                    self.assertRaises(ClientError) as raised,
+                ):
+                    open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
+                self.assertEqual("open_character_attempt_clear_failed", raised.exception.code)
+                self.assertIs(raised.exception.details["retry_allowed"], False)
+                self.assertTrue(attempt.is_file(), "清除未可靠持久化时须恢复或保留 fence")
+                stages = iter((character, {**running, "stage": "STOPPED"}))
+                with (
+                    patch.object(Backend, "_run", side_effect=engine),
+                    patch("beidou_pilot.bridge.BridgeClient.login_action") as retry,
+                    patch("beidou_pilot.session.time.sleep"),
+                    self.assertRaises(ClientError) as blocked,
+                ):
+                    open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
+                self.assertEqual("open_character_result_unknown", blocked.exception.code)
+                retry.assert_not_called()
+                real_unlink(attempt)
