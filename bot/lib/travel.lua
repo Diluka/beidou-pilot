@@ -333,6 +333,12 @@ function M.step(s, context, world)
         end
         local old_index = s.mover.index
         local status, reason = move.step(s.mover, context, world)
+        if edge and edge.kind == "portal" and status ~= "failed"
+            and (status == "done" or s.mover.index ~= old_index) then
+            io_module.event(context, "travel/shortcut_confirmed", {map_id=world.map_id,
+                generation=world.scene_generation, shortcut_id=edge.shortcut_id,
+                source=edge.name, target=edge.target_name, x=c.x, y=c.y})
+        end
         local platform_edge = edge and (edge.kind == "walk" or edge.kind == "step" or edge.kind == "jumpup"
             or edge.kind == "horizontal_jump" or edge.kind == "downjump" or edge.kind == "drop"
             or edge.kind == "rope_leave")
@@ -540,7 +546,9 @@ function M.step(s, context, world)
     end
     platform = platform or terrain.platform_at(s.graph, c.x, c.y, 20)
     local target, stand_x, other_platforms
+    local goal_x = s.graph.shortcuts and #s.graph.shortcuts > 0 and {} or nil
     for _, point in ipairs(terrain.portal_stands(s.graph, leg.x, leg.y)) do
+        if goal_x then goal_x[point.index] = point.x end
         if point.index == platform then
             target, stand_x = platform, point.x
             break
@@ -619,7 +627,7 @@ function M.step(s, context, world)
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
         local rejections = {}
         local options = {speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
-            target_platforms = other_platforms,
+            target_platforms = other_platforms, start_x = c.x, goal_x = goal_x,
             rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
             drop_policy = "conservative", drop_rejections = rejections}
         local single_target = not other_platforms and target or nil
