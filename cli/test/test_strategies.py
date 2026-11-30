@@ -154,7 +154,11 @@ class LuaStrategyContract(unittest.TestCase):
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
             patch.object(BridgeClient, "run_script") as launch,
         ):
-            for arguments in (("start",), ("run", "bot/helper.lua")):
+            for arguments in (
+                ("start",),
+                ("run", "bot/helper.lua"),
+                ("run", "bot/helper.lua", "--package-root", str(scripts)),
+            ):
                 code, output = self.cli("script", *arguments)
                 self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
             launch.assert_not_called()

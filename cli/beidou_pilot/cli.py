@@ -39,11 +39,13 @@ BOT_INPUT_CONTRACT = "-- beidou-bot-input-contract: slots-v1"
 
 
 @contextmanager
-def verified_bot_package(package_root: Path | None) -> Iterator[None]:
+def verified_bot_package(package_root: Path | None, entry: Path | None = None) -> Iterator[bool]:
     """Prevent a pre-slot Bot from running with the new meaning of skill(nil)."""
-    installed = WORKBENCH_SCRIPTS / "bot"
-    if package_root is None or package_root.resolve() != installed.resolve():
-        yield
+    installed = (WORKBENCH_SCRIPTS / "bot").resolve()
+    if (package_root is None or package_root.resolve() != installed) and (
+        entry is None or not entry.resolve().is_relative_to(installed)
+    ):
+        yield False
         return
     with (WORKBENCH_SCRIPTS / ".bot-install.lock").open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
@@ -59,7 +61,7 @@ def verified_bot_package(package_root: Path | None) -> Iterator[None]:
                 "此工作台的 Bot 脚本与当前输入接口不兼容。请停止旧会话并使用当前版本的 botctl install 重新安装。",
                 {"expected": "slots-v1"},
             )
-        yield
+        yield True
 
 
 class Parser(argparse.ArgumentParser):
@@ -604,8 +606,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 {"script_file": str(consumer_file)},
             )
         entry_file = cast(Path, package) / "main.lua" if package is not None else consumer_file
-        with verified_bot_package(package_root):
-            if package_root == (WORKBENCH_SCRIPTS / "bot").resolve():
+        with verified_bot_package(package_root, entry_file) as guarded:
+            if guarded:
                 current, _ = read_strategy_entry(entry_file)
                 if current != args.strategy_source:
                     raise ClientError("bot_install_changed", "读取脚本期间 Bot 包已更新，请重新发起。")
