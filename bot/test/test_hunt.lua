@@ -282,6 +282,17 @@ for _, change in ipairs({
         session_id = "scene-" .. change.field})
 end
 
+-- An explicit lifecycle decision wins when it coincides with a new scene.
+visit_events = {}
+local retreat_ctx, retreat_world = visit_context("retreat-transition", 500, 10)
+observe(retreat_ctx, retreat_world, 1, 2)
+observe(retreat_ctx, retreat_world, 2, 2)
+retreat_world.map_id, retreat_world.scene_generation = 501, 11
+observe(retreat_ctx, retreat_world, 3, 2, "retreat")
+assert(#visit_events == 1 and retreat_ctx.state.hunt_visit_candidate == nil)
+assert_visit(visit_events[1], {map_id = 500, scene_generation = 10, platform = 2,
+    entered_at = 1, left_at = 3, dwell_s = 2, reason = "retreat", session_id = "retreat-transition"})
+
 -- Any incomplete scene observation closes the visit as observation_lost.
 for index, unknown in ipairs({
     {field = "ready", value = false},

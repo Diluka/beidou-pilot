@@ -21,8 +21,8 @@ function M.observe_visit(ctx, world, platform, reason)
     local ready = world.ready and world.map_id ~= nil and world.scene_generation ~= nil
     local changed = ready and visit
         and (visit.map_id ~= world.map_id or visit.scene_generation ~= world.scene_generation)
-    if reason == "death" or not ready or changed or reason then
-        local exit = reason == "death" and reason or changed and "scene_changed" or reason or "observation_lost"
+    if reason or not ready or changed then
+        local exit = reason or (changed and "scene_changed") or "observation_lost"
         close_visit(ctx, visit, exit, now)
         memory.hunt_visit, memory.hunt_visit_candidate = nil, nil
         visit, candidate = nil, nil

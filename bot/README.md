@@ -220,7 +220,7 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
-`hunt/platform_visit` 每次结束时记录一个完整访问窗口，`data` 包含 `session_id`、`map_id`、`scene_generation`、`platform`、`entered_at`、`left_at`、`dwell_s` 和 `reason`。访问以连续两拍接地且观察到同一平台为准，起点用第一拍的时间。不同平台确认后，从前一平台第一次观察不到的位置截断驻留时间；短跳或单拍抖动后回到同一平台不拆分。切图（包括同地图新代次）、死亡、补给撤退、模式切换、跨图旅行和观察中断分别记作 `scene_changed`、`death`、`retreat`、`mode_changed`、`travel`、`observation_lost`；普通换平台记作 `platform_changed`。起止时间使用当前脚本 tick 的单调秒值，仅在同一次会话内比较。未结束窗口不输出；外部直接取消脚本、断线或关客户端时没有后续 tick，不能补造离开时间。此事件不改变狩猎决策，也不调整现有 metrics 的计算。
+`hunt/platform_visit` 每次结束时记录一个完整访问窗口，`data` 包含 `session_id`、`map_id`、`scene_generation`、`platform`、`entered_at`、`left_at`、`dwell_s` 和 `reason`。访问以连续两拍接地且观察到同一平台为准，起点用第一拍的时间。不同平台确认后，从前一平台第一次观察不到的位置截断驻留时间；短跳或单拍抖动后回到同一平台不拆分。切图（包括同地图新代次）、死亡、补给撤退、模式切换、跨图旅行和观察中断分别记作 `scene_changed`、`death`、`retreat`、`mode_changed`、`travel`、`observation_lost`；普通换平台记作 `platform_changed`。同一拍既换场景又明确停止狩猎时，优先记录明确的终止原因。起止时间使用当前脚本 tick 的单调秒值，仅在同一次会话内比较。未结束窗口不输出；外部直接取消脚本、断线或关客户端时没有后续 tick，不能补造离开时间。此事件不改变狩猎决策，也不调整现有 metrics 的计算。
 
 在工作台日志中只读取已结束的平台访问：
 
