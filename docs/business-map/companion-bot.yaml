@@ -124,9 +124,11 @@ nodes:
     name: 走普通传送门到目标地图
     aliases: [跨图寻路, 普通门户, 出口换路]
     summary: 世界路线提供途经地图；若新请求开始时角色已挂在唯一近地绳索，Bot 先沿绳下到真实地面，再从实际平台核对出口；图内断路时仍可改走能接回行程的普通出口。
-    notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。
+    notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。方向上跳接近外沿起跑点时，仅对高差至少40像素的上跳和至多90像素的源平台走廊提前放键。起跑点距外沿8像素，起跑点内侧14像素至外沿的制动区连续且同高；规划速度不超过125像素/秒，实测速度朝外且不超过规划值，角色从内侧进入大于4、至多14像素的窗口，提前放键后还保留至少30像素助跑。14像素依据原版额外一帧3.75像素及松键制动9.825像素。该门只影响 directional_approach 到 settle；未知或向内速度、已经越过起跑点、斜面、宽台、过速、腾空或距离不足不启用，后续仍核对真实接地、原 source 与 corridor，并保留原 start、launch、min_speed、起跳窗口、既有速度判定和落点门禁。
     anchors:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
+      - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 执行方向跳跃；核对窄平台制动条件后提前放键，保留原起跳合同。}
+      - {kind: file, value: bot/test/test_move.lua, description: 覆盖公园右沿、镜像及未知速度、向内速度、越过起跑点、斜面、宽台、过速、腾空和原最小速度。}
 relations:
   - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
@@ -188,7 +190,7 @@ flows:
       - {id: descend, kind: action, name: 沿已确认绳索提交一次下行, summary: 保持同绳核对；观察变未知或脱绳时先放键，不补按其他方向。}
       - {id: landing, kind: decision, name: 是否确认落到绳尾下方平台, summary: 只接受同地图同代次、唯一平台的实际接地；异常位置或期限耗尽即停止。}
       - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，已发门继续只读确认。有已验证的同图快传可考虑时，从角色实际站位累计接近各动作与最终出口需要的步行，不因门可用便强制使用。重叠斜平台的中点不在跳高范围时，按实际地面分段找无墙的站位窗口，再以当下移动能力和完整落点复核。}
-      - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 动作中断时先放键，再按实际落点有限重算。, notes: 普通行程的抓绳中断后，只有原版明确挂在唯一的原定绳梯，才在等待期内按下去尝试接地；不重提抓绳或激活绳门。, concept: companion-bot.travel-jump-recovery}
+      - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 动作中断时先放键，再按实际落点有限重算。, notes: 普通行程的抓绳中断后，只有原版明确挂在唯一的原定绳梯，才在等待期内按下去尝试接地；不重提抓绳或激活绳门。在窄平台向外接近反向助跑起点时，先核对高差、平坦制动区、外向横速与剩余助跑距离；满足条件便提前放键。停稳、助跑、起跳和落点仍使用原合同。, concept: companion-bot.travel-jump-recovery}
       - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
       - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入。}
