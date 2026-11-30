@@ -127,6 +127,9 @@ class GuiMotionContract(unittest.TestCase):
                     "int main(int argc, char**) {",
                     "MapleControl::State state; state.characterKnown = argc != 2;",
                     'state.character.id = 7; state.character.name = "observer";',
+                    "state.character.known.fill(true);",
+                    "state.character.values[6] = 1500; state.character.values[7] = 1550;",
+                    "state.character.values[8] = 800; state.character.values[9] = 850;",
                     "state.character.SetPosition(10.5, -2.25);",
                     "state.character.velocity.source = MapleControl::MotionVector::Source::Native;",
                     "state.character.velocity.x = 123.5;",
@@ -167,6 +170,8 @@ class GuiMotionContract(unittest.TestCase):
         )
         character = json.loads(subprocess.check_output([str(executable)], text=True))["character"]
         self.assertEqual((7, 10.5, -2.25), (character["id"], character["x"], character["y"]))
+        self.assertEqual((1500, 1550), (character["hp"], character["max_hp"]))
+        self.assertEqual((800, 850), (character["mp"], character["max_mp"]))
         self.assertEqual(123.5, character["velocity"]["x"])
         self.assertEqual(160, character["movement"]["max_speed"])
         # The display cache and the whole physics record are distinct reference points.
