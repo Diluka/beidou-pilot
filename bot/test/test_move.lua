@@ -908,6 +908,202 @@ local function planned_jumpup(sign,distance,speed,rise)
     assert(edge.kind=="jumpup" and edge.directional_launch)
     return graph,edge
 end
+
+-- #654: the native client needs one more 3.75px frame plus 9.825px of
+-- neutral braking at speed 125. Only a raised jumpup whose planned start is
+-- in the native 8px outer-edge band may release up to 14px early, and only
+-- with measured outward velocity and enough original runway left.
+do
+    local directional_platform_stub=terrain.platform_at
+    terrain.platform_at=platform_at
+
+    local function observed_park_edge(sign,wide,slope)
+        local source,target,x,destination,terrain_left,terrain_right
+        if sign<0 then
+            source={index=1,left=1433,right=wide and 1700 or 1523,open_left=true,open_right=true,
+                segments=wide and {1433,1700,0,0}
+                    or {1433,1447,0,0,1447,1523,0,slope or 0}}
+            target={index=2,left=1343,right=1433,open_left=true,open_right=true,
+                segments={1343,1433,-60,-60}}
+            x,destination,terrain_left,terrain_right=1439,1427,1300,wide and 1750 or 1550
+        else
+            source={index=1,left=-1523,right=-1433,open_left=true,open_right=true,
+                segments={-1523,-1447,0,0,-1447,-1433,0,0}}
+            target={index=2,left=-1433,right=-1343,open_left=true,open_right=true,
+                segments={-1433,-1343,-60,-60}}
+            x,destination,terrain_left,terrain_right=-1439,-1427,-1550,-1300
+        end
+        local graph=assert(terrain.build({model=map10000.model,terrain_left=terrain_left,
+            terrain_right=terrain_right,platforms={source,target},walls={},ropes={},
+            candidates={walk={},step={},jumpup={1,2,x,destination,60},drop={},rope={}}}))
+        local edge=assert(terrain.plan(graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
+        assert(edge.kind=="jumpup" and edge.directional_launch.sign==sign)
+        return graph,edge
+    end
+
+    local function start_observed_approach(graph,edge)
+        mover=move.new(graph);begin(edge)
+        action,direction=nil,nil
+        local start=edge.directional_launch.start_x
+        world.character={x=start+edge.directional_launch.sign*30,y=0,on_ground=true}
+        game.character={movement={max_speed=125,max_jump_height=77.00625},
+            physics={x=world.character.x,velocity={x=0,y=0}}}
+        ctx.tick.time=0
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
+        return start
+    end
+
+    for _,sign in ipairs({-1,1}) do
+        local graph,edge=observed_park_edge(sign)
+        local start=start_observed_approach(graph,edge)
+        assert(math.abs(start-(sign<0 and 1515 or -1515))<0.001
+            and math.abs(edge.directional_launch.launch_x-(sign<0 and 1459.6747784061 or -1459.6747784061))<0.001
+            and edge.directional_launch.min_speed==100,
+            "the captured right edge and its mirror keep the native launch contract")
+        local outward=-sign
+        local release_x=start+sign*13.095
+        world.character.x=release_x;game.character.physics.x=release_x
+        game.character.physics.velocity.x=outward*125;ctx.tick.time=.1
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle"
+            and direction==nil and action==nil and mover.runup_target==start,
+            "measured outward speed releases before the four-pixel settle window")
+        local drift={3.75,7.14,9.81,11.76,12.99,13.5,13.575}
+        local speeds={125,101,77,53,29,5,0}
+        for index,distance in ipairs(drift) do
+            world.character.x=release_x+outward*distance
+            game.character.physics.x=world.character.x
+            game.character.physics.velocity.x=outward*speeds[index]
+            ctx.tick.time=.1+index*.03
+            assert(step(mover,ctx,world)=="running" and world.character.on_ground==true
+                and (index==#drift and mover.phase=="directional_runup"
+                    or index<#drift and mover.phase=="directional_settle")
+                and action==nil,
+                "the injected grounded native drift stays in settle until observed speed reaches zero")
+        end
+        assert(math.abs(world.character.x-start)<.5 and world.character.x>=mover.runup_left
+            and world.character.x<=mover.runup_right,
+            "the captured drift sample ends beside the original planned start")
+        world.character.x=mover.runup_launch_x-sign*8
+        game.character.physics.x=world.character.x
+        game.character.physics.velocity.x=sign*99;ctx.tick.time=.36
+        assert(step(mover,ctx,world)=="running" and action==nil
+            and direction==mover.runup_direction and mover.runup_min_speed==100,
+            "early settling must not lower the original minimum launch speed")
+        game.character.physics.velocity.x=sign*100;ctx.tick.time=.37
+        assert(step(mover,ctx,world)=="running" and action=="jump"
+            and mover.phase=="launch" and world.character.on_ground==true,
+            "the original grounded launch window remains the only jump gate")
+        move.stop(mover)
+    end
+
+    local park_graph,park_edge=observed_park_edge(-1)
+    local start=start_observed_approach(park_graph,park_edge)
+    local early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity=nil;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "unknown velocity keeps the ordinary approach gate")
+    move.stop(mover)
+
+    start=start_observed_approach(park_graph,park_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=-125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "velocity toward the launch point is not outward braking evidence")
+    move.stop(mover)
+
+    start=start_observed_approach(park_graph,park_edge)
+    world.character.x=start+6;game.character.physics.x=world.character.x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="left" and action==nil,
+        "after crossing the start toward the lip, the mover corrects inward instead of settling")
+    move.stop(mover)
+
+    start=start_observed_approach(park_graph,park_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=126;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "speed beyond the planner model is not trusted as ordinary braking evidence")
+    move.stop(mover)
+
+    local slope_graph,slope_edge=observed_park_edge(-1,false,1)
+    start=start_observed_approach(slope_graph,slope_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "the early window is limited to flat connected source segments")
+    move.stop(mover)
+
+    local short_graph=assert(terrain.build({model=map10000.model,terrain_left=1300,terrain_right=1520,
+        platforms={
+            {index=1,left=1433,right=1493,open_left=true,open_right=true,segments={1433,1493,0,0}},
+            {index=2,left=1343,right=1433,open_left=true,open_right=true,segments={1343,1433,-60,-60}},
+        },walls={},ropes={},candidates={walk={},step={},jumpup={1,2,1439,1427,60},drop={},rope={}}}))
+    local short_edge=assert(terrain.plan(short_graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
+    assert(short_edge.directional_launch.runup_distance<44)
+    start=start_observed_approach(short_graph,short_edge)
+    early_x=start-13
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "early release cannot consume the planner's minimum legal runway")
+    move.stop(mover)
+
+    local wide_graph,wide_edge=observed_park_edge(-1,true)
+    start=start_observed_approach(wide_graph,wide_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "a normal wide platform retains the four-pixel approach window")
+    move.stop(mover)
+
+    start=start_observed_approach(park_graph,park_edge)
+    early_x=start-13.095
+    world.character={x=early_x,y=0,on_ground=false}
+    game.character.physics.x=early_x;game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction==nil and action==nil,
+        "airborne projection over the source waits without claiming a brake")
+    world.character.on_ground=true;ctx.tick.time=.2
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle"
+        and direction==nil and action==nil,
+        "a real landing on the same source may then use measured outward braking")
+    move.stop(mover)
+
+    start=start_observed_approach(park_graph,park_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle")
+    world.character={x=start,y=0,on_ground=false}
+    game.character.physics.x=start;game.character.physics.velocity.x=0;ctx.tick.time=.2
+    local grounded_status,grounded_reason=step(mover,ctx,world)
+    assert(grounded_status=="failed" and grounded_reason=="runup_unavailable"
+        and mover.last_failure.detail=="runup_airborne" and action==nil and direction==nil,
+        "settling speed alone cannot replace a real grounded source")
+
+    start=start_observed_approach(park_graph,park_edge)
+    world.character={x=mover.runup_right+1,y=0,on_ground=false}
+    game.character.physics.x=world.character.x;game.character.physics.velocity.x=125;ctx.tick.time=.1
+    local void_status,void_reason=step(mover,ctx,world)
+    assert(void_status=="failed" and void_reason=="runup_unavailable"
+        and mover.last_failure.detail=="runup_airborne" and action==nil and direction==nil,
+        "airborne outside the original corridor still fails closed without Jump")
+
+    terrain.platform_at=directional_platform_stub
+end
+
 local function runup(sign, distance, max_speed)
     game.character = max_speed and {movement={max_speed=max_speed}} or nil
     local graph,edge=planned_jumpup(sign,distance,max_speed or 50)

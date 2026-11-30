@@ -161,12 +161,55 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         if now-mover.phase_time >= mover.runup_timeout then
             mover.runup_failure_detail = "approach_timeout"
             return nil, "runup_unavailable"
-        elseif math.abs(character.x-mover.runup_target) <= 4 then
-            if not player.move(nil) then return nil, "unsupported_edge" end
-            mover.phase, mover.phase_time = "directional_settle", now
-            mover.runup_x, mover.runup_time = character.x, now
-        elseif not player.move(character.x < mover.runup_target and "right" or "left") then
-            return nil, "unsupported_edge"
+        else
+            local physics = ctx.game.character and ctx.game.character.physics
+            local velocity = physics and physics.velocity and physics.velocity.x
+            -- At 125 speed the trace stopped only 0.02/1.14px from the lip; 14px covers
+            -- one 3.75px frame plus 9.825px neutral braking while retaining 30px of runway.
+            local early_window = 14
+            local edge_start = mover.runup_sign > 0 and mover.runup_left + 8 or mover.runup_right - 8
+            local planned_distance = math.abs(mover.runup_launch_x - mover.runup_target)
+            local offset = (character.x - mover.runup_target) * mover.runup_sign
+            local early_candidate = edge.kind == "jumpup" and finite_number(edge.rise) and edge.rise >= 40
+                and mover.runup_right - mover.runup_left <= 90.001
+                and math.abs(mover.runup_target - edge_start) <= 0.001
+                and planned_distance - early_window >= 30
+                and finite_number(mover.runup_model_speed) and mover.runup_model_speed <= 125
+                and finite_number(velocity) and math.abs(velocity) <= mover.runup_model_speed + 0.001
+                and velocity * mover.runup_sign < -1
+                and offset > 4 and offset <= early_window
+            local flat_brake_segment = false
+            if early_candidate then
+                local source = mover.graph.platforms and mover.graph.platforms[edge.from]
+                local contract_y = edge.directional_launch.source.y
+                local brake_left = mover.runup_sign > 0 and mover.runup_left
+                    or mover.runup_target - early_window
+                local brake_right = mover.runup_sign > 0 and mover.runup_target + early_window
+                    or mover.runup_right
+                local covered = brake_left
+                flat_brake_segment=true
+                for index=1,#(source and source.segments or {}),4 do
+                    local left,right,y1,y2=source.segments[index],source.segments[index+1],
+                        source.segments[index+2],source.segments[index+3]
+                    if right>brake_left and left<brake_right then
+                        if left>covered+0.001 or math.abs(y1-contract_y)>0.001
+                            or math.abs(y2-contract_y)>0.001 then
+                            flat_brake_segment=false
+                            break
+                        end
+                        covered=math.max(covered,math.min(right,brake_right))
+                    end
+                end
+                flat_brake_segment=flat_brake_segment and covered>=brake_right-0.001
+            end
+            local early_settle = early_candidate and flat_brake_segment
+            if math.abs(character.x-mover.runup_target) <= 4 or early_settle then
+                if not player.move(nil) then return nil, "unsupported_edge" end
+                mover.phase, mover.phase_time = "directional_settle", now
+                mover.runup_x, mover.runup_time = character.x, now
+            elseif not player.move(character.x < mover.runup_target and "right" or "left") then
+                return nil, "unsupported_edge"
+            end
         end
         return nil
     end
