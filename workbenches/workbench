@@ -666,8 +666,16 @@ build_image() {
             (if $run == null then {} else {ci_run_id:$run} end)')"
     fi
     begin_preparation_stage client_image
+    base_image=local/beidou-pilot-gui-base:latest
+    # 基础镜像标签是全局的：必须持锁从基础层构建到应用层构建，避免并发提交互相覆盖标签。
+    exec 10>"$main_root/tmp/client-images/base.lock"
+    flock 10
+    docker build --file "$context/$dockerfile" --target base \
+        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY --tag "$base_image" "$context" >&2
     docker build --file "$context/$dockerfile" --build-arg "SOURCE_REVISION=$revision" \
+        --build-arg "GUI_BASE_IMAGE=$base_image" \
         --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY --tag "$image_tag" "$context" >&2
+    flock -u 10
     flock -u 9
     image=$(docker image inspect "$image_tag" --format '{{.Id}}')
     complete_preparation_stage created "$(jq -nc --arg tag "$image_tag" --arg image "$image" '{tag:$tag,image:$image}')"

@@ -199,7 +199,7 @@ nodes:
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor.process
-        description: 解析列表或精确任务选择，按可信客户端状态恢复并维护防重放 fence。
+        description: 无参数列出全部已接普通任务及可完整核验的未接任务；精确选择解析任意真实 Quest IMG 任务，再按可信状态规划并维护防重放 fence。
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._ensure_lua_released

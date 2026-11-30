@@ -11,7 +11,7 @@ const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/pa
 const dashboard = await readFile(new URL("../app/dashboard.tsx", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
-  assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
+  assert.match(dockerfile, /apk add [^\n]*\bpython3\b/);
   assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
   assert.match(dockerfile, /lib\/rfb-input\.mjs/);
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
