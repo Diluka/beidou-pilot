@@ -37,6 +37,13 @@ struct Monster : MovableObject {
     Fact controlled = Fact::Unknown;
     int hpPercent = 0;
     std::uint64_t hpSequence = 0; // Zero means no server HP observation for this native object.
+
+    void AddHpFacts(Value& document) const {
+        if (hpSequence == 0) return;
+        document["hp_percent"] = hpPercent;
+        document["hp_sequence"] = hpSequence;
+        document["hp_source"] = "server_mob_hp";
+    }
 };
 
 struct Item {

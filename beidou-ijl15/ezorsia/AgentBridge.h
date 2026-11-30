@@ -2,8 +2,13 @@
 
 #include <cstdint>
 
+namespace MapleControl {
+struct Monster;
+}
+
 namespace AgentBridge {
 bool Install();
+void AddMobHealth(std::uint32_t address, MapleControl::Monster& monster);
 void CharacterUpdated(std::uintptr_t player);
 // Latest observed in-game map id, or zero before the scene is ready. Only reads
 // the state the update hook already captured.

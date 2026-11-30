@@ -19,6 +19,7 @@
 #include "NativeEquipAction.h"
 #include "NativeObservation.h"
 #include "NativeMotion.h"
+#include "NativeMobHp.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeChatBroadcast.h"
@@ -907,6 +908,26 @@ bool ValidateNativeEquip(const BeiDouBridge::NativeEquipAction::Admission& admis
     return true;
 }
 
+// V17 MobPool routes the server's 0xFA HP percentage to the actual CMob.
+// The original decoder stores its byte at +0x520; the later global boss HP
+// renderer accepts a template ID and cannot identify an instance.
+using MobHpUpdate = void(__thiscall*)(void*, void*);
+auto originalMobHpUpdate = reinterpret_cast<MobHpUpdate>(0x0066D639);
+// Both the original mob dispatcher and scene observation run on the game thread.
+thread_local BeiDouBridge::NativeMobHp mobHp;
+thread_local std::uint64_t mobListSample = 0;
+
+void __fastcall MobHpUpdateHook(void* object, void*, void* packet) {
+    originalMobHpUpdate(object, packet);
+    const auto address = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(object));
+    std::uint32_t objectId = 0, percent = 0, context = 0;
+    BeiDouBridge::NativeMobHp::Scene scene{};
+    if (ReadAt(0x00BEDED4, scene[0]) && scene[0] != 0 && ReadAt(0x00BEBF98, scene[1]) && ReadAt(0x00BE7918, context)
+        && context != 0 && ReadAt(context + 0x20B8, scene[2]) && SecureValue(scene[0] + 0x138, scene[3])
+        && SecureInteger(address + 0x17C, objectId) && ReadAt(address + 0x520, percent))
+        mobHp.Record(scene, address, objectId, percent);
+}
+
 bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
     std::uint32_t pool = 0;
     std::uint32_t vtable = 0;
@@ -915,6 +936,7 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
         || !ReadAt(pool + 0x24, membership) || membership[0] > 512)
         return false;
     auto position = membership[1];
+    const auto sample = ++mobListSample;
     while (position != 0 && monsters.size() < membership[0]) {
         std::uint32_t object = 0;
         std::array<std::uint32_t, 3> vtables{};
@@ -945,6 +967,9 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
                     monster.name = Utf8Name(bytes.data(), static_cast<int>(nameLength));
             }
         }
+        const auto hp = mobHp.Find(object, monster.objectId, sample);
+        monster.hpPercent = hp.percent;
+        monster.hpSequence = hp.sequence;
         monsters.push_back(monster);
         std::uint32_t node = 0;
         if (!ReadAt(position - 12, node)) return false;
@@ -952,8 +977,10 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
     }
     std::uint32_t currentPool = 0;
     std::array<std::uint32_t, 3> after{};
-    return position == 0 && monsters.size() == membership[0] && ReadAt(0x00BEBFA4, currentPool) && currentPool == pool
-           && ReadAt(pool + 0x24, after) && after == membership;
+    const bool complete = position == 0 && monsters.size() == membership[0] && ReadAt(0x00BEBFA4, currentPool)
+                          && currentPool == pool && ReadAt(pool + 0x24, after) && after == membership;
+    if (complete) mobHp.Prune(sample);
+    return complete;
 }
 
 bool CaptureDrops(std::vector<MapleControl::Drop>& drops) {
@@ -1161,6 +1188,8 @@ MapleControl::State CaptureState(NativeContext& native) {
     state.playersKnown = false;
     state.players.clear();
     state.playersComplete = MapleControl::Fact::Unknown;
+    mobHp.Bind(state.ready ? BeiDouBridge::NativeMobHp::Scene{native.field, native.user, native.stats, state.mapId}
+                           : BeiDouBridge::NativeMobHp::Scene{});
     if (state.ready) {
         using MapleControl::Fact;
         state.monstersKnown = CaptureMonsters(state.monsters);
@@ -2079,6 +2108,7 @@ bool Publish(const MapleControl::State& state) {
                 monster.templateKnown ? MapleControl::Value(monster.templateId) : MapleControl::Value{};
             document["name"] = monster.name.empty() ? MapleControl::Value{} : MapleControl::Value(monster.name);
             document["active"] = monster.active;
+            monster.AddHpFacts(document);
             out << document.Dump();
         }
         out << ']';
@@ -3249,6 +3279,11 @@ bool AgentBridge::Install() {
         Memory::SetHook(false, reinterpret_cast<void**>(&originalKeyPressed), KeyPressedHook);
         return false;
     }
+    constexpr std::array<unsigned char, 12> mobHpEntry{0x55, 0x8B, 0xEC, 0x56, 0x8B, 0xF1,
+                                                       0x8B, 0x4D, 0x08, 0xE8, 0xAC, 0x8F};
+    std::array<unsigned char, mobHpEntry.size()> actual{};
+    if (ReadAt(reinterpret_cast<std::uintptr_t>(originalMobHpUpdate), actual) && actual == mobHpEntry)
+        Memory::SetHook(true, reinterpret_cast<void**>(&originalMobHpUpdate), MobHpUpdateHook);
     return true;
 }
 
@@ -3297,6 +3332,12 @@ void AgentBridge::CharacterUpdated(std::uintptr_t player) {
         // frames and CLI character reads reuse it with this update identity.
         NativeMotion::RecordLocalPhysics(current, characterUpdates);
     }
+}
+
+void AgentBridge::AddMobHealth(std::uint32_t address, MapleControl::Monster& monster) {
+    const auto hp = mobHp.Find(address, monster.objectId);
+    monster.hpPercent = hp.percent;
+    monster.hpSequence = hp.sequence;
 }
 
 std::uint32_t AgentBridge::CurrentMapId() {
