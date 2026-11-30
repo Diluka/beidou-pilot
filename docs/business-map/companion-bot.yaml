@@ -104,9 +104,9 @@ nodes:
   - id: companion-bot.travel-jump-recovery
     kind: scenario
     name: 跨图途中跳错平台后恢复路线
-    summary: 结合本次跳跃提交后的掉血观察决定是否暂时排除动作；从实际接地平台有限重算。
+    summary: 结合跳跃是否提交及提交后的掉血观察决定是否暂时排除动作；未提交的方向准备失败仅在唯一确认实际接地平台后有限重算。
     aliases: [跨图跳跃, 落点偏差, 跳跃受扰]
-    notes: HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
+    notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次额度且不禁用边。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
     anchors:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
