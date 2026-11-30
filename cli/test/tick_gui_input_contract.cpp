@@ -616,7 +616,8 @@ void RejectedAttackRecovery() {
                                           "local s=c.game.player.status(); "
                                           "if s.reason=='native_skill_admitted' and not c.state.saw_admitted then "
                                           "assert(s.effect=='unknown' and s.dispatched and s.input_skill_id==1001004); "
-                                          "c.state.saw_admitted=true; c.game.log('lua-saw-admitted') end " : "")
+                                          "c.state.saw_admitted=true; c.game.log('lua-saw-admitted') end "
+                                        : "")
                             + "end";
         Check(runtime.Start("recover", source, 1000, error), error.c_str());
         for (unsigned frame = 0; frame < 100; ++frame) native.Advance(runtime);
@@ -625,7 +626,8 @@ void RejectedAttackRecovery() {
         if (useSkill) {
             const auto status = runtime.CurrentStatus("recover");
             const auto& player = Field(status, "player");
-            Check(Field(status, "status").Text() == "running" && Field(player, "reason").Text() == "native_skill_rejected"
+            Check(Field(status, "status").Text() == "running"
+                      && Field(player, "reason").Text() == "native_skill_rejected"
                       && Field(player, "effect").Text() == "unknown" && Field(player, "dispatched").Boolean(),
                   "Lua and external player projections must report rejection without inventing an effect");
         }
