@@ -41,7 +41,7 @@ assert(table.concat(phases, ",") == "metrics,entry,world,publish",
 phases = {}
 follow_crossmap_module.step = function() return false end
 resident_module.step = function() return {module = "none", status = "idle", block_dynamic = false} end
-supply_module.check = function() return nil end
+supply_module.check = function() return {status = "not_configured", reason = "not_configured"} end
 world_module.observe = function()
     return {
         ready = true,

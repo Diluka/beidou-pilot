@@ -24,7 +24,7 @@ local fake = {
         poll = function() return {} end},
     ["lib.terrain"] = {platform_at = function() return 1 end},
     ["lib.follow_crossmap"] = {step = function() return false end},
-    ["lib.supply"] = {check = function() return nil end},
+    ["lib.supply"] = {check = function() return {status = "not_configured", reason = "not_configured"} end},
     ["lib.combat"] = {
         select = function() if action == "combat" then return {} end end,
         step = function(ctx) ctx.game.player.skill(123); return "running" end,
