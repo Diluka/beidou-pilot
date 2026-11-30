@@ -76,7 +76,7 @@ local function step(ctx, world, nav, kind, name, ensure_mover)
     if kind == "portal" then
         in_range = math.abs(dx) < 25 and dy > -100 and dy < 25
     else
-        local radius = nav.stop_distance or require("defaults").stop_distance
+        local radius = require("defaults").stop_distance
         in_range = dx * dx + dy * dy <= radius * radius
     end
     if c.on_ground == true and c.platform == to and in_range then return "arrived", "arrived" end
@@ -121,17 +121,8 @@ local function step(ctx, world, nav, kind, name, ensure_mover)
             vx = ctx.game.character.velocity and ctx.game.character.velocity.x})
     end
     if status == "failed" then
-        local failed = memory.mover.last_failure or memory.mover.edges[index]
-        events.event(ctx, "target/edge_failed", {target = memory.bot.target, reason = reason, edge = failed})
-        local progressed = failed and c.on_ground == true and c.platform and c.platform ~= failed.from
-        local recovering = c.on_ground == false
-        nav.edge_failures = progressed and {} or (nav.edge_failures or {})
-        local key = failed and string.format("%s:%s:%s:%s", tostring(failed.from), tostring(failed.to),
-            tostring(failed.kind), tostring(reason)) or tostring(reason)
-        nav.edge_failures[key] = (nav.edge_failures[key] or 0) + 1
-        memory.mover, nav.moving, nav.to, nav.final_walk = nil, false, nil, nil
-        nav.recovering = recovering or nil
-        if not progressed and not recovering and nav.edge_failures[key] >= 4 then return "failed", reason end
+        events.event(ctx, "target/edge_failed", {target = memory.bot.target, reason = reason,
+            edge = memory.mover.last_failure})
         return "wait", reason
     end
     if status == "done" then

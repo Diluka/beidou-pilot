@@ -224,9 +224,9 @@ class FakeCli:
                     "legs": [{"from": self.map_id, "portal": "east00", "portal_at": [[120, 30]], "to": goal}],
                 },
             )
-        if arguments[:3] == ["script", "run", "bot/supervisor_travel.lua"]:
+        if arguments[:3] == ["script", "run", "bot/travel.lua"]:
             assert self.root is not None
-            route = json.loads((self.root / "bot/supervisor/route.json").read_text(encoding="utf-8"))
+            route = json.loads((self.root / "bot/route.json").read_text(encoding="utf-8"))
             self.travel_routes.append(route)
             self.travel_calls += 1
             if self.travel_guide_once and self.travel_calls == 1:
@@ -708,14 +708,14 @@ class QuestSupervisorContract(unittest.TestCase):
             fake = FakeCli(running_script=True, progress="003", hunt_progress="008")
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("hunt-1", "玩家", "2132"))
-            route = json.loads((root / "bot/supervisor/route.json").read_text(encoding="utf-8"))
+            route = json.loads((root / "bot/route.json").read_text(encoding="utf-8"))
             quest_conf = (root / "bot/quest.conf").read_text(encoding="utf-8")
             quest_target = (root / "bot/quest_target.conf").read_text(encoding="utf-8")
         self.assertIn("已完成", message)
         cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
         route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
         travel_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/supervisor_travel.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
         )
         travel_call = fake.calls[travel_index]
         hunt_index = next(
@@ -726,7 +726,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn(["world-map", "route", "101010000", "101000000"], fake.calls)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
-        self.assertIn(["--budget-ms", "750"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
+        self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(101000003, route["goal"])
         self.assertEqual([{"map": 101000000, "portal": "jobin00", "x": 334, "y": -3987}], route["legs"])
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=1\nseconds=240\nexternal_state=1\n", quest_conf)
@@ -774,10 +774,10 @@ class QuestSupervisorContract(unittest.TestCase):
                 catalog=FakeStaticCatalog(),
             )
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
-            self.assertTrue((root / "bot/supervisor/route.json").is_file())
+            self.assertTrue((root / "bot/route.json").is_file())
             self.assertTrue((root / "bot/quest.conf").is_file())
             self.assertTrue((root / "bot/quest_target.conf").is_file())
-            self.assertFalse((client_root / "bot/supervisor/route.json").exists())
+            self.assertFalse((client_root / "bot/route.json").exists())
             self.assertFalse((client_root / "bot/quest.conf").exists())
             self.assertFalse((client_root / "bot/quest_target.conf").exists())
 
@@ -1179,7 +1179,7 @@ class QuestSupervisorContract(unittest.TestCase):
         approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_approach.lua"]]
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
-            self.assertIn(["--budget-ms", "750"], [call[index : index + 2] for index in range(len(call) - 1)])
+            self.assertIn(["--budget-ms", "500"], [call[index : index + 2] for index in range(len(call) - 1)])
 
     def test_direct_accept_prompt_selects_verified_confirmation_before_hunt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

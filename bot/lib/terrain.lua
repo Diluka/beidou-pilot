@@ -4,10 +4,6 @@ local function finite_number(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
-local function edge_key(from, to, x, destination, rise)
-    return string.format("%d:%d:%.17g:%.17g:%.17g", from, to, x, destination, rise)
-end
-
 local function dense_array_length(values)
     if type(values) ~= "table" then return nil end
     local count, maximum = 0, 0
@@ -538,7 +534,6 @@ function M.plan(graph, from_index, to_index, options)
                 local valid = valid_platform(from) and valid_platform(to)
                     and finite_number(x) and finite_number(destination) and finite_number(rise)
                     and not edge_blocked(from, to)
-                local candidate_key = valid and edge_key(from, to, x, destination, rise) or nil
                 -- The step executor only walks and verifies landing with the same 20px tolerance used by move.lua.
                 -- Higher native "step" candidates require the jump executor or they walk off the source platform.
                 if valid and kind == "step" and rise > 20 then planned_kind = "jumpup" end
@@ -580,19 +575,8 @@ function M.plan(graph, from_index, to_index, options)
                                 end
                             end
                         end
-                        local verified_drop = type(graph.verified_drop_edges) == "table"
-                            and graph.verified_drop_edges[candidate_key]
-                        -- Only treat local adjacent endpoints as proven; the stand-height scale covers
-                        -- ordinary ledge drift without letting a tiny platform overlap justify a map-wide drop.
-                        local overlap_left = math.max(platforms[from].left, platforms[to].left)
-                        local overlap_right = math.min(platforms[from].right, platforms[to].right)
-                        local overlap_tolerance = math.max(20, model.stand_height / 2 + 1)
-                        local unproven = overlap_left > overlap_right
-                            or x < overlap_left - overlap_tolerance or x > overlap_right + overlap_tolerance
-                            or destination < overlap_left - overlap_tolerance
-                            or destination > overlap_right + overlap_tolerance
-                        if valid and planned_kind == "drop" and options.drop_policy == "conservative"
-                            and not verified_drop and unproven then
+                        if valid and planned_kind=="drop" and options.drop_policy == "conservative"
+                            and (platforms[from].right < platforms[to].left or platforms[to].right < platforms[from].left) then
                             valid = false
                             local rejected = options.drop_rejections
                             if rejected then
@@ -646,11 +630,6 @@ function M.plan(graph, from_index, to_index, options)
                         cost = cost,
                         provenance = provenance,
                     }
-                    if planned_kind == "jumpup" and type(graph.verified_jump_edges) == "table" then
-                        edge.verified_jump_id = graph.verified_jump_edges[candidate_key]
-                    elseif planned_kind == "drop" and type(graph.verified_drop_edges) == "table" then
-                        edge.verified_drop_id = graph.verified_drop_edges[candidate_key]
-                    end
                     if (planned_kind=="jumpup" or planned_kind=="horizontal_jump") and x~=destination then
                         edge.directional_launch=directional_launch(platforms[from],platforms[to],from,to,x,
                             destination,rise,walls,speed,math.min(model.jump_rise,max_jump_height),planned_kind)

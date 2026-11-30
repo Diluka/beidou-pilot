@@ -541,8 +541,8 @@ step(mover,ctx,world)
 ctx.tick.time = 0.8
 world.character.x, world.character.y, world.character.on_ground = -90, 469, true
 status, reason = step(mover,ctx,world)
-assert(status=="running" and reason==nil and direction=="left" and mover.phase=="align",
-    "an incidental hop onto the source platform keeps aligning toward the exact drop edge")
+assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
+    "landing on the source platform is rejected")
 
 mover = move.new(drop_graph)
 begin(natural_drop)
@@ -1831,9 +1831,6 @@ do
     game.character={physics={velocity={x=-125}}}
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
         "brake before a 125px/s approach reaches the left edge")
-    world.character={x=970,y=-620,on_ground=false}; ctx.tick.time=0.05
-    assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
-        "airborne displacement above the same source platform waits to settle")
     world.character={x=953,y=-630,on_ground=false}; ctx.tick.time=0.1
     status,reason=step(mover,ctx,world)
     assert(status=="failed" and reason=="rope_source_mismatch" and direction==nil and action==nil,

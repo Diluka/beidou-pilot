@@ -32,7 +32,7 @@
 
 ## 常驻装备、AP 与 SP
 
-`main.lua` 每 tick 先观察世界和角色事实、处理最新邮箱意图，再在常驻 scheduler 之前检查可信转职节点；只有没有转职交接且常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `advancement > sustain > equipment > AP > SP > dynamic mode`；转职到期的活动模式同一 tick 不会再进入 AP/SP，装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
+`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `sustain > equipment > AP > SP > dynamic mode`；装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
 
 `lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
 
@@ -40,11 +40,11 @@
 
 `lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills`、`skills_complete`、`on_rope` 和怪物观察完整性。当前角色名望没有可信原生观察，`reqPOP>0` 的装备以 `pop_unknown` 保护，不自动换装。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop()` 释放动态移动与旧动作；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
 
-SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。达到30／70／120级且活动模式为 hunt、follow 或 travel 时，转职守护先持久化来源 session、原地图、mode、target、完整配置指纹，以及 hunt 计划或 travel 路线指纹，释放瞬态移动／战斗／拾取输入并等待宿主交接确认；idle 不自动发起。宿主只在显式 `skill_template` 唯一映射目标职业且存在已登记内容包时继续；当前待真机验收的内容包只覆盖冒险家魔法师二转，其他职业／阶段和 `auto` 均在旧活动已经停下后报告并保持停止。恢复新会话时 resume gate 会同时阻断 resident 和动态动作，直到精确新 session 的模式、运行态及 AP/SP/技能复核完成。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
+SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。转职只由游戏流程完成，守护观察到 job 变化后重新选择阶段；达到30／70／120级但 job 尚未变化时报告 `awaiting_job_advancement` 并停等。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
 
 `skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
-可用 `resident_advancement_enabled=0`、`resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排的 `--apply` 后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
+可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排的 `--apply` 后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 

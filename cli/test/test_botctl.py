@@ -108,42 +108,6 @@ class BotctlTests(unittest.TestCase):
             for status in ("ready", "pending", "done", "unknown"):
                 self.assertTrue((role / "bot/equipment-sales" / status).is_dir())
 
-    def test_workflow_lease_blocks_direct_role_writes(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            worktree = root / "worktree"
-            (worktree / "bot").mkdir(parents=True)
-            (worktree / "bot/main.lua").write_text("new")
-            role = root / "private/workbenches/dev/hero"
-            bot = role / "bot"
-            queue = bot / "queue"
-            (queue / "done").mkdir(parents=True)
-            (queue / "rejected").mkdir()
-            (bot / "plan.conf").write_text("hunt_map=42\n")
-            (bot / "route.json").write_text("old route")
-            (role / "state").mkdir()
-            (role / "state/maple-input.lease").write_text('{"token":"held"}\n')
-            stderr = io.StringIO()
-            with (
-                patch.object(botctl, "ROOT", root),
-                patch.object(botctl, "WORKTREE", worktree),
-                contextlib.redirect_stderr(stderr),
-            ):
-                self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
-                self.assertEqual(botctl.main(["send", "dev/hero", "--kind", "hunt"]), 1)
-            with contextlib.redirect_stderr(stderr):
-                code, _ = self.run_botctl(
-                    ["plan", "dev/hero", "--hunt-map", "200"],
-                    [Result(stdout=response({"map_id": 100})), Result(stdout="new route")],
-                    root,
-                )
-            self.assertEqual(code, 1)
-            self.assertFalse((role / "scripts/bot/main.lua").exists())
-            self.assertEqual(list(queue.glob("slot*.cmd")), [])
-            self.assertEqual((bot / "plan.conf").read_text(), "hunt_map=42\n")
-            self.assertEqual((bot / "route.json").read_text(), "old route")
-            self.assertIn("input_busy", stderr.getvalue())
-
     def test_plan_generates_route_and_updates_plan(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

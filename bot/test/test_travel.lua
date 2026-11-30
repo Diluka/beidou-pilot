@@ -1,8 +1,6 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local terrain, move = require("lib.terrain"), require("lib.move")
 local travel = require("lib.travel")
-local script = assert(io.open("bot/supervisor_travel.lua")); local source = script:read("*a"); script:close()
-assert(source:find("%-%- @tick%.budget_ms 750", 1, false), "supervisor travel needs bounded terrain tick budget")
 local original_build, original_at, original_plan = terrain.build, terrain.platform_at, terrain.plan
 local original_new, original_set, original_step = move.new, move.set_path, move.step
 local io_module
@@ -110,29 +108,6 @@ terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,t
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
-
-local verified_plans=0
-terrain.plan=function(_,_,_,options)
-    verified_plans=verified_plans+1
-    assert(next(options.blocked)==nil, "a verified jump remains eligible for bounded retry")
-    return {{kind="jumpup",from=1,to=2,x=10,destination=10,rise=65,
-        verified_jump_id="verified:test"}}
-end
-move.step=function(mover)
-    mover.last_failure={kind="jumpup",from=1,to=2,verified_jump_id="verified:test"}
-    return "failed","landing_mismatch"
-end
-world.character={x=0,y=0,on_ground=true};ctx.tick.time=10
-local verified_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
-travel.step(verified_state,ctx,world)
-status,reason,event=travel.step(verified_state,ctx,world)
-assert(status=="running" and event.kind=="edge/retry" and event.verified_jump_id=="verified:test"
-    and event.blocked==nil and verified_state.edge_retries==1 and verified_state.blocked==nil)
-ctx.tick.time=10.1
-status,reason,event=travel.step(verified_state,ctx,world)
-assert(status=="running" and event.kind=="plan" and verified_plans==2,
-    "a grounded verified-jump retry must re-observe and plan the exact edge again")
-
 -- The real 32->39 failure is blocked by platform pair; the second plan starts
 -- from the actual confirmed platform and preserves the three-edge alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
@@ -450,18 +425,13 @@ assert(travel.step(state,ctx,world)=="running" and #tolerances==0 and commands[#
 world.character={x=330,y=200,on_ground=true};ctx.tick.time=11.1
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="retry" and event.reason=="rope_source_mismatch"
-    and state.blocked==nil and state.retry_platform==3 and state.retries==1)
+    and state.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)] and state.retry_platform==3)
 assert(tolerances[1].x==330 and tolerances[1].y==200 and tolerances[1].tolerance==20)
 status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="plan" and planned_from==3 and not blocked_edge
-    and tolerances[2].tolerance==20, "rope retry must re-observe the exact floor without excluding a transient edge")
--- Transient rope failures are retried up to four times, then stop closed.
+assert(status=="running" and event.kind=="plan" and planned_from==3 and blocked_edge
+    and tolerances[2].tolerance==20, "replan must start at the exact landed platform and block the old edge")
+-- A second mismatch exhausts the single retry instead of planning again.
 move.step=function() return "failed","rope_source_mismatch" end
-status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="retry" and state.retries==2 and state.blocked==nil)
-status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="plan")
-state.retries=4
 status,reason=travel.step(state,ctx,world)
 assert(status=="failed" and reason=="rope_source_mismatch" and commands[#commands]=="stop")
 terrain.platform_at,terrain.plan=original_at,original_plan

@@ -17,7 +17,6 @@ function M.load_route(path)
     local count = 0
     for _ in text:gmatch('"map"%s*:') do count = count + 1 end
     local start = tonumber(text:match('"from"%s*:%s*(%d+)'))
-    if count == 0 and goal and start == goal then return legs, goal end
     if #legs == 0 or #legs ~= count or not goal or start ~= legs[1].map then return nil end
     return legs, goal
 end
@@ -125,11 +124,11 @@ function M.step(s, context, world)
         end
         return fail("unexpected_map")
     end
-    local function retry(reason, limit, block_edge)
+    local function retry(reason)
         p.stop()
-        if (s.retries or 0) >= (limit or 1) then return fail(reason) end
+        if (s.retries or 0) >= 1 then return fail(reason) end
         local edge = s.path and s.mover and s.mover.edges[s.mover.index]
-        if block_edge ~= false and edge and edge.from and edge.to then
+        if edge and edge.from and edge.to then
             s.blocked = s.blocked or {}
             local key = tostring(edge.from) .. ":" .. tostring(edge.to)
             s.blocked[key] = true
@@ -167,7 +166,7 @@ function M.step(s, context, world)
         local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
         if actual then
             s.retry_platform, s.pending_rope_retry = actual, nil
-            return retry("rope_source_mismatch", 4, false)
+            return retry("rope_source_mismatch")
         end
         if now - s.pending_rope_retry >= 3 then s.pending_rope_retry = nil; return fail("rope_replan_not_grounded") end
         return "running"
@@ -231,25 +230,8 @@ function M.step(s, context, world)
                     s.retry_platform = actual
                     context.game.log(string.format("rope replan reason=%s from=%s actual=%s to=%s",
                         reason, tostring(edge and edge.from), tostring(actual), tostring(edge and edge.to)))
-                    return retry(reason, 4, false)
+                    return retry(reason)
                 end
-            end
-            if reason == "landing_mismatch" and edge and edge.verified_jump_id
-                and type(edge.from) == "number" and type(edge.to) == "number"
-                and (s.edge_retries or 0) < 4 then
-                p.stop()
-                s.edge_retries = (s.edge_retries or 0) + 1
-                s.path, s.edge_retry_wait = nil, now
-                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
-                    x=c.x, y=c.y, stable_since=now, phase="observe"}
-                context.game.log(string.format("travel retrying verified jump %s reason=%s",
-                    edge.verified_jump_id, reason))
-                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
-                    reason=reason, edge=s.mover.last_failure, verified_jump_id=edge.verified_jump_id,
-                    attempt=s.edge_retries})
-                return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
-                    edge=s.mover.last_failure, verified_jump_id=edge.verified_jump_id,
-                    attempt=s.edge_retries}
             end
             if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress"
                 or reason == "downjump_unavailable" or reason == "timeout")

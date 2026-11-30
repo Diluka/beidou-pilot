@@ -54,8 +54,6 @@ def act(
     action: str,
     selector: str | None = None,
     before_dispatch: Callable[[JsonObject], None] | None = None,
-    *,
-    allow_choice_next: bool = False,
 ) -> JsonObject:
     raw = backend.read("dialog")
     if raw["dialog_open"] is not True:
@@ -77,7 +75,7 @@ def act(
         target = choose(cast(list[JsonObject], dialog["choices"]), cast(str, selector))
     else:
         candidates = cast(list[JsonObject], dialog["buttons"])
-        if action == "next" and dialog["choices"] and not allow_choice_next:
+        if action == "next" and dialog["choices"]:
             raise ClientError(
                 "choice_required", "当前需要选择菜单项，请使用 dialog select。", {"choices": dialog["choices"]}
             )
