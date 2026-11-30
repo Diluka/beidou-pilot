@@ -41,7 +41,7 @@ nodes:
   - id: web-console.jobs
     kind: scenario
     name: 发起并跟踪工作台作业
-    summary: 操作者为不同工作台发起构建或管理动作；控制台分别保留和轮询各工作台的作业，切换选择时同步切换对应输出。
+    summary: 操作者为不同工作台发起构建或管理动作；控制台分别保留和轮询各工作台的作业，切换时同步显示对应输出，并以醒目标识呈现最终成功或失败。
     aliases: [工作台构建, Web 作业, 构建日志]
     anchors:
       - kind: file
@@ -91,17 +91,20 @@ flows:
     scenario: web-console.jobs
     startsAt: select
     steps:
-      - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业及其当前输出。}
+      - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出。}
       - {id: start, kind: action, name: 发起构建或管理动作, summary: 服务端为所选工作台创建独立作业；同一工作台同时只允许一个作业。}
+      - {id: build-kind, kind: decision, name: 是否为构建作业, summary: 构建和重建需要准备镜像；启动、退出、CLI 与机器人指令直接执行。}
       - {id: proxy, kind: decision, name: 当前请求是否匹配代理, summary: 按请求协议核对 HTTP、HTTPS、ALL 和 NO_PROXY 可选配置。, concept: web-console.build-proxy}
       - {id: direct, kind: action, name: 直接下载并构建, summary: 没有匹配代理或命中 NO_PROXY 时保持直连。}
       - {id: proxied, kind: action, name: 通过匹配代理下载并构建, summary: GitHub 工件下载与 Docker 构建步骤按协议继承匹配的标准代理环境。}
       - {id: poll, kind: decision, name: 轮询作业并判断是否完成, summary: 即使操作者切换到其他工作台，原作业仍继续执行和更新。}
       - {id: switch, kind: action, name: 切换到另一个工作台, summary: 命令区立即改为该工作台自己的最后作业，不沿用先前工作台的日志。}
-      - {id: finish, kind: action, name: 保存终态并刷新工作台, summary: 作业成功或失败后保留其输出，并刷新对应工作台状态。}
+      - {id: finish, kind: action, name: 醒目显示终态并刷新工作台, summary: 成功显示绿色勾选提示，失败显示红色警示与退出码；完整输出继续保留供排障。}
     transitions:
       - {from: select, to: start}
-      - {from: start, to: proxy}
+      - {from: start, to: build-kind}
+      - {from: build-kind, to: proxy, when: 构建或重建}
+      - {from: build-kind, to: poll, when: 其他管理动作}
       - {from: proxy, to: direct, when: 没有匹配代理或命中 NO_PROXY}
       - {from: proxy, to: proxied, when: 当前协议匹配 HTTP、HTTPS 或 ALL_PROXY}
       - {from: direct, to: poll}
