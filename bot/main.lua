@@ -504,31 +504,49 @@ local function main(context)
         local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
         local plan = file and file:read("*a") or ""
         if file then file:close() end
-        local hunt_map
+        local hunt_map, safe_map
         for line in plan:gmatch("[^\r\n]+") do
             local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
             if key == "hunt_map" and value:match("^%d+$") then hunt_map = tonumber(value) end
+            if key == "safe_map" and value:match("^%d+$") then safe_map = tonumber(value) end
         end
-        if hunt_map and hunt_map ~= world.map_id then
+        if hunt_map or safe_map then
             local inventory = context.game.inventory
             local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
                 and world.inventory or nil
-            supply_blocked = supply.check(memory.bot_root or "/work/bot", items)
-            if supply_blocked then
+            local supply_guard = supply.check(memory.bot_root or "/work/bot", items)
+            if supply_guard then
                 context.game.player.stop()
-                local reason = supply_blocked.reason
+                local reason = supply_guard.reason
+                local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
+                    or (safe_map ~= nil and world.map_id ~= safe_map)
+                local retreat_required = reason == "low" and dangerous_map
                 if memory.supply_guard_reason ~= reason or not memory.supply_guard_at
                     or now - memory.supply_guard_at >= 10 then
-                    supply_blocked.session_id = context.tick.script_id
-                    supply_blocked.map_id, supply_blocked.goal = world.map_id, hunt_map
+                    supply_guard.session_id = context.tick.script_id
+                    supply_guard.map_id, supply_guard.goal, supply_guard.safe_map = world.map_id, hunt_map, safe_map
                     if reason == "low" then
-                        supply_blocked.travel_blocked = "supply_low"
-                        io_module.event(context, "supply/low", supply_blocked)
-                        io_module.event(context, "travel/wait", {reason = "supply_low", map_id = world.map_id, goal = hunt_map})
+                        supply_guard.travel_blocked = "supply_low"
+                        io_module.event(context, "supply/low", supply_guard)
+                        io_module.event(context, "travel/wait", {reason = "supply_low", map_id = world.map_id,
+                            goal = hunt_map, safe_map = safe_map, retreat = retreat_required})
                     else
-                        io_module.event(context, "supply/error", supply_blocked)
+                        io_module.event(context, "supply/error", supply_guard)
                     end
                     memory.supply_guard_at, memory.supply_guard_reason = now, reason
+                end
+                if retreat_required then
+                    abort_sweep()
+                    metric_call("observe", context, {ready = false})
+                    metric_call("target", nil)
+                    if memory.mover then move.stop(memory.mover) end
+                    context.game.player.stop()
+                    bot.last_error = "supply_" .. reason
+                    memory.supply_retreat = {reason = reason, source = "map_binding"}
+                    memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+                    memory.force_publish = true
+                else
+                    supply_blocked = supply_guard
                 end
             else
                 memory.supply_guard_at, memory.supply_guard_reason = nil, nil
