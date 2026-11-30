@@ -101,11 +101,17 @@ export default function Dashboard() {
   const [followTarget, setFollowTarget] = useState("");
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
-  const [job, setJob] = useState<Job | null>(null);
+  const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
+  const job = selectedId ? jobs[selectedId] ?? null : null;
+  const activeJobKey = Object.values(jobs)
+    .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
+    .map((candidate) => candidate.id)
+    .sort()
+    .join(",");
   const busy = job?.status === "queued" || job?.status === "running";
 
   const refreshSession = useCallback(async () => {
@@ -196,21 +202,35 @@ export default function Dashboard() {
   }, [logSource, selected]);
 
   useEffect(() => {
-    if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    if (!activeJobKey) return;
+    const jobIds = activeJobKey.split(",");
+    let active = true;
     const timer = window.setInterval(() => {
-      void jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${job.id}`)
-        .then((response) => {
-          setJob(response.job);
-          if (response.job.status === "succeeded" || response.job.status === "failed") {
-            void refreshStatus();
-            void refreshLogs();
-            void refreshRoles().catch((requestError) => setError(message(requestError)));
-          }
-        })
-        .catch((requestError) => setError(message(requestError)));
+      for (const id of jobIds) {
+        void jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
+          .then((response) => {
+            if (!active) return;
+            setJobs((current) => current[response.job.role]?.id === response.job.id
+              ? { ...current, [response.job.role]: response.job }
+              : current);
+            if (response.job.status === "succeeded" || response.job.status === "failed") {
+              if (response.job.role === selectedIdRef.current) {
+                void refreshStatus();
+                void refreshLogs();
+              }
+              void refreshRoles().catch((requestError) => setError(message(requestError)));
+            }
+          })
+          .catch((requestError) => {
+            if (active) setError(message(requestError));
+          });
+      }
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [job, refreshLogs, refreshRoles, refreshStatus]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeJobKey, refreshLogs, refreshRoles, refreshStatus]);
 
   async function authenticate(event: FormEvent) {
     event.preventDefault();
@@ -234,6 +254,7 @@ export default function Dashboard() {
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
+    setJobs({});
     environmentRef.current = "live";
     setEnvironment("live");
   }
@@ -250,7 +271,7 @@ export default function Dashboard() {
           body: JSON.stringify(body),
         },
       );
-      setJob(response.job);
+      setJobs((current) => ({ ...current, [response.job.role]: response.job }));
     } catch (requestError) {
       setError(message(requestError));
     }
@@ -312,7 +333,8 @@ export default function Dashboard() {
         </div>
         <nav className="role-list">
           {visibleRoles.map((role) => {
-            const activeJob = job?.role === role.id && (job.status === "queued" || job.status === "running");
+            const roleJob = jobs[role.id];
+            const activeJob = roleJob?.status === "queued" || roleJob?.status === "running";
             const displayStatus: RoleDisplayStatus = activeJob ? "loading" : role.status;
             const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
             return (

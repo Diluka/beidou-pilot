@@ -41,6 +41,17 @@ export DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 export BEIDOU_WEB_PORT=3000
 ```
 
+构建任务需要代理时，可在同一 `.env` 或当前环境中按需配置以下变量；全部省略或留空时保持直连：
+
+```bash
+BEIDOU_BUILD_HTTP_PROXY=http://192.168.3.145:1080
+BEIDOU_BUILD_HTTPS_PROXY=http://192.168.3.145:1080
+BEIDOU_BUILD_ALL_PROXY=socks5://192.168.3.145:1080
+BEIDOU_BUILD_NO_PROXY=localhost,127.0.0.1
+```
+
+Web 作业会把这些值分别映射为标准 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，供 `gh run download` 与两阶段 `docker build` 的联网构建步骤使用。代理地址必须能从 Web 容器和 Docker 构建网络访问；容器内的 `127.0.0.1` 不是宿主机，不要在代理 URL 中使用宿主回环地址。代理配置会出现在 Web 容器环境中，不应在 URL 中嵌入账号或密码。基础镜像拉取由 Docker daemon 执行，仍遵循 daemon 自身的代理或镜像源配置。
+
 构建并启动：
 
 ```bash

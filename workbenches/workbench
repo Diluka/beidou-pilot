@@ -671,10 +671,12 @@ build_image() {
     exec 10>"$main_root/tmp/client-images/base.lock"
     flock 10
     docker build --file "$context/$dockerfile" --target base \
-        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY --tag "$base_image" "$context" >&2
+        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg ALL_PROXY --build-arg NO_PROXY \
+        --tag "$base_image" "$context" >&2
     docker build --file "$context/$dockerfile" --build-arg "SOURCE_REVISION=$revision" \
         --build-arg "GUI_BASE_IMAGE=$base_image" \
-        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY --tag "$image_tag" "$context" >&2
+        --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg ALL_PROXY --build-arg NO_PROXY \
+        --tag "$image_tag" "$context" >&2
     flock -u 10
     flock -u 9
     image=$(docker image inspect "$image_tag" --format '{{.Id}}')
