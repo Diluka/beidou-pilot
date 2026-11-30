@@ -172,6 +172,61 @@ do
     world.map_id=1
 end
 
+-- A pre-submit source mismatch recovers only from a unique grounded projection,
+-- and rechecks uniqueness on the recovery tick before planning.
+do
+    local prior_plan, prior_at, prior_step = terrain.plan, terrain.platform_at, move.step
+    local function run_case(phase, grounded, submitted, ambiguous, retries, expect_retry)
+        local plans, projection_ambiguous = 0, ambiguous
+        terrain.platform_at = function(_, x, _, _, details)
+            local index = x < 0 and 3 or x < 50 and 1 or 2
+            if details then return index, {index=index, ambiguous=projection_ambiguous,
+                candidates=projection_ambiguous and {{index=3},{index=4}} or {{index=index}}} end
+            return index
+        end
+        terrain.plan = function(_, from, _, options)
+            plans = plans + 1
+            assert(next(options.blocked) == nil, "source mismatch must not block the edge")
+            return {{kind="jumpup",from=from,to=2}}
+        end
+        move.step = function(mover)
+            mover.last_failure={kind="jumpup",from=1,to=2,phase=phase,detail="source_mismatch",
+                launch_source=submitted and "jump_command" or nil}
+            return "failed","runup_unavailable"
+        end
+        local state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+        state.edge_retries=retries or 0
+        ctx.tick.time=30
+        world.map_id,world.character=1,{x=0,y=0,on_ground=true}
+        assert(travel.step(state,ctx,world)=="running" and plans==1)
+        world.character={x=-4,y=0,on_ground=grounded}
+        local status=travel.step(state,ctx,world)
+        if expect_retry then
+            assert(status=="running" and state.edge_retries==(retries or 0)+1 and not state.blocked,
+                "valid source mismatch should use bounded unblocked recovery")
+            assert(plans==1, "no plan on the failure tick")
+            projection_ambiguous=true
+            ctx.tick.time=30.1
+            assert(travel.step(state,ctx,world)=="running" and plans==1,
+                "second-tick ambiguous projection must not plan")
+            projection_ambiguous=false
+            ctx.tick.time=30.2
+            assert(travel.step(state,ctx,world)=="running" and plans==2,
+                "replan after a unique grounded projection is confirmed")
+        else
+            assert(status=="failed" and plans==1 and (state.edge_retries or 0)==(retries or 0),
+                "invalid source mismatch must not recover")
+        end
+    end
+    run_case("directional_prepare",true,false,false,0,true)
+    run_case("directional_runup",true,false,false,0,true)
+    run_case("directional_prepare",false,false,false,0,false)
+    run_case("directional_prepare",true,true,false,0,false)
+    run_case("directional_prepare",true,false,true,0,false)
+    run_case("directional_runup",true,false,false,4,false)
+    terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
+end
+
 -- An interrupted runup did not launch. Wait for the actual landing, then reuse
 -- the edge if the new route still needs it; it has not been shown impassable.
 terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end

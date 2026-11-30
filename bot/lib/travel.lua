@@ -392,6 +392,15 @@ function M.step(s, context, world)
             local jump_edge = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
             local interrupted_runup = jump_edge and c.on_ground == false and reason == "runup_unavailable"
                 and failure and failure.detail == "runup_airborne"
+            local unsubmitted_source_mismatch = jump_edge and reason == "runup_unavailable" and failure
+                and failure.detail == "source_mismatch"
+                and (failure.phase == "directional_prepare" or failure.phase == "directional_runup")
+                and failure.launch_source == nil and c.on_ground == true
+            if unsubmitted_source_mismatch then
+                local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
+                unsubmitted_source_mismatch = actual ~= nil and actual ~= edge.from and match and not match.ambiguous
+            end
+            interrupted_runup = interrupted_runup or unsubmitted_source_mismatch
             -- A wrong landing plus HP loss after submitting this jump is not a
             -- clean test of the edge, even though HP alone cannot identify the cause.
             local interrupted_jump = jump_edge and reason == "landing_mismatch" and failure
@@ -436,7 +445,7 @@ function M.step(s, context, world)
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, rope_grab=failed_rope_grab,
-                    grab_rope=interrupted_grab and edge.rope_index or nil,
+                    grab_rope=interrupted_grab and edge.rope_index or nil, require_unique=unsubmitted_source_mismatch,
                     x=c.x, y=c.y, stable_since=now, phase=(interrupted or s.rope_portal) and "wait" or "observe"}
                 io_module.event(context, "travel/edge_failed",
                     edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
@@ -473,8 +482,9 @@ function M.step(s, context, world)
     if s.edge_retry_wait then
         local recovery = s.edge_recovery or {phase="observe",x=c.x,y=c.y,stable_since=now}
         s.edge_recovery = recovery
-        local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, recovery.rope_grab == true)
+        local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, recovery.rope_grab == true or recovery.require_unique)
         local landed = c.on_ground == true and actual
+        if recovery.require_unique and (not match or match.ambiguous) then landed = nil end
         local candidates = match and match.candidates
         if recovery.rope_grab and candidates and candidates[2]
             and math.abs(candidates[1].distance - candidates[2].distance) < 0.001 then landed = nil end
