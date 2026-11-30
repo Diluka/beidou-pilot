@@ -165,6 +165,7 @@ export default function Dashboard() {
     .join(",");
   const busy = job?.status === "queued" || job?.status === "running";
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
+  const selectedStatusText = statusText(selectedStatus?.value);
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
@@ -396,12 +397,11 @@ export default function Dashboard() {
     return (
       <main className="centered">
         <form className="login-card" onSubmit={authenticate}>
-          <div className="brand-mark">北斗</div>
-          <p className="eyebrow">WORKBENCH CONTROL</p>
-          <h1>工作台控制台</h1>
-          <p className="muted">
-            {session.configured ? "输入 BEIDOU_WEB_TOKEN 以继续。" : "服务端尚未配置至少 6 字符的 BEIDOU_WEB_TOKEN。"}
-          </p>
+          <div className="brand">
+            <div className="brand-mark" aria-hidden="true">北斗</div>
+            <h1>北斗工作台</h1>
+          </div>
+          {!session.configured && <p className="muted">服务端尚未配置至少 6 字符的 BEIDOU_WEB_TOKEN。</p>}
           <label>
             控制台令牌
             <input type="password" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="current-password" />
@@ -417,14 +417,18 @@ export default function Dashboard() {
     <main className="shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark small">北斗</div>
-          <div><strong>工作台</strong><span>Control Station</span></div>
+          <div className="brand-mark" aria-hidden="true">北斗</div>
+          <strong>工作台</strong>
         </div>
         <div className="environment-switch">
           <button className={environment === "live" ? "active" : ""} onClick={() => void loadEnvironment("live")}>常驻服</button>
           <button className={environment === "dev" ? "active" : ""} onClick={() => void loadEnvironment("dev")}>开发服</button>
         </div>
-        <nav className="role-list">
+        <div className="sidebar-actions">
+          <button className="ghost" onClick={() => void refreshRoles().catch((requestError) => setError(message(requestError)))}>刷新列表</button>
+          <button className="ghost" onClick={() => void logout()}>退出登录</button>
+        </div>
+        <nav className="role-list" aria-label="工作台列表">
           {visibleRoles.map((role) => {
             const roleJob = jobs[role.id];
             const activeJob = roleJob?.status === "queued" || roleJob?.status === "running";
@@ -436,148 +440,153 @@ export default function Dashboard() {
                 className={role.id === selectedId ? "role active" : "role"}
                 onClick={() => selectRole(role.id)}
                 title={detail}
+                aria-current={role.id === selectedId ? "true" : undefined}
               >
-                <span className={`status-dot ${displayStatus}`} />
-                <span><strong>{role.name}</strong><small>{role.environment.toUpperCase()}</small></span>
+                <span className={`status-dot ${displayStatus}`} aria-hidden="true" />
+                <strong>{role.name}</strong>
                 <span className={`role-status ${displayStatus}`}>{roleStatusText(displayStatus)}</span>
               </button>
             );
           })}
           {!visibleRoles.length && <p className="empty">该分区没有可见工作台。</p>}
         </nav>
-        <button className="ghost bottom" onClick={() => void refreshRoles().catch((requestError) => setError(message(requestError)))}>刷新列表</button>
-        <button className="ghost" onClick={() => void logout()}>退出登录</button>
       </aside>
 
       <section className="workspace">
         <header className="topbar">
-          <div>
-            <p className="eyebrow">{selected?.environment ?? "NO"} WORKBENCH</p>
+          <div className="workspace-title">
             <h1>{selected?.name ?? "请选择工作台"}</h1>
+            {selected && <span className={`pill ${selectedStatusText === "running" || selectedStatusText === "运行中" ? "online" : ""}`}>{selectedStatusText}</span>}
           </div>
-          <div className="top-actions">
-            <span className={`pill ${statusText(selectedStatus?.value) === "running" || statusText(selectedStatus?.value) === "运行中" ? "online" : ""}`}>{statusText(selectedStatus?.value)}</span>
-            <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
-          </div>
+          <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
         </header>
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
 
         <div className="dashboard-grid">
-          <section className="panel lifecycle-panel">
-            <div className="panel-heading"><div><p className="eyebrow">LIFECYCLE</p><h2>实例与版本</h2></div><span className="panel-index">01</span></div>
-            <label className="field-label" htmlFor="source-ref">分支、标签或提交</label>
-            <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
-            <label className="build-option">
-              <input type="checkbox" checked={checkVersion} disabled={!selected || busy}
-                onChange={(event) => setCheckVersion(event.target.checked)} aria-describedby="check-version-hint" />
-              重新构建
-            </label>
-            <p className="hint" id="check-version-hint">勾选时按所选版本准备镜像；取消时优先复用本工作台的现有镜像，不检查版本。</p>
-            <label className="build-option">
-              <input type="checkbox" checked={skipCi} disabled={!selected || busy}
-                onChange={(event) => setSkipCi(event.target.checked)} aria-describedby="skip-ci-hint" />
-              本次不等待 CI
-            </label>
-            <p className="hint" id="skip-ci-hint">需要构建时，只使用兼容的本地 Windows 桥工件。</p>
-            <div className="action-grid">
-              <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction()}>
-                {lifecycleAction === "rebuild" ? "重启" : "启动"}
-              </button>
-              <button className="danger" disabled={!selected || busy} onClick={() => void submitAction({ action: "close" })}>退出客户端</button>
-            </div>
-            {selected?.running && <p className="hint">重启会在镜像准备成功后关闭旧实例，再启动客户端。</p>}
-            <details>
-              <summary>原始状态</summary>
-              <pre>{JSON.stringify(selectedStatus?.value ?? null, null, 2)}</pre>
-            </details>
-          </section>
-
-          <section className="panel command-panel">
-            <div className="panel-heading"><div><p className="eyebrow">BOT MAILBOX</p><h2>快捷指令</h2></div><span className="panel-index">02</span></div>
-            <div className="shortcut-grid">
-              {(["status", "hunt", "stay", "stop"] as const).map((kind) => (
-                <button key={kind} disabled={!selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
-                  {kind === "status" ? "状态" : kind === "hunt" ? "打猎" : kind === "stay" ? "原地等待" : "停止"}
+          <div className="dashboard-column">
+            <section className="panel lifecycle-panel">
+              <div className="panel-heading"><h2>实例与版本</h2></div>
+              <div className="version-field">
+                <label className="field-label" htmlFor="source-ref">分支、标签或提交</label>
+                <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
+              </div>
+              <div className="build-options">
+                <label className="build-option">
+                  <input type="checkbox" checked={checkVersion} disabled={!selected || busy}
+                    onChange={(event) => setCheckVersion(event.target.checked)} aria-describedby="check-version-hint" />
+                  重新构建
+                </label>
+                <label className="build-option">
+                  <input type="checkbox" checked={skipCi} disabled={!selected || busy}
+                    onChange={(event) => setSkipCi(event.target.checked)} aria-describedby="skip-ci-hint" />
+                  本次不等待 CI
+                </label>
+              </div>
+              <div className="action-grid">
+                <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction()}>
+                  {lifecycleAction === "rebuild" ? "重启" : "启动"}
                 </button>
-              ))}
-            </div>
-            <label className="field-label">跟随目标</label>
-            <div className="ref-row">
-              <input value={followTarget} onChange={(event) => setFollowTarget(event.target.value)} placeholder="角色名" />
-              <button disabled={!followTarget.trim() || !selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
-            </div>
-            <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
-              {botAvailability.message}
-            </p>
-            <div className="shortcut-grid">
-              <button disabled={!characterIdentity || !botCommandsAvailable} onClick={() => {
-                if (characterIdentity) void submitAction({ action: "supply", ...characterIdentity });
-              }}>补给</button>
-              <button disabled={!characterIdentity || busy || quick?.hp !== 0} onClick={() => {
-                if (characterIdentity) void submitAction({ action: "revive", ...characterIdentity });
-              }}>复活</button>
-            </div>
-            <p className="hint">补给沿用当前机器人编排。确认角色死亡后可手动复活，也可在游戏内使用 #复活。</p>
-            {quick && characterIdentity ? (
-              <QuestPicker key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}
-                endpoint={endpoint} identity={characterIdentity} disabled={busy}
-                run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })} />
-            ) : <p className="hint">入图并确认当前角色后可读取任务。</p>}
-          </section>
+                <button className="danger" disabled={!selected || busy} onClick={() => void submitAction({ action: "close" })}>退出客户端</button>
+              </div>
+              <div className="lifecycle-details">
+                <details>
+                  <summary>构建说明</summary>
+                  <p className="hint" id="check-version-hint">勾选「重新构建」时按所选版本准备镜像；取消时优先复用现有镜像。</p>
+                  <p className="hint" id="skip-ci-hint">不等待 CI 时，构建只使用兼容的本地 Windows 桥工件。</p>
+                  <p className="hint">重启只在镜像准备成功后才关闭旧实例。</p>
+                </details>
+                <details>
+                  <summary>原始状态</summary>
+                  <pre>{JSON.stringify(selectedStatus?.value ?? null, null, 2)}</pre>
+                </details>
+              </div>
+            </section>
 
-          <section className="panel terminal-panel wide">
-            <div className="panel-heading"><div><p className="eyebrow">CLI / OPERATIONS</p><h2>命令与作业输出</h2></div><span className="panel-index">03</span></div>
-            <form className="terminal-form" onSubmit={(event) => { event.preventDefault(); void submitAction({ action: "cli", commandLine }); }}>
-              <span>$ workbench {selected?.id ?? "ROLE"}</span>
-              <input value={commandLine} onChange={(event) => setCommandLine(event.target.value)} spellCheck={false} />
-              <button className="primary" disabled={!selected || busy}>发送</button>
-            </form>
-            {job && jobPresentation && (
-              <div className={`job-result ${job.status}`} role="status" aria-live="polite" aria-atomic="true">
-                <span className="job-result-icon" aria-hidden="true">{jobPresentation.icon}</span>
-                <div className="job-result-copy">
-                  <strong>{jobPresentation.title}</strong>
-                  <span>{job.resultMessage ?? (job.status === "running" && /^(补给|复活|任务)\s/.test(job.label)
-                    ? "已受理 Web 作业，正在等待游戏结果。" : job.label)}</span>
+            <section className="panel command-panel">
+              <div className="panel-heading"><h2>快捷指令</h2></div>
+              <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
+                {botAvailability.message}
+              </p>
+              <div className="shortcut-actions">
+                {(["status", "hunt", "stay", "stop"] as const).map((kind) => (
+                  <button key={kind} disabled={!selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
+                    {kind === "status" ? "状态" : kind === "hunt" ? "打猎" : kind === "stay" ? "原地等待" : "停止"}
+                  </button>
+                ))}
+                <button disabled={!characterIdentity || !botCommandsAvailable} onClick={() => {
+                  if (characterIdentity) void submitAction({ action: "supply", ...characterIdentity });
+                }}>补给</button>
+                <button disabled={!characterIdentity || busy || quick?.hp !== 0} onClick={() => {
+                  if (characterIdentity) void submitAction({ action: "revive", ...characterIdentity });
+                }}>复活</button>
+              </div>
+              <div className="ref-row">
+                <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)} placeholder="输入跟随角色名" />
+                <button disabled={!followTarget.trim() || !selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
+              </div>
+              {quick && characterIdentity ? (
+                <QuestPicker key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}
+                  endpoint={endpoint} identity={characterIdentity} disabled={busy}
+                  run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })} />
+              ) : <p className="hint">入图并确认当前角色后可读取任务。</p>}
+            </section>
+
+            <section className="panel terminal-panel">
+              <div className="panel-heading"><h2>命令与作业输出</h2></div>
+              <form className="terminal-form" onSubmit={(event) => { event.preventDefault(); void submitAction({ action: "cli", commandLine }); }}>
+                <input aria-label="工作台命令" value={commandLine} onChange={(event) => setCommandLine(event.target.value)} spellCheck={false} />
+                <button className="primary" disabled={!selected || busy}>发送</button>
+              </form>
+              {job && jobPresentation ? (
+                <>
+                  <div className={`job-result ${job.status}`} role="status" aria-live="polite" aria-atomic="true">
+                    <span className="job-result-icon" aria-hidden="true">{jobPresentation.icon}</span>
+                    <div className="job-result-copy">
+                      <strong>{jobPresentation.title}</strong>
+                      <span>{job.label}</span>
+                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务)\s/.test(job.label)
+                        ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
+                    </div>
+                    {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
+                  </div>
+                  {job.output && <pre className="terminal-output">{job.output}</pre>}
+                </>
+              ) : <p className="hint">尚无 Web 作业。</p>}
+            </section>
+          </div>
+
+          <div className="dashboard-column">
+            <section className="panel monitor-panel">
+              {selected ? (
+                <RemoteConsole
+                  key={selected.id}
+                  environment={selected.environment}
+                  name={selected.name}
+                  running={selected.running}
+                />
+              ) : (
+                <>
+                  <div className="panel-heading"><h2>远程控制</h2></div>
+                  <p className="hint">选择工作台后连接远程桌面。</p>
+                </>
+              )}
+            </section>
+
+            <section className="panel logs-panel">
+              <div className="panel-heading">
+                <h2>运行日志</h2>
+                <div className="logs-toolbar">
+                  <div className="segmented" role="group" aria-label="日志来源">
+                    <button aria-pressed={logSource === "container"} onClick={() => setLogSource("container")}>容器</button>
+                    <button aria-pressed={logSource === "bot"} onClick={() => setLogSource("bot")}>机器人事件</button>
+                  </div>
+                  <button className="ghost" onClick={() => void refreshLogs()} disabled={!selected}>刷新日志</button>
                 </div>
-                {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
               </div>
-            )}
-            <div className="terminal-output">
-              <div className="terminal-meta">
-                <span>{job ? `${job.label} · ${jobPresentation?.title}` : "尚无 Web 作业"}</span>
-                {job?.exitCode !== null && job?.exitCode !== undefined && <span>exit {job.exitCode}</span>}
-              </div>
-              <pre>{job?.output || "命令将以参数数组执行，不经过 shell。构建、启动和重建会在这里持续输出进度。"}</pre>
-            </div>
-          </section>
-
-          <section className="panel monitor-panel wide">
-            <div className="panel-heading"><div><p className="eyebrow">RFB / DISPLAY :97</p><h2>远程控制</h2></div><span className="panel-index">04</span></div>
-            {selected ? (
-              <RemoteConsole
-                key={selected.id}
-                environment={selected.environment}
-                name={selected.name}
-                running={selected.running}
-              />
-            ) : (
-              <div className="monitor-placeholder">选择工作台后连接远程桌面</div>
-            )}
-          </section>
-
-          <section className="panel logs-panel wide">
-            <div className="panel-heading"><div><p className="eyebrow">RUNTIME LOGS</p><h2>运行日志</h2></div><span className="panel-index">05</span></div>
-            <div className="logs-toolbar">
-              <div className="segmented">
-                <button className={logSource === "container" ? "active" : ""} onClick={() => setLogSource("container")}>容器</button>
-                <button className={logSource === "bot" ? "active" : ""} onClick={() => setLogSource("bot")}>机器人事件</button>
-              </div>
-              <button className="ghost" onClick={() => void refreshLogs()} disabled={!selected}>刷新日志</button>
-            </div>
-            <pre className="logs">{logs || "选择工作台后读取日志。"}</pre>
-          </section>
+              <pre className="logs">{logs || "选择工作台后读取日志。"}</pre>
+            </section>
+          </div>
         </div>
       </section>
     </main>
