@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Preview or prepare one existing offline character in the local isolated dev server."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+
+LABELS = {
+    "com.docker.compose.project": "beidou-pilot-dev",
+    "com.docker.compose.service": "beidou-db",
+    "beidou.workbench.environment": "dev",
+}
+LOCAL_HOST = "unix:///var/run/docker.sock"
+MYSQL = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --protocol=socket -uroot --batch --raw --skip-column-names beidou'
+
+
+def bounded(low, high):
+    def parse(value):
+        number = int(value)
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"expected an integer in {low}..{high}")
+        return number
+    return parse
+
+
+def skill(value):
+    if not re.fullmatch(r"[0-9]+:[0-9]+(:[0-9]+)?", value):
+        raise argparse.ArgumentTypeError("expected ID:LEVEL[:MASTER]")
+    parts = value.split(":")
+    return (bounded(1, 2**31 - 1)(parts[0]), bounded(1, 255)(parts[1]),
+            bounded(0, 255)(parts[2]) if len(parts) == 3 else 0)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", metavar="dev/ROLE")
+    parser.add_argument("--character", required=True, help="Exact in-game character name")
+    parser.add_argument("--expect-job", required=True, type=bounded(0, 9999))
+    parser.add_argument("--level", type=bounded(1, 255), help="Set level; a changed level resets EXP to 0")
+    parser.add_argument("--job", type=bounded(0, 9999))
+    for name in ("str", "dex", "int", "luk", "ap"):
+        parser.add_argument(f"--{name}", type=bounded(0, 32767))
+    parser.add_argument("--skill", action="append", default=[], type=skill, metavar="ID:LEVEL[:MASTER]")
+    parser.add_argument("--apply", action="store_true", help="Write; otherwise inspect and print the plan")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"dev/[A-Za-z0-9_.-]{1,64}", args.role) or args.role in ("dev/.", "dev/.."):
+        parser.error("role must be an exact dev/ROLE, never live or a path")
+    if not re.fullmatch(r"[A-Za-z0-9]{1,13}", args.character):
+        parser.error("character must be its exact 1–13 ASCII alphanumeric name")
+    args.fields = {key: getattr(args, key) for key in ("level", "job", "str", "dex", "int", "luk", "ap")
+                   if getattr(args, key) is not None}
+    if len({entry[0] for entry in args.skill}) != len(args.skill):
+        parser.error("each skill ID may appear once")
+    if not args.fields and not args.skill:
+        parser.error("provide a fixture change")
+    return args
+
+
+def query(args, cid, world, username):
+    def literal(text):
+        return "X'" + text.encode("utf-8").hex() + "'"
+
+    condition = (f"c.id={cid} AND c.world={world} AND BINARY c.name={literal(args.character)} "
+                 f"AND BINARY a.name={literal(username)} AND a.loggedin=0 AND c.job={args.expect_job}")
+    state = "id, name, world, level, exp, job, `str`, dex, `int`, luk, ap"
+    sql = ["START TRANSACTION;" if args.apply else "START TRANSACTION READ ONLY;",
+           "SET @fixture_cid := NULL;",
+           "SELECT c.id INTO @fixture_cid FROM characters AS c JOIN accounts AS a ON a.id=c.accountid "
+           + f"WHERE {condition}" + (" FOR UPDATE;" if args.apply else ";"),
+           f"SELECT 'before', {state} FROM characters WHERE id=@fixture_cid;"]
+    selected_skills = ",".join(str(row[0]) for row in args.skill)
+    if selected_skills:
+        sql.append("SELECT 'skill_before', skillid, skilllevel, masterlevel FROM skills "
+                   f"WHERE characterid=@fixture_cid AND skillid IN ({selected_skills}) ORDER BY skillid;")
+    if args.apply:
+        fields = args.fields
+        changes = [f"`{key}`={value}" for key, value in fields.items()]
+        if "level" in fields:
+            changes.insert(0, f"exp=IF(level={fields['level']},exp,0)")
+        if changes:
+            sql.append(f"UPDATE characters SET {', '.join(changes)} WHERE id=@fixture_cid;")
+        for sid, level, master in args.skill:
+            sql.append("INSERT INTO skills (skillid,characterid,skilllevel,masterlevel,expiration) "
+                       f"SELECT {sid},@fixture_cid,{level},{master},-1 WHERE @fixture_cid IS NOT NULL "
+                       f"ON DUPLICATE KEY UPDATE skilllevel={level},masterlevel={master},expiration=-1;")
+        sql.append(f"SELECT 'after', {state} FROM characters WHERE id=@fixture_cid;")
+        if selected_skills:
+            sql.append("SELECT 'skill_after', skillid, skilllevel, masterlevel FROM skills "
+                       f"WHERE characterid=@fixture_cid AND skillid IN ({selected_skills}) ORDER BY skillid;")
+    sql.append("COMMIT;")
+    return "\n".join(sql) + "\n"
+
+
+def main():
+    args = parse_args()
+    checkout = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "DOCKER_HOST": LOCAL_HOST}
+    env.pop("DOCKER_CONTEXT", None)
+    env.pop("DOCKER_TLS_VERIFY", None)
+    env.pop("DOCKER_CERT_PATH", None)
+
+    def run(*args, **kwargs):
+        return subprocess.run(args, env=env, capture_output=True, text=True, check=True, **kwargs).stdout
+
+    try:
+        worktrees = run("git", "-C", str(checkout), "worktree", "list", "--porcelain")
+        main_checkout = Path(worktrees.splitlines()[0].removeprefix("worktree "))
+        private = main_checkout / "private/workbenches"
+        folder = private / args.role
+        account_file = folder / "account.json"
+        if folder.resolve() != folder or account_file.is_symlink():
+            raise ValueError("expected the selected dev workbench and a regular 0600 account.json")
+        mode = account_file.stat().st_mode
+        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
+            raise ValueError("expected a regular 0600 account.json")
+        profile = json.loads(account_file.read_text(encoding="utf-8"))
+        cid, world, username = profile["character_id"], profile.get("world", 0), profile["username"]
+        if type(cid) is not int or not 0 < cid < 2**31 or type(world) is not int or not 0 <= world <= 255:
+            raise ValueError("account.json must bind a valid character ID and world")
+        if not isinstance(username, str) or not username:
+            raise ValueError("account.json must identify a username")
+
+        lock = (private / ".start.lock").open("a") if args.apply else nullcontext()
+        with lock as handle:
+            if handle is not None:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            status = json.loads(run(str(checkout / "workbenches/workbench"), args.role, "status"))
+            if status.get("ok") is not True or status["data"]["running"] is not False:
+                raise ValueError("close the selected dev workbench before preparing its character")
+            filters = [arg for key, value in LABELS.items() for arg in ("--filter", f"label={key}={value}")]
+            matches = run("docker", "ps", "-q", *filters).split()
+            if len(matches) != 1:
+                raise ValueError("expected exactly one running local dev database")
+            container = matches[0]
+            detail = json.loads(run("docker", "inspect", "--format", "{{json .}}", container))
+            if (any(detail["Config"]["Labels"].get(key) != value for key, value in LABELS.items())
+                    or detail["HostConfig"]["PortBindings"] or detail["HostConfig"]["NetworkMode"] == "host"):
+                raise ValueError("database is not the isolated local dev Compose container")
+            output = run("docker", "exec", "-i", container, "sh", "-ec", MYSQL,
+                         input=query(args, cid, world, username))
+        if not output.startswith("before\t"):
+            raise ValueError("no match for the bound offline character, exact name and expected job; nothing written")
+        if args.apply and not any(line.startswith("after\t") for line in output.splitlines()):
+            raise ValueError("write result incomplete; verify the saved state before retrying")
+        print(json.dumps({"mode": "apply" if args.apply else "preview", "role": args.role,
+                          "character_id": cid, "world": world, "fields": args.fields, "skills": args.skill}))
+        print(output, end="")
+        print("Columns: character=id,name,world,level,exp,job,str,dex,int,luk,ap; skill=id,level,master")
+        return 0
+    except subprocess.CalledProcessError as error:
+        # Do not print subprocess input, whole account files, or Docker environment.
+        print(f"Fixture command failed ({error.cmd[0]}, exit {error.returncode}); verify state before retrying.", file=sys.stderr)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        print(f"Fixture refused: {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
