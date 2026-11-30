@@ -35,7 +35,7 @@ ctx.state={}; ctx.game.inventory.checksums_valid=false
 status, reason=tick(ctx); assert(status=="failed" and reason=="inventory_unknown" and uses==before)
 ctx.state={}; ctx.game.inventory.checksums_valid=true; ctx.game.inventory.items[1].quantity=1
 assert(tick(ctx)==nil); feedback={reason="native_input_rejected"}
-status, reason=tick(ctx); assert(status=="failed" and reason=="not_dispatched")
+status, reason=tick(ctx); assert(status=="failed" and reason=="dispatch_unknown")
 assert(releases==9)
 io.open=original
 print("quest consumable tests passed")

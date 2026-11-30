@@ -14,8 +14,6 @@ local function main(context)
         local reason = "dispatch_unknown"
         if feedback.input_action == "use_item" and feedback.input_item_id == state.consumable_item then
             if feedback.dispatched == true then reason = "dispatched" end
-        elseif feedback.input_action == nil and feedback.reason == "native_input_rejected" then
-            reason = "not_dispatched"
         end
         return finish(reason == "dispatched" and "done" or "failed", reason)
     end

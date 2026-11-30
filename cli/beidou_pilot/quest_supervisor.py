@@ -1367,7 +1367,9 @@ class QuestSupervisor:
                 try:
                     report, failure = self._run_script(request, "bot/quest_consumable.lua", 10, "use")
                     script = _dictionary(report.get("script"))
-                    if failure in {"invalid_config", "identity_mismatch", "inventory_unknown", "inventory_quantity_not_one", "draft_rejected", "not_dispatched"}:
+                    if (failure in {"invalid_config", "identity_mismatch", "inventory_unknown", "inventory_quantity_not_one", "draft_rejected"}
+                        and script.get("status") == "failed" and isinstance(script.get("id"), str) and script["id"]
+                        and script.get("control_released") is True and script.get("return_reason") == failure):
                         self._save_consumable_fence(fence, "rejected", character_id, quest.quest_id, cast(int, item_id), request)
                         return f"{label}：消费未派发，已停下（{failure}）。"
                     after = self._data(["inspect", "inventory"])
