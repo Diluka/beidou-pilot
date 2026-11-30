@@ -51,7 +51,7 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件，会话存储使用仅宿主运行用户可读写的独立绑定目录；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 
-`rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
+Web 主按钮在工作台未运行时调用 `open`，运行时调用 `rebuild`。`rebuild --ref REF` 默认先解析本地 ref、准备并核验镜像，再取得角色生命周期锁，正常关闭旧实例并启动目标版本。取消「重新构建」时传入 `--reuse-image`，优先用本工作台现用或上次使用的镜像，不比较所选版本；缺少镜像时仍按 ref 准备。重启省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 
 生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验；同一工作台可以建立多条独立连接。服务器为每条连接以固定参数执行宿主 `remote` 命令；GUI 容器按连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关分别跟踪每条 WebSocket 的 RFB 输入字节流，正常断线时按顺序补发该连接仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息让对应 x11vnc 收到 socket EOF；残缺输入流同样结束当前会话，不阻塞其他连接。远程会话不取得 `maple-input.lock`，不检查活动 Lua 或残留按键，也不在退出时全局释放 X11 键鼠；多个远程窗口及 CLI/Lua 输入按实际到达顺序共同作用于显示。剪贴板保持禁用，会话失效或令牌轮换仍会关闭对应控制连接。
 

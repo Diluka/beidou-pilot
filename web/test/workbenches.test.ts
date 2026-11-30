@@ -128,6 +128,21 @@ test("启动、仅构建与重建只在明确选择时传入 --skip-ci", () => {
     ["dev/probe", "open", "--skip-ci"]);
 });
 
+test("启动和重启可以按工作台镜像复用，保留缺少镜像时的 ref 和 CI 选项", () => {
+  for (const action of ["open", "rebuild"]) {
+    const body = { action, ref: "feature/web", skipCi: true };
+    for (const reuseImage of [undefined, false, true]) {
+      const plan = actionSteps(role, parseActionRequest({ ...body, reuseImage }));
+      assert.deepEqual(plan.steps[0]?.arguments, [
+        "dev/probe", action, "--ref", "feature/web", "--skip-ci", ...(reuseImage ? ["--reuse-image"] : []),
+      ]);
+    }
+    assert.throws(() => parseActionRequest({ ...body, reuseImage: "true" }), /reuseImage 必须是布尔值/);
+  }
+  assert.throws(() => parseActionRequest({ action: "build", reuseImage: true }), /未知字段/);
+  assert.equal(actionSteps(role, { action: "rebuild", ref: "main", reuseImage: true }).label, "重启 dev/probe");
+});
+
 test("CLI 参数以数组传入，不经过 shell", () => {
   const plan = actionSteps(role, {
     action: "cli",
