@@ -492,7 +492,8 @@ function M.step(s, context, world)
         elseif now - s.edge_retry_wait >= (recovery.rope_grab and 3 or 10) then
             p.stop(); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
             return fail(recovery.rope_grab and "rope_replan_not_grounded" or "airborne_unrecoverable")
-        elseif recovery.phase == "wait" and recovery.grab_rope and not s.rope_portal and c.on_rope == true then
+        elseif recovery.phase == "wait" and recovery.grab_rope and not s.rope_portal
+            and c.on_ground == false and c.on_rope == true then
             -- A grab may attach before the mover observes it. Do not equate
             -- that attachment with a landing or retry the old grab. Only Down
             -- on the uniquely verified rope, within the original wait budget.

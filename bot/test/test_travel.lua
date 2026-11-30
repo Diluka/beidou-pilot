@@ -1115,6 +1115,9 @@ do
     graph.ropes[2]={index=10,x=51,y1=0,y2=160}
     assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "ambiguous rope must not be probed")
     graph.ropes[2]=nil
+    world.character.on_ground=true
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "contradictory contact cannot authorize descent")
+    world.character.on_ground=false
     trip.rope_portal={index=9}
     assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "do not touch rope portal recovery")
     trip.rope_portal=nil
