@@ -572,6 +572,11 @@ assert(status=="running" and event.kind=="plan" and #state.mover.edges==1
     and state.mover.edges[1].kind=="horizontal_jump")
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and reason==nil and state.mover.phase=="directional_approach")
+world.character.y, world.character.on_ground = 890.61538461538, false
+ctx.tick.time = 30.03
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_approach"
+    and held.x==nil and not held.jump, "a horizontal jump approach waits over its source as well")
+world.character.y, world.character.on_ground = 893.61538461538, true
 world.character.x=state.mover.runup_target;ctx.tick.time=30.1
 assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_settle")
 ctx.tick.time=30.2

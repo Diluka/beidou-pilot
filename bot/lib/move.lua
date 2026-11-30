@@ -139,8 +139,7 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
     end
 
     local in_corridor = character.x >= mover.runup_left and character.x <= mover.runup_right
-    if (edge.kind == "jumpup" or edge.kind == "rope_grab")
-        and mover.phase == "directional_approach" and character.on_ground == false
+    if mover.phase == "directional_approach" and character.on_ground == false
         and in_corridor and now - mover.phase_time < mover.runup_timeout then
         local projected, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
         if projected == edge.from and unique_projection(match) then
