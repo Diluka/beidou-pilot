@@ -117,6 +117,7 @@ function M.observe(ctx)
 
     local monsters = scene and scene.monsters
     world.monsters_known = type(monsters) == "table"
+    world.monsters_complete = scene and scene.monsters_complete
     if world.monsters_known then
         world.mobs = {}
         for _, monster in ipairs(monsters) do

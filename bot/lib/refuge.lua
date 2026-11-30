@@ -48,6 +48,67 @@ local function drops_to(source, target, model)
     return gap <= model.drop_max and height_at(source, source_x) - height_at(target, target_x) < -model.drop_min
 end
 
+-- Lower ranks mean less exposure to ordinary ground monsters. Static analysis
+-- is shared by ticks of the same immutable scene graph, not by different maps.
+local ranked_graph, ground_edges, spawn_platforms, spawn_reachable
+
+local function ground_reach(edges, sources)
+    local reached, queue = {}, {}
+    for index in pairs(sources) do reached[index], queue[#queue + 1] = true, index end
+    local cursor = 1
+    while cursor <= #queue do
+        for _, to in ipairs(edges[queue[cursor]]) do
+            if not reached[to] then reached[to], queue[#queue + 1] = true, to end
+        end
+        cursor = cursor + 1
+    end
+    return reached
+end
+
+function M.ranged_risk(graph, spawns, mobs)
+    if not graph.model or type(spawns) ~= "table" or type(mobs) ~= "table" then return nil end
+    local occupied = {}
+    for _, mob in ipairs(mobs) do
+        if mob.active ~= false and not (mob.hp_percent and mob.hp_percent <= 0)
+            and not (mob.hp and mob.hp <= 0) then
+            if not graph.platforms[mob.platform] then return nil end
+            occupied[mob.platform] = true
+        end
+    end
+    -- The native scene can expose a fresh Lua table for the same static data.
+    if ranked_graph ~= graph then
+        local sources = {}
+        for _, spawn in ipairs(spawns) do
+            local index = terrain.platform_at(graph, spawn.x, spawn.y, graph.model.stand_height)
+            if not index then return nil end
+            sources[index] = true
+        end
+        local edges = {}
+        for from, source in ipairs(graph.platforms) do
+            edges[from] = {}
+            for to, target in ipairs(graph.platforms) do
+                if from ~= to and drops_to(source, target, graph.model) then edges[from][#edges[from] + 1] = to end
+            end
+        end
+        for _, kind in ipairs({"walk", "step"}) do
+            local values = graph.candidates[kind] or {}
+            for i = 1, #values, 5 do
+                local from, to = values[i], values[i + 1]
+                -- Native steps above the walk tolerance require a jump.
+                if kind == "walk" or values[i + 4] <= 20 then edges[from][#edges[from] + 1] = to end
+            end
+        end
+        ranked_graph, ground_edges, spawn_platforms, spawn_reachable = graph, edges, sources, ground_reach(edges, sources)
+    end
+    local reached, risk = ground_reach(ground_edges, occupied), {}
+    for index in ipairs(graph.platforms) do
+        if not occupied[index] then
+            risk[index] = spawn_platforms[index] and 3 or (spawn_reachable[index] or reached[index]) and 2 or 1
+        end
+    end
+    return risk
+end
+
 function M.find(ctx, world, graph, options)
     options = options or {}
     local character = world and world.character

@@ -349,6 +349,15 @@ local nearest, nearest_reason, nearest_platform = terrain.plan(plan_graph, 1, ni
     {speed = 125, target_platforms = {[2] = true, [4] = true}})
 assert(nearest and nearest_reason == nil and nearest_platform == 2 and nearest[#nearest].to == 2,
     "multi-target planning must build one graph and stop at the cheapest reachable platform")
+local ranked, _, ranked_platform = terrain.plan(plan_graph, 1, nil,
+    {target_platforms = {[1] = 3, [2] = 2, [4] = 1}})
+assert(ranked_platform == 4 and ranked[#ranked].to == 4, "a better rank outranks a cheaper reachable path")
+ranked, _, ranked_platform = terrain.plan(plan_graph, 1, nil,
+    {target_platforms = {[1] = 3, [2] = 2, [4] = 1}, blocked = {["2:3"] = true}})
+assert(ranked_platform == 2 and ranked[#ranked].to == 2, "an unreachable better rank yields to a reachable target")
+ranked, _, ranked_platform = terrain.plan(plan_graph, 1, nil,
+    {target_platforms = {[1] = 3, [4] = 1}, blocked = {["1:2"] = true}})
+assert(ranked_platform == 1 and #ranked == 0, "stay when only the current candidate is reachable")
 local same_platform, same_reason = terrain.plan(plan_graph, 2, 2)
 assert(same_platform and #same_platform == 0 and same_reason == "same_platform",
     "planning on one platform returns a successful zero-edge path")
