@@ -35,12 +35,14 @@ FROM alpine-sources AS runtime
 RUN --mount=type=cache,target=/var/cache/apk \
     apk add bash ca-certificates coreutils git github-cli jq python3 tar util-linux
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+ENV DOCKER_CONFIG=/tmp/docker-config
 COPY --from=build /app/.next ./.next
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json next.config.ts server.mjs ./

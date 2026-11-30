@@ -1,33 +1,107 @@
 local terrain = require("lib.terrain")
 local synthetic = dofile("bot/test/fixtures/synthetic.lua")
+local function assert_provenance(path, label)
+    for index,edge in ipairs(path) do
+        assert(type(edge.provenance)=="string" and edge.provenance~="",
+            string.format("%s edge %d (%s) must identify its source",label,index,tostring(edge.kind)))
+    end
+end
 local real = dofile("bot/test/fixtures/map_102000000.lua")
 local route_map = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
 assert(terrain.platform_at(route_map, -947, -865, 70) == 33, "east00 must resolve to platform 33")
 for _, from in ipairs({5, 69, 71}) do
     local route = assert(terrain.plan(route_map, from, 33, {speed=125, max_jump_height=77.00625}))
     assert(#route > 0 and route[1].from == from and route[#route].to == 33)
+    assert_provenance(route,"route_map "..from.."->33")
 end
 local route69 = assert(terrain.plan(route_map, 69, 33, {speed=125, max_jump_height=77.00625}))
 assert(route69[1].kind == "jumpup" and route69[1].from == 69 and route69[1].to == 67
     and route69[1].x == -3285 and route69[1].destination == -3269)
+assert(route69[1].directional_launch and route69[1].directional_launch.mode=="jumpup"
+    and route69[1].directional_launch.source.platform==69
+    and route69[1].directional_launch.source.x==route69[1].x
+    and route69[1].directional_launch.target.platform==67
+    and route69[1].directional_launch.target.node==67
+    and route69[1].directional_launch.target.x==route69[1].destination
+    and route69[1].directional_launch.model_speed==125
+    and route69[1].directional_launch.min_speed==100,
+    "native directional jumpups must carry the planner launch contract")
 -- Read-only GUI captures contain only navigation and scene identity. Check that
 -- each requested travel map is accepted by the production planner.
-for _,map_id in ipairs({100000000,100000100,100010000,104040001}) do
+for _,map_id in ipairs({100000000,100000100,100010000,100040000,103020000,104040001}) do
     local fixture=dofile("bot/test/fixtures/map_"..map_id..".lua")
     assert(fixture.map_id==map_id)
     local captured=assert(terrain.build(fixture.navigation))
     assert(#captured.platforms>0 and terrain.plan(captured,1,1))
 end
+
+-- Current-main counterexamples are retained as static planner facts, not claimed movement outcomes.
+local town=assert(terrain.build(dofile("bot/test/fixtures/map_100040000.lua").navigation))
+local town_landing,town_match=terrain.platform_at(town,85,1037,20,true)
+assert(town_landing==15 and town_match.distance<0.1 and #town_match.candidates==1)
+local town_jump=assert(terrain.plan(town,25,27,{speed=125,max_jump_height=77.00625}))
+assert(#town_jump==1 and town_jump[1].kind=="horizontal_jump" and town_jump[1].from==25
+    and town_jump[1].to==27 and town_jump[1].provenance=="derived_horizontal")
+local town_launch=town_jump[1].directional_launch
+assert(town_launch and town_launch.mode=="horizontal_jump" and town_launch.sign==-1
+    and town_launch.source.platform==25 and town_launch.source.x==town_jump[1].x
+    and math.abs(town_launch.source.y-893.61538461538)<0.001
+    and town_launch.target.platform==27 and town_launch.target.node==27
+    and town_launch.target.x==town_jump[1].destination
+    and math.abs(town_launch.target.y-885.76595744681)<0.001
+    and town_launch.direction=="left" and town_launch.launch_x==182 and town_launch.start_x==282
+    and town_launch.corridor_left==174 and town_launch.corridor_right==484
+    and town_launch.available_distance==294 and town_launch.runup_distance==100
+    and town_launch.model_speed==125 and town_launch.min_speed==100,
+    "town horizontal geometry and movement model must be carried by the planned edge")
+local forest=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
+assert(terrain.platform_at(forest,2412,575,70)==3 and terrain.platform_at(forest,4618,334,70)==5)
+local forest_path=assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625}))
+local forest_rejected={}
+local forest_safe=assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625,
+    drop_policy="conservative",drop_rejections=forest_rejected}))
+local function forest_bridge(path)
+    for _,edge in ipairs(path) do
+        if edge.from==1 and edge.to==4 then return edge end
+    end
+end
+for _,path in ipairs({forest_path,forest_safe}) do
+    local bridge=assert(forest_bridge(path))
+    assert(path[1].from==3 and path[#path].to==5 and bridge.kind=="horizontal_jump"
+        and bridge.x==3541 and bridge.destination==3583.5 and bridge.rise==-180
+        and bridge.provenance=="native_drop_promoted" and bridge.directional_launch
+        and bridge.directional_launch.mode=="horizontal_jump"
+        and bridge.directional_launch.source.platform==1
+        and bridge.directional_launch.target.platform==4,
+        "the captured deep native fall must become an evidenced directional bridge")
+    assert_provenance(path,"forest 3->5")
+end
+assert(forest_rejected.count==1 and forest_rejected.first.from==13 and forest_rejected.first.to==11,
+    "conservative planning still rejects the unproven 13->11 drop")
+-- A native deep-fall candidate is not executable when a third platform at the
+-- source height intercepts the jump before the declared target.
+local market=assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
+local intercepted=assert(terrain.plan(market,33,31,{speed=125,max_jump_height=77.00625,
+    blocked={["35:31"]=true}}))
+for _,edge in ipairs(intercepted) do
+    assert(not (edge.from==33 and edge.to==31 and edge.provenance=="native_drop_promoted"),
+        "P35 must intercept the captured P33->P31 deep-fall candidate")
+end
+assert(terrain.platform_at(market,-1697.5,-865,20)==35)
+
 local construction=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
 assert(terrain.platform_at(construction,445,696,20)==32)
 assert(terrain.platform_at(construction,1530,1618,70)==39)
 local direct=assert(terrain.plan(construction,32,39,{blocked={}}))
-assert(#direct==1 and direct[1].kind=="downjump" and direct[1].rise==810)
+assert(#direct==1 and direct[1].kind=="downjump" and direct[1].rise==810
+    and direct[1].provenance=="derived_downjump")
 local alternative=assert(terrain.plan(construction,32,39,{blocked={["32:39"]=true}}))
 assert(#alternative==3 and alternative[1].from==32 and alternative[1].to==31
     and alternative[2].from==31 and alternative[2].to==5
     and alternative[3].from==5 and alternative[3].to==39)
-for _,edge in ipairs(alternative) do assert(edge.kind=="downjump") end
+for _,edge in ipairs(alternative) do
+    assert(edge.kind=="downjump" and edge.provenance=="derived_downjump")
+end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))
@@ -81,6 +155,34 @@ local function navigation_with_platforms(platforms)
     }
 end
 
+local match_graph=assert(terrain.build(navigation_with_platforms({
+    {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
+    {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,120,120}},
+})))
+local matched_index,matched_detail=terrain.platform_at(match_graph,50,110,20,true)
+assert(matched_index==1 and matched_detail.index==1 and matched_detail.distance==10
+    and matched_detail.ambiguous and #matched_detail.candidates==2
+    and matched_detail.candidates[2].index==2,
+    "platform_at must keep the lowest-index tie while exposing match details")
+local invalid_index,invalid_detail=terrain.platform_at(match_graph,50,110,-1,true)
+assert(invalid_index==nil and invalid_detail==nil, "invalid platform queries remain compatible")
+local plain_index,plain_detail=terrain.platform_at(match_graph,50,110,20)
+local nontrue_index,nontrue_detail=terrain.platform_at(match_graph,50,110,20,"details")
+assert(plain_index==1 and plain_detail==nil and nontrue_index==1 and nontrue_detail==nil,
+    "only the internal true flag may request details; ordinary callers retain the old return shape")
+
+local segmented_match=assert(terrain.build(navigation_with_platforms({
+    {index=1,left=0,right=100,open_left=true,open_right=true,
+        segments={0,50,100,100,50,100,112,112}},
+    {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,130,130}},
+})))
+local segmented_index,segmented_detail=terrain.platform_at(segmented_match,50,110,25,true)
+assert(segmented_index==1 and segmented_detail.distance==2 and segmented_detail.height==112
+    and segmented_detail.segment_index==5 and #segmented_detail.candidates==2
+    and segmented_detail.candidates[1].index==1 and segmented_detail.candidates[1].distance==2
+    and segmented_detail.candidates[2].index==2 and segmented_detail.candidates[2].distance==20,
+    "details sort platforms by distance and retain only the closest segment per platform")
+
 local function graph_for_candidate(kind, values)
     local platforms = synthetic.navigation.platforms
     if kind == "drop" then
@@ -128,16 +230,22 @@ for kind, values in pairs(candidate_examples) do
     assert(#planned == 1 and planned[1].kind == kind, kind .. " candidate must be plannable")
     assert(planned[1].from == from and planned[1].to == to
         and planned[1].x == values[3] and planned[1].destination == values[4]
-        and planned[1].rise == values[5], kind .. " edge metadata must be retained")
+        and planned[1].rise == values[5] and planned[1].provenance == "native_" .. kind,
+        kind .. " edge metadata must be retained")
     if kind == "rope" then assert(planned[1].rope_index == values[6], "rope index must be retained") end
 end
 local high_step = assert(terrain.plan(graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2))[1]
-assert(high_step.kind == "jumpup" and high_step.rise == 63,
+assert(high_step.kind == "jumpup" and high_step.rise == 63 and high_step.provenance == "native_step_promoted",
     "a native step above the step landing tolerance must use the supported jump executor")
 local filtered_high_step, filtered_high_step_reason = terrain.plan(
     graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2, {max_jump_height=50})
 assert(filtered_high_step == nil and filtered_high_step_reason == "no_path",
     "a converted high step must retain jump-height filtering")
+local verified_graph=graph_for_candidate("jumpup",{})
+verified_graph.verified_jumpups={1,2,90,150,20}
+local verified_edge=assert(terrain.plan(verified_graph,1,2))[1]
+assert(verified_edge.kind=="jumpup" and verified_edge.provenance=="verified_jumpup",
+    "runtime-verified jump candidates must be distinguishable from native candidates")
 
 local portal_navigation = navigation_with_platforms({
     {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
@@ -151,11 +259,13 @@ portal_graph.shortcuts = {{kind="portal", shortcut_id="verified", from=1.0, to=3
     destination=2050, target_y=100, map_id=1, name="source", target_name="target",
     activation="up", trigger_cost=0.2, timeout=3, landing_radius=40}}
 local portal_path = assert(terrain.plan(portal_graph, 1, 3, {speed=100}))
-assert(#portal_path == 1 and portal_path[1].kind == "portal" and portal_path[1].shortcut_id == "verified",
+assert(#portal_path == 1 and portal_path[1].kind == "portal" and portal_path[1].shortcut_id == "verified"
+    and portal_path[1].provenance=="verified_shortcut",
     "a verified low-cost shortcut must be preferred")
 local portal_fallback = assert(terrain.plan(portal_graph, 1, 3,
     {speed=100, blocked={["1:3:portal"]=true}}))
-assert(#portal_fallback == 2 and portal_fallback[1].kind == "walk" and portal_fallback[2].kind == "walk",
+assert(#portal_fallback == 2 and portal_fallback[1].kind == "walk" and portal_fallback[2].kind == "walk"
+    and portal_fallback[1].provenance=="native_walk" and portal_fallback[2].provenance=="native_walk",
     "blocking a portal must retain ordinary physical edges")
 local raw_portal_fallback = assert(terrain.plan(portal_graph, 1, 3,
     {speed=100, blocked={["1.0:3.0:portal"]=true}}))
@@ -175,8 +285,24 @@ local horizontal_graph = assert(terrain.build(horizontal_navigation))
 local horizontal_path = assert(terrain.plan(horizontal_graph, 1, 2))
 assert(#horizontal_path == 1 and horizontal_path[1].kind == "horizontal_jump"
     and horizontal_path[1].from == 1 and horizontal_path[1].to == 2
-    and horizontal_path[1].destination > horizontal_graph.platforms[2].left,
+    and horizontal_path[1].destination > horizontal_graph.platforms[2].left
+    and horizontal_path[1].provenance=="derived_horizontal",
     "a clear 24px horizontal gap must create a supported jump edge")
+local horizontal_launch=horizontal_path[1].directional_launch
+assert(horizontal_launch and horizontal_launch.mode=="horizontal_jump"
+    and horizontal_launch.launch_x==32 and horizontal_launch.start_x==8
+    and horizontal_launch.runup_distance==24 and horizontal_launch.available_distance==24,
+    "derived horizontal edges must select their runup inside the same source corridor")
+local narrow_navigation=navigation_with_platforms({
+    {index=1,left=0,right=24,open_left=true,open_right=true,segments={0,24,100,100}},
+    {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
+})
+narrow_navigation.walls={}
+local narrow_path=assert(terrain.plan(assert(terrain.build(narrow_navigation)),1,2))
+assert(narrow_path[1].kind=="horizontal_jump" and narrow_path[1].directional_launch
+    and narrow_path[1].directional_launch.unavailable=="insufficient_space"
+    and narrow_path[1].directional_launch.available_distance==8,
+    "insufficient source distance remains explicit planner metadata for structured failure")
 local ceiling_navigation = navigation_with_platforms({
     {index=1,left=0,right=40,open_left=true,open_right=true,segments={0,40,100,100}},
     {index=2,left=64,right=104,open_left=true,open_right=true,segments={64,104,100,100}},
@@ -306,7 +432,8 @@ local down_navigation = navigation_with_platforms({
 })
 local down_graph = assert(terrain.build(down_navigation))
 local down = assert(terrain.plan(down_graph, 1, 2))[1]
-assert(down.kind == "downjump" and down.x == down.destination, "overlapping lower floor supports downjump")
+assert(down.kind == "downjump" and down.x == down.destination
+    and down.provenance=="derived_downjump", "overlapping lower floor supports downjump")
 down_navigation.walls = {50, 0, 200}
 assert(not terrain.plan(assert(terrain.build(down_navigation)), 1, 2), "wall blocks downjump")
 down_navigation.walls = {}
@@ -404,12 +531,14 @@ assert(real_path[1].from == character_platform and real_path[#real_path].to == 1
 assert(real_graph.navigation == real.navigation and real.navigation.candidates == real_candidates,
     "planning must not modify the navigation snapshot")
 local real_path_kinds = {}
+assert_provenance(real_path,"real fixture path")
 for _, edge in ipairs(real_path) do real_path_kinds[#real_path_kinds + 1] = edge.kind end
 
 local map10000 = dofile("bot/test/fixtures/map_10000.lua")
 assert(map10000.map_id == 10000, "tutorial fixture must retain the captured map identity")
 local tutorial_graph = assert(terrain.build(map10000.navigation))
 local rope_path = assert(terrain.plan(tutorial_graph, 4, 1))
+assert_provenance(rope_path,"tutorial rope path")
 assert(rope_path[1].kind == "rope_grab" and rope_path[1].from == 4
     and rope_path[1].rope_index == 1 and rope_path[1].x == 975
     and rope_path[#rope_path].kind == "rope_leave" and rope_path[#rope_path].to == 1
@@ -419,7 +548,8 @@ local tutorial_jump = assert(terrain.plan(tutorial_graph, 4, 10, {speed = 125}))
 assert(#tutorial_jump == 1 and tutorial_jump[1].kind == "horizontal_jump"
     and tutorial_jump[1].from == 4 and tutorial_jump[1].to == 10
     and tutorial_jump[1].destination > tutorial_graph.platforms[10].left
-    and tutorial_jump[1].destination < tutorial_graph.platforms[10].right,
+    and tutorial_jump[1].destination < tutorial_graph.platforms[10].right
+    and tutorial_jump[1].provenance=="derived_horizontal",
     "the supported p4-to-p10 gap must plan a horizontal jump onto the target platform")
 for _, pair in ipairs({{3, 4}, {9, 10}, {7, 8}, {7, 9}}) do
     local no_route, no_route_reason = terrain.plan(tutorial_graph, pair[1], pair[2], {speed = 125})
@@ -442,8 +572,19 @@ local rope_grab = climb_path[1]
 assert(rope_grab.kind == "rope_grab" and rope_grab.from == 1
     and rope_grab.to == rope_graph.rope_nodes[6].node
     and rope_grab.x == 260 and rope_grab.destination == 330
-    and rope_grab.grab_y == -60 and rope_grab.rise == -60 and rope_grab.rope_index == 1,
-    "rope_grab must launch from the interpolated sloped edge at the 70px horizontal boundary")
+    and rope_grab.directional_launch.launch_x==252
+    and rope_grab.grab_y == -60 and math.abs(rope_grab.rise+63.692307692308)<0.001
+    and rope_grab.rope_index == 1 and rope_grab.provenance=="derived_rope_grab"
+    and rope_grab.directional_launch.source.platform==1
+    and rope_grab.directional_launch.target.platform==nil
+    and rope_grab.directional_launch.target.node==rope_grab.to
+    and rope_grab.directional_launch.source.x==rope_grab.x
+    and rope_grab.directional_launch.source.y==0
+    and rope_grab.directional_launch.target.x==rope_grab.destination
+    and rope_grab.directional_launch.target.y==rope_grab.grab_y
+    and rope_grab.directional_launch.start_x==152
+    and rope_grab.directional_launch.model_speed==100,
+    "rope_grab keeps the native probe but plans its safe runup launch inside the sloped edge")
 for index = 2, #climb_path - 1 do
     local edge = climb_path[index]
     assert(edge.kind == "rope_climb" and edge.x == 330 and edge.destination == 330
@@ -463,7 +604,8 @@ for from = 1, #rope_graph.platforms do
     end
 end
 local descend_path = assert(terrain.plan(rope_graph, 1, 3, {blocked=rope_only_blocked}))
-assert(#descend_path == 2 and descend_path[1].kind == "rope_grab" and descend_path[1].rise == 20
+assert(#descend_path == 2 and descend_path[1].kind == "rope_grab"
+    and math.abs(descend_path[1].rise-16.307692307692)<0.001
     and descend_path[2].kind == "rope_leave" and descend_path[2].to == 3 and descend_path[2].rise == 180,
     "rope_leave must also support landing below the rope node")
 

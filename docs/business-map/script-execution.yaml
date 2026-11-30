@@ -189,7 +189,7 @@ nodes:
   - id: script-execution.quest-handoff
     kind: scenario
     name: 明确任务的外部控制权交接
-    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划可执行步骤，仅在需要副作用时持有实例级控制租约。编排器精确取消活动 Lua 并确认所有终态、control_released 与无持键，再按阶段有界运行 travel、NPC 接近、通用 GUI 接取或交付、怪物狩猎和物品拾取；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
+    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划可执行步骤，仅在需要副作用时持有实例级控制租约。编排器精确取消活动 Lua 并确认所有终态、control_released 与无持键，再按阶段有界运行 travel、NPC 接近、通用 GUI 接取或交付、怪物狩猎、物品拾取及资料可唯一证明的物品使用；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
       - kind: symbol
@@ -378,10 +378,12 @@ flows:
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
       - {id: navigate, kind: action, name: 导航到当前步骤目标地图, summary: 优先使用当前场景；否则从任务中的地图引用或原版地图生命索引选择可达 NPC/怪物地图，再按普通世界路线和已验证地图级特殊入口移动并复核实际地图。}
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
-      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定任务资料给出的 NPC 模板、实际地图、场景代次与唯一对象，有界进入 100 像素范围并放键。}
+      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定任务资料给出的 NPC 模板、实际地图、场景代次与唯一对象，接地且进入原生 200 像素欧氏范围后放键；原生调用仍独立重验。}
       - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}
       - {id: interact, kind: action, name: 执行通用接取或交付, summary: 打开目标 NPC 对话；聚焦任务列表代理接受通用 9010000；精确选择任务名称或带可完成后缀的真实选项，只有拒绝选项可由原版 Say 数据唯一排除时才选择确认，随后以任务状态、窗口关闭和真实位移确认结果。}
       - {id: hunt, kind: action, name: 运行任务目标狩猎和拾取, summary: 将实际未完成的怪物和物品目标写入 quest.conf，使用角色当前已配置且可确认的 melee、ranged 或已学技能攻击并拾取；低补给另行尝试安全停点。}
+      - {id: consume, kind: action, name: 有界使用明确的任务物品, summary: 仅当完成阶段条件和提示共同唯一证明使用动作时，核对角色场景与消费栏，设置一次并及时撤下；不支持丢弃或歧义条件。}
+      - {id: consume-result, kind: decision, name: 使用和释放是否确认, summary: 根据原生派发、输入释放及物品后验区分拒绝、确认和未知。}
       - {id: reobserve, kind: action, name: 重新观察任务与背包, summary: 不以脚本完成或 GUI 派发替代接取、击杀进度、物品数量与最终完成状态。}
       - {id: next-state, kind: decision, name: 后置事实决定下一步骤, summary: 状态前进后重新规划下一支持步骤；已完成写回复，部分进度、已确认失败或新遇到的不支持步骤保守停下。}
       - {id: reply, kind: outcome, name: 写异步私聊回复, summary: 将确认状态或保守停止原因写入 reply，原生桥按 CP936 边界分段发送。}
@@ -405,7 +407,12 @@ flows:
       - {from: lease-result, to: stop, when: owner token 已建立}
       - {from: stop, to: released}
       - {from: released, to: fence, when: 终态或输入释放无法确认}
-      - {from: released, to: navigate, when: 控制权已确认交接}
+      - {from: released, to: navigate, when: 控制权已确认交接且步骤需要导航}
+      - {from: released, to: consume, when: 控制权已确认交接且步骤为使用物品}
+      - {from: consume, to: consume-result}
+      - {from: consume-result, to: reobserve, when: 单次动作与释放已确认}
+      - {from: consume-result, to: terminal, when: 明确未派发或拒绝}
+      - {from: consume-result, to: fence, when: 使用或释放结果未知}
       - {from: navigate, to: navigation-result}
       - {from: navigation-result, to: approach, when: 实际到达接取或交付地图}
       - {from: navigation-result, to: hunt, when: 实际到达狩猎或收集地图}

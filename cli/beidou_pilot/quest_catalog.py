@@ -55,6 +55,7 @@ class QuestRecord:
     completion_info_numbers: frozenset[int]
     auto_start: bool
     auto_complete: bool
+    consumable_item_id: int | None = None
 
     @property
     def info_numbers(self) -> frozenset[int]:
@@ -281,6 +282,39 @@ class QuestCatalog:
                 child.get("name", "") for child in completion if child.get("name", "") not in completion_known
             )
 
+        # Only infer a use action from the completion failure prompt, never from
+        # a missing count alone. Keep unknown or ambiguous language unsupported.
+        consumable_item_id = None
+        item_node = _child(completion, "item")
+        stop_item = _child(_child(_child(say, "1"), "stop"), "item")
+        if item_node is not None and item_node.tag == "imgdir" and len(item_node) == 1:
+            entry = item_node[0]
+            item_id = _integer(entry, "id")
+            if entry.tag == "imgdir" and _child(entry, "count") is None and item_id is not None and 2000000 <= item_id < 3000000 and stop_item is not None:
+                texts = [child.get("value", "") for child in stop_item if child.tag == "string"]
+                text = texts[0] if len(texts) == 1 and len(stop_item) == 1 else ""
+                references = {int(value) for value in re.findall(r"#[ti]\s*(\d+)#", text)}
+                plain = re.sub(r"#t\s*\d+#", "物品", text)
+                plain = re.sub(r"#[beknr]", "", plain)
+                forbidden = re.search(r"或者|或|不要|不能|不必|无需|别吃|别喝|别用|不可|禁止|扔|丢|交给|交付|带回|拿回|如果|假如|曾经|已经", plain)
+                first = re.split(r"[。！？!?\n]", plain, maxsplit=1)[0].strip()
+                referenced = references == {item_id} and re.fullmatch(
+                    r"(?:把(?:我给你的)?物品(?:全部)?(?:吃掉|喝掉|喝下)|请(?:赶紧)?(?:服用|吃掉|喝掉|喝下|使用)物品)(?:吧)?", first
+                )
+                description = _string(info, "1") or ""
+                description_refs = {int(value) for value in re.findall(r"#[ti]\s*(\d+)#", description)}
+                description_conflict = re.search(
+                    r"不要|不能|不必|无需|别吃|别喝|别用|不可|禁止|或者|或|地图|地点|指定|附近|面前|进度|次数|之后才能|对着|给予|交给|扔|丢|#m\d+#", description
+                )
+                referenced = referenced and (not description_refs or description_refs == {item_id})
+                demonstrative = not references and (not description_refs or description_refs == {item_id}) and re.fullmatch(
+                    r"(?:别舍不得喝，)?请(?:赶紧)?(?:服用|喝掉|喝下)这瓶药水(?:吧)?", first
+                ) and re.search(
+                    r"(?:药水.{0,15}(?:喝下|服用)|(?:喝下|服用).{0,15}药水|双击药水)", description
+                )
+                if not forbidden and not description_conflict and (referenced or demonstrative):
+                    consumable_item_id = item_id
+
         accept_answer, accept_choice, reject_answers, ambiguous_choice = _say_choice(say)
         if ambiguous_choice:
             unsupported_accept.append("sayChoice")
@@ -316,6 +350,7 @@ class QuestCatalog:
             completion_info_numbers=frozenset(() if completion_info_number is None else (completion_info_number,)),
             auto_start=bool(_integer(info, "autoStart")),
             auto_complete=bool(_integer(info, "autoComplete")),
+            consumable_item_id=consumable_item_id,
         )
 
     def entries(self) -> tuple[QuestRecord, ...]:

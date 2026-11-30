@@ -86,6 +86,14 @@ function roleStatusText(status: RoleDisplayStatus): string {
   return "错误";
 }
 
+function jobStatusPresentation(job: Job): { title: string; icon: string } {
+  const operation = /^(构建|重建|启动|退出)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
+  if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
+  return { title: `${operation}失败`, icon: "!" };
+}
+
 export default function Dashboard() {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
@@ -101,11 +109,18 @@ export default function Dashboard() {
   const [followTarget, setFollowTarget] = useState("");
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
-  const [job, setJob] = useState<Job | null>(null);
+  const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
+  const job = selectedId ? jobs[selectedId] ?? null : null;
+  const jobPresentation = job ? jobStatusPresentation(job) : null;
+  const activeJobKey = Object.values(jobs)
+    .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
+    .map((candidate) => candidate.id)
+    .sort()
+    .join(",");
   const busy = job?.status === "queued" || job?.status === "running";
 
   const refreshSession = useCallback(async () => {
@@ -196,21 +211,36 @@ export default function Dashboard() {
   }, [logSource, selected]);
 
   useEffect(() => {
-    if (!job || (job.status !== "queued" && job.status !== "running")) return;
-    const timer = window.setInterval(() => {
-      void jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${job.id}`)
+    if (!activeJobKey) return;
+    const jobIds = activeJobKey.split(",");
+    let active = true;
+    let timer: number | null = null;
+    const poll = async () => {
+      await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
         .then((response) => {
-          setJob(response.job);
+          if (!active) return;
+          setJobs((current) => current[response.job.role]?.id === response.job.id
+            ? { ...current, [response.job.role]: response.job }
+            : current);
           if (response.job.status === "succeeded" || response.job.status === "failed") {
-            void refreshStatus();
-            void refreshLogs();
+            if (response.job.role === selectedIdRef.current) {
+              void refreshStatus();
+              void refreshLogs();
+            }
             void refreshRoles().catch((requestError) => setError(message(requestError)));
           }
         })
-        .catch((requestError) => setError(message(requestError)));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [job, refreshLogs, refreshRoles, refreshStatus]);
+        .catch((requestError) => {
+          if (active) setError(message(requestError));
+        })));
+      if (active) timer = window.setTimeout(() => void poll(), 1000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [activeJobKey, refreshLogs, refreshRoles, refreshStatus]);
 
   async function authenticate(event: FormEvent) {
     event.preventDefault();
@@ -234,6 +264,7 @@ export default function Dashboard() {
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
+    setJobs({});
     environmentRef.current = "live";
     setEnvironment("live");
   }
@@ -250,7 +281,7 @@ export default function Dashboard() {
           body: JSON.stringify(body),
         },
       );
-      setJob(response.job);
+      setJobs((current) => ({ ...current, [response.job.role]: response.job }));
     } catch (requestError) {
       setError(message(requestError));
     }
@@ -312,7 +343,8 @@ export default function Dashboard() {
         </div>
         <nav className="role-list">
           {visibleRoles.map((role) => {
-            const activeJob = job?.role === role.id && (job.status === "queued" || job.status === "running");
+            const roleJob = jobs[role.id];
+            const activeJob = roleJob?.status === "queued" || roleJob?.status === "running";
             const displayStatus: RoleDisplayStatus = activeJob ? "loading" : role.status;
             const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
             return (
@@ -392,9 +424,19 @@ export default function Dashboard() {
               <input value={commandLine} onChange={(event) => setCommandLine(event.target.value)} spellCheck={false} />
               <button className="primary" disabled={!selected || busy}>发送</button>
             </form>
+            {job && jobPresentation && (
+              <div className={`job-result ${job.status}`} role="status" aria-live="polite" aria-atomic="true">
+                <span className="job-result-icon" aria-hidden="true">{jobPresentation.icon}</span>
+                <div className="job-result-copy">
+                  <strong>{jobPresentation.title}</strong>
+                  <span>{job.label}</span>
+                </div>
+                {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
+              </div>
+            )}
             <div className="terminal-output">
               <div className="terminal-meta">
-                <span>{job ? `${job.label} · ${job.status}` : "尚无 Web 作业"}</span>
+                <span>{job ? `${job.label} · ${jobPresentation?.title}` : "尚无 Web 作业"}</span>
                 {job?.exitCode !== null && job?.exitCode !== undefined && <span>exit {job.exitCode}</span>}
               </div>
               <pre>{job?.output || "命令将以参数数组执行，不经过 shell。构建、启动和重建会在这里持续输出进度。"}</pre>

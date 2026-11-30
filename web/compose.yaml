@@ -16,6 +16,10 @@ services:
       BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
       BEIDOU_WEB_SESSION_FILE: /var/lib/beidou-web/sessions.json
       GH_TOKEN_FILE: /run/secrets/beidou-github-token
+      HTTP_PROXY: "${BEIDOU_BUILD_HTTP_PROXY:-}"
+      HTTPS_PROXY: "${BEIDOU_BUILD_HTTPS_PROXY:-}"
+      ALL_PROXY: "${BEIDOU_BUILD_ALL_PROXY:-}"
+      NO_PROXY: "${BEIDOU_BUILD_NO_PROXY:-}"
     secrets:
       - beidou-web-token
       - beidou-github-token
