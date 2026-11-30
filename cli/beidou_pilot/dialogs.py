@@ -1,4 +1,4 @@
-"""按客户端当前正文、选项与投影坐标完成普通鼠标交互。"""
+"""原生打开 NPC，并按客户端当前正文、选项与投影坐标处理对话页。"""
 
 import time
 from collections.abc import Callable
@@ -6,7 +6,7 @@ from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
-from .catalog import Catalog
+from .bridge import BridgeClient
 
 
 DIALOG_NPC_PROXIES = frozenset({(1032001, 9010000)})
@@ -124,34 +124,42 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
         if existing_shop.get("npc_id") == npc["template_id"]:
             return {"status": "already_open", "npc": npc, "shop": existing_shop}
         raise ClientError("shop_blocks_talk", "请先退出当前商店再与另一NPC交互。")
-    d = backend.read("dialog")
-    stage = backend.read("stage")
-    viewport, geometry = (cast(JsonObject, v) for v in (d["camera_viewport"], stage["game_geometry"]))
-    metadata = Catalog(backend.root).npc(cast(int, npc["template_id"]))
-    bounds = cast(JsonObject | None, metadata["click_rect"])
-    if bounds is None:
-        raise ClientError(
-            "npc_hitbox_unavailable", "缺少这个NPC的可点击图形资料，请以当前小截图辅助定位。", {"npc": npc}
-        )
-    offset_x = (cast(int, bounds["left"]) + cast(int, bounds["right"])) // 2
-    offset_y = (cast(int, bounds["top"]) + cast(int, bounds["bottom"])) // 2
-    x = cast(int, npc["x"]) + offset_x - cast(int, viewport["left"]) + cast(int, geometry["x"])
-    y = cast(int, npc["y"]) + offset_y - cast(int, viewport["top"]) + cast(int, geometry["y"])
-    if not (
-        cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
-        and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])
-    ):
-        raise ClientError("npc_offscreen", "NPC在画外，请先按 snapshot 的坐标移动靠近。", {"npc": npc})
     if before_dispatch is not None:
         before_dispatch()
-    backend.desktop([{"action": "double-click", "x": x, "y": y}, {"action": "wait", "seconds": 0.5}])
-    d = backend.read("dialog")
-    if d["npc_id"] != npc["template_id"]:
+    transport_error: ClientError | None = None
+    try:
+        request = BridgeClient(backend.root, backend.name, backend.instance).npc_talk(
+            cast(int, npc["object_id"]), cast(int, npc["template_id"]), cast(int, npc["x"]), cast(int, npc["y"])
+        )
+    except ClientError as error:
+        if error.code == "npc_talk_rejected":
+            raise
+        if error.code not in {"npc_talk_publish_failed", "npc_talk_not_confirmed"}:
+            raise
+        request = error.details
+        transport_error = error
+    deadline = time.monotonic() + 2.0
+    while True:
+        d = backend.read("dialog")
+        if d.get("dialog_open") is True:
+            if d.get("npc_id") == npc["template_id"]:
+                return {"status": "opened", "npc": npc, "dialog": d, "request": request}
+            proxy = (npc["template_id"], d.get("npc_id"))
+            if proxy in DIALOG_NPC_PROXIES and d.get("focused_talk_dialog_open") is True:
+                return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True,
+                        "request": request}
+            raise ClientError("talk_not_confirmed", "原生调用后打开了其他 NPC 对话；请核对现场，勿重放。",
+                              {"talk_result": "unknown", "npc": npc, "dialog": d, "request": request})
         shop = backend.read("shop")
-        if shop.get("open") and shop.get("npc_id") == npc["template_id"]:
-            return {"status": "shop_opened", "npc": npc, "shop": shop}
-        proxy = (npc["template_id"], d["npc_id"])
-        if proxy in DIALOG_NPC_PROXIES and d.get("dialog_open") is True and d.get("focused_talk_dialog_open") is True:
-            return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True}
-        raise ClientError("talk_not_confirmed", "未确认目标NPC对话，已停止点击。", {"npc": npc, "dialog": d})
-    return {"status": "opened", "npc": npc, "dialog": d}
+        if shop.get("open"):
+            if shop.get("npc_id") == npc["template_id"]:
+                return {"status": "shop_opened", "npc": npc, "shop": shop, "request": request}
+            raise ClientError("talk_not_confirmed", "原生调用后打开了其他 NPC 商店；请核对现场，勿重放。",
+                              {"talk_result": "unknown", "npc": npc, "shop": shop, "request": request})
+        if time.monotonic() >= deadline:
+            raise ClientError(
+                "talk_not_confirmed", "未确认目标 NPC 对话或商店；请核对现场，勿重放。",
+                {"talk_result": "unknown", "npc": npc, "request": request,
+                 "transport_error": transport_error.code if transport_error is not None else None},
+            )
+        time.sleep(0.05)

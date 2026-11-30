@@ -29,6 +29,55 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
+def _discard_npc_talk_result(path: Path, directory: Path) -> None:
+    """结果语义已经确定后尽力回收文件；回收故障不得改写原结果。"""
+    try:
+        path.unlink(missing_ok=True)
+        _fsync_directory(directory)
+    except OSError:
+        return
+
+
+def _cleanup_npc_talk_files(directory: Path, now_ms: int) -> None:
+    """有界清除已过期的 talk 结果和临时文件，绝不触碰 action claim。"""
+    removed = 0
+    with os.scandir(directory) as entries:
+        for scanned, entry in enumerate(entries, start=1):
+            if scanned > 256 or removed >= 64:
+                break
+            name = entry.name
+            result = name.startswith("npc-talk-result-") and name.endswith(".json")
+            temporary = (
+                name.startswith("npc-talk-result-") or name.startswith("npc-talk-action-")
+            ) and name.endswith(".tmp")
+            if not result and not temporary:
+                continue
+            expired = False
+            path = Path(entry.path)
+            if result:
+                try:
+                    raw: object = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    continue
+                except (UnicodeError, ValueError):
+                    raw = None
+                if isinstance(raw, dict) and type(raw.get("deadline_ms")) is int:
+                    expired = raw["deadline_ms"] <= now_ms
+            if not expired:
+                try:
+                    expired = entry.stat().st_mtime_ns // 1_000_000 <= now_ms - 60_000
+                except FileNotFoundError:
+                    continue
+            if expired:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                removed += 1
+    if removed:
+        _fsync_directory(directory)
+
+
 class BridgePhysicsVelocity(TypedDict):
     x: float
     y: float
@@ -323,6 +372,84 @@ class BridgeClient:
                                   {"request_id": request_id, "action": action,
                                    "instance_id": state["instance_id"], "run_id": state["run_id"],
                                    "pid": state["pid"], "deadline_ms": deadline_ms})
+            time.sleep(0.02)
+
+    def npc_talk(
+        self, npc_object_id: int, npc_template_id: int, npc_x: int, npc_y: int, *, timeout: float = 2.0
+    ) -> JsonObject:
+        """提交一次绑定当前原生场景与 NPC 身份的对话调用；未知结果不重放。"""
+        values = (npc_object_id, npc_template_id, npc_x, npc_y)
+        if (any(type(value) is not int for value in values) or npc_object_id <= 0 or npc_template_id <= 0
+                or not -(2**31) <= npc_x < 2**31 or not -(2**31) <= npc_y < 2**31
+                or not math.isfinite(timeout) or timeout <= 0):
+            raise ClientError("invalid_npc_talk_request", "NPC 对话目标或等待时间无效。")
+        cleanup_now_ms = int(time.time() * 1000)
+        try:
+            _cleanup_npc_talk_files(self.directory, cleanup_now_ms)
+        except OSError as error:
+            raise ClientError("npc_talk_cleanup_failed", "无法清理过期的 NPC 对话结果，未发布新请求。",
+                              {"reason": str(error)}) from error
+        state = self.snapshot()
+        character = state.get("character")
+        if (state.get("ready") is not True or not isinstance(character, dict)
+                or type(character.get("id")) is not int or character["id"] <= 0):
+            raise ClientError("character_unavailable", "角色状态不可用于提交 NPC 对话请求。")
+        request_id = uuid.uuid4().hex
+        request_now_ms = int(time.time() * 1000)
+        deadline_ms = request_now_ms + max(1, math.ceil(timeout * 1000))
+        line = (
+            f"1 {state['instance_id']} {state['run_id']} {state['pid']} {request_id} {deadline_ms} "
+            f"{state['scene_generation']} {character['id']} {npc_object_id} {npc_template_id} {npc_x} {npc_y}\n"
+        )
+        temporary = self.directory / ("npc-talk-action-" + request_id + ".tmp")
+        request_path = self.directory / "npc-talk-action.txt"
+        result_path = self.directory / ("npc-talk-result-" + request_id + ".json")
+        try:
+            with temporary.open("x", encoding="ascii") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, request_path)
+            _fsync_directory(self.directory)
+        except OSError as error:
+            raise ClientError(
+                "npc_talk_publish_failed", "原生 NPC 对话请求发布结果未知，未自动重放。",
+                {"request_id": request_id, "reason": str(error)},
+            ) from error
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        identity: JsonObject = {
+            "request_id": request_id, "instance_id": state["instance_id"], "run_id": state["run_id"],
+            "pid": state["pid"], "deadline_ms": deadline_ms, "scene_generation": state["scene_generation"],
+            "character_id": character["id"], "npc_object_id": npc_object_id,
+            "npc_template_id": npc_template_id, "npc_x": npc_x, "npc_y": npc_y,
+        }
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                raw: object = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict) and raw.get("request_id") == request_id:
+                valid = (raw.get("protocol") == 1 and all(raw.get(key) == value for key, value in identity.items())
+                         and raw.get("status") in {"sent", "rejected", "unknown"}
+                         and isinstance(raw.get("reason"), str))
+                if valid:
+                    _discard_npc_talk_result(result_path, self.directory)
+                if valid and raw["status"] == "sent":
+                    return identity
+                if valid and raw["status"] == "rejected":
+                    raise ClientError("npc_talk_rejected", "原生桥明确拒绝了 NPC 对话请求，未调用。",
+                                      {**identity, "reason": raw["reason"]})
+                if valid:
+                    raise ClientError("npc_talk_not_confirmed", "原生 NPC 对话调用结果未知，未自动重放。",
+                                      {"talk_result": "unknown", **identity, "reason": raw["reason"]})
+            if time.monotonic() >= until:
+                raise ClientError("npc_talk_not_confirmed", "未确认原生 NPC 对话是否已调用，未自动重放。",
+                                  {"talk_result": "unknown", **identity})
             time.sleep(0.02)
 
     @contextmanager
