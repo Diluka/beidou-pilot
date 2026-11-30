@@ -146,20 +146,30 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                 return {"status": "opened", "npc": npc, "dialog": d, "request": request}
             proxy = (npc["template_id"], d.get("npc_id"))
             if proxy in DIALOG_NPC_PROXIES and d.get("focused_talk_dialog_open") is True:
-                return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True,
-                        "request": request}
-            raise ClientError("talk_not_confirmed", "原生调用后打开了其他 NPC 对话；请核对现场，勿重放。",
-                              {"talk_result": "unknown", "npc": npc, "dialog": d, "request": request})
+                return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True, "request": request}
+            raise ClientError(
+                "talk_not_confirmed",
+                "原生调用后打开了其他 NPC 对话；请核对现场，勿重放。",
+                {"talk_result": "unknown", "npc": npc, "dialog": d, "request": request},
+            )
         shop = backend.read("shop")
         if shop.get("open"):
             if shop.get("npc_id") == npc["template_id"]:
                 return {"status": "shop_opened", "npc": npc, "shop": shop, "request": request}
-            raise ClientError("talk_not_confirmed", "原生调用后打开了其他 NPC 商店；请核对现场，勿重放。",
-                              {"talk_result": "unknown", "npc": npc, "shop": shop, "request": request})
+            raise ClientError(
+                "talk_not_confirmed",
+                "原生调用后打开了其他 NPC 商店；请核对现场，勿重放。",
+                {"talk_result": "unknown", "npc": npc, "shop": shop, "request": request},
+            )
         if time.monotonic() >= deadline:
             raise ClientError(
-                "talk_not_confirmed", "未确认目标 NPC 对话或商店；请核对现场，勿重放。",
-                {"talk_result": "unknown", "npc": npc, "request": request,
-                 "transport_error": transport_error.code if transport_error is not None else None},
+                "talk_not_confirmed",
+                "未确认目标 NPC 对话或商店；请核对现场，勿重放。",
+                {
+                    "talk_result": "unknown",
+                    "npc": npc,
+                    "request": request,
+                    "transport_error": transport_error.code if transport_error is not None else None,
+                },
             )
         time.sleep(0.05)
