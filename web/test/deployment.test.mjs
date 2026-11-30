@@ -24,7 +24,7 @@ test("Web Compose 默认不绑定宿主 IP", () => {
 
 test("工作台列表后台刷新保持稳定并默认显示常驻服", () => {
   assert.match(dashboard, /useState<Environment>\("live"\)/);
-  assert.match(dashboard, /find\(\(item\) => item\.environment === "live"\) \?\? null/);
+  assert.match(dashboard, /useRef<Environment>\("live"\)/);
   assert.doesNotMatch(dashboard, /rolesLoading|setRolesLoading/);
   assert.match(dashboard, /const displayStatus: RoleDisplayStatus = activeJob \? "loading" : role\.status/);
   assert.ok(dashboard.indexOf(">常驻服</button>") < dashboard.indexOf(">开发服</button>"));

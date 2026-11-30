@@ -1,9 +1,10 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import RemoteConsole from "./remote-console";
 
-type Environment = "live" | "dev";
+type Environment = WorkbenchEnvironment;
 
 type Role = {
   environment: Environment;
@@ -91,6 +92,7 @@ export default function Dashboard() {
   const [roles, setRoles] = useState<Role[]>([]);
   const rolesRequest = useRef<Promise<void> | null>(null);
   const [environment, setEnvironment] = useState<Environment>("live");
+  const environmentRef = useRef<Environment>("live");
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
   const [status, setStatus] = useState<unknown>(null);
@@ -114,13 +116,12 @@ export default function Dashboard() {
     if (rolesRequest.current) return rolesRequest.current;
     const request = jsonRequest<{ ok: true; workbenches: Role[] }>("/api/workbenches")
       .then((response) => {
-        const next = response.workbenches.find((item) => item.id === selectedIdRef.current) ??
-          response.workbenches.find((item) => item.environment === "live") ?? null;
+        const next = preferredWorkbench(response.workbenches, selectedIdRef.current, environmentRef.current);
         selectedIdRef.current = next?.id ?? "";
         setError("");
         setRoles(response.workbenches);
         setSelectedId(selectedIdRef.current);
-        setEnvironment(next?.environment ?? "live");
+        setEnvironment(environmentRef.current);
       })
       .finally(() => {
         if (rolesRequest.current === request) rolesRequest.current = null;
@@ -233,6 +234,7 @@ export default function Dashboard() {
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
+    environmentRef.current = "live";
     setEnvironment("live");
   }
 
@@ -258,13 +260,18 @@ export default function Dashboard() {
     selectedIdRef.current = id;
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
-    if (role) setEnvironment(role.environment);
+    if (role) {
+      environmentRef.current = role.environment;
+      setEnvironment(role.environment);
+    }
   }
 
-  async function loadEnvironment(next: Environment) {
+  function loadEnvironment(next: Environment) {
+    environmentRef.current = next;
     setEnvironment(next);
     const first = roles.find((item) => item.environment === next);
-    selectRole(first?.id ?? "");
+    selectedIdRef.current = first?.id ?? "";
+    setSelectedId(selectedIdRef.current);
   }
 
   if (!session) {
