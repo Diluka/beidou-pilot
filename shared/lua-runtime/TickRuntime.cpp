@@ -7,6 +7,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -28,6 +29,34 @@ struct Timing {
     }
 
     Value Status() const { return Value::Object({{"samples", samples}, {"total_us", totalUs}, {"max_us", maxUs}}); }
+};
+
+constexpr std::array<const char*, 12> kSessionPhaseNames{
+    "entry", "metrics", "world", "poll", "resident", "supply", "terrain", "idle", "hunt", "follow", "travel", "publish",
+};
+constexpr std::array<double, 7> kSessionPhaseBucketBoundsUs{
+    10000, 25000, 50000, 100000, 200000, 500000, 1000000,
+};
+constexpr std::array<const char*, 8> kSessionPhaseBucketNames{
+    "0_10ms", "10_25ms", "25_50ms", "50_100ms", "100_200ms", "200_500ms", "500_1000ms", "gte_1000ms",
+};
+
+struct PhaseTiming : Timing {
+    std::array<std::uint64_t, kSessionPhaseBucketNames.size()> histogram{};
+
+    void Record(double us) {
+        Timing::Record(us);
+        std::size_t bucket = 0;
+        while (bucket < kSessionPhaseBucketBoundsUs.size() && us >= kSessionPhaseBucketBoundsUs[bucket]) ++bucket;
+        ++histogram[bucket];
+    }
+
+    Value Status() const {
+        auto buckets = Value::Object({});
+        for (std::size_t i = 0; i < histogram.size(); ++i) buckets[kSessionPhaseBucketNames[i]] = histogram[i];
+        return Value::Object(
+            {{"samples", samples}, {"total_us", totalUs}, {"max_us", maxUs}, {"histogram", std::move(buckets)}});
+    }
 };
 
 // Inclusive wall time, including early returns and exception unwinding. Nested
@@ -309,6 +338,11 @@ struct TickRuntime::Impl {
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
+        std::array<PhaseTiming, kSessionPhaseNames.size()> phaseTimings;
+        std::size_t phase = 0;
+        Clock::time_point phaseStarted{};
+        bool phaseActive = false;
+        std::string lastOverrunPhase;
         std::vector<std::string> logs;
         std::size_t logBytes = 0;
         std::vector<std::string> logTail;
@@ -368,6 +402,29 @@ struct TickRuntime::Impl {
                               {"observe", observeTiming.Status()},
                               {"refresh_core", refreshCoreTiming.Status()},
                               {"lua", luaTiming.Status()}});
+    }
+
+    static std::size_t PhaseIndex(const std::string& name) {
+        for (std::size_t i = 0; i < kSessionPhaseNames.size(); ++i)
+            if (name == kSessionPhaseNames[i]) return i;
+        return kSessionPhaseNames.size();
+    }
+
+    static void FinishPhase(Session& session, Clock::time_point finished) {
+        if (!session.phaseActive) return;
+        session.phaseTimings[session.phase].Record(
+            std::chrono::duration<double, std::micro>(finished - session.phaseStarted).count());
+        session.phaseActive = false;
+    }
+
+    Value SessionProfileValue(const Session& session) const {
+        auto phases = Value::Object({});
+        for (std::size_t i = 0; i < kSessionPhaseNames.size(); ++i)
+            phases[kSessionPhaseNames[i]] = session.phaseTimings[i].Status();
+        return Value::Object(
+            {{"scope", "session"},
+             {"last_overrun_phase", session.lastOverrunPhase.empty() ? Value{} : Value(session.lastOverrunPhase)},
+             {"phases", std::move(phases)}});
     }
 
     // Native I/O may pump a host frame. Defer cancellation until no Lua or
@@ -474,6 +531,24 @@ struct TickRuntime::Impl {
         if (session.runtime.current != &session || !session.Active())
             luaL_error(lua, "player input is only available inside main(context)");
         return session;
+    }
+
+    static int ProfileMark(lua_State* lua) {
+        auto& session = Self(lua);
+        if (session.runtime.current != &session || !session.Active())
+            return luaL_error(lua, "tick profiling is only available inside main(context)");
+        if (lua_gettop(lua) != 1) return luaL_error(lua, "profile_mark accepts one phase name");
+        std::size_t length = 0;
+        const char* value = luaL_checklstring(lua, 1, &length);
+        const std::string name(value, length);
+        const auto phase = PhaseIndex(name);
+        if (phase == kSessionPhaseNames.size()) return luaL_error(lua, "undefined tick profile phase");
+        const auto now = Clock::now();
+        FinishPhase(session, now);
+        session.phase = phase;
+        session.phaseStarted = now;
+        session.phaseActive = true;
+        return 0;
     }
 
     static int Reply(lua_State* lua, bool ok, const char* reason = nullptr) {
@@ -1249,7 +1324,8 @@ struct TickRuntime::Impl {
                                                    {"budget_ms", session.config.budgetMs},
                                                    {"overrun_policy", session.config.skipOverrun ? "skip" : "abort"},
                                                    {"abort_commit", session.config.abortCommit},
-                                                   {"profile", ProfileValue()}})},
+                                                   {"profile", ProfileValue()},
+                                                   {"session_profile", SessionProfileValue(session)}})},
                            {"player", Player()}});
         if (session.PackageMode()) {
             // Only directory sessions expose package origin; single-file loading
@@ -1458,6 +1534,8 @@ void TickRuntime::Tick(bool sceneChanged) {
                                           {"delta", session.delta},
                                           {"scene_generation", session.generation},
                                           {"overrun", session.previousOverrun}}));
+            lua_pushcfunction(lua, Impl::ProfileMark);
+            lua_setfield(lua, -2, "profile_mark");
             Protect(lua);
             lua_setfield(lua, backing, "tick");
             const int msgh = runtime.PushErrorHandler(session);
@@ -1467,11 +1545,17 @@ void TickRuntime::Tick(bool sceneChanged) {
             runtime.current = &session;
             session.overran = false;
             session.started = Clock::now();
+            session.phase = 0;
+            session.phaseStarted = session.started;
+            session.phaseActive = true;
             const int called = lua_pcall(lua, 1, 2, msgh);
-            session.lastUs = std::chrono::duration<double, std::micro>(Clock::now() - session.started).count();
+            const auto finished = Clock::now();
+            session.lastUs = std::chrono::duration<double, std::micro>(finished - session.started).count();
             runtime.luaTiming.Record(session.lastUs);
             session.maxUs = (std::max)(session.maxUs, session.lastUs);
             session.overran = session.overran || session.lastUs >= session.config.budgetMs * 1000;
+            if (session.overran) session.lastOverrunPhase = kSessionPhaseNames[session.phase];
+            Impl::FinishPhase(session, finished);
             runtime.current = nullptr;
             bool done = false, returnedFailure = false;
             if (called == LUA_OK) {
