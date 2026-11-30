@@ -2016,8 +2016,7 @@ bool Publish(const MapleControl::State& state) {
         out << Quote(state.facingLeft ? "Left" : "Right");
     else
         out << "null";
-    out << ",\"monsters_complete\":" << MapleControl::FactValue(state.monstersComplete).Dump()
-        << ",\"monsters\":";
+    out << ",\"monsters_complete\":" << MapleControl::FactValue(state.monstersComplete).Dump() << ",\"monsters\":";
     if (state.monstersKnown) {
         out << '[';
         bool separator = false;
