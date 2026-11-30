@@ -67,6 +67,7 @@ class GuiAccountContainerTest(unittest.TestCase):
                           CLIENT_IMAGE_ID='image', MAPLE_RESOURCES_CONFIG='/work/config/resources.json',
                           MAPLE_BRIDGE_DIR=r'Z:\work\runtime\bridge', MAPLE_DATA_ROOT=r'Z:\data',
                           BEIDOU_CACHE_DIR='/cache', BEIDOU_QUEST_ROOT='/work/bot/quest',
+                           BEIDOU_SUPPLY_ROOT='/work/bot/supply',
                           NOT_FOR_GUI='must-be-cleared')
         result = subprocess.run(['bash', '-eu', '-c', 'setpriv --reset-env env ' + forwarded + ' /usr/bin/env'],
                                 env={**os.environ, **configured}, text=True, capture_output=True, check=True)
@@ -75,6 +76,7 @@ class GuiAccountContainerTest(unittest.TestCase):
         self.assertEqual(configured['MAPLE_BRIDGE_DIR'], observed.get('MAPLE_BRIDGE_DIR'))
         self.assertEqual(configured['BEIDOU_CACHE_DIR'], observed.get('BEIDOU_CACHE_DIR'))
         self.assertEqual(configured['BEIDOU_QUEST_ROOT'], observed.get('BEIDOU_QUEST_ROOT'))
+        self.assertEqual(configured['BEIDOU_SUPPLY_ROOT'], observed.get('BEIDOU_SUPPLY_ROOT'))
         self.assertNotIn('NOT_FOR_GUI', observed)
 
     def test_compose_passes_explicit_mode_and_allows_missing_label(self):

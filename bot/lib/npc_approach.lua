@@ -7,9 +7,7 @@ local terrain = require("lib.terrain")
 local world_module = require("lib.world")
 
 local M = {}
--- Keep in sync with NativeShopLifecycle::NativeMaximumOpenDistance; the
--- native talk/shop admission independently revalidates the live target.
-local NATIVE_INTERACTION_DISTANCE = 200
+local INTERACTION_DISTANCE = {shop = 100, quest = 200}
 
 local function load_target(path, label)
     local file = io.open(path, "r")
@@ -38,6 +36,8 @@ function M.run(context, config_path, label)
         player.stop()
         return "failed", reason
     end
+    local maximum_distance = INTERACTION_DISTANCE[label]
+    if not maximum_distance then return fail("invalid_interaction_label") end
     local configured, config_error = load_target(config_path, label)
     if not configured then return fail(config_error) end
     local world = world_module.observe(context)
@@ -112,15 +112,16 @@ function M.run(context, config_path, label)
     state.npc_navigation.object_id = npc.object_id
     local function interaction_reached()
         local dx, dy = character.x - npc.x, character.y - npc.y
-        -- NPC 原点不是脚底：同平台 NPC 的 y 可比角色站立点高约 60。
-        return character.on_ground == true and dx * dx + dy * dy <= NATIVE_INTERACTION_DISTANCE * NATIVE_INTERACTION_DISTANCE
+        -- 商店对齐宿主 100px 二次门禁；任务对齐原生 talk 的 200px 门禁。
+        -- 两条原生路径仍会重验精确 object/template 和 InputIdle。
+        return character.on_ground == true and dx * dx + dy * dy <= maximum_distance * maximum_distance
     end
     if interaction_reached() then player.stop(); return "done" end
 
     if not navigation.moving and not navigation.point then
         if not navigation.approach_candidates then
             local candidates = {}
-            local candidate_radius = NATIVE_INTERACTION_DISTANCE - 1
+            local candidate_radius = maximum_distance - 1
             for platform_index, platform in ipairs(state.graph.platforms) do
                 local best
                 for segment_index = 1, #platform.segments, 4 do
@@ -171,7 +172,7 @@ function M.run(context, config_path, label)
             navigation.point = {x = candidate.x, y = candidate.y}
             navigation.stop_distance = math.max(1, math.min(
                 defaults.stop_distance,
-                NATIVE_INTERACTION_DISTANCE - math.sqrt(candidate.distance_sq) - 1
+                maximum_distance - math.sqrt(candidate.distance_sq) - 1
             ))
             if planned then return end
         else
@@ -195,7 +196,10 @@ function M.run(context, config_path, label)
         player.stop()
         return "done"
     end
-    if status == "arrived" then return fail("npc_interaction_range_unconfirmed") end
+    if status == "arrived" then
+        state.npc_wait_reason = "outside_" .. label .. "_interaction_range"
+        return
+    end
     if status == "failed" then
         state.npc_wait_reason = reason or "movement_failed"
         if navigation.approach_candidates and navigation.approach_index <= #navigation.approach_candidates then

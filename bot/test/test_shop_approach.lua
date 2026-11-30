@@ -4,8 +4,10 @@ local native_source = native_file:read("*a"); native_file:close()
 local lua_file = assert(io.open("bot/lib/npc_approach.lua"))
 local lua_source = lua_file:read("*a"); lua_file:close()
 local native_radius = assert(native_source:match("NativeMaximumOpenDistance%s*=%s*(%d+)"))
-assert(native_radius == lua_source:match("NATIVE_INTERACTION_DISTANCE%s*=%s*(%d+)"),
-    "Lua NPC readiness radius must match native admission")
+assert(native_radius == lua_source:match("quest%s*=%s*(%d+)"),
+    "quest NPC readiness radius must match native talk admission")
+assert(lua_source:match("shop%s*=%s*(%d+)") == "100",
+    "shop NPC readiness radius must match the host open fence")
 local saved = {
     move = package.loaded["lib.move"], target = package.loaded["lib.target"],
     terrain = package.loaded["lib.terrain"], world = package.loaded["lib.world"],
@@ -14,6 +16,7 @@ local saved = {
 }
 local calls, target_status, platform_result, character_on_ground = {}, "moving", 1, true
 local sustain_handled, character_available, release_supported = false, true, true
+local character_x, character_y, move_on_arrived = 10, 20, true
 local moves, skills = {}, {}
 package.loaded["lib.npc_approach"] = nil
 package.loaded["lib.move"] = {new=function(graph) return {graph=graph} end}
@@ -24,7 +27,8 @@ package.loaded["lib.terrain"] = {
 package.loaded["lib.world"] = {observe=function(ctx)
     return {ready=true,map_id=100000101,scene_generation=3,now=ctx.tick.time,
         character=character_available
-            and {x=10,y=20,on_ground=character_on_ground,movement={max_speed=100,max_jump_height=60}}
+            and {x=character_x,y=character_y,on_ground=character_on_ground,
+                movement={max_speed=100,max_jump_height=60}}
             or nil}
 end}
 package.loaded["lib.sustain"] = { step = function() return sustain_handled end }
@@ -33,9 +37,9 @@ package.loaded["lib.target"] = {step=function(ctx, world, nav, kind, name, ensur
     calls[#calls+1] = {kind=kind,name=name,policy=nav.drop_policy,
             point = nav.point,
             stop_distance = nav.stop_distance,mover=ensure_mover()}
-    if target_status == "wait" then world.character.x = 140 end
-        if target_status == "arrived" and nav.point then
-            world.character.x, world.character.y = nav.point.x, nav.point.y end
+    if target_status == "wait" then world.character.x, world.character.y = -170, 98 end
+    if target_status == "arrived" and move_on_arrived and nav.point then
+        world.character.x, world.character.y = nav.point.x, nav.point.y end
     return target_status, target_status == "wait" and "landing_mismatch" or "arrived"
 end}
 local script = assert(io.open("bot/shop_approach.lua")); local source = script:read("*a"); script:close()
@@ -68,11 +72,12 @@ assert(
         and calls[1].policy == "conservative"
         and calls[1].stop_distance == 40
 )
-target_status = "wait"; ctx.state = {}; ctx.tick.time = 0
+target_status = "wait"; ctx.game.scene.npcs[1].x,ctx.game.scene.npcs[1].y=-258,84
+character_x,character_y=-85,147; ctx.state = {}; ctx.tick.time = 0
 assert(tick(ctx) == nil and stops == 1)
 ctx.tick.time = 1
-assert(tick(ctx) == "done" and stops == 2, "same-platform safe distance must beat mover landing_mismatch")
-target_status = "arrived"
+assert(tick(ctx) == "done" and stops == 2, "89px verified distance must beat mover landing_mismatch")
+target_status = "arrived"; character_x,character_y=10,20
 ctx.state = {}; ctx.tick.time = 0; ctx.game.scene.npcs = {}
 local calls_before_missing_npc = #calls
 assert(tick(ctx) == nil and #calls == calls_before_missing_npc)
@@ -85,6 +90,18 @@ ctx.game.scene.npcs = nil; ctx.tick.time = 3
 assert(tick(ctx) == nil, "a bound NPC must survive a transient unavailable entity observation")
 ctx.game.scene.npcs = { {object_id=1002,template_id=1011000,x=230,y=20} }; ctx.tick.time = 4
 assert(tick(ctx) == "done", "a bound NPC must continue after entity observation recovers")
+character_x,character_y=-85,147; ctx.game.scene.npcs[1].x,ctx.game.scene.npcs[1].y=-258,84
+move_on_arrived=false; target_status="moving"; ctx.state={}; ctx.tick.time=0
+local calls_before_shop_gate=#calls
+assert(tick(ctx) == nil and #calls == calls_before_shop_gate, "shop gate terrain build must stay isolated")
+ctx.tick.time=1
+assert(tick(ctx) == nil and #calls == calls_before_shop_gate+1,
+    "184px must keep approaching toward the host 100px gate")
+assert(calls[#calls].kind == "point" and calls[#calls].policy == "conservative")
+target_status="arrived"; ctx.tick.time=2
+assert(tick(ctx) == nil, "mover arrival outside 100px must not report done")
+move_on_arrived=true; character_x,character_y=10,20
+ctx.game.scene.npcs[1].x,ctx.game.scene.npcs[1].y=230,20
 target_status, platform_result, character_on_ground = "moving", nil, false
 ctx.state = {
     bot={target="npc:1011000"}, graph={model={stand_height=20}}, mover={},
@@ -105,13 +122,15 @@ local quest_script = assert(io.open("bot/quest_approach.lua")); local quest_sour
 assert(quest_source:find("%-%- @tick%.budget_ms 750", 1, false), "quest approach needs bounded terrain-build tick budget")
 local quest_tick = assert(load(quest_source .. "\nreturn main"))()
 target_path = "/work/bot/quest_target.conf"
+character_x, character_y = -85, 147
 ctx.state = {}; ctx.tick.time = 0
 assert(quest_tick(ctx) == nil)
 ctx.tick.time = 1
-assert(quest_tick(ctx) == "done", "quest approach must share the verified conservative NPC navigator")
+assert(quest_tick(ctx) == "done", "quest native talk must retain its verified 200px interaction contract")
 -- The Lua result is only readiness: the native interaction still validates identity and range.
 local ready_graph = ctx.state.graph
 target_status = "moving"
+character_x, character_y = 10, 20
 local npc = ctx.game.scene.npcs[1]
 npc.x,npc.y=230,170; ctx.state={graph=ready_graph}
 local calls_before_native_foothold = #calls

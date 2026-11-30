@@ -77,6 +77,7 @@ COPY third_party/detours/LICENSE.md /usr/share/licenses/beidou-pilot/detours.LIC
 COPY third_party/lua/lua.h /usr/share/licenses/beidou-pilot/lua.LICENSE.h
 COPY cli/beidou-pilot cli/runtime-ui.py /opt/beidou-pilot/cli/
 COPY cli/beidou_pilot/ /opt/beidou-pilot/cli/beidou_pilot/
+COPY --chmod=755 tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py
 COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/
 COPY --from=img-parser-build /libbeidou-img.so /opt/beidou-pilot/lib/libbeidou-img.so
 COPY shared/scripts/ /opt/beidou-pilot/shared/scripts/
@@ -94,7 +95,7 @@ LABEL org.opencontainers.image.title="beidou-pilot-gui" \
       beidou.backend=beidou
 ENV LANG=zh_CN.UTF-8 DISPLAY=:97 WINEPREFIX=/work/runtime/prefix WINEARCH=win32 \
     CLIENT_ROOT=/work MAPLE_BACKEND=beidou MAPLE_RESOURCES_CONFIG=/work/config/resources.json \
-    BEIDOU_QUEST_ROOT=/work/bot/quest LD_LIBRARY_PATH=/opt/beidou-pilot/lib \
+    BEIDOU_QUEST_ROOT=/work/bot/quest BEIDOU_SUPPLY_ROOT=/work/bot/supply LD_LIBRARY_PATH=/opt/beidou-pilot/lib \
     PYTHONPATH=/opt/beidou-pilot/cli PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
 STOPSIGNAL SIGTERM

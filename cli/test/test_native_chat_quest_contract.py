@@ -35,6 +35,18 @@ class NativeChatQuestContract(unittest.TestCase):
         self.assertIn('reply("任务请求队列已满，稍后重试")', text)
         self.assertNotIn('WriteBotCommand("quest"', text)
 
+    def test_request_publication_uses_unique_atomic_no_replace_files(self) -> None:
+        request = self.source[self.source.index("bool WriteQuestRequest"):self.source.index("std::vector<std::string> QuestReplyParts")]
+        self.assertIn("UniquePublicationId", request)
+        self.assertIn("CREATE_NEW", request)
+        self.assertIn("FlushFileBuffers", request)
+        self.assertIn("MOVEFILE_WRITE_THROUGH", request)
+        self.assertNotIn("MOVEFILE_REPLACE_EXISTING", request)
+        command = self.source[self.source.index("bool WriteBotCommand"):self.source.index("const MapleControl::Value* Member")]
+        self.assertIn('base + ".processing"', command)
+        self.assertIn("CREATE_NEW", command)
+        self.assertNotIn("MOVEFILE_REPLACE_EXISTING", command)
+
     def test_request_uses_fixed_slots_and_utf8_fields(self) -> None:
         self.assertIn('const std::string directory = "Z:\\\\work\\\\bot\\\\quest"', self.source)
         for suffix in ('.request"', '.processing"', '.reply"'):

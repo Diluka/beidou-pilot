@@ -19,8 +19,8 @@ from typing import cast
 import uuid
 
 from .catalog import Catalog
-from .control_lease import TOKEN_ENV
-from .errors import JsonObject, JsonValue
+from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
+from .errors import ClientError, JsonObject, JsonValue
 from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
 
 
@@ -351,6 +351,7 @@ class QuestSupervisor:
         self.input_lock_path = client_root / "state/maple-input.lock"
         self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
         self.control_lease_path = client_root / "state/maple-input.lease"
+        self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
         try:
@@ -358,15 +359,29 @@ class QuestSupervisor:
         except BlockingIOError as error:
             self.lock_file.close()
             raise SupervisorError("已有任务编排器持有该角色固定槽，已停止第二实例。", uncertain=True) from error
-        # 只有唯一 supervisor 且所有脚本均确认放键时，才可回收上个进程遗留的 workflow 租约。
+        # 只有持有跨 supervisor workflow 锁、且租约属于 quest 并确认放键时，才可回收遗留租约。
         if self.control_lease_path.exists():
             try:
-                report = self._script_status()
-            except SupervisorError:
+                with hold_workflow_lock(self.workflow_lock_path):
+                    lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
+                    if self._quest_lease_valid(lease) and self._released(self._script_status()):
+                        durable_unlink(self.control_lease_path)
+            except (ClientError, OSError, ValueError, SupervisorError):
                 pass
-            else:
-                if self._released(report):
-                    self.control_lease_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _quest_lease_valid(lease: object) -> bool:
+        return (
+            isinstance(lease, dict)
+            and lease.get("owner") == "quest"
+            and isinstance(lease.get("token"), str)
+            and bool(lease["token"])
+            and lease.get("run_id") == os.environ.get("RUN_ID", "test-run")
+            and isinstance(lease.get("request_id"), str)
+            and bool(lease["request_id"])
+            and type(lease.get("pid")) is int
+            and type(lease.get("created_ms")) is int
+        )
 
     def _call(self, arguments: list[str], timeout: float = 10) -> JsonObject:
         return self.runner(arguments, timeout)
@@ -411,6 +426,14 @@ class QuestSupervisor:
 
     @contextmanager
     def _workflow_control(self, request: QuestRequest) -> Iterator[None]:
+        try:
+            with hold_workflow_lock(self.workflow_lock_path), self._lease_control(request):
+                yield
+        except ClientError as error:
+            raise SupervisorError(error.message) from error
+
+    @contextmanager
+    def _lease_control(self, request: QuestRequest) -> Iterator[None]:
         self.bridge_lock_path.parent.mkdir(parents=True, exist_ok=True)
         with (
             self.input_lock_path.open("a+", encoding="utf-8") as input_lock,
@@ -422,6 +445,12 @@ class QuestSupervisor:
             except BlockingIOError as error:
                 raise SupervisorError("另一个命令正在控制客户端；稍后重试。", retryable=True) from error
             if self.control_lease_path.exists():
+                try:
+                    existing_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as error:
+                    raise SupervisorError("客户端已有不可恢复的控制租约；本次任务未执行。", uncertain=True) from error
+                if not self._quest_lease_valid(existing_lease):
+                    raise SupervisorError("控制租约缺少完整 quest 身份或属于其他编排器；本次任务未执行。", uncertain=True)
                 try:
                     report = self._script_status()
                 except SupervisorError as error:
@@ -458,7 +487,7 @@ class QuestSupervisor:
                         recovered_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as error:
                         raise SupervisorError("恢复期间控制租约身份无法确认。", uncertain=True) from error
-                    if not isinstance(recovered_lease, dict) or recovered_lease.get("token") != stale_token:
+                    if not self._quest_lease_valid(recovered_lease) or recovered_lease.get("token") != stale_token:
                         raise SupervisorError("恢复期间控制租约身份发生变化。", uncertain=True)
                     try:
                         recovered_report = self._script_status()
@@ -466,13 +495,14 @@ class QuestSupervisor:
                         raise SupervisorError("恢复后的 Lua 放键状态无法确认。", uncertain=True) from error
                     if not self._released(recovered_report):
                         raise SupervisorError("恢复后的 Lua 输入仍未确认释放。", uncertain=True)
-                self.control_lease_path.unlink(missing_ok=True)
+                durable_unlink(self.control_lease_path)
             token = uuid.uuid4().hex
-            temporary = self.control_lease_path.with_suffix(".lease.tmp")
-            temporary.write_text(
+            atomic_write_text(
+                self.control_lease_path,
                 json.dumps(
                     {
                         "token": token,
+                        "owner": "quest",
                         "run_id": request.run_id,
                         "request_id": request.request_id,
                         "pid": os.getpid(),
@@ -482,9 +512,7 @@ class QuestSupervisor:
                     separators=(",", ":"),
                 )
                 + "\n",
-                encoding="utf-8",
             )
-            temporary.replace(self.control_lease_path)
         previous_token = os.environ.get(TOKEN_ENV)
         release_lease = True
         os.environ[TOKEN_ENV] = token
@@ -506,7 +534,7 @@ class QuestSupervisor:
             except (OSError, ValueError):
                 lease = None
             if release_lease and isinstance(lease, dict) and lease.get("token") == token:
-                self.control_lease_path.unlink(missing_ok=True)
+                durable_unlink(self.control_lease_path)
 
     def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
         self.fences.mkdir(parents=True, exist_ok=True)
@@ -522,10 +550,9 @@ class QuestSupervisor:
         }
         if message is not None:
             value["message"] = message
-        path = self._fence_path(request)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        atomic_write_text(
+            self._fence_path(request), json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
 
     def _read_advancement_state(self) -> JsonObject | None:
         if not self.advancement_state_path.is_file():
@@ -1164,8 +1191,11 @@ class QuestSupervisor:
     @staticmethod
     def _script_released(report: JsonObject) -> bool:
         script = report.get("script")
+        terminal = {"completed", "cancelled", "failed", "rejected"}
         return script is None or (
-            isinstance(script, dict) and script.get("status") != "running" and script.get("control_released") is True
+            isinstance(script, dict)
+            and script.get("status") in terminal
+            and script.get("control_released") is True
         )
 
     @classmethod
@@ -1179,10 +1209,11 @@ class QuestSupervisor:
             if scripts is None:
                 scripts = state.get("scripts")
         if isinstance(scripts, list):
+            terminal = {"completed", "cancelled", "failed", "rejected"}
             for script in scripts:
                 if not isinstance(script, dict):
                     return False
-                if script.get("status") == "running" or script.get("control_released") is not True:
+                if script.get("status") not in terminal or script.get("control_released") is not True:
                     return False
         return isinstance(held_keys, list) and not held_keys and cls._script_released(report)
 
