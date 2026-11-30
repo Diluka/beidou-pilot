@@ -50,14 +50,21 @@ class DialogTalkContract(unittest.TestCase):
 
     def _native_request(self) -> dict[str, object]:
         return {
-            "request_id": "request", "instance_id": "client-1", "run_id": "run-1", "pid": 364,
-            "scene_generation": 7, "character_id": 4,
+            "request_id": "request",
+            "instance_id": "client-1",
+            "run_id": "run-1",
+            "pid": 364,
+            "scene_generation": 7,
+            "character_id": 4,
         }
 
     def _bridge_state(self) -> dict[str, object]:
         return {
-            "instance_id": "client-1", "run_id": "run-1", "pid": 364,
-            "scene_generation": 7, "character": {"id": 4},
+            "instance_id": "client-1",
+            "run_id": "run-1",
+            "pid": 364,
+            "scene_generation": 7,
+            "character": {"id": 4},
         }
 
     def _duyi_window(self) -> dict[str, object]:
@@ -77,9 +84,10 @@ class DialogTalkContract(unittest.TestCase):
         }
 
     def _talk(self, backend: FakeBackend, *, error: ClientError | None = None) -> tuple[dict[str, object], object]:
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge:
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "BridgeClient") as bridge,
+        ):
             if error is None:
                 bridge.return_value.npc_talk.return_value = {"request_id": "request"}
             else:
@@ -106,9 +114,11 @@ class DialogTalkContract(unittest.TestCase):
 
     def test_target_shop_confirms_same_native_talk_request(self) -> None:
         backend = FakeBackend({"dialog_open": False})
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge:
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "BridgeClient") as bridge,
+        ):
+
             def open_shop(*_arguments: object) -> dict[str, object]:
                 backend.shop = {"open": True, "npc_id": 1012100}
                 return {"request_id": "request"}
@@ -129,9 +139,10 @@ class DialogTalkContract(unittest.TestCase):
             baseline_ui={"windows": [old], "dialog": {"focused_window": old, "keyboard_handler": old}},
             current_ui={"windows": [old, window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
         )
-        with patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge:
+        with (
+            patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}),
+            patch.object(dialogs, "BridgeClient") as bridge,
+        ):
             bridge.return_value.npc_talk.return_value = self._native_request()
             bridge.return_value.snapshot.return_value = self._bridge_state()
             result = dialogs.talk(backend, "9010009")
@@ -145,15 +156,20 @@ class DialogTalkContract(unittest.TestCase):
         old = {"address": "0x1000", "instance_ref": "old-window", "buttons": [{"control_id": 1}]}
         base_window = self._duyi_window()
         scenarios = (
-            "existing", "unfocused", "no_keyboard", "no_buttons", "wrong_vtables", "wrong_size",
-            "missing_control", "unrelated_modal", "transport_unknown",
+            "existing",
+            "unfocused",
+            "no_keyboard",
+            "no_buttons",
+            "wrong_vtables",
+            "wrong_size",
+            "missing_control",
+            "unrelated_modal",
+            "transport_unknown",
         )
         for scenario in scenarios:
             with self.subTest(scenario=scenario):
                 window = {**base_window, "buttons": list(base_window["buttons"])}
-                focus: dict[str, object] | None = {
-                    "address": window["address"], "instance_ref": window["instance_ref"]
-                }
+                focus: dict[str, object] | None = {"address": window["address"], "instance_ref": window["instance_ref"]}
                 handler: dict[str, object] | None = focus
                 baseline_windows = [old]
                 current_windows = [old, window]
@@ -171,9 +187,7 @@ class DialogTalkContract(unittest.TestCase):
                 elif scenario == "wrong_size":
                     window["height"] = 540
                 elif scenario == "missing_control":
-                    window["buttons"] = [
-                        button for button in window["buttons"] if button["control_id"] != 2032
-                    ]
+                    window["buttons"] = [button for button in window["buttons"] if button["control_id"] != 2032]
                 elif scenario == "unrelated_modal":
                     modal = {
                         **window,
@@ -188,17 +202,22 @@ class DialogTalkContract(unittest.TestCase):
                     error = ClientError("npc_talk_not_confirmed", "unknown", self._native_request())
                 backend = FakeBackend(
                     {"dialog_open": False},
-                    baseline_ui={"windows": baseline_windows, "dialog": {"focused_window": old, "keyboard_handler": old}},
+                    baseline_ui={
+                        "windows": baseline_windows,
+                        "dialog": {"focused_window": old, "keyboard_handler": old},
+                    },
                     current_ui={
                         "windows": current_windows,
                         "dialog": {"focused_window": focus, "keyboard_handler": handler},
                     },
                 )
-                with patch.object(
-                    dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}
-                ), patch.object(dialogs, "BridgeClient") as bridge, patch.object(
-                    dialogs.time, "monotonic", side_effect=(0.0, 2.0)
-                ), patch.object(dialogs.time, "sleep"), self.assertRaises(ClientError) as raised:
+                with (
+                    patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}),
+                    patch.object(dialogs, "BridgeClient") as bridge,
+                    patch.object(dialogs.time, "monotonic", side_effect=(0.0, 2.0)),
+                    patch.object(dialogs.time, "sleep"),
+                    self.assertRaises(ClientError) as raised,
+                ):
                     if error is None:
                         bridge.return_value.npc_talk.return_value = self._native_request()
                     else:
@@ -216,11 +235,13 @@ class DialogTalkContract(unittest.TestCase):
             baseline_ui={"windows": [], "dialog": {"focused_window": None, "keyboard_handler": None}},
             current_ui={"windows": [window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
         )
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge, patch.object(dialogs.time, "monotonic", side_effect=(0.0, 2.0)), patch.object(
-            dialogs.time, "sleep"
-        ), self.assertRaises(ClientError) as raised:
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "BridgeClient") as bridge,
+            patch.object(dialogs.time, "monotonic", side_effect=(0.0, 2.0)),
+            patch.object(dialogs.time, "sleep"),
+            self.assertRaises(ClientError) as raised,
+        ):
             bridge.return_value.npc_talk.return_value = self._native_request()
             dialogs.talk(backend, "1012100")
         self.assertEqual("talk_not_confirmed", raised.exception.code)
@@ -240,9 +261,11 @@ class DialogTalkContract(unittest.TestCase):
                 )
                 changed = self._bridge_state()
                 changed[field] = {"id": 5} if field == "character" else "changed"
-                with patch.object(
-                    dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}
-                ), patch.object(dialogs, "BridgeClient") as bridge, self.assertRaises(ClientError) as raised:
+                with (
+                    patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}),
+                    patch.object(dialogs, "BridgeClient") as bridge,
+                    self.assertRaises(ClientError) as raised,
+                ):
                     bridge.return_value.npc_talk.return_value = self._native_request()
                     bridge.return_value.snapshot.return_value = changed
                     dialogs.talk(backend, "9010009")
@@ -269,11 +292,12 @@ class DialogTalkContract(unittest.TestCase):
                         raise ClientError("observation_failed", f"{name} failed", {"domain": name})
                     return original_read(name)
 
-                with patch.object(
-                    dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}
-                ), patch.object(dialogs, "BridgeClient") as bridge, patch.object(
-                    backend, "read", side_effect=read
-                ), self.assertRaises(ClientError) as raised:
+                with (
+                    patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}),
+                    patch.object(dialogs, "BridgeClient") as bridge,
+                    patch.object(backend, "read", side_effect=read),
+                    self.assertRaises(ClientError) as raised,
+                ):
                     bridge.return_value.npc_talk.return_value = self._native_request()
                     if observation == "snapshot":
                         bridge.return_value.snapshot.side_effect = ClientError(
@@ -304,9 +328,11 @@ class DialogTalkContract(unittest.TestCase):
 
     def test_explicit_rejection_propagates_without_observation_or_replay(self) -> None:
         backend = FakeBackend({"dialog_open": False})
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge, self.assertRaises(ClientError) as raised:
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "BridgeClient") as bridge,
+            self.assertRaises(ClientError) as raised,
+        ):
             bridge.return_value.npc_talk.side_effect = ClientError("npc_talk_rejected", "not invoked")
             dialogs.talk(backend, "1012100")
         self.assertEqual("npc_talk_rejected", raised.exception.code)
@@ -321,9 +347,11 @@ class DialogTalkContract(unittest.TestCase):
         for dialog in scenarios:
             with self.subTest(dialog=dialog):
                 backend = FakeBackend(dialog)
-                with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-                    dialogs, "BridgeClient"
-                ) as bridge, self.assertRaises(ClientError) as raised:
+                with (
+                    patch.object(dialogs, "collect", return_value=self.snapshot),
+                    patch.object(dialogs, "BridgeClient") as bridge,
+                    self.assertRaises(ClientError) as raised,
+                ):
                     bridge.return_value.npc_talk.return_value = {"request_id": "request"}
                     dialogs.talk(backend, "1012100")
                 self.assertEqual("talk_not_confirmed", raised.exception.code)
@@ -332,11 +360,13 @@ class DialogTalkContract(unittest.TestCase):
 
     def test_no_result_times_out_without_native_or_desktop_replay(self) -> None:
         backend = FakeBackend({"dialog_open": False})
-        with patch.object(dialogs, "collect", return_value=self.snapshot), patch.object(
-            dialogs, "BridgeClient"
-        ) as bridge, patch.object(dialogs.time, "monotonic", side_effect=(0.0, 2.0)), patch.object(
-            dialogs.time, "sleep"
-        ), self.assertRaises(ClientError) as raised:
+        with (
+            patch.object(dialogs, "collect", return_value=self.snapshot),
+            patch.object(dialogs, "BridgeClient") as bridge,
+            patch.object(dialogs.time, "monotonic", side_effect=(0.0, 2.0)),
+            patch.object(dialogs.time, "sleep"),
+            self.assertRaises(ClientError) as raised,
+        ):
             bridge.return_value.npc_talk.return_value = {"request_id": "request"}
             dialogs.talk(backend, "1012100")
         self.assertEqual("talk_not_confirmed", raised.exception.code)

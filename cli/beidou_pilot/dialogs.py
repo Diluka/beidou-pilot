@@ -130,9 +130,13 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
     baseline_ui = backend.read("ui")
     baseline_windows = baseline_ui.get("windows")
     baseline_refs = (
-        {window["instance_ref"] for window in baseline_windows
-         if isinstance(window, dict) and isinstance(window.get("instance_ref"), str)}
-        if isinstance(baseline_windows, list) else None
+        {
+            window["instance_ref"]
+            for window in baseline_windows
+            if isinstance(window, dict) and isinstance(window.get("instance_ref"), str)
+        }
+        if isinstance(baseline_windows, list)
+        else None
     )
     if before_dispatch is not None:
         before_dispatch()
@@ -151,6 +155,7 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
             raise
         request = error.details
         transport_error = error
+
     def observe(read: Callable[[], JsonObject], candidate: JsonObject | None) -> JsonObject:
         try:
             return read()
@@ -195,11 +200,7 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                 "原生调用后打开了其他 NPC 商店；请核对现场，勿重放。",
                 {"talk_result": "unknown", "npc": npc, "shop": shop, "request": request},
             )
-        if (
-            transport_sent
-            and baseline_refs is not None
-            and npc.get("template_id") == DUIY_CUSTOM_WINDOW_TEMPLATE
-        ):
+        if transport_sent and baseline_refs is not None and npc.get("template_id") == DUIY_CUSTOM_WINDOW_TEMPLATE:
             ui = observe(lambda: backend.read("ui"), {"dialog": d, "shop": shop})
             windows = ui.get("windows")
             ui_dialog = ui.get("dialog")
@@ -217,7 +218,8 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                     vtables = window.get("vtables")
                     control_ids = (
                         {button.get("control_id") for button in buttons if isinstance(button, dict)}
-                        if isinstance(buttons, list) else set()
+                        if isinstance(buttons, list)
+                        else set()
                     )
                     if not isinstance(window_ref, str) or window_ref in baseline_refs:
                         continue
@@ -234,11 +236,19 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                         continue
                     focus_ref = focused.get("instance_ref")
                     handler_ref = handler.get("instance_ref")
-                    focus_matches = focus_ref == window_ref if isinstance(focus_ref, str) else (
-                        isinstance(focused.get("address"), str) and focused.get("address") == window.get("address")
+                    focus_matches = (
+                        focus_ref == window_ref
+                        if isinstance(focus_ref, str)
+                        else (
+                            isinstance(focused.get("address"), str) and focused.get("address") == window.get("address")
+                        )
                     )
-                    handler_matches = handler_ref == window_ref if isinstance(handler_ref, str) else (
-                        isinstance(handler.get("address"), str) and handler.get("address") == window.get("address")
+                    handler_matches = (
+                        handler_ref == window_ref
+                        if isinstance(handler_ref, str)
+                        else (
+                            isinstance(handler.get("address"), str) and handler.get("address") == window.get("address")
+                        )
                     )
                     if focus_matches and handler_matches:
                         candidates.append(window)
