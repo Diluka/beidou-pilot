@@ -123,6 +123,8 @@ struct State {
     Fact reviveRequestable = Fact::Unknown;
 };
 
+enum class ActionSlot { Attack, Jump, Item, Pickup, Transaction, Count };
+
 struct Action {
     ActionKind kind = ActionKind::Stop;
     std::uint32_t itemId = 0;

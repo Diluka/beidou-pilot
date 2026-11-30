@@ -131,6 +131,9 @@ end
     def test_domains_are_recursive_read_only_core_refreshed_and_lazy_cached(self) -> None:
         self.run_contract("domains")
 
+    def test_independent_action_slots_and_selective_clear(self) -> None:
+        self.run_contract("independent-slots")
+
     def test_only_the_final_draft_causes_native_input_and_intents_persist(self) -> None:
         self.run_contract("draft")
 

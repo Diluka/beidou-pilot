@@ -332,7 +332,7 @@ struct TickRuntime::Impl {
         Clock::time_point deadline{}, started{}, previous{}, nextDue{};
         Clock::duration period{};
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
-        bool actionFence = false;
+        std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
         bool reviveRequested = false;
         bool returnScrollRequested = false;
         std::uint64_t index = 0, overruns = 0;
@@ -362,9 +362,10 @@ struct TickRuntime::Impl {
         std::array<std::string, 2> movement;
         std::array<Session*, 2> movementOwner{};
         bool forceMovementClear = false;
-        bool actionSet = false;
-        Action action;
-        Session* actionOwner = nullptr;
+        std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionSet{};
+        std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> action;
+        std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
+        bool forceActionClear = false;
     };
 
     Impl(TickAdapter& native, Now scheduleNow) : adapter(native), now(std::move(scheduleNow)) {}
@@ -382,14 +383,17 @@ struct TickRuntime::Impl {
     bool scenePending = true;
     Session* current = nullptr;
     std::array<Session*, 2> movementOwner{};
-    Session* actionOwner = nullptr;
-    std::string inputError;
+    std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
+    std::array<std::string, static_cast<std::size_t>(ActionSlot::Count)> inputError;
+    std::array<std::string, static_cast<std::size_t>(ActionSlot::Count)> inputErrorOwner;
     std::vector<std::pair<std::string, std::string>> cancellations;
     std::array<std::string, 2> movement;
     std::vector<std::string> held;
-    Action input;
-    bool inputActive = false, updating = false;
-    ActionResult result;
+    std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> input;
+    std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> inputActive{};
+    bool updating = false;
+    std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> result;
+    std::string movementError;
     Draft draft;
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
@@ -595,6 +599,10 @@ struct TickRuntime::Impl {
                 target.movementOwner[i] = &session;
             }
         } else {
+            const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
+            if (session.runtime.inputActive[transaction]
+                || (target.actionSet[transaction] && target.action[transaction].kind != ActionKind::Stop))
+                return Reply(lua, false, "input_busy");
             if (count != 1) return luaL_error(lua, "axis is only valid with nil");
             luaL_checktype(lua, 1, LUA_TSTRING);
             const auto* direction = lua_tostring(lua, 1);
@@ -610,12 +618,51 @@ struct TickRuntime::Impl {
         return Reply(lua, true);
     }
 
+    static std::size_t SlotIndex(ActionKind kind) {
+        switch (kind) {
+        case ActionKind::Attack: return static_cast<std::size_t>(ActionSlot::Attack);
+        case ActionKind::Jump: return static_cast<std::size_t>(ActionSlot::Jump);
+        case ActionKind::UseItem: return static_cast<std::size_t>(ActionSlot::Item);
+        case ActionKind::Pickup: return static_cast<std::size_t>(ActionSlot::Pickup);
+        default: return static_cast<std::size_t>(ActionSlot::Transaction);
+        }
+    }
+
+    bool TransactionBusy() const {
+        if (!movement[0].empty() || !movement[1].empty() || !held.empty() || !adapter.HeldKeysSettled()) return true;
+        for (std::size_t i = 0; i < input.size(); ++i)
+            if (inputActive[i] || (draft.actionSet[i] && draft.action[i].kind != ActionKind::Stop)
+                || !adapter.ActionIntentSettled(static_cast<ActionSlot>(i))) return true;
+        return (draft.movementSet[0] && !draft.movement[0].empty())
+               || (draft.movementSet[1] && !draft.movement[1].empty());
+    }
+
     static int Submit(lua_State* lua, ActionKind kind, bool skill = false) {
         auto& session = Invocation(lua);
         const bool skillIdRequired = skill || kind == ActionKind::SkillUp;
         const bool itemIdRequired = kind == ActionKind::UseItem || kind == ActionKind::ReturnScroll;
         const bool idRequired = skillIdRequired || itemIdRequired;
-        if (lua_gettop(lua) != (idRequired ? 1 : 0)) return luaL_error(lua, "invalid player action arguments");
+        const auto slot = SlotIndex(kind);
+        const bool toggle = kind == ActionKind::Jump || kind == ActionKind::Pickup;
+        if (toggle ? lua_gettop(lua) > 1 : lua_gettop(lua) != (idRequired ? 1 : 0))
+            return luaL_error(lua, "invalid player action arguments");
+        bool clear = (skill || kind == ActionKind::UseItem) && lua_isnil(lua, 1);
+        if (toggle && lua_gettop(lua) == 1) {
+            if (!lua_isboolean(lua, 1)) return luaL_error(lua, "action toggle must be boolean");
+            clear = !lua_toboolean(lua, 1);
+        }
+        if (clear) {
+            auto& runtime = session.runtime;
+            const auto* owner = runtime.draft.actionSet[slot]
+                ? (runtime.draft.action[slot].kind == ActionKind::Stop ? nullptr : runtime.draft.actionOwner[slot])
+                : runtime.actionOwner[slot];
+            if (owner == &session) {
+                runtime.draft.actionSet[slot] = true;
+                runtime.draft.action[slot] = {};
+                runtime.draft.actionOwner[slot] = &session;
+            }
+            return Reply(lua, true);
+        }
         if (kind == ActionKind::Revive) {
             if (session.reviveRequested) return Reply(lua, true, "already_requested");
             const auto& state = session.runtime.adapter.Observe();
@@ -623,13 +670,6 @@ struct TickRuntime::Impl {
                 return Reply(lua, false, "character_unavailable");
             if (state.character.values[6] != 0) return Reply(lua, false, "already_alive");
             if (state.reviveRequestable == Fact::False) return Reply(lua, false, "revive_not_requestable");
-        }
-        if (skill && lua_isnil(lua, 1)) {
-            auto& target = session.runtime.draft;
-            target.actionSet = true;
-            target.action = {};
-            target.actionOwner = nullptr;
-            return Reply(lua, true);
         }
         lua_Integer id = 0;
         if (idRequired) {
@@ -640,12 +680,15 @@ struct TickRuntime::Impl {
         if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
             return Reply(lua, true, "already_requested");
         auto& runtime = session.runtime;
-        const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp || kind == ActionKind::Equip
-                               || kind == ActionKind::ReturnScroll;
-        if (exclusive
-            && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
-                || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
-                    && runtime.draft.actionOwner != &session)))
+        const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
+        const Action* existingTransaction = runtime.draft.actionSet[transaction]
+            ? &runtime.draft.action[transaction]
+            : (runtime.inputActive[transaction] ? &runtime.input[transaction] : nullptr);
+        const bool sameTransaction = existingTransaction && existingTransaction->kind == kind
+            && existingTransaction->sessionId == session.id && existingTransaction->skillId == static_cast<std::uint32_t>(id)
+            && existingTransaction->itemId == static_cast<std::uint32_t>(id);
+        if ((slot == transaction && !sameTransaction && runtime.TransactionBusy())
+            || (slot != transaction && existingTransaction && existingTransaction->kind != ActionKind::Stop))
             return Reply(lua, false, "input_busy");
         if (!runtime.adapter.Supports(kind) || (skill && !runtime.adapter.SupportsSkill()))
             return Reply(lua, false, "unsupported");
@@ -663,9 +706,9 @@ struct TickRuntime::Impl {
             requested.autoApCharacterId = state.character.id;
             requested.autoApSceneGeneration = state.sceneGeneration;
         }
-        runtime.draft.actionSet = true;
-        runtime.draft.action = requested;
-        runtime.draft.actionOwner = &session;
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = requested;
+        runtime.draft.actionOwner[slot] = &session;
         return Reply(lua, true);
     }
 
@@ -699,19 +742,17 @@ struct TickRuntime::Impl {
         if (destination > -1 || destination < -51)
             return luaL_error(lua, "equipment destination_slot must be between -51 and -1");
         auto& runtime = session.runtime;
-        if ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
-            || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
-                && runtime.draft.actionOwner != &session))
-            return Reply(lua, false, "input_busy");
+        if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
         if (!runtime.adapter.Supports(ActionKind::Equip)) return Reply(lua, false, "unsupported");
         Action requested;
         requested.kind = ActionKind::Equip;
         requested.sessionId = session.id;
         requested.equipmentReference.assign(reference, length);
         requested.equipmentDestination = static_cast<std::int32_t>(destination);
-        runtime.draft.actionSet = true;
-        runtime.draft.action = std::move(requested);
-        runtime.draft.actionOwner = &session;
+        const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = std::move(requested);
+        runtime.draft.actionOwner[slot] = &session;
         return Reply(lua, true);
     }
 
@@ -723,23 +764,39 @@ struct TickRuntime::Impl {
         target.movement = {};
         target.movementOwner = {{&session, &session}};
         target.forceMovementClear = true;
-        target.actionSet = true;
+        target.actionSet.fill(true);
         target.action = {};
-        target.actionOwner = nullptr;
+        target.actionOwner.fill(&session);
+        target.forceActionClear = true;
         return Reply(lua, true);
     }
 
     Value Player() const {
         const auto* active = adapter.ActiveAction();
-        const auto* desired = current != nullptr && draft.actionSet
-                                  ? (draft.action.kind == ActionKind::Stop ? nullptr : &draft.action)
-                                  : (inputActive ? &input : nullptr);
+        const Action* desired = nullptr;
+        std::size_t desiredIndex = 0, count = 0;
+        Value slots = Value::Object();
         Value keys = Value::Array();
         for (const auto& key : held) keys.Add(key);
-        if (inputActive && input.kind != ActionKind::Revive && input.kind != ActionKind::AutoAp
-            && input.kind != ActionKind::SkillUp && input.kind != ActionKind::Equip
-            && input.kind != ActionKind::ReturnScroll)
-            keys.Add(ActionName(input));
+        const char* names[] = {"attack", "jump", "item", "pickup", "transaction"};
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            const auto* intent = current != nullptr && draft.actionSet[i]
+                ? (draft.action[i].kind == ActionKind::Stop ? nullptr : &draft.action[i])
+                : (inputActive[i] ? &input[i] : nullptr);
+            auto entry = Value::Object({{"input_action", intent ? Value(ActionName(*intent)) : Value{}},
+                {"input_skill_id", Value{}}, {"input_item_id", Value{}},
+                {"session_id", intent ? Value(intent->sessionId) : Value{}},
+                {"feedback_session_id", !inputError[i].empty() ? Value(inputErrorOwner[i]) : result[i].sessionId.empty() ? Value{} : Value(result[i].sessionId)},
+                {"reason", inputError[i].empty() ? result[i].reason : inputError[i]},
+                {"effect", inputError[i].empty() ? result[i].effect : "unknown"},
+                {"dispatched", inputError[i].empty() ? Value(result[i].dispatched) : Value(false)}});
+            if (intent && intent->skillId) entry["input_skill_id"] = intent->skillId;
+            if (intent && intent->itemId) entry["input_item_id"] = intent->itemId;
+            slots[names[i]] = entry;
+            if (intent) { desired = intent; desiredIndex = i; ++count; }
+            if (inputActive[i] && i != static_cast<std::size_t>(ActionSlot::Transaction)) keys.Add(ActionName(input[i]));
+        }
+        if (count != 1) desired = nullptr;
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
         const bool nativeBusy = active != nullptr || idle == Fact::False;
         const Value busy = nativeBusy ? Value(true) : idle == Fact::True ? Value(false) : Value{};
@@ -753,9 +810,10 @@ struct TickRuntime::Impl {
                                                                     : "unknown"},
                                      {"busy", busy},
                                      {"held", keys},
-                                     {"reason", inputError.empty() ? result.reason : inputError},
-                                     {"effect", result.effect},
-                                     {"dispatched", result.dispatched}});
+                                     {"slots", slots},
+                                     {"reason", desired ? Value(inputError[desiredIndex].empty() ? result[desiredIndex].reason : inputError[desiredIndex]) : movementError.empty() ? Value{} : Value(movementError)},
+                                     {"effect", desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].effect) : Value("unknown")},
+                                     {"dispatched", desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].dispatched) : Value{}}});
         if (desired != nullptr && desired->skillId != 0) value["input_skill_id"] = desired->skillId;
         if (desired != nullptr && desired->itemId != 0) value["input_item_id"] = desired->itemId;
         if (active != nullptr && active->skillId != 0) value["skill_id"] = active->skillId;
@@ -1250,49 +1308,54 @@ struct TickRuntime::Impl {
         const auto wanted = WantedKeys();
         if (wanted == held) return;
         std::string error;
-        if (adapter.SetHeldKeys(wanted, error))
+        if (adapter.SetHeldKeys(wanted, error)) {
             held = wanted;
+            movementError.clear();
+        }
         else {
-            result.reason = error.empty() ? "native_input_rejected" : error;
-            result.effect = "unknown";
+            movementError = error.empty() ? "native_input_rejected" : error;
             // A native rejection is an action-level fact, not a Lua error.
         }
     }
 
-    void SetInput(const Action& requested, Session* owner) {
-        if (inputActive == (requested.kind != ActionKind::Stop) && SameAction(input, requested) && actionOwner == owner)
-            return;
-        auto* previousOwner = actionOwner;
+    void SetInput(std::size_t index, const Action& requested, Session* owner) {
+        const auto slot = static_cast<ActionSlot>(index);
+        if (inputActive[index] == (requested.kind != ActionKind::Stop) && SameAction(input[index], requested) && actionOwner[index] == owner) return;
+        auto* previousOwner = actionOwner[index];
         std::string error;
-        if (adapter.SetActionIntent(requested, error)) {
+        if (adapter.SetActionIntent(slot, requested, error)) {
             if (owner != nullptr && requested.kind == ActionKind::Revive) owner->reviveRequested = true;
             if (owner != nullptr && requested.kind == ActionKind::ReturnScroll) owner->returnScrollRequested = true;
-            input = requested;
-            inputActive = requested.kind != ActionKind::Stop;
-            actionOwner = inputActive ? owner : nullptr;
-            inputError.clear();
+            input[index] = requested;
+            inputActive[index] = requested.kind != ActionKind::Stop;
+            actionOwner[index] = inputActive[index] ? owner : nullptr;
+            inputError[index].clear();
+            inputErrorOwner[index].clear();
         } else {
-            // A rejected replacement must not leave an obsolete input held.
-            adapter.ReleaseAction();
-            input = {};
-            inputActive = false;
-            actionOwner = nullptr;
-            inputError = error.empty() ? "native_input_rejected" : error;
+            adapter.ReleaseAction(slot);
+            input[index] = {};
+            inputActive[index] = false;
+            actionOwner[index] = nullptr;
+            inputError[index] = error.empty() ? "native_input_rejected" : error;
+            inputErrorOwner[index] = requested.sessionId;
         }
-        if (previousOwner != nullptr) previousOwner->actionFence = !adapter.ActionIntentSettled();
-        result = adapter.Result();
+        if (previousOwner != nullptr) previousOwner->actionFence[index] = !adapter.ActionIntentSettled(slot);
+        result[index] = adapter.Result(slot);
     }
 
     void Poll() {
-        result = adapter.Result();
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const auto slot = static_cast<ActionSlot>(i);
+            result[i] = adapter.Result(slot);
+            if (adapter.ActionIntentSettled(slot)) for (auto& session : sessions) session->actionFence[i] = false;
+        }
         if (adapter.HeldKeysSettled() && held == WantedKeys())
             for (auto& session : sessions) session->directionFence = false;
-        if (adapter.ActionIntentSettled())
-            for (auto& session : sessions) session->actionFence = false;
         for (auto& session : sessions) {
             if (session->finalStatus.empty()) continue;
-            if (actionOwner == session.get() || movementOwner[0] == session.get() || movementOwner[1] == session.get() || session->directionFence
-                || session->actionFence)
+            if (std::find(actionOwner.begin(), actionOwner.end(), session.get()) != actionOwner.end()
+                || movementOwner[0] == session.get() || movementOwner[1] == session.get() || session->directionFence
+                || std::any_of(session->actionFence.begin(), session->actionFence.end(), [](bool value) { return value; }))
                 continue;
             session->status = session->finalStatus;
             session->finalStatus.clear();
@@ -1313,7 +1376,12 @@ struct TickRuntime::Impl {
             movement[i] = draft.movement[i];
             movementOwner[i] = movement[i].empty() ? nullptr : draft.movementOwner[i];
         }
-        if (draft.actionSet) SetInput(draft.action, draft.actionOwner);
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            if (!draft.actionSet[i]) continue;
+            if (draft.action[i].kind == ActionKind::Stop && !draft.forceActionClear
+                && actionOwner[i] != draft.actionOwner[i]) continue;
+            SetInput(i, draft.action[i], draft.actionOwner[i]);
+        }
         SyncHeld();
         draft = {};
     }
@@ -1327,14 +1395,15 @@ struct TickRuntime::Impl {
             movementOwner[i] = nullptr;
             session.directionFence = !held.empty() || !adapter.HeldKeysSettled();
         }
-        if (actionOwner == &session) SetInput({}, nullptr);
+        for (std::size_t i = 0; i < input.size(); ++i) if (actionOwner[i] == &session) SetInput(i, {}, nullptr);
         SyncHeld();
         Poll();
     }
 
     Value StatusValue(const Session& session) const {
-        const bool owned =
-            actionOwner == &session || movementOwner[0] == &session || movementOwner[1] == &session || session.directionFence || session.actionFence;
+        const bool owned = std::find(actionOwner.begin(), actionOwner.end(), &session) != actionOwner.end()
+            || movementOwner[0] == &session || movementOwner[1] == &session || session.directionFence
+            || std::any_of(session.actionFence.begin(), session.actionFence.end(), [](bool value) { return value; });
         auto logTail = Value::Array();
         for (const auto& line : session.logTail) logTail.Add(line);
         auto status =
@@ -1526,12 +1595,12 @@ void TickRuntime::Tick(bool sceneChanged) {
             runtime.movement[i].clear();
             runtime.movementOwner[i] = nullptr;
         }
-        runtime.SetInput({}, nullptr);
+        for (std::size_t i = 0; i < runtime.input.size(); ++i) runtime.SetInput(i, {}, nullptr);
         std::string error;
         if (runtime.adapter.SetHeldKeys({}, error))
             runtime.held.clear();
         else
-            runtime.result.reason = error;
+            runtime.movementError = error;
         runtime.RefreshScene(false);
     }
     runtime.draft = {};
