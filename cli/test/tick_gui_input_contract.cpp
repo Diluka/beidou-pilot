@@ -420,6 +420,7 @@ public:
                 return true;
             });
             input.result.skill = input.skill.Result();
+            input.result.reason = input.result.skill.reason;
             input.NativeStarted(request, input.IntentRevision(), before, nativeAction,
                                 input.result.skill.nativeResultKnown && input.result.skill.nativeResult != 0,
                                 input.result.skill.nativeResultKnown);
@@ -608,11 +609,22 @@ void RejectedAttackRecovery() {
         std::string error;
         const auto source = std::string("-- @tick.gear 4\nfunction main(c) if not c.state.sent then ")
                             + (useSkill ? "c.game.player.skill(1001004)" : "c.game.player.attack()")
-                            + "; c.state.sent=true end end";
+                            + "; c.state.sent=true end "
+                            + (useSkill ? "if c.tick.index == 100 then local s=c.game.player.status(); "
+                                          "assert(s.reason=='native_skill_rejected' and s.effect=='unknown' "
+                                          "and s.dispatched and s.input_skill_id==1001004) end " : "")
+                            + "end";
         Check(runtime.Start("recover", source, 1000, error), error.c_str());
         for (unsigned frame = 0; frame < 100; ++frame) native.Advance(runtime);
         Check((useSkill ? native.skillCalls : native.keyDowns) == 1,
               "unstarted native attack was replayed before real repeat delay");
+        if (useSkill) {
+            const auto status = runtime.CurrentStatus("recover");
+            const auto& player = Field(status, "player");
+            Check(Field(status, "status").Text() == "running" && Field(player, "reason").Text() == "native_skill_rejected"
+                      && Field(player, "effect").Text() == "unknown" && Field(player, "dispatched").Boolean(),
+                  "Lua and external player projections must report rejection without inventing an effect");
+        }
         const auto first = useSkill ? native.skillEntries.front().second : 1;
         native.skillAllowed = native.ordinaryAttackAllowed =
             true; // Native MP/admission recovers; Lua does not rewrite.
@@ -622,9 +634,16 @@ void RejectedAttackRecovery() {
         native.Advance(runtime);
         Check((useSkill ? native.skillCalls : native.keyDowns) == 2 && native.input.ActiveAction(),
               "persistent rejected input never recovered after native admission became legal");
-        if (useSkill)
+        if (useSkill) {
             Check(native.skillEntries.back().second == first + 250,
                   "skill retry did not enter the native boundary at its real first-repeat time");
+            native.Advance(runtime);
+            const auto status = runtime.CurrentStatus("recover");
+            const auto& player = Field(status, "player");
+            Check(Field(player, "reason").Text() == "native_skill_admitted"
+                      && Field(player, "effect").Text() == "unknown",
+                  "admission must be visible without claiming a game effect");
+        }
         runtime.CancelAll("cleanup");
         for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
     }
