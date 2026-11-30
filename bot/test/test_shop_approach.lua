@@ -4,14 +4,17 @@ local native_source = native_file:read("*a"); native_file:close()
 local lua_file = assert(io.open("bot/lib/npc_approach.lua"))
 local lua_source = lua_file:read("*a"); lua_file:close()
 local native_radius = assert(native_source:match("NativeMaximumOpenDistance%s*=%s*(%d+)"))
-assert(native_radius == lua_source:match("NATIVE_INTERACTION_DISTANCE%s*=%s*(%d+)"),
-    "Lua NPC readiness radius must match native admission")
+assert(native_radius == lua_source:match("quest%s*=%s*(%d+)"),
+    "quest NPC readiness radius must match native talk admission")
+assert(lua_source:match("shop%s*=%s*(%d+)") == "100",
+    "shop NPC readiness radius must match the host open fence")
 local saved = {
     move = package.loaded["lib.move"], target = package.loaded["lib.target"],
     terrain = package.loaded["lib.terrain"], world = package.loaded["lib.world"],
     npc_approach = package.loaded["lib.npc_approach"], open = io.open,
 }
 local calls, target_status, platform_result, character_on_ground = {}, "moving", 1, true
+local character_x, character_y = -85, 147
 package.loaded["lib.npc_approach"] = nil
 package.loaded["lib.move"] = {new=function(graph) return {graph=graph} end}
 package.loaded["lib.terrain"] = {
@@ -20,12 +23,13 @@ package.loaded["lib.terrain"] = {
 }
 package.loaded["lib.world"] = {observe=function(ctx)
     return {ready=true,map_id=100000101,scene_generation=3,now=ctx.tick.time,
-        character={x=10,y=20,on_ground=character_on_ground,movement={max_speed=100,max_jump_height=60}}}
+        character={x=character_x,y=character_y,on_ground=character_on_ground,
+            movement={max_speed=100,max_jump_height=60}}}
 end}
 package.loaded["lib.target"] = {step=function(ctx, world, nav, kind, name, ensure_mover)
     assert(ctx.state.bot and ctx.state.bot.target == "npc:1011000")
     calls[#calls+1] = {kind=kind,name=name,policy=nav.drop_policy,mover=ensure_mover()}
-    if target_status == "wait" then world.character.x = 140 end
+    if target_status == "wait" then world.character.x, world.character.y = -170, 98 end
     return target_status, target_status == "wait" and "landing_mismatch" or "arrived"
 end}
 local script = assert(io.open("bot/shop_approach.lua")); local source = script:read("*a"); script:close()
@@ -44,14 +48,14 @@ end
 local stops = 0
 local ctx = {state={},tick={time=0},scene={instance_id="scene-1",terrain={status="available",navigation={}}},
     game={player={stop=function() stops=stops+1 end},scene={npcs={
-        {object_id=1002,template_id=1011000,x=230,y=20},
+        {object_id=1002,template_id=1011000,x=-258,y=84},
     }}}}
-assert(tick(ctx) == nil)
+assert(tick(ctx) == nil, "184px must keep approaching toward the host 100px gate")
 assert(calls[1].kind == "npc" and calls[1].name == "1011000" and calls[1].policy == "conservative")
 target_status = "arrived"; ctx.tick.time = 1
-assert(tick(ctx) == "done" and stops == 1)
+assert(tick(ctx) == nil and stops == 0, "mover arrival outside 100px must not report done or stop")
 target_status = "wait"; ctx.state = {}; ctx.tick.time = 0
-assert(tick(ctx) == "done" and stops == 2, "same-platform safe distance must beat mover landing_mismatch")
+assert(tick(ctx) == "done" and stops == 1, "89px verified distance must complete and release movement")
 target_status, platform_result, character_on_ground = "moving", nil, false
 ctx.state = {
     bot={target="npc:1011000"}, graph={model={stand_height=20}}, mover={},
@@ -72,10 +76,12 @@ local quest_script = assert(io.open("bot/quest_approach.lua")); local quest_sour
 assert(quest_source:find("%-%- @tick%.budget_ms 250", 1, false), "quest approach needs bounded terrain-build tick budget")
 local quest_tick = assert(load(quest_source .. "\nreturn main"))()
 target_path = "/work/bot/quest_target.conf"
+character_x, character_y = -85, 147
 ctx.state = {}; ctx.tick.time = 0
-assert(quest_tick(ctx) == "done", "quest approach must share the verified conservative NPC navigator")
+assert(quest_tick(ctx) == "done", "quest native talk must retain its verified 200px interaction contract")
 -- The Lua result is only readiness: the native interaction still validates identity and range.
 target_status = "moving"
+character_x, character_y = 10, 20
 local npc = ctx.game.scene.npcs[1]
 for _, position in ipairs({{53,170},{-110,180},{210,20}}) do
     npc.x,npc.y = position[1],position[2]
