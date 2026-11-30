@@ -260,6 +260,8 @@ class BridgeSnapshot(TypedDict):
     scripts: NotRequired[list[BridgeScript]]
     skill_up_records: NotRequired[list[SkillUpRecord]]
     monsters: NotRequired[list[BridgeMonster] | None]
+    monsters_complete: NotRequired[bool | None]
+    drops_complete: NotRequired[bool | None]
     capabilities: NotRequired[dict[str, bool] | None]
     facing: NotRequired[Literal["Left", "Right"] | None]
     dead: NotRequired[bool | None]
