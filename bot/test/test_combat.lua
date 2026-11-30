@@ -110,7 +110,7 @@ ctx.tick.time = 1
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(status == "running" and reason == "facing" and calls[#calls] == "move_right")
 ctx.tick.time = 1.1
-world.config = {attack_skill_id = 123}
+world.config = {attack_mode = "skill", attack_skill_id = 123, min_range = 0}
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(status == "running" and reason == "attacking" and calls[#calls - 1] == "move_nil"
     and calls[#calls] == "skill_123", "face for one tick, then keep the configured skill input")
@@ -502,6 +502,39 @@ for _, busy in ipairs({"attacking", "action_idle"}) do
             "attack animation must not submit directional movement or another attack")
     end
 end
+
+local function rejected_action(config, action, expected_reason)
+    world = make_world()
+    world.map_id = world.map_id + action
+    world.owner = {present = false}
+    world.config = config
+    world.character.x, world.character.platform, world.character.mp = 0, 1, 20
+    target = entity(480 + action, config.attack_mode == "melee" and 40 or 100, 1)
+    world.mobs = {target}
+    ctx, path_mover = player_context(), mover()
+    if action == 1 then
+        test_player.attack = function() calls[#calls + 1] = "attack_rejected"; return false, "slot_busy" end
+    else
+        test_player.skill = function(skill_id)
+            calls[#calls + 1] = skill_id == nil and "skill_nil" or "skill_rejected"
+            if skill_id ~= nil then return false, "cooldown" end
+            return true
+        end
+    end
+    status, reason = combat.step(ctx, world, target, path_mover)
+    if status == "running" and reason == "facing" then
+        ctx.tick.time = 0.1
+        status, reason = combat.step(ctx, world, target, path_mover)
+    end
+    assert(status == "failed" and reason == expected_reason,
+        "native attack and skill rejections must propagate as combat_action_* failures")
+end
+
+rejected_action({attack_mode = "ranged"}, 1, "combat_action_slot_busy")
+rejected_action({attack_mode = "melee", attack_skill_id = 123, skill_mp_cost = 10}, 1,
+    "combat_action_slot_busy")
+rejected_action({attack_mode = "skill", attack_skill_id = 123, skill_mp_cost = 10}, 2,
+    "combat_action_cooldown")
 
 world = make_world()
 world.owner = {present = false}

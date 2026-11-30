@@ -27,7 +27,11 @@ class CatalogResourceContract(unittest.TestCase):
     def _write_resources(self) -> None:
         write_img(
             self.data / "String/Map.img",
-            {"50000": {"mapName": "蜗牛树林", "streetName": "彩虹岛"}},
+            {
+                "60000": {"mapName": "南部草丛", "streetName": "彩虹岛"},
+                "50000": {"mapName": "蜗牛树林", "streetName": "彩虹岛"},
+                "40000": {"mapName": "小蘑菇森林", "streetName": "彩虹岛"},
+            },
         )
         write_img(self.data / "String/Mob.img", {"100100": {"name": "绿蜗牛"}})
         write_img(self.data / "String/Npc.img", {"2003": {"name": "罗宾"}})
@@ -54,6 +58,27 @@ class CatalogResourceContract(unittest.TestCase):
                     "0": {"type": "n", "id": "2003", "x": 167, "y": 335},
                     "1": {"type": "m", "id": "100100", "x": 500, "y": -25},
                 },
+            },
+        )
+        write_img(
+            self.data / "Map002/Map/Map0/000040000.img",
+            {
+                "life": {
+                    "0": {"type": "n", "id": "2003", "x": 100, "y": 200},
+                    "1": {"type": "n", "id": "2003", "x": 300, "y": 200},
+                    "2": {"type": "m", "id": "100100", "x": 500, "y": 200},
+                },
+            },
+        )
+        write_img(
+            self.data / "Map002/Map/Map0/000060000.img",
+            {"life": {"0": {"type": "m", "id": "100100", "x": 500, "y": 200}}},
+        )
+        write_img(
+            self.data / "Map/Map/Map0/000070000.img",
+            {
+                "info": {"returnMap": 50000},
+                "life": {"0": {"type": "n", "id": "2010", "x": 20, "y": 30}},
             },
         )
         write_img(
@@ -183,6 +208,24 @@ class CatalogResourceContract(unittest.TestCase):
                 self.assertIsNone(result["resource_version"])
                 self.assertIsNone(result["resource_manifest"])
         self.assertEqual(str(self.data / "Map002/Map/Map0/000050000.img"), map_data["geometry_source"])
+
+    def test_life_map_indexes_are_cached_unique_and_sorted(self) -> None:
+        catalog = Catalog(self.root)
+
+        cached_before = catalog._tree.cache_info().currsize
+        npc_maps = catalog.maps_with_npc(2003)
+        monster_maps = catalog.maps_with_monster(100100)
+
+        self.assertEqual(cached_before, catalog._tree.cache_info().currsize)
+        self.assertEqual((40000, 50000), npc_maps)
+        self.assertEqual((40000, 50000, 60000), monster_maps)
+        self.assertEqual((70000,), catalog.maps_with_npc(2010))
+        self.assertEqual((), catalog.maps_with_npc(9999999))
+        self.assertEqual((), catalog.maps_with_monster(9999999))
+        self.assertIs(npc_maps, catalog.maps_with_npc(2003))
+        self.assertIs(monster_maps, catalog.maps_with_monster(100100))
+        self.assertEqual(50000, catalog.map(70000)["info"]["returnMap"])
+        self.assertEqual(str(self.data / "Map/Map/Map0/000070000.img"), catalog.map(70000)["geometry_source"])
 
     def test_absent_entries_and_unresolved_links_remain_unknown(self) -> None:
         catalog = Catalog(self.root)
