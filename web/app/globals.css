@@ -43,8 +43,11 @@ button:disabled {
   opacity: 0.42;
 }
 
-input {
+input,
+.quest-picker select {
+  font: inherit;
   width: 100%;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   outline: none;
@@ -54,7 +57,20 @@ input {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-input:focus {
+.quest-picker {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.quest-picker button {
+  white-space: nowrap;
+}
+
+input:focus,
+.quest-picker select:focus {
   border-color: var(--accent-dark);
   box-shadow: 0 0 0 3px rgb(216 255 62 / 9%);
 }

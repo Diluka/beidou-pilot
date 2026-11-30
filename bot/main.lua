@@ -185,6 +185,7 @@ local function main(context)
             memory.revive_pending = nil
             command._ok = finished
             command._reason = not finished and reason or nil
+            command._revive_finished = command.kind == "revive"
             table.insert(commands, 1, command)
             io_module.event(context, "revive", {id = command.id, reason = reason})
         end
@@ -200,7 +201,28 @@ local function main(context)
     for _, command in ipairs(commands) do
         local previous_mode, previous_target = bot.mode, bot.target
         local deferred
-        if command._ok and bot.mode == "dead"
+        if command._ok and (command.kind == "revive" or command.kind == "supply") then
+            if command.session_id and command.session_id ~= tostring(context.tick.script_id) then
+                command._ok, command._reason = false, "session_mismatch"
+            elseif command.character_id and command.character_id ~= tostring(character.id) then
+                command._ok, command._reason = false, "character_changed"
+            end
+        end
+        if command._ok and command.kind == "revive" and not command._revive_finished then
+            if memory.revive_pending then
+                command._ok, command._reason = false, "revive_busy"
+            elseif not world.ready or character.hp == nil or not character.id then
+                command._ok, command._reason = false, "character_unavailable"
+            elseif character.hp > 0 then
+                command._ok, command._reason = false, "character_alive"
+            elseif character.hp ~= 0 then
+                command._ok, command._reason = false, "character_unavailable"
+            else
+                memory.revive_pending = {command = command, character_id = character.id, started_at = now}
+                bot.resident = {module = "recovery", status = "claiming", reason = "reviving"}
+                deferred = true
+            end
+        elseif command._ok and not command._revive_finished and bot.mode == "dead"
             and command.kind ~= "status" and command.kind ~= "stop" and command.kind ~= "stay" then
             if command.kind == "follow" and (not command.target or command.target == "") then
                 command._ok, command._reason = false, "target_required"
@@ -216,7 +238,7 @@ local function main(context)
             end
         end
         if not deferred then
-            if command._ok then
+            if command._ok and command.kind ~= "revive" then
                 command._ok, command._reason = state_module.apply(bot, command)
                 if previous_mode == "dead" then bot.mode = "dead" end
             end

@@ -66,6 +66,12 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${BEIDOU_CHAT_CONFIG_DIR:?需要宿主全局聊天指令配置目录}
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${BEIDOU_CACHE_DIR_HOST:?需要宿主缓存目录}
         target: /cache
         bind:

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Native whisper location reply.
 //
@@ -10,6 +10,7 @@
 // client's dispatch order.
 #include "stdafx.h"
 #include "NativeChatReply.h"
+#include "ChatShortcuts.h"
 #include "FollowFindProtocol.h"
 #include "AgentBridge.h"
 #include "NativeChatQueue.h"
@@ -706,7 +707,8 @@ void PollSupplyReply() {
 
 // Writes one bot mailbox command into the first free slot. Content is UTF-8 so
 // the Lua bot can match the target name against observed players.
-bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8, const std::string& commandId = {}) {
+bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8, const std::string& commandId = {},
+                     const std::string& sessionId = {}) {
     const std::uint64_t created = NowMilliseconds();
     const std::string id = commandId.empty() ? UniquePublicationId("chat", created) : commandId;
     for (int slot = 1; slot <= 8; ++slot) {
@@ -716,8 +718,11 @@ bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8, con
         if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes)
             || GetFileAttributesExA((base + ".processing").c_str(), GetFileExInfoStandard, &attributes))
             continue;
-        std::string content = "id=" + id + "\nkind=" + kind + "\nttl=0\nsource=host\n";
+        std::string content =
+            "id=" + id + "\nkind=" + kind + "\nttl=" + (kind == "revive" ? "15" : "0") + "\nsource=host\n";
+        if (kind == "revive") content += "created_ms=" + std::to_string(created) + "\n";
         if (!targetUtf8.empty() && (kind == "follow" || kind == "travel")) content += "target=" + targetUtf8 + "\n";
+        if (kind == "revive") content += "session_id=" + QuestField(sessionId) + "\n";
         const std::string temporary = path + "." + id + ".tmp";
         HANDLE file =
             CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -731,6 +736,33 @@ bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8, con
         if (!complete) return false;
     }
     return false;
+}
+
+struct PendingReviveReply {
+    std::string id, sender, message;
+    std::uint64_t started = 0, nextPoll = 0;
+};
+
+PendingReviveReply pendingRevive;
+
+void PollReviveReply() {
+    if (pendingRevive.id.empty()) return;
+    const auto now = NowMilliseconds();
+    if (pendingRevive.message.empty() && now >= pendingRevive.nextPoll) {
+        pendingRevive.nextPoll = now + 500;
+        const std::string base = "Z:\\work\\bot\\queue\\";
+        const std::string done = ReadFileText(base + "done\\" + pendingRevive.id);
+        const std::string rejected = ReadFileText(base + "rejected\\" + pendingRevive.id);
+        if (done == "ok\n")
+            pendingRevive.message = "复活成功";
+        else if (rejected.rfind("rejected=", 0) == 0) {
+            std::string reason = rejected.substr(9);
+            while (!reason.empty() && (reason.back() == '\n' || reason.back() == '\r')) reason.pop_back();
+            pendingRevive.message = "复活未完成：" + reason;
+        } else if (now - pendingRevive.started >= 20000)
+            pendingRevive.message = "复活结果未知，请先观察角色状态";
+    }
+    if (!pendingRevive.message.empty() && SendWhisper(pendingRevive.sender, pendingRevive.message)) pendingRevive = {};
 }
 
 const MapleControl::Value* Member(const MapleControl::Value& object, const char* key) {
@@ -850,14 +882,59 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         ++argumentBegin;
     argument = argument.substr(argumentBegin);
     while (!argument.empty() && (argument.back() == ' ' || argument.back() == '\t')) argument.pop_back();
-    std::string lowered = verb;
-    for (char& character : lowered)
-        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+    const std::string shortcutPath = "Z:\\config\\chat-shortcuts.conf";
+    WIN32_FILE_ATTRIBUTE_DATA shortcutAttributes{};
+    std::string shortcutConfig;
+    bool configReadable = true;
+    if (GetFileAttributesExA(shortcutPath.c_str(), GetFileExInfoStandard, &shortcutAttributes)) {
+        configReadable = !(shortcutAttributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                         && shortcutAttributes.nFileSizeHigh == 0 && shortcutAttributes.nFileSizeLow <= 8192;
+        if (configReadable) {
+            shortcutConfig = ReadFileText(shortcutPath);
+            configReadable = shortcutConfig.size() == shortcutAttributes.nFileSizeLow;
+        }
+    } else {
+        const auto error = GetLastError();
+        configReadable = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    std::string action;
+    const auto verbUtf8 = GbkToUtf8(verb);
+    const bool configValid = configReadable && ChatShortcuts::Resolve(shortcutConfig, verbUtf8, action);
+    static bool reportedInvalidConfig = false;
+    if (!configValid) {
+        if (!reportedInvalidConfig) AppendLog(Timestamp() + " invalid global chat-shortcuts.conf; using defaults");
+        ChatShortcuts::Resolve({}, verbUtf8, action);
+    }
+    reportedInvalidConfig = !configValid;
     const auto reply = [&](const std::string& gbkText) {
         if (!gbkText.empty()) SendWhisper(sender, gbkText);
     };
     const std::uint32_t mapId = AgentBridge::CurrentMapId();
-    if (verb == "位置" || lowered == "where") {
+    if (action == "revive") {
+        if (!argument.empty()) {
+            reply("用法：#复活");
+            return true;
+        }
+        if (!pendingRevive.id.empty()) {
+            reply("正在处理复活请求");
+            return true;
+        }
+        const std::string session = ReadBotStateText("session_id");
+        if (session.empty()) {
+            reply("机器人会话不可用");
+            return true;
+        }
+        const auto now = NowMilliseconds();
+        const std::string id = UniquePublicationId("revive", now);
+        if (!WriteBotCommand("revive", {}, id, session)) {
+            reply("复活请求队列不可用");
+            return true;
+        }
+        pendingRevive = {id, sender, {}, now, now};
+        reply("复活请求已受理");
+        return true;
+    }
+    if (action == "where") {
         std::string line = "我在" + Utf8ToGbk(MapDescription(mapId));
         if (!summonRouteMaps.empty() && !summonCallerGbk.empty()) {
             const auto found = std::find(summonRouteMaps.begin(), summonRouteMaps.end(), mapId);
@@ -870,7 +947,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": where");
         return true;
     }
-    if (verb == "状态" || lowered == "status" || lowered == "state") {
+    if (action == "status") {
         // 状态分多条回复：单条悄悄话有长度上限，队列会自动按间隔发送。
         const std::string mode = ReadBotStateText("mode");
         const auto stats = AgentBridge::CurrentCharacterStats();
@@ -935,7 +1012,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": status");
         return true;
     }
-    if (verb == "帮助" || lowered == "help") {
+    if (action == "help") {
         // The server rejects whispers over 127 characters, so one line cannot
         // carry every command with its usage; the shared queue paces the parts.
         reply("指令：#位置 #状态 #技能 #任务 #帮助");
@@ -945,7 +1022,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": help");
         return true;
     }
-    if (verb == "任务" || lowered == "task" || lowered == "quest") {
+    if (action == "quest") {
         std::string selector;
         if (!argument.empty()) {
             selector = GbkToUtf8(argument);
@@ -963,7 +1040,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": quest " + selector);
         return true;
     }
-    if (verb == "技能" || lowered == "skill" || lowered == "skills") {
+    if (action == "skills") {
         const auto stats = AgentBridge::CurrentCharacterStats();
 
         struct LearnedSkill {
@@ -1033,7 +1110,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         return true;
     }
 
-    if (verb == "补给" || lowered == "supply" || lowered == "restock") {
+    if (action == "supply") {
         std::string requestId, requestPath;
         if (!WriteSupplyRequest(senderUtf8, requestId, requestPath)) {
             reply("补给请求槽已满或身份不可用，稍后重试");
@@ -1049,7 +1126,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         return true;
     }
 
-    if (verb == "频道" || lowered == "channel") {
+    if (action == "channel") {
         const auto channel = static_cast<std::uint32_t>(std::strtoul(argument.c_str(), nullptr, 10));
         if (channel == 0) {
             reply("用法：#频道 数字（从 1 开始）");
@@ -1075,7 +1152,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         return true;
     }
 
-    if (verb == "过来" || lowered == "come" || lowered == "summon") {
+    if (action == "summon") {
         if (summonPending) {
             reply("正在处理上一个召唤请求");
             return true;
@@ -1105,13 +1182,13 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     }
     const char* kind = nullptr;
     std::string label;
-    if (verb == "跟随" || lowered == "follow" || lowered == "come") {
+    if (action == "follow") {
         kind = "follow";
         label = "跟随";
-    } else if (verb == "打猎" || lowered == "hunt") {
+    } else if (action == "hunt") {
         kind = "hunt";
         label = "打猎";
-    } else if (verb == "停止" || lowered == "stop" || verb == "停下" || lowered == "stay") {
+    } else if (action == "stop") {
         // 停下 and stay are kept as compatible aliases; both mean stop and wait.
         kind = "stop";
         label = "停止";
@@ -1380,6 +1457,7 @@ void PollFollowRequest() {
 }
 
 void Tick() {
+    PollReviveReply();
     PollQuestReply();
     ReportSummonOutcome();
     PollSupplyReply();

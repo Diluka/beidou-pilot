@@ -170,6 +170,14 @@ def parser() -> Parser:
     q.add_argument("--timeout", type=float, default=90)
     command("close", "提示通过宿主工作台生命周期入口关闭本容器")
     command("stop", "显式释放当前客户端遗留控制")
+    q = command("quick", "网页快捷操作", allow_abbrev=False)
+    actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
+    for name in ("quests", "quest", "supply", "revive"):
+        action = actions.add_parser(name, parents=[common], allow_abbrev=False)
+        if name == "quest":
+            action.add_argument("quest_id", type=int)
+        action.add_argument("--instance-id", required=True)
+        action.add_argument("--character-id", type=int, required=True)
     command("revive", "提交一次正常复活请求并核对同角色恢复；存活时跳过")
     q = command("skill-up", "逐点分配技能点并核对结果", allow_abbrev=False)
     q.add_argument("skill_id", type=int)
@@ -398,6 +406,8 @@ def status(backend: Backend) -> JsonObject:
         state = backend.read("observe")
         result.update(
             character=state["character"],
+            instance_id=state["instance_id"],
+            native_values_valid=state["native_values_valid"],
             position=state["position"],
             map_id=state["map_id"],
             advancement=advancement(cast(JsonObject, state["character"])),
@@ -420,6 +430,22 @@ def resolve_item(backend: Backend, selector: str) -> int:
 
 def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     cmd = args.command
+    if cmd == "quick" and args.quick_action == "quests":
+        from .quick_actions import quick_quests
+
+        return quick_quests(backend, args.instance_id, args.character_id)
+    if cmd == "quick" and args.quick_action == "quest":
+        from .quick_actions import quick_quest
+
+        return quick_quest(backend, args.instance_id, args.character_id, args.quest_id)
+    if cmd == "quick" and args.quick_action == "supply":
+        from .quick_supply import quick_supply
+
+        return quick_supply(backend, args.instance_id, args.character_id)
+    if cmd == "quick" and args.quick_action == "revive":
+        from .quick_revive import quick_revive
+
+        return quick_revive(backend, args.instance_id, args.character_id)
     if cmd in {"login", "character"}:
         from .first_character import execute
 

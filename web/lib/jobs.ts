@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { repositoryRoot, signalProcessGroup } from "./processes";
 import type { ProcessStep } from "./workbenches";
+import { quickJobReceipt } from "./quick-actions";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 
@@ -13,6 +14,7 @@ export interface JobSnapshot {
   status: JobStatus;
   output: string;
   exitCode: number | null;
+  resultMessage?: string;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -58,8 +60,12 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
       killTimeout.unref();
     }, step.timeoutMs);
 
-    child.stdout.on("data", (chunk: Buffer) => append(job, chunk.toString("utf8")));
-    child.stderr.on("data", (chunk: Buffer) => append(job, chunk.toString("utf8")));
+    let receiptText = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      append(job, text);
+      if (step.quickReceipt) receiptText = (receiptText + text).slice(-maximumJobOutput);
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => append(job, text));
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
@@ -74,8 +80,23 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
       if (killTimeout) clearTimeout(killTimeout);
       if (timedOut) {
         append(job, `\n命令等待超过 ${step.timeoutMs}ms，已请求停止。\n`);
+        if (step.quickReceipt) job.resultMessage = "未确认游戏结果，请先核对角色状态，不要直接重发。";
         resolve(124);
         return;
+      }
+      if (step.quickReceipt) {
+        let receipt = null;
+        try {
+          receipt = quickJobReceipt(JSON.parse(receiptText));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+        job.resultMessage = receipt && (code === 0 || !receipt.confirmed)
+          ? receipt.message : "未收到可确认的操作结果，请检查完整输出和角色状态。";
+        if (code === 0 && !receipt?.confirmed) {
+          resolve(1);
+          return;
+        }
       }
       resolve(code ?? (signal ? 128 : 1));
     });

@@ -50,6 +50,18 @@ nodes:
       - kind: file
         value: web/lib/jobs.ts
         description: 服务端作业队列、输出和每工作台并发边界。
+  - id: web-console.quick-actions
+    kind: scenario
+    name: 给当前角色补给、复活或执行任务
+    summary: 操作者在当前运行角色上执行快捷操作，或先读取当前角色的任务选项；控制台区分受理和实际结果，并在工作台或运行实例切换时清除旧列表和选择。
+    aliases: [快捷指令, 游戏补给, 手动复活, 任务选框]
+    anchors:
+      - kind: file
+        value: web/app/quest-picker.tsx
+        description: 展示当前角色的任务、分组与显式执行入口。
+      - kind: file
+        value: web/lib/workbenches.ts
+        description: 通过固定宿主入口查询列表并启动对应作业。
   - id: web-console.build-proxy
     kind: data
     name: 可选构建代理配置
@@ -84,7 +96,31 @@ relations:
   - {from: web-console.access-boundary, type: part_of, to: web-console, summary: 所有控制操作受统一认证和同源边界约束。}
   - {from: web-console.login, type: writes, to: web-console.session, summary: 登录创建会话，退出或令牌轮换删除会话。}
   - {from: web-console.login, type: constrained_by, to: web-console.access-boundary, summary: 浏览器只凭随机 cookie 进入管理界面。}
+  - {from: web-console.quick-actions, type: part_of, to: web-console, summary: 当前角色的快捷操作沿用工作台认证和作业回执。}
 flows:
+  - id: web-console.quick-actions.flow
+    name: 对当前角色使用快捷操作
+    summary: 只读选择任务或直接点击补给和复活，确认运行实例后使用游戏内编排并显示其实际结果。
+    scenario: web-console.quick-actions
+    startsAt: select-role
+    steps:
+      - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧任务列表和选中项。}
+      - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；补给和复活直接创建对应作业。}
+      - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、静态条件符合、条件未知与查询失败。}
+      - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
+      - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
+      - {id: request, kind: action, name: 核对实例后交给既有编排, summary: 补给沿用安全撤退；确认死亡才能手动复活；执行只接受当前实例的任务。}
+      - {id: result, kind: action, name: 显示受理与实际结果, summary: 未确认不显示成功，失败或未知不自动重放。}
+    transitions:
+      - {from: select-role, to: choose-action}
+      - {from: choose-action, to: list-quests, when: 打开或刷新任务}
+      - {from: list-quests, to: list-result}
+      - {from: list-result, to: choose-quest, when: 查询成功且有可选任务}
+      - {from: list-result, to: choose-action, when: 列表为空或查询失败}
+      - {from: choose-quest, to: request}
+      - {from: choose-action, to: request, when: 点击补给或确认死亡后点击复活}
+      - {from: request, to: result}
+      - {from: result, to: select-role}
   - id: web-console.jobs.flow
     name: 发起构建并在工作台间切换查看
     summary: 构建请求按协议匹配代理或直连，控制台依次轮询所有进行中的作业，并只展示当前工作台对应的命令与输出。

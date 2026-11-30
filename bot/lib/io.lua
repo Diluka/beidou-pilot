@@ -114,7 +114,7 @@ local function parse_command(path)
     file:close()
 
     for key in pairs(fields) do
-        if key ~= "id" and key ~= "kind" and key ~= "target" and key ~= "ttl" and key ~= "source" and key ~= "created_ms" then
+        if key ~= "id" and key ~= "kind" and key ~= "target" and key ~= "ttl" and key ~= "source" and key ~= "created_ms" and key ~= "session_id" and key ~= "character_id" then
             return fields, "unknown_field"
         end
     end
@@ -122,8 +122,11 @@ local function parse_command(path)
     if not fields.kind then return fields, "missing_kind" end
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop" and fields.kind ~= "travel"
-        and fields.kind ~= "supply" then
+        and fields.kind ~= "supply" and fields.kind ~= "revive" then
         return fields, "unknown_kind"
+    end
+    if fields.kind ~= "revive" and fields.kind ~= "supply" and (fields.session_id or fields.character_id) then
+        return fields, "unknown_field"
     end
     local ttl = fields.ttl and tonumber(fields.ttl)
     if ttl == nil or ttl ~= ttl or ttl < 0 or ttl == math.huge or ttl == -math.huge then
