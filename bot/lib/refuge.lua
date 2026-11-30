@@ -76,6 +76,7 @@ function M.find(ctx, world, graph, options)
     if #monsters == 0 then return nil, "not_wild" end
 
     local failed = options.failed or {}
+    local preferred = options.preferred
     local best
     if not unlocated then
         local adjacency, reachable, queue = {}, {}, {}
@@ -104,6 +105,15 @@ function M.find(ctx, world, graph, options)
                 end
             end
         end
+        if
+            preferred
+            and preferred.kind == "platform"
+            and graph.platforms[preferred.platform]
+            and not reachable[preferred.platform]
+            and not failed["platform:" .. tostring(preferred.platform)]
+        then
+            return preferred
+        end
         local targets, target_data = {}, {}
         for index, platform in ipairs(graph.platforms) do
             local key = "platform:" .. tostring(index)
@@ -129,7 +139,7 @@ function M.find(ctx, world, graph, options)
             end
         end
     end
-    if best then return best end
+    if best and (not preferred or preferred.kind ~= "rope") then return best end
     if options.allow_rope == false then return nil, unlocated and "monster_unlocated" or "no_safe_platform" end
 
     local clearance = tonumber(options.rope_clearance) or math.min(60, graph.model.stand_height)
@@ -180,6 +190,8 @@ function M.find(ctx, world, graph, options)
             end
         end
     end
+    if preferred and preferred.kind == "rope" and rope_candidates[preferred.rope] then return preferred end
+    if best then return best end
     if #rope_targets > 0 then
         local path, _, selected = terrain.plan(graph, character.platform, nil, {
             blocked = options.blocked or {},
@@ -190,10 +202,9 @@ function M.find(ctx, world, graph, options)
         local target = selected and rope_candidates[selected]
         if path and #path > 0 and target then
             target.kind, target.path = "rope", path
-            best = target
+            return target
         end
     end
-    if best then return best end
     return nil, unlocated and "monster_unlocated" or "no_refuge"
 end
 

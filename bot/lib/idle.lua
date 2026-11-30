@@ -188,16 +188,17 @@ function M.step(ctx, world, graph, ensure_mover)
         else
             if character.on_ground == true and character.platform ~= nil and now >= guard.next_scan then
                 refreshed = true
+                local displaced = guard.target.from_platform ~= nil
+                    and character.platform ~= guard.target.from_platform
+                    and character.platform ~= guard.target.platform
                 refreshed_target, refreshed_reason = refuge.find(ctx, world, graph, {
                     allow_rope = true,
                     blocked = state.blocked or {},
                     failed = guard.failed,
                     rope_clearance = tonumber(config.idle_rope_clearance),
+                    preferred = not displaced and guard.target or nil,
                 })
                 guard.next_scan = now + 1
-                local displaced = guard.target.from_platform ~= nil
-                    and character.platform ~= guard.target.from_platform
-                    and character.platform ~= guard.target.platform
                 if displaced or refuge_key(refreshed_target) ~= refuge_key(guard.target) then
                     move.stop(mover)
                     io_module.event(ctx, "idle/recover", {
