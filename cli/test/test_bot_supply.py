@@ -1777,6 +1777,183 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("level", "".join(str(call.args[0]) for call in printed.call_args_list))
 
+    def test_cleanup_preview_respects_actual_equipment_and_protection(self) -> None:
+        weak = equipment_item(1, 1452000, "1" * 32, "weak", attack=10)
+        equal = equipment_item(2, 1452000, "2" * 32, "equal", attack=13)
+        better = equipment_item(3, 1452000, "3" * 32, "better", attack=15)
+        unknown = equipment_item(4, 1452000, "4" * 32, "unknown", attack=9)
+        unknown["equipment"].pop("weapon_defense")
+        current = equipment_item(-11, 1452001, "f" * 32, "equipped", attack=13)
+        scrolled = equipment_item(5, 1452000, "5" * 32, "scrolled", attack=10)
+        scrolled["equipment"]["upgrade_count"] = 1
+        future = equipment_item(6, 1452002, "6" * 32, "future", attack=10)
+        future["equipment"]["requirements"]["level"] = 35
+        junk = [
+            {"item_id": item, "slot": slot, "inventory_type": item // 1_000_000, "quantity": 2}
+            for slot, item in enumerate((4000999, 4000008, 4030001, 4000998, 2000000, 2060000, 2021234, 4000888), 1)
+        ]
+        facts = {
+            1452000: {**catalog_weapon(1452000), "info": {"price": 8}, "unavailable": []},
+            1452002: {**catalog_weapon(1452002), "info": {"price": 8}, "unavailable": []},
+            4000999: {"id": 4000999, "info": {"price": 5}, "unavailable": []},
+            4000998: {"id": 4000998, "info": {"price": 5, "quest": 1}, "unavailable": []},
+            2000000: {"id": 2000000, "info": {"price": 5}, "spec": {"hp": 50}, "unavailable": []},
+            2021234: {"id": 2021234, "info": {"price": 5}, "spec": {"pad": 5}, "unavailable": []},
+        }
+        facts[1452000]["equipment"]["requirements"] = weak["equipment"]["requirements"]
+        facts[1452002]["equipment"]["requirements"] = future["equipment"]["requirements"]
+        inventory = {"items": [weak, equal, better, unknown, scrolled, future, *junk], "equipped": [current]}
+        policy = bot_supply.CleanupPolicy.parse(
+            {
+                "item_ids": [
+                    1452000,
+                    1452001,
+                    1452002,
+                    *(i for i in (4000999, 4000008, 4030001, 4000998, 2000000, 2060000, 2021234)),
+                ]
+            }
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(bot_supply, "bot_directory", side_effect=lambda *_: Path(directory)),
+            patch.object(bot_supply, "read_inventory", return_value=inventory),
+            patch.object(
+                bot_supply,
+                "read_character",
+                return_value={
+                    "job": 300,
+                    "level": 30,
+                    **dict.fromkeys(("strength", "dexterity", "intelligence", "luck"), 10),
+                },
+            ),
+            patch.object(bot_supply, "cli_json", side_effect=lambda *args: facts[int(args[-1])]),
+            patch.object(bot_supply, "read_shop") as shop,
+            patch.object(bot_supply, "sell") as sold,
+        ):
+            preview = bot_supply.cleanup_inventory("dev/test", policy, True)
+            self.assertEqual([], list(Path(directory).iterdir()))
+        self.assertEqual(
+            [(1452000, 1), (4000999, 1), (2021234, 7)], [(c["item_id"], c["slot"]) for c in preview["candidates"]]
+        )
+        self.assertEqual("f" * 32, preview["candidates"][0]["dominator_fingerprint"])
+        self.assertEqual(10, len(preview["kept"]))
+        shop.assert_not_called()
+        sold.assert_not_called()
+
+    def test_cleanup_records_slot_release_and_blocks_unknown_without_replay(self) -> None:
+        items = [{"item_id": 4000999, "slot": slot, "inventory_type": 4, "quantity": 2} for slot in (1, 2, 3)]
+        receipt = {
+            "completed": True,
+            "trade_result": True,
+            "inventory_slot": 1,
+            "item_id": 4000999,
+            "slot_quantity_before": 2,
+            "slot_quantity_after": 0,
+            "mesos_before": 50,
+            "mesos_after": 60,
+        }
+        policy = bot_supply.CleanupPolicy.parse({"item_ids": [4000999], "max_count": 4, "max_proceeds": 20})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(bot_supply, "bot_directory", side_effect=lambda *_: Path(directory)),
+            patch.object(bot_supply, "read_inventory", return_value={"items": items, "equipped": []}),
+            patch.object(bot_supply, "cli_json", return_value={"id": 4000999, "info": {"price": 5}, "unavailable": []}),
+            patch.object(bot_supply, "read_shop", return_value={"open": True, "window": {"instance_ref": "shop"}}),
+            patch.object(bot_supply, "sell", side_effect=[receipt, SystemExit("unknown request-id")]) as sold,
+        ):
+            with self.assertRaisesRegex(bot_supply.CleanupUnconfirmed, "不得重放"):
+                bot_supply.cleanup_inventory("dev/test", policy, False)
+            record = json.loads((Path(directory) / "cleanup-pending.json").read_text())
+            self.assertEqual("unknown", record["status"])
+            self.assertEqual([receipt], record["results"])
+            self.assertEqual(2, record["in_flight"]["slot"])
+            self.assertEqual([20, 10], [call.kwargs["max_proceeds"] for call in sold.call_args_list])
+            self.assertEqual("count_limit", record["kept"][0]["reason"])
+            with self.assertRaisesRegex(SystemExit, "禁止继续交易"):
+                bot_supply.cleanup_inventory("dev/test", policy, False)
+            self.assertEqual(2, sold.call_count)
+
+    def test_cleanup_skips_only_native_quote_limit_and_persists_receipt(self) -> None:
+        items = [{"item_id": 4000999, "slot": 1, "inventory_type": 4, "quantity": 2}]
+        rejection = {"code": "shop_action_rejected", "details": {"reason": "shop_sell_proceeds_limit"}}
+        policy = bot_supply.CleanupPolicy.parse({"item_ids": [4000999], "max_proceeds": 1})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(bot_supply, "bot_directory", side_effect=lambda *_: Path(directory)),
+            patch.object(bot_supply, "read_inventory", return_value={"items": items, "equipped": []}),
+            patch.object(bot_supply, "cli_json", return_value={"id": 4000999, "info": {"price": 5}, "unavailable": []}),
+            patch.object(bot_supply, "read_shop", return_value={"open": True, "window": {"instance_ref": "shop"}}),
+            patch.object(bot_supply, "sell", side_effect=bot_supply.CliCommandError("limit", rejection)),
+        ):
+            report = bot_supply.cleanup_inventory("dev/test", policy, False)
+            self.assertEqual(["cleanup-last-receipt.json"], [p.name for p in Path(directory).iterdir()])
+            persisted = json.loads((Path(directory) / "cleanup-last-receipt.json").read_text())
+        self.assertEqual("proceeds_limit", report["skipped"][0]["reason"])
+        self.assertEqual([], persisted["results"])
+        self.assertEqual(0, persisted["proceeds"])
+
+    def test_restock_cleans_before_buying_and_leaves_unknown_shop_open(self) -> None:
+        plan = {
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "杂货店",
+            "shop_npc_id": 2,
+            "gaps": {"2000000": 1},
+            "items": {2000000: {"stack_max": 100}},
+            "complete": True,
+            "safe_to_resume": True,
+        }
+        policy = bot_supply.CleanupPolicy.parse({"item_ids": [4000999]})
+        for uncertain in (False, True):
+            with self.subTest(uncertain=uncertain), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                steps = []
+
+                def cleanup(_name, _policy, dry_run, **kwargs):
+                    if not dry_run:
+                        self.assertEqual(2, kwargs["expected_npc"])
+                        steps.append("cleanup")
+                        if uncertain:
+                            (root / "cleanup-pending.json").write_text("{}")
+                            raise bot_supply.CleanupUnconfirmed("待核对")
+                    return {"candidates": [{"item_id": 4000999}], "results": []}
+
+                def buy(*_args):
+                    steps.append("buy")
+                    return {
+                        "completed": True,
+                        "quantity_before": 0,
+                        "quantity_after": 1,
+                        "mesos_before": 10,
+                        "mesos_after": 9,
+                    }
+
+                with (
+                    patch.object(bot_supply, "bot_directory", return_value=root),
+                    patch.object(bot_supply, "supply_plan", return_value=plan),
+                    patch.object(bot_supply, "junk_list", return_value=[]),
+                    patch.object(bot_supply, "open_shop", side_effect=lambda *_: steps.append("open")),
+                    patch.object(bot_supply, "close_shop", side_effect=lambda *_: steps.append("close")),
+                    patch.object(bot_supply, "cleanup_inventory", side_effect=cleanup),
+                    patch.object(bot_supply, "read_character", return_value={"mesos": 10}),
+                    patch.object(bot_supply, "read_inventory", return_value={"items": [], "capacities": {"2": 24}}),
+                    patch.object(
+                        bot_supply,
+                        "read_shop",
+                        return_value={"buy_items": [{"item_id": 2000000, "unit_price": 1, "bundle_quantity": 1}]},
+                    ),
+                    patch.object(bot_supply, "sync_supply_configs"),
+                    patch.object(bot_supply, "buy", side_effect=buy),
+                ):
+                    if uncertain:
+                        with self.assertRaisesRegex(bot_supply.RestockError, "待核对"):
+                            bot_supply.restock("dev/test", False, cleanup=policy)
+                        self.assertEqual(["open", "cleanup"], steps)
+                    else:
+                        report = bot_supply.restock("dev/test", False, cleanup=policy)
+                        self.assertEqual("complete", report["status"])
+                        self.assertEqual(["open", "cleanup", "buy", "close"], steps)
+
     def test_ready_equipment_sale_claims_and_uses_native_identity_guard(self) -> None:
         subject_fingerprint, dominator_fingerprint = "1" * 32, "2" * 32
         proof = {

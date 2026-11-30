@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import math
 import os
@@ -43,6 +43,55 @@ RETURN_SCROLL_TARGET = 10
 DEFAULT_CONSUME_STACK = 100
 PURCHASE_CHUNK = 1000
 IMAGE_BOT_ROOT = Path("/opt/beidou-pilot/bot")
+CLEANUP_MAX_COUNT = 100
+CLEANUP_MAX_PROCEEDS = 100_000
+CLEANUP_PENDING = "cleanup-pending.json"
+
+
+@dataclass(frozen=True)
+class CleanupPolicy:
+    item_ids: frozenset[int]
+    max_count: int
+    max_proceeds: int
+
+    @classmethod
+    def parse(cls, raw: object) -> CleanupPolicy:
+        if not isinstance(raw, dict) or set(raw) - {"item_ids", "max_count", "max_proceeds"}:
+            raise SystemExit("清包配置无效")
+        item_ids = raw.get("item_ids")
+        max_count = raw.get("max_count", CLEANUP_MAX_COUNT)
+        max_proceeds = raw.get("max_proceeds", CLEANUP_MAX_PROCEEDS)
+        if (
+            not isinstance(item_ids, list)
+            or not item_ids
+            or any(type(item) is not int or item // 1_000_000 not in (1, 2, 4) for item in item_ids)
+            or type(max_count) is not int
+            or max_count < 1
+            or type(max_proceeds) is not int
+            or not 1 <= max_proceeds <= 0xFFFFFFFF
+        ):
+            raise SystemExit("清包须授权装备、消费或 ETC 物品 ID，且数量与金币上限须为正")
+        return cls(frozenset(item_ids), max_count, max_proceeds)
+
+
+@dataclass(frozen=True)
+class CleanupSale:
+    item_id: int
+    slot: int
+    quantity: int
+    subject_fingerprint: str | None = None
+    dominator_slot: int | None = None
+    dominator_fingerprint: str | None = None
+
+
+class CleanupUnconfirmed(SystemExit):
+    pass
+
+
+class CliCommandError(SystemExit):
+    def __init__(self, message: str, error: object):
+        super().__init__(message)
+        self.error = error
 
 
 class RestockError(SystemExit):
@@ -162,6 +211,8 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
         "return_scroll_item": RETURN_SCROLL_ITEM,
     },
 }
+
+GENERAL_STORE_MAPS = {1000003, 100000102, 200000002, 211000102}
 
 AMMO_ITEMS = {
     "bow": {2060000, 2060001},
@@ -339,7 +390,12 @@ def _local_bot_resumed(workbench_name: str, session_id: str, timeout: float = 5)
 def cli_json(workbench_name: str, *arguments: str) -> dict[str, object]:
     result = workbench(workbench_name, *arguments)
     if result.returncode != 0:
-        raise SystemExit(f"CLI 命令失败（{arguments}）：{result.stderr or result.stdout}")
+        try:
+            failed = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            failed = None
+        error = failed.get("error") if isinstance(failed, dict) else None
+        raise CliCommandError(f"CLI 命令失败（{arguments}）：{result.stdout or result.stderr}", error)
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -453,13 +509,15 @@ def ammo_requirement(character: dict[str, int | str | None], equipped: list[dict
     return None
 
 
-def supply_plan(workbench_name: str, shop_maps: set[int] | None = None) -> dict[str, object]:
+def supply_plan(
+    workbench_name: str, shop_maps: set[int] | None = None, *, prefer_general: bool = False
+) -> dict[str, object]:
     character = read_character(workbench_name)
     max_hp, max_mp, level = character.get("max_hp"), character.get("max_mp"), character.get("level")
     if type(max_hp) is not int or max_hp < 1 or type(max_mp) is not int or max_mp < 1 or type(level) is not int:
         raise SystemExit("角色最大 HP/MP 或等级未知，无法选择补给")
     inventory = read_inventory(workbench_name)
-    shop_map, shop = nearest_potion_shop(workbench_name, character, inventory, shop_maps)
+    shop_map, shop = nearest_potion_shop(workbench_name, character, inventory, shop_maps, prefer_general=prefer_general)
     selected = shop["selected"]
     items = inventory["items"]
     aggregate: dict[int, dict[str, object]] = {}
@@ -568,6 +626,8 @@ def nearest_potion_shop(
     character: dict[str, int | str | None] | None = None,
     inventory: dict[str, object] | None = None,
     shop_maps: set[int] | None = None,
+    *,
+    prefer_general: bool = False,
 ) -> tuple[int, dict[str, object]]:
     character = character or read_character(workbench_name)
     inventory = inventory or read_inventory(workbench_name)
@@ -580,6 +640,7 @@ def nearest_potion_shop(
     ammo_kind = ammo_requirement(character, equipped)
     facts_cache: dict[int, dict[str, object]] = {}
     best: tuple[int, dict[str, object]] | None = None
+    best_rank: tuple[bool, int] | None = None
     reasons: list[str] = []
     for shop_map, shop in sorted(POTION_SHOPS.items()):
         if shop_maps is not None and shop_map not in shop_maps:
@@ -647,8 +708,9 @@ def nearest_potion_shop(
             else None
         )
         candidate = dict(shop, selected=selected, return_scroll=return_scroll, legs=legs)
-        if best is None or len(legs) < len(best[1]["legs"]):
-            best = (shop_map, candidate)
+        rank = (prefer_general and shop_map not in GENERAL_STORE_MAPS, len(legs))
+        if best_rank is None or rank < best_rank:
+            best_rank, best = rank, (shop_map, candidate)
     if best is None:
         detail = "; ".join(reasons) if reasons else "全部不可达"
         raise SystemExit(f"没有可达且能完整供应本轮物品的商店：{detail}")
@@ -799,8 +861,11 @@ def sell(
     subject_fingerprint: str | None = None,
     dominator_slot: int | None = None,
     dominator_fingerprint: str | None = None,
+    max_proceeds: int | None = None,
 ) -> dict[str, object]:
     arguments = ["shop", "sell", str(item_id), "--count", str(count)]
+    if max_proceeds is not None:
+        arguments.extend(["--max-proceeds", str(max_proceeds)])
     if slot is not None:
         arguments.extend(["--slot", str(slot)])
     if any(value is not None for value in (subject_fingerprint, dominator_slot, dominator_fingerprint)):
@@ -1180,6 +1245,192 @@ def _strict_equipment_upgrade(candidate: dict[str, object], current: dict[str, o
     return better
 
 
+def cleanup_inventory(
+    workbench_name: str, policy: CleanupPolicy, dry_run: bool, *, expected_npc: int | None = None
+) -> dict[str, object]:
+    """Plan and optionally sell whole, explicitly authorized slots in the current ordinary shop."""
+    bot_dir = bot_directory(workbench_name)
+    pending = bot_dir / CLEANUP_PENDING
+    if pending.exists():
+        raise SystemExit(f"清包上次结果未核对，禁止继续交易：{pending}")
+    inventory = read_inventory(workbench_name)
+    items = cast(list[dict[str, object]], inventory["items"])
+    equipped = cast(list[dict[str, object]], inventory["equipped"])
+    character = read_character(workbench_name) if any(item // 1_000_000 == 1 for item in policy.item_ids) else {}
+    sales_root = bot_dir / "equipment-sales"
+    if any(any((sales_root / state).glob("*.json")) for state in ("pending", "unknown")):
+        raise SystemExit("存在未决或未知装备出售，禁止继续策略清包")
+    reserved: set[str] = set()
+    for state in ("ready", "done"):
+        for path in (sales_root / state).glob("*.json"):
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(proof, dict) or not isinstance(proof.get("content_signature"), str):
+                raise SystemExit(f"旧装备出售证明无法读取，停止清包：{path.name}")
+            reserved.add(proof["content_signature"])
+
+    catalog: dict[int, dict[str, object]] = {}
+    sales: list[CleanupSale] = []
+    kept: list[dict[str, object]] = []
+    remaining_count = policy.max_count
+    for raw in items:
+        item_id, slot, quantity = raw.get("item_id"), raw.get("slot"), raw.get("quantity")
+        if type(item_id) is not int or item_id not in policy.item_ids:
+            continue
+        kind = item_id // 1_000_000
+        if (
+            raw.get("inventory_type") != kind
+            or type(slot) is not int
+            or slot <= 0
+            or type(quantity) is not int
+            or not 0 < quantity <= PURCHASE_CHUNK
+            or sum(item.get("inventory_type") == kind and item.get("slot") == slot for item in items) != 1
+        ):
+            kept.append({"item_id": item_id, "slot": slot, "reason": "slot_unknown"})
+            continue
+        sale = None
+        if is_protected(item_id) or kind == 2 and item_id // 10000 not in (200, 201, 202):
+            reason = "protected_item"
+        else:
+            if item_id not in catalog:
+                catalog[item_id] = cli_json(workbench_name, "inspect", "item", str(item_id))
+            facts = catalog[item_id]
+            info, spec = facts.get("info"), facts.get("spec")
+            if facts.get("id") != item_id or facts.get("unavailable") != [] or not isinstance(info, dict) or not info:
+                reason = "static_facts_unknown"
+            elif any(
+                info.get(flag, 0) != 0
+                for flag in (
+                    "quest",
+                    "questItem",
+                    "cash",
+                    "tradeBlock",
+                    "notSale",
+                    "only",
+                    "onlyEquip",
+                    "expireOnLogout",
+                    "timeLimited",
+                    "accountSharable",
+                    "setItemID",
+                    "superiorEqp",
+                )
+            ):
+                reason = "protected_item"
+            elif kind == 2 and (
+                not isinstance(spec, dict)
+                or not spec
+                or any(key in spec for key in ("hp", "mp", "hpR", "mpR", "moveTo"))
+            ):
+                reason = "protected_or_unknown_consumable"
+            elif kind != 1:
+                sale = CleanupSale(item_id, slot, quantity)
+            else:
+                subject, template = _equipment_instance(raw), _static_equipment(facts)
+                details = cast(dict[str, object], raw.get("equipment"))
+                reason = "equipment_unknown_or_protected"
+                if (
+                    quantity == 1
+                    and subject is not None
+                    and template is not None
+                    and subject["destination_slot"] == template["destination_slot"]
+                    and subject["requirements"] == template["requirements"]
+                    and details.get("upgrade_count") == 0
+                    and isinstance(subject["fingerprint"], str)
+                    and subject["fingerprint"] not in reserved
+                    and _equipment_requirement_now(subject, character, equipped)
+                ):
+                    matches = [item for item in equipped if item.get("slot") == subject["destination_slot"]]
+                    dominator = _equipment_instance(matches[0]) if len(matches) == 1 else None
+                    reason = "not_strictly_dominated"
+                    if (
+                        dominator is not None
+                        and isinstance(dominator["fingerprint"], str)
+                        and matches[0].get("quantity") == 1
+                        and _equipment_requirement_now(dominator, character, equipped)
+                        and _strict_equipment_upgrade(dominator, subject)
+                    ):
+                        sale = CleanupSale(
+                            item_id, slot, 1, subject["fingerprint"], int(dominator["slot"]), dominator["fingerprint"]
+                        )
+        if sale is None or sale.quantity > remaining_count:
+            kept.append({"item_id": item_id, "slot": slot, "reason": reason if sale is None else "count_limit"})
+        else:
+            sales.append(sale)
+            remaining_count -= sale.quantity
+
+    results: list[dict[str, object]] = []
+    skipped: list[dict[str, object]] = []
+    report: dict[str, object] = {
+        "dry_run": dry_run,
+        "max_count": policy.max_count,
+        "max_proceeds": policy.max_proceeds,
+        "candidates": [asdict(sale) for sale in sales],
+        "kept": kept,
+        "results": results,
+        "skipped": skipped,
+        "proceeds": 0,
+    }
+    if dry_run or not sales:
+        return report
+    shop = read_shop(workbench_name)
+    if (
+        shop.get("open") is not True
+        or shop.get("unavailable")
+        or not shop.get("window")
+        or expected_npc is not None
+        and shop.get("npc_id") != expected_npc
+    ):
+        raise SystemExit("清包须在已核对的普通商店内执行，未出售")
+    bot_dir.mkdir(exist_ok=True)
+    with pending.open("x", encoding="utf-8") as file:
+        json.dump({"status": "started", **report}, file, ensure_ascii=False)
+    proceeds = 0
+    for sale in sales:
+        target = asdict(sale)
+        if proceeds == policy.max_proceeds:
+            skipped.append({**target, "reason": "proceeds_limit"})
+            continue
+        _atomic_json(pending, {"status": "pending", **report, "in_flight": target})
+        try:
+            receipt = sell(
+                workbench_name,
+                sale.item_id,
+                sale.quantity,
+                sale.slot,
+                subject_fingerprint=sale.subject_fingerprint,
+                dominator_slot=sale.dominator_slot,
+                dominator_fingerprint=sale.dominator_fingerprint,
+                max_proceeds=policy.max_proceeds - proceeds,
+            )
+            before, after = receipt.get("mesos_before"), receipt.get("mesos_after")
+            if (
+                receipt.get("completed") is not True
+                or receipt.get("trade_result") is not True
+                or receipt.get("slot_quantity_after") != 0
+                or receipt.get("slot_quantity_before") != sale.quantity
+                or receipt.get("inventory_slot") != sale.slot
+                or receipt.get("item_id") != sale.item_id
+                or type(before) is not int
+                or type(after) is not int
+                or not 0 <= after - before <= policy.max_proceeds - proceeds
+            ):
+                raise SystemExit(f"出售回执未确认目标槽位和金币：{receipt}")
+        except (SystemExit, OSError) as error:
+            details = error.error if isinstance(error, CliCommandError) else None
+            if isinstance(details, dict) and details.get("code") == "shop_action_rejected":
+                reason = details.get("details")
+                if isinstance(reason, dict) and reason.get("reason") == "shop_sell_proceeds_limit":
+                    skipped.append({**target, "reason": "proceeds_limit", "receipt": details})
+                    continue
+            _atomic_json(pending, {"status": "unknown", **report, "in_flight": target, "error": str(error)})
+            raise CleanupUnconfirmed(f"清包出售未确认，保持商店现场且不得重放；请核对 {pending}：{error}") from error
+        proceeds += after - before
+        report["proceeds"] = proceeds
+        results.append(receipt)
+    _atomic_json(pending, {"status": "completed", **report})
+    pending.replace(bot_dir / "cleanup-last-receipt.json")
+    return report
+
+
 def equipment_purchase_plan(
     workbench_name: str,
     npc_id: int,
@@ -1541,10 +1792,21 @@ def restock(
     max_count: int = 20_000,
     sell_etc: tuple[int, ...] = (),
     town_only: int | None = None,
+    *,
+    cleanup: CleanupPolicy | None = None,
 ) -> dict[str, object]:
     if max_cost < 0 or max_count < 1:
         raise SystemExit("金额上限须非负，数量上限须为正")
-    plan = supply_plan(workbench_name)
+    bot_dir = bot_directory(workbench_name)
+    if (bot_dir / CLEANUP_PENDING).exists():
+        raise SystemExit(f"清包上次结果未核对，禁止继续交易：{bot_dir / CLEANUP_PENDING}")
+    if cleanup is not None and sell_etc:
+        raise SystemExit("策略清包不能与人工 --sell-etc 混用")
+    plan = (
+        supply_plan(workbench_name, {town_only} if town_only is not None else None, prefer_general=True)
+        if cleanup is not None
+        else supply_plan(workbench_name)
+    )
     shop_map = int(plan["shop_map"])
     needs = {int(item_id): int(gap) for item_id, gap in cast(dict[str, int], plan["gaps"]).items() if gap > 0}
     return_scroll = plan.get("return_scroll")
@@ -1568,14 +1830,21 @@ def restock(
         "max_count": max_count,
         "dry_run": dry_run,
     }
+    cleanup_preview = cleanup_inventory(workbench_name, cleanup, True) if cleanup is not None else None
+    if cleanup_preview is not None:
+        report["cleanup"] = cleanup_preview
     if town_only is not None and (plan["map_id"] != town_only or shop_map != town_only):
         raise SystemExit("当前位置或商店不在批准的安全城镇，未购买")
     if dry_run:
         return report
-    bot_dir = bot_directory(workbench_name)
     if not bot_dir.is_dir():
         raise SystemExit("机器人目录不存在，未移动、未购买")
-    if not needs and not sale_preview["ready"]:
+    if (
+        not needs
+        and not sale_preview["ready"]
+        and not candidates
+        and not (cleanup_preview and cleanup_preview["candidates"])
+    ):
         sync_supply_configs(workbench_name, plan)
         report["after"] = plan
         report["status"] = "complete"
@@ -1657,6 +1926,16 @@ def restock(
                 report["return_scroll_status"] = "deferred_until_core_restock"
             else:
                 report["return_scroll_status"] = "not_offered_by_selected_shop"
+            if cleanup is not None:
+                try:
+                    cleanup_result = cleanup_inventory(
+                        workbench_name, cleanup, False, expected_npc=cast(int, plan["shop_npc_id"])
+                    )
+                except CleanupUnconfirmed as error:
+                    report["cleanup_pending"] = CLEANUP_PENDING
+                    raise RestockError(str(error), report) from error
+                report["cleanup"] = cleanup_result
+                results["cleanup"] = cast(list[dict[str, object]], cleanup_result["results"])
             equipment_sales = sell_ready_equipment(workbench_name, True)
             report["equipment_sales"] = equipment_sales
             results["equipment_sell"].extend(cast(list[dict[str, object]], equipment_sales["results"]))
@@ -1715,7 +1994,7 @@ def restock(
                     report["return_scroll_status"] = "complete" if scroll_count == scroll_gap else "partial"
                 else:
                     report["return_scroll_status"] = "insufficient_remaining_limits"
-            after = supply_plan(workbench_name)
+            after = supply_plan(workbench_name, {shop_map}) if cleanup is not None else supply_plan(workbench_name)
             report["after"] = after
             sync_supply_configs(workbench_name, after)
             report["status"] = (
@@ -1727,19 +2006,20 @@ def restock(
                 raise RestockError(f"{error}；已确认部分交易回执={receipts}", report) from error
             raise
     finally:
-        active_error = sys.exc_info()[1]
-        try:
-            close_shop(workbench_name)
-        except SystemExit as error:
-            receipts = confirmed_receipts()
-            if active_error is not None:
-                message = f"{active_error}；另有关闭商店失败：{error}"
+        if not (bot_dir / CLEANUP_PENDING).exists():
+            active_error = sys.exc_info()[1]
+            try:
+                close_shop(workbench_name)
+            except SystemExit as error:
+                receipts = confirmed_receipts()
+                if active_error is not None:
+                    message = f"{active_error}；另有关闭商店失败：{error}"
+                    if receipts:
+                        raise RestockError(f"{message}；已确认部分交易回执={receipts}", report) from error
+                    raise SystemExit(message) from error
                 if receipts:
-                    raise RestockError(f"{message}；已确认部分交易回执={receipts}", report) from error
-                raise SystemExit(message) from error
-            if receipts:
-                raise RestockError(f"{error}；已确认部分交易回执={receipts}", report) from error
-            raise
+                    raise RestockError(f"{error}；已确认部分交易回执={receipts}", report) from error
+                raise
     return report
 
 
@@ -1790,6 +2070,9 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if not config_path.is_file():
         raise SystemExit("未配置安全城镇；未移动、未购买")
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    if (bot_dir / CLEANUP_PENDING).exists():
+        raise SystemExit(f"清包上次结果未核对，禁止继续交易：{bot_dir / CLEANUP_PENDING}")
+    cleanup = CleanupPolicy.parse(config["cleanup"]) if "cleanup" in config else None
     towns = config.get("safe_towns")
     max_cost, max_count = config.get("max_cost", 5_000_000), config.get("max_count", 20_000)
     equipment_enabled = config.get("equipment_enabled", False)
@@ -1912,7 +2195,11 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     town = character.get("map_id")
     if type(town) is not int or town not in towns:
         raise SystemExit("角色不在配置的安全城镇；未移动、未购买")
-    plan = supply_plan(workbench_name, set(towns))
+    plan = (
+        supply_plan(workbench_name, set(towns), prefer_general=True)
+        if cleanup is not None
+        else supply_plan(workbench_name, set(towns))
+    )
     shop_map = int(plan["shop_map"])
     plan_path = bot_dir / "plan.conf"
     plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
@@ -1971,6 +2258,8 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if not apply:
         report["outbound"] = outbound
         report["plan"] = plan
+        if cleanup is not None:
+            report["cleanup"] = cleanup_inventory(workbench_name, cleanup, True)
         return report
     # 写入不可覆盖的开始记录；崩溃或部分交易后不自动重放。
     try:
@@ -1991,6 +2280,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             town_only=shop_map,
             max_cost=max_cost,
             max_count=max_count,
+            **({"cleanup": cleanup} if cleanup is not None else {}),
         )
         after = report["restock"].get("after")
         if not isinstance(after, dict) or after.get("safe_to_resume") is not True:
@@ -2220,6 +2510,8 @@ def do_junk(
     sell_etc: tuple[int, ...] = (),
     max_count: int = 1000,
 ) -> dict[str, object]:
+    if not dry_run and (bot_directory(workbench_name) / CLEANUP_PENDING).exists():
+        raise SystemExit(f"清包上次结果未核对，禁止继续交易：{bot_directory(workbench_name) / CLEANUP_PENDING}")
     if max_count < 1 or any(slot < 1 for slot in equipment_slots) or len(set(equipment_slots)) != len(equipment_slots):
         raise SystemExit("数量上限和装备槽位须为正，且槽位不能重复")
     if include_equipment and not dry_run and not equipment_slots:
@@ -2343,7 +2635,15 @@ def parser() -> argparse.ArgumentParser:
     junk_parser.add_argument(
         "--sell-etc", type=int, action="append", default=[], help="人工确认出售的 ETC 物品 ID，可重复"
     )
-    junk_parser.add_argument("--max-count", type=int, default=1000, help="单次最多出售的物品数")
+    junk_parser.add_argument("--max-count", type=int, default=1000, help="手工清包最多出售的物品数")
+    for command in (junk_parser, restock_parser):
+        command.add_argument(
+            "--cleanup-item", type=int, action="append", default=[], help="授权策略清包的物品 ID，可重复"
+        )
+        command.add_argument("--max-sale-count", type=int, help=f"策略清包总数量上限（默认 {CLEANUP_MAX_COUNT}）")
+        command.add_argument(
+            "--max-sale-proceeds", type=int, help=f"策略清包总金币收入上限（默认 {CLEANUP_MAX_PROCEEDS}）"
+        )
     gear = sub.add_parser("gear", help="装备升级建议")
     gear.add_argument("workbench")
     return root
@@ -2352,12 +2652,28 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
+        cleanup = None
+        if args.command in ("restock", "junk"):
+            if args.cleanup_item or args.max_sale_count is not None or args.max_sale_proceeds is not None:
+                raw_cleanup = {"item_ids": args.cleanup_item}
+                if args.max_sale_count is not None:
+                    raw_cleanup["max_count"] = args.max_sale_count
+                if args.max_sale_proceeds is not None:
+                    raw_cleanup["max_proceeds"] = args.max_sale_proceeds
+                cleanup = CleanupPolicy.parse(raw_cleanup)
         if args.command == "status":
             print(json.dumps(supply_plan(args.workbench), ensure_ascii=False, indent=2))
         elif args.command == "restock":
             print(
                 json.dumps(
-                    restock(args.workbench, not args.apply, args.max_cost, args.max_count, tuple(args.sell_etc)),
+                    restock(
+                        args.workbench,
+                        not args.apply,
+                        args.max_cost,
+                        args.max_count,
+                        tuple(args.sell_etc),
+                        cleanup=cleanup,
+                    ),
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -2373,20 +2689,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "supervise":
             supervise(args.workbench, args.apply)
         elif args.command == "junk":
-            print(
-                json.dumps(
-                    do_junk(
-                        args.workbench,
-                        not args.apply,
-                        args.include_equipment,
-                        tuple(args.equipment_slot),
-                        tuple(args.sell_etc),
-                        args.max_count,
-                    ),
-                    ensure_ascii=False,
-                    indent=2,
+            if cleanup is not None:
+                if args.include_equipment or args.equipment_slot or args.sell_etc:
+                    raise SystemExit("策略清包不能与人工清包选项混用")
+                report = cleanup_inventory(args.workbench, cleanup, not args.apply)
+            else:
+                report = do_junk(
+                    args.workbench,
+                    not args.apply,
+                    args.include_equipment,
+                    tuple(args.equipment_slot),
+                    tuple(args.sell_etc),
+                    args.max_count,
                 )
-            )
+            print(json.dumps(report, ensure_ascii=False, indent=2))
         elif args.command == "gear":
             print(json.dumps(gear_advice(args.workbench), ensure_ascii=False, indent=2))
         return 0
