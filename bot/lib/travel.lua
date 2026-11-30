@@ -254,7 +254,9 @@ function M.step(s, context, world)
                 and failure.launch_velocity_x and failure.launch_velocity_y and failure.launch_velocity_y < 0
                 and (edge.destination - edge.x) * (edge.x - failure.launch_x) > 0
                 and (edge.destination - edge.x) * failure.launch_velocity_x < 0
-            local interrupted = interrupted_runup or interrupted_drop
+            local detached_rope = edge and edge.kind == "rope_climb" and reason == "rope_mismatch"
+                and c.on_ground == false and failure and failure.phase == "climb" and math.abs(c.x - edge.x) > 10
+            local interrupted = interrupted_runup or interrupted_drop or detached_rope
             if not s.rope_portal and edge
                 and (interrupted
                     or (reason == "landing_mismatch" or reason == "no_progress"
@@ -266,7 +268,7 @@ function M.step(s, context, world)
                 p.stop()
                 local key
                 if interrupted then
-                    -- 未完成预定离地动作，不能因此把这条边判成不可达。
+                    -- 受击中断或脱绳，不证明原路径边不可达。
                     context.game.log(string.format("travel replan after interrupted %s %d:%d", edge.kind, edge.from, edge.to))
                 else
                     s.blocked = s.blocked or {}

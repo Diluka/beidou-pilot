@@ -152,11 +152,36 @@ world.character.on_ground = false
 status, reason = travel.step(retry_state, ctx, world)
 assert(status == "failed" and reason == "runup_unavailable" and commands[#commands] == "stop")
 
+-- Captured 106010000: already climbing, then knocked off the rope axis.
+terrain.platform_at = function(_, x) return x == 1000 and 4 or x >= 620 and 3 or 1 end
+terrain.plan = function(_, from, _, options)
+    plan_from = from
+    assert(next(options.blocked) == nil)
+    return from == 1 and {{kind = "rope_climb", from = 59, to = 58, x = 608}}
+        or {{kind = "walk", from = 3, to = 4}}
+end
+move.step = function(mover)
+    mover.last_failure = {kind = "rope_climb", from = 59, to = 58, phase = "climb"}
+    return "failed", "rope_mismatch"
+end
+world.character = {x = 608, y = 169, on_ground = true}
+retry_state = travel.new({{map = 1, portal = "out", x = 1000, y = 0}}, 2)
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1)
+world.character = {x = 631, y = 169, on_ground = false}
+held.y = "up"
+status, reason, event = travel.step(retry_state, ctx, world)
+assert(status == "running" and event.kind == "edge/retry" and not event.blocked and held.y == nil)
+ctx.tick.time = 4.2
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1 and commands[#commands] == "stop")
+world.character = {x = 744, y = 275, on_ground = true}
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3)
+terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end
+
 -- Captured 106010000: the walk-off goes right, but the first flight sample
 -- is still well left of the lip and moving left/up. A normal failed crossing
 -- must still exclude the edge; only a predeparture interruption may retain it.
 for _, sample in ipairs({{1245, -139, -210, nil}, {1350, 125, 0, "6:3:drop"}}) do
-    world.character.on_ground = true
+    world.character = {x = 0, y = 0, on_ground = true}
     ctx.tick.time = 7
     retry_state = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
     terrain.plan = function() return {{kind = "drop", from = 6, to = 3, x = 1336, destination = 1378.5}} end
