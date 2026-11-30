@@ -254,11 +254,11 @@ local function clear_input(ctx, mover)
     if mover and mover.status == "running" then move.stop(mover) end
     if ctx and ctx.game and ctx.game.player then
         ctx.game.player.move(nil)
-        ctx.game.player.skill(nil)
+        ctx.game.player.pickup(false)
     end
 end
 
--- The caller may already have installed a sustain action in the shared slot.
+-- Sweep cleanup must release pickup even when the caller is preserving another action.
 local function abort_sweep(ctx, mover, reason, preserve_action, world)
     local sweep = mover and mover.loot
     if not sweep or not sweep.sweep then return false end
@@ -285,6 +285,7 @@ local function abort_sweep(ctx, mover, reason, preserve_action, world)
     end
     if preserve_action then
         ctx.game.player.move(nil)
+        ctx.game.player.pickup(false)
     else
         clear_input(ctx, mover)
     end
@@ -334,7 +335,7 @@ function M.step(ctx, world, drop, mover)
     local player = ctx and ctx.game and ctx.game.player
     local character = world and world.character
     if not player or not character or not mover or type(drop) ~= "table" then
-        if player then player.skill(nil) end
+        if player then player.pickup(false) end
         return "failed", "observation_unavailable"
     end
     local function end_sweep(reason, failed)
@@ -481,7 +482,7 @@ function M.step(ctx, world, drop, mover)
                 state.next_attempt = now + 0.5
             end
         elseif state.pulse == 2 then
-            player.skill(nil)
+            player.pickup(false)
         end
         state.pulse = state.pulse + 1
         return "running", "sweeping"

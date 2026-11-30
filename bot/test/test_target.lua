@@ -57,9 +57,12 @@ local function scenario(kind, target, x, y)
                 if direction then input.moves = input.moves + 1 end
                 return true
             end,
-            stop = function() input.direction = nil; return true end,
+            stop = function() input.direction, input.jumping = nil, false; return true end,
+            status = function() return {held = {}, slots = {item = {}}} end,
             skill = function(id) assert(id == nil, "unexpected skill"); return true end,
-            pickup = function() input.pickups = input.pickups + 1; return true end,
+            jump = function(held) input.jumping = held ~= false; return true end,
+            use_item = function(id) assert(id == nil, "unexpected consumable"); return true end,
+            pickup = function(held) if held ~= false then input.pickups = input.pickups + 1 end; return true end,
         },
         -- Runtime JSON can supply integral IDs as Lua floats; config keys still use decimal integers.
         world = {ready = true, map_id = fixture.map_id + 0.0, scene_generation = fixture.scene_generation + 0.0},

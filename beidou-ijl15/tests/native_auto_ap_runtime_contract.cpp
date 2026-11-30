@@ -10,6 +10,9 @@
 #include <string>
 #include <vector>
 
+using MapleControl::ActionSlot;
+constexpr auto Transaction = ActionSlot::Transaction;
+
 struct Adapter final : MapleControl::TickAdapter {
     MapleControl::State state;
     BeiDouBridge::NativeTickInput input;
@@ -18,6 +21,8 @@ struct Adapter final : MapleControl::TickAdapter {
     unsigned acceptedLogs = 0;
     unsigned busyLogs = 0;
     unsigned identityRejected = 0;
+    std::uint64_t characterUpdates = 0;
+    std::vector<bool> directionEdges;
 
     Adapter() {
         state.instanceId = "test";
@@ -31,10 +36,11 @@ struct Adapter final : MapleControl::TickAdapter {
     const MapleControl::State& Observe() const override { return state; }
 
     bool Supports(MapleControl::ActionKind kind) const override {
-        return kind == MapleControl::ActionKind::AutoAp && input.Intent().kind != kind;
+        return kind == MapleControl::ActionKind::AutoAp && input[Transaction].Intent().kind != kind;
     }
 
-    bool SetActionIntent(const MapleControl::Action& action, std::string& error) override {
+    bool SetActionIntent(ActionSlot slot, const MapleControl::Action& action, std::string& error) override {
+        auto& lane = input[slot];
         if (action.kind == MapleControl::ActionKind::AutoAp
             && (action.autoApInstanceId != state.instanceId || action.autoApCharacterId != state.character.id
                 || action.autoApSceneGeneration != state.sceneGeneration)) {
@@ -42,35 +48,58 @@ struct Adapter final : MapleControl::TickAdapter {
             error = "auto_ap_identity_changed";
             return false;
         }
-        if (action.kind == MapleControl::ActionKind::AutoAp && input.Intent().kind == action.kind
-            && action.sessionId != input.Intent().sessionId) {
+        if (action.kind == MapleControl::ActionKind::AutoAp
+            && (input.ContinuousActive() || (lane.HasIntent() && action.sessionId != lane.Intent().sessionId))) {
             error = "auto_ap_input_busy";
             return false;
         }
-        input.SetIntent(action, 7);
+        lane.SetIntent(action, 7);
         return true;
     }
 
-    bool SetHeldKeys(const std::vector<std::string>&, std::string&) override { return true; }
+    bool SetHeldKeys(const std::vector<std::string>& keys, std::string&) override {
+        BeiDouBridge::NativeKeyInput::Mask desired{};
+        for (const auto& key : keys) {
+            assert(key == "left");
+            desired[37] = true;
+        }
+        input.movement.Request(desired, 0, 7, 0);
+        input.MovementChanged(7);
+        return true;
+    }
 
-    bool HeldKeysSettled() const override { return true; }
+    void FlushMovement() {
+        input.movement.Flush([&](unsigned key, bool down, std::uint64_t) {
+            assert(key == 37);
+            directionEdges.push_back(down);
+            return true;
+        }, [&] { return characterUpdates; });
+        input.MovementFlushed(7, characterUpdates, false);
+    }
 
-    bool ActionIntentSettled() const override { return input.ActionIntentSettled(); }
+    void CharacterStepped() { input.Observe(7, 7, ++characterUpdates, false); }
+
+    bool HeldKeysSettled() const override { return input.HeldKeysSettled(); }
+
+    bool ActionIntentSettled(ActionSlot slot) const override { return input[slot].ActionIntentSettled(); }
 
     const MapleControl::Action* ActiveAction() const override { return nullptr; }
 
-    MapleControl::ActionResult Result() const override { return input.Result(); }
+    MapleControl::ActionResult Result() const override { return {}; }
 
-    void ReleaseAction() override {
+    MapleControl::ActionResult Result(ActionSlot slot) const override { return input[slot].Result(); }
+
+    void ReleaseAction(ActionSlot slot) override {
+        assert(slot == Transaction);
         ++releases;
-        input.ReleaseAction();
+        input[slot].ReleaseAction();
     }
 
-    void Release() override { input.Release(7); }
+    void Release() override { input.ReleaseAll(7); }
 
-    bool Released() const override { return input.Released(); }
+    bool Released() const override { return input.AllReleased(); }
 
-    bool ReleasePending() const override { return input.ReleasePending(); }
+    bool ReleasePending() const override { return input.AnyReleasePending(); }
 
     bool Logs(const std::string&, const std::vector<std::string>& lines) override {
         for (const auto& line : lines) {
@@ -82,7 +111,7 @@ struct Adapter final : MapleControl::TickAdapter {
             MapleControl::Action other;
             other.kind = MapleControl::ActionKind::AutoAp;
             other.sessionId = "external";
-            input.SetIntent(other, 7);
+            input[Transaction].SetIntent(other, 7);
         }
         return true;
     }
@@ -101,7 +130,7 @@ int main(int argc, char** argv) {
             MapleControl::TickRuntime runtime(adapter);
             assert(runtime.Start("invalid", source, 1000, error));
             runtime.Tick();
-            assert(adapter.input.Intent().kind == MapleControl::ActionKind::Stop);
+            assert(adapter.input[Transaction].Intent().kind == MapleControl::ActionKind::Stop);
             assert(runtime.CurrentStatus("invalid")["error"].Text().find("invalid player action arguments")
                    != std::string::npos);
             return 0;
@@ -111,10 +140,10 @@ int main(int argc, char** argv) {
             MapleControl::TickRuntime runtime(adapter);
             assert(runtime.Start("compiled", source, 1000, error));
             runtime.Tick();
-            assert(adapter.input.Intent().kind == MapleControl::ActionKind::AutoAp);
-            assert(adapter.input.Intent().autoApCharacterId == 7);
-            assert(adapter.input.Intent().autoApSceneGeneration == 1);
-            assert(adapter.input.Intent().autoApInstanceId == "test");
+            assert(adapter.input[Transaction].Intent().kind == MapleControl::ActionKind::AutoAp);
+            assert(adapter.input[Transaction].Intent().autoApCharacterId == 7);
+            assert(adapter.input[Transaction].Intent().autoApSceneGeneration == 1);
+            assert(adapter.input[Transaction].Intent().autoApInstanceId == "test");
         }
         {
             Adapter adapter;
@@ -122,9 +151,11 @@ int main(int argc, char** argv) {
             assert(runtime.Start("compiled", source, 1000, error));
             adapter.state.sceneGeneration = 2;
             runtime.Tick(true);
+            adapter.FlushMovement();
+            adapter.CharacterStepped();
             runtime.Tick();
-            assert(adapter.input.Intent().kind == MapleControl::ActionKind::AutoAp);
-            assert(adapter.input.Intent().autoApSceneGeneration == 2);
+            assert(adapter.input[Transaction].Intent().kind == MapleControl::ActionKind::AutoAp);
+            assert(adapter.input[Transaction].Intent().autoApSceneGeneration == 2);
             assert(adapter.identityRejected == 0);
         }
         return 0;
@@ -141,19 +172,47 @@ int main(int argc, char** argv) {
         runtime.Tick();
         assert(adapter.acceptedLogs == 1);
         assert(adapter.busyLogs == 1);
-        assert(adapter.input.Intent().sessionId == "a");
+        assert(adapter.input[Transaction].Intent().sessionId == "a");
     }
     {
         Adapter adapter;
         MapleControl::TickRuntime runtime(adapter);
         assert(runtime.Start("a", script, 1000, error));
         runtime.Tick();
-        assert(adapter.input.Intent().sessionId == "a");
+        assert(adapter.input[Transaction].Intent().sessionId == "a");
         assert(runtime.Start("b", script, 1000, error));
         runtime.Tick();
         assert(adapter.busyLogs == 1);
-        assert(adapter.input.Intent().sessionId == "a");
+        assert(adapter.input[Transaction].Intent().sessionId == "a");
         assert(adapter.releases == 0);
+    }
+    {
+        Adapter adapter;
+        MapleControl::TickRuntime runtime(adapter);
+        const std::string movement =
+            "-- @tick.gear 4\nlocal frame = 0\nfunction main(c) frame = frame + 1; "
+            "if frame == 1 then assert(c.game.player.move('left')) "
+            "elseif frame == 3 then assert(c.game.player.stop()) end end";
+        assert(runtime.Start("movement", movement, 1000, error));
+        runtime.Tick();
+        adapter.FlushMovement();
+        adapter.CharacterStepped();
+        assert(adapter.directionEdges == std::vector<bool>{true});
+        assert(runtime.Start("a", script, 1000, error));
+        runtime.Tick(); // Another session owns the committed direction.
+        assert(adapter.busyLogs == 1 && !adapter.input[Transaction].HasIntent());
+        runtime.Tick(); // An explicit stop is still only a draft when AP is attempted.
+        assert(adapter.busyLogs == 2 && !adapter.input[Transaction].HasIntent());
+        runtime.Tick(); // Stop reached native desired state, not its consumer.
+        assert(adapter.busyLogs == 3 && !adapter.input[Transaction].HasIntent());
+        assert(adapter.directionEdges == std::vector<bool>{true});
+        adapter.FlushMovement();
+        assert((adapter.directionEdges == std::vector<bool>{true, false}));
+        runtime.Tick(); // Original key-up sent; character acknowledgement is still pending.
+        assert(adapter.busyLogs == 4 && !adapter.input[Transaction].HasIntent());
+        adapter.CharacterStepped();
+        runtime.Tick();
+        assert(adapter.acceptedLogs == 1 && adapter.input[Transaction].Intent().sessionId == "a");
     }
     {
         Adapter adapter;
@@ -161,8 +220,8 @@ int main(int argc, char** argv) {
         MapleControl::TickRuntime runtime(adapter);
         assert(runtime.Start("a", script, 1000, error));
         runtime.Tick();
-        assert(adapter.input.Intent().kind == MapleControl::ActionKind::AutoAp);
-        assert(adapter.input.Intent().autoApCharacterId == 8);
+        assert(adapter.input[Transaction].Intent().kind == MapleControl::ActionKind::AutoAp);
+        assert(adapter.input[Transaction].Intent().autoApCharacterId == 8);
         assert(adapter.identityRejected == 0);
     }
     {
@@ -175,6 +234,6 @@ int main(int argc, char** argv) {
         // not evidence that this interleaving is reachable in production.
         assert(adapter.acceptedLogs == 1);
         assert(adapter.releases == 1);
-        assert(adapter.input.Intent().kind == MapleControl::ActionKind::Stop);
+        assert(adapter.input[Transaction].Intent().kind == MapleControl::ActionKind::Stop);
     }
 }

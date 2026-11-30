@@ -125,7 +125,9 @@ class LuaStrategyContract(unittest.TestCase):
         bot = scripts / "bot"
         bot.mkdir(parents=True)
         (scripts / "main.lua").write_text("not the bot entry", encoding="utf-8")
-        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        (bot / "main.lua").write_text(
+            "-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8"
+        )
         for arguments, duration in (([], None), (["--seconds", "30"], 30), (["bot"], 30)):
             with (
                 self.subTest(arguments=arguments),
@@ -139,6 +141,27 @@ class LuaStrategyContract(unittest.TestCase):
                 self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
                 self.assertEqual(duration, launch.call_args.kwargs["seconds"])
                 self.assertTrue(launch.call_args.kwargs["wait_for_start"])
+
+    def test_direct_bot_helpers_cannot_bypass_input_contract_check(self) -> None:
+        scripts = self.files.root / "scripts"
+        bot = scripts / "bot"
+        bot.mkdir(parents=True)
+        (bot / "lib").mkdir()
+        stale_source = "local function main(context)\nend\n"
+        (bot / "main.lua").write_text(stale_source, encoding="utf-8")
+        (bot / "helper.lua").write_text(stale_source, encoding="utf-8")
+        with (
+            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch.object(BridgeClient, "run_script") as launch,
+        ):
+            for arguments in (
+                ("start",),
+                ("run", "bot/helper.lua"),
+                ("run", "bot/helper.lua", "--package-root", str(scripts)),
+            ):
+                code, output = self.cli("script", *arguments)
+                self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
+            launch.assert_not_called()
 
     def test_run_and_start_parse_distinct_dynamic_options_into_main_context(self) -> None:
         cases = (

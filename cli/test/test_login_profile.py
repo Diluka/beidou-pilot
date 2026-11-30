@@ -150,7 +150,17 @@ class LoginProfileContract(unittest.TestCase):
             launch.assert_not_called()
 
             bot.mkdir(parents=True)
-            (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+            entry = bot / "main.lua"
+            entry.write_text("local function main(context)\nend\n", encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, main(command), output.getvalue())
+            incompatible = json.loads(output.getvalue())["data"]["bot"]
+            self.assertEqual("incompatible", incompatible["status"])
+            self.assertEqual("bot_input_contract_mismatch", incompatible["reason"])
+            launch.assert_not_called()
+
+            entry.write_text("-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8")
             launch.return_value = {"status": "running", "script_id": "bot-session", **{
                 key: state[key] for key in ("instance_id", "run_id")
             }}
@@ -178,7 +188,9 @@ class LoginProfileContract(unittest.TestCase):
         scripts = self.root / "scripts"
         bot = scripts / "bot"
         bot.mkdir(parents=True)
-        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        (bot / "main.lua").write_text(
+            "-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8"
+        )
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         with (
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),

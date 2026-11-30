@@ -86,7 +86,19 @@ std::string rejectedId;
 std::string rejectedReason;
 std::string lastConsumedId;
 std::string latestScriptId;
+using MapleControl::ActionSlot;
 BeiDouBridge::NativeTickInput tickInput;
+auto& transactionInput = tickInput[ActionSlot::Transaction];
+
+struct TickTransactionIdentity {
+    std::uint32_t character = 0;
+    std::uint32_t map = 0;
+    std::uint64_t scene = 0;
+    NativeContext native;
+};
+
+TickTransactionIdentity transactionIdentity;
+bool transactionInvoking = false;
 BeiDouBridge::NativeSkillUp::PendingFence nativeSkillUpPending;
 BeiDouBridge::NativeSkillUp::PendingFence nativeSkillUpActionPending;
 BeiDouBridge::NativeSkillUp::Request nativeSkillUpActionAdmission;
@@ -96,7 +108,8 @@ BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
 std::uint64_t nativeEquipSequence = 0;
 bool nativeEquipInvoked = false;
 bool nativeShopLaneBusy = false;
-BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput.action};
+BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput[ActionSlot::Attack].action,
+                                        &tickInput[ActionSlot::Jump].action, &tickInput[ActionSlot::Pickup].action};
 bool scriptCommand = false;
 bool stopCommand = false;
 std::string commandScriptId;
@@ -200,42 +213,54 @@ public:
                || kind == MapleControl::ActionKind::Pickup || kind == MapleControl::ActionKind::UseItem
                || kind == MapleControl::ActionKind::ReturnScroll || kind == MapleControl::ActionKind::Revive
                || (kind == MapleControl::ActionKind::AutoAp
-                   && tickInput.Intent().kind != MapleControl::ActionKind::AutoAp
+                   && transactionInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
                || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip;
     }
 
     bool SupportsSkill() const override { return true; }
 
-    bool SetActionIntent(const MapleControl::Action& action, std::string& error) override;
+    bool SetActionIntent(ActionSlot slot, const MapleControl::Action& action, std::string& error) override;
 
     const MapleControl::Action* ActiveAction() const override { return tickInput.ActiveAction(); }
 
-    bool ActionIntentSettled() const override { return tickInput.ActionIntentSettled(); }
+    bool ActionIntentSettled(ActionSlot slot) const override {
+        return (slot != ActionSlot::Transaction || !transactionInvoking) && tickInput[slot].ActionIntentSettled();
+    }
 
     bool SetHeldKeys(const std::vector<std::string>& keys, std::string& error) override;
 
     bool HeldKeysSettled() const override { return tickInput.HeldKeysSettled(); }
 
     MapleControl::ActionResult Result() const override {
-        auto result = tickInput.Result();
-        if (tickInput.Intent().kind == MapleControl::ActionKind::AutoAp)
-            result.dispatched =
-                BeiDouBridge::NativeAutoApTransaction::ReportedDispatched(result.dispatched, nativeAutoApConfirmed);
-        if (tickInput.Intent().kind == MapleControl::ActionKind::SkillUp)
-            result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
-        if (tickInput.Intent().kind == MapleControl::ActionKind::Equip)
-            result.dispatched = result.dispatched && nativeEquipInvoked;
+        MapleControl::ActionResult result;
+        result.controlReleased = Released();
         return result;
     }
 
-    void Release() override { tickInput.Release(currentNative.user); }
+    MapleControl::ActionResult Result(ActionSlot slot) const override {
+        auto result = tickInput[slot].Result();
+        if (slot != ActionSlot::Transaction) return result;
+        if (transactionInput.Intent().kind == MapleControl::ActionKind::AutoAp)
+            result.dispatched =
+                BeiDouBridge::NativeAutoApTransaction::ReportedDispatched(result.dispatched, nativeAutoApConfirmed);
+        if (transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp)
+            result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
+        if (transactionInput.Intent().kind == MapleControl::ActionKind::Equip)
+            result.dispatched = result.dispatched && nativeEquipInvoked;
+        if (transactionInput.Intent().kind == MapleControl::ActionKind::Revive)
+            result.dispatched = result.dispatched && transactionInput.result.dispatched;
+        result.controlReleased = !transactionInvoking && result.controlReleased;
+        return result;
+    }
 
-    void ReleaseAction() override { tickInput.ReleaseAction(); }
+    void Release() override { tickInput.ReleaseAll(currentNative.user); }
 
-    bool Released() const override { return tickInput.Released(); }
+    void ReleaseAction(ActionSlot slot) override { tickInput[slot].ReleaseAction(); }
 
-    bool ReleasePending() const override { return tickInput.ReleasePending(); }
+    bool Released() const override { return !transactionInvoking && tickInput.AllReleased(); }
+
+    bool ReleasePending() const override { return tickInput.AnyReleasePending() || transactionInvoking; }
 
     bool Logs(const std::string& id, const std::vector<std::string>& lines) override { return NativeLogs(id, lines); }
 };
@@ -1237,9 +1262,7 @@ struct NativeShopLifecycleAdmission {
 };
 
 bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
-    if (tickRuntime.Running() || tickInput.HasIntent() || tickInput.movement.Active()
-        || state.actionIdle != MapleControl::Fact::True)
-        return false;
+    if (tickRuntime.Running() || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True) return false;
     for (unsigned int key = 0; key < 256; ++key)
         if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
     return true;
@@ -1611,7 +1634,9 @@ unsigned int __fastcall KeyPressedHook(InputSystem* input, void*, int key) {
     return originalKeyPressed(input, key);
 }
 
-bool SendOwnedKey(BeiDouBridge::NativeKeyInput& source, unsigned int key, bool down, std::uint64_t epoch) {
+bool SendOwnedKey(BeiDouBridge::NativeKeyInput& source, unsigned int key, bool down, std::uint64_t epoch,
+                  BeiDouBridge::NativeTickAction* owner = nullptr, std::uint64_t now = 0) {
+    const auto frame = sequence;
     std::uint32_t windowManager = 0;
     std::uint32_t input = 0;
     if (!ReadAt(0x00BEC20C, windowManager) || windowManager == 0 || !ReadAt(0x00BEC33C, input) || input == 0)
@@ -1626,6 +1651,10 @@ bool SendOwnedKey(BeiDouBridge::NativeKeyInput& source, unsigned int key, bool d
                                     : key == VK_LMENU || key == VK_RMENU       ? VK_MENU
                                                                                : key;
     if (down && epoch != source.Epoch()) return true;
+    if (sequence != frame) return false;
+    // Bind feedback to the intent reaching native delivery, before entering a
+    // callback that can transfer the same held key to a newer session.
+    if (down && owner != nullptr && owner->DispatchPending() && !owner->Dispatched()) owner->TakeDispatch(now);
     return nativeKeys.Deliver(source, key, down, epoch, [messageKey, flags](unsigned int, bool physicalDown) {
         auto physicalFlags = flags;
         if (physicalDown)
@@ -1777,6 +1806,10 @@ bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiD
 }
 
 bool BeiDouTickAdapter::SetHeldKeys(const std::vector<std::string>& names, std::string& error) {
+    if (!names.empty() && (transactionInput.HasIntent() || transactionInvoking)) {
+        error = "transaction_input_busy";
+        return false;
+    }
     std::vector<unsigned int> keys;
     for (const auto& name : names) {
         if (name == "left")
@@ -1798,7 +1831,41 @@ bool BeiDouTickAdapter::SetHeldKeys(const std::vector<std::string>& names, std::
     return true;
 }
 
-bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std::string& error) {
+bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Action& request, std::string& error) {
+    using MapleControl::ActionKind;
+    auto& input = tickInput[slot];
+    if (request.kind == ActionKind::Stop) {
+        input.ReleaseAction();
+        return true;
+    }
+    const bool transaction = slot == ActionSlot::Transaction;
+    if (!(slot == ActionSlot::Attack   ? request.kind == ActionKind::Attack
+          : slot == ActionSlot::Jump   ? request.kind == ActionKind::Jump
+          : slot == ActionSlot::Item   ? request.kind == ActionKind::UseItem
+          : slot == ActionSlot::Pickup ? request.kind == ActionKind::Pickup
+                                       : BeiDouBridge::NativeTickAction::OneShot(request.kind))) {
+        error = "unsupported: action_slot";
+        return false;
+    }
+    if (transactionInvoking || (!transaction && transactionInput.HasIntent())) {
+        error = "transaction_input_busy";
+        return false;
+    }
+    if (transaction) {
+        if (input.HasIntent()) {
+            if (input.Intent().sessionId == request.sessionId && input.SameIntent(input.Intent(), request)) return true;
+            error = "transaction_input_busy";
+            return false;
+        }
+        if (tickInput.ContinuousActive() || nativeShopLaneBusy) {
+            error = "transaction_input_busy";
+            return false;
+        }
+        if (!previousState.ready || !previousState.characterKnown || !currentNative.user) {
+            error = "transaction_identity_unavailable";
+            return false;
+        }
+    }
     if (request.kind == MapleControl::ActionKind::AutoAp
         && (request.autoApInstanceId != instanceId || !previousState.ready || !previousState.characterKnown
             || request.autoApCharacterId != previousState.character.id
@@ -1807,33 +1874,22 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         return false;
     }
     if (request.kind == MapleControl::ActionKind::Attack && BeiDouBridge::IsNativeKeyDownSkill(request.skillId)) {
-        tickInput.ReleaseAction();
         error = "unsupported: native_keydown_skill_release";
-        tickInput.result.reason = error;
         return false;
     }
-    if (BeiDouBridge::NativeTickInput::SameIntent(tickInput.Intent(), request)) {
-        if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
-             || request.kind == MapleControl::ActionKind::Equip
-             || request.kind == MapleControl::ActionKind::ReturnScroll)
-            && tickInput.Intent().sessionId != request.sessionId) {
-            error = request.kind == MapleControl::ActionKind::AutoAp    ? "auto_ap_input_busy"
-                    : request.kind == MapleControl::ActionKind::SkillUp ? "skill_up_input_busy"
-                    : request.kind == MapleControl::ActionKind::Equip   ? "equip_input_busy"
-                                                                        : "return_scroll_input_busy";
-            return false;
-        }
-        tickInput.SetIntent(request, currentNative.user);
-        return true;
-    }
-    if (request.kind == MapleControl::ActionKind::Stop) {
-        tickInput.SetIntent(request, currentNative.user);
+    if (input.SameIntent(input.Intent(), request)) {
+        input.SetIntent(request, currentNative.user);
         return true;
     }
     if (!Supports(request.kind)) {
         error = "unsupported: tick_action";
         return false;
     }
+    const auto acceptTransaction = [&] {
+        input.SetIntent(request, currentNative.user);
+        transactionIdentity = {previousState.character.id, previousState.mapId, sceneGeneration, currentNative};
+        return true;
+    };
     if (request.kind == MapleControl::ActionKind::AutoAp) {
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
             || !previousState.character.known[10] || previousState.character.values[6] <= 0
@@ -1846,16 +1902,12 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
             error = "auto_ap_context_unavailable";
             return false;
         }
-        if (!tickInput.SetIntent(request, currentNative.user)) {
-            error = "auto_ap_input_busy";
-            return false;
-        }
         nativeAutoApAdmission = {request.autoApCharacterId, request.autoApSceneGeneration, context,
                                  request.autoApInstanceId};
         nativeAutoApField = currentNative.field;
         nativeAutoApStats = currentNative.stats;
         nativeAutoApConfirmed = false;
-        return true;
+        return acceptTransaction();
     }
     if (request.kind == MapleControl::ActionKind::SkillUp) {
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
@@ -1865,10 +1917,6 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         }
         if (nativeSkillUpPending.pending || nativeSkillUpActionPending.pending) {
             error = "skill_up_confirmation_pending";
-            return false;
-        }
-        if (!tickInput.SetIntent(request, currentNative.user)) {
-            error = "skill_up_input_busy";
             return false;
         }
         nativeSkillUpActionAdmission = {};
@@ -1883,7 +1931,7 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         nativeSkillUpActionAdmission.remaining = 1;
         nativeSkillUpActionAdmission.deadlineMs = UnixMilliseconds() + 5000;
         nativeSkillUpActionInvoked = false;
-        return true;
+        return acceptTransaction();
     }
     if (request.kind == MapleControl::ActionKind::Equip) {
         BeiDouBridge::NativeEquipAction::Reference source;
@@ -1903,13 +1951,9 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
             error = "equip_native_action_busy";
             return false;
         }
-        if (!tickInput.SetIntent(request, currentNative.user)) {
-            error = "equip_input_busy";
-            return false;
-        }
         nativeEquipAdmission = {source, request.equipmentDestination, ++nativeEquipSequence, UnixMilliseconds() + 5000};
         nativeEquipInvoked = false;
-        return true;
+        return acceptTransaction();
     }
     if (request.kind == MapleControl::ActionKind::Revive) {
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]) {
@@ -1926,8 +1970,7 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
         }
         std::uint32_t window = 0;
         if (!ReviveWindow(window, error)) return false;
-        tickInput.SetIntent(request, currentNative.user);
-        return true;
+        return acceptTransaction();
     }
     if (!previousState.ready || previousState.character.values[6] == 0) {
         error = "state_unavailable_or_dead";
@@ -1954,11 +1997,12 @@ bool BeiDouTickAdapter::SetActionIntent(const MapleControl::Action& request, std
     if ((request.kind == MapleControl::ActionKind::UseItem || request.kind == MapleControl::ActionKind::ReturnScroll)
         && !RequestNativeItem(request.kind, request.itemId, item, error))
         return false;
+    if (transaction) return acceptTransaction();
     const auto keys = key == 0 ? std::vector<unsigned int>{} : std::vector<unsigned int>{key};
     BeiDouBridge::NativeKeyInput::Mask desired{};
     if (!ResolveOwnedKeys(keys, desired, error)) return false;
-    tickInput.SetIntent(request, currentNative.user);
-    tickInput.action.Request(desired, 0, currentNative.user, GetTickCount64());
+    input.SetIntent(request, currentNative.user);
+    if (key != 0) input.action.Request(desired, 0, currentNative.user, GetTickCount64());
     return true;
 }
 
@@ -2324,27 +2368,80 @@ bool PrepareNativeAutoAp(std::string& error) {
     return true;
 }
 
-bool DeliverTickInput() {
-    const auto frame = sequence;
-    const auto revision = tickInput.IntentRevision();
-    auto beforeKeys = CaptureNativeAction(currentNative.user);
-    for (auto* input : {&tickInput.movement, &tickInput.action}) {
-        if (input == &tickInput.action) beforeKeys = CaptureNativeAction(currentNative.user);
-        const auto delivered =
-            input->Flush([input](unsigned int key, bool down,
-                                 std::uint64_t epoch) { return SendOwnedKey(*input, key, down, epoch); },
-                         [] { return characterUpdates; });
-        // Native delivery may pump cancellation/replacement. No old frame work
-        // may resume, and failed keyups remain owned by the real producer.
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-        if (delivered.failed && delivered.epoch == input->Epoch()) tickInput.result.reason = "input_route_unavailable";
+// Native calls may pump another host frame. Nested observation and cancellation
+// still run, but they cannot enter another physical delivery/transaction until
+// the original native call returns.
+struct NativeDispatchScope {
+    explicit NativeDispatchScope(bool& flag) : flag(flag) { flag = true; }
+
+    ~NativeDispatchScope() { flag = false; }
+
+    bool& flag;
+};
+
+bool DeliverTickItem(BeiDouBridge::NativeTickAction& input, std::uint64_t frame, std::uint64_t now) {
+    const auto revision = input.IntentRevision();
+    const bool allowed = tickInput.itemThrottle.Allowed(now);
+    input.RepeatDue(now, {}, allowed);
+    if (input.DispatchPending() && allowed) {
+        const auto request = input.TakeDispatch(now);
+        input.item.Reset(); // The previous native receipt does not belong to this dispatch attempt.
+        input.result.reason = "native_input_held";
+        std::string error;
+        const auto* blocked =
+            request.kind == MapleControl::ActionKind::ReturnScroll
+                ? BeiDouBridge::NativeTickInput::ReturnScrollBlockReason(previousState, tickInput.movement.Active())
+                : nullptr;
+        if (blocked != nullptr) {
+            input.result.reason = blocked;
+        } else if (!RequestNativeItem(request.kind, request.itemId, input.item, error)) {
+            input.result.reason = error;
+        }
     }
-    const bool exited = currentNative.loginStage || currentNative.user == 0;
-    tickInput.MovementFlushed(updatedCharacter, characterUpdates, exited);
-    const auto now = GetTickCount64();
-    const auto& intent = tickInput.Intent();
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp && !tickInput.movement.Active()
-        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
+    if (input.item.Pending()) {
+        std::uint32_t context = 0;
+        if (!ReadAt(0x00BE7918, context)) context = 0;
+        const auto consumed = input.ConsumeItem(
+            tickInput.itemThrottle, previousState.characterKnown ? previousState.character.id : 0, sceneGeneration,
+            context, GetTickCount64(), [](const BeiDouBridge::NativeItemUse::Item& item) {
+                useItem(reinterpret_cast<ClientContext*>(item.context), item.slot, static_cast<int>(item.itemId));
+            });
+        if (sequence != frame || revision != input.IntentRevision()) return false;
+        if (consumed == BeiDouBridge::NativeItemUse::Consumption::ContextChanged)
+            input.result.reason = "item_context_changed";
+    }
+    return true;
+}
+
+bool TickTransactionIdentityMatches() {
+    if (sceneGeneration != transactionIdentity.scene) return false;
+    NativeContext liveNative;
+    const auto live = CaptureState(liveNative);
+    return live.ready && live.characterKnown && live.character.id == transactionIdentity.character
+           && live.mapId == transactionIdentity.map && liveNative.user == transactionIdentity.native.user
+           && liveNative.field == transactionIdentity.native.field
+           && liveNative.stats == transactionIdentity.native.stats;
+}
+
+bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
+    using MapleControl::ActionKind;
+    auto& input = transactionInput;
+    if (!input.DispatchPending() || !tickInput.ContinuousReleased()) return true;
+    const auto revision = input.IntentRevision();
+    const auto kind = input.Intent().kind;
+    if (kind == ActionKind::ReturnScroll && !tickInput.itemThrottle.Allowed(now)) return true;
+    const auto current = [&] { return sequence == frame && revision == input.IntentRevision(); };
+    const auto reject = [&](const std::string& error) {
+        input.TakeDispatch(now); // Reject this one-shot without replay or dropping its owner/result.
+        input.result.reason = error;
+        input.result.effect = "rejected";
+        return true;
+    };
+    NativeDispatchScope invoking(transactionInvoking);
+    const bool identityMatches = TickTransactionIdentityMatches();
+    if (!current()) return false;
+    if (!identityMatches) return reject("transaction_identity_changed");
+    if (kind == ActionKind::AutoAp) {
         std::uint32_t context = 0;
         std::string error;
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
@@ -2359,28 +2456,24 @@ bool DeliverTickInput() {
         if (error.empty() && !PrepareNativeAutoAp(error)) {
             // Unsupported binaries and uncertain installation never dispatch.
         }
-        if (error.empty() && (sequence != frame || revision != tickInput.IntentRevision())) return false;
+        if (!current()) return false;
         if (error.empty()) {
             NativeContext liveNative;
             const auto live = CaptureState(liveNative);
             std::uint32_t liveContext = 0;
             if (!live.ready || !live.characterKnown || live.character.id != nativeAutoApAdmission.character
                 || liveNative.field != nativeAutoApField || liveNative.stats != nativeAutoApStats
-                || !ReadAt(0x00BE7918, liveContext) || liveContext != nativeAutoApAdmission.context)
+                || liveNative.user != transactionIdentity.native.user || !ReadAt(0x00BE7918, liveContext)
+                || liveContext != nativeAutoApAdmission.context)
                 error = "auto_ap_identity_changed";
         }
-        if (!error.empty()) {
-            tickInput.ReleaseAction();
-            tickInput.result.reason = error;
-            return false;
-        }
+        if (!current()) return false;
+        if (!error.empty()) return reject(error);
         nativeAutoApTransaction = {};
         if (!nativeAutoApTransaction.Start(nativeAutoApAdmission)) {
-            tickInput.ReleaseAction();
-            tickInput.result.reason = "auto_ap_state_unavailable";
-            return false;
+            return reject("auto_ap_state_unavailable");
         }
-        tickInput.TakeDispatch(now); // Consume before the native call; never replay.
+        input.TakeDispatch(now); // Consume before the native call; never replay.
         nativeAutoApModalResult = 0;
         nativeAutoApActive = true;
 
@@ -2399,23 +2492,19 @@ bool DeliverTickInput() {
             nativeAutoApModalResult == 6
             && nativeAutoApTransaction.State() == BeiDouBridge::NativeAutoApTransaction::Phase::AwaitingReturn;
         nativeAutoApTransaction.Returned(confirmed);
+        if (!current()) return false;
         nativeAutoApConfirmed = confirmed;
-        tickInput.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-    }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp && !tickInput.movement.Active()
-        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
-        tickInput.TakeDispatch(now); // Consume before validation/native entry; never replay this request.
+        input.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
+    } else if (kind == ActionKind::SkillUp) {
+        input.TakeDispatch(now); // Consume before validation/native entry; never replay this request.
         const char* reason = "skill_up_state_unavailable";
-        nativeSkillUpActionInvoked =
+        const bool invoked =
             DispatchNativeSkillUp(nativeSkillUpActionAdmission, nativeSkillUpActionPending, true, reason);
-        tickInput.result.reason = reason;
-        tickInput.result.effect = nativeSkillUpActionInvoked ? "unknown" : "rejected";
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-    }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Equip && !tickInput.movement.Active()
-        && tickInput.HeldKeysSettled() && !tickInput.action.TransitionsPending()) {
-        tickInput.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
+        if (!current()) return false;
+        input.result.reason = reason;
+        input.result.effect = invoked ? "unknown" : "rejected";
+    } else if (kind == ActionKind::Equip) {
+        input.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
         nativeEquipInvoked = false;
         const char* reason = "equip_state_unavailable";
         std::uint32_t context = 0;
@@ -2436,24 +2525,32 @@ bool DeliverTickInput() {
             else if (ValidateNativeEquip(nativeEquipAdmission, context, reason)) {
                 // V17 0x4F5697 ends in ret 4: this is a callee-clean one-argument gate.
                 const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
-                if (!gate(1))
+                const bool allowed = gate(1) != 0;
+                if (!current()) return false;
+                const bool sameIdentity = allowed && TickTransactionIdentityMatches();
+                if (!current()) return false;
+                std::uint32_t liveContext = 0;
+                if (!allowed)
                     reason = "equip_native_gate_closed";
+                else if (!sameIdentity || !ReadAt(0x00BE7918, liveContext) || liveContext != context)
+                    reason = "transaction_identity_changed";
                 else {
+                    nativeEquipInvoked = true;
+                    input.result.reason = "equip_request_dispatched";
+                    input.result.effect = "unknown";
                     using NativeMoveItem = void(__thiscall*)(void*, int, int, int, int);
                     reinterpret_cast<NativeMoveItem>(0x00A0900A)(reinterpret_cast<void*>(context), 1,
                                                                  nativeEquipAdmission.source.slot,
                                                                  nativeEquipAdmission.destination, -1);
-                    nativeEquipInvoked = true;
-                    reason = "equip_request_dispatched";
+                    if (!current()) return false;
+                    return true;
                 }
             }
         }
-        tickInput.result.reason = reason;
-        tickInput.result.effect = nativeEquipInvoked ? "unknown" : "rejected";
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-    }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive
-        && !tickInput.action.TransitionsPending()) {
+        if (!current()) return false;
+        input.result.reason = reason;
+        input.result.effect = "rejected";
+    } else if (kind == ActionKind::Revive) {
         std::uint32_t window = 0;
         std::string error;
         if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6])
@@ -2465,143 +2562,160 @@ bool DeliverTickInput() {
         else if (!ReviveWindow(window, error)) {
             // Preserve the exact native-observation reason.
         }
-        if (!error.empty()) {
-            tickInput.ReleaseAction();
-            tickInput.result.reason = error;
-            return false;
-        }
-        const auto request = tickInput.TakeDispatch(now);
-        const auto revision = tickInput.IntentRevision();
+        if (!current()) return false;
+        if (!error.empty()) return reject(error);
+        input.TakeDispatch(now);
+        input.result.dispatched = true;
+        input.result.reason = "revive_request_dispatched";
         // The original CWnd notification handler dispatches control 1 to this slot.
         reinterpret_cast<ReviveButtonHandler>(0x008981E1)(reinterpret_cast<void*>(window), 1);
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-        if (request.kind == MapleControl::ActionKind::Revive) tickInput.result.reason = "revive_request_dispatched";
+        if (!current()) return false;
+    } else if (kind == ActionKind::ReturnScroll) {
+        return DeliverTickItem(input, frame, now);
     }
-    const bool ordinaryKey = intent.kind == MapleControl::ActionKind::Jump
-                             || intent.kind == MapleControl::ActionKind::Pickup
-                             || (intent.kind == MapleControl::ActionKind::Attack && intent.skillId == 0);
-    // The first keydown is delivered by NativeKeyInput. It stays down without a
-    // pulse deadline. Jump has no synthetic repeat in this conservative bridge.
-    if (ordinaryKey && tickInput.DispatchPending() && !tickInput.Dispatched() && tickInput.action.Dispatched()) {
-        const auto request = tickInput.TakeDispatch(now);
-        tickInput.NativeStarted(request, revision, beforeKeys, CaptureNativeAction(currentNative.user), true);
-    }
-    tickInput.RepeatDue(now, intent.kind == MapleControl::ActionKind::Pickup
-                                     || intent.kind == MapleControl::ActionKind::Attack
-                                 ? CaptureNativeRepeat()
-                                 : BeiDouBridge::NativeRepeatSettings{});
-    if (tickInput.DispatchPending() && tickInput.Dispatched() && ordinaryKey
-        && (intent.kind != MapleControl::ActionKind::Attack
-            || CaptureNativeAction(currentNative.user).idle == MapleControl::Fact::True)) {
-        unsigned int key = 0;
-        const unsigned int binding = intent.kind == MapleControl::ActionKind::Pickup ? 50 : 52;
-        std::string error;
-        if (!BindingKey(BeiDouBridge::NativeBindingType::Action, binding, key, error)
-            || !tickInput.action.Held()[key]) {
-            tickInput.ReleaseAction();
-            tickInput.result.reason = "native_action_binding_changed";
-        } else {
-            std::uint32_t input = 0, manager = 0;
-            if (ReadAt(0x00BEC33C, input) && input != 0 && ReadAt(0x00BEC20C, manager) && manager != 0) {
-                const auto request = tickInput.TakeDispatch(now);
-                const auto before = CaptureNativeAction(currentNative.user);
-                auto flags = ((scanCodes[key] & 0x7F) | ((scanCodes[key] & 0x80) << 1)) << 16;
-                flags |= inputModifiers(reinterpret_cast<InputSystem*>(input));
-                const auto messageKey = key == VK_LCONTROL || key == VK_RCONTROL ? VK_CONTROL
-                                        : key == VK_LSHIFT || key == VK_RSHIFT   ? VK_SHIFT
-                                        : key == VK_LMENU || key == VK_RMENU     ? VK_MENU
-                                                                                 : key;
-                ++inputEvents;
-                // This is an actual repeat keydown, not a new union ownership
-                // transition and never an up/down pulse of the held key.
-                dispatchInput(0x100, messageKey, flags);
-                if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-                tickInput.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user), true);
-            } else {
-                tickInput.result.reason = "input_route_unavailable";
-            }
-        }
-    }
-    if (tickInput.DispatchPending()
-        && (intent.kind == MapleControl::ActionKind::UseItem || intent.kind == MapleControl::ActionKind::ReturnScroll)
-        && (intent.kind != MapleControl::ActionKind::ReturnScroll || tickInput.ReturnScrollInputReleased())
-        && tickInput.ItemDispatchAllowed(now)) {
-        const auto request = tickInput.TakeDispatch(now);
-        std::string error;
-        const auto* blocked =
-            request.kind == MapleControl::ActionKind::ReturnScroll
-                ? BeiDouBridge::NativeTickInput::ReturnScrollBlockReason(previousState, tickInput.movement.Active())
-                : nullptr;
-        if (blocked != nullptr) {
-            tickInput.result.reason = blocked;
-        } else if (!RequestNativeItem(request.kind, request.itemId, tickInput.item, error)) {
-            tickInput.result.reason = error;
-        }
-    }
-    if (tickInput.item.Pending()) {
-        std::uint32_t context = 0;
-        if (!ReadAt(0x00BE7918, context)) context = 0;
-        const auto consumed = tickInput.ConsumeItem(
-            previousState.characterKnown ? previousState.character.id : 0, sceneGeneration, context, GetTickCount64(),
-            [](const BeiDouBridge::NativeItemUse::Item& item) {
-                useItem(reinterpret_cast<ClientContext*>(item.context), item.slot, static_cast<int>(item.itemId));
-            });
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-        if (consumed == BeiDouBridge::NativeItemUse::Consumption::ContextChanged)
-            tickInput.result.reason = "item_context_changed";
-    }
-    if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Attack && intent.skillId != 0
-        && tickInput.action.Released() && tickInput.HeldKeysSettled()
-        && (!tickInput.Dispatched() || CaptureNativeAction(currentNative.user).idle == MapleControl::Fact::True)) {
-        const auto request = tickInput.TakeDispatch(now);
-        BeiDouBridge::NativeSkillUse::Skill skill;
-        skill.skillId = request.skillId;
-        skill.character = previousState.character.id;
-        skill.user = currentNative.user;
-        skill.sceneGeneration = sceneGeneration;
-        skill.inputEpoch = tickInput.action.Epoch();
-        // No animation/pulse timeout. The current held intent owns this pending
-        // direction/context transaction; replacement and release cancel it.
-        skill.deadline = (std::numeric_limits<std::uint64_t>::max)();
-        tickInput.skill.Request(skill);
-        tickInput.result.skillRequested = true;
-        tickInput.result.skill = tickInput.skill.Result();
-    }
-    if (tickInput.skill.Pending()) {
-        BeiDouBridge::NativeSkillUse::Context context;
-        context.character = previousState.character.id;
-        context.user = currentNative.user;
-        context.sceneGeneration = sceneGeneration;
-        context.inputEpoch = tickInput.action.Epoch();
-        context.now = now;
-        context.updatedCharacter = updatedCharacter;
-        context.characterUpdates = characterUpdates;
-        context.facingKnown = previousState.facingKnown;
-        context.facingLeft = previousState.facingLeft;
-        const auto request = intent;
-        const auto before = CaptureNativeAction(currentNative.user);
-        const bool consumed = tickInput.skill.Consume(context, InvokeNativeSkill);
-        if (sequence != frame || revision != tickInput.IntentRevision()) return false;
-        tickInput.result.skill = tickInput.skill.Result();
-        tickInput.result.reason = tickInput.result.skill.reason;
-        tickInput.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user),
-                                consumed && tickInput.result.skill.nativeResultKnown
-                                    && tickInput.result.skill.nativeResult != 0,
-                                tickInput.result.skill.nativeResultKnown);
-    }
-    tickInput.ActionFlushed(updatedCharacter, characterUpdates, exited);
     return true;
 }
 
+bool DeliverTickAction(ActionSlot slot, std::uint64_t frame, std::uint64_t now) {
+    auto& input = tickInput[slot];
+    const auto revision = input.IntentRevision();
+    const auto& intent = input.Intent();
+    const bool dispatched = input.Dispatched();
+    const bool keyed = slot == ActionSlot::Attack || slot == ActionSlot::Jump || slot == ActionSlot::Pickup;
+    const bool ordinaryKey = keyed && input.HasIntent() && (slot != ActionSlot::Attack || intent.skillId == 0);
+    const auto beforeKeys = slot == ActionSlot::Attack && ordinaryKey && !dispatched
+                                ? CaptureNativeAction(currentNative.user)
+                                : BeiDouBridge::NativeActionState{};
+    if (keyed && !input.action.Released()) {
+        auto& keys = input.action;
+        const auto current = [&] { return sequence == frame && revision == input.IntentRevision(); };
+        const auto delivered =
+            keys.Flush([&](unsigned int key, bool down,
+                           std::uint64_t epoch) { return SendOwnedKey(keys, key, down, epoch, &input, now); },
+                       [] { return characterUpdates; }, current);
+        if (!current()) return false;
+        if (delivered.failed && delivered.epoch == keys.Epoch()) input.result.reason = "input_route_unavailable";
+    }
+    if (ordinaryKey) {
+        // The first keydown is delivered by NativeKeyInput. It stays down without a
+        // pulse deadline. Jump has no synthetic repeat in this conservative bridge.
+        if (slot == ActionSlot::Attack && !dispatched && input.Dispatched() && input.action.Dispatched())
+            input.NativeStarted(intent, revision, beforeKeys, CaptureNativeAction(currentNative.user), true);
+        if (slot != ActionSlot::Jump) input.RepeatDue(now, CaptureNativeRepeat(), true);
+        if (slot != ActionSlot::Jump && input.DispatchPending() && input.Dispatched()
+            && (intent.kind != MapleControl::ActionKind::Attack
+                || CaptureNativeAction(currentNative.user).idle == MapleControl::Fact::True)) {
+            unsigned int key = 0;
+            const unsigned int binding = intent.kind == MapleControl::ActionKind::Pickup ? 50 : 52;
+            std::string error;
+            if (!BindingKey(BeiDouBridge::NativeBindingType::Action, binding, key, error)
+                || !input.action.Held()[key]) {
+                input.ReleaseAction();
+                input.result.reason = "native_action_binding_changed";
+            } else {
+                std::uint32_t inputSystem = 0, manager = 0;
+                if (ReadAt(0x00BEC33C, inputSystem) && inputSystem && ReadAt(0x00BEC20C, manager) && manager) {
+                    const auto before = CaptureNativeAction(currentNative.user);
+                    auto flags = ((scanCodes[key] & 0x7F) | ((scanCodes[key] & 0x80) << 1)) << 16;
+                    flags |= inputModifiers(reinterpret_cast<InputSystem*>(inputSystem));
+                    const auto messageKey = key == VK_LCONTROL || key == VK_RCONTROL ? VK_CONTROL
+                                            : key == VK_LSHIFT || key == VK_RSHIFT   ? VK_SHIFT
+                                            : key == VK_LMENU || key == VK_RMENU     ? VK_MENU
+                                                                                     : key;
+                    if (sequence != frame || revision != input.IntentRevision()) return false;
+                    const auto request = input.TakeDispatch(now);
+                    ++inputEvents;
+                    // This is an actual repeat keydown, not a new union ownership
+                    // transition and never an up/down pulse of the held key.
+                    dispatchInput(0x100, messageKey, flags);
+                    if (sequence != frame || revision != input.IntentRevision()) return false;
+                    if (request.kind == MapleControl::ActionKind::Attack)
+                        input.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user), true);
+                } else {
+                    input.result.reason = "input_route_unavailable";
+                }
+            }
+        }
+    } else if (slot == ActionSlot::Attack && input.HasIntent()) {
+        input.RepeatDue(now, CaptureNativeRepeat(), true);
+        if (input.DispatchPending() && input.action.Released() && tickInput.HeldKeysSettled()
+            && (!input.Dispatched() || CaptureNativeAction(currentNative.user).idle == MapleControl::Fact::True)) {
+            const auto request = input.TakeDispatch(now);
+            BeiDouBridge::NativeSkillUse::Skill skill;
+            skill.skillId = request.skillId;
+            skill.character = previousState.character.id;
+            skill.user = currentNative.user;
+            skill.sceneGeneration = sceneGeneration;
+            skill.inputEpoch = input.action.Epoch();
+            // No animation/pulse timeout. The current held intent owns this pending
+            // direction/context transaction; replacement and release cancel it.
+            skill.deadline = (std::numeric_limits<std::uint64_t>::max)();
+            input.skill.Request(skill);
+            input.result.skillRequested = true;
+            input.result.skill = input.skill.Result();
+        }
+        if (input.skill.Pending()) {
+            BeiDouBridge::NativeSkillUse::Context context;
+            context.character = previousState.character.id;
+            context.user = currentNative.user;
+            context.sceneGeneration = sceneGeneration;
+            context.inputEpoch = input.action.Epoch();
+            context.now = now;
+            context.updatedCharacter = updatedCharacter;
+            context.characterUpdates = characterUpdates;
+            context.facingKnown = previousState.facingKnown;
+            context.facingLeft = previousState.facingLeft;
+            const auto request = intent;
+            const auto before = CaptureNativeAction(currentNative.user);
+            input.skill.Consume(context, InvokeNativeSkill);
+            if (sequence != frame || revision != input.IntentRevision()) return false;
+            if (input.skill.Pending()) return true;
+            input.result.skill = input.skill.Result();
+            input.result.reason = input.result.skill.reason;
+            if (input.result.skill.nativeResultKnown)
+                input.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user),
+                                    input.result.skill.dispatched);
+        }
+    } else if (slot == ActionSlot::Item && !DeliverTickItem(input, frame, now)) {
+        return false;
+    }
+    input.ActionFlushed(updatedCharacter, characterUpdates, currentNative.loginStage || !currentNative.user);
+    return true;
+}
+
+bool DeliverTickInput() {
+    static bool delivering = false;
+    if (delivering) return false;
+    NativeDispatchScope scope(delivering);
+    const auto frame = sequence;
+    auto& movement = tickInput.movement;
+    const auto epoch = movement.Epoch();
+    const auto current = [&] { return sequence == frame && epoch == movement.Epoch(); };
+    if (!movement.Released())
+        movement.Flush([&](unsigned int key, bool down,
+                           std::uint64_t targetEpoch) { return SendOwnedKey(movement, key, down, targetEpoch); },
+                       [] { return characterUpdates; }, current);
+    if (!current()) return false;
+    tickInput.MovementFlushed(updatedCharacter, characterUpdates, currentNative.loginStage || !currentNative.user);
+
+    const auto now = GetTickCount64();
+    for (const auto slot : {ActionSlot::Attack, ActionSlot::Jump, ActionSlot::Item, ActionSlot::Pickup})
+        if (!DeliverTickAction(slot, frame, now)) return false;
+    return DeliverTickTransaction(frame, now);
+}
+
 bool SkillUpChannelAvailable(bool resident) {
-    if (!resident) return !tickRuntime.Running() && !tickInput.HasIntent();
-    return tickRuntime.Running() && tickInput.Intent().kind == MapleControl::ActionKind::SkillUp;
+    if (!resident) return !tickRuntime.Running() && tickAdapter.Released();
+    return tickRuntime.Running() && transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp
+           && tickInput.ContinuousReleased();
 }
 
 bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
                            BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason) {
     using namespace BeiDouBridge::NativeSkillUp;
     namespace Facts = BeiDouBridge::NativeSkillUpFacts;
+    const auto frame = sequence;
+    const auto revision = transactionInput.IntentRevision();
     if (Expired(request, UnixMilliseconds())) {
         reason = "skill_up_expired";
         return false;
@@ -2792,7 +2906,17 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
             reason = "skill_up_expired";
             return false;
         }
+        const bool sameIdentity = !resident || TickTransactionIdentityMatches();
+        if (!sameIdentity || sequence != frame || (resident && revision != transactionInput.IntentRevision())) {
+            reason = "skill_up_state_changed";
+            return false;
+        }
         pending.Arm(request, job.job, levels.base, job.sp);
+        if (resident) {
+            nativeSkillUpActionInvoked = true;
+            transactionInput.result.reason = "skill_up_event_invoked";
+            transactionInput.result.effect = "unknown";
+        }
         calls.Request(context, request.skill);
         reason = "skill_up_event_invoked";
         return true;
@@ -2804,11 +2928,14 @@ bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
 
 void ReconcileResidentSkillUp(bool identityChanged) {
     if (!nativeSkillUpActionPending.pending || !nativeSkillUpActionInvoked) return;
+    MapleControl::ActionResult withdrawn;
+    auto& result =
+        transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp ? transactionInput.result : withdrawn;
     if (identityChanged || !previousState.ready || !previousState.characterKnown || !previousState.character.known[1]
         || previousState.character.id != nativeSkillUpActionPending.character
         || previousState.character.values[1] != nativeSkillUpActionPending.job || !currentNative.stats) {
-        tickInput.result.reason = "skill_up_confirmation_unknown";
-        tickInput.result.effect = "unknown";
+        result.reason = "skill_up_confirmation_unknown";
+        result.effect = "unknown";
         return;
     }
     try {
@@ -2816,19 +2943,19 @@ void ReconcileResidentSkillUp(bool identityChanged) {
         const auto levels =
             BeiDouBridge::NativeSkillUpFacts::SkillLevels(bytes, currentNative.stats, nativeSkillUpActionPending.skill);
         if (levels.base == nativeSkillUpActionPending.base) {
-            tickInput.result.reason = "skill_up_confirmation_pending";
+            result.reason = "skill_up_confirmation_pending";
             return;
         }
         if (!nativeSkillUpActionPending.ConfirmResident(previousState.character.id, previousState.character.values[1],
                                                         levels.base)) {
-            tickInput.result.reason = "skill_up_confirmation_unknown";
-            tickInput.result.effect = "unknown";
+            result.reason = "skill_up_confirmation_unknown";
+            result.effect = "unknown";
             return;
         }
-        tickInput.result.reason = "skill_up_observed_delta";
-        tickInput.result.effect = "confirmed";
+        result.reason = "skill_up_observed_delta";
+        result.effect = "confirmed";
     } catch (const NativeObservation::ReadError&) {
-        tickInput.result.reason = "skill_up_confirmation_pending";
+        result.reason = "skill_up_confirmation_pending";
     }
 }
 
@@ -2836,11 +2963,11 @@ void Tick() {
     const ULONGLONG now = GetTickCount64();
     NativeContext native;
     MapleControl::State state = CaptureState(native);
-    const bool changed =
-        haveScene
-        && (native.field != currentNative.field || native.stats != currentNative.stats
-            || state.mapKnown != previousState.mapKnown || (state.mapKnown && state.mapId != previousState.mapId)
-            || (state.characterKnown && state.character.id != previousState.character.id));
+    const bool changed = haveScene
+                         && (native.field != currentNative.field || native.stats != currentNative.stats
+                             || native.user != currentNative.user || state.mapKnown != previousState.mapKnown
+                             || (state.mapKnown && state.mapId != previousState.mapId)
+                             || (state.characterKnown && state.character.id != previousState.character.id));
     if (changed) ++sceneGeneration;
     state.instanceId = instanceId;
     state.sequence = ++sequence;
@@ -2855,25 +2982,26 @@ void Tick() {
                                             sceneGeneration, sceneDataRoot);
 
     const bool ready = previousState.ready;
-    // CallUpdate may return without advancing its 30ms character step. Confirm the actual consumer.
+    const bool dead = ready && previousState.characterKnown && previousState.character.known[6]
+                      && previousState.character.values[6] == 0;
     const bool characterExited = native.loginStage || native.user == 0;
-    tickInput.Observe(native.user, updatedCharacter, characterUpdates, characterExited);
+    // A dead character may stop stepping. Physical keyups must still reach the
+    // original input route; only their subsequent character-update fence is waived.
+    tickInput.Observe(native.user, updatedCharacter, characterUpdates, characterExited || dead);
     tickInput.ObserveAction(CaptureNativeAction(native.user), characterExited || changed);
     ReconcileResidentSkillUp(changed || characterExited);
-    const bool deadOrStale = changed || !ready || previousState.character.values[6] == 0;
-    const bool pendingRevive = !changed && ready && previousState.characterKnown && previousState.character.known[6]
-                               && previousState.character.values[6] == 0
-                               && tickInput.Intent().kind == MapleControl::ActionKind::Revive;
+    const bool deadOrStale = changed || !ready || dead;
+    const bool pendingRevive = !changed && dead && transactionInput.Intent().kind == MapleControl::ActionKind::Revive;
     if (deadOrStale && pendingRevive) {
         // Preserve the one-shot revive until dispatch, but release any stale movement keys.
         if (tickInput.movement.Active()) {
             std::string error;
             if (!tickAdapter.SetHeldKeys({}, error)) {
                 tickAdapter.Release();
-                tickInput.result.reason = error;
+                transactionInput.result.reason = error;
             }
         }
-    } else if (deadOrStale && (tickInput.movement.Active() || tickInput.HasIntent() || tickInput.item.Pending()))
+    } else if (deadOrStale && tickInput.AnyIntent())
         tickAdapter.Release();
 
     ReadCommand();
@@ -2905,7 +3033,7 @@ void Tick() {
                         reason = "shop_action_expired";
                         return false;
                     }
-                    if (tickRuntime.Running() || tickInput.HasIntent() || request.scene != sceneGeneration) {
+                    if (tickRuntime.Running() || !tickAdapter.Released() || request.scene != sceneGeneration) {
                         reason = "shop_action_busy_or_scene_changed";
                         return false;
                     }
@@ -2923,7 +3051,7 @@ void Tick() {
                     const auto state = CaptureState(native);
                     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
                         || state.character.id != request.character || request.scene != sceneGeneration
-                        || tickRuntime.Running() || tickInput.HasIntent()) {
+                        || tickRuntime.Running() || !tickAdapter.Released()) {
                         reason = "shop_action_state_changed";
                         return false;
                     }
@@ -2947,7 +3075,7 @@ void Tick() {
             auto& pending = nativeSkillUpPending;
             reason = "skill_up_confirmation_pending";
             if (BeiDouBridge::NativeSkillUp::Expired(request, UnixMilliseconds()) || request.scene != sceneGeneration
-                || tickRuntime.Running() || tickInput.HasIntent())
+                || tickRuntime.Running() || !tickAdapter.Released())
                 return false;
             try {
                 auto bytes = [](std::uintptr_t address, std::size_t size) {
@@ -2976,10 +3104,10 @@ void Tick() {
                 NativeContext verifyNative;
                 const auto verify = CaptureState(verifyNative);
                 Facts::JobSp verifyJob{};
-                if (!verify.ready || request.scene != sceneGeneration || tickRuntime.Running() || tickInput.HasIntent()
-                    || !Facts::CaptureJobSp(verify, request, verifyJob) || verifyJob.job != job.job
-                    || verifyNative.stats != native.stats || verifyNative.field != native.field
-                    || verifyNative.user != native.user)
+                if (!verify.ready || request.scene != sceneGeneration || tickRuntime.Running()
+                    || !tickAdapter.Released() || !Facts::CaptureJobSp(verify, request, verifyJob)
+                    || verifyJob.job != job.job || verifyNative.stats != native.stats
+                    || verifyNative.field != native.field || verifyNative.user != native.user)
                     return false;
                 std::uint32_t verifySp = 0;
                 if (!BeiDouBridge::NativeSkillUp::SelectPoints(
@@ -2994,7 +3122,7 @@ void Tick() {
                 const auto verifyLevels = Facts::SkillLevels(bytes, verifyNative.stats, pending.skill);
                 std::uint32_t context = 0, character = 0;
                 if (sp != verifySp || levels.base != verifyLevels.base || levels.delta != verifyLevels.delta
-                    || request.scene != sceneGeneration || tickRuntime.Running() || tickInput.HasIntent()
+                    || request.scene != sceneGeneration || tickRuntime.Running() || !tickAdapter.Released()
                     || !ReadAt(0x00BE7918, context) || !context || !ReadAt(context + 0x20b8, character)
                     || character != native.stats || BeiDouBridge::NativeSkillUp::Expired(request, UnixMilliseconds()))
                     return false;

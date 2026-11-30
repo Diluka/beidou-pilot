@@ -168,7 +168,8 @@ bot_io.poll = function() local result = commands; commands = {}; return result e
 bot_io.publish = function() return true end
 local main_file = assert(old_open("bot/main.lua"))
 local main = assert(load(main_file:read("*a") .. "\nreturn main"))(); main_file:close()
-local player = {stop = function() stops = stops + 1; return true end, move = function() return true end,
+local player = {status = function() return {slots = {item = {}}, held = {}} end,
+    stop = function() stops = stops + 1; return true end, move = function() return true end,
     skill = function() return true end}
 local main_ctx = {tick = {time = 0, script_id = "main-session"}, state = {bot_root = "/cross",
     bot = {mode = "follow", target = "Alice", config = {owner_name = "Alice", metrics_enabled = 0}, player = player}},

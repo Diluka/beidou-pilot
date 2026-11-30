@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,26 @@ from unittest.mock import patch
 
 from beidou_pilot.errors import ClientError
 from beidou_pilot.skill_up import _native_skill_request, preflight_skill_up, reconcile_skill_up, skill_up_once
+
+
+class NativeTickSkillDispatchTest(unittest.TestCase):
+    def test_nonzero_skill_retries_only_known_rejection_at_native_cadence(self):
+        root = Path(__file__).resolve().parents[2]
+        bridge = root / 'beidou-ijl15/ezorsia'
+        source = (bridge / 'AgentBridge.cpp').read_text(encoding='utf-8')
+        start = source.index('bool DeliverTickAction(')
+        end = source.index('bool DeliverTickInput()', start)
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            # Compile the real dispatch function. The C++ fixture replaces only its Win32-facing dependencies.
+            (build / 'deliver_tick_action.inc').write_text(source[start:end], encoding='utf-8')
+            executable = build / 'native-tick-skill-dispatch-contract'
+            subprocess.run([
+                'g++', '-std=c++14', '-Wall', '-Wextra', '-Werror',
+                f'-I{build}', f'-I{bridge}', f'-I{root / "shared/lua-runtime"}',
+                str(root / 'cli/test/native_tick_skill_dispatch_contract.cpp'), '-o', str(executable),
+            ], check=True)
+            subprocess.run([str(executable)], check=True, timeout=10)
 
 
 class NativeSkillRequestTest(unittest.TestCase):

@@ -31,8 +31,8 @@ nodes:
         description: 运行时向适配器提交当前动作意图的原生边界。
   - id: field-play.slot
     kind: invariant
-    name: 单动作槽与共享 player
-    summary: 同一客户端全部 tick 会话共享唯一 player，按接纳顺序调用、后写覆盖；动作忙时仍可替换或撤下意图，只保留当前槽，不形成历史后继队列。方向与动作分别保持。
+    name: 独立输入槽与共享 player
+    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立槽，拾取另有独立槽。同槽后写取得所有权，其他槽保持；会话只撤仍拥有的槽。一次性回城、复活、配点和装备保留原生门禁。
     aliases: [共享玩家, 后写覆盖, 不排队, 替换意图]
     anchors:
       - kind: document
@@ -127,7 +127,7 @@ nodes:
         description: 示例定位、未知事实边界与维护要求。
 relations:
   - {from: field-play.primitive, type: part_of, to: field-play, summary: 动作意图提交是动作领域的核心操作。}
-  - {from: field-play.slot, type: part_of, to: field-play, summary: 单动作槽与共享 player 决定意图如何保持和覆盖。}
+  - {from: field-play.slot, type: part_of, to: field-play, summary: 独立槽与共享 player 决定意图如何保持和覆盖。}
   - {from: field-play.motion, type: part_of, to: field-play, summary: 运动事实与参考模型支撑脚本判断动作时机。}
   - {from: field-play.release, type: part_of, to: field-play, summary: 动作领域定义所属输入的释放与确认。}
   - {from: field-play.effect, type: part_of, to: field-play, summary: 动作领域限定受理与效果的区分。}
@@ -144,7 +144,7 @@ relations:
   - {from: field-play.action, type: consumes, to: script-execution.strategy-entry, summary: 用户脚本以 main(context) 与 @option 接受调用参数。}
   - {from: field-play.action, type: publishes, to: script-execution.lua-api, summary: 脚本通过 tick 的 player 状态机写动作槽。}
   - {from: field-play.action, type: reads, to: game-observation.facts, summary: 设置动作前读取角色、场景、运动与动作事实。}
-  - {from: field-play.primitive, type: constrained_by, to: field-play.slot, summary: 设置动作遵守单动作槽与共享 player 规则。}
+  - {from: field-play.primitive, type: constrained_by, to: field-play.slot, summary: 设置动作遵守独立槽与共享 player 规则。}
   - {from: field-play.release, type: constrained_by, to: client-session.identity, summary: 释放只作用于所属会话和当前原生实例。}
   - {from: field-play.release, type: constrained_by, to: script-execution.effect-boundary, summary: 所属输入释放不等于动画停止或游戏效果完成。}
   - {from: field-play.effect, type: constrained_by, to: script-execution.effect-boundary, summary: 效果判断沿用执行领域的终态/效果区分。}
@@ -185,7 +185,7 @@ flows:
       - {id: set, kind: action, name: 写入方向或动作意图, summary: player 设置仅把草稿放入本 tick，重复设置幂等，替换或撤下只改当前槽。, concept: field-play.primitive}
       - {id: commit, kind: decision, name: 入口如何返回, summary: 正常返回后统一提交差异；入口返回 done 或错误则结束会话。}
       - {id: dispatch, kind: action, name: 原生消费者处理输入, summary: 原生按动作完成、准入和重复节奏决定派发、保持或拒绝，不按 Lua 调用频率重放。, concept: field-play.slot}
-      - {id: inspect, kind: action, name: 读取派发与角色动作事实, summary: 区分 input_* 意图、action 已开始动作、busy/phase 和 reason/effect。, concept: field-play.effect}
+      - {id: inspect, kind: action, name: 读取派发与角色动作事实, summary: 按槽核对当前意图与反馈所属会话；已开始的原生动作和实际效果仍分别观察。, concept: field-play.effect}
       - {id: effect, kind: decision, name: 本次会话是否继续, summary: 继续时回到观察；结束由完成、取消、期限、身份变化或错误决定。}
       - {id: ending, kind: action, name: 清除并确认所属输入, summary: 停止该会话仍拥有的方向与动作输入，由 Runtime 确认真实释放。, concept: field-play.release}
       - {id: released, kind: outcome, name: 会话终态与释放事实, summary: 返回 completed/cancelled 及 control_released；命中、消耗和恢复等效果另行核对。}

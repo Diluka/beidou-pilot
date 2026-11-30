@@ -65,7 +65,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-已安装 `scripts/bot/` 的工作台在 `open`（或重建后的入图）确认角色就绪后，自动启动一次持续的机器人会话，并在 `data.bot` 返回运行和脚本身份。已活动的机器人会话沿用；查询和轮询不启动脚本。同一运行若自动启动未确认，返回 `bot_autostart_failed` 及原因，保留已入图客户端，不自动重发。先用 `script status` 核对，再决定是否手工执行 `script start`。
+已安装匹配输入版本的 `scripts/bot/` 时，`open`（或重建后的入图）确认角色就绪后会自动启动一次持续的机器人会话，并在 `data.bot` 返回运行和脚本身份。旧包或未完成安装时仍能进入游戏，`data.bot.status="incompatible"` 表示未发布 Bot 脚本；先停止旧会话，再用同版本 `tools/botctl install` 重装。已活动的机器人会话沿用；查询和轮询不启动脚本。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发。先用 `script status` 核对，再决定是否手工执行 `script start`。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 

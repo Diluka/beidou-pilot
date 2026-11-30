@@ -27,7 +27,8 @@ local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={mode
     scene={terrain={status="available", navigation=dofile("bot/test/fixtures/synthetic.lua").navigation}},
     game={character={x=50,y=100,on_ground=true,hp=100,max_hp=100,mp=100,max_mp=100},
         world={ready=true,map_id=1,scene_generation=1}, scene={}, inventory={status="ok",items={}},
-        player={stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
+        player={status=function() return {slots={item={}},held={}} end,
+            stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
 ctx.state.bot.player=ctx.game.player
 local file=assert(old_open("bot/main.lua")); local tick=assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 check_result={status="low",reason="low",items={{kind="red",item_id=2000000,quantity=2,threshold=5}}}

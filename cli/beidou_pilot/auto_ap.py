@@ -29,9 +29,14 @@ def auto_ap(backend: Backend) -> JsonObject:
     script = '''local requested = false
 local function main(context)
     if requested then
-        local status = context.game.player.status()
-        if status.dispatched then return "done" end
-        if status.input_action ~= "auto_ap" then error(status.reason or "auto_ap_not_dispatched") end
+        local status = context.game.player.status().slots.transaction
+        if status.feedback_session_id == context.tick.script_id then
+            if status.dispatched then return "done" end
+            if status.input_action ~= "auto_ap" then error(status.reason or "auto_ap_not_dispatched") end
+        end
+        if status.session_id ~= context.tick.script_id or status.input_action ~= "auto_ap" then
+            error("auto_ap_not_dispatched")
+        end
         return
     end
     requested = true

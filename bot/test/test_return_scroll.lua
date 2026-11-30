@@ -15,12 +15,18 @@ assert(scroll.match(world, 100000000, {status="ok", items={{inventory_type=1, it
 
 local calls = {stop = 0, request = 0}
 local status = {input_action = nil, busy = false, blocked_reason = nil, dispatched = false, reason = nil}
-local context = {game = {
+local context = {tick = {script_id = "scroll-session"}, game = {
     character = {on_ground = true, action_idle = true},
     inventory = inventory(2),
     player = {
         stop = function() calls.stop = calls.stop + 1 end,
-        status = function() return status end,
+        status = function()
+            return {busy=status.busy, blocked_reason=status.blocked_reason, held=status.held or {}, slots={
+                attack=status.attack or {}, transaction={input_action=status.input_action,
+                    dispatched=status.dispatched, reason=status.reason,
+                    feedback_session_id=status.feedback_session_id or "scroll-session"},
+            }}
+        end,
         return_scroll = function(id)
             assert(id == 2030004)
             calls.request = calls.request + 1
@@ -42,6 +48,12 @@ context.game.character.attacking = true
 phase = scroll.step(attacking, context, world, 12)
 assert(phase == "running" and calls.request == 1, "explicit attack state must block scroll submission")
 context.game.character.attacking = nil
+status = {busy=false, held={"right", "up"}}
+phase = scroll.step(attacking, context, world, 12.1)
+assert(phase == "running" and calls.request == 1, "both directional inputs must settle")
+status = {busy=false, attack={input_action="skill"}}
+phase = scroll.step(attacking, context, world, 12.2)
+assert(phase == "running" and calls.request == 1, "an active attack slot cannot be hidden by scalar status")
 
 local unknown = assert(scroll.match(world, 100000000, inventory(2), 20))
 status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
@@ -56,6 +68,13 @@ scroll.step(rejected, context, world, 30)
 status = {input_action=nil, busy=false, dispatched=false, reason="return_scroll_not_idle"}
 phase, reason = scroll.step(rejected, context, world, 30.1)
 assert(phase == "fallback" and reason == "return_scroll_not_idle")
+status.feedback_session_id = "other"
+phase = scroll.step(rejected, context, world, 30.2)
+assert(phase == "running", "another session's rejection must not stand in for our scroll result")
+status.feedback_session_id = "scroll-session"
+status.reason = "native_input_cleared"
+phase = scroll.step(rejected, context, world, 35)
+assert(phase == "failed", "a clear receipt is not proof the native call never ran")
 
 local blocked = assert(scroll.match(world, 100000000, inventory(2), 40))
 context.game.character.on_ground = false

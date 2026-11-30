@@ -33,14 +33,20 @@ class NativeEquipTests(unittest.TestCase):
     def test_runtime_equip_uses_one_shot_native_route(self) -> None:
         runtime = (ROOT / "shared/lua-runtime/TickRuntime.cpp").read_text()
         bridge = (ROOT / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text()
-        dispatch = bridge[bridge.index("intent.kind == MapleControl::ActionKind::Equip") :]
+        dispatch = bridge.split("bool DeliverTickTransaction(", 1)[1].split("bool DeliverTickAction(", 1)[0]
+        equip = dispatch.split("} else if (kind == ActionKind::Equip) {", 1)[1].split(
+            "} else if (kind == ActionKind::Revive)", 1)[0]
         self.assertIn('{"equip", Equip}', runtime)
-        self.assertIn("tickInput.TakeDispatch(now)", dispatch)
         native_call = "reinterpret_cast<NativeMoveItem>(0x00A0900A)"
-        self.assertEqual(1, dispatch.count(native_call))
-        self.assertIn("reinterpret_cast<int(__stdcall*)(int)>(0x004F5697)", dispatch)
-        self.assertNotIn("click_window", dispatch)
-        self.assertNotIn("SendOwnedKey", dispatch.split("intent.kind == MapleControl::ActionKind::Revive", 1)[0])
+        self.assertEqual(1, bridge.count(native_call))
+        validation = equip.index("ValidateNativeEquip(nativeEquipAdmission, context, reason)")
+        gate = equip.index("reinterpret_cast<int(__stdcall*)(int)>(0x004F5697)")
+        self.assertLess(equip.index("input.TakeDispatch(now)"), validation)
+        self.assertLess(validation, gate)
+        self.assertLess(gate, equip.index(native_call))
+        self.assertIn("result.dispatched = result.dispatched && nativeEquipInvoked;", bridge)
+        self.assertNotIn("click_window", equip)
+        self.assertNotIn("SendOwnedKey", equip)
 
     def test_inventory_contract_has_instance_stats_and_requirements(self) -> None:
         observation = (ROOT / "beidou-ijl15/ezorsia/ObserveWorld.cpp").read_text()

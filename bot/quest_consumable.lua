@@ -5,15 +5,18 @@ local function main(context)
     local state, player = context.state, context.game.player
     if state.consumable_result then return state.consumable_result[1], state.consumable_result[2] end
     local function finish(status, reason)
-        player.skill(nil)
+        player.use_item(nil)
         state.consumable_result = {status, reason}
         return status, reason
     end
     if state.consumable_submitted then
-        local feedback = player.status()
+        local status = player.status()
+        local item = status.slots and status.slots.item
         local reason = "dispatch_unknown"
-        if feedback.input_action == "use_item" and feedback.input_item_id == state.consumable_item then
-            if feedback.dispatched == true then reason = "dispatched" end
+        if item and item.input_action == "use_item" and item.input_item_id == state.consumable_item
+            and item.session_id == context.tick.script_id and item.feedback_session_id == context.tick.script_id
+            and item.dispatched == true then
+            reason = "dispatched"
         end
         return finish(reason == "dispatched" and "done" or "failed", reason)
     end

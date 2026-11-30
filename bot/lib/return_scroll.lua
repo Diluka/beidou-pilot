@@ -60,21 +60,28 @@ function M.step(state, context, world, now)
         local character = context.game.character or {}
         local status = context.game.player.status()
         if character.on_ground ~= true or character.action_idle ~= true or character.attacking == true
-            or status.input_action ~= nil or status.busy ~= false or status.blocked_reason ~= nil then
+            or status.busy ~= false or status.blocked_reason ~= nil or #status.held > 0 then
             return "running"
+        end
+        for _, slot in pairs(status.slots) do
+            if slot.input_action ~= nil then return "running" end
         end
         local available = quantity(context.game.inventory, state.item_id)
         if available == nil then return "fallback", "inventory_unavailable" end
         if available ~= state.quantity_before then return "fallback", "inventory_changed" end
         local ok, reason = context.game.player.return_scroll(state.item_id)
-        if not ok then return "fallback", reason or "request_rejected" end
+        if not ok then
+            if reason == "input_busy" then return "running" end
+            return "fallback", reason or "request_rejected"
+        end
         state.phase = "wait"
         state.requested_at = now
         return "running", "requested"
     end
 
-    local status = context.game.player.status()
-    if status.dispatched == true then state.dispatched = true end
+    local status = context.game.player.status().slots.transaction
+    local own_feedback = status.feedback_session_id == context.tick.script_id
+    if own_feedback and status.dispatched == true then state.dispatched = true end
     local available = quantity(context.game.inventory, state.item_id)
     if available == nil then
         state.inventory_unknown = true
@@ -84,8 +91,8 @@ function M.step(state, context, world, now)
         state.inventory_changed = true
     end
     local uncertain = state.dispatched or state.consumed or state.inventory_unknown or state.inventory_changed
-    if status.input_action == nil and status.dispatched ~= true and not uncertain
-        and status.reason ~= nil and status.reason ~= "" then
+    if own_feedback and status.input_action == nil and status.dispatched == false and not uncertain
+        and status.reason ~= nil and status.reason ~= "" and status.reason ~= "native_input_cleared" then
         return "fallback", status.reason
     end
     if now - state.requested_at >= 5 then return "failed", "result_unknown" end
