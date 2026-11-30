@@ -36,11 +36,13 @@ local function main(context)
     then
         -- Y向下增大；原生动作已知空闲且已离开原平地，才接空中普攻。
         -- 此阶段不依赖速度/能力参考，缺失它们不应阻断这次攻击。
+        assert(player.jump(false))
         assert(player.attack())
         state.phase = "attack_input" -- 只设置一次，保持由原生消费者处理。
     elseif state.phase == "attack_input" then
-        local input = player.status()
-        if input.action == "attack" and input.dispatched then
+        local status = player.status()
+        local attack = status.slots.attack
+        if status.action == "attack" and attack.dispatched and attack.feedback_session_id == context.tick.script_id then
             -- 当前原生动作确为普攻且已派发才撤下，不把上次跳跃反馈当成普攻。
             -- 撤下槽不表示已放键，已经发生的攻击动画仍自然播放。
             -- 低频观察可能错过原生重复边界，本例不承诺精确出手次数。

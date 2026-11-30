@@ -13,7 +13,7 @@ io_module.event = function() return true end
 io_module.publish = function() return true end
 world_module.observe = function() return nil, "phase_profile_probe" end
 
-local phases = {}
+local phases, stops = {}, 0
 local context = {
     tick = {
         time = 1,
@@ -27,20 +27,21 @@ local context = {
             config = {metrics_enabled = 0, memory_enabled = 0, resident_equipment_enabled = 0},
         },
     },
-    game = {player = {}},
+    game = {player = {stop = function() stops = stops + 1; return true end}},
 }
 
 local file = assert(io.open("bot/main.lua", "r"))
 local tick = assert(load(file:read("*a") .. "\nreturn main", "@bot/main.lua"))()
 file:close()
 assert(tick(context) == nil)
+assert(stops == 1, "unavailable world must release all inputs")
 assert(table.concat(phases, ",") == "metrics,entry,world,publish",
     "main must mark the observed early-return phases without adding file IO")
 
 phases = {}
 follow_crossmap_module.step = function() return false end
 resident_module.step = function() return {module = "none", status = "idle", block_dynamic = false} end
-supply_module.check = function() return nil end
+supply_module.check = function() return {status = "not_configured", reason = "not_configured"} end
 world_module.observe = function()
     return {
         ready = true,

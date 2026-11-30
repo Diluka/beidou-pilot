@@ -34,11 +34,18 @@ move.step = function(mover)
         landing_candidates={{index=1,distance=.5}},on_ground=true,velocity_x=0,velocity_y=0}
     return "failed", "move_failed"
 end
+local held = {x=nil, y=nil, jump=false}
 local p = {
-    stop = function() commands[#commands + 1] = "stop" end,
-    move = function(dir) commands[#commands + 1] = dir; return true end,
-    jump = function() commands[#commands + 1] = "jump"; return true end,
-    skill = function() end,
+    stop = function() held.x,held.y,held.jump=nil,nil,false; commands[#commands + 1] = "stop" end,
+    move = function(dir, axis)
+        if dir == nil then
+            if axis == nil or axis == "x" then held.x=nil end
+            if axis == nil or axis == "y" then held.y=nil end
+        elseif dir == "left" or dir == "right" then held.x=dir else held.y=dir end
+        commands[#commands + 1] = dir; return true
+    end,
+    jump = function(value) held.jump = value ~= false; commands[#commands + 1] = value == false and "jump_release" or "jump"; return true end,
+    skill = function() error("navigation must not clear the attack slot to release jump") end,
 }
 local ctx = {tick = {time = 0}, scene = {terrain = {status = "available", navigation = {}}},
     game = {player = p, character = {movement = {}}, log = function() end}}
@@ -67,8 +74,10 @@ assert(failure_event.kind=="travel/edge_failed" and failure_event.data.edge_kind
 
 local suspended = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
 suspended.started, suspended.portal_wait = 1, 5
+suspended.mover = {jump_held=true}; held.x="right"; held.jump=true
 ctx.tick.time = 7
 travel.suspend(suspended, ctx, true)
+assert(held.x == nil and held.y == nil and not held.jump, "suspension releases its navigation jump and axes")
 ctx.tick.time = 17
 status, reason = travel.step(suspended, ctx, world)
 assert(status == "running" and reason == nil and suspended.suspended_at == nil
@@ -260,8 +269,9 @@ rec_tick(recovery,20.7,878,false)
 rec_tick(recovery,22,878,false)
 assert(commands[#commands]=="up")
 rec_tick(recovery,22.4,878,false)
-assert(commands[#commands]=="jump")
+assert(commands[#commands]=="jump" and held.y=="up" and held.jump, "rope recovery must hold up and jump")
 status,reason=rec_tick(recovery,22.5,876,true)
+assert(not held.jump and held.x==nil and held.y==nil, "grounded recovery releases jump and both axes")
 assert(status=="failed" and grounded_from==31, "jump recovery waits for real ground")
 recovery=recovery_state();rec_tick(recovery,20.7,878,false);rec_tick(recovery,22,878,false)
 rec_tick(recovery,22.4,878,false);rec_tick(recovery,22.8,878,false)
@@ -280,8 +290,15 @@ terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
 world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0}}
 ctx.tick.time=0
+local alignment = travel.new({{map=1,portal="out",x=30,y=0}}, 2)
+held.y="up"; held.jump=true
+assert(travel.step(alignment, ctx, world) == "running"
+    and commands[#commands-1] == "stop" and commands[#commands] == "right"
+    and held.x == "right" and held.y == nil and held.jump == false,
+    "horizontal portal alignment must release stale vertical and action intents")
 state = {legs = {{map = 1, portal = "out", x = 0, y = 0}}, goal = 2}
-assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up")
+assert(travel.step(state, ctx, world) == "running" and state.portal_wait == 0 and commands[#commands] == "up"
+    and held.x == nil and held.y == "up", "portal up must clear horizontal axis")
 ctx.tick.time = 0.3
 travel.step(state, ctx, world)
 assert(commands[#commands] == "stop" and state.index == 1)

@@ -6,13 +6,30 @@
 #include "NativeItemUse.h"
 #include "NativeSkillUse.h"
 
+#include <utility>
+
 namespace BeiDouBridge {
 
-// Tick-only current input ownership. The latest held intent is not an animation
+// A client has one guard for every invocation of the original use-item entry.
+// Commit only after validating the request, immediately before native entry.
+class NativeItemThrottle {
+public:
+    bool Allowed(std::uint64_t now) const { return !dispatched || now - lastDispatch >= 100; }
+
+    void Commit(std::uint64_t now) {
+        lastDispatch = now;
+        dispatched = true;
+    }
+
+private:
+    std::uint64_t lastDispatch = 0;
+    bool dispatched = false;
+};
+
+// Tick-only current action ownership. The latest held intent is not an animation
 // queue. A native action already started is stored independently until the real
 // Avatar one-time action becomes idle (or its character leaves).
-struct NativeTickInput {
-    NativeKeyInput movement;
+struct NativeTickAction {
     NativeKeyInput action;
     NativeItemUse item;
     NativeSkillUse skill;
@@ -48,53 +65,41 @@ struct NativeTickInput {
 
     const MapleControl::Action* ActiveAction() const { return nativeActionActive ? &nativeAction : nullptr; }
 
-    // Potion protection belongs to actual native consumption, not to an intent
-    // value or key-repeat clock. Replacement, clear and other actions cannot
-    // reset it; a request that never reaches the native entry cannot advance it.
-    bool ItemDispatchAllowed(std::uint64_t now) const { return !haveItemDispatch || now - lastItemDispatch >= 100; }
-
     template <class Invoke>
-    NativeItemUse::Consumption ConsumeItem(std::uint32_t character, std::uint64_t scene, std::uint32_t context,
-                                           std::uint64_t now, const Invoke& invoke) {
-        if (!ItemDispatchAllowed(now)) return NativeItemUse::Consumption::None;
+    NativeItemUse::Consumption ConsumeItem(NativeItemThrottle& throttle, std::uint32_t character, std::uint64_t scene,
+                                           std::uint32_t context, std::uint64_t now, const Invoke& invoke) {
+        if (!throttle.Allowed(now)) return NativeItemUse::Consumption::None;
         return item.Consume(character, scene, context, [&](const NativeItemUse::Item& consumed) {
-            // Commit before the reentrant native entry. NativeItemUse has
-            // already validated the current character/scene/context here.
-            lastItemDispatch = now;
-            haveItemDispatch = true;
+            throttle.Commit(now);
             invoke(consumed);
         });
     }
 
     // Call only after admission validation. Same-value writes preserve both the
     // native keydown and all repeat/consumption clocks.
+    static bool OneShot(MapleControl::ActionKind kind) {
+        using MapleControl::ActionKind;
+        return kind == ActionKind::Revive || kind == ActionKind::AutoAp || kind == ActionKind::SkillUp
+               || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll;
+    }
+
     bool SetIntent(const MapleControl::Action& request, std::uint32_t user) {
-        const auto previousKind = intent.kind;
         const bool oneShotBoundary =
-            request.kind == MapleControl::ActionKind::Revive || request.kind == MapleControl::ActionKind::AutoAp
-            || request.kind == MapleControl::ActionKind::SkillUp || request.kind == MapleControl::ActionKind::Equip
-            || request.kind == MapleControl::ActionKind::ReturnScroll
-            || ((previousKind == MapleControl::ActionKind::Revive || previousKind == MapleControl::ActionKind::AutoAp
-                 || previousKind == MapleControl::ActionKind::SkillUp || previousKind == MapleControl::ActionKind::Equip
-                 || previousKind == MapleControl::ActionKind::ReturnScroll)
-                && request.kind == MapleControl::ActionKind::Stop);
+            OneShot(request.kind) || (OneShot(intent.kind) && request.kind == MapleControl::ActionKind::Stop);
         if (SameIntent(intent, request)) {
             // One-shot actions never transfer ownership across sessions.
-            if ((request.kind == MapleControl::ActionKind::AutoAp || request.kind == MapleControl::ActionKind::SkillUp
-                 || request.kind == MapleControl::ActionKind::Equip
-                 || request.kind == MapleControl::ActionKind::ReturnScroll)
-                && intent.sessionId != request.sessionId)
-                return false;
-            // Same physical input can transfer between sessions. Only the
-            // current intent/result owner changes; the copied actual A and
-            // native repeat/consumption clocks keep their original identity.
+            if (OneShot(request.kind) && intent.sessionId != request.sessionId) return false;
+            // Transfer the held intent without relabeling an earlier native
+            // dispatch, replaying a keydown, or restarting any clock.
             intent.sessionId = request.sessionId;
-            result.sessionId = request.sessionId;
+            if (HasIntent() && !dispatched) result.sessionId = request.sessionId;
             return false;
         }
+        const bool clearing = request.kind == MapleControl::ActionKind::Stop;
+        auto feedbackOwner = clearing ? intent.sessionId : request.sessionId;
         skill.Cancel("native_skill_replaced");
         item.Reset();
-        action.Release(!oneShotBoundary);
+        if (!action.Released()) action.Release(!oneShotBoundary);
         intent = request;
         ++intentRevision;
         dispatchPending = HasIntent();
@@ -105,8 +110,9 @@ struct NativeTickInput {
         itemResult =
             request.kind == MapleControl::ActionKind::UseItem || request.kind == MapleControl::ActionKind::ReturnScroll;
         result = {};
-        result.sessionId = request.sessionId;
-        result.reason = HasIntent() ? "native_input_held" : "native_input_cleared";
+        // A withdrawal acknowledges the retired intent without claiming a dispatch.
+        result.sessionId = std::move(feedbackOwner);
+        result.reason = clearing ? "native_input_cleared" : "native_input_held";
         if (oneShotBoundary) {
             actionUser = user;
             actionPending = false;
@@ -135,10 +141,10 @@ struct NativeTickInput {
         observedAction = state;
     }
 
-    void RepeatDue(std::uint64_t now, const NativeRepeatSettings& settings) {
+    void RepeatDue(std::uint64_t now, const NativeRepeatSettings& settings, bool itemAllowed) {
         if (!dispatched || dispatchPending) return;
         if (intent.kind == MapleControl::ActionKind::UseItem) {
-            if (ItemDispatchAllowed(now)) dispatchPending = true;
+            if (itemAllowed) dispatchPending = true;
         } else if (settings.known
                    && (intent.kind == MapleControl::ActionKind::Pickup
                        || (intent.kind == MapleControl::ActionKind::Attack && retryUnstartedAttack
@@ -162,6 +168,13 @@ struct NativeTickInput {
         if (dispatched) repeated = true;
         dispatched = true;
         lastDispatch = now;
+        result.sessionId = intent.sessionId;
+        if (intent.kind == MapleControl::ActionKind::Attack && intent.skillId != 0) {
+            // Reentry may invalidate the receipt. Until NativeStarted can verify
+            // it, neither an idle edge nor the repeat timer may replay the call.
+            repeatOnIdle = false;
+            retryUnstartedAttack = false;
+        }
         return intent;
     }
 
@@ -171,50 +184,22 @@ struct NativeTickInput {
         const bool started = admitted && before.idle != MapleControl::Fact::Unknown
                              && after.idle == MapleControl::Fact::False
                              && (before.idle == MapleControl::Fact::True || before.index != after.index);
-        if (started) {
+        if (started && request.kind == MapleControl::ActionKind::Attack) {
             nativeAction = request;
             nativeActionActive = true;
         }
         // Native success alone does not prove B replaced the still-visible A.
         // A successful no-new-lock skill is one use per hold, including when an
         // older A remains busy. Unknown attribution also stays conservative.
-        if (request.skillId != 0 && admitted) repeatOnIdle = started;
+        if (request.skillId != 0) repeatOnIdle = started || (nativeResultKnown && !admitted);
         if (request.kind == MapleControl::ActionKind::Attack)
             retryUnstartedAttack = !started && (request.skillId == 0 || (nativeResultKnown && !admitted));
         ObserveAction(after);
     }
 
-    void MovementChanged(std::uint32_t user) {
-        movementUser = user;
-        movementPending = true;
-        movementReady = false;
-        movementNeedsUpdate = movement.Active() || Any(movement.Owned());
-    }
-
-    bool HeldKeysSettled() const { return !movementPending && !movement.TransitionsPending(); }
-
-    bool ReturnScrollInputReleased() const {
-        return movement.Released() && !movement.TransitionsPending() && action.Released()
-               && !action.TransitionsPending();
-    }
-
     bool ActionIntentSettled() const {
-        if (intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
-            || intent.kind == MapleControl::ActionKind::SkillUp
-            || intent.kind == MapleControl::ActionKind::ReturnScroll)
-            return !dispatchPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
-        return !actionPending && !action.TransitionsPending() && !skill.Pending() && !item.Pending();
-    }
-
-    void MovementFlushed(std::uint32_t updatedCharacter, std::uint64_t characterUpdates, bool oldCharacterExited) {
-        if (!movementPending || movement.TransitionsPending()) return;
-        if (!movementReady) {
-            movementAtUpdate = characterUpdates;
-            movementReady = true;
-        }
-        if (!movementNeedsUpdate || oldCharacterExited
-            || (updatedCharacter == movementUser && characterUpdates > movementAtUpdate))
-            movementPending = false;
+        return !(OneShot(intent.kind) ? dispatchPending : actionPending) && !action.TransitionsPending()
+               && (HasIntent() || action.Released()) && !skill.Pending() && !item.Pending();
     }
 
     void ActionFlushed(std::uint32_t updatedCharacter, std::uint64_t characterUpdates, bool oldCharacterExited) {
@@ -237,6 +222,146 @@ struct NativeTickInput {
         }
     }
 
+    void Observe(std::uint32_t user, std::uint32_t updatedCharacter, std::uint64_t characterUpdates,
+                 bool oldCharacterExited) {
+        action.ConfirmRelease(updatedCharacter, characterUpdates,
+                              oldCharacterExited || user != action.ReleaseCharacter());
+        ActionFlushed(updatedCharacter, characterUpdates, oldCharacterExited || user != actionUser);
+    }
+
+    // A started animation does not keep an input-release fence open.
+    bool Released() const { return !HasIntent() && ActionIntentSettled(); }
+
+    bool ReleasePending() const { return !HasIntent() && !ActionIntentSettled(); }
+
+    MapleControl::ActionResult Result() const {
+        auto value = result;
+        const bool skillIntent = intent.kind == MapleControl::ActionKind::Attack && intent.skillId != 0;
+        if (!HasIntent())
+            value.dispatched = false;
+        else if (itemResult)
+            value.dispatched = item.Dispatched();
+        else if (OneShot(intent.kind))
+            value.dispatched = dispatched;
+        else if (skillIntent)
+            value.dispatched = value.skillRequested && value.skill.nativeResultKnown;
+        else
+            value.dispatched = action.Dispatched();
+        value.controlReleased = Released();
+        return value;
+    }
+
+private:
+    void ActionChanged(std::uint32_t user) {
+        actionUser = user;
+        actionPending = true;
+        actionReady = false;
+    }
+
+    MapleControl::Action intent;
+    MapleControl::Action nativeAction;
+    NativeActionState observedAction;
+    std::uint64_t intentRevision = 0;
+    std::uint64_t lastDispatch = 0;
+    bool dispatchPending = false;
+    bool dispatched = false;
+    bool repeatOnIdle = true;
+    bool retryUnstartedAttack = false;
+    bool repeated = false;
+    bool nativeActionActive = false;
+    bool actionPending = false;
+    bool actionReady = false;
+    std::uint32_t actionUser = 0;
+    std::uint64_t actionAtUpdate = 0;
+};
+
+// The client owns one directional producer and one item throttle. The attack
+// pivot retains native action tracking; the other lanes only own their intents.
+struct NativeTickInput : NativeTickAction {
+    NativeKeyInput movement;
+    NativeItemThrottle itemThrottle;
+
+    NativeTickAction& operator[](MapleControl::ActionSlot slot) {
+        const auto index = static_cast<std::size_t>(slot);
+        return index == 0 ? static_cast<NativeTickAction&>(*this) : otherSlots[index - 1];
+    }
+
+    const NativeTickAction& operator[](MapleControl::ActionSlot slot) const {
+        const auto index = static_cast<std::size_t>(slot);
+        return index == 0 ? static_cast<const NativeTickAction&>(*this) : otherSlots[index - 1];
+    }
+
+    bool ContinuousActive() const {
+        if (movement.Active() || HasIntent()) return true;
+        for (const auto& slot : otherSlots)
+            if (&slot != &(*this)[MapleControl::ActionSlot::Transaction] && slot.HasIntent()) return true;
+        return false;
+    }
+
+    bool DirectionReleased() const { return movement.Released() && HeldKeysSettled(); }
+
+    bool ContinuousReleased() const {
+        if (!DirectionReleased() || !Released()) return false;
+        for (const auto& slot : otherSlots)
+            if (&slot != &(*this)[MapleControl::ActionSlot::Transaction] && !slot.Released()) return false;
+        return true;
+    }
+
+    bool AllReleased() const {
+        return ContinuousReleased() && (*this)[MapleControl::ActionSlot::Transaction].Released();
+    }
+
+    bool AnyIntent() const { return ContinuousActive() || (*this)[MapleControl::ActionSlot::Transaction].HasIntent(); }
+
+    bool AnyReleasePending() const {
+        if (ReleasePending() || movement.ReleasePending()) return true;
+        for (const auto& slot : otherSlots)
+            if (slot.ReleasePending()) return true;
+        return false;
+    }
+
+    void ReleaseAll(std::uint32_t user) {
+        Release(user);
+        for (auto& slot : otherSlots) slot.ReleaseAction();
+    }
+
+    bool ItemDispatchAllowed(std::uint64_t now) const { return itemThrottle.Allowed(now); }
+
+    template <class Invoke>
+    NativeItemUse::Consumption ConsumeItem(std::uint32_t character, std::uint64_t scene, std::uint32_t context,
+                                           std::uint64_t now, const Invoke& invoke) {
+        return NativeTickAction::ConsumeItem(itemThrottle, character, scene, context, now, invoke);
+    }
+
+    void RepeatDue(std::uint64_t now, const NativeRepeatSettings& settings) {
+        NativeTickAction::RepeatDue(now, settings, itemThrottle.Allowed(now));
+    }
+
+    void MovementChanged(std::uint32_t user) {
+        movementUser = user;
+        movementPending = true;
+        movementReady = false;
+        movementNeedsUpdate = movement.Active() || Any(movement.Owned());
+    }
+
+    bool HeldKeysSettled() const { return !movementPending && !movement.TransitionsPending(); }
+
+    bool ReturnScrollInputReleased() const {
+        return movement.Released() && !movement.TransitionsPending() && action.Released()
+               && !action.TransitionsPending();
+    }
+
+    void MovementFlushed(std::uint32_t updatedCharacter, std::uint64_t characterUpdates, bool oldCharacterExited) {
+        if (!movementPending || movement.TransitionsPending()) return;
+        if (!movementReady) {
+            movementAtUpdate = characterUpdates;
+            movementReady = true;
+        }
+        if (!movementNeedsUpdate || oldCharacterExited
+            || (updatedCharacter == movementUser && characterUpdates > movementAtUpdate))
+            movementPending = false;
+    }
+
     void Release(std::uint32_t user) {
         releaseNeedsUpdate = Any(movement.Owned()) || Any(action.Owned());
         ReleaseAction();
@@ -251,10 +376,9 @@ struct NativeTickInput {
                  bool oldCharacterExited) {
         movement.ConfirmRelease(updatedCharacter, characterUpdates,
                                 oldCharacterExited || user != movement.ReleaseCharacter());
-        action.ConfirmRelease(updatedCharacter, characterUpdates,
-                              oldCharacterExited || user != action.ReleaseCharacter());
+        NativeTickAction::Observe(user, updatedCharacter, characterUpdates, oldCharacterExited);
+        for (auto& slot : otherSlots) slot.Observe(user, updatedCharacter, characterUpdates, oldCharacterExited);
         MovementFlushed(updatedCharacter, characterUpdates, oldCharacterExited || user != movementUser);
-        ActionFlushed(updatedCharacter, characterUpdates, oldCharacterExited || user != actionUser);
         oldCharacterExited = oldCharacterExited || user != releaseUser;
         if (!releasePending || movement.TransitionsPending() || action.TransitionsPending()) return;
         if (!releaseReady) {
@@ -269,56 +393,19 @@ struct NativeTickInput {
 
     // Held movement is a different producer. A started animation does not hold
     // this release fence: only actual input/pending native consumption does.
-    bool Released() const {
-        return !HasIntent() && action.Released() && !item.Pending() && !skill.Pending() && ActionIntentSettled()
-               && !releasePending;
-    }
+    bool Released() const { return NativeTickAction::Released() && !releasePending; }
 
     // Pending skill/item delivery is not itself cancellation. Only an explicit
     // clear/release may suppress the runtime's release request.
-    bool ReleasePending() const { return releasePending || (!HasIntent() && actionPending); }
-
-    MapleControl::ActionResult Result() const {
-        auto value = result;
-        const bool oneShot =
-            intent.kind == MapleControl::ActionKind::Revive || intent.kind == MapleControl::ActionKind::AutoAp
-            || intent.kind == MapleControl::ActionKind::SkillUp || intent.kind == MapleControl::ActionKind::Equip;
-        value.dispatched = oneShot ? dispatched
-                           : itemResult
-                               ? item.Dispatched()
-                               : action.Dispatched() || (value.skillRequested && value.skill.nativeResultKnown);
-        value.controlReleased = Released();
-        return value;
-    }
+    bool ReleasePending() const { return releasePending || NativeTickAction::ReleasePending(); }
 
 private:
     static bool Any(const NativeKeyInput::Mask& mask) {
         return std::any_of(mask.begin(), mask.end(), [](bool held) { return held; });
     }
 
-    void ActionChanged(std::uint32_t user) {
-        actionUser = user;
-        actionPending = true;
-        actionReady = false;
-    }
-
-    MapleControl::Action intent;
-    MapleControl::Action nativeAction;
-    NativeActionState observedAction;
-    std::uint64_t intentRevision = 0;
-    std::uint64_t lastDispatch = 0;
-    std::uint64_t lastItemDispatch = 0;
-    bool haveItemDispatch = false;
-    bool dispatchPending = false;
-    bool dispatched = false;
-    bool repeatOnIdle = true;
-    bool retryUnstartedAttack = false;
-    bool repeated = false;
-    bool nativeActionActive = false;
-    bool actionPending = false;
-    bool actionReady = false;
-    std::uint32_t actionUser = 0;
-    std::uint64_t actionAtUpdate = 0;
+    static_assert(static_cast<std::size_t>(MapleControl::ActionSlot::Attack) == 0, "Attack is the first lane");
+    std::array<NativeTickAction, static_cast<std::size_t>(MapleControl::ActionSlot::Count) - 1> otherSlots;
     bool movementPending = false;
     bool movementReady = false;
     bool movementNeedsUpdate = false;
@@ -330,5 +417,4 @@ private:
     std::uint32_t releaseUser = 0;
     std::uint64_t releaseAtUpdate = 0;
 };
-
 }

@@ -63,6 +63,9 @@ class TickGuiInputContract(unittest.TestCase):
     def test_cancelled_action_owner_does_not_pulse_another_sessions_movement(self) -> None:
         subprocess.run([str(self.executable), "action-owner-cancel"], check=True, timeout=10)
 
+    def test_shared_physical_key_releases_only_when_last_runtime_owner_clears(self) -> None:
+        subprocess.run([str(self.executable), "shared-key-owner"], check=True, timeout=10)
+
     def test_same_held_skill_is_idempotent_and_withdrawn_replacement_never_replays(self) -> None:
         subprocess.run([str(self.executable), "held-updates"], check=True, timeout=10)
 
@@ -75,6 +78,12 @@ class TickGuiInputContract(unittest.TestCase):
     def test_lua_potion_churn_cannot_reset_actual_native_guard_or_delay_cancel(self) -> None:
         subprocess.run([str(self.executable), "potion-churn"], check=True, timeout=10)
 
+    def test_same_dose_handoff_preserves_native_guard_and_feedback_owner(self) -> None:
+        subprocess.run([str(self.executable), "potion-handoff"], check=True, timeout=10)
+
+    def test_return_scroll_waits_for_continuous_release_and_shared_native_guard(self) -> None:
+        subprocess.run([str(self.executable), "return-scroll-gate"], check=True, timeout=10)
+
     def test_return_scroll_dispatches_once_across_ticks_and_scene_change(self) -> None:
         subprocess.run([str(self.executable), "return-scroll"], check=True, timeout=10)
 
@@ -84,7 +93,7 @@ class TickGuiInputContract(unittest.TestCase):
     def test_tick_budget_abort_withdraws_committed_and_uncommitted_held_intents(self) -> None:
         subprocess.run([str(self.executable), "deferred-overrun"], check=True, timeout=10)
 
-    def test_windows_project_compiles_shared_tick_engine(self) -> None:
+    def test_windows_project_lists_shared_tick_engine(self) -> None:
         root = Path(__file__).resolve().parents[2]
         namespace = {"ms": "http://schemas.microsoft.com/developer/msbuild/2003"}
         project = ET.parse(root / "beidou-ijl15/ezorsia/ezorsia.vcxproj")

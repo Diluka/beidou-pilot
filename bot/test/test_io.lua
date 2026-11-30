@@ -367,7 +367,12 @@ local pipeline_context = {
         mover = {}, last_poll = 10, started_at = 1,
     },
     game = {character = {action_idle = true, movement = {max_speed = 100, max_jump_height = 50}},
-        player = {move = function() return true end, skill = function() return true end}},
+        player = {move = function() return true end, skill = function() return true end,
+            status = function() return {held = {}, slots = {item = {}}} end,
+            stop = function() return true end,
+            jump = function(value) assert(value == false); return true end,
+            pickup = function(value) assert(value == false); return true end,
+            use_item = function(value) assert(value == nil); return true end}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
 }
 calls = {}
@@ -408,7 +413,12 @@ local recovery_context = {
     tick = {time = 20},
     state = {bot = {mode = "recover", config = {metrics_enabled = 0}}, last_poll = 20, started_at = 1},
     game = {character = {action_idle = true, movement = {max_speed = 100, max_jump_height = 50}},
-        player = {move = function() return true end, skill = function() return true end}},
+        player = {move = function() return true end, skill = function() return true end,
+            status = function() return {held = {}, slots = {item = {}}} end,
+            stop = function() return true end,
+            jump = function(value) assert(value == false); return true end,
+            pickup = function(value) assert(value == false); return true end,
+            use_item = function(value) assert(value == nil); return true end}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
 }
 environment.__test_main(recovery_context)

@@ -12,7 +12,8 @@ end
 local function sustain_step(ctx, world)
     local handled, reason, action_owned = sustain.step(ctx, world)
     if handled then
-        return {status = "claiming", block_dynamic = true, reason = reason,
+        local potion = action_owned == true and (reason == "hp_potion" or reason == "mp_potion")
+        return {status = "claiming", block_dynamic = not potion, reason = reason,
             action_owned = action_owned == true}
     end
     if reason and reason ~= "not_implemented" then
@@ -27,11 +28,29 @@ function M.step(ctx, world)
     local scheduler = state.resident_scheduler
     local now = world.now or 0
 
+    local character = world.character
+    local unsafe = not character or character.hp == nil or character.hp == 0
+        or character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
+        or character.max_mp == nil or character.max_mp <= 0 or not world.inventory
+    if unsafe and scheduler.slots.sustain then scheduler.slots.sustain.next_run_at = nil end
     local result = scheduler_module.run(scheduler, "sustain", now, 0.2, 0.2, function()
         return sustain_step(ctx, world)
     end)
     result.module = "sustain"
     if stops_lower_priority(result) then return result end
+    local status = ctx.game.player.status()
+    if not status or not status.slots or not status.slots.item or type(status.held) ~= "table" then
+        return {status = "unknown", block_dynamic = true, module = "sustain", reason = "item_slot_unknown"}
+    end
+    local item_held = false
+    for _, key in ipairs(status.held) do
+        if key == "use_item" then item_held = true end
+    end
+    -- The runtime transaction admission additionally fences physical key release.
+    if result.reason == "hp_potion" or result.reason == "mp_potion"
+        or status.slots.item.input_action ~= nil or item_held then
+        return result
+    end
     local last_result = result
     local equipment_terminal
 
