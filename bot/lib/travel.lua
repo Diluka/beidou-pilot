@@ -99,11 +99,11 @@ function M.step(s, context, world)
         end
         return fail("unexpected_map")
     end
-    local function retry(reason)
+    local function retry(reason, limit, block_edge)
         p.stop()
-        if (s.retries or 0) >= 1 then return fail(reason) end
+        if (s.retries or 0) >= (limit or 1) then return fail(reason) end
         local edge = s.path and s.mover and s.mover.edges[s.mover.index]
-        if edge and edge.from and edge.to then
+        if block_edge ~= false and edge and edge.from and edge.to then
             s.blocked = s.blocked or {}
             local key = tostring(edge.from) .. ":" .. tostring(edge.to)
             s.blocked[key] = true
@@ -141,7 +141,7 @@ function M.step(s, context, world)
         local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
         if actual then
             s.retry_platform, s.pending_rope_retry = actual, nil
-            return retry("rope_source_mismatch")
+            return retry("rope_source_mismatch", 4, false)
         end
         if now - s.pending_rope_retry >= 3 then s.pending_rope_retry = nil; return fail("rope_replan_not_grounded") end
         return "running"
@@ -185,7 +185,7 @@ function M.step(s, context, world)
                     s.retry_platform = actual
                     context.game.log(string.format("rope replan reason=%s from=%s actual=%s to=%s",
                         reason, tostring(edge and edge.from), tostring(actual), tostring(edge and edge.to)))
-                    return retry(reason)
+                    return retry(reason, 4, false)
                 end
             end
             if reason == "landing_mismatch" and edge and edge.verified_jump_id

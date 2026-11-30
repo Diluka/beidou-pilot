@@ -391,13 +391,18 @@ assert(travel.step(state,ctx,world)=="running" and #tolerances==0 and commands[#
 world.character={x=330,y=200,on_ground=true};ctx.tick.time=11.1
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="retry" and event.reason=="rope_source_mismatch"
-    and state.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)] and state.retry_platform==3)
+    and state.blocked==nil and state.retry_platform==3 and state.retries==1)
 assert(tolerances[1].x==330 and tolerances[1].y==200 and tolerances[1].tolerance==20)
 status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="plan" and planned_from==3 and blocked_edge
-    and tolerances[2].tolerance==20, "replan must start at the exact landed platform and block the old edge")
--- A second mismatch exhausts the single retry instead of planning again.
+assert(status=="running" and event.kind=="plan" and planned_from==3 and not blocked_edge
+    and tolerances[2].tolerance==20, "rope retry must re-observe the exact floor without excluding a transient edge")
+-- Transient rope failures are retried up to four times, then stop closed.
 move.step=function() return "failed","rope_source_mismatch" end
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="retry" and state.retries==2 and state.blocked==nil)
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan")
+state.retries=4
 status,reason=travel.step(state,ctx,world)
 assert(status=="failed" and reason=="rope_source_mismatch" and commands[#commands]=="stop")
 terrain.platform_at,terrain.plan=original_at,original_plan
