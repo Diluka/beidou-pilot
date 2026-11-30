@@ -239,6 +239,40 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
+技能诊断沿用上述同一份快照，不提供逐次施放事件历史：设置 `player.skill(id)` 的 `true` 仅表示草稿受理；`reason="native_skill_pending"` 表示原生技能请求尚在等待消费，`native_skill_rejected` 表示原生调用返回拒绝，`native_skill_admitted` 表示原生调用返回准入。拒绝的具体原因未知，不能由 `busy`、资源变化或任务计数猜测。当前 GUI tick 技能调用没有启用 helper 的方向门控；原生 pending 可在同一宿主更新内被消费，未出现 `native_skill_pending` 不代表没有等待，也不保证跨 tick 可见。保持同一意图时，先拒绝后准入是可能的；状态仅为最近反馈，Lua 档位和 CLI 采样可能错过中间状态，不能据此重建每次尝试。技能的 `dispatched=true` 可表示原生返回已知，拒绝时也可能为 true，不等于准入；`effect="unknown"` 不证明命中或未命中。
+
+回调内 `status().input_*` 可以是刚写的草稿，而 `reason/effect/dispatched` 仍是此前已提交输入的反馈；不要把旧反馈归因于新草稿。脚本外 `script status` 的 `player` 使用同一共享状态投影，不是按会话独立的历史记录；替换、撤下、跨会话写入及观察不完整时更不能推断对应关系。
+
+例如，先确认当前角色处于安全场景且没有其他输入控制者，再用以下有界探针观察。技能 ID 须换成当前角色已学会且场景允许的技能。它只设置一次意图，持续记录后续快照；观察到同一技能意图下的准入反馈就尽早撤槽，否则按观察期限撤槽。提前结束是减少输入的保守选择，不是对某次施放的认证，也不会因效果未知补发：
+
+```lua
+local function main(context)
+    local p, state = context.game.player, context.state
+    local skill_id = 1001004
+    if not state.started then
+        local before = p.status()
+        if before.input_action ~= nil then error("skill_probe_input_busy") end
+        local ok, reason = p.skill(skill_id)
+        if not ok then error(reason or "skill_not_accepted") end
+        state.started = context.tick.time
+        return
+    end
+    local s = p.status()
+    if s.reason ~= state.reason then
+        context.game.log(("reason=%s effect=%s dispatched=%s"):format(
+            tostring(s.reason), tostring(s.effect), tostring(s.dispatched)))
+        state.reason = s.reason
+    end
+    local admitted_feedback = s.input_skill_id == skill_id and s.reason == "native_skill_admitted" and s.dispatched == true
+    if admitted_feedback or context.tick.time - state.started >= 1 then
+        p.skill(nil)
+        return "done"
+    end
+end
+```
+
+该例仅观察快照而不确保每次过渡可见；结束后另核对会话 `control_released` 与具体游戏事实。
+
 `player` 不提供 `input_settled/control_released` 等内部握手字段。`skill(nil)` 或 `input_action=nil` 只表示槽已撤下，不证明所属持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
 
 各动作保持语义按本端原生能力实现，不把Lua调用频率当连发速度：
