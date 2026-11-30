@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "stdafx.h"
+#include "AgentBridge.h"
 #include "NativeObservation.h"
 #include "NativeEquipment.h"
 #include "NativeMotion.h"
@@ -113,12 +114,15 @@ Value Monsters() {
             throw ReadError("A monster object does not match the V17 layout.");
         const auto coordinates = Read<std::array<std::int32_t, 2>>(monster + 0x510);
         const auto definition = Read<Address>(monster + 0x188);
-        MapleControl::MovableObject motion;
-        motion.SetPosition(coordinates[0], coordinates[1]);
-        motion.velocity = NativeMotion::CaptureVelocity(NativeMotion::EntityKind::Mob, monster);
-        auto document = motion.MotionDocument();
+        MapleControl::Monster observedMonster;
+        observedMonster.SetPosition(coordinates[0], coordinates[1]);
+        observedMonster.velocity = NativeMotion::CaptureVelocity(NativeMotion::EntityKind::Mob, monster);
+        observedMonster.objectId = SecureInt(monster + 0x17C);
+        AgentBridge::AddMobHealth(monster, observedMonster);
+        auto document = observedMonster.MotionDocument();
         document["address"] = Hex(monster);
-        document["object_id"] = SecureInt(monster + 0x17C);
+        document["object_id"] = observedMonster.objectId;
+        observedMonster.AddHpFacts(document);
         document["template_id"] = definition != 0 ? Value(SecureInt(definition + 0x0C)) : Value();
         document["name"] = definition != 0 ? TemplateName(definition + 0x30) : Value();
         document["active"] = SecureInt(monster + 0x124) != 0;

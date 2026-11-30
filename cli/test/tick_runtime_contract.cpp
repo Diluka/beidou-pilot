@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "TickRuntime.h"
 
 #include <algorithm>
@@ -1214,6 +1215,58 @@ end)lua"));
     native.state.dropsComplete = Fact::Unknown;
     Step(native, runtime);
     StatusIs(runtime, "scene-list-facts", "completed", "script_returned");
+}
+
+void MobHpFacts() {
+    using BeiDouBridge::NativeMobHp;
+    const NativeMobHp::Scene first{1, 2, 3, 4}, second{1, 2, 3, 5};
+    NativeMobHp hp;
+    hp.Bind(first);
+    hp.Record(first, 100, 7, 0);
+    hp.Record(second, 100, 7, 100);
+    hp.Record(first, 100, 7, 101);
+    Check(hp.Find(100, 7).sequence == 0, "zero, invalid and other-scene updates are not HP samples");
+    hp.Record(first, 100, 7, 85);
+    hp.Record(first, 100, 7, 85);
+    hp.Record(first, 100, 7, 70);
+    const auto observed = hp.Find(100, 7, 1);
+    Check(observed.percent == 70 && observed.sequence == 2, "duplicate percentages do not increment");
+    hp.Record(first, 100, 7, 0);
+    hp.Record(first, 100, 7, 0);
+    Check(hp.Find(100, 7).sequence == 0, "zero makes the visible sample unknown, not dead or stale");
+    hp.Record(first, 100, 7, 70);
+    Check(hp.Find(100, 7).sequence == 4, "the first valid sample after a clear cannot alias the earlier sample");
+    Check(hp.Find(101, 7).sequence == 0 && hp.Find(100, 8).sequence == 0, "object identity must match both keys");
+    hp.Prune(1);
+    Check(hp.Find(100, 7).sequence == 4, "a present object retains its sample");
+    hp.Prune(2);
+    Check(hp.Find(100, 7).sequence == 0, "a departed object leaves no stale sample");
+    hp.Record(first, 100, 7, 55);
+    hp.Record(first, 100, 8, 50);
+    Check(hp.Find(100, 7).sequence == 0 && hp.Find(100, 8).sequence == 1, "recycled addresses start a new series");
+    hp.Bind(second);
+    Check(hp.Find(100, 8).sequence == 0, "a scene change clears all HP samples");
+
+    NativeBoundary native;
+    auto& monster = native.state.monsters.front();
+    monster.hpPercent = observed.percent;
+    monster.hpSequence = observed.sequence;
+    Monster peer;
+    peer.objectId = 8;
+    peer.templateId = monster.templateId;
+    peer.templateKnown = true;
+    native.state.monsters.push_back(peer);
+    TickRuntime runtime(native);
+    Start(runtime, "mob-hp", Source(R"lua(function main(c)
+  local target, peer = c.game.scene.monsters[1], c.game.scene.monsters[2]
+  assert(target.object_id == 7 and target.hp_percent == 70 and target.hp_sequence == 2)
+  assert(target.hp_source == 'server_mob_hp')
+  assert(peer.object_id == 8 and peer.template_id == target.template_id)
+  assert(peer.hp_percent == nil and peer.hp_sequence == nil and peer.hp_source == nil)
+  return 'done'
+end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "mob-hp", "completed", "script_returned");
 }
 
 void Draft() {
@@ -2596,6 +2649,8 @@ int main(int argc, char** argv) {
         Domains();
     else if (scenario == "scene-list-completeness")
         SceneListCompleteness();
+    else if (scenario == "mob-hp")
+        MobHpFacts();
     else if (scenario == "draft")
         Draft();
     else if (scenario == "independent-slots")
