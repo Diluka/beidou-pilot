@@ -434,6 +434,14 @@ local next_mob, next_perch = combat.select(world, opts)
 assert(next_mob == world.mobs[2] and next_perch == nil and calls[#calls] == "skill_nil",
     "an intruder must invalidate the spot before ordinary combat resumes")
 
+opts = perch_fixture({attack_mode = "ranged"})
+opts.graph.platforms[2] = platform(2, 60, 220, 0)
+world.mobs[1].y, ctx.scene.terrain.monster_spawns[1].y = 0, 0
+opts.graph.walls = {50, 0, 60, 60, 0, 60}
+chosen, perch = combat.select(world, opts)
+assert(chosen == world.mobs[1] and perch and perch.spot.platform == 1,
+    "walls descending from equal-height ledges do not block the above-ground shot")
+
 for _, case in ipairs({
     {name = "out of range", x = 200}, {name = "vertical difference", y = 45},
     {name = "wall", walls = {30, -40, 20}}, {name = "edge", left = -10},

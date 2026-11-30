@@ -93,8 +93,15 @@ local function cross_range(character, mob, graph, minimum, maximum)
     local left, right = math.min(character.x, mob.x), math.max(character.x, mob.x)
     for i = 1, #graph.walls, 3 do
         local x, top, bottom = graph.walls[i], graph.walls[i + 1], graph.walls[i + 2]
-        if top <= math.max(character.y, mob.y) and bottom >= math.min(character.y, mob.y) - 40 then
-            if math.abs(x - character.x) < margin or x >= left and x <= right then return "wall" end
+        if math.abs(x - character.x) < margin and top < character.y and bottom >= character.y - 40 then
+            return "wall"
+        end
+        if x >= left and x <= right then
+            -- Foothold walls often start at floor height and extend downward.
+            -- Only a wall entering the above-ground attack band blocks the shot.
+            local y = dx > 0 and character.y + (mob.y - character.y) * ((x - character.x) / (mob.x - character.x))
+                or math.max(character.y, mob.y)
+            if top < y and bottom >= (dx > 0 and y or math.min(character.y, mob.y)) - 40 then return "wall" end
         end
     end
     return nil
