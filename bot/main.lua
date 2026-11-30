@@ -497,6 +497,7 @@ local function main(context)
         publish(world)
         return
     end
+    mark("supply")
     local supply_blocked
     if bot.mode == "idle" and not memory.supply_retreat and not memory.travel and not memory.travel_suspended
         and world.ready and world.map_id then
@@ -559,7 +560,6 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        mark("supply")
         local retreat = memory.supply_retreat
         local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
         local text = file and file:read("*a") or ""
@@ -649,6 +649,7 @@ local function main(context)
         return
     end
 
+    mark("terrain")
     local terrain_ready = world.ready and terrain_scene and terrain_scene.status == "available"
         and memory.graph and memory.graph_generation == generation
     local function ensure_mover()
@@ -689,6 +690,7 @@ local function main(context)
         return
     end
 
+    mark("travel")
     -- idle 和 hunt 均遵循地图绑定；显式 stop/stay 保持暂停。
     local plan_file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
     local plan_text = plan_file and plan_file:read("*a") or ""
@@ -708,7 +710,6 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel) then
-        mark("travel")
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then

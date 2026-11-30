@@ -1901,6 +1901,30 @@ function main(c) c.tick.profile_mark('hunt'); while true do end end
           "skip overruns must close and attribute the interrupted phase");
     phaseRuntime.Cancel("phase-overrun", "test_complete");
     Drain(phaseNative, phaseRuntime, "phase-overrun", "cancelled", "test_complete");
+
+    phaseNative.onDomain = [](const std::string& domain) {
+        if (domain == "inventory") std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    };
+    Start(phaseRuntime, "phase-blocking", Source(R"lua(-- @tick.budget_ms 5
+-- @tick.overrun skip
+function main(c)
+  c.tick.profile_mark('world')
+  local inventory = c.game.inventory
+  c.tick.profile_mark('publish')
+  return inventory.status
+end
+)lua"));
+    Step(phaseNative, phaseRuntime);
+    phaseNative.onDomain = {};
+    StatusIs(phaseRuntime, "phase-blocking", "running");
+    sessionProfile = Field(Field(phaseRuntime.CurrentStatus("phase-blocking"), "tick"), "session_profile");
+    Check(
+        Field(sessionProfile, "last_overrun_phase").Text() == "world"
+            && Field(Field(Field(sessionProfile, "phases"), "world"), "samples").Number() == 1
+            && Field(Field(Field(sessionProfile, "phases"), "publish"), "samples").Number() == 1,
+        "a blocking native observation must remain attributed to the phase that crossed the budget before a later mark");
+    phaseRuntime.Cancel("phase-blocking", "test_complete");
+    Drain(phaseNative, phaseRuntime, "phase-blocking", "cancelled", "test_complete");
 }
 
 void MotionObservations() {

@@ -342,7 +342,7 @@ struct TickRuntime::Impl {
         std::size_t phase = 0;
         Clock::time_point phaseStarted{};
         bool phaseActive = false;
-        std::string lastOverrunPhase;
+        std::string overrunPhase, lastOverrunPhase;
         std::vector<std::string> logs;
         std::size_t logBytes = 0;
         std::vector<std::string> logTail;
@@ -408,6 +408,16 @@ struct TickRuntime::Impl {
         for (std::size_t i = 0; i < kSessionPhaseNames.size(); ++i)
             if (name == kSessionPhaseNames[i]) return i;
         return kSessionPhaseNames.size();
+    }
+
+    static bool BudgetExceeded(const Session& session, Clock::time_point now) {
+        return std::chrono::duration<double, std::milli>(now - session.started).count() >= session.config.budgetMs;
+    }
+
+    static void NoteOverrun(Session& session) {
+        if (session.overran) return;
+        session.overran = true;
+        if (session.phaseActive) session.overrunPhase = kSessionPhaseNames[session.phase];
     }
 
     static void FinishPhase(Session& session, Clock::time_point finished) {
@@ -519,9 +529,8 @@ struct TickRuntime::Impl {
 
     static void Budget(lua_State* lua, lua_Debug*) {
         auto& session = Self(lua);
-        if (std::chrono::duration<double, std::milli>(Clock::now() - session.started).count()
-            >= session.config.budgetMs) {
-            session.overran = true;
+        if (BudgetExceeded(session, Clock::now())) {
+            NoteOverrun(session);
             luaL_error(lua, "tick execution budget exceeded");
         }
     }
@@ -544,6 +553,7 @@ struct TickRuntime::Impl {
         const auto phase = PhaseIndex(name);
         if (phase == kSessionPhaseNames.size()) return luaL_error(lua, "undefined tick profile phase");
         const auto now = Clock::now();
+        if (BudgetExceeded(session, now)) NoteOverrun(session);
         FinishPhase(session, now);
         session.phase = phase;
         session.phaseStarted = now;
@@ -1544,6 +1554,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             const auto before = runtime.draft;
             runtime.current = &session;
             session.overran = false;
+            session.overrunPhase.clear();
             session.started = Clock::now();
             session.phase = 0;
             session.phaseStarted = session.started;
@@ -1553,8 +1564,11 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.lastUs = std::chrono::duration<double, std::micro>(finished - session.started).count();
             runtime.luaTiming.Record(session.lastUs);
             session.maxUs = (std::max)(session.maxUs, session.lastUs);
-            session.overran = session.overran || session.lastUs >= session.config.budgetMs * 1000;
-            if (session.overran) session.lastOverrunPhase = kSessionPhaseNames[session.phase];
+            if (Impl::BudgetExceeded(session, finished)) Impl::NoteOverrun(session);
+            if (session.overran) {
+                if (session.overrunPhase.empty()) session.overrunPhase = kSessionPhaseNames[session.phase];
+                session.lastOverrunPhase = session.overrunPhase;
+            }
             Impl::FinishPhase(session, finished);
             runtime.current = nullptr;
             bool done = false, returnedFailure = false;
