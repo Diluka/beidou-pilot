@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -22,8 +23,11 @@ import time
 from typing import cast
 
 WORKTREE = Path(__file__).resolve().parents[1]
+CLIENT_ROOT = Path(os.environ["BOT_SUPPLY_CLIENT_ROOT"]).resolve() if "BOT_SUPPLY_CLIENT_ROOT" in os.environ else None
 REPO_ROOT = (
-    Path(os.environ["BOT_SUPPLY_ROOT"])
+    CLIENT_ROOT
+    if CLIENT_ROOT is not None
+    else Path(os.environ["BOT_SUPPLY_ROOT"])
     if "BOT_SUPPLY_ROOT" in os.environ
     else Path(
         subprocess.check_output(
@@ -44,6 +48,16 @@ class RestockError(SystemExit):
     def __init__(self, message: str, report: dict[str, object]):
         super().__init__(message)
         self.report = report
+
+
+class CycleError(SystemExit):
+    def __init__(self, message: str, *, retain_lease: bool):
+        super().__init__(message)
+        self.retain_lease = retain_lease
+
+
+def _retain_resume_lease(error: BaseException, cancelled: bool) -> bool:
+    return (isinstance(error, CycleError) and error.retain_lease) or not cancelled
 
 
 # 已按北斗当前商店资料核对的补给候选。运行时仍须读取实际商店报价和商品。
@@ -174,14 +188,151 @@ GEAR_TABLE: dict[int, list[tuple[int, str, str]]] = {
 DEFAULT_GEAR = [(20, "20 级通用武器", "武器店购买"), (30, "30 级通用武器", "武器店购买")]
 
 
+def role_directory(workbench_name: str) -> Path:
+    return CLIENT_ROOT if CLIENT_ROOT is not None else REPO_ROOT / "private/workbenches" / workbench_name
+
+
+def bot_directory(workbench_name: str) -> Path:
+    return role_directory(workbench_name) / "bot"
+
+
 def workbench(workbench_name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(REPO_ROOT / "workbenches/workbench"), workbench_name, *arguments],
-        cwd=REPO_ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
+    command = (
+        ["/usr/local/bin/beidou-pilot", "--json", *arguments]
+        if CLIENT_ROOT is not None
+        else [str(REPO_ROOT / "workbenches/workbench"), workbench_name, *arguments]
     )
+    return subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True, check=False)
+
+
+@dataclass(frozen=True)
+class LocalBotCommand:
+    command_id: str
+    slot: int
+    path: Path
+
+
+def _command_id(path: Path) -> str | None:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key == "id":
+                return value
+    except OSError:
+        return None
+    return None
+
+
+def send_local_bot_command(workbench_name: str, kind: str, *, ttl_seconds: int = 2) -> LocalBotCommand:
+    queue = bot_directory(workbench_name) / "queue"
+    created_ns = time.time_ns()
+    created_ms = created_ns // 1_000_000
+    command_id = f"supply_{created_ns}_{os.getpid()}"
+    temporary = queue / (command_id + ".tmp")
+    temporary.write_text(
+        f"id={command_id}\nkind={kind}\nttl={ttl_seconds}\nsource=host\ncreated_ms={created_ms}\n",
+        encoding="utf-8",
+    )
+    command: LocalBotCommand | None = None
+    try:
+        for slot in range(1, 9):
+            path = queue / f"slot{slot}.cmd"
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                continue
+            command = LocalBotCommand(command_id, slot, path)
+            break
+        else:
+            raise SystemExit("机器人命令邮箱已满，未恢复打猎")
+    finally:
+        temporary.unlink(missing_ok=True)
+    assert command is not None
+    deadline = time.monotonic() + 3
+    done = queue / "done" / command_id
+    rejected = queue / "rejected" / command_id
+    while time.monotonic() < deadline:
+        if done.is_file():
+            return command
+        if rejected.is_file():
+            raise CycleError("机器人拒绝恢复打猎命令", retain_lease=False)
+        time.sleep(0.05)
+    if done.is_file():
+        return command
+    if rejected.is_file():
+        raise CycleError("机器人拒绝恢复打猎命令", retain_lease=False)
+    pending_id = _command_id(command.path)
+    processing_id = _command_id(queue / f"slot{command.slot}.processing")
+    if done.is_file():
+        return command
+    if rejected.is_file():
+        raise CycleError("机器人拒绝恢复打猎命令", retain_lease=False)
+    if pending_id == command.command_id:
+        raise CycleError("恢复打猎命令已过期但仍在待领取槽，结果未知", retain_lease=True)
+    if processing_id == command.command_id:
+        raise CycleError("恢复打猎命令已被领取但结果未知", retain_lease=True)
+    raise CycleError("恢复打猎命令槽位身份或结果未知", retain_lease=True)
+
+
+def _started_session(data: dict[str, object]) -> str | None:
+    for value in (data.get("script"), data.get("command")):
+        if isinstance(value, dict):
+            session_id = value.get("id") or value.get("script_id")
+            if isinstance(session_id, str) and session_id:
+                return session_id
+    return None
+
+
+def _local_session_released(workbench_name: str, session_id: str) -> bool:
+    status = cli_json(workbench_name, "script", "status", "--session", session_id)
+    script, scripts = status.get("script"), status.get("scripts")
+    terminal = {"completed", "cancelled", "failed", "rejected"}
+    return (
+        isinstance(script, dict)
+        and script.get("id") == session_id
+        and script.get("status") in terminal
+        and script.get("control_released") is True
+        and isinstance(scripts, list)
+        and all(
+            isinstance(entry, dict)
+            and entry.get("status") in terminal
+            and entry.get("control_released") is True
+            for entry in scripts
+        )
+        and status.get("held_keys") == []
+    )
+
+
+def _cancel_local_session(workbench_name: str, session_id: str) -> bool:
+    try:
+        cli_json(workbench_name, "script", "cancel", "--session", session_id)
+        return _local_session_released(workbench_name, session_id)
+    except (SystemExit, OSError, ValueError):
+        return False
+
+
+def _local_bot_resumed(workbench_name: str, session_id: str, timeout: float = 5) -> bool:
+    deadline = time.monotonic() + timeout
+    state_path = bot_directory(workbench_name) / "state.json"
+    while True:
+        status = cli_json(workbench_name, "script", "status", "--session", session_id)
+        script = status.get("script")
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = None
+        if (
+            isinstance(script, dict)
+            and script.get("id") == session_id
+            and script.get("status") == "running"
+            and isinstance(state, dict)
+            and state.get("session_id") == session_id
+            and state.get("mode") == "hunt"
+        ):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
 
 def cli_json(workbench_name: str, *arguments: str) -> dict[str, object]:
@@ -503,10 +654,32 @@ def nearest_potion_shop(
     return best
 
 
+def route_payload(workbench_name: str, start: int, goal: int) -> dict[str, object]:
+    waypoints = []
+    for leg in route_legs(workbench_name, start, goal):
+        portal_at = leg.get("portal_at") if isinstance(leg, dict) else None
+        if (
+            not isinstance(portal_at, list)
+            or not portal_at
+            or not isinstance(portal_at[0], list)
+            or len(portal_at[0]) != 2
+        ):
+            raise SystemExit("world-map 路线缺少有效传送门坐标")
+        waypoints.append(
+            {"map": leg.get("from"), "portal": leg.get("portal"), "x": portal_at[0][0], "y": portal_at[0][1]}
+        )
+    return {"from": start, "goal": goal, "legs": waypoints}
+
+
 def write_route(workbench_name: str, start: int, goal: int) -> Path:
-    role_directory = REPO_ROOT / "private/workbenches" / workbench_name
-    route_path = role_directory / "bot/route.supply.json"
+    route_path = role_directory(workbench_name) / "bot/route.supply.json"
     route_path.parent.mkdir(parents=True, exist_ok=True)
+    if CLIENT_ROOT is not None:
+        route_path.write_text(
+            json.dumps(route_payload(workbench_name, start, goal), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return route_path
     result = subprocess.run(
         [
             sys.executable,
@@ -543,7 +716,7 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
     """Approach an exact NPC, then use the native shop lifecycle command."""
     if npc_id <= 0 or shop_map <= 0:
         raise SystemExit("商店 NPC 或地图无效")
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     target = bot_dir / "shop_target.conf"
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     temporary.write_text(f"map_id={shop_map}\nnpc_id={npc_id}\n", encoding="utf-8")
@@ -733,7 +906,7 @@ def _freeze_purchase_fence(bot_dir: Path, session_id: str, error: str) -> None:
 
 def sell_ready_equipment(workbench_name: str, apply: bool) -> dict[str, object]:
     """Consume resident dominance proofs only against an already-open ordinary shop."""
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     root = bot_dir / "equipment-sales"
     directories = {status: root / status for status in ("ready", "pending", "done", "unknown")}
     ready = sorted(directories["ready"].glob("*.json")) if directories["ready"].is_dir() else []
@@ -1121,7 +1294,7 @@ def purchase_equipment_at_open_shop(
     plan = equipment_purchase_plan(workbench_name, npc_id, item_ids, max_cost, mesos_reserve)
     if not apply or plan["candidate"] is None:
         return {"dry_run": not apply, "plan": plan}
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     root = bot_dir / "equipment-purchases"
     directories = {status: root / status for status in ("pending", "done", "unknown")}
     for directory in directories.values():
@@ -1311,7 +1484,7 @@ def proportional_counts(
 
 
 def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     if not bot_dir.is_dir():
         raise SystemExit("机器人目录不存在，未同步补给配置")
     roles = cast(dict[str, dict[str, object]], plan["roles"])
@@ -1391,7 +1564,7 @@ def restock(
         raise SystemExit("当前位置或商店不在批准的安全城镇，未购买")
     if dry_run:
         return report
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     if not bot_dir.is_dir():
         raise SystemExit("机器人目录不存在，未移动、未购买")
     if not needs and not sale_preview["ready"]:
@@ -1567,14 +1740,20 @@ class RoutePlanningError(SystemExit):
 
 
 def planned_route(workbench_name: str, start: int, goal: int) -> dict[str, object]:
-    result = subprocess.run(
-        [sys.executable, str(WORKTREE / "tools/bot_route.py"), workbench_name, str(start), str(goal)],
-        text=True,
-        capture_output=True,
-    )
-    if result.returncode:
-        raise RoutePlanningError(f"世界地图无法生成路线：{result.stdout} {result.stderr}")
-    route = json.loads(result.stdout)
+    if CLIENT_ROOT is not None:
+        try:
+            route = route_payload(workbench_name, start, goal)
+        except SystemExit as error:
+            raise RoutePlanningError(str(error)) from error
+    else:
+        result = subprocess.run(
+            [sys.executable, str(WORKTREE / "tools/bot_route.py"), workbench_name, str(start), str(goal)],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode:
+            raise RoutePlanningError(f"生成白名单路线失败：{result.stdout} {result.stderr}")
+        route = json.loads(result.stdout)
     legs = route.get("legs")
     if (
         route.get("from") != start
@@ -1592,11 +1771,13 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     """仅在配置的安全城镇交易，按原生世界地图自动往返；一次会话最多执行一次。"""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
         raise SystemExit("会话 ID 无效")
-    if not re.fullmatch(r"(?:live|dev)/[a-zA-Z0-9_-]+", workbench_name):
+    if CLIENT_ROOT is None and not re.fullmatch(r"(?:live|dev)/[a-zA-Z0-9_-]+", workbench_name):
         raise SystemExit("工作台名称无效")
+    if CLIENT_ROOT is not None and workbench_name != "container":
+        raise SystemExit("容器补给入口无效")
     if watch_seconds < 0:
         raise SystemExit("等待时间须非负")
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    bot_dir = bot_directory(workbench_name)
     config_path = bot_dir / "supply_host.json"
     if not config_path.is_file():
         raise SystemExit("未配置安全城镇；未移动、未购买")
@@ -1789,6 +1970,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             json.dump({"status": "started", **report}, file, ensure_ascii=False)
     except FileExistsError as error:
         raise SystemExit("此会话已被处理，禁止重放") from error
+    started_session: str | None = None
     try:
         if outbound:
             (bot_dir / "route.supply.json").write_text(
@@ -1853,12 +2035,18 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         if type(resume_map) is not int:
             raise SystemExit("装备交易后地图未知；停止回图")
         command = [sys.executable, str(WORKTREE / "tools/botctl")]
-        result = subprocess.run(
-            [*command, "plan", workbench_name, "--hunt-map", str(hunt_map)], text=True, capture_output=True
-        )
-        if result.returncode:
-            raise SystemExit(f"补货后生成回图路线失败，保持停手：{result.stdout} {result.stderr}")
-        route = json.loads((bot_dir / "route.json").read_text(encoding="utf-8"))
+        if CLIENT_ROOT is not None:
+            route = route_payload(workbench_name, resume_map, hunt_map)
+            route_temporary = bot_dir / ".route.resume.tmp"
+            route_temporary.write_text(json.dumps(route, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            route_temporary.replace(bot_dir / "route.json")
+        else:
+            result = subprocess.run(
+                [*command, "plan", workbench_name, "--hunt-map", str(hunt_map)], text=True, capture_output=True
+            )
+            if result.returncode:
+                raise SystemExit(f"补货后生成回图路线失败，保持停手：{result.stdout} {result.stderr}")
+            route = json.loads((bot_dir / "route.json").read_text(encoding="utf-8"))
         legs = route.get("legs")
         if route.get("from") != resume_map or route.get("goal") != hunt_map or not isinstance(legs, list):
             raise SystemExit("回图路线身份不匹配，保持停手")
@@ -1868,9 +2056,14 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             raise SystemExit("回图路线为空或起点不匹配，保持停手")
         if any(not isinstance(leg, dict) for leg in legs):
             raise SystemExit("回图路线无效，保持停手")
-        result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
-        if result.returncode:
-            raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
+        if CLIENT_ROOT is not None:
+            started_session = _started_session(cli_json(workbench_name, "script", "start", "bot", "--continuous"))
+            if started_session is None:
+                raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
+        else:
+            result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
+            if result.returncode:
+                raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
         if purchased_instance is not None:
             if purchased_fence is None:
                 raise SystemExit("购买 fence 缺失；保持停手")
@@ -1937,15 +2130,31 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     _freeze_purchase_fence(bot_dir, session_id, "resident_equip_unconfirmed")
                     raise SystemExit("resident 未确认精确购买实例已装备；已冻结 fence，保持停手并禁止继续购买")
                 time.sleep(0.2)
-        result = subprocess.run([*command, "send", workbench_name, "--kind", "hunt"], text=True, capture_output=True)
-        if result.returncode:
-            raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
+        if CLIENT_ROOT is not None:
+            resume_command = send_local_bot_command(workbench_name, "hunt", ttl_seconds=2)
+            report["resume_command_id"] = resume_command.command_id
+            report["resume_command_slot"] = resume_command.slot
+            if started_session is None or not _local_bot_resumed(workbench_name, started_session):
+                raise SystemExit("补货后未确认机器人会话和 hunt 状态已恢复")
+        else:
+            result = subprocess.run(
+                [*command, "send", workbench_name, "--kind", "hunt"], text=True, capture_output=True
+            )
+            if result.returncode:
+                raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
+        if started_session is not None:
+            report["resume_session_id"] = started_session
         report["status"] = "resume_requested"
         receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except (SystemExit, OSError, ValueError) as error:
         if isinstance(error, RestockError):
             report["restock"] = error.report
         report["status"], report["error"] = "failed", str(error)
+        if CLIENT_ROOT is not None and started_session is not None:
+            cancelled = _cancel_local_session(workbench_name, started_session)
+            report["resume_cancelled"] = cancelled
+            receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            raise CycleError(str(error), retain_lease=_retain_resume_lease(error, cancelled)) from error
         receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         raise
 
@@ -1954,9 +2163,11 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
 
 def supervise(workbench_name: str, apply: bool) -> None:
     """持续监听状态会话；有低补给时执行一次闭环，失败即退出。"""
-    if not re.fullmatch(r"(?:live|dev)/[a-zA-Z0-9_-]+", workbench_name):
+    if CLIENT_ROOT is None and not re.fullmatch(r"(?:live|dev)/[a-zA-Z0-9_-]+", workbench_name):
         raise SystemExit("工作台名称无效")
-    bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
+    if CLIENT_ROOT is not None and workbench_name != "container":
+        raise SystemExit("容器补给入口无效")
+    bot_dir = bot_directory(workbench_name)
     if not (bot_dir / "supply_host.json").is_file():
         raise SystemExit("未配置安全交易目的地，未启动补货监听")
     handled = set()
@@ -2172,7 +2383,15 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(gear_advice(args.workbench), ensure_ascii=False, indent=2))
         return 0
     except SystemExit as error:
-        print(f"补给工具失败：{error}", file=sys.stderr)
+        if isinstance(error, CycleError):
+            print(
+                json.dumps(
+                    {"status": "failed", "error": str(error), "retain_lease": error.retain_lease},
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(f"补给工具失败：{error}", file=sys.stderr)
         return 1
 
 

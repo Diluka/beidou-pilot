@@ -72,7 +72,8 @@ function M.apply(state, command)
         if not ok then return false, reason or "player_stop_failed" end
         state.mode, state.target, state.path = "idle", nil, nil
     elseif command.kind == "supply" then
-        state.supply_requested = true
+        if state.supply_requested or state.supply_inflight then return false, "supply_busy" end
+        state.supply_requested = command.id
     elseif command.kind == "travel" then
         -- Summon: walk the route written by the bridge, then follow the caller.
         state.mode = "travel"

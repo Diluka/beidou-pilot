@@ -4,6 +4,7 @@ umask 077
 
 export DISPLAY=:97 WINEPREFIX="$CLIENT_ROOT/runtime/prefix" WINEARCH=win32 WINEDEBUG="${WINEDEBUG:--all}"
 export BEIDOU_QUEST_ROOT="${BEIDOU_QUEST_ROOT:-$CLIENT_ROOT/bot/quest}"
+export BEIDOU_SUPPLY_ROOT="${BEIDOU_SUPPLY_ROOT:-$CLIENT_ROOT/bot/supply}"
 export WINEDLLOVERRIDES='ijl15=n,b;mscoree,mshtml='
 run_dir="$CLIENT_ROOT/runtime/runs/$RUN_ID"
 mkdir -p -- "$run_dir" "$WINEPREFIX" "$CLIENT_ROOT/runtime/bridge"
@@ -16,6 +17,9 @@ cleanup() {
   trap - EXIT TERM INT
   if [ -n "${quest_supervisor_pid:-}" ] && kill -0 "$quest_supervisor_pid" 2>/dev/null; then
     kill "$quest_supervisor_pid"
+  fi
+  if [ -n "${supply_supervisor_pid:-}" ] && kill -0 "$supply_supervisor_pid" 2>/dev/null; then
+    kill "$supply_supervisor_pid"
   fi
   if ! wineserver -k; then
     echo 'Failed to stop the Wine processes in this instance prefix.' >&2
@@ -48,6 +52,9 @@ wine regedit /S /opt/beidou/chinese-fontlink.reg >>"$run_dir/wine.log" 2>&1
 python3 -m beidou_pilot.quest_supervisor >>"$run_dir/quest-supervisor.log" 2>&1 &
 quest_supervisor_pid=$!
 desktop_pids+=("$quest_supervisor_pid")
+python3 -m beidou_pilot.supply_supervisor >>"$run_dir/supply-supervisor.log" 2>&1 &
+supply_supervisor_pid=$!
+desktop_pids+=("$supply_supervisor_pid")
 
 cd "$CLIENT_ROOT/client"
 /opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1920x1080 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
@@ -57,6 +64,6 @@ while true; do
     wait "$game_pid"
     exit 0
   fi
-  kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid"
+  kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"
   sleep 0.2
 done

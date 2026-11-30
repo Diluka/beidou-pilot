@@ -347,8 +347,8 @@ std::string ReadFileText(const std::string& path) {
     return std::string(buffer.data(), read);
 }
 
-std::string ReadBotStateText(const char* key) {
-    const std::string content = ReadFileText("Z:\\work\\bot\\state.json");
+std::string ReadJsonString(const std::string& path, const char* key) {
+    const std::string content = ReadFileText(path);
     const std::string prefix = std::string("\"") + key + "\":\"";
     std::size_t start = content.find(prefix);
     if (start == std::string::npos) return {};
@@ -356,6 +356,10 @@ std::string ReadBotStateText(const char* key) {
     std::size_t end = content.find('"', start);
     if (end == std::string::npos) return {};
     return content.substr(start, end - start);
+}
+
+std::string ReadBotStateText(const char* key) {
+    return ReadJsonString("Z:\\work\\bot\\state.json", key);
 }
 
 std::uint64_t NowMilliseconds() {
@@ -393,14 +397,20 @@ std::string EnvironmentValue(const char* name) {
     return value;
 }
 
+std::string UniquePublicationId(const char* prefix, std::uint64_t created) {
+    static volatile LONG sequence = 0;
+    const LONG next = InterlockedIncrement(&sequence);
+    return std::string(prefix) + "_" + std::to_string(created) + "_" + std::to_string(GetCurrentProcessId()) + "_"
+           + std::to_string(GetCurrentThreadId()) + "_" + std::to_string(next);
+}
+
 bool WriteQuestRequest(const std::string& senderUtf8, const std::string& selectorUtf8) {
     const std::string directory = "Z:\\work\\bot\\quest";
     if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    static std::uint32_t sequence = 0;
     const std::uint64_t created = NowMilliseconds();
     const std::string runId = QuestField(EnvironmentValue("RUN_ID"));
     if (runId.empty()) return false;
-    const std::string requestId = "quest_" + std::to_string(created) + "_" + std::to_string(++sequence);
+    const std::string requestId = UniquePublicationId("quest", created);
     const std::string content = "id=" + requestId + "\nsender=" + QuestField(senderUtf8)
                                 + "\nselector=" + QuestField(selectorUtf8) + "\ncreated_ms=" + std::to_string(created)
                                 + "\nrun_id=" + runId + "\n";
@@ -411,18 +421,55 @@ bool WriteQuestRequest(const std::string& senderUtf8, const std::string& selecto
             || GetFileAttributesExA((base + ".processing").c_str(), GetFileExInfoStandard, &attributes)
             || GetFileAttributesExA((base + ".reply").c_str(), GetFileExInfoStandard, &attributes))
             continue;
-        const std::string temporary = base + ".request.tmp";
+        const std::string temporary = base + ".request." + requestId + ".tmp";
         HANDLE file =
-            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) continue;
         DWORD written = 0;
         const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
-                              && written == content.size();
+                              && written == content.size() && FlushFileBuffers(file);
         CloseHandle(file);
         if (complete && MoveFileExA(temporary.c_str(), (base + ".request").c_str(), MOVEFILE_WRITE_THROUGH))
             return true;
         DeleteFileA(temporary.c_str());
     }
+    return false;
+}
+
+bool WriteSupplyRequest(const std::string& senderUtf8, std::string& requestId, std::string& requestPath) {
+    const std::string directory = "Z:\\work\\bot\\supply";
+    if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    const std::uint64_t created = NowMilliseconds();
+    const std::string runId = QuestField(EnvironmentValue("RUN_ID"));
+    const std::string bridge = BridgeDirectory();
+    const std::string instanceId =
+        bridge.empty() ? std::string{} : ReadJsonString(bridge + "\\state.json", "instance_id");
+    if (runId.empty() || instanceId.empty()) return false;
+    requestId = UniquePublicationId("supply", created);
+    const std::string content = "id=" + requestId + "\nsender=" + QuestField(senderUtf8)
+                                + "\ncreated_ms=" + std::to_string(created) + "\nrun_id=" + runId
+                                + "\ninstance_id=" + QuestField(instanceId) + "\n";
+    for (int slot = 1; slot <= 8; ++slot) {
+        const std::string base = directory + "\\slot" + std::to_string(slot);
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if (GetFileAttributesExA((base + ".request").c_str(), GetFileExInfoStandard, &attributes)
+            || GetFileAttributesExA((base + ".processing").c_str(), GetFileExInfoStandard, &attributes)
+            || GetFileAttributesExA((base + ".reply").c_str(), GetFileExInfoStandard, &attributes))
+            continue;
+        const std::string temporary = base + ".request." + requestId + ".tmp";
+        HANDLE file =
+            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) continue;
+        DWORD written = 0;
+        const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
+                              && written == content.size() && FlushFileBuffers(file);
+        CloseHandle(file);
+        requestPath = base + ".request";
+        if (complete && MoveFileExA(temporary.c_str(), requestPath.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+        DeleteFileA(temporary.c_str());
+        requestPath.clear();
+    }
+    requestId.clear();
     return false;
 }
 
@@ -544,29 +591,144 @@ void PollQuestReply() {
     }
 }
 
+bool ParseFields(const std::string& content, std::unordered_map<std::string, std::string>& fields) {
+    std::istringstream lines(content);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto separator = line.find('=');
+        if (separator == std::string::npos
+            || !fields.emplace(line.substr(0, separator), line.substr(separator + 1)).second)
+            return false;
+    }
+    return true;
+}
+
+struct PendingSupplyReply {
+    std::string replyPath;
+    std::string requestPath;
+    std::string requestId;
+    std::string senderUtf8;
+    std::string sender;
+    std::string runId;
+    std::string instanceId;
+    std::string requestCreated;
+    std::vector<std::string> parts;
+    std::size_t next = 0;
+};
+
+bool ValidateSupplyBinding(const PendingSupplyReply& pending) {
+    std::unordered_map<std::string, std::string> request, reply;
+    if (!ParseFields(ReadFileText(pending.requestPath), request) || request.size() != 5
+        || !ParseFields(ReadFileText(pending.replyPath), reply) || reply.size() != 7)
+        return false;
+    std::uint64_t replyCreated = 0;
+    const std::uint64_t now = NowMilliseconds();
+    const std::string bridge = BridgeDirectory();
+    const std::string currentInstance =
+        bridge.empty() ? std::string{} : ReadJsonString(bridge + "\\state.json", "instance_id");
+    return request["id"] == pending.requestId && request["sender"] == pending.senderUtf8
+           && request["created_ms"] == pending.requestCreated && request["run_id"] == pending.runId
+           && request["instance_id"] == pending.instanceId && reply["request_id"] == pending.requestId
+           && reply["sender"] == pending.senderUtf8 && reply["request_created_ms"] == pending.requestCreated
+           && reply["run_id"] == pending.runId && reply["instance_id"] == pending.instanceId
+           && pending.runId == EnvironmentValue("RUN_ID") && pending.instanceId == currentInstance
+           && ParseMilliseconds(reply["reply_created_ms"], replyCreated) && now >= replyCreated
+           && now - replyCreated <= 300000ULL && !reply["message"].empty();
+}
+
+int QueueSupplyReply(PendingSupplyReply& pending) {
+    while (pending.next < pending.parts.size()) {
+        if (!ValidateSupplyBinding(pending)) return -1;
+        if (!NativeChatQueue::Enqueue(NativeChatQueue::Channel::Whisper, pending.parts[pending.next], pending.sender))
+            return 0;
+        ++pending.next;
+    }
+    return 1;
+}
+
+void PollSupplyReply() {
+    static PendingSupplyReply pending;
+    if (!pending.replyPath.empty()) {
+        const int queued = QueueSupplyReply(pending);
+        if (queued == 0) return;
+        if (queued > 0) {
+            DeleteFileA(pending.requestPath.c_str());
+            DeleteFileA(pending.replyPath.c_str());
+            AppendLog(Timestamp() + " supply reply queued for " + pending.senderUtf8);
+        } else {
+            DeleteFileA(pending.replyPath.c_str());
+            AppendLog(Timestamp() + " supply reply binding changed during retry");
+        }
+        pending = {};
+        return;
+    }
+    for (int slot = 1; slot <= 8; ++slot) {
+        const std::string base = "Z:\\work\\bot\\supply\\slot" + std::to_string(slot);
+        PendingSupplyReply candidate;
+        candidate.replyPath = base + ".reply";
+        candidate.requestPath = base + ".processing";
+        const std::string replyContent = ReadFileText(candidate.replyPath);
+        if (replyContent.empty()) continue;
+        std::unordered_map<std::string, std::string> request, reply;
+        if (!ParseFields(ReadFileText(candidate.requestPath), request) || request.size() != 5
+            || !ParseFields(replyContent, reply) || reply.size() != 7) {
+            DeleteFileA(candidate.replyPath.c_str());
+            AppendLog(Timestamp() + " supply reply lacks its exact processing request in slot " + std::to_string(slot));
+            continue;
+        }
+        candidate.requestId = request["id"];
+        candidate.senderUtf8 = request["sender"];
+        candidate.runId = request["run_id"];
+        candidate.instanceId = request["instance_id"];
+        candidate.requestCreated = request["created_ms"];
+        candidate.sender = Utf8ToGbk(candidate.senderUtf8);
+        candidate.parts = QuestReplyParts(reply["message"]);
+        if (candidate.sender.empty() || candidate.parts.empty() || !ValidateSupplyBinding(candidate)) {
+            DeleteFileA(candidate.replyPath.c_str());
+            AppendLog(Timestamp() + " supply reply malformed or mismatched in slot " + std::to_string(slot));
+            continue;
+        }
+        pending = candidate;
+        const int queued = QueueSupplyReply(pending);
+        if (queued == 0) return;
+        if (queued > 0) {
+            DeleteFileA(pending.requestPath.c_str());
+            DeleteFileA(pending.replyPath.c_str());
+            AppendLog(Timestamp() + " supply reply queued for " + pending.senderUtf8);
+        } else {
+            DeleteFileA(pending.replyPath.c_str());
+        }
+        pending = {};
+        return;
+    }
+}
+
 // Writes one bot mailbox command into the first free slot. Content is UTF-8 so
 // the Lua bot can match the target name against observed players.
-bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8) {
+bool WriteBotCommand(const std::string& kind, const std::string& targetUtf8, const std::string& commandId = {}) {
+    const std::uint64_t created = NowMilliseconds();
+    const std::string id = commandId.empty() ? UniquePublicationId("chat", created) : commandId;
     for (int slot = 1; slot <= 8; ++slot) {
-        const std::string path = "Z:\\work\\bot\\queue\\slot" + std::to_string(slot) + ".cmd";
+        const std::string base = "Z:\\work\\bot\\queue\\slot" + std::to_string(slot);
+        const std::string path = base + ".cmd";
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
-        if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes)) continue;
-        if (GetFileAttributesExA((path + ".processing").c_str(), GetFileExInfoStandard, &attributes)) continue;
-        std::string content =
-            "id=chat_" + std::to_string(NowMilliseconds()) + "\nkind=" + kind + "\nttl=0\nsource=host\n";
+        if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &attributes)
+            || GetFileAttributesExA((base + ".processing").c_str(), GetFileExInfoStandard, &attributes))
+            continue;
+        std::string content = "id=" + id + "\nkind=" + kind + "\nttl=0\nsource=host\n";
         if (!targetUtf8.empty() && (kind == "follow" || kind == "travel")) content += "target=" + targetUtf8 + "\n";
-        const std::string temporary = path + ".tmp";
+        const std::string temporary = path + "." + id + ".tmp";
         HANDLE file =
-            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return false;
+            CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) continue;
         DWORD written = 0;
-        WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+        const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
+                              && written == content.size() && FlushFileBuffers(file);
         CloseHandle(file);
-        if (!MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            DeleteFileA(temporary.c_str());
-            return false;
-        }
-        return true;
+        if (complete && MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+        DeleteFileA(temporary.c_str());
+        if (!complete) return false;
     }
     return false;
 }
@@ -872,12 +1034,18 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
     }
 
     if (verb == "补给" || lowered == "supply" || lowered == "restock") {
-        if (!WriteBotCommand("supply", senderUtf8)) {
-            reply("指令队列已满，稍后重试");
+        std::string requestId, requestPath;
+        if (!WriteSupplyRequest(senderUtf8, requestId, requestPath)) {
+            reply("补给请求槽已满或身份不可用，稍后重试");
             return true;
         }
-        reply("收到补给指令");
-        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": supply");
+        if (!WriteBotCommand("supply", {}, requestId)) {
+            DeleteFileA(requestPath.c_str());
+            reply("指令队列已满，补给请求未受理");
+            return true;
+        }
+        reply("补给请求已受理，正在安全撤退");
+        AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": supply " + requestId);
         return true;
     }
 
@@ -1214,6 +1382,7 @@ void PollFollowRequest() {
 void Tick() {
     PollQuestReply();
     ReportSummonOutcome();
+    PollSupplyReply();
     if (!summonRouteMaps.empty() && !summonCallerGbk.empty()) {
         const std::uint32_t current = AgentBridge::CurrentMapId();
         if (current != lastTravelMapId) {

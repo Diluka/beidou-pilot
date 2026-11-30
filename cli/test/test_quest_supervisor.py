@@ -704,6 +704,8 @@ class QuestSupervisorContract(unittest.TestCase):
             "held_keys": [],
         }
         self.assertFalse(quest_supervisor.QuestSupervisor._released(report))
+        report["scripts"][1] = {"id": "y", "status": "rejected", "control_released": True}
+        self.assertTrue(quest_supervisor.QuestSupervisor._released(report))
 
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -924,11 +926,48 @@ class QuestSupervisorContract(unittest.TestCase):
             root = Path(temporary)
             lease = root / "state/maple-input.lease"
             lease.parent.mkdir(parents=True)
-            lease.write_text('{"token":"stale","run_id":"test-run"}\n', encoding="utf-8")
+            lease.write_text(
+                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old",'
+                '"pid":1,"created_ms":1}\n', encoding="utf-8"
+            )
             supervisor = self.make_supervisor(root, FakeCli())
             try:
                 self.assertFalse(lease.exists())
             finally:
+                supervisor.close()
+
+    def test_ownerless_lease_is_preserved_and_blocks_new_quest_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lease = root / "state/maple-input.lease"
+            lease.parent.mkdir(parents=True)
+            lease.write_text('{"token":"legacy","run_id":"test-run"}\n', encoding="utf-8")
+            supervisor = self.make_supervisor(root, FakeCli())
+            try:
+                self.assertTrue(lease.exists())
+                with self.assertRaisesRegex(quest_supervisor.SupervisorError, "缺少完整 quest 身份"):
+                    with supervisor._workflow_control(quest_supervisor.QuestRequest("ownerless", "玩家", "2132")):
+                        self.fail("ownerless lease must remain uncertain")
+                self.assertTrue(lease.exists())
+            finally:
+                lease.unlink(missing_ok=True)
+                supervisor.close()
+
+    def test_quest_supervisor_never_recovers_supply_owned_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lease = root / "state/maple-input.lease"
+            lease.parent.mkdir(parents=True)
+            lease.write_text('{"token":"supply","owner":"supply","run_id":"test-run"}\n', encoding="utf-8")
+            supervisor = self.make_supervisor(root, FakeCli())
+            try:
+                self.assertTrue(lease.exists())
+                with self.assertRaisesRegex(quest_supervisor.SupervisorError, "其他编排器"):
+                    with supervisor._workflow_control(quest_supervisor.QuestRequest("foreign-supply", "玩家", "2132")):
+                        self.fail("quest must not recover or replace a supply-owned lease")
+                self.assertTrue(lease.exists())
+            finally:
+                lease.unlink(missing_ok=True)
                 supervisor.close()
 
     def test_unique_supervisor_keeps_crashed_lease_while_script_is_active(self) -> None:
@@ -949,7 +988,10 @@ class QuestSupervisorContract(unittest.TestCase):
             root = Path(temporary)
             lease = root / "state/maple-input.lease"
             lease.parent.mkdir(parents=True)
-            lease.write_text('{"token":"stale","run_id":"test-run"}\n', encoding="utf-8")
+            lease.write_text(
+                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old",'
+                '"pid":1,"created_ms":1}\n', encoding="utf-8"
+            )
             fake = FakeCli()
             fake.script = {"id": "terminal", "status": "failed", "control_released": False}
             supervisor = self.make_supervisor(root, fake)
@@ -996,7 +1038,8 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("BEIDOU_QUEST_ROOT: /work/bot/quest", compose)
         self.assertIn('BEIDOU_QUEST_ROOT="$BEIDOU_QUEST_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.quest_supervisor", bootstrap)
-        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid"', bootstrap)
+        self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
+        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"', bootstrap)
 
 
 if __name__ == "__main__":
