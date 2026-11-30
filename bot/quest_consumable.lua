@@ -5,7 +5,7 @@ local function main(context)
     local state, player = context.state, context.game.player
     if state.consumable_result then return state.consumable_result[1], state.consumable_result[2] end
     local function finish(status, reason)
-        player.skill(nil)
+        player.use_item(nil)
         state.consumable_result = {status, reason}
         return status, reason
     end
