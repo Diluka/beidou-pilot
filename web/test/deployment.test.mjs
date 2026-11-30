@@ -9,6 +9,7 @@ const remoteConsole = await readFile(new URL("../app/remote-console.tsx", import
 const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.meta.url), "utf8");
 const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
 const dashboard = await readFile(new URL("../app/dashboard.tsx", import.meta.url), "utf8");
+const styles = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const sessionRoute = await readFile(new URL("../app/api/session/route.ts", import.meta.url), "utf8");
 const workbench = await readFile(new URL("../../workbenches/workbench", import.meta.url), "utf8");
 
@@ -61,6 +62,16 @@ test("切换工作台时显示各自的作业与构建日志", () => {
   assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 1000\)/);
   assert.doesNotMatch(dashboard, /window\.setInterval/);
   assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
+});
+
+test("工作台作业最终结果使用明显的成功或失败提示", () => {
+  assert.match(dashboard, /title: `\$\{operation\}成功`, icon: "✓"/);
+  assert.match(dashboard, /title: `\$\{operation\}失败`, icon: "!"/);
+  assert.match(dashboard, /className=\{`job-result \$\{job\.status\}`\}/);
+  assert.match(dashboard, /role="status" aria-live="polite" aria-atomic="true"/);
+  assert.match(dashboard, /退出码 \{job\.exitCode\}/);
+  assert.match(styles, /\.job-result\.succeeded \{[\s\S]*border-color: #73d95c/);
+  assert.match(styles, /\.job-result\.failed \{[\s\S]*border-color: var\(--danger\)/);
 });
 
 test("远程控制默认内嵌并允许同一工作台建立多个独立会话", () => {
