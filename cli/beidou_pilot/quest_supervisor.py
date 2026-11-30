@@ -78,6 +78,7 @@ QUEST_2132 = QuestDefinition(
     turn_in=InteractionPlan(map_id=HANS_MAP, npc="1032001", selector="新手法师的第一次修炼 (可完成)"),
 )
 COVERED_QUESTS = (QUEST_2132,)
+OBSERVED_QUEST_NAMES = {2137: "新手弓箭手的第二次修炼"}
 
 
 @dataclass(frozen=True)
@@ -366,12 +367,8 @@ class QuestSupervisor:
             return next((quest for quest in COVERED_QUESTS if quest.quest_id == quest_id), None)
         return next((quest for quest in COVERED_QUESTS if quest.name == selector), None)
 
-    def _inspect_quest(self, quest: QuestDefinition) -> QuestState:
-        data = self._data(["inspect", "quests", str(quest.quest_id)])
-        records = data.get("quests")
-        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
-            raise SupervisorError("任务状态不可用，已停下。")
-        record = records[0]
+    @staticmethod
+    def _quest_state(record: JsonObject) -> QuestState:
         state = record.get("state")
         if state not in {"started", "completed", "unknown", "not_in_client_records"}:
             raise SupervisorError("任务状态无法识别，已停下。")
@@ -383,6 +380,46 @@ class QuestSupervisor:
             else:
                 raise SupervisorError("任务进度无法确认，已停下。")
         return QuestState(cast(str, state), progress)
+
+    def _inspect_quest(self, quest: QuestDefinition) -> QuestState:
+        data = self._data(["inspect", "quests", str(quest.quest_id)])
+        records = data.get("quests")
+        if (
+            not isinstance(records, list)
+            or len(records) != 1
+            or not isinstance(records[0], dict)
+            or records[0].get("quest_id") != quest.quest_id
+        ):
+            raise SupervisorError("任务状态不可用，已停下。")
+        return self._quest_state(cast(JsonObject, records[0]))
+
+    def _inspect_all_quests(self) -> tuple[dict[int, JsonObject], bool]:
+        data = self._data(["inspect", "quests"])
+        records = data.get("quests")
+        unavailable = data.get("unavailable")
+        if (
+            not isinstance(records, list)
+            or not isinstance(unavailable, list)
+            or any(not isinstance(value, str) for value in unavailable)
+        ):
+            raise SupervisorError("任务列表不可用，已停下。")
+        observed: dict[int, JsonObject] = {}
+        for raw in records:
+            if not isinstance(raw, dict):
+                raise SupervisorError("任务列表格式无效，已停下。")
+            quest_id = raw.get("quest_id")
+            state = raw.get("state")
+            progress = raw.get("progress")
+            if (
+                type(quest_id) is not int
+                or not 1 <= quest_id <= 65535
+                or state not in {"started", "completed", "unknown", "not_in_client_records"}
+                or (progress is not None and not isinstance(progress, str))
+                or quest_id in observed
+            ):
+                raise SupervisorError("任务列表格式无效，已停下。")
+            observed[quest_id] = cast(JsonObject, raw)
+        return observed, bool(unavailable)
 
     def _eligible(self, quest: QuestDefinition) -> bool:
         data = self._data(["inspect", "character"])
@@ -449,13 +486,21 @@ class QuestSupervisor:
         return isinstance(record, dict) and isinstance(record.get("level"), int) and record["level"] > 0
 
     def _list_message(self) -> str:
-        entries = []
+        records, unavailable = self._inspect_all_quests()
+        covered_entries = []
+        observed_uncovered = []
         unknown = []
+        covered_ids = {quest.quest_id for quest in COVERED_QUESTS}
         for quest in COVERED_QUESTS:
-            state = self._inspect_quest(quest)
+            record = records.get(quest.quest_id)
+            state = (
+                self._quest_state(record)
+                if record is not None
+                else QuestState("unknown" if unavailable else "not_in_client_records", None)
+            )
             if state.state == "not_in_client_records":
                 if self._eligible(quest):
-                    entries.append(f"{quest.quest_id} {quest.name}（可接：静态条件）")
+                    covered_entries.append(f"{quest.quest_id} {quest.name}（可接：静态条件）")
                 continue
             if state.state == "unknown":
                 unknown.append(f"{quest.quest_id} {quest.name}")
@@ -468,11 +513,28 @@ class QuestSupervisor:
                 if state.progress >= quest.count
                 else f"进行中 {state.progress}/{quest.count}"
             )
-            entries.append(f"{quest.quest_id} {quest.name}（{label}）")
-        messages = ["当前任务：" + "；".join(entries)] if entries else []
+            covered_entries.append(f"{quest.quest_id} {quest.name}（{label}）")
+        for quest_id, record in sorted(records.items()):
+            if quest_id in covered_ids:
+                continue
+            name = OBSERVED_QUEST_NAMES.get(quest_id)
+            label = f"{quest_id} {name}" if name else str(quest_id)
+            if record["state"] == "started":
+                observed_uncovered.append(f"{label}（进行中，未覆盖自动执行）")
+            elif record["state"] == "unknown":
+                unknown.append(label)
+        messages = []
+        if covered_entries:
+            messages.append("可执行的已覆盖任务：" + "；".join(covered_entries))
+        if observed_uncovered:
+            messages.append("客户端已接但未覆盖自动执行：" + "；".join(observed_uncovered))
         if unknown:
             messages.append("状态未知、未列出：" + "；".join(unknown))
-        return "；".join(messages) if messages else "当前没有可接或已接的已覆盖任务。"
+        return (
+            "；".join(messages)
+            if messages
+            else "当前未观察到已接任务，也没有满足静态条件的已覆盖可接任务。"
+        )
 
     def _script_status(self) -> JsonObject:
         return self._data(["script", "status"])
