@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消费游戏内 ``#任务`` 固定槽请求并按原版任务事实编排当前可执行步骤。"""
+"""消费普通任务与冒险家一转固定槽请求，并按当前事实编排可执行步骤。"""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import uuid
 from .catalog import Catalog
 from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
+from .first_job import PLANS as FIRST_JOB_PLANS, direction_from_selector
 from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
 
 
@@ -178,6 +179,8 @@ class QuestSupervisor:
         self.root = quest_root or (Path(configured) if configured else client_root / "bot/quest")
         self.root.mkdir(parents=True, exist_ok=True)
         self.bot_root = self.root.parent
+        self.advancement_root = self.bot_root / "advancement"
+        self.first_job_unresolved_path = self.advancement_root / "unresolved.json"
         self.fences = self.root / "fences"
         self.runner = runner
         self.sleep = sleep
@@ -261,15 +264,17 @@ class QuestSupervisor:
         return cast(JsonObject, value)
 
     @contextmanager
-    def _workflow_control(self, request: QuestRequest) -> Iterator[None]:
+    def _workflow_control(self, request: QuestRequest, *, recover_stale: bool = True) -> Iterator[None]:
         try:
-            with hold_workflow_lock(self.workflow_lock_path), self._lease_control(request):
+            with hold_workflow_lock(self.workflow_lock_path), self._lease_control(
+                request, recover_stale=recover_stale
+            ):
                 yield
         except ClientError as error:
             raise SupervisorError(error.message) from error
 
     @contextmanager
-    def _lease_control(self, request: QuestRequest) -> Iterator[None]:
+    def _lease_control(self, request: QuestRequest, *, recover_stale: bool = True) -> Iterator[None]:
         self.bridge_lock_path.parent.mkdir(parents=True, exist_ok=True)
         with (
             self.input_lock_path.open("a+", encoding="utf-8") as input_lock,
@@ -292,6 +297,10 @@ class QuestSupervisor:
                 except SupervisorError as error:
                     raise SupervisorError("客户端已有状态未知的控制租约；本次任务未执行。", uncertain=True) from error
                 if not self._released(report):
+                    if not recover_stale:
+                        raise SupervisorError(
+                            "客户端已有未释放的任务控制租约；一转未执行，请先人工核对并释放原任务。"
+                        )
                     try:
                         stale_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as error:
@@ -1179,6 +1188,133 @@ class QuestSupervisor:
         temporary.write_text(f"map_id={plan.map_id}\nnpc_id={plan.npc_id}\n", encoding="utf-8")
         temporary.replace(path)
 
+    def _read_first_job_unresolved(self) -> JsonObject | None:
+        if not self.first_job_unresolved_path.is_file():
+            return None
+        try:
+            value = json.loads(self.first_job_unresolved_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeError) as error:
+            raise SupervisorError("已有一转未知结果记录不可读，未执行新请求。", uncertain=True) from error
+        direction = value.get("direction") if isinstance(value, dict) else None
+        if (
+            not isinstance(value, dict)
+            or value.get("schema") != 1
+            or not isinstance(value.get("request_id"), str)
+            or not value["request_id"]
+            or not isinstance(value.get("sender"), str)
+            or not value["sender"]
+            or not isinstance(value.get("run_id"), str)
+            or direction not in FIRST_JOB_PLANS
+            or type(value.get("target_job")) is not int
+            or value["target_job"] != FIRST_JOB_PLANS[cast(str, direction)].target_job
+            or type(value.get("character_id")) is not int
+            or value["character_id"] <= 0
+            or type(value.get("created_ms")) is not int
+        ):
+            raise SupervisorError("已有一转未知结果记录字段无效，未执行新请求。", uncertain=True)
+        return cast(JsonObject, value)
+
+    def _write_first_job_unresolved(
+        self, request: QuestRequest, direction: str, target_job: int, character_id: int
+    ) -> None:
+        self.advancement_root.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(
+            self.first_job_unresolved_path,
+            json.dumps(
+                {
+                    "schema": 1,
+                    "request_id": request.request_id,
+                    "sender": request.sender,
+                    "run_id": request.run_id,
+                    "direction": direction,
+                    "target_job": target_job,
+                    "character_id": character_id,
+                    "created_ms": int(time.time() * 1000),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n",
+        )
+
+    def _run_first_job(self, request: QuestRequest, direction: str) -> str:
+        plan = FIRST_JOB_PLANS[direction]
+        character = self._character()
+        character_id, job, level = character.get("id"), character.get("job"), character.get("level")
+        if type(character_id) is not int or type(job) is not int or type(level) is not int:
+            raise SupervisorError("角色身份、职业或等级不可用，已停下。")
+        unresolved = self._read_first_job_unresolved()
+        if unresolved is not None:
+            if unresolved["character_id"] != character_id:
+                raise SupervisorError(
+                    "此前一转确认结果属于另一角色且仍未知；为避免错职业，未执行新一转。",
+                    uncertain=True,
+                )
+            if job == 0:
+                raise SupervisorError(
+                    "此前一转确认结果仍未知且角色仍为新手；为避免重复确认，未执行新一转。",
+                    uncertain=True,
+                )
+            durable_unlink(self.first_job_unresolved_path)
+        if job == plan.target_job:
+            return f"冒险家一转已完成：job={job}。"
+        if job != 0:
+            raise SupervisorError(f"当前职业 job={job} 不是冒险家新手，未执行一转。")
+        if level < plan.min_level:
+            raise SupervisorError(f"当前等级 {level} 未达到该方向的一转等级 {plan.min_level}。")
+
+        try:
+            script_status = self._script_status()
+        except SupervisorError as error:
+            raise SupervisorError("Lua 会话状态无法确认，未启动一转。") from error
+        if not self._released(script_status):
+            raise SupervisorError("当前 Lua 仍在运行或未确认放键；请先显式取消并确认释放后再启动一转。")
+        self._navigate(request, plan.map_id, "first-job:navigate")
+        self._write_quest_target(InteractionPlan(plan.map_id, plan.npc_id, ()))
+        _, approach_failure = self._run_script(
+            request, "bot/quest_approach.lua", 35, "first-job:approach", budget_ms=500
+        )
+        if approach_failure is not None:
+            raise SupervisorError("一转导师接近失败，已停下：" + approach_failure)
+
+        current = self._character()
+        if current.get("id") != character_id or current.get("job") != 0:
+            raise SupervisorError("接近导师后角色身份或职业发生变化，未继续。", uncertain=True)
+        if self._data(["dialog", "read"]).get("dialog_open") is not False:
+            raise SupervisorError("已有 NPC 窗口阻塞一转导师对话，已停下。")
+        self._ensure_lua_released(request, "first-job:talk:preflight")
+        self._write_fence(request, "processing", step="first-job:talk:dispatch")
+        if self._call(["talk", str(plan.npc_id)], 15).get("ok") is not True:
+            raise SupervisorError("一转导师对话结果未知，未重放。", uncertain=True)
+        dialog = self._data(["dialog", "read"])
+        if (
+            dialog.get("dialog_open") is not True
+            or dialog.get("npc_id") != plan.npc_id
+            or dialog.get("dialog_type") not in {0, 1}
+            or dialog.get("choices") != []
+        ):
+            raise SupervisorError("一转导师没有打开可直接推进的精确职业页面，已停下。")
+
+        self._write_first_job_unresolved(request, direction, plan.target_job, character_id)
+        self._write_fence(request, "processing", step="first-job:advance:dispatch")
+        response = self._call(["dialog", "advance", "--accept", "--seconds", "15"], 20)
+        completed = self._character()
+        if completed.get("id") != character_id:
+            raise SupervisorError("一转后的角色身份无法确认，未重放。", uncertain=True)
+        actual_job = completed.get("job")
+        if actual_job == plan.target_job:
+            durable_unlink(self.first_job_unresolved_path)
+            return f"冒险家一转完成：{direction}，job={actual_job}。"
+        if response.get("ok") is not True:
+            raise SupervisorError("一转确认已派发但职业结果未知，未重放。", uncertain=True)
+        if actual_job == 0:
+            durable_unlink(self.first_job_unresolved_path)
+            raise SupervisorError("导师未完成一转；请核对等级、属性要求和当前页面后重试。")
+        if type(actual_job) is int:
+            durable_unlink(self.first_job_unresolved_path)
+            raise SupervisorError(f"导师操作后职业变为非目标 job={actual_job}，已停下。")
+        raise SupervisorError("一转后的职业读数不可用，未重放。", uncertain=True)
+
     def _interaction(self, request: QuestRequest, quest: QuestRecord, phase: str) -> QuestState:
         npc_id = quest.start_npc if phase == "accept" else quest.end_npc
         if npc_id is None:
@@ -1495,10 +1631,15 @@ class QuestSupervisor:
     def _request_error(request: QuestRequest) -> str | None:
         current_run = os.environ.get("RUN_ID", "test-run")
         age = int(time.time() * 1000) - request.created_ms
+        retry = (
+            "请重新启动一转任务。"
+            if direction_from_selector(request.selector) is not None
+            else "请重新发送 #任务。"
+        )
         if request.run_id != current_run:
-            return "任务请求来自旧客户端会话，未执行；请重新发送 #任务。"
+            return "任务请求来自旧客户端会话，未执行；" + retry
         if age < 0 or age > MAX_REQUEST_AGE_MS:
-            return "任务请求已过期，未执行；请重新发送 #任务。"
+            return "任务请求已过期，未执行；" + retry
         return None
 
     def process(self, request: QuestRequest) -> str:
@@ -1514,15 +1655,22 @@ class QuestSupervisor:
             return "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
         if not request.selector:
             return self._list_message()
+        first_job_direction = direction_from_selector(request.selector)
         try:
-            quest = self._resolve(request.selector)
-            state = self._inspect_quest(quest)
-            plan = self._plan(quest, state)
-            if plan.message is not None:
-                message = plan.message
+            if first_job_direction is not None:
+                if first_job_direction not in FIRST_JOB_PLANS:
+                    raise SupervisorError("未知的一转方向，未执行。")
+                with self._workflow_control(request, recover_stale=False):
+                    message = self._run_first_job(request, first_job_direction)
             else:
-                with self._workflow_control(request):
-                    message = self._run_quest(request, quest, self._inspect_quest(quest))
+                quest = self._resolve(request.selector)
+                state = self._inspect_quest(quest)
+                plan = self._plan(quest, state)
+                if plan.message is not None:
+                    message = plan.message
+                else:
+                    with self._workflow_control(request):
+                        message = self._run_quest(request, quest, self._inspect_quest(quest))
         except OSError:
             return "任务状态文件读写失败，结果未知，已停下；请人工核查。"
         except SupervisorError as error:
@@ -1535,52 +1683,109 @@ class QuestSupervisor:
         return message
 
     @staticmethod
-    def _reply_text(request: QuestRequest, message: str, created_ms: int | None = None) -> str:
+    def _reply_text(
+        request: QuestRequest,
+        message: str,
+        created_ms: int | None = None,
+        *,
+        outcome: str | None = None,
+    ) -> str:
         sender = request.sender.replace("\r", "").replace("\n", "").replace("\x00", "")
         run_id = request.run_id.replace("\r", "").replace("\n", "").replace("\x00", "")
         message = message.replace("\r", "").replace("\x00", "").strip()
         first, separator, rest = message.partition("\n")
         reply_created_ms = int(time.time() * 1000) if created_ms is None else created_ms
-        header = f"run_id={run_id}\ncreated_ms={reply_created_ms}\nsender={sender}\nmessage={first}\n"
+        header = f"run_id={run_id}\ncreated_ms={reply_created_ms}\nsender={sender}\n"
+        if outcome is not None:
+            header += f"outcome={outcome}\n"
+        header += f"message={first}\n"
         return header + (rest + "\n" if separator else "")
 
-    def _write_reply(self, slot: int, request: QuestRequest, message: str) -> None:
-        path = self.root / f"slot{slot}.reply"
-        temporary = self.root / f"slot{slot}.reply.tmp"
-        temporary.write_text(self._reply_text(request, message), encoding="utf-8")
+    def _advancement_outcome(self, request: QuestRequest) -> str:
+        path = self._fence_path(request)
+        if not path.is_file():
+            return "stopped" if self._request_error(request) is not None else "unknown"
+        try:
+            fence = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeError):
+            return "unknown"
+        if (
+            not isinstance(fence, dict)
+            or fence.get("id") != request.request_id
+            or fence.get("sender") != request.sender
+        ):
+            return "unknown"
+        status = fence.get("status")
+        if status in {"unknown", "processing"}:
+            return "unknown"
+        if status == "completed" and fence.get("step") == "reply":
+            return "succeeded"
+        if status == "completed" and fence.get("step") == "stopped":
+            return "stopped"
+        return "unknown"
+
+    def _write_reply(
+        self,
+        slot: int,
+        request: QuestRequest,
+        message: str,
+        root: Path | None = None,
+        *,
+        outcome: str | None = None,
+    ) -> None:
+        reply_root = root or self.root
+        if reply_root == self.advancement_root and outcome is None:
+            outcome = self._advancement_outcome(request)
+        path = reply_root / f"slot{slot}.reply"
+        temporary = reply_root / f"slot{slot}.reply.tmp"
+        temporary.write_text(self._reply_text(request, message, outcome=outcome), encoding="utf-8")
         temporary.replace(path)
 
-    def _recover_interrupted(self, slot: int, processing: Path) -> None:
+    def _recover_interrupted(self, slot: int, processing: Path, root: Path | None = None) -> None:
+        reply_root = root or self.root
         try:
             request = parse_request(processing)
         except SupervisorError:
             processing.unlink(missing_ok=True)
             return
-        if self._request_error(request) is not None:
+        invalid = self._request_error(request)
+        if invalid is not None:
+            if reply_root == self.advancement_root:
+                self._write_reply(slot, request, invalid, reply_root)
             processing.unlink(missing_ok=True)
             return
         previous = self._read_fence(request)
-        if previous is not None and isinstance(previous.get("message"), str):
+        fallback = "上次任务操作中断，结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
+        if reply_root == self.advancement_root and (
+            previous is None or previous.get("status") != "completed"
+        ):
+            message = (
+                cast(str, previous["message"])
+                if isinstance(previous, dict) and isinstance(previous.get("message"), str)
+                else fallback
+            )
+            self._write_fence(request, "unknown", step="interrupted", message=message)
+        elif previous is not None and isinstance(previous.get("message"), str):
             message = cast(str, previous["message"])
         else:
-            message = "上次任务操作中断，结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
+            message = fallback
             self._write_fence(request, "unknown", step="interrupted", message=message)
-        self._write_reply(slot, request, message)
+        self._write_reply(slot, request, message, root)
         processing.unlink(missing_ok=True)
 
-    def poll_once(self) -> int:
-        self.root.mkdir(parents=True, exist_ok=True)
+    def _poll_root(self, root: Path, *, first_job_only: bool = False) -> int:
+        root.mkdir(parents=True, exist_ok=True)
         handled = 0
         for slot in SLOTS:
-            request_path = self.root / f"slot{slot}.request"
-            processing = self.root / f"slot{slot}.processing"
-            reply = self.root / f"slot{slot}.reply"
+            request_path = root / f"slot{slot}.request"
+            processing = root / f"slot{slot}.processing"
+            reply = root / f"slot{slot}.reply"
             if reply.exists():
                 if processing.exists() and processing not in self.active:
                     processing.unlink(missing_ok=True)
                 continue
             if processing.exists() and processing not in self.active:
-                self._recover_interrupted(slot, processing)
+                self._recover_interrupted(slot, processing, root)
                 handled += 1
                 continue
             if processing.exists() or not request_path.exists():
@@ -1592,8 +1797,16 @@ class QuestSupervisor:
             self.active.add(processing)
             try:
                 request = parse_request(processing)
-                message = self.process(request)
-                self._write_reply(slot, request, message)
+                first_job_direction = direction_from_selector(request.selector)
+                advancement_outcome = None
+                if first_job_only and first_job_direction is None:
+                    message = "一转任务槽只接受 first-job 方向请求，未执行。"
+                    advancement_outcome = "stopped"
+                elif not first_job_only and first_job_direction is not None:
+                    message = "普通任务槽不接受一转请求；请使用 advancement start，未执行。"
+                else:
+                    message = self.process(request)
+                self._write_reply(slot, request, message, root, outcome=advancement_outcome)
                 processing.unlink(missing_ok=True)
                 handled += 1
             except SupervisorError as error:
@@ -1602,12 +1815,15 @@ class QuestSupervisor:
                 except SupervisorError:
                     processing.unlink(missing_ok=True)
                 else:
-                    self._write_reply(slot, request, error.message)
+                    self._write_reply(slot, request, error.message, root)
                     processing.unlink(missing_ok=True)
                     handled += 1
             finally:
                 self.active.discard(processing)
         return handled
+
+    def poll_once(self) -> int:
+        return self._poll_root(self.root) + self._poll_root(self.advancement_root, first_job_only=True)
 
     def close(self) -> None:
         if not self.lock_file.closed:

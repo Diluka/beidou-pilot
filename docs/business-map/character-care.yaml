@@ -2,12 +2,12 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的人工维护、世界地图自动规划补给与装备交易编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
+  summary: 原版 GUI 的人工维护、冒险家一转、世界地图自动规划补给与装备交易编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 提供背包换装、死亡复活、快捷键绑定、世界地图自动规划补给、自动装备交易和常驻角色养成；装备只替换或购买明确更优实例，严格支配证明只授权出售一件内容等价旧装备，未来可用或未知装备继续保留，所有结果按实际变化确认。
+    summary: 提供背包换装、死亡复活、快捷键绑定、冒险家一转、世界地图自动规划补给、自动装备交易和常驻角色养成；装备只替换或购买明确更优实例，严格支配证明只授权出售一件内容等价旧装备，未来可用或未知装备继续保留，所有结果按实际变化确认。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
@@ -175,6 +175,22 @@ nodes:
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
         description: 常驻动作槽与外部 CLI 共用的原生单点校验和派发事务。
+  - id: character-care.first-job
+    kind: scenario
+    name: 按预设方向完成冒险家一转
+    summary: 操作者显式选择五系之一并先释放旧 Lua；达到对应等级且仍为新手时，从当前地图前往精确导师并推进原版页面，只有同一角色的实际职业变为目标 job 才成功。
+    aliases: [冒险家一转, advancement, first job]
+    anchors:
+      - kind: file
+        value: cli/beidou_pilot/first_job.py
+        description: 五系等级、目标职业、导师地图和任务请求入口。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor._run_first_job
+        description: 组合现有导航、NPC 接近和对话能力，并核对实际职业结果。
+      - kind: document
+        value: docs/CLI.md
+        description: 一转命令、等待结果和当前边界。
   - id: character-care.skill-route
     kind: invariant
     name: 技能路线不得跨阶超支
@@ -190,7 +206,7 @@ nodes:
   - id: character-care.confirmation
     kind: invariant
     name: 以实际变化确认角色维护结果
-    summary: 人工与常驻换装均核对目标槽位，常驻换装还核对实例指纹、引用作用域和源对象消失；复活核对同角色状态，补给核对库存与金币，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
+    summary: 人工与常驻换装均核对目标槽位，常驻换装还核对实例指纹、引用作用域和源对象消失；复活核对同角色状态，一转核对目标 job，补给核对库存与金币，AP 核对四项属性覆盖原点数，SP 核对目标技能恰好加1；派发成功不能替代效果确认。
     aliases: [槽位确认, 恢复确认]
     anchors:
       - kind: file
@@ -202,7 +218,7 @@ nodes:
   - id: character-care.support-boundary
     kind: invariant
     name: 维护入口按人工 GUI 与常驻原生事务分层
-    summary: 人工装备和快捷键仍走 GUI CLI，补给工具只组合观察、普通商店交易与下一次机器人会话配置；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击、任意物品移动或任意职业加点入口。
+    summary: 人工装备和快捷键仍走 GUI CLI，冒险家一转和补给工具只组合现有观察、导航与精确交互能力；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击、任意物品移动、任意职业转职或任意职业加点入口。
     aliases: [能力分层, 能力边界]
     anchors:
       - kind: document
@@ -230,6 +246,12 @@ relations:
   - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
   - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
+  - {from: character-care.first-job, type: part_of, to: character-care, summary: 冒险家五系一转是操作者显式启动的角色维护流程。}
+  - {from: character-care.first-job, type: reads, to: game-observation.facts, summary: 读取同一角色的职业、等级和当前地图，并以后验目标 job 确认结果。}
+  - {from: character-care.first-job, type: constrained_by, to: character-care.confirmation, summary: 对话派发不能替代实际职业变化。}
+  - {from: character-care.first-job, type: constrained_by, to: script-execution.control-lease, summary: 导航、NPC 接近和对话都在同一长期控制租约内执行。}
+  - {from: character-care.first-job, type: invokes, to: script-execution.run, summary: 复用现有 travel 与 quest NPC 接近脚本，不修改其内部能力。}
+  - {from: character-care.first-job, type: invokes, to: world-interaction.dialogue, summary: 精确打开预设导师并推进原版 next 与 yes 页面。}
   - {from: character-care.skill-route, type: part_of, to: character-care.auto-sp, summary: 冒险家路线和阶段容量约束自动 SP。}
   - {from: character-care.confirmation, type: part_of, to: character-care, summary: 角色维护结果以实际变化确认。}
   - {from: character-care.support-boundary, type: part_of, to: character-care, summary: 角色维护明确 GUI 操作与常驻原生事务的分层范围。}
@@ -361,6 +383,48 @@ flows:
       - {from: equipment, to: equipment-result}
       - {from: equipment-result, to: resume, when: 装备交易完成、跳过或没有候选}
       - {from: equipment-result, to: hold, when: 装备交易出现 unknown 或需人工核对}
+  - id: character-care.first-job.flow
+    name: 从任意当前地图推进冒险家一转
+    summary: 显式提交五系方向后取得不恢复旧会话的租约，核对新手职业、等级与输入释放，再导航至精确导师并推进原版页面；实际 job 未变或结果未知时停止，不分配点数也不恢复旧脚本。
+    scenario: character-care.first-job
+    startsAt: preset
+    steps:
+      - {id: preset, kind: action, name: 提交预设的一转方向, summary: 操作者从五系中明确选择目标；start 写入独立槽并立即返回 request_id 与 slot，后续用 wait 或 result 读取。, concept: character-care.first-job}
+      - {id: lease, kind: action, name: 取得任务 workflow 租约, summary: 用现有实例级租约隔离后续观察和写动作；此时尚不停止活动 Lua。, concept: script-execution.control-lease}
+      - {id: eligible, kind: decision, name: 是否需要且允许一转, summary: 已是精确目标职业直接结束；否则当前必须是 job=0，魔法师至少8级，其他四系至少10级。}
+      - {id: already, kind: outcome, name: 目标一转已经完成, summary: 当前 job 已是预设目标时不移动、不停止活动脚本也不重复对话。}
+      - {id: refused, kind: outcome, name: 保持现场并拒绝一转, summary: 等级不足、已是其他职业或角色事实不可用时不移动也不对话。}
+      - {id: released, kind: decision, name: 旧 Lua 是否已由调用方释放, summary: 全部会话须已终结、control_released=true 且无持键；活动脚本或未释放遗留租约只报告 stopped，不自动取消或恢复。}
+      - {id: navigate, kind: action, name: 前往预设导师地图, summary: 从当前地图查询普通门户路线并运行现有 travel 脚本，目标地图内不重复派发空路线。, concept: script-execution.run}
+      - {id: arrived, kind: decision, name: 是否实际到达导师地图, summary: 导航终态不能替代当前地图观察；失败或未知时停止。}
+      - {id: approach, kind: action, name: 接近精确导师, summary: 写入地图与 NPC 模板并运行现有 quest_approach 脚本。}
+      - {id: page, kind: decision, name: 是否打开精确职业页面, summary: talk 后必须是预设导师且没有未解析任务选项；代理页或歧义选择停止。}
+      - {id: advance, kind: action, name: 推进原版 next 与 yes 页面, summary: 使用 dialog advance --accept 有界推进；不新增对话原语，也不盲目重放。}
+      - {id: changed, kind: decision, name: 同一角色是否变为目标 job, summary: 五系目标分别是100、200、300、400、500；只以实际职业读数确认。}
+      - {id: completed, kind: outcome, name: 一转完成并保留停止状态, summary: 返回实际目标 job；不自动加 AP/SP，也不恢复此前 Lua 任务。}
+      - {id: stopped, kind: outcome, name: 条件不满足时停下, summary: 路线、NPC、页面、服务端条件或已知非目标职业明确不满足时报告具体步骤。}
+      - {id: unknown, kind: outcome, name: 当前请求结果未知, summary: 导航、接近或确认前交互未知时停止当前请求并保留其防重放记录，不把可逆步骤误报成功。}
+      - {id: unresolved, kind: outcome, name: 保留全局一转未决状态, summary: 不可逆确认、角色身份或职业读数未知时阻断该工作台的新一转；仅同一角色的只读 job 已离开新手后自动对账解除。}
+    transitions:
+      - {from: preset, to: lease}
+      - {from: lease, to: eligible}
+      - {from: eligible, to: already, when: 当前 job 已等于预设目标}
+      - {from: eligible, to: refused, when: 职业、等级或角色事实不满足}
+      - {from: eligible, to: released, when: job=0 且达到预设等级}
+      - {from: released, to: navigate, when: 旧 Lua 和遗留租约均已释放}
+      - {from: released, to: stopped, when: 仍有活动脚本、持键或未释放租约}
+      - {from: navigate, to: arrived}
+      - {from: arrived, to: approach, when: 实际到达预设地图}
+      - {from: arrived, to: stopped, when: 导航明确失败}
+      - {from: arrived, to: unknown, when: 导航结果无法确认}
+      - {from: approach, to: page}
+      - {from: page, to: advance, when: 精确导师职业页面已确认}
+      - {from: page, to: stopped, when: 页面不匹配或存在歧义选择}
+      - {from: page, to: unknown, when: 确认前交互或页面观察未知}
+      - {from: advance, to: changed}
+      - {from: changed, to: completed, when: 实际 job 精确等于预设目标}
+      - {from: changed, to: stopped, when: 派发结果已知且 job 仍为0或已知为非目标职业}
+      - {from: changed, to: unresolved, when: 不可逆派发、角色身份或职业读数未知}
   - id: character-care.auto-ap.flow
     name: 常驻分配全部剩余 AP
     summary: 到期检查有点才接管；停止动态输入并调用一次原版 workflow，实际变化未确认时不重放。

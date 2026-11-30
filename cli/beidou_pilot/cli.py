@@ -230,6 +230,17 @@ def parser() -> Parser:
     q.add_argument("selector", nargs="?")
     q.add_argument("--accept", action="store_true", help="advance遇Yes/No时明确接受")
     q.add_argument("--seconds", type=float, default=20)
+    q = command("advancement", "提交或读取冒险家一转任务", allow_abbrev=False)
+    advancement_actions = q.add_subparsers(dest="action", required=True, parser_class=Parser)
+    advancement_start = advancement_actions.add_parser("start", parents=[common], allow_abbrev=False)
+    advancement_start.add_argument("direction", choices=["warrior", "magician", "bowman", "thief", "pirate"])
+    advancement_wait = advancement_actions.add_parser("wait", parents=[common], allow_abbrev=False)
+    advancement_wait.add_argument("request_id")
+    advancement_wait.add_argument("--slot", type=int, required=True)
+    advancement_wait.add_argument("--seconds", type=float, default=600, help="等待任务结果秒数，默认600，最多900")
+    advancement_result = advancement_actions.add_parser("result", parents=[common], allow_abbrev=False)
+    advancement_result.add_argument("request_id")
+    advancement_result.add_argument("--slot", type=int, required=True)
     q = command("notifications", "读取所有原生通知气泡，按当前引用响应真实按钮")
     q.add_argument("action", choices=["read", "respond"], default="read", nargs="?")
     q.add_argument("reference", nargs="?", help="notifications read返回的当前@notification引用")
@@ -475,6 +486,15 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                     "Lua仍在控制客户端；先显式取消对应脚本再操作窗口。",
                     {"script_id": script["id"]},
                 )
+    if cmd == "advancement":
+        from . import first_job
+
+        run_id = os.environ.get("RUN_ID", "")
+        if args.action == "start":
+            return first_job.start(backend.root, args.direction, run_id)
+        if args.action == "wait":
+            return first_job.wait(backend.root, args.request_id, args.slot, args.seconds, run_id)
+        return first_job.result(backend.root, args.request_id, args.slot, run_id)
     if cmd == "cashshop":
         from . import cashshop
 
@@ -847,6 +867,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             parsed = parser().parse_args([str(v) for v in words])
             if parsed.command == "batch":
                 raise ClientError("usage", "batch不支持嵌套；持续控制请使用tick脚本。", {"index": index})
+            if parsed.command == "advancement":
+                raise ClientError(
+                    "usage",
+                    "batch不执行 advancement；提交、等待和读取须作为独立命令运行。",
+                    {"index": index},
+                )
             if parsed.command == "script" and parsed.action in {"run", "start", "describe"}:
                 raise ClientError(
                     "usage",
@@ -1054,6 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
                 "record",
                 "hotkeys",
             )
+            or args.command == "advancement"
             or (args.command == "bridge" and args.action == "status")
             or (args.command == "script" and args.action in {"status", "describe"})
             or (args.command == "notifications" and args.action == "read")

@@ -1,5 +1,6 @@
 """GUI 容器任务编排器的离线合同。"""
 
+from contextlib import nullcontext
 from dataclasses import replace
 import fcntl
 import json
@@ -440,6 +441,360 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_catalog=FakeQuestCatalog(*(quests or (QUEST_2132,))),
             catalog=FakeStaticCatalog(),
         )
+
+    def test_first_job_selector_bypasses_quest_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job", "cli", "first-job:magician")
+            with (
+                patch.object(supervisor, "_workflow_control", return_value=nullcontext()),
+                patch.object(supervisor, "_run_first_job", return_value="冒险家一转完成：magician，job=200。") as run,
+                patch.object(supervisor, "_resolve") as resolve,
+            ):
+                self.assertEqual("冒险家一转完成：magician，job=200。", supervisor.process(request))
+            run.assert_called_once_with(request, "magician")
+            resolve.assert_not_called()
+            supervisor.close()
+
+    def test_first_job_uses_dedicated_mailbox_not_native_chat_reply_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            advancement_root = root / "bot/advancement"
+            advancement_root.mkdir(parents=True)
+            (advancement_root / "slot1.request").write_text(
+                request_text("first-job-slot", "first-job:first-job-slot", "first-job:pirate"),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(supervisor, "_workflow_control", return_value=nullcontext()),
+                patch.object(supervisor, "_run_first_job", return_value="冒险家一转完成：pirate，job=500。"),
+            ):
+                self.assertEqual(1, supervisor.poll_once())
+            reply = (advancement_root / "slot1.reply").read_text(encoding="utf-8")
+            self.assertIn("outcome=succeeded", reply)
+            self.assertIn("job=500", reply)
+            self.assertFalse((root / "bot/quest/slot1.reply").exists())
+            supervisor.close()
+
+    def test_first_job_reply_distinguishes_stopped_and_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            advancement_root = root / "bot/advancement"
+            advancement_root.mkdir(parents=True)
+            for slot, uncertain, expected in ((2, False, "stopped"), (3, True, "unknown")):
+                request_id = f"first-job-{expected}"
+                (advancement_root / f"slot{slot}.request").write_text(
+                    request_text(request_id, f"first-job:{request_id}", "first-job:warrior"),
+                    encoding="utf-8",
+                )
+                with (
+                    self.subTest(expected=expected),
+                    patch.object(supervisor, "_workflow_control", return_value=nullcontext()),
+                    patch.object(
+                        supervisor,
+                        "_run_first_job",
+                        side_effect=quest_supervisor.SupervisorError("result", uncertain=uncertain),
+                    ),
+                ):
+                    self.assertEqual(1, supervisor.poll_once())
+                reply = (advancement_root / f"slot{slot}.reply").read_text(encoding="utf-8")
+                self.assertIn(f"outcome={expected}", reply)
+            supervisor.close()
+
+    def test_interrupted_first_job_processing_fence_recovers_as_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            advancement_root = root / "bot/advancement"
+            advancement_root.mkdir(parents=True)
+            processing = advancement_root / "slot4.processing"
+            processing.write_text(
+                request_text("first-job-interrupted", "first-job:first-job-interrupted", "first-job:thief"),
+                encoding="utf-8",
+            )
+            request = quest_supervisor.parse_request(processing)
+            supervisor._write_fence(request, "processing", step="first-job:dialog", message="确认已派发")
+            self.assertEqual(1, supervisor.poll_once())
+            reply = (advancement_root / "slot4.reply").read_text(encoding="utf-8")
+            self.assertIn("outcome=unknown", reply)
+            self.assertEqual("unknown", supervisor._read_fence(request)["status"])
+            supervisor.close()
+
+    def test_native_chat_quest_slot_cannot_start_first_job(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            quest_root = root / "bot/quest"
+            (quest_root / "slot1.request").write_text(
+                request_text("chat-first-job", "玩家", "first-job:warrior"),
+                encoding="utf-8",
+            )
+            with patch.object(supervisor, "_run_first_job") as run:
+                self.assertEqual(1, supervisor.poll_once())
+            reply = (quest_root / "slot1.reply").read_text(encoding="utf-8")
+            self.assertIn("请使用 advancement start", reply)
+            self.assertNotIn("outcome=", reply)
+            run.assert_not_called()
+            supervisor.close()
+
+    def test_first_job_rejects_wrong_job_or_insufficient_level_before_navigation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-ineligible", "cli", "first-job:magician")
+            for character, message in (
+                ({"id": 7, "job": 100, "level": 30}, "不是冒险家新手"),
+                ({"id": 7, "job": 0, "level": 7}, "未达到该方向的一转等级 8"),
+            ):
+                with (
+                    self.subTest(character=character),
+                    patch.object(supervisor, "_character", return_value=character),
+                    patch.object(supervisor, "_navigate") as navigate,
+                    self.assertRaisesRegex(quest_supervisor.SupervisorError, message),
+                ):
+                    supervisor._run_first_job(request, "magician")
+                navigate.assert_not_called()
+            supervisor.close()
+
+    def test_first_job_requires_caller_to_stop_active_lua(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-busy", "cli", "first-job:bowman")
+            with (
+                patch.object(supervisor, "_character", return_value={"id": 7, "job": 0, "level": 10}),
+                patch.object(
+                    supervisor,
+                    "_script_status",
+                    return_value={
+                        "script": {"id": "hunt-1", "status": "running", "control_released": False},
+                        "scripts": [{"id": "hunt-1", "status": "running", "control_released": False}],
+                        "held_keys": ["RIGHT"],
+                    },
+                ),
+                patch.object(supervisor, "_navigate") as navigate,
+                patch.object(supervisor, "_call") as call,
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "请先显式取消"),
+            ):
+                supervisor._run_first_job(request, "bowman")
+            navigate.assert_not_called()
+            call.assert_not_called()
+            supervisor.close()
+
+    def test_first_job_does_not_recover_stale_lease_by_cancelling_lua(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            supervisor.control_lease_path.write_text(
+                json.dumps(
+                    {
+                        "token": "stale-token",
+                        "owner": "quest",
+                        "run_id": "test-run",
+                        "request_id": "old-request",
+                        "pid": 123,
+                        "created_ms": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            request = quest_supervisor.QuestRequest("first-job-new", "cli", "first-job:magician")
+            running = {
+                "script": {"id": "hunt-1", "status": "running", "control_released": False},
+                "scripts": [{"id": "hunt-1", "status": "running", "control_released": False}],
+                "held_keys": ["RIGHT"],
+            }
+            with (
+                patch.object(supervisor, "_script_status", return_value=running),
+                patch.object(supervisor, "_ensure_lua_released") as ensure,
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "一转未执行"),
+            ):
+                with supervisor._workflow_control(request, recover_stale=False):
+                    self.fail("stale active lease must not be recovered for first job")
+            ensure.assert_not_called()
+            supervisor.close()
+
+    def test_first_job_composes_existing_navigation_approach_and_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-run", "cli", "first-job:magician")
+            characters = [
+                {"id": 7, "job": 0, "level": 8},
+                {"id": 7, "job": 0, "level": 8},
+                {"id": 7, "job": 200, "level": 8},
+            ]
+            calls: list[list[str]] = []
+
+            def call(arguments: list[str], _timeout: float = 10) -> dict[str, object]:
+                calls.append(arguments)
+                return response(arguments[0], {})
+
+            with (
+                patch.object(supervisor, "_character", side_effect=characters),
+                patch.object(
+                    supervisor,
+                    "_script_status",
+                    return_value={"script": None, "scripts": [], "held_keys": []},
+                ),
+                patch.object(supervisor, "_ensure_lua_released") as released,
+                patch.object(supervisor, "_navigate") as navigate,
+                patch.object(supervisor, "_run_script", return_value=({}, None)) as run_script,
+                patch.object(supervisor, "_call", side_effect=call),
+                patch.object(
+                    supervisor,
+                    "_data",
+                    side_effect=[
+                        {"dialog_open": False},
+                        {"dialog_open": True, "npc_id": 1032001, "dialog_type": 0, "choices": []},
+                    ],
+                ),
+            ):
+                message = supervisor._run_first_job(request, "magician")
+            self.assertEqual("冒险家一转完成：magician，job=200。", message)
+            navigate.assert_called_once_with(request, 101000003, "first-job:navigate")
+            run_script.assert_called_once_with(
+                request,
+                "bot/quest_approach.lua",
+                35,
+                "first-job:approach",
+                budget_ms=500,
+            )
+            self.assertEqual("map_id=101000003\nnpc_id=1032001\n", (root / "bot/quest_target.conf").read_text())
+            self.assertIn(["talk", "1032001"], calls)
+            self.assertIn(["dialog", "advance", "--accept", "--seconds", "15"], calls)
+            released.assert_called_once_with(request, "first-job:talk:preflight")
+            supervisor.close()
+
+    def test_first_job_stops_before_confirmation_on_ambiguous_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-choice", "cli", "first-job:thief")
+            calls: list[list[str]] = []
+
+            def call(arguments: list[str], _timeout: float = 10) -> dict[str, object]:
+                calls.append(arguments)
+                return response(arguments[0], {})
+
+            with (
+                patch.object(
+                    supervisor,
+                    "_character",
+                    side_effect=[{"id": 7, "job": 0, "level": 10}, {"id": 7, "job": 0, "level": 10}],
+                ),
+                patch.object(
+                    supervisor,
+                    "_script_status",
+                    return_value={"script": None, "scripts": [], "held_keys": []},
+                ),
+                patch.object(supervisor, "_ensure_lua_released"),
+                patch.object(supervisor, "_navigate"),
+                patch.object(supervisor, "_run_script", return_value=({}, None)),
+                patch.object(supervisor, "_call", side_effect=call),
+                patch.object(
+                    supervisor,
+                    "_data",
+                    side_effect=[
+                        {"dialog_open": False},
+                        {
+                            "dialog_open": True,
+                            "npc_id": 1052001,
+                            "dialog_type": 0,
+                            "choices": [{"text": "其他任务"}],
+                        },
+                    ],
+                ),
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "没有打开可直接推进"),
+            ):
+                supervisor._run_first_job(request, "thief")
+            self.assertEqual([["talk", "1052001"]], calls)
+            supervisor.close()
+
+    def test_first_job_requires_actual_target_job(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-no-change", "cli", "first-job:warrior")
+            with (
+                patch.object(
+                    supervisor,
+                    "_character",
+                    side_effect=[
+                        {"id": 7, "job": 0, "level": 10},
+                        {"id": 7, "job": 0, "level": 10},
+                        {"id": 7, "job": 0, "level": 10},
+                    ],
+                ),
+                patch.object(
+                    supervisor,
+                    "_script_status",
+                    return_value={"script": None, "scripts": [], "held_keys": []},
+                ),
+                patch.object(supervisor, "_ensure_lua_released"),
+                patch.object(supervisor, "_navigate"),
+                patch.object(supervisor, "_run_script", return_value=({}, None)),
+                patch.object(supervisor, "_call", return_value=response("dialog", {})),
+                patch.object(
+                    supervisor,
+                    "_data",
+                    side_effect=[
+                        {"dialog_open": False},
+                        {"dialog_open": True, "npc_id": 1022000, "dialog_type": 0, "choices": []},
+                    ],
+                ),
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "导师未完成一转"),
+            ):
+                supervisor._run_first_job(request, "warrior")
+            self.assertFalse(supervisor.first_job_unresolved_path.exists())
+            supervisor.close()
+
+    def test_first_job_unknown_blocks_new_request_until_actual_job_reconciles(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            first = quest_supervisor.QuestRequest("first-job-unknown", "cli", "first-job:warrior")
+
+            def call(arguments: list[str], _timeout: float = 10) -> dict[str, object]:
+                if arguments[0] == "talk":
+                    return response("talk", {})
+                raise quest_supervisor.SupervisorError("transport unknown", uncertain=True)
+
+            released_status = {"script": None, "scripts": [], "held_keys": []}
+            with (
+                patch.object(
+                    supervisor,
+                    "_character",
+                    side_effect=[{"id": 7, "job": 0, "level": 10}, {"id": 7, "job": 0, "level": 10}],
+                ),
+                patch.object(supervisor, "_script_status", return_value=released_status),
+                patch.object(supervisor, "_ensure_lua_released"),
+                patch.object(supervisor, "_navigate"),
+                patch.object(supervisor, "_run_script", return_value=({}, None)),
+                patch.object(supervisor, "_call", side_effect=call),
+                patch.object(
+                    supervisor,
+                    "_data",
+                    side_effect=[
+                        {"dialog_open": False},
+                        {"dialog_open": True, "npc_id": 1022000, "dialog_type": 0, "choices": []},
+                    ],
+                ),
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "transport unknown"),
+            ):
+                supervisor._run_first_job(first, "warrior")
+            self.assertTrue(supervisor.first_job_unresolved_path.is_file())
+
+            second = quest_supervisor.QuestRequest("first-job-retry", "cli", "first-job:warrior")
+            with (
+                patch.object(supervisor, "_character", return_value={"id": 7, "job": 0, "level": 10}),
+                patch.object(supervisor, "_navigate") as navigate,
+                self.assertRaisesRegex(quest_supervisor.SupervisorError, "此前一转确认结果仍未知"),
+            ):
+                supervisor._run_first_job(second, "warrior")
+            navigate.assert_not_called()
+
+            with patch.object(supervisor, "_character", return_value={"id": 7, "job": 100, "level": 10}):
+                self.assertIn("已完成", supervisor._run_first_job(second, "warrior"))
+            self.assertFalse(supervisor.first_job_unresolved_path.exists())
+            supervisor.close()
 
     def test_consumable_fence_blocks_new_request_and_restart(self) -> None:
         quest = replace(QUEST_2132, objectives=(Objective("item", 2000000, 0),), consumable_item_id=2000000)

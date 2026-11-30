@@ -99,6 +99,7 @@ workbenches/workbench dev/NAME character result REQUEST_ID --instance-id INSTANC
 | `doctor` | 在已有容器内检查资源和读取能力 |
 | `capabilities` | 读取原生能力和静态观察支持范围 |
 | `world-map route START GOAL` | 只读查询原生世界门户图的有向跨图路线；不启动、不控制客户端 |
+| `advancement start/wait/result` | 从当前地图提交冒险家一转任务并按独立请求身份等待或读取结构化结果 |
 | `open/close` | 新建或接续所属实例；正常停止、确认退出并回收 |
 | `snapshot [-i] [--all]` | 当前角色、场景、领域摘要与引用 |
 | `inspect KIND [ID]` | 按需领域读数或静态资料 |
@@ -148,6 +149,21 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 | `legs` | 有序路线段；每段含 `from`、`portal`、`to` 与门户坐标 `portal_at`（二维整数数组，每个元素为 `[x, y]` 门户点） |
 
 `status=ok` 时 `legs` 为按顺序的腿序列，起点与终点相同时为空数组；起点或终点地图号不在模型内时返回 `map_unknown`（`error` 区分 `source_map_unknown` 与 `target_map_unknown`），有向门户不可达返回 `no_route`，超过 24 段返回 `route_too_long`；`no_route`、`map_unknown` 与 `route_too_long` 的 `legs` 为空，且都按正常 JSON 返回（退出码 0）。该查询复用只读观察请求通道（domain `world-route`，请求额外携带 start 与 goal 两个地图号），但不是普通观察领域：不出现在 `capabilities.observation_domains`，也不能用 `inspect` 或领域观察读取。腿序列如何交给 tick 脚本见 [Tick Lua API](LUA_TICK_API.md#当前静态场景与跨图)；付费交通不在路线模型内。
+
+## 冒险家一转任务
+
+```bash
+workbenches/workbench dev/NAME advancement start magician
+# start 立即返回 request_id 与 slot；可有界等待或单次读取：
+workbenches/workbench dev/NAME advancement wait REQUEST_ID --slot SLOT --seconds 600
+workbenches/workbench dev/NAME advancement result REQUEST_ID --slot SLOT
+```
+
+`advancement start DIRECTION` 显式预设本次职业方向；支持 `warrior`、`magician`、`bowman`、`thief` 和 `pirate`，目标职业分别为 `100/200/300/400/500`。模块只接受仍为冒险家新手 `job=0` 且达到对应等级的角色：魔法师最低8级，其余四系最低10级。已经处于精确目标职业时返回已完成；其他职业不会尝试改职。
+
+一转不依赖客户端任务列表。调用前须由操作者显式停止现有 Lua 并确认全部会话终态、`control_released=true` 且无持键；模块不会抢占或恢复狩猎、寻路、跟随等旧任务，也不会用遗留 quest 租约自动取消它们。满足该前置后，常驻任务监督器取得长期控制租约，复用 `world-map route`、`bot/travel.lua`、`bot/quest_approach.lua`、`talk` 和 `dialog advance --accept`，从当前地图前往对应导师并推进原版职业页面。五系导师分别是勇士部落武术教练 `1022000@102000003`、汉斯 `1032001@101000003`、赫丽娜 `1012100@100000201`、达克鲁 `1052001@103000003`、凯琳 `1090000@120000101`。只有同一角色的实际 `job` 精确变为预设目标才报告成功；等级、属性或页面条件不足返回 `stopped`，最终确认结果未知返回 `unknown` 且不重放。该模块不自动分配 AP/SP；二转及以上仍不在本入口范围。
+
+`start` 把请求写入独立的 `/work/bot/advancement` 固定槽，不复用会被游戏聊天回复消费的 `/work/bot/quest` 槽；普通 `#任务 first-job:...` 会明确拒绝，`batch` 也不接收 advancement 子命令。提交后立即返回 `status=pending`、`request_id`、`slot` 和方向，所以终端中断不会丢失查询身份。`wait` 用既有身份有界等待，默认600秒、最多900秒；`result` 只读一次。等待到期仍返回 `pending`，不表示任务失败或未执行；最终 `status` 为 `succeeded`、`stopped` 或 `unknown`。不可逆确认派发后会持久记录未决状态；同一工作台在实际职业仍为新手或切换到另一角色时拒绝所有新一转，只有同一角色的只读职业观察已变为非新手后才自动对账并解除。结果文件的 `run_id`、发送者和请求 ID 必须匹配当前客户端，读取成功后才删除。
 
 ## 已验证固定出租车事务
 
