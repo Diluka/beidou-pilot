@@ -33,6 +33,8 @@
 
 `open` 和 `rebuild` 可附加 `--reuse-image`，例如 `workbenches/workbench dev/NAME rebuild --ref BRANCH --reuse-image`。只要该工作台现用或上次使用的 GUI 镜像仍可用，就按镜像 ID 复用，不解析所选 ref、不比较版本，也不准备桥工件。找不到该镜像时按原流程使用 ref。`rebuild` 的实际版本仍由 `data.source_revision` 报告；直接复用时 `preparation.client_image.source` 为 `workbench`。
 
+没有目标镜像、显式桥工件或有效的目标提交桥缓存时，`build`、创建实例的 `open` 和 `rebuild` 默认查询并限时等待该提交的 Windows 桥 CI。工作台在等待、下载和重试时向标准错误输出进展；CI 终止未成功、查询失败、超过等待上限或无法下载和校验工件时，报告具体错误，镜像准备失败不会关闭运行中的旧实例。
+
 `build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则核对配置的 `bridge_artifact` 或寻找兼容的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
 
 `build` 保留 `data.image/source_revision/backend`，并在 `data.preparation` 中报告实际执行的准备阶段：
