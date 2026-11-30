@@ -80,7 +80,7 @@ workbenches/workbench dev/NAME close
 
 `script run` 同步等结果，`script start` 等原生受理；中断等待不会取消已受理会话。需要停止时先 `script status`，再按 `script.id` 显式 `script cancel --session` 并核对终态/放键；客户端关闭另用 `close`。完整参数见 [CLI](docs/CLI.md)，操作流程见 [使用指引](docs/PLAY_GUIDE.md)。
 
-需要浏览器管理时，按 [Web 控制台](web/README.md) 使用 Docker Compose 部署。它复用同一工作台入口，可启动、退出、构建或重建指定本地 ref，发送机器人邮箱快捷指令、执行角色 CLI、读取日志、查看列表运行状态，并通过 noVNC 接管 Xvfb 桌面的键盘和鼠标。远程控制使用认证同源 WebSocket；同一工作台允许多个窗口及 CLI/Lua 同时输入，事件按实际到达顺序生效。服务不发布裸 VNC 端口，也不开放剪贴板。
+需要浏览器管理时，按 [Web 控制台](web/README.md) 使用 Docker Compose 部署。它复用同一工作台入口，可启动、退出、构建或重建指定本地 ref，发送机器人邮箱快捷指令、执行角色 CLI、读取日志、查看列表运行状态，并通过 noVNC 接管 Xvfb 中动态定位的原版游戏内容窗口。远程控制使用认证同源 WebSocket；同一工作台允许多个窗口及 CLI/Lua 同时输入，事件按实际到达顺序生效。服务不发布裸 VNC 端口，也不开放剪贴板。
 
 ## 文档
 
