@@ -231,6 +231,18 @@ assert(world.character.ap == 5 and world.character.ability_points == 5
 assert(world.character.strength == 35 and world.character.dexterity == 4
     and world.character.intelligence == 4 and world.character.luck == 4)
 assert(world.character.skills_complete == true and world.character.skills["1001004"].level == 1)
+assert(world.mobs[1].hp_sequence == nil and world.mobs[1].hp_source == nil)
+local hp_context = {game = {world = {ready = true}, scene = {monsters = {
+    {object_id = 41, template_id = 100, hp_percent = 83, hp_sequence = 7, hp_source = "server_mob_hp"},
+    {object_id = 42, template_id = 100},
+}}}}
+for _ = 1, 2 do
+    local mobs = world_module.observe(hp_context).mobs
+    assert(mobs[1].object_id == 41 and mobs[1].hp_percent == 83 and mobs[1].hp_sequence == 7
+        and mobs[1].hp_source == "server_mob_hp")
+    assert(mobs[2].object_id == 42 and mobs[2].hp_percent == nil and mobs[2].hp_sequence == nil
+        and mobs[2].hp_source == nil)
+end
 local unavailable_owner = world_module.observe({
     state = {bot_root = root, bot = {target = "Missing"}},
     game = {world = {ready = true}, scene = {players = {}, players_complete = false}},

@@ -194,6 +194,7 @@
     <ClInclude Include="NativeEquipment.h" />
     <ClInclude Include="NativeEquipAction.h" />
     <ClInclude Include="NativeMotion.h" />
+    <ClInclude Include="NativeMobHp.h" />
     <ClInclude Include="NativeDeath.h" />
     <ClInclude Include="NativeSceneTerrain.h" />
     <ClInclude Include="..\..\shared\img\ImgResources.h" />

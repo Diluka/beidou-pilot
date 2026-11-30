@@ -31,6 +31,8 @@
 
 客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；它们都先用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
 
+`build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则核对配置的 `bridge_artifact` 或寻找兼容的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
+
 `build` 保留 `data.image/source_revision/backend`，并在 `data.preparation` 中报告实际执行的准备阶段：
 
 | 阶段 | 可核对的结果 |
@@ -117,6 +119,8 @@ workbenches/workbench dev/NAME inspect character
 该命令读取入图后 `status` 所依据的同类原生 `observe` 快照，返回 `character`、`native_values_valid` 及采样元数据；四维为 `strength`、`dexterity`、`intelligence`、`luck`，剩余 AP 为 `ability_points`。角色不可用时保留原生空值和 `unavailable`，不补零；观察失败直接报告原错误。
 
 `workbenches/workbench dev/NAME inspect scene` 和 `bridge status` 的 JSON 提供 `monsters_complete`、`drops_complete`，未知为 `null`。`true` 只证明相应客户端列表本次完整，空数组加 `true` 才表示本端未观察到该类对象，不代表全图为空；读取失败时对应列表为 `null`、标志为 `false`。入图后的 JSON `snapshot` 保留未取得的列表为 `null`；如果默认视口过滤省略了该类对象，对应标志为 `false`，`snapshot --all` 不做此过滤。完整语义见 [Tick Lua API](LUA_TICK_API.md#独立只读领域)。
+
+`inspect scene`、`bridge status` 与 `snapshot` 的怪物行也透传可选的 `hp_percent/hp_sequence/hp_source`。没有有效百分比样本时这三个键不提供；不能把缺失当作满血或 0%。
 
 动作、脚本等参数由容器内客户端解释。核对容器归属后可用 `docker exec CONTAINER beidou-pilot --json status` 只读排查。中断脚本 CLI 只结束等待，脚本取消另行显式 `script cancel --session`。
 

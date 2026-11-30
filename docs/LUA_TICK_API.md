@@ -131,6 +131,24 @@ local function main(context)
 end
 ```
 
+怪物项可提供 `hp_percent`（`1..100` 的整数）、`hp_sequence`（该实例从 1 开始的变化序号）和 `hp_source="server_mob_hp"`。这三个字段来自原版客户端收到的对象级百分比消息；同一百分比重复收到不增加序号，两个 tick 之间可能收到多次变化。没有取得有效样本时三项均为 `nil`，包括只出现初始化显示、只收到含义不明确的 `0`、以及仅通过其他路径显示血条的情况。收到含义不明确的 `0` 会使原样本失效，但不会发布 0% 或死亡；再次收到正值则恢复观察，序号会跳过失效点。仅血条隐去而未收到更新时，仍只报告最后一条有效样本。仅在同一 `scene_generation` 和 `object_id` 的连续观察内比较；场景变化或实例离开后旧样本不复用。这不是实时 HP、命中计数、击杀确认或伤害归属。
+
+最小读取示例（返回当前已观察到的第一条，不控制角色）：
+
+```lua
+local function main(context)
+    for _, mob in ipairs(context.game.scene.monsters or {}) do
+        if mob.hp_sequence ~= nil then
+            return "done", {
+                object_id = mob.object_id, hp_percent = mob.hp_percent,
+                hp_sequence = mob.hp_sequence, hp_source = mob.hp_source,
+            }
+        end
+    end
+    return "done", "no_hp_sample"
+end
+```
+
 ### 当前静态场景与跨图
 
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：
