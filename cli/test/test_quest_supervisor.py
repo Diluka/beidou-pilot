@@ -47,6 +47,8 @@ class FakeCli:
         hunt_start_timeout: bool = False,
         safe_run_timeout: bool = False,
         skill_level: int = 20,
+        quest_records: list[dict[str, object]] | None = None,
+        quests_unavailable: tuple[str, ...] = (),
     ) -> None:
         self.quest_state = quest_state
         self.progress = progress
@@ -63,6 +65,8 @@ class FakeCli:
         self.hunt_start_timeout = hunt_start_timeout
         self.safe_run_timeout = safe_run_timeout
         self.skill_level = skill_level
+        self.quest_records = quest_records
+        self.quests_unavailable = list(quests_unavailable)
         self.dialog_open = False
         self.dialog_choices: list[str] = []
         self.quest_guide_open = False
@@ -77,6 +81,15 @@ class FakeCli:
 
     def __call__(self, arguments: list[str], _timeout: float) -> dict[str, object]:
         self.calls.append(arguments)
+        if arguments == ["inspect", "quests"]:
+            records = self.quest_records
+            if records is None:
+                records = (
+                    []
+                    if self.quest_state == "not_in_client_records"
+                    else [{"quest_id": 2132, "state": self.quest_state, "progress": self.progress}]
+                )
+            return response("inspect", {"quests": records, "unavailable": self.quests_unavailable})
         if arguments == ["inspect", "quests", "2132"]:
             return response(
                 "inspect",
@@ -319,14 +332,25 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_supervisor.QuestSupervisor._reply_text(request, "第一行\n第二行", created_ms=12345),
         )
 
-    def test_empty_selector_lists_covered_quest_without_stopping_script(self) -> None:
+    def test_empty_selector_distinguishes_covered_and_observed_uncovered_started_quests(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(running_script=True, progress="003")
+            fake = FakeCli(
+                running_script=True,
+                quest_records=[
+                    {"quest_id": 2132, "state": "started", "progress": "003"},
+                    {"quest_id": 2137, "state": "started", "progress": "001"},
+                ],
+            )
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("list-1", "玩家", ""))
-        self.assertEqual("当前任务：2132 新手法师的第一次修炼（进行中 3/8）", message)
-        self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+        self.assertEqual(
+            "可执行的已覆盖任务：2132 新手法师的第一次修炼（进行中 3/8）；"
+            "客户端已接但未覆盖自动执行：2137 新手弓箭手的第二次修炼（进行中，未覆盖自动执行）",
+            message,
+        )
+        self.assertEqual([["inspect", "quests"]], fake.calls)
+        self.assertIsNotNone(fake.script)
 
     def test_empty_selector_lists_only_static_eligible_or_started_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -335,8 +359,8 @@ class QuestSupervisorContract(unittest.TestCase):
             eligible_message = self.make_supervisor(root, eligible).process(
                 quest_supervisor.QuestRequest("list-eligible", "玩家", "")
             )
-        self.assertEqual("当前任务：2132 新手法师的第一次修炼（可接：静态条件）", eligible_message)
-        self.assertEqual([["inspect", "quests", "2132"], ["inspect", "character"]], eligible.calls)
+        self.assertEqual("可执行的已覆盖任务：2132 新手法师的第一次修炼（可接：静态条件）", eligible_message)
+        self.assertEqual([["inspect", "quests"], ["inspect", "character"]], eligible.calls)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -344,7 +368,9 @@ class QuestSupervisorContract(unittest.TestCase):
             ineligible_message = self.make_supervisor(root, ineligible).process(
                 quest_supervisor.QuestRequest("list-ineligible", "玩家", "")
             )
-        self.assertEqual("当前没有可接或已接的已覆盖任务。", ineligible_message)
+        self.assertEqual(
+            "当前未观察到已接任务，也没有满足静态条件的已覆盖可接任务。", ineligible_message
+        )
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -353,6 +379,43 @@ class QuestSupervisorContract(unittest.TestCase):
                 quest_supervisor.QuestRequest("list-unknown", "玩家", "")
             )
         self.assertEqual("状态未知、未列出：2132 新手法师的第一次修炼", unknown_message)
+
+    def test_empty_selector_omits_completed_reports_unknown_and_handles_no_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            completed = FakeCli(
+                job=100,
+                quest_records=[
+                    {"quest_id": 2132, "state": "completed", "progress": None},
+                    {"quest_id": 2137, "state": "completed", "progress": None},
+                ],
+            )
+            completed_message = self.make_supervisor(Path(temporary), completed).process(
+                quest_supervisor.QuestRequest("list-completed", "玩家", "")
+            )
+        self.assertEqual(
+            "当前未观察到已接任务，也没有满足静态条件的已覆盖可接任务。", completed_message
+        )
+        self.assertEqual([["inspect", "quests"]], completed.calls)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            unknown = FakeCli(
+                job=100,
+                quest_records=[{"quest_id": 2137, "state": "unknown", "progress": None}],
+            )
+            unknown_message = self.make_supervisor(Path(temporary), unknown).process(
+                quest_supervisor.QuestRequest("list-observed-unknown", "玩家", "")
+            )
+        self.assertEqual("状态未知、未列出：2137 新手弓箭手的第二次修炼", unknown_message)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            no_records = FakeCli(quest_state="not_in_client_records", progress=None, job=100)
+            no_records_message = self.make_supervisor(Path(temporary), no_records).process(
+                quest_supervisor.QuestRequest("list-empty", "玩家", "")
+            )
+        self.assertEqual(
+            "当前未观察到已接任务，也没有满足静态条件的已覆盖可接任务。", no_records_message
+        )
+        self.assertEqual([["inspect", "quests"], ["inspect", "character"]], no_records.calls)
 
     def test_selector_accepts_only_id_or_exact_name(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -484,13 +547,17 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual([], fake.calls)
 
     def test_unknown_selector_does_not_touch_client(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            fake = FakeCli(running_script=True)
-            supervisor = self.make_supervisor(root, fake)
-            message = supervisor.process(quest_supervisor.QuestRequest("missing-1", "玩家", "213"))
-        self.assertIn("未覆盖", message)
-        self.assertEqual([], fake.calls)
+        for index, selector in enumerate(("213", "2137", "新手弓箭手的第二次修炼")):
+            with self.subTest(selector=selector), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake = FakeCli(running_script=True)
+                supervisor = self.make_supervisor(root, fake)
+                message = supervisor.process(
+                    quest_supervisor.QuestRequest(f"missing-{index}", "玩家", selector)
+                )
+            self.assertIn("未覆盖", message)
+            self.assertEqual([], fake.calls)
+            self.assertIsNotNone(fake.script)
 
     def test_invalid_progress_stops_before_control_actions(self) -> None:
         for index, progress in enumerate(("???", "", None)):
@@ -663,7 +730,7 @@ class QuestSupervisorContract(unittest.TestCase):
             self.assertFalse((quest_root / "slot1.processing").exists())
             self.assertIn("sender=玩家丙", reply)
             self.assertIn("进行中 2/8", reply)
-            self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+            self.assertEqual([["inspect", "quests"]], fake.calls)
 
     def test_verified_interaction_extension_is_bounded_and_state_confirmed(self) -> None:
         verified = replace(quest_supervisor.QUEST_2132, interaction_verified=True)

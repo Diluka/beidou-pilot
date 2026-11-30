@@ -189,7 +189,7 @@ nodes:
   - id: script-execution.quest-handoff
     kind: scenario
     name: 明确任务的外部控制权交接
-    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器为整个明确任务持有实例级控制租约，再观察状态、精确取消活动 Lua 并确认所有终态、control_released 与无持键，随后按阶段有界运行 travel、NPC 接近、已验证 GUI 接取或交付、专用 quest hunt 和可选安全停点；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
+    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；无参数列表区分可执行的已覆盖任务与客户端已接但未覆盖自动执行的任务，未知状态如实提示；只有精确选择已覆盖内容包才建立实例级控制租约，再观察状态、释放活动 Lua 并按阶段有界执行，未知结果持久化且不重放。
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
       - kind: symbol
@@ -199,7 +199,7 @@ nodes:
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor.process
-        description: 解析列表或精确任务选择，按可信客户端状态恢复并维护防重放 fence。
+        description: 无参数投影全部客户端任务记录并区分已覆盖和未覆盖；精确选择只解析可执行内容包，再按可信状态恢复并维护防重放 fence。
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._ensure_lua_released
@@ -358,14 +358,16 @@ flows:
       - {from: confirmed, to: unconfirmed, when: 身份或新鲜采样不足以确认}
   - id: script-execution.quest-handoff.flow
     name: "从 #任务 意图到有界任务回复"
-    summary: 固定槽只提交绑定当前运行的有时限意图；编排器取得实例控制租约后按客户端任务状态恢复，释放现有 Lua 控制，并按接取、狩猎或交付阶段执行已验证动作；任何未知结果写 fence 并停止。
+    summary: 固定槽只提交绑定当前运行的有时限意图；无参数先报告全部已观察 started 任务并标出自动执行覆盖边界，非空选择只有命中已验证内容包才取得实例控制租约并进入接取、狩猎或交付；任何未知结果写 fence 并停止。
     scenario: script-execution.quest-handoff
     startsAt: receive
     steps:
       - {id: receive, kind: action, name: 领取任务固定槽, summary: 将 request 原子改名为 processing，解析 UTF-8 sender、selector、request id、created_ms 和 run_id。, concept: script-execution.quest-slot}
       - {id: freshness, kind: decision, name: 请求是否属于当前运行且未过期, summary: 只接受当前 run_id 且五分钟内的请求。}
       - {id: stale, kind: action, name: 拒绝旧运行或过期请求, summary: 不读取或改变客户端控制状态，提示玩家重新发送。}
-      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 列出当前可接或已接的已覆盖任务；非空只接受 ID 或精确名称。}
+      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 进入只读列表；非空只有 ID 或精确名称命中已覆盖内容包才允许执行。}
+      - {id: inspect-list, kind: action, name: 读取全部客户端任务记录, summary: 只读观察当前原生记录；记录缺失不伪造成实时可接，unknown 不转换成未接或已完成。, concept: game-observation.quest-state}
+      - {id: classify-list, kind: action, name: 区分覆盖和观察状态, summary: 已覆盖任务可按核验进度或静态条件列为可执行；其他 started 任务只报告已接且未覆盖自动执行，completed 不列入当前任务，unknown 单独提示。}
       - {id: lease, kind: action, name: 建立实例控制租约, summary: 同时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
       - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
       - {id: inspect, kind: action, name: 读取可信任务状态, summary: 观察 started、completed 或记录缺失；进度只接受内容包已核验的十进制格式。, concept: game-observation.quest-state}
@@ -388,8 +390,11 @@ flows:
       - {from: freshness, to: stale, when: 跨运行或超过五分钟}
       - {from: stale, to: reply}
       - {from: freshness, to: list-or-select, when: 当前运行且未过期}
-      - {from: list-or-select, to: reply, when: 无参数列表}
+      - {from: list-or-select, to: inspect-list, when: 无参数列表}
+      - {from: inspect-list, to: classify-list}
+      - {from: classify-list, to: reply}
       - {from: list-or-select, to: lease, when: ID 或精确名称已覆盖}
+      - {from: list-or-select, to: reply, when: 非空选择未覆盖}
       - {from: lease, to: lease-result}
       - {from: lease-result, to: reply, when: 已有其他控制者}
       - {from: lease-result, to: inspect, when: owner token 已建立}
