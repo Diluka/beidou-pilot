@@ -1,6 +1,8 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local terrain, move = require("lib.terrain"), require("lib.move")
 local travel = require("lib.travel")
+local script = assert(io.open("bot/travel.lua")); local source = script:read("*a"); script:close()
+assert(source:find("%-%- @tick%.budget_ms 750", 1, false), "travel needs bounded large-terrain tick budget")
 local original_build, original_at, original_plan = terrain.build, terrain.platform_at, terrain.plan
 local original_new, original_set, original_step = move.new, move.set_path, move.step
 local io_module
