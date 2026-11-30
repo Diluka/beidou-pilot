@@ -357,6 +357,36 @@ local function directional_launch(source, target, from, to, x, destination, rise
     return contract
 end
 
+local function native_directional_fall(platforms,from,to,x,destination,fall,walls,model,max_jump_height)
+    local source,target=platforms[from],platforms[to]
+    local separated=source.right<=target.left or target.right<=source.left
+    local gap=math.max(target.left-source.right,source.left-target.right,0)
+    if not separated or gap>model.wall_margin
+        or fall<=model.drop_max or fall>model.drop_max+max_jump_height+model.stand_height
+        or x==destination or math.abs(destination-x)>max_jump_height+model.stand_height then return nil end
+    local source_y=height_range(source,x,x,true)
+    local target_y=height_range(target,destination,destination,true)
+    if not source_y or not target_y or target_y<=source_y
+        or math.abs(target_y-source_y-fall)>0.001 then return nil end
+    local left,right=math.min(x,destination),math.max(x,destination)
+    local apex_y=source_y-max_jump_height
+    for index,platform in ipairs(platforms) do
+        if index~=from and index~=to then
+            local top,bottom=height_range(platform,left,right)
+            if top and top<=target_y and bottom>=apex_y then return nil end
+        end
+    end
+    for index=1,#walls,3 do
+        local wall_x,top,bottom=walls[index],walls[index+1],walls[index+2]
+        if wall_x>left and wall_x<right then
+            local can_clear_above=math.max(0,source_y-top)<=max_jump_height
+            local can_pass_below=source_y-model.stand_height>=bottom
+            if not can_clear_above and not can_pass_below then return nil end
+        end
+    end
+    return source_y-target_y
+end
+
 local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise)
     local rightward = source.right < target.left
     local leftward = target.right < source.left
@@ -516,26 +546,36 @@ function M.plan(graph, from_index, to_index, options)
                             valid, destination = x ~= nil, x
                         end
                     elseif planned_kind == "drop" then
-                        valid = rise >= model.drop_min and rise <= model.drop_max
-                        if valid then
-                            local source_y = height_range(platforms[from], x, x)
-                            local target_y = height_range(platforms[to], destination, destination)
-                            local left, right = math.min(x, destination), math.max(x, destination)
-                            if not source_y or not target_y or target_y <= source_y then
-                                valid = false
+                        if rise > model.drop_max then
+                            local directional_rise=native_directional_fall(platforms,from,to,x,destination,rise,
+                                walls,model,math.min(model.jump_rise,max_jump_height))
+                            if directional_rise then
+                                planned_kind,rise="horizontal_jump",directional_rise
                             else
-                                for index, platform in ipairs(platforms) do
-                                    if index ~= from and index ~= to then
-                                        local top, bottom = height_range(platform, left, right)
-                                        if top and bottom > source_y and top < target_y then
-                                            valid = false
-                                            break
+                                valid=false
+                            end
+                        else
+                            valid = rise >= model.drop_min
+                            if valid then
+                                local source_y = height_range(platforms[from], x, x)
+                                local target_y = height_range(platforms[to], destination, destination)
+                                local left, right = math.min(x, destination), math.max(x, destination)
+                                if not source_y or not target_y or target_y <= source_y then
+                                    valid = false
+                                else
+                                    for index, platform in ipairs(platforms) do
+                                        if index ~= from and index ~= to then
+                                            local top, bottom = height_range(platform, left, right)
+                                            if top and bottom > source_y and top < target_y then
+                                                valid = false
+                                                break
+                                            end
                                         end
                                     end
                                 end
                             end
                         end
-                        if valid and options.drop_policy == "conservative"
+                        if valid and planned_kind=="drop" and options.drop_policy == "conservative"
                             and (platforms[from].right < platforms[to].left or platforms[to].right < platforms[from].left) then
                             valid = false
                             local rejected = options.drop_rejections
@@ -551,6 +591,10 @@ function M.plan(graph, from_index, to_index, options)
                 end
                 if valid then
                     local dx = math.abs(platform_x[to] - platform_x[from])
+                    if platforms[from].right==platforms[to].left
+                        or platforms[to].right==platforms[from].left then
+                        dx=math.abs(destination-x)
+                    end
                     local cost
                     if planned_kind == "walk" then
                         cost = dx / effective_speed
@@ -558,6 +602,11 @@ function M.plan(graph, from_index, to_index, options)
                         cost = 0.05 + dx / effective_speed
                     elseif planned_kind == "jumpup" then
                         cost = 0.6 + dx / effective_speed
+                    elseif planned_kind == "horizontal_jump" then
+                        -- A promoted deep native fall is a last-resort connectivity edge;
+                        -- never replace an ordinary proven route merely because its span is short.
+                        cost = (kind=="drop" and 1000 or 0)+0.8
+                            +math.abs(destination-x)/effective_speed+math.abs(rise)/100
                     elseif planned_kind == "drop" then
                         cost = 0.4 + dx / effective_speed
                     else
@@ -568,6 +617,8 @@ function M.plan(graph, from_index, to_index, options)
                         provenance = "verified_jumpup"
                     elseif kind == "step" and planned_kind == "jumpup" then
                         provenance = "native_step_promoted"
+                    elseif kind=="drop" and planned_kind=="horizontal_jump" then
+                        provenance="native_drop_promoted"
                     end
                     local edge = {
                         kind = planned_kind,
@@ -579,9 +630,9 @@ function M.plan(graph, from_index, to_index, options)
                         cost = cost,
                         provenance = provenance,
                     }
-                    if planned_kind == "jumpup" and x ~= destination then
-                        edge.directional_launch = directional_launch(platforms[from], platforms[to], from, to, x,
-                            destination, rise, walls, speed, math.min(model.jump_rise,max_jump_height), "jumpup")
+                    if (planned_kind=="jumpup" or planned_kind=="horizontal_jump") and x~=destination then
+                        edge.directional_launch=directional_launch(platforms[from],platforms[to],from,to,x,
+                            destination,rise,walls,speed,math.min(model.jump_rise,max_jump_height),planned_kind)
                     end
                     if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}

@@ -160,6 +160,27 @@ move.step=function(mover) mover.index=2;return "running" end
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="running" and retry_state.path and not retry_state.edge_retries,
     "intermediate rope nodes must not be checked as platform landings")
+-- Real 103020000 portal travel must now plan the evidenced P3->P5 bridge.
+local forest_fixture=dofile("bot/test/fixtures/map_103020000.lua")
+local forest_graph=assert(original_build(forest_fixture.navigation))
+terrain.build=function() return forest_graph end
+terrain.platform_at,terrain.plan=original_at,original_plan
+move.new,move.set_path,move.step=original_new,original_set,original_step
+ctx.scene.terrain.navigation=forest_fixture.navigation
+ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=103020000,scene_generation=1,character={x=2412,y=575,on_ground=true}}
+local forest_state=travel.new({{map=103020000,portal="east00",x=4618,y=334}},103030000)
+status,reason,event=travel.step(forest_state,ctx,world)
+assert(status=="running" and event.kind=="plan"
+    and forest_state.mover.edges[1].from==3
+    and forest_state.mover.edges[#forest_state.mover.edges].to==5)
+local travel_bridge
+for _,edge in ipairs(forest_state.mover.edges) do
+    if edge.from==1 and edge.to==4 then travel_bridge=edge;break end
+end
+assert(travel_bridge and travel_bridge.kind=="horizontal_jump"
+    and travel_bridge.provenance=="native_drop_promoted",
+    "portal travel must carry the real planner's evidenced directional bridge")
 terrain.build=function() return graph end
 terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
@@ -439,6 +460,33 @@ move.step=function(mover) mover.on_rope=true;mover.rope_index=1;world.character.
 travel.step(state,ctx,world);ctx.tick.time=6.1
 status,reason=travel.step(state,ctx,world)
 assert(status=="failed" and reason=="rope_portal_timeout" and commands[#commands]=="stop")
+
+-- Production 104040000 geometry plans from the captured spawn through rope7
+-- and finishes on rope8 at the in00 portal; this is not a synthetic platform claim.
+move.new,move.set_path,move.step=original_new,original_set,original_step
+terrain.build,terrain.platform_at,terrain.plan=original_build,original_at,original_plan
+local training_navigation=dofile("bot/test/fixtures/map_104040000.lua")
+ctx.scene.terrain={status="available",navigation=training_navigation}
+ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=104040000,scene_generation=1,character={x=1247,y=150,on_ground=true}}
+state=travel.new({{map=104040000,portal="in00",x=958,y=-851}},104040001)
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and state.rope_portal.index==8
+    and #state.mover.edges==26 and state.mover.edges[7].from==6
+    and state.mover.edges[14].from==12 and state.mover.edges[#state.mover.edges].rope_portal,
+    "captured training-map travel must retain an executable rope8 portal plan")
+state.mover.index=#state.mover.edges
+move.step=function(mover)
+    mover.on_rope,mover.rope_index=true,8
+    mover.index=#mover.edges+1
+    world.character.x,world.character.y,world.character.on_ground=958,-851,false
+    return "done"
+end
+ctx.tick.time=7
+assert(travel.step(state,ctx,world)=="running" and state.portal_wait==7 and commands[#commands]=="up")
+world.map_id=104040001
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed")
 
 -- Drive the real mover through the captured P25->P27 wrong-platform landing so
 -- travel/edge_failed is verified against production failure metadata, not only mocks.

@@ -611,8 +611,15 @@ local function step(mover, ctx, world)
             local attached_candidate = mover.phase == "ground" and character.on_ground == false
                 and math.abs(character.x - edge.destination) <= 8
             if not attached_candidate then
-                local actual = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
-                if actual ~= edge.from then mover.rope_retry_platform, failure = actual, "rope_source_mismatch" end
+                local actual,match=terrain.platform_at(mover.graph,character.x,character.y,20,true)
+                local candidates=match and match.candidates
+                local unique=not candidates or not candidates[2]
+                    or math.abs(candidates[1].distance-candidates[2].distance)>=0.001
+                local transient_supported=mover.phase=="align" and character.on_ground==false
+                    and actual==edge.from and unique
+                if not transient_supported and (character.on_ground~=true or actual~=edge.from) then
+                    mover.rope_retry_platform,failure=actual,"rope_source_mismatch"
+                end
             end
         end
         if not failure and now - mover.edge_started >= mover.edge_timeout then

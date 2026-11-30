@@ -698,6 +698,32 @@ for _,case in ipairs({{4695,4665,4628,-56},{3345,3315,3277,183}}) do
     assert(step(mover,ctx,world)=="done", "grounded on target despite steering point drift")
 end
 
+-- The captured 103020000 bridge is a modeled directional jump, not a widened drop.
+local forest_graph=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
+local forest_path=assert(terrain.plan(forest_graph,3,5,{speed=125,max_jump_height=77.00625,
+    drop_policy="conservative"}))
+local forest_bridge
+for _,edge in ipairs(forest_path) do
+    if edge.from==1 and edge.to==4 then forest_bridge=edge;break end
+end
+assert(forest_bridge and forest_bridge.kind=="horizontal_jump"
+    and forest_bridge.provenance=="native_drop_promoted")
+mover=move.new(forest_graph);begin(forest_bridge);ctx.tick.time=0;direction,action=nil,nil
+drive_directional_launch(forest_bridge,575)
+world.character={x=3560,y=650,on_ground=false};ctx.tick.time=.5
+assert(step(mover,ctx,world)=="running")
+world.character={x=forest_bridge.destination,y=755,on_ground=true};ctx.tick.time=.8
+assert(step(mover,ctx,world)=="done" and direction==nil and action==nil,
+    "the promoted bridge completes only on captured platform 4 and releases inputs")
+mover=move.new(forest_graph);begin(forest_bridge);ctx.tick.time=0;direction,action=nil,nil
+drive_directional_launch(forest_bridge,575)
+world.character={x=3540,y=620,on_ground=false};ctx.tick.time=.5
+assert(step(mover,ctx,world)=="running")
+world.character={x=3540,y=575,on_ground=true};ctx.tick.time=.8
+status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="landing_mismatch" and direction==nil and action==nil,
+    "the promoted bridge must reject a source-platform landing and release inputs")
+
 local wrong_landing_graph = assert(terrain.build({model=map10000.model,terrain_left=-100,terrain_right=70,
     platforms={
         {index=1,left=-100,right=20,open_left=true,open_right=true,segments={-100,20,100,100}},
@@ -1725,6 +1751,14 @@ do
     assert(platform_at(graph, 1009, -687, 70) == 20)
     assert(platform_at(graph, 958, -632, 70) == 19)
     assert(platform_at(graph, 776, -565, 70) == 18)
+    local spawn=assert(platform_at(graph,1247,150,70))
+    local portal_path=assert(terrain.plan(graph,spawn,nil,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative",rope_target={index=8,y=-851}}))
+    assert(spawn==2 and #portal_path==26 and portal_path[7].kind=="rope_grab"
+        and portal_path[7].from==6 and portal_path[7].rope_index==3
+        and portal_path[14].kind=="rope_grab" and portal_path[14].from==12
+        and portal_path[14].rope_index==7,
+        "the captured spawn must retain the production 26-edge portal plan")
     local edge20=assert(terrain.plan(graph,20,18,{speed=125,max_jump_height=77.00625}))[1]
     assert(edge20.kind=="rope_grab" and edge20.to==71 and edge20.directional_launch)
     mover = move.new(graph); rope_reset({edge20})
@@ -1768,5 +1802,74 @@ do
         "moving on P19 is not stable enough to jump")
     assert(direction ~= "right", "stabilization must not steer toward the P19 edge")
     move.stop(mover)
+
+    -- PR583 client 6f1ff72: a collision tick can report airborne while still
+    -- projected onto P12.  Keep the edge, settle, and execute the real tail to rope8.
+    local tail=assert(terrain.plan(graph,12,nil,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative",rope_target={index=8,y=-851}}))
+    assert(#tail==13 and tail[1].kind=="rope_grab" and tail[1].from==12
+        and tail[1].to==61 and tail[1].x==708 and tail[1].grab_y==-367)
+    mover=move.new(graph);rope_reset(tail)
+    game.character={movement={max_speed=125,max_jump_height=77.00625},
+        physics={x=1148,velocity={x=0,y=0}}}
+    world.character={x=1148,y=-325,on_ground=true}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="align" and direction=="left")
+    game.character.physics.x=422;game.character.physics.velocity={x=-139,y=-210}
+    assert(rope_tick(.2,422,-329,false)=="running" and mover.phase=="align"
+        and direction==nil and action==nil and mover.last_failure==nil,
+        "a transient airborne tick still supported by P12 must settle instead of source-mismatch")
+    game.character.physics.x=422;game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(.3,422,-325,true)=="running" and direction=="right")
+    game.character.physics.x=708
+    assert(rope_tick(.4,708,-325,true)=="running" and action=="jump")
+    for sample,y in ipairs({-347,-350,-353,-356}) do
+        status=rope_tick(.4+sample*.1,708,y,false)
+    end
+    assert(status=="running" and mover.index==2 and mover.on_rope==true)
+    for index=2,6 do
+        local edge=tail[index]
+        assert(rope_tick(.8+index*.1,edge.x,edge.target_y,false)=="running"
+            and mover.index==index+1 and mover.on_rope==true)
+    end
+    assert(rope_tick(1.5,tail[7].destination,-565,true)=="running"
+        and mover.index==8 and mover.on_rope==nil)
+    local jump=tail[8]
+    game.character.physics.x=jump.x;game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(1.6,jump.x,-565,true)=="running" and action=="jump")
+    assert(rope_tick(1.8,jump.x,-590,false)=="running")
+    assert(rope_tick(1.9,jump.destination,-632,true)=="running" and mover.index==9)
+    local final_grab=tail[9]
+    game.character.physics.x=final_grab.x;game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(2,final_grab.x,-632,true)=="running" and action=="jump")
+    for sample,y in ipairs({-648,-651,-654,-657}) do
+        status=rope_tick(2+sample*.1,final_grab.destination,y,false)
+    end
+    assert(status=="running" and mover.index==10 and mover.on_rope==true)
+    for index=10,#tail do
+        local edge=tail[index]
+        status=rope_tick(2.4+index*.1,edge.x,edge.target_y,false)
+    end
+    assert(status=="done" and mover.status=="done" and world.character.x==958
+        and world.character.y==-851 and world.character.on_ground==false
+        and direction==nil and action==nil,
+        "the recovered production path must finish attached at the in00 rope portal")
+
+    local ambiguous_graph=assert(terrain.build({model=graph.model,terrain_left=0,terrain_right=100,
+        platforms={
+            {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
+            {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,120,120}},
+        },walls={},ropes={{index=1,x=50,y1=0,y2=60,platforms={}}},
+        candidates={walk={},step={},jumpup={},drop={},rope={}}}))
+    mover=move.new(ambiguous_graph)
+    rope_reset({{kind="rope_grab",from=1,to=3,x=50,destination=50,rise=-50,
+        rope_index=1,grab_y=50}})
+    game.character={movement={max_speed=125},physics={x=80,velocity={x=0,y=0}}}
+    world.character={x=80,y=100,on_ground=true}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="align")
+    world.character={x=50,y=110,on_ground=false};ctx.tick.time=.1
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="rope_source_mismatch"
+        and direction==nil and action==nil,
+        "an equal-distance airborne projection must not be treated as unique source support")
 end
 print("move tests ok")

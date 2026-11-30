@@ -56,8 +56,38 @@ assert(town_launch and town_launch.mode=="horizontal_jump" and town_launch.sign=
     "town horizontal geometry and movement model must be carried by the planned edge")
 local forest=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
 assert(terrain.platform_at(forest,2412,575,70)==3 and terrain.platform_at(forest,4618,334,70)==5)
-assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625})==nil)
-assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625,drop_policy="conservative"})==nil)
+local forest_path=assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625}))
+local forest_rejected={}
+local forest_safe=assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625,
+    drop_policy="conservative",drop_rejections=forest_rejected}))
+local function forest_bridge(path)
+    for _,edge in ipairs(path) do
+        if edge.from==1 and edge.to==4 then return edge end
+    end
+end
+for _,path in ipairs({forest_path,forest_safe}) do
+    local bridge=assert(forest_bridge(path))
+    assert(path[1].from==3 and path[#path].to==5 and bridge.kind=="horizontal_jump"
+        and bridge.x==3541 and bridge.destination==3583.5 and bridge.rise==-180
+        and bridge.provenance=="native_drop_promoted" and bridge.directional_launch
+        and bridge.directional_launch.mode=="horizontal_jump"
+        and bridge.directional_launch.source.platform==1
+        and bridge.directional_launch.target.platform==4,
+        "the captured deep native fall must become an evidenced directional bridge")
+    assert_provenance(path,"forest 3->5")
+end
+assert(forest_rejected.count==1 and forest_rejected.first.from==13 and forest_rejected.first.to==11,
+    "conservative planning still rejects the unproven 13->11 drop")
+-- A native deep-fall candidate is not executable when a third platform at the
+-- source height intercepts the jump before the declared target.
+local market=assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
+local intercepted=assert(terrain.plan(market,33,31,{speed=125,max_jump_height=77.00625,
+    blocked={["35:31"]=true}}))
+for _,edge in ipairs(intercepted) do
+    assert(not (edge.from==33 and edge.to==31 and edge.provenance=="native_drop_promoted"),
+        "P35 must intercept the captured P33->P31 deep-fall candidate")
+end
+assert(terrain.platform_at(market,-1697.5,-865,20)==35)
 
 local construction=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
 assert(terrain.platform_at(construction,445,696,20)==32)
