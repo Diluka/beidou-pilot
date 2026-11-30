@@ -5,6 +5,9 @@ local terrain = require("lib.terrain")
 local world_module = require("lib.world")
 
 local M = {}
+-- Keep in sync with NativeShopLifecycle::NativeMaximumOpenDistance; the
+-- native talk/shop admission independently revalidates the live target.
+local NATIVE_INTERACTION_DISTANCE = 200
 
 local function load_target(path, label)
     local file = io.open(path, "r")
@@ -88,7 +91,7 @@ function M.run(context, config_path, label)
         state.npc_navigation.object_id = npc.object_id
         local dx, dy = character.x - npc.x, character.y - npc.y
         -- NPC 原点不是脚底：同平台 NPC 的 y 可比角色站立点高约 60。
-        return character.on_ground == true and dx * dx + dy * dy <= 100 * 100
+        return character.on_ground == true and dx * dx + dy * dy <= NATIVE_INTERACTION_DISTANCE * NATIVE_INTERACTION_DISTANCE
     end
     local reached, identity_error = interaction_reached()
     if identity_error then return fail(identity_error) end
