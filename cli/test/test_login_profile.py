@@ -252,12 +252,9 @@ class LoginProfileContract(unittest.TestCase):
                         },
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0}},
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 1}},
-                        {
-                            **running,
-                            "stage": "CHARACTER_SELECT",
-                            "login": {**roster, "selected_index": 1},
-                            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
-                        },
+                        {**running, "stage": "CHARACTER_SELECT",
+                         "login": {**roster, "selected_index": 1},
+                         "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}]},
                         {**running, "stage": "IN_GAME", "world_id": 0, "channel": 2},
                     )
                 )
@@ -282,17 +279,12 @@ class LoginProfileContract(unittest.TestCase):
                 with (
                     patch.object(Backend, "_run", side_effect=engine) as invoke,
                     patch.object(Backend, "desktop") as desktop,
-                    patch(
-                        "beidou_pilot.bridge.BridgeClient.snapshot",
-                        return_value={
-                            "instance_id": "client-1",
-                            "run_id": self.files.environment["RUN_ID"],
-                            "pid": self.files.runtime["pid"] + 1000,
-                        },
-                    ),
-                    patch(
-                        "beidou_pilot.bridge.BridgeClient.login_action", return_value={"status": "dispatched"}
-                    ) as login_action,
+                    patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                          return_value={"instance_id": "client-1",
+                                        "run_id": self.files.environment["RUN_ID"],
+                                        "pid": self.files.runtime["pid"] + 1000}),
+                    patch("beidou_pilot.bridge.BridgeClient.login_action",
+                          return_value={"status": "dispatched"}) as login_action,
                     patch("beidou_pilot.session.os.fsync", wraps=os.fsync) as file_sync,
                     patch("beidou_pilot.session._fsync_directory") as directory_sync,
                     patch("beidou_pilot.session.time.sleep"),
@@ -318,23 +310,18 @@ class LoginProfileContract(unittest.TestCase):
                 actions = [action for invoked in desktop.call_args_list for action in invoked.args[0]]
                 self.assertEqual([["Right"]], [action["keys"] for action in actions if action["action"] == "hold"])
                 self.assertIn({"action": "double-click", "x": 30, "y": 10}, actions)
-                self.assertFalse(
-                    any(
-                        action.get("action") == "click" and action.get("x") == 866 and action.get("y") == 223
-                        for action in actions
-                    ),
-                    "最终选角不得再使用固定桌面坐标",
-                )
+                self.assertFalse(any(action.get("action") == "click" and action.get("x") == 866
+                                     and action.get("y") == 223 for action in actions),
+                                 "最终选角不得再使用固定桌面坐标")
                 self.assertEqual(1, file_sync.call_count, "attempt 文件须在发布前 fsync")
                 directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))
                 self.assertEqual(("select_character", "0x12340000", "1", "7"), login_action.call_args.args)
                 self.assertEqual(self.files.environment["RUN_ID"], login_action.call_args.kwargs["expected_run_id"])
                 native_pid = self.files.runtime["pid"] + 1000
-                self.assertNotEqual(
-                    native_pid, self.files.runtime["pid"], "合同必须覆盖容器 PID 与原生 PID 命名空间不同"
-                )
+                self.assertNotEqual(native_pid, self.files.runtime["pid"], "合同必须覆盖容器 PID 与原生 PID 命名空间不同")
                 self.assertEqual(native_pid, login_action.call_args.kwargs["expected_pid"])
-                attempt = json.loads((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").read_text())
+                attempt = json.loads((Path(self.files.runtime["run_dir"]) /
+                                      "open-character-attempt.json").read_text())
                 self.assertEqual(login_action.call_args.kwargs["request_id"], attempt["request_id"])
                 self.assertEqual(native_pid, attempt["pid"])
                 self.assertEqual(
@@ -353,14 +340,13 @@ class LoginProfileContract(unittest.TestCase):
     def test_character_submit_rejects_mismatched_bridge_run(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
-            "running": True,
-            "renderer": "intel",
-            "client": {"container_id": self.files.environment["HOSTNAME"], "run_id": self.files.environment["RUN_ID"]},
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
             "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
         }
         character = {
-            **running,
-            "stage": "CHARACTER_SELECT",
+            **running, "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
         }
@@ -375,10 +361,8 @@ class LoginProfileContract(unittest.TestCase):
         with (
             patch.object(Backend, "_run", side_effect=engine),
             patch.object(Backend, "desktop") as desktop,
-            patch(
-                "beidou_pilot.bridge.BridgeClient.snapshot",
-                return_value={"instance_id": "client-1", "run_id": "another-run", "pid": 364},
-            ),
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": "another-run", "pid": 364}),
             patch("beidou_pilot.bridge.BridgeClient.login_action") as login_action,
             self.assertRaises(ClientError) as raised,
         ):
@@ -391,14 +375,13 @@ class LoginProfileContract(unittest.TestCase):
     def test_character_submit_timeout_is_fenced_across_open_calls(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
-            "running": True,
-            "renderer": "intel",
-            "client": {"container_id": self.files.environment["HOSTNAME"], "run_id": self.files.environment["RUN_ID"]},
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
             "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
         }
         character = {
-            **running,
-            "stage": "CHARACTER_SELECT",
+            **running, "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
         }
@@ -415,18 +398,11 @@ class LoginProfileContract(unittest.TestCase):
         with (
             patch.object(Backend, "_run", side_effect=engine),
             patch.object(Backend, "desktop") as desktop,
-            patch(
-                "beidou_pilot.bridge.BridgeClient.snapshot",
-                return_value={
-                    "instance_id": "client-1",
-                    "run_id": self.files.environment["RUN_ID"],
-                    "pid": os.getpid(),
-                },
-            ),
-            patch(
-                "beidou_pilot.bridge.BridgeClient.login_action",
-                side_effect=ClientError("gui_native_action_timeout", "timeout"),
-            ) as login_action,
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action",
+                  side_effect=ClientError("gui_native_action_timeout", "timeout")) as login_action,
             patch("beidou_pilot.session.time.sleep"),
             self.assertRaises(ClientError) as first,
         ):
@@ -453,14 +429,13 @@ class LoginProfileContract(unittest.TestCase):
     def test_character_submit_directory_sync_failure_never_dispatches(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
-            "running": True,
-            "renderer": "intel",
-            "client": {"container_id": self.files.environment["HOSTNAME"], "run_id": self.files.environment["RUN_ID"]},
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
             "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
         }
         character = {
-            **running,
-            "stage": "CHARACTER_SELECT",
+            **running, "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
         }
@@ -475,14 +450,9 @@ class LoginProfileContract(unittest.TestCase):
         with (
             patch.object(Backend, "_run", side_effect=engine),
             patch.object(Backend, "desktop") as desktop,
-            patch(
-                "beidou_pilot.bridge.BridgeClient.snapshot",
-                return_value={
-                    "instance_id": "client-1",
-                    "run_id": self.files.environment["RUN_ID"],
-                    "pid": os.getpid(),
-                },
-            ),
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
             patch("beidou_pilot.bridge.BridgeClient.login_action") as login_action,
             patch("beidou_pilot.session._fsync_directory", side_effect=OSError("fsync failed")),
             self.assertRaises(ClientError) as raised,
@@ -496,14 +466,13 @@ class LoginProfileContract(unittest.TestCase):
     def test_explicit_native_rejection_clears_fence_for_retry(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
-            "running": True,
-            "renderer": "intel",
-            "client": {"container_id": self.files.environment["HOSTNAME"], "run_id": self.files.environment["RUN_ID"]},
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
             "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
         }
         character = {
-            **running,
-            "stage": "CHARACTER_SELECT",
+            **running, "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
         }
@@ -517,18 +486,11 @@ class LoginProfileContract(unittest.TestCase):
 
         with (
             patch.object(Backend, "_run", side_effect=engine),
-            patch(
-                "beidou_pilot.bridge.BridgeClient.snapshot",
-                return_value={
-                    "instance_id": "client-1",
-                    "run_id": self.files.environment["RUN_ID"],
-                    "pid": os.getpid(),
-                },
-            ),
-            patch(
-                "beidou_pilot.bridge.BridgeClient.login_action",
-                side_effect=ClientError("gui_native_action_rejected", "not invoked"),
-            ),
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                "pid": os.getpid()}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action",
+                  side_effect=ClientError("gui_native_action_rejected", "not invoked")),
             self.assertRaises(ClientError) as raised,
         ):
             open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
@@ -538,14 +500,13 @@ class LoginProfileContract(unittest.TestCase):
     def test_rejection_fence_clear_failures_remain_fail_closed(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
-            "running": True,
-            "renderer": "intel",
-            "client": {"container_id": self.files.environment["HOSTNAME"], "run_id": self.files.environment["RUN_ID"]},
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
             "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
         }
         character = {
-            **running,
-            "stage": "CHARACTER_SELECT",
+            **running, "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
         }
@@ -565,23 +526,15 @@ class LoginProfileContract(unittest.TestCase):
                 if failure == "unlink":
                     clear_failure = patch("pathlib.Path.unlink", side_effect=OSError("unlink failed"))
                 else:
-                    clear_failure = patch(
-                        "beidou_pilot.session._fsync_directory", side_effect=(None, OSError("fsync failed"), None)
-                    )
+                    clear_failure = patch("beidou_pilot.session._fsync_directory",
+                                          side_effect=(None, OSError("fsync failed"), None))
                 with (
                     patch.object(Backend, "_run", side_effect=engine),
-                    patch(
-                        "beidou_pilot.bridge.BridgeClient.snapshot",
-                        return_value={
-                            "instance_id": "client-1",
-                            "run_id": self.files.environment["RUN_ID"],
-                            "pid": os.getpid(),
-                        },
-                    ),
-                    patch(
-                        "beidou_pilot.bridge.BridgeClient.login_action",
-                        side_effect=ClientError("gui_native_action_rejected", "not invoked"),
-                    ),
+                    patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                          return_value={"instance_id": "client-1", "run_id": self.files.environment["RUN_ID"],
+                                        "pid": os.getpid()}),
+                    patch("beidou_pilot.bridge.BridgeClient.login_action",
+                          side_effect=ClientError("gui_native_action_rejected", "not invoked")),
                     clear_failure,
                     self.assertRaises(ClientError) as raised,
                 ):
