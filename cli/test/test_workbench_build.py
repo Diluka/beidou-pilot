@@ -173,6 +173,9 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.assertEqual("base", base[base.index("--target") + 1])
         self.assertEqual("local/beidou-pilot-gui-base:latest", base[base.index("--tag") + 1])
         self.assertIn("GUI_BASE_IMAGE=local/beidou-pilot-gui-base:latest", application)
+        for build in builds:
+            for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+                self.assertIn(variable, build)
 
     def test_command_ref_overrides_config_without_writing_private_settings(self) -> None:
         configured = {"ref": self.revision, "bridge_artifact": str(self.default_bridge)}

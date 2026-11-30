@@ -10,6 +10,7 @@ const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.m
 const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
 const dashboard = await readFile(new URL("../app/dashboard.tsx", import.meta.url), "utf8");
 const sessionRoute = await readFile(new URL("../app/api/session/route.ts", import.meta.url), "utf8");
+const workbench = await readFile(new URL("../../workbenches/workbench", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add [^\n]*\bpython3\b/);
@@ -21,6 +22,15 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
 test("Web Compose 默认不绑定宿主 IP", () => {
   assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
   assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
+});
+
+test("Web 工作台构建包含 Buildx 并按需继承代理", () => {
+  assert.match(dockerfile, /docker-buildx \/usr\/local\/libexec\/docker\/cli-plugins\/docker-buildx/);
+  assert.match(dockerfile, /ENV DOCKER_CONFIG=\/tmp\/docker-config/);
+  for (const variable of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
+    assert.match(compose, new RegExp(`${variable}: "\\$\\{BEIDOU_BUILD_${variable}:-\\}"`));
+  }
+  assert.equal(workbench.match(/--build-arg ALL_PROXY/g)?.length, 2);
 });
 
 test("Web 登录会话持久化并在重新打开控制台时续期", () => {
@@ -40,6 +50,17 @@ test("工作台列表后台刷新保持稳定并默认显示常驻服", () => {
   assert.doesNotMatch(dashboard, /rolesLoading|setRolesLoading/);
   assert.match(dashboard, /const displayStatus: RoleDisplayStatus = activeJob \? "loading" : role\.status/);
   assert.ok(dashboard.indexOf(">常驻服</button>") < dashboard.indexOf(">开发服</button>"));
+});
+
+test("切换工作台时显示各自的作业与构建日志", () => {
+  assert.match(dashboard, /useState<Record<string, Job>>\(\{\}\)/);
+  assert.match(dashboard, /const job = selectedId \? jobs\[selectedId\] \?\? null : null/);
+  assert.match(dashboard, /const roleJob = jobs\[role\.id\]/);
+  assert.match(dashboard, /\[response\.job\.role\]: response\.job/);
+  assert.match(dashboard, /await Promise\.all\(jobIds\.map/);
+  assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 1000\)/);
+  assert.doesNotMatch(dashboard, /window\.setInterval/);
+  assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
 });
 
 test("远程控制默认内嵌并允许同一工作台建立多个独立会话", () => {
