@@ -56,10 +56,9 @@ class RecoveryContract(unittest.TestCase):
         self.run_script.assert_called_once()
         code = self.run_script.call_args.kwargs["code"]
         self.assertIn("context.game.player.revive()", code)
-        self.assertIn('if status.dispatched or status.reason == "native_input_cleared" then return "done" end', code)
-        self.assertIn(
-            'if status.input_action ~= "revive" then error(status.reason or "revive_not_dispatched") end', code
-        )
+        self.assertIn('context.game.player.status().slots.transaction', code)
+        self.assertIn('if status.feedback_session_id == context.tick.script_id then', code)
+        self.assertIn('if status.dispatched or reason == "native_input_cleared" then return "done" end', code)
         self.assertIn("requested = true", code)
         self.assertEqual(1, code.count("context.game.player.revive()"))
         self.assertEqual("revived", result["status"])
@@ -87,13 +86,15 @@ class RecoveryContract(unittest.TestCase):
         lua.lua_tolstring.restype = ctypes.c_char_p
         lua.lua_close.argtypes = [ctypes.c_void_p]
 
-        for reason, recovered in (
-            ("native_input_cleared", True),
-            ("native_input_cleared", False),
-            ("revive_dialog_unavailable", False),
-            ("native_input_cleared_extra", False),
+        for reason, owner, recovered in (
+            ("native_input_cleared", "self", True),
+            ("native_input_cleared", "self", False),
+            ("revive_dialog_unavailable", "self", False),
+            ("native_input_cleared_extra", "self", False),
+            ("native_input_cleared", "other", False),
         ):
-            with self.subTest(reason=reason, recovered=recovered):
+            cleared = reason == "native_input_cleared" and owner == "self"
+            with self.subTest(reason=reason, owner=owner, recovered=recovered):
                 self.run_script.reset_mock()
 
                 def execute(*, code, **_kwargs):
@@ -105,26 +106,29 @@ class RecoveryContract(unittest.TestCase):
                             code
                             + f'''
 local calls = 0
-local context = {{game={{player={{
+local context = {{tick={{script_id="self"}},game={{player={{
   revive=function() calls=calls+1; return true end,
-  status=function() return {{dispatched=false, input_action=nil, reason="{reason}"}} end
+  status=function()
+    return {{slots={{transaction={{dispatched=false, reason="{reason}", feedback_session_id="{owner}"}}}}}}
+  end
 }}}}}}
 assert(main(context) == nil)
 local ok, result = pcall(main, context)
 assert(calls == 1)
 '''
                         )
-                        if reason == "native_input_cleared":
+                        if cleared:
                             source += 'assert(ok and result == "done")\n'
                         else:
-                            source += f'assert(not ok and string.find(result, "{reason}", 1, true))\n'
+                            expected_reason = reason if owner == "self" else "revive_not_dispatched"
+                            source += f'assert(not ok and string.find(result, "{expected_reason}", 1, true))\n'
                         rc = lua.luaL_loadstring(state, source.encode())
                         if rc == 0:
                             rc = lua.lua_pcallk(state, 0, 0, 0, 0, None)
                         self.assertEqual(0, rc, lua.lua_tolstring(state, -1, None) if rc else None)
                     finally:
                         lua.lua_close(state)
-                    if reason != "native_input_cleared":
+                    if not cleared:
                         raise ClientError("bridge_script_error", reason)
                     return {"status": "completed"}
 
@@ -142,7 +146,7 @@ assert(calls == 1)
                     else:
                         with self.assertRaises(ClientError) as raised:
                             revive(self.backend)
-                        expected = "revive_not_confirmed" if reason == "native_input_cleared" else "bridge_script_error"
+                        expected = "revive_not_confirmed" if cleared else "bridge_script_error"
                         self.assertEqual(expected, raised.exception.code)
                 self.run_script.assert_called_once()
 

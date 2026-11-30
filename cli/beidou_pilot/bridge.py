@@ -146,21 +146,43 @@ class BridgeTick(TypedDict):
 
 BridgePlayerAction = Literal["jump", "attack", "skill", "use_item", "pickup"]
 BridgePlayerInputAction = Literal[
-    "jump", "attack", "skill", "use_item", "return_scroll", "pickup", "revive", "auto_ap", "skill_up"
+    "jump", "attack", "skill", "use_item", "return_scroll", "pickup", "revive", "auto_ap", "skill_up", "equip"
 ]
+
+
+class BridgePlayerSlot(TypedDict):
+    input_action: BridgePlayerInputAction | None
+    input_skill_id: int | None
+    input_item_id: int | None
+    session_id: str | None
+    feedback_session_id: str | None
+    reason: str
+    effect: str
+    dispatched: bool
+
+
+class BridgePlayerSlots(TypedDict):
+    attack: BridgePlayerSlot
+    jump: BridgePlayerSlot
+    item: BridgePlayerSlot
+    pickup: BridgePlayerSlot
+    transaction: BridgePlayerSlot
 
 
 class BridgePlayer(TypedDict):
     moving: Literal["left", "right", "up", "down"] | None
+    moving_x: Literal["left", "right"] | None
+    moving_y: Literal["up", "down"] | None
+    slots: BridgePlayerSlots
     input_action: BridgePlayerInputAction | None
     action: BridgePlayerAction | None
     phase: Literal["idle", "running", "unknown"]
     busy: bool | None
     blocked_reason: NotRequired[str | None]
     held: list[Literal["left", "right", "up", "down", "jump", "attack", "skill", "use_item", "pickup"]]
-    reason: str
+    reason: str | None
     effect: str
-    dispatched: bool
+    dispatched: bool | None
     input_skill_id: NotRequired[int]
     input_item_id: NotRequired[int]
     skill_id: NotRequired[int]

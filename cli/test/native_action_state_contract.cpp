@@ -122,9 +122,9 @@ void CurrentIntentAndActualAction() {
     same.sessionId = "new-owner";
     Check(!input.SetIntent(same, User) && input.IntentRevision() == aRevision && !input.DispatchPending(),
           "same-input owner transfer restarted physical input or repeat clock");
-    Check(input.Intent().sessionId == "new-owner" && input.Result().sessionId == "new-owner"
+    Check(input.Intent().sessionId == "new-owner" && input.Result().sessionId == "old-owner"
               && input.ActiveAction()->sessionId == "old-owner",
-          "same-input handoff lost current owner or relabelled already-started A");
+          "same-input handoff lost current owner or relabelled existing native feedback");
     input.ObserveAction({Fact::True, -1});
     Check(input.DispatchPending(), "handoff lost the native next-action boundary");
     const auto repeat = input.TakeDispatch(2);

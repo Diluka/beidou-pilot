@@ -211,20 +211,22 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 ### 角色状态机与动作槽
 
-同一客户端的所有 tick 会话共享唯一 `context.game.player`，按接纳顺序调用、后写覆盖；不提供优先级治理。**动作槽存放当前持续输入意图，原生已开始的角色动作单独观察。** 不维护历史后继请求队列。
+**从单槽版本升级时需要迁移脚本。** 新版客户端的 `player.status()` 提供 `moving_x`、`moving_y` 和 `slots`。旧脚本若用 `skill(nil)` 停跳、停药或停止拾取，请改为 `jump(false)`、`use_item(nil)` 或 `pickup(false)`；跨轴改向时显式撤旧轴。脚本和 GUI 镜像应一起更新，不使用单槽脚本与多槽镜像混搭。
+
+同一客户端的全部 tick 会话共享 `context.game.player`。X、Y、跳跃、攻击／技能、物品各自保持；拾取有独立槽，保留移动拾取用法。同一槽后写替换并取得该槽，另一槽不受影响。普通撤下只清调用会话仍拥有的槽；需要显式全停时用 `stop()`。**槽保存持续意图，原生已开始的动作单独观察。** 不维护历史输入队列。
 
 | API | 语义 |
 | --- | --- |
-| `player.move("left"/"right"/"up"/"down")` | 保持方向，重复设置幂等，改向覆盖；`up`可用于门户 |
-| `player.move(nil)` | 只清移动意图 |
-| `player.jump()`、`player.attack()`、`player.pickup()` | 将跳跃、普攻、拾取放入持续动作输入槽，直到替换或撤下 |
-| `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，**保持**技能或消费物品意图。物品须在已知消费栏中有正槽和已知正数量；客户端原版入口及服务端仍可拒绝，派发不等于生效。这是持续输入而非一次性动作：不撤下时可能重复消耗；需要有界使用时提交一次、下一 tick 用 `player.skill(nil)` 撤下，再按背包与相应任务或效果核对；结果未决不重放。满血/满蓝也可能继续消耗（曾实测未撤下消耗 6 瓶红药） |
+| `player.move("left"/"right"/"up"/"down")` | `left/right` 设置 X，`up/down` 设置 Y；只替换同一轴，重复设置幂等。需要切换到单一方向时，先撤旧轴；`up` 可用于门户 |
+| `player.move(nil[, "x" 或 "y"])` | 清除调用会话拥有的两轴或指定轴 |
+| `player.jump()`、`player.attack()`、`player.pickup()` | 分别保持跳跃、普攻、拾取；普攻和技能互斥 |
+| `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，分别保持技能、用药意图。物品须在已知消费栏中有正槽和已知正数量。有界使用时提交一次、下一 tick 用 `player.use_item(nil)` 撤下，按背包与游戏效果核对。满血/满蓝也可能重复消耗；结果未决不重放 |
 | `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
-| `player.skill(nil)` | 撤下整个持续动作输入槽，包含此前的跳跃、普攻、技能、用药或拾取；方向保持，不取消或改写已开始的原生动作 |
+| `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
 | `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |
 
@@ -232,8 +234,9 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 | 状态字段 | 含义 |
 | --- | --- |
-| `moving` | 已提交的方向意图或nil |
-| `input_action`、`input_skill_id/input_item_id` | 当前输入意图；ID只随相应输入提供。`return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 都是一次性请求，不表示按键保持 |
+| `moving_x`、`moving_y` | 各轴已提交的方向意图，无则为 `nil`。`moving` 只在恰有一个轴时提供 |
+| `slots.attack`、`slots.jump`、`slots.item`、`slots.pickup`、`slots.transaction` | 各槽的 `input_action` 和适用 ID、意图拥有者 `session_id`，以及原生 `reason/effect/dispatched` 与反馈归属 `feedback_session_id`。事务槽不表示按键保持 |
+| 顶层 `input_action`、`input_skill_id/input_item_id` | 仅有一个输入槽可唯一投影时提供；决策优先读取对应槽 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
 | `busy`、`phase` | 原生动作已知忙为true/running，已知闲为false/idle，否则nil/unknown；输入非空不等于busy |
 | `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
@@ -241,7 +244,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 技能诊断沿用上述同一份快照，不提供逐次施放事件历史：设置 `player.skill(id)` 的 `true` 仅表示草稿受理；`reason="native_skill_pending"` 表示原生技能请求尚在等待消费，`native_skill_rejected` 表示原生调用返回拒绝，`native_skill_admitted` 表示原生调用返回准入。拒绝的具体原因未知，不能由 `busy`、资源变化或任务计数猜测。当前 GUI tick 技能调用没有启用 helper 的方向门控；原生 pending 可在同一宿主更新内被消费，未出现 `native_skill_pending` 不代表没有等待，也不保证跨 tick 可见。保持同一意图时，先拒绝后准入是可能的；状态仅为最近反馈，Lua 档位和 CLI 采样可能错过中间状态，不能据此重建每次尝试。技能的 `dispatched=true` 可表示原生返回已知，拒绝时也可能为 true，不等于准入；`effect="unknown"` 不证明命中或未命中。
 
-回调内 `status().input_*` 可以是刚写的草稿，而 `reason/effect/dispatched` 仍是此前已提交输入的反馈；不要把旧反馈归因于新草稿。脚本外 `script status` 的 `player` 使用同一共享状态投影，不是按会话独立的历史记录；替换、撤下、跨会话写入及观察不完整时更不能推断对应关系。
+回调内槽的 `input_*` 可以是刚写的草稿，原生反馈可能来自此前提交。使用 `session_id` 与 `feedback_session_id` 核对归属，并核对所需物品或技能 ID；仍不能从快照重建逐次尝试。脚本外的 `script status` 读取同一共享投影。
 
 例如，先确认当前角色处于安全场景且没有其他输入控制者，再用以下有界探针观察。技能 ID 须换成当前角色已学会且场景允许的技能。它只设置一次意图，持续记录后续快照；观察到同一技能意图下的准入反馈就尽早撤槽，否则按观察期限撤槽。提前结束是减少输入的保守选择，不是对某次施放的认证，也不会因效果未知补发：
 
@@ -257,13 +260,14 @@ local function main(context)
         state.started = context.tick.time
         return
     end
-    local s = p.status()
+    local s = p.status().slots.attack
     if s.reason ~= state.reason then
         context.game.log(("reason=%s effect=%s dispatched=%s"):format(
             tostring(s.reason), tostring(s.effect), tostring(s.dispatched)))
         state.reason = s.reason
     end
-    local admitted_feedback = s.input_skill_id == skill_id and s.reason == "native_skill_admitted" and s.dispatched == true
+    local admitted_feedback = s.input_skill_id == skill_id and s.session_id == context.tick.script_id
+        and s.feedback_session_id == context.tick.script_id and s.reason == "native_skill_admitted" and s.dispatched == true
     if admitted_feedback or context.tick.time - state.started >= 1 then
         p.skill(nil)
         return "done"
@@ -273,13 +277,13 @@ end
 
 该例仅观察快照而不确保每次过渡可见；结束后另核对会话 `control_released` 与具体游戏事实。
 
-`player` 不提供 `input_settled/control_released` 等内部握手字段。`skill(nil)` 或 `input_action=nil` 只表示槽已撤下，不证明所属持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
+`player` 不提供 `input_settled/control_released` 等内部握手字段。撤下某个槽或观察到该槽的 `input_action=nil`，都不足以证明对应持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
 
 各动作保持语义按本端原生能力实现，不把Lua调用频率当连发速度：
 
 - **普通攻击/有动作锁技能**：保持后由原生消费者在真实动作结束、满足准入时继续；换档或重复同值不增加施放。GUI技能按ID直调，不依赖快捷键；首次尚未开始的普攻或明确被拒技能，在新鲜原生idle为true时按CInputSystem实际首延迟/重复间隔重试当前意图，设置不可读时不伪造重试频率。
 - **无动作锁技能**：成功但没有建立可读取动作锁时，每段连续保持只派发一次；没有可靠busy→idle依据不逐帧耗蓝。GUI需要原生按键释放的蓄力/引导类别明确不支持，不伪造真保持/释放。
-- **跳跃**：保持一次原生down，直到撤下才up；不新增地面轮询制造连跳。攀爬态按原版规则消费：jump+方向脱梯起跳，jump无方向被丢弃且不脱梯。需要再次按下时先撤下/换为其他输入，再设置jump。
+- **跳跃**：保持一次原生down，直到撤下才up；不新增地面轮询制造连跳。攀爬态按原版规则消费：jump+方向脱梯起跳，jump无方向被丢弃且不脱梯。需要再次按下时，先用 `jump(false)` 撤下并允许原生放键，再次调用 `jump()`。
 - **拾取**：GUI复用已核实CInputSystem实际首延迟/重复间隔，原生时钟缺失时不自动重复；不加统一100ms。
 - **消费物品**：连续保持会尝试重复使用已知消费栏中的物品；此路径有 100ms 最小派发保护，换物品或撤下重设不能重置保护。原版客户端或服务端可能拒绝；副作用敏感时应尽早撤下，结果未决不重发，不能把一次调用理解为只消费一件。显式传入消费栏中的 `203xxxx` 等物品也走普通使用路径；它不是 `return_scroll` 的一次性地图确认事务，不触发 bot 撤退策略。
 - **回城卷轴**：不进入恢复品重复循环。当前只对已经真实验证、且相对普通门户路线至少节省1次跨图的 `100030000 + 2030004 → 100000000` 记录开放；源地图、物品ID、角色动作事实或库存任一不匹配即拒绝。请求后只等待一次结果，错误目标、库存减少但未换图或超时未知都停手且不自动重试。
@@ -302,8 +306,10 @@ local function main(context)
         assert(context.game.world.map_id == 100030000)
         local character, status = context.game.character, context.game.player.status()
         assert(character.on_ground == true and character.action_idle == true and character.attacking ~= true)
-        assert(status.input_action == nil and status.busy == false and status.blocked_reason == nil)
+        assert(#status.held == 0 and status.busy == false and status.blocked_reason == nil)
+        -- Native admission still waits for real release, beyond this semantic snapshot.
         local ok, reason = context.game.player.return_scroll(2030004)
+        if not ok and reason == "input_busy" then return end
         if not ok then error(reason or "return_scroll_rejected") end
         state.requested = true
         state.scene_generation = context.game.world.scene_generation
@@ -320,22 +326,27 @@ end
 
 `context.game.player.skill_up(skill_id)` 每次只申请1点。原生端复用 CLI `skill-up` 的同一套职业白名单、技能组成员、资源等级、四转 master level、前置、当前 SP、客户端 gate 和分阶累计上限校验；外部 CLI 在活动脚本期间仍保持 `input_busy`，不会与常驻动作槽并发。常驻请求以同角色、同职业、目标技能基础等级恰好增加1作为成功证据；请求期间若升级同时奖励 SP，不要求旧快照满足严格 `SP-1`。未确认请求在原生 fence 中保持防重放，脚本停止或重启也不会自动提交同一点。
 
-`context.game.player.equip(object_ref, destination_slot)` 的 `true` 只表示动作草稿受理；`player.status().dispatched=true` 也只表示原版移动请求已调用一次。策略必须等待新的 `game.inventory`，确认源槽不再持有旧 object_ref，且目标负槽出现相同 `instance_fingerprint`；发送后结果未知时不得重放。非普通装备、过期引用、同场景源槽变化、多兼容槽、目标槽不匹配、角色动作忙或原版背包门禁关闭均 fail closed。
+`context.game.player.equip(object_ref, destination_slot)` 的 `true` 只表示动作草稿受理；对应会话的 `player.status().slots.transaction.dispatched=true` 也只表示原版移动请求已调用一次。策略必须等待新的 `game.inventory`，确认源槽不再持有旧 object_ref，且目标负槽出现相同 `instance_fingerprint`；发送后结果未知时不得重放。非普通装备、过期引用、同场景源槽变化、多兼容槽、目标槽不匹配、角色动作忙或原版背包门禁关闭均 fail closed。
 
 ```lua
-local requested = false
 local function main(context)
-    if not requested then
-        context.game.player.stop() -- 先释放移动与旧动作，再占用一次性事务槽
-        local ok, reason = context.game.player.auto_ap()
-        if not ok then error(reason or "auto_ap_rejected") end
-        requested = true
+    local state, player, owner = context.state, context.game.player, context.tick.script_id
+    if not state.stopped then
+        player.stop()
+        state.stopped = true
         return
     end
-    local status = context.game.player.status()
-    if status.dispatched then return "done" end
-    if status.input_action ~= "auto_ap" then
-        error(status.reason or "auto_ap_not_dispatched")
+    if not state.requested then
+        local ok, reason = player.auto_ap()
+        if not ok and reason == "input_busy" then return end
+        if not ok then error(reason or "auto_ap_rejected") end
+        state.requested = true
+        return
+    end
+    local status = player.status().slots.transaction
+    if status.feedback_session_id == owner and status.dispatched then return "done" end
+    if status.session_id ~= owner or status.input_action ~= "auto_ap" then
+        error(status.feedback_session_id == owner and status.reason or "auto_ap_not_dispatched")
     end
 end
 ```
