@@ -78,6 +78,13 @@ class QuestState:
     progress: str | None
 
 
+class QuestResult(str):
+    def __new__(cls, message: str, status: str) -> QuestResult:
+        result = str.__new__(cls, message)
+        result.status = status
+        return result
+
+
 class SupervisorError(Exception):
     def __init__(self, message: str, *, uncertain: bool = False, retain_lease: bool = False) -> None:
         super().__init__(message)
@@ -173,6 +180,9 @@ class QuestSupervisor:
         sleep: Callable[[float], None] = time.sleep,
         quest_catalog: QuestCatalog | None = None,
         catalog: Catalog | None = None,
+        read_only: bool = False,
+        direct: bool = False,
+        identity_check: Callable[[], None] | None = None,
     ) -> None:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
@@ -192,6 +202,9 @@ class QuestSupervisor:
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.identity_check = identity_check
+        if read_only or direct:
+            return
         self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
         try:
             fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -291,7 +304,9 @@ class QuestSupervisor:
                 except (OSError, ValueError) as error:
                     raise SupervisorError("客户端已有不可恢复的控制租约；本次任务未执行。", uncertain=True) from error
                 if not self._quest_lease_valid(existing_lease):
-                    raise SupervisorError("控制租约缺少完整 quest 身份或属于其他编排器；本次任务未执行。", uncertain=True)
+                    raise SupervisorError(
+                        "控制租约缺少完整 quest 身份或属于其他编排器；本次任务未执行。", uncertain=True
+                    )
                 try:
                     report = self._script_status()
                 except SupervisorError as error:
@@ -661,9 +676,14 @@ class QuestSupervisor:
             targets = [objective for objective in quest.objectives if objective.kind == "item" and objective.count == 0]
             if len(quest.objectives) != 1 or len(targets) != 1 or targets[0].target_id != quest.consumable_item_id:
                 return QuestStep(None, f"{label}：消费目标不唯一，已停下。")
-            if (not quest.completion_unsupported and not quest.completion_info_numbers
-                and len(quest.objectives) == 1 and len(targets) == 1 and targets[0].target_id == quest.consumable_item_id
-                and count == 1):
+            if (
+                not quest.completion_unsupported
+                and not quest.completion_info_numbers
+                and len(quest.objectives) == 1
+                and len(targets) == 1
+                and targets[0].target_id == quest.consumable_item_id
+                and count == 1
+            ):
                 return QuestStep("use")
         status = self._objective_status(quest, state, inventory)
         if status.unsupported is not None:
@@ -688,6 +708,27 @@ class QuestSupervisor:
         if unavailable is not None:
             return QuestStep(None, f"{label}：狩猎步骤不支持（{unavailable}）。", status)
         return QuestStep("hunt", objectives=status)
+
+    def structured_list(self) -> JsonObject:
+        catalog = self._quest_data()
+        records, incomplete = self._quest_records()
+        inventory = self._inventory_counts()
+        character = self._character()
+        accepted = []
+        for quest_id, state in sorted(records.items()):
+            if state.state != "started" or catalog.is_internal_counter(quest_id):
+                continue
+            quest = catalog.get(quest_id)
+            accepted.append({"id": quest_id, "name": quest.name if quest else "原版普通任务资料缺失"})
+        available = []
+        if not incomplete:
+            for quest in catalog.entries():
+                if quest.quest_id in records or quest.start_npc is None:
+                    continue
+                eligible, _ = self._eligibility(quest, character, records, inventory)
+                if eligible is True:
+                    available.append({"id": quest.quest_id, "name": quest.name})
+        return {"accepted": accepted, "available": available, "incomplete": incomplete}
 
     def _list_message(self) -> str:
         catalog = self._quest_data()
@@ -739,9 +780,7 @@ class QuestSupervisor:
         script = report.get("script")
         terminal = {"completed", "cancelled", "failed", "rejected"}
         return script is None or (
-            isinstance(script, dict)
-            and script.get("status") in terminal
-            and script.get("control_released") is True
+            isinstance(script, dict) and script.get("status") in terminal and script.get("control_released") is True
         )
 
     @classmethod
@@ -1416,46 +1455,83 @@ class QuestSupervisor:
             raise SupervisorError("NPC 操作后实际移动未确认，未恢复自动任务。", uncertain=True)
         return observed
 
-    def _consumable_quest_state(self, quest: QuestRecord, request: QuestRequest, instance: str, generation: int) -> QuestState:
+    def _consumable_quest_state(
+        self, quest: QuestRecord, request: QuestRequest, instance: str, generation: int
+    ) -> QuestState:
         data = self._data(["inspect", "quests", str(quest.quest_id)])
         client = _dictionary(data.get("client"))
         records = data.get("quests")
-        if (data.get("instance_id") != instance or data.get("scene_generation") != generation
-            or client.get("run_id") != request.run_id or client.get("instance_id") != instance
-            or data.get("unavailable") != [] or not isinstance(records, list) or len(records) != 1
-            or not isinstance(records[0], dict) or records[0].get("quest_id") != quest.quest_id
-            or records[0].get("state") != "started"):
+        if (
+            data.get("instance_id") != instance
+            or data.get("scene_generation") != generation
+            or client.get("run_id") != request.run_id
+            or client.get("instance_id") != instance
+            or data.get("unavailable") != []
+            or not isinstance(records, list)
+            or len(records) != 1
+            or not isinstance(records[0], dict)
+            or records[0].get("quest_id") != quest.quest_id
+            or records[0].get("state") != "started"
+        ):
             raise SupervisorError("消费任务状态或身份无法确认。", uncertain=True)
         return QuestState("started", cast(str | None, records[0].get("progress")))
 
     @staticmethod
     def _consumable_count(inventory: JsonObject, item_id: int) -> int:
         items, capacities = inventory.get("items"), inventory.get("capacities")
-        if (inventory.get("native_values_valid") is not True or inventory.get("checksums_valid") is not True
-            or inventory.get("unavailable") != [] or not isinstance(items, list) or not isinstance(capacities, dict)
-            or type(capacities.get("2")) is not int or capacities["2"] <= 0):
+        if (
+            inventory.get("native_values_valid") is not True
+            or inventory.get("checksums_valid") is not True
+            or inventory.get("unavailable") != []
+            or not isinstance(items, list)
+            or not isinstance(capacities, dict)
+            or type(capacities.get("2")) is not int
+            or capacities["2"] <= 0
+        ):
             raise SupervisorError("消费栏数据不可信。", uncertain=True)
         slots: set[int] = set()
         total = 0
         for item in items:
-            if not isinstance(item, dict) or type(item.get("inventory_type")) is not int or not 1 <= item["inventory_type"] <= 5:
+            if (
+                not isinstance(item, dict)
+                or type(item.get("inventory_type")) is not int
+                or not 1 <= item["inventory_type"] <= 5
+            ):
                 raise SupervisorError("消费栏数据不可信。", uncertain=True)
             if item["inventory_type"] != 2:
                 continue
             slot, current_id, quantity = item.get("slot"), item.get("item_id"), item.get("quantity")
-            if (type(slot) is not int or not 1 <= slot <= capacities["2"] or slot in slots
-                or type(current_id) is not int or current_id <= 0 or type(quantity) is not int or quantity <= 0):
+            if (
+                type(slot) is not int
+                or not 1 <= slot <= capacities["2"]
+                or slot in slots
+                or type(current_id) is not int
+                or current_id <= 0
+                or type(quantity) is not int
+                or quantity <= 0
+            ):
                 raise SupervisorError("消费栏数据不可信。", uncertain=True)
             slots.add(slot)
             if current_id == item_id:
                 total += quantity
         return total
 
-    def _save_consumable_fence(self, path: Path, status: str, character_id: int, quest_id: int, item_id: int, request: QuestRequest) -> None:
+    def _save_consumable_fence(
+        self, path: Path, status: str, character_id: int, quest_id: int, item_id: int, request: QuestRequest
+    ) -> None:
         temporary = path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump({"status": status, "character_id": character_id, "quest_id": quest_id, "item_id": item_id,
-                       "request_id": request.request_id, "sender": request.sender}, stream)
+            json.dump(
+                {
+                    "status": status,
+                    "character_id": character_id,
+                    "quest_id": quest_id,
+                    "item_id": item_id,
+                    "request_id": request.request_id,
+                    "sender": request.sender,
+                },
+                stream,
+            )
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
@@ -1478,12 +1554,19 @@ class QuestSupervisor:
                     saved = json.loads(fence.read_text(encoding="utf-8"))
                 except (OSError, ValueError, UnicodeError) as error:
                     raise SupervisorError("消费记录不可读，已停下。", uncertain=True) from error
-                if (not isinstance(saved, dict) or saved.get("character_id") != character_id
-                    or saved.get("quest_id") != quest.quest_id or saved.get("item_id") != quest.consumable_item_id):
+                if (
+                    not isinstance(saved, dict)
+                    or saved.get("character_id") != character_id
+                    or saved.get("quest_id") != quest.quest_id
+                    or saved.get("item_id") != quest.consumable_item_id
+                ):
                     raise SupervisorError("消费记录身份不符，禁止继续任务。", uncertain=True)
                 if saved.get("status") == "rejected":
-                    if (not isinstance(saved.get("request_id"), str) or not isinstance(saved.get("sender"), str)
-                        or (saved["request_id"], saved["sender"]) == (request.request_id, request.sender)):
+                    if (
+                        not isinstance(saved.get("request_id"), str)
+                        or not isinstance(saved.get("sender"), str)
+                        or (saved["request_id"], saved["sender"]) == (request.request_id, request.sender)
+                    ):
                         raise SupervisorError("上次消费未派发，请使用新请求。")
                     retry_rejected = True
                 elif saved.get("status") != "confirmed":
@@ -1491,7 +1574,7 @@ class QuestSupervisor:
         for _ in range(8):
             plan = self._plan(quest, state)
             if plan.message is not None:
-                return plan.message
+                return QuestResult(plan.message, "success" if state.state == "completed" else "blocked")
             if plan.kind == "use":
                 item_id = quest.consumable_item_id
                 character_data = self._data(["inspect", "character"])
@@ -1502,24 +1585,46 @@ class QuestSupervisor:
                 client = _dictionary(inventory.get("client"))
                 instance, generation = inventory.get("instance_id"), inventory.get("scene_generation")
                 items = inventory.get("items")
-                if (character_data.get("native_values_valid") is not True or character_data.get("map_checksum_valid") is not True
-                    or character_data.get("character_checksum_valid") is not True or character_data.get("unavailable") != []
-                    or type(character_id) is not int or character_id <= 0 or character_id != expected_character_id or type(map_id) is not int or map_id <= 0
-                    or not isinstance(instance, str) or not instance or type(generation) is not int
-                    or client.get("run_id") != request.run_id or client.get("instance_id") != instance
-                    or character_data.get("instance_id") != instance or character_data.get("scene_generation") != generation
+                if (
+                    character_data.get("native_values_valid") is not True
+                    or character_data.get("map_checksum_valid") is not True
+                    or character_data.get("character_checksum_valid") is not True
+                    or character_data.get("unavailable") != []
+                    or type(character_id) is not int
+                    or character_id <= 0
+                    or character_id != expected_character_id
+                    or type(map_id) is not int
+                    or map_id <= 0
+                    or not isinstance(instance, str)
+                    or not instance
+                    or type(generation) is not int
+                    or client.get("run_id") != request.run_id
+                    or client.get("instance_id") != instance
+                    or character_data.get("instance_id") != instance
+                    or character_data.get("scene_generation") != generation
                     or _dictionary(character_data.get("client")).get("run_id") != request.run_id
                     or self._consumable_count(inventory, cast(int, item_id)) != 1
-                    or self._consumable_quest_state(quest, request, instance, generation).state != "started"):
+                    or self._consumable_quest_state(quest, request, instance, generation).state != "started"
+                ):
                     raise SupervisorError("消费前身份、任务或背包无法确认，已停下。", uncertain=True)
                 self.fences.mkdir(parents=True, exist_ok=True)
                 fence = self.fences / f"consumable-{character_id}-{quest.quest_id}-{item_id}.json"
                 try:
                     if retry_rejected:
-                        self._save_consumable_fence(fence, "pending", character_id, quest.quest_id, cast(int, item_id), request)
+                        self._save_consumable_fence(
+                            fence, "pending", character_id, quest.quest_id, cast(int, item_id), request
+                        )
                     else:
                         with fence.open("x", encoding="utf-8") as stream:
-                            json.dump({"status": "pending", "character_id": character_id, "quest_id": quest.quest_id, "item_id": item_id}, stream)
+                            json.dump(
+                                {
+                                    "status": "pending",
+                                    "character_id": character_id,
+                                    "quest_id": quest.quest_id,
+                                    "item_id": item_id,
+                                },
+                                stream,
+                            )
                             stream.flush()
                             os.fsync(stream.fileno())
                         directory_fd = os.open(self.fences, os.O_RDONLY | os.O_DIRECTORY)
@@ -1530,40 +1635,75 @@ class QuestSupervisor:
                 except FileExistsError as error:
                     raise SupervisorError("已有消费防重放记录，未再次派发。", uncertain=True) from error
                 config = self.root / "consumable.conf"
-                config.write_text(f"item_id={item_id}\ncharacter_id={character_id}\nmap_id={map_id}\ninstance_id={instance}\nscene_generation={generation}\n", encoding="utf-8")
+                config.write_text(
+                    f"item_id={item_id}\ncharacter_id={character_id}\nmap_id={map_id}\ninstance_id={instance}\nscene_generation={generation}\n",
+                    encoding="utf-8",
+                )
                 try:
                     report, failure = self._run_script(request, "bot/quest_consumable.lua", 10, "use")
                     script = _dictionary(report.get("script"))
-                    released_session = (isinstance(script.get("id"), str) and bool(script["id"])
-                                        and script.get("control_released") is True)
-                    if (failure in {"invalid_config", "identity_mismatch", "inventory_unknown", "inventory_quantity_not_one", "draft_rejected"}
-                        and released_session and script.get("status") == "failed" and script.get("return_reason") == failure):
-                        self._save_consumable_fence(fence, "rejected", character_id, quest.quest_id, cast(int, item_id), request)
-                        return f"{label}：消费未派发，已停下（{failure}）。"
+                    released_session = (
+                        isinstance(script.get("id"), str)
+                        and bool(script["id"])
+                        and script.get("control_released") is True
+                    )
+                    if (
+                        failure
+                        in {
+                            "invalid_config",
+                            "identity_mismatch",
+                            "inventory_unknown",
+                            "inventory_quantity_not_one",
+                            "draft_rejected",
+                        }
+                        and released_session
+                        and script.get("status") == "failed"
+                        and script.get("return_reason") == failure
+                    ):
+                        self._save_consumable_fence(
+                            fence, "rejected", character_id, quest.quest_id, cast(int, item_id), request
+                        )
+                        return QuestResult(f"{label}：消费未派发，已停下（{failure}）。", "blocked")
                     after = self._data(["inspect", "inventory"])
                     after_client = _dictionary(after.get("client"))
                     after_items = after.get("items")
-                    if (failure is not None or not released_session or script.get("status") != "completed"
+                    if (
+                        failure is not None
+                        or not released_session
+                        or script.get("status") != "completed"
                         or script.get("return_reason") != "dispatched"
-                        or after.get("instance_id") != instance or after.get("scene_generation") != generation
-                        or after_client.get("run_id") != request.run_id or after_client.get("instance_id") != instance
-                        or self._consumable_count(after, cast(int, item_id)) != 0):
+                        or after.get("instance_id") != instance
+                        or after.get("scene_generation") != generation
+                        or after_client.get("run_id") != request.run_id
+                        or after_client.get("instance_id") != instance
+                        or self._consumable_count(after, cast(int, item_id)) != 0
+                    ):
                         raise SupervisorError("消费结果无法确认，未重放。", uncertain=True)
                     final_character = self._data(["inspect", "character"])
                     final_client = _dictionary(final_character.get("client"))
-                    if (final_character.get("native_values_valid") is not True or final_character.get("map_checksum_valid") is not True
-                        or final_character.get("character_checksum_valid") is not True or final_character.get("unavailable") != []
+                    if (
+                        final_character.get("native_values_valid") is not True
+                        or final_character.get("map_checksum_valid") is not True
+                        or final_character.get("character_checksum_valid") is not True
+                        or final_character.get("unavailable") != []
                         or _dictionary(final_character.get("character")).get("id") != character_id
-                        or final_character.get("map_id") != map_id or final_character.get("instance_id") != instance
+                        or final_character.get("map_id") != map_id
+                        or final_character.get("instance_id") != instance
                         or final_character.get("scene_generation") != generation
-                        or final_client.get("run_id") != request.run_id or final_client.get("instance_id") != instance):
+                        or final_client.get("run_id") != request.run_id
+                        or final_client.get("instance_id") != instance
+                    ):
                         raise SupervisorError("消费后角色身份无法确认。", uncertain=True)
                     state = self._consumable_quest_state(quest, request, instance, generation)
                     if state.state != "started":
                         raise SupervisorError("消费后任务状态无法确认。", uncertain=True)
-                    self._save_consumable_fence(fence, "confirmed", character_id, quest.quest_id, cast(int, item_id), request)
+                    self._save_consumable_fence(
+                        fence, "confirmed", character_id, quest.quest_id, cast(int, item_id), request
+                    )
                 except SupervisorError as error:
-                    raise SupervisorError("消费结果未知，未重放。", uncertain=True, retain_lease=error.retain_lease) from error
+                    raise SupervisorError(
+                        "消费结果未知，未重放。", uncertain=True, retain_lease=error.retain_lease
+                    ) from error
                 except (OSError, ValueError, TypeError) as error:
                     raise SupervisorError("消费结果未知，未重放。", uncertain=True) from error
                 continue
@@ -1571,7 +1711,7 @@ class QuestSupervisor:
                 state = self._interaction(request, quest, cast(str, plan.kind))
                 continue
             if plan.kind != "hunt" or plan.objectives is None:
-                return f"{label}：当前步骤无法规划，已停下。"
+                return QuestResult(f"{label}：当前步骤无法规划，已停下。", "blocked")
 
             objectives = plan.objectives
             mob_ids = set(objectives.missing_mobs)
@@ -1587,7 +1727,7 @@ class QuestSupervisor:
             )
             target_map = self._select_map(ordered_maps, quest.referenced_maps)
             if target_map is None:
-                return f"{label}：狩猎步骤不支持（无法定位可达的目标怪物地图）。"
+                return QuestResult(f"{label}：狩猎步骤不支持（无法定位可达的目标怪物地图）。", "blocked")
             self._write_fence(request, "processing", step="hunt:stop")
             self._ensure_lua_released(request, "hunt:stop")
             self._navigate(request, target_map, "hunt:navigate")
@@ -1620,12 +1760,12 @@ class QuestSupervisor:
                 state = observed
                 continue
             if failure is not None and failure.startswith("combat_action_"):
-                return f"{label}：狩猎步骤不支持（{failure}）。"
+                return QuestResult(f"{label}：狩猎步骤不支持（{failure}）。", "blocked")
             if observed.state == "started":
                 suffix = f"，狩猎已停下（{failure}）" if failure else "，狩猎已停下"
-                return f"{label}：进行中；{observed_objectives.summary}{suffix}{safety_note}。"
-            return f"{label}：狩猎后状态未知，已停下。"
-        return f"{label}：连续步骤超过安全上限，已停下。"
+                return QuestResult(f"{label}：进行中；{observed_objectives.summary}{suffix}{safety_note}。", "blocked")
+            return QuestResult(f"{label}：狩猎后状态未知，已停下。", "unknown")
+        return QuestResult(f"{label}：连续步骤超过安全上限，已停下。", "blocked")
 
     @staticmethod
     def _request_error(request: QuestRequest) -> str | None:
@@ -1645,14 +1785,16 @@ class QuestSupervisor:
     def process(self, request: QuestRequest) -> str:
         invalid = self._request_error(request)
         if invalid is not None:
-            return invalid
+            return QuestResult(invalid, "blocked")
         previous = self._read_fence(request)
         if previous is not None:
             if previous.get("selector") != request.selector:
-                return "同一请求 ID 的任务参数不同，已拒绝。"
+                return QuestResult("同一请求 ID 的任务参数不同，已拒绝。", "blocked")
             if previous.get("status") == "completed" and isinstance(previous.get("message"), str):
-                return cast(str, previous["message"])
-            return "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
+                return QuestResult(cast(str, previous["message"]), "unknown")
+            return QuestResult(
+                "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。", "unknown"
+            )
         if not request.selector:
             return self._list_message()
         first_job_direction = direction_from_selector(request.selector)
@@ -1661,15 +1803,19 @@ class QuestSupervisor:
                 if first_job_direction not in FIRST_JOB_PLANS:
                     raise SupervisorError("未知的一转方向，未执行。")
                 with self._workflow_control(request, recover_stale=False):
+                    if self.identity_check is not None:
+                        self.identity_check()
                     message = self._run_first_job(request, first_job_direction)
             else:
                 quest = self._resolve(request.selector)
                 state = self._inspect_quest(quest)
                 plan = self._plan(quest, state)
                 if plan.message is not None:
-                    message = plan.message
+                    message = QuestResult(plan.message, "blocked")
                 else:
                     with self._workflow_control(request):
+                        if self.identity_check is not None:
+                            self.identity_check()
                         observation = self._data(["inspect", "character"])
                         character = observation.get("character")
                         hp = character.get("hp") if isinstance(character, dict) else None
@@ -1694,13 +1840,13 @@ class QuestSupervisor:
                                 )
                         message = self._run_quest(request, quest, self._inspect_quest(quest))
         except OSError:
-            return "任务状态文件读写失败，结果未知，已停下；请人工核查。"
+            return QuestResult("任务状态文件读写失败，结果未知，已停下；请人工核查。", "unknown")
         except SupervisorError as error:
             if error.uncertain:
                 self._write_fence(request, "unknown", step="unknown", message=error.message)
             else:
                 self._write_fence(request, "completed", step="stopped", message=error.message)
-            return error.message
+            return QuestResult(error.message, "unknown" if error.uncertain else "blocked")
         self._write_fence(request, "completed", step="reply", message=message)
         return message
 

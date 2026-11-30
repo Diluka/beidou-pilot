@@ -465,6 +465,20 @@ class QuestSupervisorContract(unittest.TestCase):
             resolve.assert_not_called()
             supervisor.close()
 
+    def test_first_job_checks_run_identity_after_acquiring_workflow_control(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job", "cli", "first-job:warrior")
+            checked: list[str] = []
+            supervisor.identity_check = lambda: checked.append("checked")
+            with (
+                patch.object(supervisor, "_workflow_control", return_value=nullcontext()),
+                patch.object(supervisor, "_run_first_job", return_value="冒险家一转完成：warrior，job=100。"),
+            ):
+                self.assertEqual("冒险家一转完成：warrior，job=100。", supervisor.process(request))
+            self.assertEqual(["checked"], checked)
+            supervisor.close()
+
     def test_first_job_uses_dedicated_mailbox_not_native_chat_reply_slots(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
