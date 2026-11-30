@@ -1479,7 +1479,13 @@ function main(c)
     local ok,r=p.revive(); assert(ok and r=='already_requested')
     assert(p.status().input_action=='revive' and p.status().dispatched and p.status().effect=='unknown')
   elseif c.tick.index==3 then
-    assert(p.revive())
+    local ok,r=p.revive(); assert(not ok and r=='already_alive')
+  elseif c.tick.index==4 then
+    local ok,r=p.revive(); assert(not ok and r=='input_busy')
+  elseif c.tick.index==5 then
+    local ok,r=p.revive(); assert(ok and r==nil)
+  elseif c.tick.index==6 then
+    local ok,r=p.revive(); assert(ok and r=='already_requested')
     return 'done'
   end
 end
@@ -1490,10 +1496,19 @@ end
     Step(native, runtime);
     Check(native.delivered.size() == 1 && native.delivered.front().kind == ActionKind::Revive && !native.actionActive,
           "revive dispatch is a one-shot request, not a held animation");
+    native.state.character.values[6] = 100;
+    native.state.dead = Fact::False;
+    Step(native, runtime);
+    native.state.character.values[6] = 0;
+    native.state.dead = Fact::True;
+    Step(native, runtime);
+    Step(native, runtime);
     Step(native, runtime);
     Drain(native, runtime, "revive", "completed");
-    Check(native.requests.size() == 1 && native.delivered.size() == 1,
-          "repeated calls and stop must not replay revive within one tick session");
+    Check(std::count_if(native.delivered.begin(), native.delivered.end(),
+                        [](const auto& action) { return action.kind == ActionKind::Revive; })
+              == 2,
+          "two distinct deaths in one session must each dispatch once");
 
     NativeBoundary alive;
     TickRuntime aliveRuntime(alive);

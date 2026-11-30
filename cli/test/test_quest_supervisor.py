@@ -145,6 +145,8 @@ class FakeCli:
         self.map_id = map_id
         self.job = job
         self.level = level
+        self.hp = 100
+        self.revive_error = None
         self.hunt_failure = hunt_failure
         self.safe_failure = safe_failure
         self.dialog_open_after_advance = dialog_open_after_advance
@@ -186,8 +188,15 @@ class FakeCli:
             return response("inspect", {"items": [], "equipped": [], "native_values_valid": True, "checksums_valid": True, "unavailable": [], "capacities": {"2": 24}})
         if arguments == ["inspect", "character"]:
             return response(
-                "inspect", {"map_id": self.map_id, "character": {"id": 7, "job": self.job, "level": self.level}}
+                "inspect", {"map_id": self.map_id, "native_values_valid": True,
+                            "character": {"id": 7, "job": self.job, "level": self.level, "hp": self.hp}}
             )
+        if arguments == ["revive"]:
+            assert self.script is None or self.script["control_released"] is True
+            if self.revive_error:
+                return {"ok": False, "error": {"code": "revive_dialog_unavailable", "message": self.revive_error}}
+            self.hp = 50
+            return response("revive", {"status": "revived"})
         if arguments == ["inspect", "skills"]:
             return response(
                 "inspect",
@@ -874,7 +883,7 @@ class QuestSupervisorContract(unittest.TestCase):
                             "client": {"instance_id": "instance", "run_id": "test-run"}}
                 def runner(arguments, timeout):
                     if arguments == ["inspect", "character"]:
-                        return response("inspect", {**identity, "map_id": 123, "character": {"id": 7}, "native_values_valid": True, "map_checksum_valid": True, "character_checksum_valid": True, "unavailable": []})
+                        return response("inspect", {**identity, "map_id": 123, "character": {"id": 7, "hp": 100}, "native_values_valid": True, "map_checksum_valid": True, "character_checksum_valid": True, "unavailable": []})
                     if arguments == ["inspect", "quests", "2132"]:
                         return response("inspect", {**identity, "unavailable": [], "quests": [{"quest_id": 2132, "state": "started", "progress": None}]})
                     if arguments == ["inspect", "inventory"]:
@@ -934,10 +943,44 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake = FakeCli(running_script=True, progress="003")
+            fake.hp = 0
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("list-1", "玩家", ""))
         self.assertEqual("已接任务：2132 新手法师的第一次修炼（进行中；绿水灵 3/8）", message)
         self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], fake.calls)
+
+    def test_actionable_task_revives_before_workflow_or_reports_failure(self) -> None:
+        for error in (None, "未识别复活确认窗口"):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as temporary:
+                fake = FakeCli(running_script=True, progress="003")
+                fake.hp = 0
+                fake.revive_error = error
+                supervisor = self.make_supervisor(Path(temporary), fake)
+                request = quest_supervisor.QuestRequest("dead-task", "玩家", "2132")
+                message = supervisor.process(request)
+                self.assertEqual(1, fake.calls.count(["revive"]))
+                self.assertLess(fake.calls.index(["script", "cancel", "--session", "a" * 32]),
+                                fake.calls.index(["revive"]))
+                hunt_starts = [index for index, args in enumerate(fake.calls) if args[:3] == ["script", "start", "bot/quest_hunt.lua"]]
+                if error is None:
+                    self.assertEqual(50, fake.hp)
+                    self.assertTrue(hunt_starts)
+                    self.assertLess(fake.calls.index(["revive"]), hunt_starts[0])
+                else:
+                    self.assertIn(error, message)
+                    self.assertFalse(hunt_starts)
+                    self.assertEqual(message, supervisor.process(request))
+                    self.assertEqual(1, fake.calls.count(["revive"]))
+
+    def test_task_rejects_unknown_hp_without_reviving_or_running(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeCli(running_script=True)
+            fake.hp = None
+            supervisor = self.make_supervisor(Path(temporary), fake)
+            message = supervisor.process(quest_supervisor.QuestRequest("unknown-hp", "玩家", "2132"))
+            self.assertIn("角色 HP 无法确认", message)
+            self.assertNotIn(["revive"], fake.calls)
+            self.assertFalse(any(args[:1] == ["script"] for args in fake.calls))
 
     def test_empty_selector_lists_only_static_eligible_or_started_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

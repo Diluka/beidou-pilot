@@ -30,6 +30,24 @@ nodes:
         file: bot/main.lua
         value: main
         description: 常驻优先级、命令抢占和 idle 模式接线。
+  - id: companion-bot.revive-on-demand
+    kind: scenario
+    name: 收到动作指令后按需复活
+    summary: 死亡时结束旧动作并放键；仅在新的合法指令需要角色存活时尝试复活，确认恢复后执行该指令。
+    aliases: [死亡待命, 按需复活]
+    anchors:
+      - kind: symbol
+        file: bot/main.lua
+        value: main
+        description: 常驻指令的死亡门禁、放键及恢复后派发。
+      - kind: symbol
+        file: bot/lib/recovery.lua
+        value: M.step
+        description: 等待原版确认框，区分失败与已派发未确认，并核对同角色恢复。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor.process
+        description: 任务列表只读，实际任务在现有控制租约内恢复角色再重新观察。
   - id: companion-bot.refuge
     kind: operation
     name: 选择当前模型下的避险点
@@ -73,7 +91,29 @@ relations:
   - {from: companion-bot.idle-defense, type: invokes, to: field-play.primitive, summary: 避险移动与攻击通过共享 player 动作槽提交。}
   - {from: companion-bot.refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 候选只能表达当前近似模型下的避险。}
   - {from: companion-bot.defensive-combat, type: constrained_by, to: field-play.effect, summary: 攻击受理不等于命中或击杀，目标消失等效果另行观察。}
+  - {from: companion-bot.revive-on-demand, type: part_of, to: companion-bot, summary: 死亡待命和恢复后的指令派发由伴游机器人负责。}
+  - {from: companion-bot.revive-on-demand, type: invokes, to: character-care.revive, summary: 复用原版确认与效果核对，不因新指令绕过复活门禁。}
 flows:
+  - id: companion-bot.revive-on-demand.flow
+    name: 从死亡待命到按需恢复
+    summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。
+    scenario: companion-bot.revive-on-demand
+    startsAt: stop
+    steps:
+      - {id: stop, kind: action, name: 停止旧动作并放键, summary: 进入死亡待命，不自动恢复死亡前的活动。}
+      - {id: command, kind: decision, name: 新指令是否需要角色存活, summary: 查状态、查任务列表和停止不触发复活。}
+      - {id: wait, kind: outcome, name: 保持死亡待命, summary: 继续发布状态；收到新的动作指令后可继续判断。}
+      - {id: revive, kind: action, name: 尝试一次普通复活, summary: 仅操作已识别的原版确认框。, concept: character-care.revive}
+      - {id: confirm, kind: decision, name: 是否确认同角色已恢复, summary: 确认前不派发依赖存活的指令；已点击但结果未知不重放。}
+      - {id: run, kind: outcome, name: 派发等待中的动作指令, summary: 使用恢复后的现场状态开始执行。}
+      - {id: failed, kind: outcome, name: 明确结束未执行的指令, summary: 返回原因；取消或失败的指令不在人工复活后补跑。}
+    transitions:
+      - {from: stop, to: command}
+      - {from: command, to: wait, when: 尚无动作指令，或本次不需要角色存活}
+      - {from: command, to: revive, when: 合法的新指令必须在存活时执行}
+      - {from: revive, to: confirm}
+      - {from: confirm, to: run, when: 同一角色已确认恢复且指令未取消}
+      - {from: confirm, to: failed, when: 取消或期限内无法确认恢复}
   - id: companion-bot.idle-defense.flow
     name: 空闲时避险与有限反击
     summary: 持续执行已有避险边，到点复核；失去锚点后从新落点重规划，无路线时才原地反击，其他情况放键等待。

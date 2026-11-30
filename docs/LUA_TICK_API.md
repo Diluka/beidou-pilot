@@ -239,7 +239,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.jump()`、`player.attack()`、`player.pickup()` | 分别保持跳跃、普攻、拾取；普攻和技能互斥 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，分别保持技能、用药意图。物品须在已知消费栏中有正槽和已知正数量。有界使用时提交一次、下一 tick 用 `player.use_item(nil)` 撤下，按背包与游戏效果核对。满血/满蓝也可能重复消耗；结果未决不重放 |
 | `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
-| `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
+| `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交普通复活意图。同一会话对尚未清除的复活意图重复调用返回 `true,"already_requested"`；原生已调用确认按钮后，同一运行实例的后续会话也不重复点击。明确未点击的拒绝可按原因重试；仅观察到角色 HP 为正后，新的死亡才可再次提交。派发不代表已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
@@ -260,6 +260,8 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
 技能诊断沿用上述同一份快照，不提供逐次施放事件历史：设置 `player.skill(id)` 的 `true` 仅表示草稿受理；`reason="native_skill_pending"` 表示原生技能请求尚在等待消费，`native_skill_rejected` 表示原生调用返回拒绝，`native_skill_admitted` 表示原生调用返回准入。拒绝的具体原因未知，不能由 `busy`、资源变化或任务计数猜测。当前 GUI tick 技能调用没有启用 helper 的方向门控；原生 pending 可在同一宿主更新内被消费，未出现 `native_skill_pending` 不代表没有等待，也不保证跨 tick 可见。保持同一意图时，先拒绝后准入是可能的；状态仅为最近反馈，Lua 档位和 CLI 采样可能错过中间状态，不能据此重建每次尝试。技能的 `dispatched=true` 可表示原生返回已知，拒绝时也可能为 true，不等于准入；`effect="unknown"` 不证明命中或未命中。
+
+复活返回 `true` 只表示草稿受理；事务槽准入失败或派发前拒绝以归属本脚本的 `effect="rejected"` 表示明确未点击，可依原因短时重试。`dispatched=true` 只表示调用确认按钮，未观察同一角色新鲜 HP>0 前不能再次点击；`revive_already_dispatched` 表示该确认仍缺失。消费反馈前必须核对 `feedback_session_id`，不能把旧的 `dispatched` 当作本次复活成功。
 
 回调内槽的 `input_*` 可以是刚写的草稿，原生反馈可能来自此前提交。使用 `session_id` 与 `feedback_session_id` 核对归属，并核对所需物品或技能 ID；仍不能从快照重建逐次尝试。脚本外的 `script status` 读取同一共享投影。
 
