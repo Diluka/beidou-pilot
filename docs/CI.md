@@ -4,7 +4,7 @@
 
 | 检查名称 | 执行内容 |
 | --- | --- |
-| `Python offline tests` | Ubuntu 24.04、Python 3.14，运行现有 CLI 离线合同测试 |
+| `Python offline tests` | Ubuntu 24.04、Python 3.14，运行 CLI 离线合同、开发服入口和 Bot Lua 回归测试 |
 | `Web console` | Ubuntu 24.04、Node 24 与 pnpm 11.29.0，运行 Web 单测、ESLint、TypeScript、Next.js production build，并构建控制台镜像 |
 | `GUI image build` | Ubuntu 24.04，使用 `docker/gui/Dockerfile` 和占位桥工件构建包含 CLI、Lua 与 GUI 运行环境的镜像 |
 
@@ -25,6 +25,8 @@ git submodule update --init --recursive
 ```bash
 make -C shared/img build/libbeidou-img.so
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest discover -s cli/test -t cli -v
+python3 docker/dev-server/test_cli.py
+bash bot/test/run.sh
 ```
 
 解析库是本地构建产物，新的 worktree 不会继承其他检出的产物；缺少它时，依赖地图、物品等静态资料的测试会返回 `img_parser_unavailable`；按该错误区分环境问题与逻辑回归。

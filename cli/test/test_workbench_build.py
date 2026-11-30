@@ -53,6 +53,43 @@ else:
 """
 
 
+GITHUB = """
+import json
+import os
+from pathlib import Path
+import sys
+
+path = Path(os.environ['BUILD_GITHUB_STATE'])
+state = json.loads(path.read_text())
+args = sys.argv[1:]
+if Path(sys.argv[0]).name == 'sleep':
+    state['sleeps'].append(int(args[0]))
+    path.write_text(json.dumps(state))
+    sys.exit(0)
+state['calls'].append(args)
+if args[:2] == ['run', 'list']:
+    response = state['queries'].pop(0) if len(state['queries']) > 1 else state['queries'][0]
+    path.write_text(json.dumps(state))
+    if response is None:
+        print('GitHub HTTP 401 fixture', file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(response))
+elif args[:2] == ['run', 'download']:
+    directory = Path(args[args.index('--dir') + 1])
+    with (directory / 'manifest.json').open('x') as manifest:
+        json.dump(state['manifest'], manifest)
+    if state['download_failures']:
+        state['download_failures'] -= 1
+        path.write_text(json.dumps(state))
+        print('artifact download interrupted', file=sys.stderr)
+        sys.exit(1)
+    path.write_text(json.dumps(state))
+    (directory / 'ijl15.dll').write_bytes(b'bridge DLL fixture')
+else:
+    sys.exit(99)
+"""
+
+
 class WorkbenchFixture(unittest.TestCase):
     def setUp(self) -> None:
         source = Path(__file__).resolve().parents[2]
@@ -85,7 +122,7 @@ class WorkbenchFixture(unittest.TestCase):
         self.revision = self.git("rev-parse", "HEAD")
         self.default_bridge = self.directory / "default-bridge"
         self.default_bridge.mkdir()
-        (self.default_bridge / "manifest.json").write_text(json.dumps({"source": {"commit_sha": self.revision}}))
+        (self.default_bridge / "manifest.json").write_text(json.dumps(self.bridge_manifest(self.revision, b"bridge fixture")))
         (self.default_bridge / "ijl15.dll").write_bytes(b"bridge fixture")
         self.private_root = self.repository / "private/workbenches"
         self.config = self.private_root / "config"
@@ -113,8 +150,88 @@ class WorkbenchFixture(unittest.TestCase):
     def invoke(self, *args):
         return self.command(self.role, *args)
 
+    def bridge_manifest(self, revision: str, dll: bytes):
+        return {
+            "schema_version": 1,
+            "source": {"commit_sha": revision, "tree_sha": self.git("rev-parse", f"{revision}^{{tree}}")},
+            "artifact": {"file": "ijl15.dll", "machine": "I386", "sha256": hashlib.sha256(dll).hexdigest()},
+        }
+
+    def github(self, queries, download_failures=0) -> Path:
+        state = self.directory / "github.json"
+        state.write_text(json.dumps({
+            "queries": queries, "calls": [], "sleeps": [], "download_failures": download_failures,
+            "manifest": self.bridge_manifest(self.revision, b"bridge DLL fixture"),
+        }))
+        self.environment.pop("GH_TOKEN_FILE", None)
+        self.environment["BUILD_GITHUB_STATE"] = str(state)
+        for executable in ("gh", "sleep"):
+            path = self.directory / "bin" / executable
+            path.write_text(f"#!{sys.executable}\n" + GITHUB)
+            path.chmod(0o700)
+        return state
+
 
 class WorkbenchBuildContract(WorkbenchFixture):
+    def test_default_waits_for_exact_revision_and_recovers_a_failed_download(self) -> None:
+        run = {"databaseId": 123, "url": "https://github.com/example/repo/actions/runs/123"}
+        gh = self.github([[], [dict(run, status="in_progress", conclusion="")],
+                          [dict(run, status="completed", conclusion="success")]], download_failures=1)
+        bridge_cache = self.repository / "tmp/client-images/bridges" / self.revision
+        bridge_cache.mkdir(parents=True)
+        (bridge_cache / "manifest.json").write_text("{}")  # An incomplete cache must not block recovery.
+
+        result = self.invoke("build", "--ref", self.revision)
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        report = json.loads(result.stdout)["data"]
+        self.assertEqual(self.revision, report["source_revision"])
+        self.assertEqual("created", report["preparation"]["client_image"]["outcome"])
+        self.assertEqual(("ci", 123, "downloaded"), tuple(
+            report["preparation"]["bridge"][key] for key in ("source", "ci_run_id", "outcome")))
+        self.assertIn("等待 GitHub 登记", result.stderr)
+        self.assertIn("等待 Windows 桥 CI", result.stderr)
+        self.assertIn("自动重试", result.stderr)
+        self.assertIn(run["url"], result.stderr)
+        state = json.loads(gh.read_text())
+        self.assertEqual([10, 10, 5], state["sleeps"])
+        self.assertEqual(["list", "list", "list", "download", "download"], [call[1] for call in state["calls"]])
+        for call in state["calls"][:3]:
+            self.assertEqual(self.revision, call[call.index("--commit") + 1])
+        for call in state["calls"][3:]:
+            self.assertEqual("123", call[2])
+        self.assertEqual(b"bridge DLL fixture", (bridge_cache / "ijl15.dll").read_bytes())
+
+    def test_exhausted_download_does_not_publish_a_partial_cache(self) -> None:
+        run = {"databaseId": 123, "url": "https://github.com/example/repo/actions/runs/123",
+               "status": "completed", "conclusion": "success"}
+        gh = self.github([[run]], download_failures=3)
+        result = self.invoke("build", "--ref", self.revision)
+        self.assertEqual(2, result.returncode, result.stderr + result.stdout)
+        self.assertEqual("bridge_download_failed", json.loads(result.stdout)["error"]["code"])
+        self.assertEqual([], list((self.repository / "tmp/client-images/bridges").iterdir()))
+        state = json.loads(gh.read_text())
+        self.assertEqual([5, 5], state["sleeps"])
+        self.assertEqual(["list", "download", "download", "download"], [call[1] for call in state["calls"]])
+
+    def test_default_reports_why_ci_cannot_supply_the_bridge(self) -> None:
+        run = {"databaseId": 123, "url": "https://github.com/example/repo/actions/runs/123"}
+        for response, error, waits in (
+            ([dict(run, status="completed", conclusion="failure")], "bridge_ci_failed", 0),
+            ([dict(run, status="queued", conclusion="")], "bridge_ci_timeout", 29),
+            ([], "bridge_ci_not_found", 29),
+            (None, "bridge_ci_query_failed", 0),
+        ):
+            with self.subTest(error=error):
+                gh = self.github([response])
+                result = self.invoke("build", "--ref", self.revision)
+                self.assertEqual(2, result.returncode, result.stderr + result.stdout)
+                report = json.loads(result.stdout)["error"]
+                self.assertEqual(("bridge", error), (report["stage"], report["code"]))
+                state = json.loads(gh.read_text())
+                self.assertEqual([10] * waits, state["sleeps"])
+                self.assertTrue(all(call[1] == "list" for call in state["calls"]))
+                self.assertNotIn("build", [call[0] for call in json.loads(self.state_path.read_text())["calls"]])
+
     def build(self, settings: dict[str, str | bool]):
         settings = {"bridge_artifact": str(self.default_bridge), **settings}
         (self.workbench / "workbench.json").write_text(json.dumps(settings))
@@ -160,7 +277,9 @@ class WorkbenchBuildContract(WorkbenchFixture):
         (self.repository / "shared/lua-runtime/TickRuntime.cpp").write_text("native version two\n")
         self.git("add", "shared/lua-runtime/TickRuntime.cpp")
         self.git("commit", "-m", "change native compilation input")
-        changed, report = self.build({"ref": self.git("rev-parse", "HEAD")})
+        changed_revision = self.git("rev-parse", "HEAD")
+        (self.default_bridge / "manifest.json").write_text(json.dumps(self.bridge_manifest(changed_revision, b"bridge fixture")))
+        changed, report = self.build({"ref": changed_revision})
         self.assertEqual(0, changed.returncode, changed.stderr)
         self.assertFalse(report["data"]["current_instance"]["native_inputs_match"])
 
@@ -218,11 +337,9 @@ class WorkbenchBuildContract(WorkbenchFixture):
         bridge = self.directory / "bridge"
         bridge.mkdir()
         dll = b"bridge fixture"
-        manifest = {"source": {"commit_sha": self.revision, "tree_sha": self.git("rev-parse", "HEAD^{tree}")},
-                    "target": {"executable_sha256": "client-fingerprint"},
-                    "artifact": {"sha256": hashlib.sha256(dll).hexdigest()}, "dependencies": {"lua": {"version": "5.4.9"}}}
+        manifest = self.bridge_manifest(self.revision, dll)
         (bridge / "manifest.json").write_text(json.dumps(manifest))
-        (bridge / "ijl15.dll").write_bytes(dll + b" modified")
+        (bridge / "ijl15.dll").write_bytes(dll)
         settings = {"ref": self.revision, "bridge_artifact": str(bridge)}
         result, report = self.build(settings)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -237,11 +354,7 @@ class WorkbenchBuildContract(WorkbenchFixture):
         bridge = self.repository / "tmp/client-images/bridges" / self.revision
         bridge.mkdir(parents=True)
         dll = b"bridge DLL fixture"
-        manifest = {
-            "schema_version": 1,
-            "source": {"commit_sha": self.revision, "tree_sha": self.git("rev-parse", "HEAD^{tree}")},
-            "artifact": {"file": "ijl15.dll", "machine": "I386", "sha256": hashlib.sha256(dll).hexdigest()},
-        }
+        manifest = self.bridge_manifest(self.revision, dll)
         (bridge / "manifest.json").write_text(json.dumps(manifest))
         (bridge / "ijl15.dll").write_bytes(dll)
         (self.repository / "README.md").write_text("non-native update\n")
@@ -252,10 +365,6 @@ class WorkbenchBuildContract(WorkbenchFixture):
         gh.write_text("#!/bin/sh\nprintf '%s\\n' 'queried GitHub Actions' >&2\n")
         gh.chmod(0o700)
         self.environment.pop("GH_TOKEN_FILE", None)
-
-        normal = self.invoke("build", "--ref", target)
-        self.assertEqual("bridge_build_required", json.loads(normal.stdout)["error"]["code"])
-        self.assertIn("queried GitHub Actions", normal.stderr)
 
         skipped = self.invoke("build", "--ref", target, "--skip-ci")
         self.assertEqual(0, skipped.returncode, skipped.stderr)
@@ -278,9 +387,12 @@ class WorkbenchBuildContract(WorkbenchFixture):
 
         (bridge / "ijl15.dll").write_bytes(b"tampered bridge")
         (self.workbench / "workbench.json").write_text(json.dumps({"bridge_artifact": str(bridge)}))
-        tampered = self.invoke("build", "--ref", self.revision, "--skip-ci")
-        self.assertEqual(2, tampered.returncode, tampered.stderr)
-        self.assertEqual("bridge_artifact_mismatch", json.loads(tampered.stdout)["error"]["code"])
+        for options in ([], ["--skip-ci"]):
+            with self.subTest(options=options):
+                tampered = self.invoke("build", "--ref", self.revision, *options)
+                self.assertEqual(2, tampered.returncode, tampered.stderr)
+                self.assertEqual("bridge_artifact_mismatch", json.loads(tampered.stdout)["error"]["code"])
+                self.assertNotIn("queried GitHub Actions", tampered.stderr)
         calls = json.loads(self.state_path.read_text())["calls"]
         self.assertEqual(2, sum(call[0] == "build" for call in calls))
         self.assertFalse({"start", "stop", "rm", "exec"} & {call[0] for call in calls})

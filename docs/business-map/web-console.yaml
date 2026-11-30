@@ -132,7 +132,8 @@ flows:
       - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 启动和重启需要镜像；退出与其他操作不需要。}
       - {id: reuse, kind: decision, name: 是否直接复用本工作台的镜像, summary: 取消重新构建且现用或上次使用的镜像仍存在时，直接复用，不比较所选版本。}
       - {id: bridge-mode, kind: decision, name: 已有目标镜像或选择不等待 CI 吗, summary: 按所选提交查找镜像；缺少镜像时按本次选择取得 Windows 桥。}
-      - {id: default-bridge, kind: decision, name: 默认方式能取得桥工件吗, summary: 优先使用指定工件或本地缓存；缺少工件时查询目标提交成功的 Windows 桥 CI。}
+      - {id: default-bridge, kind: decision, name: 默认方式有可用的桥工件吗, summary: 校验指定工件或目标提交缓存；指定工件不匹配时明确拒绝。}
+      - {id: wait-bridge, kind: decision, name: 目标提交的 Windows 桥已就绪吗, summary: 缺桥时自动显示进度并限时等待 CI；成功后下载并校验工件，下载失败可有限重试。}
       - {id: local-bridge, kind: decision, name: 本地有兼容的桥工件吗, summary: 核对 DLL 摘要和原生构建输入；不查询 GitHub Actions。}
       - {id: assemble, kind: decision, name: 目标镜像构建成功了吗, summary: Docker 构建按部署的代理配置联网；准备失败时保留旧实例。, concept: web-console.build-proxy}
       - {id: launch, kind: action, name: 启动目标版本, summary: 镜像准备成功后才启动；重启在启动前正常关闭旧实例。}
@@ -149,8 +150,11 @@ flows:
       - {from: bridge-mode, to: launch, when: 复用目标提交的已有镜像}
       - {from: bridge-mode, to: default-bridge, when: 没有镜像且沿用默认方式}
       - {from: bridge-mode, to: local-bridge, when: 没有镜像且选择不等待 CI}
-      - {from: default-bridge, to: assemble, when: 取得桥工件}
-      - {from: default-bridge, to: poll, when: 工件未就绪或获取失败}
+      - {from: default-bridge, to: assemble, when: 已有桥工件}
+      - {from: default-bridge, to: wait-bridge, when: 未指定外部工件且没有有效的目标缓存}
+      - {from: default-bridge, to: poll, when: 指定工件缺失或不匹配，报告原因}
+      - {from: wait-bridge, to: assemble, when: 工件下载并校验通过}
+      - {from: wait-bridge, to: poll, when: CI 失败、等待超时或工件获取失败，报告具体原因}
       - {from: local-bridge, to: assemble, when: 找到并验证兼容工件}
       - {from: local-bridge, to: poll, when: 缺少兼容工件并报告失败}
       - {from: assemble, to: launch, when: 构建成功}
