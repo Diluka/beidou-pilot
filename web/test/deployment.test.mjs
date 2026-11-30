@@ -5,6 +5,9 @@ import test from "node:test";
 const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
 const compose = await readFile(new URL("../compose.yaml", import.meta.url), "utf8");
 const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+const remoteConsole = await readFile(new URL("../app/remote-console.tsx", import.meta.url), "utf8");
+const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.meta.url), "utf8");
+const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
@@ -15,6 +18,14 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
 
 test("Web Compose 默认只发布到宿主回环地址", () => {
   assert.match(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT:-3000\}:3000/);
+});
+
+test("远程控制默认内嵌并可迁移到保持连接的独立窗口", () => {
+  assert.match(remoteConsole, /window\.open\("", `beidou-remote-\$\{environment\}-\$\{name\}`/);
+  assert.match(remoteConsole, /pendingPopup\.current = popup;[\s\S]*disconnect\(\)/);
+  assert.match(remoteConsole, /popup\.location\.replace\(`\$\{popupUrl\}\?handoff=1`\)/);
+  assert.match(remoteWindow, /<RemoteConsole[\s\S]*autoConnect detached/);
+  assert.match(remotePage, /parseRole\(environment, name\)/);
 });
 
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {

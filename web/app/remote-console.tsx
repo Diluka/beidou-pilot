@@ -1,20 +1,24 @@
 "use client";
 
 import type RFB from "@novnc/novnc";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface RemoteConsoleProps {
   environment: "live" | "dev";
   name: string;
   running: boolean;
   busy: boolean;
+  autoConnect?: boolean;
+  detached?: boolean;
 }
 
 type ConnectionState = "idle" | "connecting" | "connected" | "disconnecting" | "error";
 
-export default function RemoteConsole({ environment, name, running, busy }: RemoteConsoleProps) {
+export default function RemoteConsole({ environment, name, running, busy, autoConnect = false, detached = false }: RemoteConsoleProps) {
   const screen = useRef<HTMLDivElement>(null);
   const client = useRef<RFB | null>(null);
+  const pendingPopup = useRef<Window | null>(null);
+  const autoConnectStarted = useRef(false);
   const [connection, setConnection] = useState<ConnectionState>("idle");
   const [error, setError] = useState("");
 
@@ -26,7 +30,17 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
     remote.disconnect();
   }
 
-  async function connect() {
+  const popupUrl = `/remote/${environment}/${encodeURIComponent(name)}`;
+
+  const completePopupHandoff = useCallback(() => {
+    const popup = pendingPopup.current;
+    pendingPopup.current = null;
+    if (!popup || popup.closed) return;
+    popup.location.replace(`${popupUrl}?handoff=1`);
+    popup.focus();
+  }, [popupUrl]);
+
+  const connect = useCallback(async () => {
     if (!screen.current || !running || client.current || (connection !== "idle" && connection !== "error")) return;
     setConnection("connecting");
     setError("");
@@ -61,6 +75,7 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
         client.current = null;
         setConnection(clean ? "idle" : "error");
         if (!clean) setError("远程连接已中断。请确认客户端已用当前版本重建，且没有其他输入命令占用工作台。");
+        completePopupHandoff();
       });
       remote.addEventListener("securityfailure", () => {
         if (client.current === remote) setError("远程画面安全协商失败。");
@@ -70,7 +85,31 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
       setConnection("error");
       setError(connectError instanceof Error ? connectError.message : "远程控制连接失败。");
     }
+  }, [completePopupHandoff, connection, environment, name, running]);
+
+  function openDetached() {
+    const popup = window.open("", `beidou-remote-${environment}-${name}`, "popup=yes,width=1280,height=800,resizable=yes,scrollbars=no");
+    if (!popup) {
+      setError("浏览器阻止了远程控制弹窗，请允许本站打开弹窗。");
+      return;
+    }
+    if (!client.current) {
+      popup.location.replace(popupUrl);
+      popup.focus();
+      return;
+    }
+
+    popup.document.title = `${environment}/${name} · 正在迁移远程控制`;
+    popup.document.body.textContent = "正在把远程控制迁移到独立窗口…";
+    pendingPopup.current = popup;
+    disconnect();
   }
+
+  useEffect(() => {
+    if (!autoConnect || !running || autoConnectStarted.current) return;
+    autoConnectStarted.current = true;
+    void connect();
+  }, [autoConnect, connect, running]);
 
   useEffect(() => {
     const blur = () => client.current?.blur();
@@ -78,6 +117,7 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
       blur();
       client.current?.disconnect();
       client.current = null;
+      completePopupHandoff();
     };
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted && !client.current) {
@@ -94,7 +134,7 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
       window.removeEventListener("pageshow", restore);
       release();
     };
-  }, [environment, name]);
+  }, [completePopupHandoff, environment, name]);
 
   const status = connection === "connected" ? "已接管" : connection === "connecting" ? "连接中" : connection === "disconnecting" ? "断开中" : connection === "error" ? "连接异常" : "未连接";
 
@@ -106,6 +146,7 @@ export default function RemoteConsole({ environment, name, running, busy }: Remo
           <span>{connection === "connected" ? "点击画面后可直接使用键盘和鼠标。" : "同一工作台一次只允许一个浏览器接管。"}</span>
         </div>
         <div className="remote-actions">
+          {!detached && <button className="ghost" disabled={!running || busy} onClick={openDetached}>弹出</button>}
           {connection === "connected" ? (
             <>
               <button className="ghost" onClick={() => client.current?.sendCtrlAltDel()}>Ctrl+Alt+Del</button>
