@@ -189,7 +189,7 @@ nodes:
   - id: script-execution.quest-handoff
     kind: scenario
     name: 明确任务的外部控制权交接
-    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器为整个明确任务持有实例级控制租约，再观察状态、精确取消活动 Lua 并确认所有终态、control_released 与无持键，随后按阶段有界运行 travel、NPC 接近、已验证 GUI 接取或交付、专用 quest hunt 和可选安全停点；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
+    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划可执行步骤，仅在需要副作用时持有实例级控制租约。编排器精确取消活动 Lua 并确认所有终态、control_released 与无持键，再按阶段有界运行 travel、NPC 接近、通用 GUI 接取或交付、怪物狩猎和物品拾取；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
       - kind: symbol
@@ -206,14 +206,14 @@ nodes:
         description: 取消活动脚本并确认终态、所属输入释放和无持键后才允许外部动作。
       - kind: file
         value: bot/quest_hunt.lua
-        description: 在控制权交接后只用职业技能执行一个已开始任务的白名单击杀目标。
+        description: 在控制权交接后以 melee、ranged 或已学职业技能攻击当前步骤的精确怪物目标，并按配置观察物品数量。
       - kind: file
         value: bot/quest_approach.lua
         description: 在接取或交付前绑定目标地图与 NPC 模板，有界接近唯一现场对象并在交互范围内放键。
       - kind: symbol
         file: cli/beidou_pilot/dialogs.py
         value: talk
-        description: 只在聚焦任务对话确实打开时接受 Hans 模板或已验证的任务列表代理页面。
+        description: 绑定当前选择的精确 NPC；聚焦任务对话确实打开时接受通用任务列表代理页面。
   - id: script-execution.quest-slot
     kind: interface
     name: 任务固定槽与防重放记录
@@ -358,30 +358,32 @@ flows:
       - {from: confirmed, to: unconfirmed, when: 身份或新鲜采样不足以确认}
   - id: script-execution.quest-handoff.flow
     name: "从 #任务 意图到有界任务回复"
-    summary: 固定槽只提交绑定当前运行的有时限意图；编排器取得实例控制租约后按客户端任务状态恢复，释放现有 Lua 控制，并按接取、狩猎或交付阶段执行已验证动作；任何未知结果写 fence 并停止。
+    summary: 固定槽只提交绑定当前运行的有时限意图；编排器从原版任务资料解析任意精确 ID 或名称，以客户端任务状态和背包事实规划接取、狩猎、收集或交付步骤，只有当前具体步骤缺少能力时报告不支持；任何未知结果写 fence 并停止。
     scenario: script-execution.quest-handoff
     startsAt: receive
     steps:
       - {id: receive, kind: action, name: 领取任务固定槽, summary: 将 request 原子改名为 processing，解析 UTF-8 sender、selector、request id、created_ms 和 run_id。, concept: script-execution.quest-slot}
       - {id: freshness, kind: decision, name: 请求是否属于当前运行且未过期, summary: 只接受当前 run_id 且五分钟内的请求。}
       - {id: stale, kind: action, name: 拒绝旧运行或过期请求, summary: 不读取或改变客户端控制状态，提示玩家重新发送。}
-      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 列出当前可接或已接的已覆盖任务；非空只接受 ID 或精确名称。}
-      - {id: lease, kind: action, name: 建立实例控制租约, summary: 同时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
+      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 以客户端 started 记录和可完整核验的原版接取条件列出当前任务；非空只接受任意真实任务 ID 或精确名称。}
+      - {id: resolve, kind: decision, name: 是否唯一解析真实任务资料, summary: 从只读原版 Quest IMG 读取名称、接取和交付 NPC、前置条件、怪物与物品目标；任务不存在或名称重复时不进入执行。}
+      - {id: inspect, kind: action, name: 读取可信任务和背包状态, summary: 客户端权威观察 started、completed、记录缺失或 unknown；保留原始进度，并以任务目标结构解析可确认的击杀计数和物品数量。, concept: game-observation.quest-state}
+      - {id: plan, kind: decision, name: 规划当前具体步骤, summary: 已完成或状态未知直接回复；未接任务核对原版资格后规划接取；已接任务按未完成目标规划狩猎或收集，全部满足后规划交付。}
+      - {id: capability, kind: decision, name: 当前步骤能力是否可用, summary: 只依据目标位置、可观察进度、当前攻击配置和对话结构判断本步骤；任务 ID、职业和技能均不使用代码白名单。}
+      - {id: terminal, kind: action, name: 形成直接、阻断或不支持回复, summary: 已完成、状态未知、原版任务条件不满足、当前具体步骤不支持或已确认失败时不发送副作用。}
+      - {id: lease, kind: action, name: 建立实例控制租约, summary: 仅在已有可执行步骤时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
       - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
-      - {id: inspect, kind: action, name: 读取可信任务状态, summary: 观察 started、completed 或记录缺失；进度只接受内容包已核验的十进制格式。, concept: game-observation.quest-state}
-      - {id: state-path, kind: decision, name: 当前进入接取、狩猎还是交付, summary: 已完成或状态未知直接回复；记录缺失走接取，进度不足走狩猎，达到目标数走交付。}
-      - {id: terminal, kind: action, name: 形成直接或保守回复, summary: 已完成、状态未知、静态条件不符或已确认失败时不再发送控制动作。}
       - {id: stop, kind: action, name: 取消活动 Lua, summary: 按精确 script.id 取消并重新查询脚本状态。, concept: script-execution.cancel}
       - {id: released, kind: decision, name: 是否确认控制释放, summary: 只有终态、control_released=true 且无持键才允许继续。}
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
-      - {id: navigate, kind: action, name: 导航到当前阶段目标地图, summary: 狩猎去内容包目标地图；接取和交付先按普通门户回到魔法密林，再用已核验 jobin00 脚本门进入 Hans 室内地图；入口树冠仅在脚本门与两侧平台几何全匹配时补入实测上跳，移动超时停键确认接地后封锁失败边重规划；复核实际地图，精确命中接取后单页引导时只关闭该页并重规划一次。}
+      - {id: navigate, kind: action, name: 导航到当前步骤目标地图, summary: 优先使用当前场景；否则从任务中的地图引用或原版地图生命索引选择可达 NPC/怪物地图，再按普通世界路线和已验证地图级特殊入口移动并复核实际地图。}
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
-      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定地图、Hans 模板、场景代次与唯一对象，有界进入 100 像素范围并放键。}
+      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定任务资料给出的 NPC 模板、实际地图、场景代次与唯一对象，有界进入 100 像素范围并放键。}
       - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}
-      - {id: interact, kind: action, name: 执行已验证接取或交付, summary: 打开 Hans 对话；任务列表代理只接受聚焦页面 9010000；接取精确选择任务名，交付精确选择带可完成后缀的真实选项，并只接受已核验直接接取确认，随后确认状态、关闭窗口并验证真实位移。}
-      - {id: hunt, kind: action, name: 运行专用任务狩猎, summary: 写 quest.conf 后只对白名单目标使用职业技能；低补给另行尝试安全停点。}
-      - {id: reobserve, kind: action, name: 重新观察任务记录, summary: 不以脚本完成或 GUI 派发替代接取、目标进度与最终完成状态。}
-      - {id: next-state, kind: decision, name: 后置任务状态决定下一阶段, summary: 已接取继续狩猎，达到目标数继续交付，已完成写回复；部分进度或已确认失败保守停下。}
+      - {id: interact, kind: action, name: 执行通用接取或交付, summary: 打开目标 NPC 对话；聚焦任务列表代理接受通用 9010000；精确选择任务名称或带可完成后缀的真实选项，只有拒绝选项可由原版 Say 数据唯一排除时才选择确认，随后以任务状态、窗口关闭和真实位移确认结果。}
+      - {id: hunt, kind: action, name: 运行任务目标狩猎和拾取, summary: 将实际未完成的怪物和物品目标写入 quest.conf，使用角色当前已配置且可确认的 melee、ranged 或已学技能攻击并拾取；低补给另行尝试安全停点。}
+      - {id: reobserve, kind: action, name: 重新观察任务与背包, summary: 不以脚本完成或 GUI 派发替代接取、击杀进度、物品数量与最终完成状态。}
+      - {id: next-state, kind: decision, name: 后置事实决定下一步骤, summary: 状态前进后重新规划下一支持步骤；已完成写回复，部分进度、已确认失败或新遇到的不支持步骤保守停下。}
       - {id: reply, kind: outcome, name: 写异步私聊回复, summary: 将确认状态或保守停止原因写入 reply，原生桥按 CP936 边界分段发送。}
     transitions:
       - {from: receive, to: freshness}
@@ -389,20 +391,25 @@ flows:
       - {from: stale, to: reply}
       - {from: freshness, to: list-or-select, when: 当前运行且未过期}
       - {from: list-or-select, to: reply, when: 无参数列表}
-      - {from: list-or-select, to: lease, when: ID 或精确名称已覆盖}
+      - {from: list-or-select, to: resolve, when: 给出 ID 或精确名称}
+      - {from: resolve, to: reply, when: 任务不存在或名称歧义}
+      - {from: resolve, to: inspect, when: 唯一真实任务已解析}
+      - {from: inspect, to: plan}
+      - {from: plan, to: terminal, when: 无需动作、任务条件阻断或事实未知}
+      - {from: plan, to: capability, when: 已生成当前步骤}
+      - {from: capability, to: terminal, when: 当前具体步骤不支持}
+      - {from: capability, to: lease, when: 当前步骤可执行}
+      - {from: terminal, to: reply}
       - {from: lease, to: lease-result}
       - {from: lease-result, to: reply, when: 已有其他控制者}
-      - {from: lease-result, to: inspect, when: owner token 已建立}
-      - {from: inspect, to: state-path}
-      - {from: state-path, to: terminal, when: 无需或不允许自动动作}
-      - {from: terminal, to: reply}
-      - {from: state-path, to: stop, when: 需要接取、狩猎或交付}
+      - {from: lease-result, to: stop, when: owner token 已建立}
       - {from: stop, to: released}
       - {from: released, to: fence, when: 终态或输入释放无法确认}
       - {from: released, to: navigate, when: 控制权已确认交接}
       - {from: navigate, to: navigation-result}
       - {from: navigation-result, to: approach, when: 实际到达接取或交付地图}
-      - {from: navigation-result, to: hunt, when: 实际到达狩猎地图}
+      - {from: navigation-result, to: hunt, when: 实际到达狩猎或收集地图}
+      - {from: navigation-result, to: terminal, when: 无可达目标且失败已确认}
       - {from: navigation-result, to: fence, when: 导航结果未知}
       - {from: approach, to: approach-result}
       - {from: approach-result, to: interact, when: 唯一 NPC 距离与放键已确认}
@@ -411,6 +418,6 @@ flows:
       - {from: interact, to: reobserve}
       - {from: hunt, to: reobserve}
       - {from: reobserve, to: next-state}
-      - {from: next-state, to: stop, when: 已接取需狩猎或已达到目标数需交付}
-      - {from: next-state, to: reply, when: 已完成或已确认部分进度}
+      - {from: next-state, to: plan, when: 任务或背包事实已确认前进}
+      - {from: next-state, to: reply, when: 已完成、已确认部分进度或已确认失败}
       - {from: next-state, to: fence, when: 后置状态无法确认}

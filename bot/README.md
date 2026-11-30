@@ -57,17 +57,19 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 `quest_hunt.lua` 是外部 `#任务` 编排器在完成控制权交接后运行的专用脚本，不是 `main.lua` 的新模式。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
 
 ```ini
-quest_id=2132
+quest_id=2137
 mob_ids=210100
-count=8
+count=1
+item_targets=4000003:3
 seconds=240
+external_state=1
 heal_item=2000000
 ```
 
-- 只处理客户端已观察为 `started` 且进度是十进制数字的任务；记录缺失、已完成、空进度或未知格式全部停下，不把记录缺失解释成未接或可接。
-- `mob_ids` 可写逗号分隔的精确模板 ID；选怪只接受白名单目标，达到 `count` 后以 `objective_complete` 结束，不继续击杀。
-- 必须在 `/work/bot/config.conf` 配置 `attack_mode=skill` 和正数 `attack_skill_id`；脚本不使用普攻兜底，不加载 `lib.resident`，因此不自动分配 AP/SP。
-- 复用 `lib.combat`、`lib.loot`、`lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；低 HP/MP 且没有配置补给、技能 MP 不足或地形不可用会返回具体原因并释放输入。外部编排器在低补给原因后另行运行有界 `safe_spot.lua`，并报告安全停点是否确认。
+- 独立运行时只处理客户端已观察为 `started` 且进度是十进制数字的任务；记录缺失、已完成、空进度或未知格式全部停下。`external_state=1` 表示任务进度由外部编排器持续核验，Lua 不自行解释多目标编码。
+- `mob_ids` 可写逗号分隔的精确模板 ID；选怪只接受这些目标。`item_targets` 使用 `item_id:count` 逗号列表，背包数量全部达标后以 `item_objectives_complete` 结束。`count` 保留给独立单目标进度；外部状态模式通常写 `1`。
+- `/work/bot/config.conf` 的 `attack_mode` 可为 `melee`、`ranged` 或 `skill`；仅 `skill` 要求正数 `attack_skill_id`。原生 `player.attack()` 或 `player.skill()` 拒绝会作为 `combat_action_*` 返回，不会伪装成普通目标重试。脚本不加载 `lib.resident`，因此不自动分配 AP/SP。
+- 复用 `lib.combat`、`lib.loot`、`lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；技能模式低 MP、低 HP 且没有配置补给或地形不可用会返回具体原因并释放输入，近战和远程普攻不会因无 MP 停止。外部编排器在低补给原因后另行运行有界 `safe_spot.lua`，并报告安全停点是否确认。
 - NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
 
 ## Idle 野外防御

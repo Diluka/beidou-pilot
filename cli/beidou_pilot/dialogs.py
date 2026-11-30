@@ -9,7 +9,7 @@ from .snapshot import BUTTONS, collect
 from .catalog import Catalog
 
 
-DIALOG_NPC_PROXIES = frozenset({(1032001, 9010000)})
+TASK_DIALOG_PROXY = 9010000
 
 
 def choose(values: list[JsonObject], selector: str, field: str = "text") -> JsonObject:
@@ -150,8 +150,11 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
         shop = backend.read("shop")
         if shop.get("open") and shop.get("npc_id") == npc["template_id"]:
             return {"status": "shop_opened", "npc": npc, "shop": shop}
-        proxy = (npc["template_id"], d["npc_id"])
-        if proxy in DIALOG_NPC_PROXIES and d.get("dialog_open") is True and d.get("focused_talk_dialog_open") is True:
+        if (
+            d.get("npc_id") == TASK_DIALOG_PROXY
+            and d.get("dialog_open") is True
+            and d.get("focused_talk_dialog_open") is True
+        ):
             return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True}
         raise ClientError("talk_not_confirmed", "未确认目标NPC对话，已停止点击。", {"npc": npc, "dialog": d})
     return {"status": "opened", "npc": npc, "dialog": d}
