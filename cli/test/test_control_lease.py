@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import control
-from beidou_pilot.control_lease import TOKEN_ENV
+from beidou_pilot.control_lease import TOKEN_ENV, atomic_write_text, hold_workflow_lock
 from beidou_pilot.errors import ClientError
 
 
@@ -34,6 +34,32 @@ class ControlLeaseContract(unittest.TestCase):
             with patch.dict("os.environ", {TOKEN_ENV: "owner"}):
                 with control(backend, "talk"):
                     pass
+
+    def test_atomic_writer_fsyncs_file_and_directory_without_fixed_temp_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "state/fence.json"
+            real_fsync = __import__("os").fsync
+            synced: list[int] = []
+
+            def record(fd: int) -> None:
+                synced.append(fd)
+                real_fsync(fd)
+
+            with patch("beidou_pilot.control_lease.os.fsync", side_effect=record):
+                atomic_write_text(path, '{"status":"completed"}\n')
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"status":"completed"}\n')
+            self.assertGreaterEqual(len(synced), 2)
+            self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
+    def test_long_workflows_are_serialized_across_supervisors(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            lock = Path(temporary) / "state/maple-workflow.lock"
+            with hold_workflow_lock(lock):
+                with self.assertRaisesRegex(ClientError, "另一个长期编排"):
+                    with hold_workflow_lock(lock):
+                        self.fail("a second supervisor must not enter the active workflow")
+            with hold_workflow_lock(lock):
+                pass
 
     def test_bridge_control_requires_active_workflow_token(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

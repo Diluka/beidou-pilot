@@ -213,7 +213,7 @@ class BridgeContract(unittest.TestCase):
     def test_cli_rejects_missing_or_removed_script_inputs(self) -> None:
         cases = (
             ("script", "run"),
-            ("script", "start"),
+            ("script", "start", ""),
             ("script", "run", str(self.path), "--code", "function main(context) end"),
             ("script", "run", str(self.path), "--library", "travel"),
             ("script", "status", str(self.path)),

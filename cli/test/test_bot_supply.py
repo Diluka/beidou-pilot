@@ -1,6 +1,7 @@
 """bot_supply 补给/卖垃圾/装备建议的离线合同。"""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -2135,6 +2136,137 @@ class BotSupplyContract(unittest.TestCase):
                         "dev/test", "cycle-3", 1011000, [1452001], 2000, 3000, True
                     )
         bought.assert_called_once()
+
+    def test_timed_out_pending_hunt_stays_expired_and_retains_unknown_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bot/queue/done").mkdir(parents=True)
+            (root / "bot/queue/rejected").mkdir()
+            with (
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply.time, "time_ns", return_value=1_700_000_000_000_000_000),
+                patch.object(bot_supply.time, "monotonic", side_effect=[0.0, 4.0]),
+            ):
+                with self.assertRaises(bot_supply.CycleError) as raised:
+                    bot_supply.send_local_bot_command("container", "hunt", ttl_seconds=2)
+            self.assertTrue(raised.exception.retain_lease)
+            pending = (root / "bot/queue/slot1.cmd").read_text(encoding="utf-8")
+            self.assertIn("ttl=2\n", pending)
+            self.assertIn("仍在待领取槽", str(raised.exception))
+
+    def test_timeout_observation_never_moves_a_foreign_reused_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = root / "bot/queue"
+            (queue / "done").mkdir(parents=True)
+            (queue / "rejected").mkdir()
+            original_command_id = bot_supply._command_id
+            swapped = False
+
+            def observe_then_reuse(path: Path) -> str | None:
+                nonlocal swapped
+                observed = original_command_id(path)
+                if path.name == "slot1.cmd" and not swapped:
+                    swapped = True
+                    path.unlink()
+                    path.write_text(
+                        "id=foreign-command\nkind=status\nttl=30\nsource=test\ncreated_ms=1\n",
+                        encoding="utf-8",
+                    )
+                return observed
+
+            with (
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply.time, "time_ns", return_value=1_700_000_000_000_000_003),
+                patch.object(bot_supply.time, "monotonic", side_effect=[0.0, 4.0]),
+                patch.object(bot_supply, "_command_id", side_effect=observe_then_reuse),
+            ):
+                with self.assertRaises(bot_supply.CycleError) as raised:
+                    bot_supply.send_local_bot_command("container", "hunt", ttl_seconds=2)
+            self.assertTrue(raised.exception.retain_lease)
+            self.assertEqual(original_command_id(queue / "slot1.cmd"), "foreign-command")
+            self.assertEqual(list(queue.glob("*.cancelled")), [])
+
+    def test_timed_out_claimed_hunt_keeps_unknown_lease_and_short_ttl(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = root / "bot/queue"
+            (queue / "done").mkdir(parents=True)
+            (queue / "rejected").mkdir()
+
+            def claim(_seconds: float) -> None:
+                (queue / "slot1.cmd").rename(queue / "slot1.processing")
+
+            with (
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply.time, "time_ns", return_value=1_700_000_000_000_000_001),
+                patch.object(bot_supply.time, "monotonic", side_effect=[0.0, 1.0, 4.0]),
+                patch.object(bot_supply.time, "sleep", side_effect=claim),
+            ):
+                with self.assertRaises(bot_supply.CycleError) as raised:
+                    bot_supply.send_local_bot_command("container", "hunt", ttl_seconds=2)
+            self.assertTrue(raised.exception.retain_lease)
+            processing = (queue / "slot1.processing").read_text(encoding="utf-8")
+            self.assertIn("ttl=2\n", processing)
+            self.assertNotIn("保持停手", str(raised.exception))
+            self.assertTrue(bot_supply._retain_resume_lease(raised.exception, cancelled=True))
+
+    def test_done_hunt_receipt_returns_exact_command_identity_for_state_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = root / "bot/queue"
+            (queue / "done").mkdir(parents=True)
+            (queue / "rejected").mkdir()
+
+            def complete(_seconds: float) -> None:
+                command = queue / "slot1.cmd"
+                command_id = next(
+                    line.removeprefix("id=")
+                    for line in command.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("id=")
+                )
+                command.unlink()
+                (queue / "done" / command_id).write_text("ok\n", encoding="utf-8")
+
+            with (
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply.time, "time_ns", return_value=1_700_000_000_000_000_002),
+                patch.object(bot_supply.time, "monotonic", side_effect=[0.0, 1.0, 4.0]),
+                patch.object(bot_supply.time, "sleep", side_effect=complete),
+            ):
+                command = bot_supply.send_local_bot_command("container", "hunt", ttl_seconds=2)
+            self.assertEqual(command.slot, 1)
+            self.assertEqual(command.command_id, "supply_1700000000000000002_" + str(os.getpid()))
+
+    def test_local_resume_cancel_requires_target_and_global_release(self) -> None:
+        released = {
+            "script": {"id": "new-session", "status": "cancelled", "control_released": True},
+            "scripts": [
+                {"id": "new-session", "status": "cancelled", "control_released": True},
+                {"id": "other", "status": "failed", "control_released": False},
+            ],
+            "held_keys": [],
+        }
+        with patch.object(bot_supply, "cli_json", side_effect=[{}, released]):
+            self.assertFalse(bot_supply._cancel_local_session("container", "new-session"))
+        released["scripts"][1]["control_released"] = True
+        released["scripts"][1]["status"] = "rejected"
+        with patch.object(bot_supply, "cli_json", side_effect=[{}, released]):
+            self.assertTrue(bot_supply._cancel_local_session("container", "new-session"))
+
+    def test_container_resume_sequence_confirms_session_and_cancels_on_post_start_failure(self) -> None:
+        source = Path(bot_supply.__file__).read_text(encoding="utf-8")
+        start = source.index('cli_json(workbench_name, "script", "start", "bot", "--continuous")')
+        hunt = source.index('send_local_bot_command(workbench_name, "hunt", ttl_seconds=2)', start)
+        confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
+        cancel = source.index("_cancel_local_session(workbench_name, started_session)", confirm)
+        self.assertLess(start, hunt)
+        self.assertLess(hunt, confirm)
+        self.assertLess(confirm, cancel)
+        error = bot_supply.CycleError("cancel unknown", retain_lease=True)
+        self.assertTrue(error.retain_lease)
+        error = bot_supply.CycleError("cancelled", retain_lease=False)
+        self.assertFalse(error.retain_lease)
 
 
 if __name__ == "__main__":

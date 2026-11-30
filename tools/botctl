@@ -19,6 +19,7 @@ COMMON_GIT = Path(
     ).strip()
 )
 ROOT = COMMON_GIT.parent
+STATE_MAX_AGE_MS = 5_000
 
 
 def read_response(text):
@@ -44,10 +45,73 @@ def get_scripts(data):
     return scripts
 
 
+def bot_readiness(data, state_path, now_ms):
+    queue = state_path.parent / "queue"
+    if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
+        return False, "mailbox_missing", False
+    instance_id, run_id = data.get("instance_id"), data.get("run_id")
+    if not isinstance(instance_id, str) or not instance_id or not isinstance(run_id, str) or not run_id:
+        return False, "native_identity_missing", False
+    try:
+        scripts = get_scripts(data)
+    except ValueError:
+        return False, "native_scripts_invalid", False
+    bot_roots = ("/work/scripts/bot", "Z:/work/scripts/bot")
+    running_bots = [
+        candidate
+        for candidate in scripts
+        if candidate.get("status") == "running"
+        and candidate.get("error") is None
+        and isinstance(candidate.get("module_root"), str)
+        and candidate["module_root"].replace("\\", "/").rstrip("/") in bot_roots
+    ]
+    native_bot_running = len(running_bots) == 1
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False, "state_not_published", native_bot_running
+    except OSError:
+        return False, "state_unavailable", False
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False, "state_invalid", False
+    if not isinstance(state, dict):
+        return False, "state_invalid", False
+    session_id = state.get("session_id")
+    if not isinstance(session_id, str):
+        return False, "session_mismatch", native_bot_running
+    ts_ms = state.get("ts_ms")
+    if type(ts_ms) is not int or not 0 <= now_ms - ts_ms <= STATE_MAX_AGE_MS:
+        return False, "state_stale", native_bot_running
+    mode = state.get("mode")
+    if not isinstance(mode, str):
+        return False, "state_invalid", False
+    matching = [candidate for candidate in scripts if candidate.get("id") == session_id]
+    if not matching:
+        return False, "session_mismatch", native_bot_running
+    if len(matching) != 1:
+        return False, "native_script_ambiguous", False
+    script = matching[0]
+    module_root = script.get("module_root")
+    if not isinstance(module_root, str) or module_root.replace("\\", "/").rstrip("/") not in bot_roots:
+        return False, "module_root_mismatch", False
+    if script.get("status") != "running":
+        if native_bot_running:
+            return False, "session_mismatch", True
+        reason = script.get("reason") or script.get("error")
+        reason = reason if isinstance(reason, str) and reason else "script_not_running"
+        return False, reason, False
+    error = script.get("error")
+    if error is not None:
+        return False, error if isinstance(error, str) and error else "script_error", False
+    if mode == "recover":
+        return False, "bot_recovering", True
+    return True, None, False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Manage a bot using workbench script lifecycle")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("install", "start", "status", "stop", "logs"):
+    for command in ("install", "start", "status", "ready", "stop", "logs"):
         item = sub.add_parser(command)
         item.add_argument("name")
         if command == "logs":
@@ -70,6 +134,21 @@ def main(argv=None):
     ):
         parser.error("NAME 必须是 live/NAME 或 dev/NAME")
     role = ROOT / "private/workbenches" / args.name
+    workbench = ROOT / "workbenches/workbench"
+
+    def call(*params):
+        return subprocess.run([str(workbench), args.name, "script", *params], text=True, capture_output=True)
+
+    def readiness():
+        result = call("status")
+        if result.returncode:
+            return False, "workbench_status_failed", False
+        try:
+            data = read_response(result.stdout)
+        except ValueError:
+            return False, "workbench_status_invalid", False
+        return bot_readiness(data, role / "bot/state.json", time.time_ns() // 1_000_000)
+
     if args.command == "plan":
         if args.hunt_map < 0:
             parser.error("--hunt-map 必须是非负地图号")
@@ -129,10 +208,26 @@ def main(argv=None):
         for status in ("ready", "pending", "done", "unknown"):
             (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
         return 0
+    if args.command == "ready":
+        ready, reason, _ = readiness()
+        print(json.dumps({"ready": ready, "reason": reason}, ensure_ascii=False))
+        return 0
     if args.command == "send":
         queue = role / "bot/queue"
         if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
             print("邮箱目录不存在，请先 install", file=sys.stderr)
+            return 1
+        ready, reason, retryable = readiness()
+        if not ready and retryable:
+            ready_deadline = time.monotonic() + 1.5
+            while not ready and retryable:
+                remaining = ready_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.1, remaining))
+                ready, reason, retryable = readiness()
+        if not ready:
+            print(f"机器人未就绪（{reason}），命令未发布", file=sys.stderr)
             return 1
         created_ms = time.time_ns() // 1_000_000
         command_id = f"{created_ms}_{secrets.token_hex(8)}"
@@ -177,13 +272,8 @@ def main(argv=None):
             return subprocess.run(["tail", "-n", str(args.lines), str(path)]).returncode
         print(f"事件日志不存在：{path}", file=sys.stderr)
         return 1
-    workbench = ROOT / "workbenches/workbench"
-
-    def call(*params):
-        return subprocess.run([str(workbench), args.name, "script", *params], text=True, capture_output=True)
-
     if args.command == "start":
-        result = call("start", "bot", "--continuous")
+        result = call("start")
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)
         return result.returncode

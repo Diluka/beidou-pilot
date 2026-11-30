@@ -189,7 +189,7 @@ local function main(context)
                     io_module.event(context, "mode", {from = previous_mode, mode = bot.mode, reason = command.kind})
                 end
                 if command.kind == "status" then memory.force_publish = true end
-                if command.kind == "supply" and command._ok then bot.supply_requested = true end
+                if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
                 if not command._skip_receipt then
                     memory.pending_receipts = memory.pending_receipts or {}
                     memory.pending_receipts[#memory.pending_receipts + 1] = command
@@ -405,7 +405,7 @@ local function main(context)
         local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
             and world.inventory or nil
         local low = supply.check(memory.bot_root or "/work/bot", items)
-        if low then
+        if low.status == "low" or low.status == "error" then
             abort_sweep()
             metric_call("observe", context, {ready = false})
             metric_call("target", nil)
@@ -504,6 +504,31 @@ local function main(context)
         return
     end
     mark("supply")
+    if bot.supply_requested then
+        local request_id = bot.supply_requested
+        bot.supply_requested, bot.supply_inflight = nil, request_id
+        local inventory = context.game.inventory
+        local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
+            and world.inventory or nil
+        local low = supply.check(memory.bot_root or "/work/bot", items)
+        if low.status == "low" then
+            low.session_id, low.request_id, low.map_id = context.tick.script_id, request_id, world.map_id
+            io_module.event(context, "supply/low", low)
+            memory.supply_retreat = {reason = "command", request_id = request_id}
+            memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+            io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
+                request_id = request_id, session_id = context.tick.script_id})
+        elseif low.status == "full" then
+            io_module.event(context, "supply/command", {result = "already_full", request_id = request_id,
+                session_id = context.tick.script_id})
+            bot.supply_inflight = nil
+        else
+            io_module.event(context, "supply/command", {result = "error", reason = low.reason,
+                request_id = request_id, session_id = context.tick.script_id})
+            bot.supply_inflight = nil
+        end
+        memory.force_publish = true
+    end
     local supply_blocked
     if bot.mode == "idle" and not memory.supply_retreat and not memory.travel and not memory.travel_suspended
         and world.ready and world.map_id then
@@ -521,7 +546,7 @@ local function main(context)
             local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
                 and world.inventory or nil
             local supply_guard = supply.check(memory.bot_root or "/work/bot", items)
-            if supply_guard then
+            if supply_guard.status == "low" or supply_guard.status == "error" then
                 context.game.player.stop()
                 local reason = supply_guard.reason
                 local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
@@ -567,22 +592,6 @@ local function main(context)
         return
     end
 
-    if bot.supply_requested then
-        bot.supply_requested = nil
-        local inventory = context.game.inventory
-        local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
-            and world.inventory or nil
-        local low = supply.check(memory.bot_root or "/work/bot", items)
-        if low then
-            memory.supply_retreat = {reason = "command"}
-            memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
-            io_module.event(context, "supply/command", {result = "retreat", reason = low.reason})
-        else
-            io_module.event(context, "supply/command", {result = "already_full"})
-        end
-        memory.force_publish = true
-    end
-
     if memory.supply_retreat then
         local retreat = memory.supply_retreat
         local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
@@ -604,7 +613,9 @@ local function main(context)
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             context.game.player.stop()
             io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = destination,
-                reason = retreat.reason, result = "arrived", session_id = context.tick.script_id})
+                reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
+                request_id = retreat.request_id})
+            bot.supply_inflight = nil
             memory.force_publish = true
             publish(world)
             return "done"
@@ -651,7 +662,8 @@ local function main(context)
                 else
                     memory.travel = travel.new(legs, goal)
                     io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = safe_map,
-                        reason = retreat.reason, result = "started"})
+                        reason = retreat.reason, result = "started", session_id = context.tick.script_id,
+                        request_id = retreat.request_id})
                 end
             end
             if memory.travel then
@@ -665,7 +677,9 @@ local function main(context)
             if retreat.failed then
                 bot.last_error = "supply_retreat_" .. retreat.failed
                 io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = destination,
-                    reason = retreat.failed, result = "failed"})
+                    reason = retreat.failed, result = "failed", session_id = context.tick.script_id,
+                    request_id = retreat.request_id})
+                bot.supply_inflight = nil
             end
         end
         if retreat.failed then context.game.player.stop() end

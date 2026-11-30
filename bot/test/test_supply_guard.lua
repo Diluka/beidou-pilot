@@ -13,7 +13,7 @@ io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events+1] = {kind=kind,data=data}; return true end
 supply.check = function(_, inventory)
     checks = checks + 1
-    if inventory == nil then return {reason="inventory_unavailable"} end
+    if inventory == nil then return {status="error",reason="inventory_unavailable"} end
     return check_result
 end
 sustain.step = function() sustains = sustains + 1; return false end
@@ -31,26 +31,26 @@ local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={mode
             stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
 ctx.state.bot.player=ctx.game.player
 local file=assert(old_open("bot/main.lua")); local tick=assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
-check_result={reason="low",items={{kind="red",item_id=2000000,quantity=2,threshold=5}}}
+check_result={status="low",reason="low",items={{kind="red",item_id=2000000,quantity=2,threshold=5}}}
 tick(ctx)
 assert(not ctx.state.travel and stops > 0 and ctx.state.bot.mode == "idle")
 assert(events[#events-1].kind == "supply/low" and events[#events-1].data.travel_blocked == "supply_low")
 assert(events[#events].kind == "travel/wait" and events[#events].data.reason == "supply_low")
 local count=#events; ctx.tick.time=1; tick(ctx); assert(#events == count, "events must be rate limited")
 ctx.tick.time=11; tick(ctx); assert(#events == count+2)
-check_result={reason="invalid_config"}; ctx.tick.time=12; tick(ctx)
+check_result={status="error",reason="invalid_config"}; ctx.tick.time=12; tick(ctx)
 assert(events[#events].kind == "supply/error" and not ctx.state.travel)
 ctx.game.inventory.status="unavailable"; ctx.tick.time=13; tick(ctx)
 assert(events[#events].kind == "supply/error" and events[#events].data.reason == "inventory_unavailable")
-ctx.game.inventory.status="ok"; check_result=nil; ctx.tick.time=14; tick(ctx)
+ctx.game.inventory.status="ok"; check_result={status="full",reason="full"}; ctx.tick.time=14; tick(ctx)
 assert(ctx.state.travel, "restored supplies must start travel on next tick")
-ctx.state.travel=nil; ctx.tick.time=15; tick(ctx)
+ctx.state.travel=nil; check_result={status="not_configured",reason="not_configured"}; ctx.tick.time=15; tick(ctx)
 assert(ctx.state.travel, "no supply config remains compatible")
 
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
 ctx.state.bot.mode = "recover"
 ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 2
-ctx.tick.time, check_result, events = 20, {reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
+ctx.tick.time, check_result, events = 20, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
 local before_sustain = sustains
 assert(tick(ctx) == nil, "revived low-supply bot must not finish on the hunt map")
 assert(ctx.state.bot.mode == "idle" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
@@ -73,7 +73,7 @@ plan = "safe_map=1\nretreat_route=/guard/route.retreat.json\n"
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
 ctx.state.bot.mode = "recover"
 ctx.game.world.scene_generation = 3
-ctx.tick.time, check_result, events = 30, {reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
+ctx.tick.time, check_result, events = 30, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
 assert(tick(ctx) == nil and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding")
 low, wait, retreat = nil, nil, nil
 for _, event in ipairs(events) do
@@ -91,7 +91,7 @@ assert(retreat and retreat.data.result == "started" and ctx.state.travel,
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
 ctx.state.bot.mode = "recover"
 ctx.game.world.scene_generation = 4
-ctx.tick.time, check_result, events = 31, {reason="invalid_config"}, {}
+ctx.tick.time, check_result, events = 31, {status="error",reason="invalid_config"}, {}
 assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)
 assert(events[#events].kind == "supply/error" and events[#events].data.reason == "invalid_config",
     "safe_map-only invalid config must block without fabricating a retreat")
