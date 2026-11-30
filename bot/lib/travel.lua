@@ -28,6 +28,7 @@ end
 local function stop(s, context, preserve_action, preserve_portal_confirmation)
     if preserve_action then
         context.game.player.move(nil)
+        if s.mover and s.mover.jump_held then context.game.player.jump(false) end
     else
         context.game.player.stop()
     end
@@ -290,10 +291,10 @@ function M.step(s, context, world)
                 x=c.x,y=c.y,velocity_x=velocity.x,velocity_y=velocity.y})
         end
         if landed then
-            p.stop(); p.skill(nil); report("grounded",recovery.rope_index)
+            p.stop(); p.jump(false); report("grounded",recovery.rope_index)
             s.edge_retry_wait, s.edge_recovery, platform = nil, nil, landed
         elseif now - s.edge_retry_wait >= 10 then
-            p.stop(); p.skill(nil); report("airborne_unrecoverable",recovery.rope_index)
+            p.stop(); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
             return fail("airborne_unrecoverable")
         elseif recovery.phase == "observe" then
             p.stop()
@@ -341,7 +342,7 @@ function M.step(s, context, world)
             elseif not p.move("up") then return fail("airborne_recovery_input_failed") end
             return "running"
         elseif recovery.phase == "jump" then
-            if now-recovery.started>=0.3 then p.stop();p.skill(nil);recovery.phase="wait" end
+            if now-recovery.started>=0.3 then p.stop();p.jump(false);recovery.phase="wait" end
             return "running"
         else
             p.stop()

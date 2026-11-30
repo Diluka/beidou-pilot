@@ -7,7 +7,7 @@ local direction
 player = nil
 game = {player = {
     move = function(value) assert(value == nil or value == "left" or value == "right"); direction = value; return true end,
-    skill = function(value) assert(value == nil); return true end,
+    jump = function(value) assert(value == false); return true end,
     status = function() return {} end,
     stop = function() error("mover must not call player.stop") end,
 }}
@@ -53,8 +53,7 @@ assert(status == "failed" and reason == "timeout" and direction == nil)
 local action
 local supported = true
 game.player.move = function(value) direction = value; return true end
-game.player.jump = function() action = "jump"; return supported end
-game.player.skill = function(value) assert(value == nil); action = nil; return true end
+game.player.jump = function(value) if value == false then action = nil; return true else action = "jump"; return supported end end
 local function begin(edge)
     edge.to = edge.to or 1
     ctx.tick.time = 0
@@ -263,8 +262,7 @@ status, reason = step(mover, ctx, world)
 assert(status == "failed" and reason == "unsupported_edge" and direction == nil)
 local draft_action, committed_action, draft_direction, committed_direction
 game.player.move = function(value) draft_direction = value; return true end
-game.player.jump = function() draft_action = "jump"; return true end
-game.player.skill = function(value) assert(value == nil); draft_action = nil; return true end
+game.player.jump = function(value) if value == false then draft_action = nil; return true else draft_action = "jump"; return true end end
 game.player.status = function() return {input_action = draft_action} end
 local function commit_tick()
     committed_action, committed_direction = draft_action, draft_direction
@@ -341,8 +339,7 @@ end
 terrain.platform_at = platform_at
 game.character = {physics={velocity={x=0}}}
 game.player.move = function(value) direction = value; return true end
-game.player.jump = function() return true end
-game.player.skill = function() return true end
+game.player.jump = function(value) if value == false then return true else return true end end
 mover = move.new({platforms={
     {left=-100,right=100,segments={-100,100,0,0}},
     {left=-100,right=100,segments={-100,100,-100,-100}},
@@ -408,7 +405,7 @@ mover = move.new({platforms={
     {left=0,right=50,segments={0,50,100,100}},
 }})
 local action_released
-game.player.skill = function(value) assert(value == nil); action_released = true; return true end
+game.player.jump = function(value) if value == false then action_released = true end; return true end
 for _, landing in ipairs({{30,24,"done"}, {30,100,"failed"}, {20,12,"failed"}}) do
     action_released = false
     begin(step_edge)
@@ -446,8 +443,7 @@ for _, landing in ipairs({{1188,1824,86}, {1162,1852,85}, {1216,1800,87}}) do
     local launch = landing[3]==86 and 1183 or 1220.5
     begin({kind="jumpup", from=125, to=86, x=launch, destination=launch})
     game.character = {physics={velocity={x=-125}}}
-    game.player.jump = function() action = "jump"; return true end
-    game.player.skill = function() action = nil; return true end
+    game.player.jump = function(value) if value == false then action = nil; return true else action = "jump"; return true end end
     action = nil
     world.character.x, world.character.y = 1237,1875
     assert(step(mover,ctx,world)=="running" and direction=="left")
@@ -645,8 +641,7 @@ mover = move.new(map10000)
 begin(horizontal_edge)
 ctx.tick.time=0; direction,action=nil,nil
 game.player.move = function(value) direction=value; return true end
-game.player.jump = function() action="jump"; return true end
-game.player.skill = function(value) assert(value==nil); action=nil; return true end
+game.player.jump = function(value) if value == false then action=nil; return true else action="jump"; return true end end
 drive_directional_launch(horizontal_edge,365)
 assert(mover.runup_contract_source=="planner" and mover.runup_min_speed==100,
     "horizontal jumps consume the planner launch contract")
@@ -839,7 +834,7 @@ for _,next_kind in ipairs({"walk","step"}) do
         {kind=next_kind,from=2,to=3,x=60,destination=100,provenance="native_"..next_kind},
     }))
     game.player.move=function(value) direction=value;return true end
-    game.player.jump=function() action="jump";return true end
+    game.player.jump=function(value) if value == false then action=nil else action="jump" end;return true end
     ctx.tick.time=0
     drive_directional_launch(mover.edges[1],100)
     world.character={x=30,y=50,on_ground=false};ctx.tick.time=.4
@@ -875,8 +870,7 @@ for _,case in ipairs({
     local first=assert(terrain.plan(graph,1,2,{speed=125}))[1]
     mover=move.new(graph);assert(move.set_path(mover,{first,case.edge}))
     game.player.move=function(value) direction=value;return true end
-    game.player.jump=function() action="jump";return true end
-    game.player.skill=function() action=nil;return true end
+    game.player.jump = function(value) if value == false then action=nil;return true else action="jump";return true end end
     ctx.tick.time=0;action,direction=nil,nil;drive_directional_launch(first,100)
     world.character={x=30,y=50,on_ground=false};ctx.tick.time=.4;assert(step(mover,ctx,world)=="running")
     world.character={x=48,y=90,on_ground=true};ctx.tick.time=.5
@@ -894,8 +888,7 @@ end
 -- Directional jumpup retreats on the source platform, then measures speed across ticks.
 terrain.platform_at = function(_, _, y) return y < -5 and 2 or 1 end
 game.player.move = function(value) direction = value; return true end
-game.player.jump = function() action = "jump"; return true end
-game.player.skill = function() action = nil; return true end
+game.player.jump = function(value) if value == false then action = nil; return true else action = "jump"; return true end end
 local function planned_jumpup(sign,distance,speed,rise)
     local extent=distance+8
     local left,right=sign==1 and -extent or -100,sign==1 and 100 or extent
@@ -1375,8 +1368,7 @@ end
 local status, reason
 game.character = nil
 game.player.move = function(value) direction = value; return true end
-game.player.jump = function() action = "jump"; return true end
-game.player.skill = function(value) assert(value == nil); action = nil; return true end
+game.player.jump = function(value) if value == false then action = nil; return true else action = "jump"; return true end end
 -- Directional grabs use planner contracts in either direction, including
 -- launch-direction-opposed initial inertia that must be settled before runup.
 local function planned_rope(sign,distance)
@@ -2147,5 +2139,51 @@ do
     assert(status=="failed" and reason=="landing_mismatch"
         and direction==nil and action==nil,
         "a latched rope13 top exit must still reject a wrong-platform landing")
+end
+-- Direction slots persist independently, and releasing jump must not clear skills.
+do
+    local axes = {x = nil, y = "up"}
+    local jump, skill = false, "attack"
+    game.player.move = function(value, axis)
+        if value == nil then
+            if axis then axes[axis] = nil else axes.x, axes.y = nil, nil end
+        elseif value == "left" or value == "right" then axes.x = value
+        else axes.y = value end
+        return true
+    end
+    game.player.jump = function(value) jump = value ~= false; return true end
+    game.player.skill = function(value) skill = value; return true end
+    local m = move.new({})
+    assert(move.set_path(m, {{kind="walk", destination=100}}))
+    world.character = {x=0, y=0, on_ground=true}
+    ctx.tick.time = 0
+    assert(step(m, ctx, world) == "running" and axes.x == "right" and axes.y == "up")
+    move.stop(m)
+    assert(axes.x == nil and axes.y == nil and not jump and skill == "attack")
+    axes.x = "right"
+    terrain.platform_at = function() return 1 end
+    m = move.new({})
+    assert(move.set_path(m, {{kind="portal", shortcut_id="verified", from=1, to=2,
+        x=0, y=0, destination=1000, target_y=200, map_id=1, activation="up"}}))
+    world.ready, world.map_id, world.scene_generation = true, 1, 7
+    assert(step(m, ctx, world) == "running")
+    axes.x = "right"
+    ctx.tick.time = 0.2
+    assert(step(m, ctx, world) == "running" and axes.x == nil and axes.y == "up")
+    jump = true
+    move.stop(m)
+    assert(not jump and skill == "attack" and axes.x == nil and axes.y == nil)
+
+    m = move.new({})
+    assert(move.set_path(m, {{kind="rope_grab", x=0, destination=100, grab_y=100}}))
+    world.character = {x=0, y=0, on_ground=true}
+    ctx.tick.time = 1
+    assert(step(m, ctx, world) == "running" and axes.x == "right")
+    world.character.on_ground = false
+    ctx.tick.time = 1.1
+    assert(step(m, ctx, world) == "running" and axes.x == nil and axes.y == "up")
+    m.jump_held, jump = true, true
+    move.stop_preserving_action(m)
+    assert(not jump and skill == "attack" and axes.x == nil and axes.y == nil)
 end
 print("move tests ok")
