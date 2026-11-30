@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 
 WORKBENCH_SCRIPTS = Path("/work/scripts")
+WORKBENCH_BOT_STATE = Path("/work/bot")
 BOT_INPUT_CONTRACT = b"-- beidou-bot-input-contract: slots-v1"
 
 
@@ -638,7 +639,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
-        queue = backend.root / "bot" / "queue"
+        queue = WORKBENCH_BOT_STATE / "queue"
         if (queue / "done").is_dir() and (queue / "rejected").is_dir():
             from .bridge import BridgeClient
 

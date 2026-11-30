@@ -138,12 +138,14 @@ class LoginProfileContract(unittest.TestCase):
         old_entry = old_bot / "main.lua"
         old_entry.write_text('local function main(context)\n    return "old bot"\nend\n', encoding="utf-8")
         bot = self.root / "image" / "bot"
-        queue = self.root / "bot" / "queue"
+        bot_state = self.root / "workbench" / "bot"
+        queue = bot_state / "queue"
         state = self.files.state
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         opened = {"character": {"id": 7, "hp": 20}, "ready": True, "stage": "IN_GAME"}
         with (
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
@@ -206,11 +208,13 @@ class LoginProfileContract(unittest.TestCase):
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
         (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
-        (self.root / "bot/queue/done").mkdir(parents=True)
-        (self.root / "bot/queue/rejected").mkdir()
+        bot_state = self.root / "workbench" / "bot"
+        (bot_state / "queue/done").mkdir(parents=True)
+        (bot_state / "queue/rejected").mkdir()
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.session.open_game", return_value={"character": {"hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
             patch.object(BridgeClient, "run_script", side_effect=ClientError("bridge_timeout", "未知")) as launch,
