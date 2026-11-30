@@ -310,6 +310,34 @@ local physical_path = assert(terrain.plan(portal_graph, 1, 3, {speed=100}))
 assert(#physical_path == 2 and physical_path[1].kind == "walk",
     "portal cost includes approach and must not force an unnecessary detour")
 
+-- Identical topology and portal, opposite decisions based on the two actual ends.
+do
+    local wide_navigation = navigation_with_platforms({
+        {index=1,left=0,right=3000,open_left=true,open_right=true,segments={0,3000,100,100}},
+        {index=2,left=3000,right=6000,open_left=true,open_right=true,segments={3000,6000,100,100}},
+        {index=3,left=6000,right=9000,open_left=true,open_right=true,segments={6000,9000,100,100}},
+    })
+    wide_navigation.walls = {}
+    wide_navigation.candidates.walk = {1,2,3000,3000,0, 2,3,6000,6000,0}
+    local wide = assert(terrain.build(wide_navigation))
+    wide.shortcuts = {{kind="portal",shortcut_id="verified_wide",from=1,to=3,x=100,y=100,
+        destination=8900,target_y=100,map_id=1,name="source",target_name="landing",
+        activation="up",trigger_cost=0.2}}
+    local near_portal = assert(terrain.plan(wide, 1, 3, {speed=100,start_x=100,goal_x={[3]=8900}}))
+    assert(#near_portal == 1 and near_portal[1].shortcut_id == "verified_wide",
+        "standing at a verified shortcut must not pay the two platform-center approaches")
+    local near_seams = assert(terrain.plan(wide, 1, 3, {speed=100,start_x=2990,goal_x={[3]=6010}}))
+    assert(#near_seams == 2 and near_seams[1].kind == "walk" and near_seams[2].kind == "walk",
+        "count the distance to each next action and the final exit before choosing a shortcut")
+    local fallback = assert(terrain.plan(wide, 1, 3,
+        {speed=100,start_x=100,goal_x={[3]=8900},blocked={["1:3:portal"]=true}}))
+    assert(#fallback == 2 and fallback[1].kind == "walk", "positioned routing honors the existing blocked-edge policy")
+    local ranked, _, chosen = terrain.plan(wide, 1, nil,
+        {speed=100,start_x=100,goal_x={[2]=3100,[3]=8900},target_platforms={[2]=1,[3]=2}})
+    assert(chosen == 2 and #ranked == 1 and ranked[1].kind == "walk",
+        "endpoint costs must not replace an explicitly preferred safe landing platform with another target tier")
+end
+
 local horizontal_navigation = navigation_with_platforms({
     {index=1,left=0,right=40,open_left=true,open_right=true,segments={0,40,100,100}},
     {index=2,left=64,right=104,open_left=true,open_right=true,segments={64,104,100,100}},
