@@ -51,7 +51,7 @@ export default function RemoteWindow({ environment, name }: RemoteWindowProps) {
         <div><p className="eyebrow">RFB / DISPLAY :97</p><h1>{environment}/{name}</h1></div>
         <button className="ghost" onClick={() => window.close()}>关闭窗口</button>
       </header>
-      <RemoteConsole environment={environment} name={name} running busy={false} autoConnect detached />
+      <RemoteConsole environment={environment} name={name} running autoConnect detached />
     </main>
   );
 }

@@ -72,7 +72,7 @@ test("扩展鼠标帧使用普通零掩码帧安全释放", () => {
   assert.deepEqual(tracker.releaseFrames(), [Buffer.from([5, 0, 0x01, 0x02, 0x03, 0x04])]);
 });
 
-test("正常消息可跨帧，断线时残缺或未知消息则保持锁定", () => {
+test("正常消息可跨帧，残缺或未知消息不生成猜测性的释放帧", () => {
   const partial = createInputReleaseTracker();
   partial.observe(Buffer.concat([handshake, standardKey(0x61, true).subarray(0, 3)]));
   assert.equal(partial.releaseFrames(), null);
