@@ -448,15 +448,21 @@ function M.plan(graph, from_index, to_index, options)
         return finite_number(index) and index % 1 == 0 and index >= 1 and index <= platform_count
     end
     options = type(options) == "table" and options or {}
-    local target_platforms
+    local target_platforms, best_rank
     if options.target_platforms ~= nil then
         if type(options.target_platforms) ~= "table"
             or options.rope_target ~= nil or options.rope_targets ~= nil then
             return nil, "invalid_platform"
         end
         target_platforms = {}
+        -- Boolean targets are equal; positive numeric ranks prefer lower tiers
+        -- before route cost, without rebuilding the movement graph for each tier.
         for index, selected in pairs(options.target_platforms) do
-            if selected and valid_platform(index) then target_platforms[index] = true end
+            local rank = selected == true and 1 or selected
+            if finite_number(rank) and rank > 0 and valid_platform(index) then
+                target_platforms[index] = rank
+                best_rank = math.min(best_rank or rank, rank)
+            end
         end
         if next(target_platforms) == nil then return nil, "invalid_platform" end
     end
@@ -489,7 +495,7 @@ function M.plan(graph, from_index, to_index, options)
         or (not rope_targets and not target_platforms and not valid_platform(to_index)) then
         return nil, "invalid_platform"
     end
-    if target_platforms and target_platforms[from_index] then return {}, "same_platform", from_index end
+    if target_platforms and target_platforms[from_index] == best_rank then return {}, "same_platform", from_index end
     if from_index == to_index then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
@@ -1000,21 +1006,18 @@ function M.plan(graph, from_index, to_index, options)
         local previous = {}
         local open = {{index = from_index, from = from_index, to = from_index, kind = "", cost = 0,
             estimate = heuristic(from_index)}}
-        local closed = {}
+        local closed, selected, selected_rank, selected_rope = {}
         while #open > 0 do
             table.sort(open, entry_before)
             local current = table.remove(open, 1)
             if not closed[current.index] and current.cost == distances[current.index] then
-                local selected_rope = rope_target_by_node and rope_target_by_node[current.index]
-                if current.index == to_index or (target_platforms and target_platforms[current.index]) or selected_rope then
-                    local path, index = {}, current.index
-                    while index ~= from_index do
-                        local parent = previous[index]
-                        table.insert(path, 1, parent.edge)
-                        index = parent.from
-                    end
-                    for _, edge in ipairs(path) do edge.cost = nil end
-                    return path, current.index, selected_rope
+                local rope = rope_target_by_node and rope_target_by_node[current.index]
+                local rank = target_platforms and target_platforms[current.index]
+                if current.index == to_index or rope or (rank and rank == best_rank) then
+                    selected, selected_rope = current.index, rope
+                    break
+                elseif rank and (not selected_rank or rank < selected_rank) then
+                    selected, selected_rank = current.index, rank
                 end
                 closed[current.index] = true
                 for _, edge in ipairs(adjacency[current.index] or {}) do
@@ -1042,7 +1045,15 @@ function M.plan(graph, from_index, to_index, options)
                 end
             end
         end
-        return nil
+        if not selected then return nil end
+        local path, index = {}, selected
+        while index ~= from_index do
+            local parent = previous[index]
+            table.insert(path, 1, parent.edge)
+            index = parent.from
+        end
+        for _, edge in ipairs(path) do edge.cost = nil end
+        return path, selected, selected_rope
     end
     local path, selected, selected_rope
     if prefer_fall then path, selected, selected_rope = search(true) end
