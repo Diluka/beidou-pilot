@@ -104,9 +104,9 @@ nodes:
   - id: companion-bot.travel-jump-recovery
     kind: scenario
     name: 跨图途中跳错平台后恢复路线
-    summary: 结合跳跃是否提交及提交后的掉血观察决定是否暂时排除动作；未提交的方向准备失败仅在唯一确认实际接地平台后有限重算。
-    aliases: [跨图跳跃, 落点偏差, 跳跃受扰]
-    notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次额度且不禁用边。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
+    summary: 结合跳跃是否提交及提交后的掉血观察决定是否暂时排除动作；预期平台的原生下落横偏从实际接地点有限重算。
+    aliases: [跨图跳跃, 下落偏位, 落点偏差, 跳跃受扰]
+    notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次普通边额度且不禁用边。原生 drop 已落在预期平台但横向位置仍超出既有20像素门禁时，不放宽门禁，也不消耗普通边额度；同一腿与场景代次内，只有 from、to、x、destination 全部相同的动作共享独立四次重算额度，暂停不重置，不同动作身份及新腿或新场景重新计数。第五次同一动作偏位只在门户尚未提交且普通门身份完整时尝试既有替代出口，否则以 drop_recovery_exhausted 停手。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
     anchors:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
@@ -130,7 +130,7 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 执行方向跳跃；核对窄平台制动条件后提前放键，保留原起跳合同。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖公园右沿、镜像及未知速度、向内速度、越过起跑点、斜面、宽台、过速、腾空和原最小速度。}
 relations:
-  - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
+  - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跨平台动作的落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
   - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
   - {from: companion-bot.supply-retreat, type: invokes, to: companion-bot.refuge, summary: 路线失败后只复用同图避险，不以避险替代安全地图到达。}
@@ -156,23 +156,23 @@ relations:
 flows:
   - id: companion-bot.travel-jump-recovery.flow
     name: 从实际落点恢复跨图路线
-    summary: 跳错平台就放键，按本次跳跃的证据保留或暂时排除动作，再从确认接地的平台有限重算。
+    summary: 落点不满足动作门禁就放键；跳跃按受扰证据处理，同一原生下落偏位按动作身份独立有限重算。
     scenario: companion-bot.travel-jump-recovery
     startsAt: observe
     steps:
-      - {id: observe, kind: decision, name: 本次跨平台跳跃落在哪里, summary: 持续核对是否提交跳跃、接地平台及 HP 变化。}
-      - {id: advance, kind: outcome, name: 在目标平台接续原路线, summary: 落地已确认，继续前往本段门户。}
+      - {id: observe, kind: decision, name: 本次跨平台动作落在哪里, summary: 持续核对动作提交、接地平台、精确落点及 HP 变化。}
+      - {id: advance, kind: outcome, name: 落点满足门禁并接续原路线, summary: 平台和动作落点均已确认，继续前往本段门户。}
       - {id: stop, kind: action, name: 释放方向与跳跃并记录落点, summary: 记录预期与实际平台，丢弃旧路径。}
-      - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用本段最多四次动作恢复。}
+      - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用四次普通边额度；同一原生下落身份另有四次重算。}
       - {id: evidence, kind: decision, name: 本次跳跃提交后观察到掉血吗, summary: 只看本次提交到落地之间的连续观测。}
       - {id: retain, kind: action, name: 保留可能受扰的动作, summary: 重算时仍可选择该动作。}
       - {id: exclude, kind: action, name: 本段路线暂时排除失败动作, summary: 重算时仍可使用其他有效动作。}
       - {id: replan, kind: outcome, name: 从实际接地平台重算, summary: 没有可确认接地点就有限等待；没有可走路线则结束。}
-      - {id: failed, kind: outcome, name: 停止本段移动并报告失败, summary: 保留预期平台、实际落点和已观察到的受扰线索。}
+      - {id: failed, kind: outcome, name: 停止本段移动并报告失败, summary: 保留预期平台、实际落点、受扰线索及同一原生下落的耗尽原因。}
     transitions:
       - {from: observe, to: observe, when: 尚未落地}
-      - {from: observe, to: advance, when: 接地且到达预期平台}
-      - {from: observe, to: stop, when: 接地但落点偏离}
+      - {from: observe, to: advance, when: 接地且满足平台与精确落点门禁}
+      - {from: observe, to: stop, when: 接地但平台或精确落点偏离}
       - {from: stop, to: budget}
       - {from: budget, to: evidence, when: 有}
       - {from: budget, to: failed, when: 无}
@@ -207,8 +207,8 @@ flows:
       - {from: check, to: activate, when: 已在出口触发范围}
       - {from: traverse, to: progress}
       - {from: progress, to: activate, when: 确认到达出口}
-      - {from: progress, to: alternate, when: 触发前确认实际位置无可执行路径}
-      - {from: progress, to: failed, when: 跳跃可能受扰且恢复额度已耗尽}
+      - {from: progress, to: alternate, when: 触发前确认实际位置无可执行路径，或同一原生下落重算已耗尽且替代门身份完整}
+      - {from: progress, to: failed, when: 跳跃恢复或同一原生下落重算已耗尽且不能安全换出口}
       - {from: check, to: alternate, when: 触发前从实际落点确认没有可执行路径}
       - {from: check, to: failed, when: 位置不明或动作执行无法安全判定}
       - {from: alternate, to: check, when: 有尚未检查的合格出口}

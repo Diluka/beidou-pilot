@@ -421,6 +421,168 @@ status, reason, event = travel.step(retry_state, ctx, world)
 assert(status == "running" and event.kind == "edge/retry" and not event.blocked and commands[#commands] == "stop")
 assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3 and retry_state.edge_retries == 4)
 
+-- #658 replay: the same fully identified native drop may repeatedly land on
+-- its expected platform just beyond the mover's 20px target. This repetition
+-- has its own per-leg/per-generation bound and never consumes edge_retries.
+do
+    local prior_stands = terrain.portal_stands
+    local function configure_drop(portals, edge_retries)
+        local planned_from = {}
+        local identity = {x = 600, destination = 626.5}
+        ctx.scene.terrain.portals = portals
+        terrain.portal_stands = function() return {{index = 21, x = 700}} end
+        terrain.platform_at = function(_, x) return x < 580 and 17 or x < 680 and 20 or 21 end
+        terrain.plan = function(_, from, _, options)
+            planned_from[#planned_from + 1] = from
+            assert(next(options.blocked) == nil, "same-platform drop recovery must not blacklist the edge")
+            local drop = {kind = "drop", from = 17, to = 20, x = identity.x,
+                destination = identity.destination, provenance = "native_drop"}
+            if from == 20 then return {{kind = "walk", from = 20, to = 17}, drop} end
+            return {drop}
+        end
+        move.step = function(mover)
+            local edge = mover.edges[mover.index]
+            if edge.kind == "walk" then mover.index = mover.index + 1; return "running" end
+            mover.last_failure = {kind = "drop", from = 17, to = 20, phase = "wait",
+                landing_x = 606, landing_platform = 20}
+            return "failed", "landing_mismatch"
+        end
+        world.scene_generation = 1
+        world.character = {x = 550, y = 0, on_ground = true}
+        local route = travel.new({{map = 1, portal = "out", x = 700, y = 0}}, 2)
+        route.edge_retries = edge_retries
+        assert(travel.step(route, ctx, world) == "running" and planned_from[1] == 17)
+        return route, planned_from, identity
+    end
+    local function prepare_next_drop(route, planned_from)
+        world.character.x = 606
+        assert(travel.step(route, ctx, world) == "running" and planned_from[#planned_from] == 20,
+            "recovery must replan from the actual expected platform")
+        world.character.x = 550
+        assert(travel.step(route, ctx, world) == "running" and route.mover.index == 2,
+            "the existing legal route may return to the same native drop")
+    end
+
+    local route, planned_from = configure_drop(nil, 4)
+    local attempts = {}
+    for attempt = 1, 5 do
+        world.character.x = 606
+        status, reason, event = travel.step(route, ctx, world)
+        attempts[attempt] = {status = status, reason = reason,
+            drop_attempt = event and event.drop_attempt, edge_retries = route.edge_retries}
+        if attempt < 5 then prepare_next_drop(route, planned_from) end
+    end
+    assert(attempts[5].status == "failed" and attempts[5].reason == "drop_recovery_exhausted"
+        and attempts[5].edge_retries == 4 and commands[#commands] == "stop",
+        "the fifth identical native drop mismatch must stop after four independent recoveries")
+    local exhausted_event = captured_events[#captured_events]
+    assert(exhausted_event.kind == "travel/edge_failed"
+        and exhausted_event.data.reason == "drop_recovery_exhausted"
+        and exhausted_event.data.drop_attempt == 5,
+        "exhaustion diagnostics must identify the bounded fifth observation")
+    for attempt = 1, 4 do
+        assert(attempts[attempt].status == "running" and attempts[attempt].drop_attempt == attempt
+            and attempts[attempt].edge_retries == 4,
+            "native drop repetition must be counted without changing the ordinary edge budget")
+    end
+
+    -- Four recoveries of one native drop identity do not consume the first
+    -- recovery of a different from/to/x/destination identity.
+    local identity
+    route, planned_from, identity = configure_drop(nil, 4)
+    for attempt = 1, 4 do
+        world.character.x = 606
+        status, reason, event = travel.step(route, ctx, world)
+        assert(status == "running" and event.drop_attempt == attempt and route.edge_retries == 4)
+        if attempt < 4 then prepare_next_drop(route, planned_from) end
+    end
+    identity.x, identity.destination = 601, 627.5
+    prepare_next_drop(route, planned_from)
+    world.character.x = 606
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.drop_attempt == 1 and route.edge_retries == 4,
+        "a different native drop identity starts with its own first recovery")
+
+    -- Suspending the same request must preserve its independent repetition
+    -- count, otherwise each resident pause could revive the loop indefinitely.
+    route, planned_from = configure_drop(nil)
+    world.character.x = 606
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.drop_attempt == 1)
+    local preserved_attempts = route.drop_recovery_attempts
+    travel.suspend(route, ctx, false)
+    assert(route.drop_recovery_attempts == preserved_attempts)
+    prepare_next_drop(route, planned_from)
+    world.character.x = 606
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.drop_attempt == 2,
+        "the same identity continues counting after suspension")
+    local stopped = configure_drop(nil)
+    world.character.x = 606
+    status, reason, event = travel.step(stopped, ctx, world)
+    assert(status == "running" and event.drop_attempt == 1 and stopped.drop_recovery_attempts)
+    travel.stop(stopped, ctx)
+    assert(not stopped.drop_recovery_attempts, "explicit stop clears the independent repetition count")
+
+    -- A new scene generation discards the old identity counts.
+    world.scene_generation = 2
+    status, reason = travel.step(route, ctx, world)
+    assert(status == "running" and not route.drop_recovery_attempts and route.generation == 2)
+    world.character.x = 550
+    assert(travel.step(route, ctx, world) == "running" and route.mover.index == 2)
+    world.character.x = 606
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.drop_attempt == 1 and not route.edge_retries,
+        "the same identity starts fresh in a new scene generation")
+
+    -- Confirming a portal advances the leg and clears the old leg's counts.
+    route = configure_drop(nil)
+    world.character.x = 606
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.drop_attempt == 1 and route.drop_recovery_attempts)
+    route.portal_wait = ctx.tick.time
+    world.map_id, world.scene_generation = 2, 2
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.kind == "portal/confirmed" and route.index == 2
+        and not route.drop_recovery_attempts)
+    world.map_id = 1
+
+    -- Before any portal submission, exhaustion may use the existing bounded
+    -- alternate-exit policy when the observed portal identity is complete.
+    route, planned_from = configure_drop({{name = "alt", target_name = "in", target_map_id = 2,
+        x = 740, y = 0, type = 2, script = ""}}, 4)
+    for attempt = 1, 4 do
+        world.character.x = 606
+        status, reason, event = travel.step(route, ctx, world)
+        assert(status == "running" and event.drop_attempt == attempt)
+        prepare_next_drop(route, planned_from)
+    end
+    world.character.x = 606
+    status, reason = travel.step(route, ctx, world)
+    assert(status == "running" and not reason and route.alternate and route.alternate.portal == "alt"
+        and route.edge_retries == 4 and commands[#commands] == "stop")
+
+    -- A different actual platform keeps the existing failed-edge exclusion.
+    route = configure_drop(nil)
+    move.step = function(mover)
+        mover.last_failure = {kind = "drop", from = 17, to = 20, phase = "wait", landing_platform = 21}
+        return "failed", "landing_mismatch"
+    end
+    world.character.x = 700
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and event.blocked == "17:20:drop" and route.edge_retries == 1)
+
+    -- An in-range landing on the expected platform remains the normal success path.
+    route = configure_drop(nil)
+    move.step = function(mover) mover.index = mover.index + 1; return "done" end
+    world.character.x = 626
+    status, reason, event = travel.step(route, ctx, world)
+    assert(status == "running" and not route.edge_retries and not event,
+        "a successful expected-platform drop must not consume recovery budget")
+    terrain.portal_stands = prior_stands
+    ctx.scene.terrain.portals = nil
+end
+
 -- The real 32->39 failure is blocked by platform pair; the second plan starts
 -- from the actual confirmed platform and preserves the three-edge alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))

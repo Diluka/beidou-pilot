@@ -129,7 +129,7 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
     s.graph, s.mover, s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil, nil, nil
     if not preserve_portal_confirmation then
         s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
-        s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
+        s.alternate, s.alternatives, s.alternate_index, s.drop_recovery_attempts = nil, nil, nil, nil
     end
     -- The one-shot marker survives suspension so the same request cannot
     -- submit another Down after its active handoff is discarded.
@@ -224,7 +224,7 @@ function M.step(s, context, world)
             s.index, s.retries, s.started = next_index, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
-            s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
+            s.edge_retries, s.edge_retry_wait, s.edge_recovery, s.drop_recovery_attempts = nil, nil, nil, nil
             s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
             return "running", nil, event
         end
@@ -312,7 +312,7 @@ function M.step(s, context, world)
     end
     if s.generation and s.generation ~= world.scene_generation then
         if s.rope_portal_armed then return fail("rope_portal_result_unconfirmed") end
-        s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
+        s.edge_retries, s.edge_retry_wait, s.edge_recovery, s.drop_recovery_attempts = nil, nil, nil, nil
         s.graph, s.mover, s.path, s.blocked, s.portal_settling = nil, nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
@@ -387,12 +387,38 @@ function M.step(s, context, world)
                 and c.on_ground == true and failure and failure.phase == "wait"
                 and failure.landing_platform == edge.to then
                 -- 已抵达目标平台，但偏离原落点；从实际坐标重新规划，不接着执行旧路径。
+                -- 只有身份完整的同一原生下落会独立计次，不消耗普通边失败额度。
+                local drop_attempt
+                if edge.provenance == "native_drop" and type(edge.from) == "number"
+                    and type(edge.to) == "number" and type(edge.x) == "number"
+                    and type(edge.destination) == "number" then
+                    local attempts = s.drop_recovery_attempts
+                    if not attempts or attempts.index ~= s.index or attempts.generation ~= s.generation then
+                        attempts = {index=s.index, generation=s.generation, edges={}}
+                        s.drop_recovery_attempts = attempts
+                    end
+                    local identity = string.format("%d:%d:%.17g:%.17g",
+                        edge.from, edge.to, edge.x, edge.destination)
+                    drop_attempt = (attempts.edges[identity] or 0) + 1
+                    if drop_attempt > 4 then
+                        local exhausted = "drop_recovery_exhausted"
+                        local data = edge_failure_data(exhausted, failure)
+                        data.drop_attempt = drop_attempt
+                        io_module.event(context, "travel/edge_failed", data)
+                        return try_other_exit(exhausted)
+                    end
+                    attempts.edges[identity] = drop_attempt
+                end
                 p.stop()
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, phase="wait"}
-                context.game.log(string.format("travel replan from off-target drop landing %d:%d", edge.from, edge.to))
-                io_module.event(context, "travel/edge_failed", edge_failure_data(reason, failure))
-                return "running", nil, {kind="edge/retry", index=s.index, reason=reason, edge=failure}
+                context.game.log(string.format("travel replan from off-target drop landing %d:%d%s",
+                    edge.from, edge.to, drop_attempt and " drop_attempt=" .. drop_attempt or ""))
+                local data = edge_failure_data(reason, failure)
+                data.drop_attempt = drop_attempt
+                io_module.event(context, "travel/edge_failed", data)
+                return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
+                    edge=failure, drop_attempt=drop_attempt}
             end
             local jump_edge = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
             local interrupted_runup = jump_edge and c.on_ground == false and reason == "runup_unavailable"
