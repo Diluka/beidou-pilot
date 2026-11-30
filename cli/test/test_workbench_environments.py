@@ -379,10 +379,13 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("", result.stdout)
-        self.assertEqual(
-            ["exec", "-i", "--user", "1000:1000", "--env", "DISPLAY=:97", "client-id", "python3", "/opt/beidou/vnc-tunnel.py"],
-            self.calls()[-1],
-        )
+        call = self.calls()[-1]
+        self.assertEqual(["exec", "-i", "--user", "1000:1000", "--env", "DISPLAY=:97", "--env"], call[:7])
+        self.assertEqual((self.repository / "docker/gui/vnc-tunnel.py").read_text().rstrip("\n"), call[7].removeprefix("BEIDOU_VNC_TUNNEL_SOURCE="))
+        self.assertEqual([
+            "client-id", "python3", "-c",
+            'import os; source = os.environ.pop("BEIDOU_VNC_TUNNEL_SOURCE"); exec(compile(source, "/opt/beidou/vnc-tunnel.py", "exec"))',
+        ], call[8:])
 
     def test_closing_stopped_role_does_not_touch_servers(self):
         result = self.invoke("close")

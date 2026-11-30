@@ -442,7 +442,10 @@ if [ "$command" = preview ]; then
 fi
 if [ "$command" = remote ]; then
     "$running" || fail client_not_running '该工作台实例没有运行中的客户端。'
-    exec docker exec -i --user 1000:1000 --env DISPLAY=:97 "$id" python3 /opt/beidou/vnc-tunnel.py
+    tunnel_source=$(<"$repository/docker/gui/vnc-tunnel.py")
+    exec docker exec -i --user 1000:1000 --env DISPLAY=:97 \
+        --env "BEIDOU_VNC_TUNNEL_SOURCE=$tunnel_source" "$id" python3 -c \
+        'import os; source = os.environ.pop("BEIDOU_VNC_TUNNEL_SOURCE"); exec(compile(source, "/opt/beidou/vnc-tunnel.py", "exec"))'
 fi
 if [ "$command" = open ] && "$running" && [ -n "$source_ref_override" ]; then
     fail ref_requires_new_instance '运行中的实例沿用原版本；请先 close，再用 --ref 新建。'

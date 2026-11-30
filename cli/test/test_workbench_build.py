@@ -75,10 +75,12 @@ class WorkbenchFixture(unittest.TestCase):
         self.dockerfile = self.repository / "docker/gui/Dockerfile"
         self.dockerfile.parent.mkdir(parents=True)
         self.dockerfile.write_text("RUN make -C shared/img CXXFLAGS=-O2\n")
+        self.vnc_tunnel = self.repository / "docker/gui/vnc-tunnel.py"
+        shutil.copyfile(source / "docker/gui/vnc-tunnel.py", self.vnc_tunnel)
         self.git("init", "--initial-branch=main")
         self.git("config", "user.name", "Build contract")
         self.git("config", "user.email", "build-contract@example.invalid")
-        self.git("add", "workbenches/workbench", "shared/lua-runtime/TickRuntime.cpp", "docker/gui/Dockerfile")
+        self.git("add", "workbenches/workbench", "shared/lua-runtime/TickRuntime.cpp", "docker/gui/Dockerfile", "docker/gui/vnc-tunnel.py")
         self.git("commit", "-m", "fixture source")
         self.revision = self.git("rev-parse", "HEAD")
         self.default_bridge = self.directory / "default-bridge"
