@@ -294,9 +294,7 @@ def _local_session_released(workbench_name: str, session_id: str) -> bool:
         and script.get("control_released") is True
         and isinstance(scripts, list)
         and all(
-            isinstance(entry, dict)
-            and entry.get("status") in terminal
-            and entry.get("control_released") is True
+            isinstance(entry, dict) and entry.get("status") in terminal and entry.get("control_released") is True
             for entry in scripts
         )
         and status.get("held_keys") == []
