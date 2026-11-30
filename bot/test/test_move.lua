@@ -1872,4 +1872,125 @@ do
         and direction==nil and action==nil,
         "an equal-distance airborne projection must not be treated as unique source support")
 end
+
+-- PR583 exact HEAD 2bf303a: execute the complete captured 103020000 P3->P5
+-- route, including rope13's native top dismount and P8's below-platform rope1 grab.
+do
+    local graph=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
+    local path=assert(terrain.plan(graph,3,5,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative"}))
+    assert(#path==23 and path[1].rope_index==13 and path[8].rope_index==1
+        and path[11].provenance=="native_drop_promoted")
+    mover=move.new(graph);rope_reset(path)
+    game.character={movement={max_speed=125,max_jump_height=77.00625},
+        physics={x=2412,velocity={x=0,y=0}}}
+    world.character={x=2412,y=575,on_ground=true}
+    ctx.tick.time=0
+
+    drive_directional_launch(path[1],575)
+    for sample,y in ipairs({560,557,554,551}) do
+        status=rope_tick(ctx.tick.time+sample*.03,path[1].destination,y,false)
+    end
+    assert(status=="running" and mover.index==2 and mover.on_rope==true)
+    for index=2,5 do
+        local edge=path[index]
+        assert(rope_tick(ctx.tick.time+.1,edge.x,edge.target_y,false)=="running"
+            and mover.index==index+1)
+    end
+    local rope13_top=path[6]
+    assert(rope_tick(ctx.tick.time+.1,rope13_top.x,377,false)=="running"
+        and mover.climb_top_exit)
+    assert(rope_tick(ctx.tick.time+.1,rope13_top.x,337,false)=="running"
+        and mover.index==6 and direction=="up",
+        "reaching the rope axis at platform height must still drive the native top exit")
+    game.character.physics.velocity={x=-269,y=-210}
+    assert(rope_tick(ctx.tick.time+.1,2763,317,false)=="running"
+        and mover.index==6 and mover.rope_top_exit_platform==8 and direction==nil,
+        "rope13's native top kick must settle over P8 instead of rope-mismatch")
+    assert(rope_tick(ctx.tick.time+.1,2755,310,false)=="running"
+        and mover.index==6 and mover.rope_top_exit_platform==8 and direction==nil,
+        "the latched top exit must keep waiting while upward inertia leaves the 20px projection")
+    assert(rope_tick(ctx.tick.time+.1,2763,335,true)=="running" and mover.index==7)
+    assert(rope_tick(ctx.tick.time+.1,2763,335,true)=="running"
+        and mover.index==8 and mover.on_rope==nil)
+
+    local rope1=path[8]
+    game.character.physics.x=2763;game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(ctx.tick.time+.1,2763,335,true)=="running"
+        and mover.phase=="align" and direction=="right",
+        "P8 must align to rope1 instead of walking off the open left edge")
+    game.character.physics.x=3195;game.character.physics.velocity={x=19,y=0}
+    assert(rope_tick(ctx.tick.time+.1,3195,335,true)=="running"
+        and not mover.rope_drop_preheld and direction==nil and action==nil,
+        "P8's observed residual speed must settle before the down-jump grab")
+    game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(ctx.tick.time+.1,3195,335,true)=="running"
+        and mover.rope_drop_preheld and direction=="down" and action==nil)
+    assert(rope_tick(ctx.tick.time+.1,3195,335,true)=="running"
+        and mover.phase=="grab" and action=="jump")
+    for _,y in ipairs({440,437,434,431}) do
+        status=rope_tick(ctx.tick.time+.03,3195,y,false)
+    end
+    assert(status=="running" and mover.index==9 and mover.on_rope==true,
+        "the down-jump grab must attach to rope1")
+
+    local hop=path[9]
+    assert(rope_tick(ctx.tick.time+.1,hop.x,431,false)=="running")
+    assert(rope_tick(ctx.tick.time+.1,hop.x,431,false)=="running" and action=="jump")
+    for _,y in ipairs({530,527,524,521}) do
+        status=rope_tick(ctx.tick.time+.03,hop.destination,y,false)
+    end
+    assert(status=="running" and mover.index==10 and mover.on_rope==true)
+    local leave4=path[10]
+    assert(rope_tick(ctx.tick.time+.1,leave4.x,521,false)=="running")
+    assert(rope_tick(ctx.tick.time+.1,leave4.x,521,false)=="running" and action=="jump")
+    assert(rope_tick(ctx.tick.time+.1,3275,540,false)=="running")
+    assert(rope_tick(ctx.tick.time+.1,leave4.destination,575,true)=="running"
+        and mover.index==11 and mover.on_rope==nil)
+
+    local bridge=path[11]
+    game.character.physics.x=bridge.x;game.character.physics.velocity={x=0,y=0}
+    drive_directional_launch(bridge,575)
+    assert(rope_tick(ctx.tick.time+.1,3560,650,false)=="running")
+    assert(rope_tick(ctx.tick.time+.2,bridge.destination,755,true)=="running" and mover.index==12)
+
+    local rope12=path[12]
+    game.character.physics.x=rope12.x;game.character.physics.velocity={x=0,y=0}
+    assert(rope_tick(ctx.tick.time+.1,rope12.x,755,true)=="running" and action=="jump")
+    for _,y in ipairs({709,706,703,700}) do
+        status=rope_tick(ctx.tick.time+.03,rope12.destination,y,false)
+    end
+    assert(status=="running" and mover.index==13 and mover.on_rope==true)
+    for index=13,20 do
+        local edge=path[index]
+        assert(rope_tick(ctx.tick.time+.1,edge.x,edge.target_y,false)=="running"
+            and mover.index==index+1)
+    end
+    local rope12_top=path[21]
+    assert(rope_tick(ctx.tick.time+.1,rope12_top.x,377,false)=="running"
+        and mover.climb_top_exit)
+    assert(rope_tick(ctx.tick.time+.1,rope12_top.x,335,true)=="running" and mover.index==22)
+    assert(rope_tick(ctx.tick.time+.1,rope12_top.x,335,true)=="running"
+        and mover.index==23 and mover.on_rope==nil)
+
+    local finish=path[23]
+    game.character.physics.x=finish.x;game.character.physics.velocity={x=0,y=0}
+    drive_directional_launch(finish,335)
+    assert(rope_tick(ctx.tick.time+.1,4185,300,false)=="running")
+    status=rope_tick(ctx.tick.time+.2,finish.destination,335,true)
+    assert(status=="done" and mover.status=="done" and direction==nil and action==nil,
+        "the complete captured P3->P5 path must finish and release inputs")
+
+    mover=move.new(graph);rope_reset({path[6],path[7]})
+    mover.on_rope,mover.rope_index=true,13
+    game.character={movement={max_speed=125},physics={velocity={x=-269,y=-210}}}
+    world.character={x=2784,y=377,on_ground=false}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit)
+    assert(rope_tick(ctx.tick.time+.1,2763,317,false)=="running"
+        and mover.rope_top_exit_platform==8)
+    status,reason=rope_tick(ctx.tick.time+.1,3000,755,true)
+    assert(status=="failed" and reason=="landing_mismatch"
+        and direction==nil and action==nil,
+        "a latched rope13 top exit must still reject a wrong-platform landing")
+end
 print("move tests ok")

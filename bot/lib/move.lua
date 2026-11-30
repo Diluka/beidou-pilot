@@ -498,8 +498,8 @@ local function step(mover, ctx, world)
             return "failed", mover.reason
         end
         if mover.active_edges ~= mover.edges or mover.active_index ~= mover.index then
-            mover.active_edges, mover.active_index, mover.edge_started = mover.edges, mover.index, now
-            mover.airborne, mover.downjump_preheld = nil, nil
+            mover.active_edges,mover.active_index,mover.edge_started=mover.edges,mover.index,now
+            mover.airborne,mover.downjump_preheld,mover.rope_top_exit_platform=nil,nil,nil
             local movement = ctx.game.character and ctx.game.character.movement
             local speed = movement and movement.max_speed
             if type(speed) ~= "number" or speed <= 0 or speed ~= speed or speed == math.huge then speed = 100 end
@@ -533,7 +533,8 @@ local function step(mover, ctx, world)
                         return "failed", mover.reason
                     end
                 end
-                mover.rope_grab_start_phase, mover.runup_target, mover.runup_observed_speed, mover.rope_grab_steer = nil, nil, nil, nil
+                mover.rope_grab_start_phase,mover.runup_target,mover.runup_observed_speed,
+                    mover.rope_grab_steer,mover.rope_drop_preheld=nil,nil,nil,nil,nil
                 local rope = rope_at(mover.graph, edge.rope_index)
                 local top, bottom
                 if type(rope) == "table" and type(rope.y1) == "number" and type(rope.y2) == "number" then
@@ -552,9 +553,15 @@ local function step(mover, ctx, world)
                 if top and bottom and bottom >= character.y - 20 and top <= character.y and axis_supported then
                     -- 地面按上仅适用于绳轴位于源平台的情况；轴在外侧必须跳抓。
                     mover.phase = "ground"
-                elseif grab_y - character.y > 10 then
-                    -- 抓点明显低于平台：走到平台边缘走出后下落抓取。
-                    mover.phase = "walkoff"
+                elseif grab_y-character.y>10 then
+                    if axis_supported then
+                        -- 绳轴在平台投影内且绳顶位于脚下：对准后下跳穿过单向平台抓绳。
+                        mover.phase="align"
+                        mover.rope_drop_preheld=false
+                    else
+                        -- 绳轴在平台外：走出平台后下落抓取。
+                        mover.phase="walkoff"
+                    end
                 elseif math.abs(edge.destination - edge.x) > 6 then
                     mover.phase = "directional_prepare"
                 else
@@ -681,13 +688,26 @@ local function step(mover, ctx, world)
                     if not p.move(delta > 0 and "right" or "left") then failure = "unsupported_edge" end
                 else
                     local direction
-                    if edge.destination - edge.x > 6 then direction = "right"
-                    elseif edge.x - edge.destination > 6 then direction = "left" end
+                    if edge.destination-edge.x>6 then direction="right"
+                    elseif edge.x-edge.destination>6 then direction="left" end
+                    if mover.rope_drop_preheld~=nil then
+                        if not mover.rope_drop_preheld then
+                            if not p.move("down") then failure="unsupported_edge"
+                            else mover.rope_drop_preheld=true end
+                        elseif not (p.move("down") and p.jump()) then
+                            failure="unsupported_edge"
+                        else
+                            record_launch(mover,ctx,character)
+                            mover.phase,mover.phase_time,mover.jump_held="grab",now,true
+                            mover.airborne,mover.rope_align_wait=nil,nil
+                        end
                     -- 同柱绳抓取：先按住上再起跳，避免上升段错过绳底。
-                    if not (p.move(direction or "up") and p.jump()) then failure = "unsupported_edge" else
-                        record_launch(mover, ctx, character)
-                        mover.phase, mover.phase_time, mover.jump_held = "grab", now, true
-                        mover.airborne, mover.rope_align_wait = nil, nil
+                    elseif not (p.move(direction or "up") and p.jump()) then
+                        failure="unsupported_edge"
+                    else
+                        record_launch(mover,ctx,character)
+                        mover.phase,mover.phase_time,mover.jump_held="grab",now,true
+                        mover.airborne,mover.rope_align_wait=nil,nil
                     end
                 end
             end
@@ -732,9 +752,34 @@ local function step(mover, ctx, world)
                 mover.phase = "complete"
             end
         elseif not failure and mover.phase == "climb" then
-            local delta = edge.target_y - character.y
-            if math.abs(character.x - edge.x) > 10 then
-                failure = "rope_mismatch"
+            local delta=edge.target_y-character.y
+            local leave=mover.climb_top_exit and mover.edges[mover.index+1] or nil
+            local exit_platform=leave and leave.kind=="rope_leave" and leave.from==edge.to and leave.to or nil
+            local exit_actual,exit_match
+            if exit_platform then
+                exit_actual,exit_match=terrain.platform_at(mover.graph,character.x,character.y,20,true)
+            end
+            local exit_candidates=exit_match and exit_match.candidates
+            local exit_unique=not exit_candidates or not exit_candidates[2]
+                or math.abs(exit_candidates[1].distance-exit_candidates[2].distance)>=0.001
+            local native_top_exit=exit_platform~=nil and exit_actual==exit_platform and exit_unique
+                and (character.on_ground==true or math.abs(character.x-edge.x)>10)
+            if mover.rope_top_exit_platform then
+                if not p.move(nil) then
+                    failure="unsupported_edge"
+                elseif character.on_ground==true then
+                    if exit_actual==mover.rope_top_exit_platform and exit_unique then
+                        mover.phase="complete"
+                    else
+                        failure="landing_mismatch"
+                    end
+                end
+            elseif mover.climb_top_exit and native_top_exit then
+                mover.rope_top_exit_platform=exit_platform
+                if not p.move(nil) then failure="unsupported_edge"
+                elseif character.on_ground==true then mover.phase="complete" end
+            elseif math.abs(character.x-edge.x)>10 then
+                failure="rope_mismatch"
             elseif mover.climb_top_exit then
                 -- 绳顶退出：继续按上，等原版顶端逻辑让角色落到上层平台，或被顶端钳住不再移动。
                 if character.on_ground == true then
@@ -812,9 +857,12 @@ local function step(mover, ctx, world)
         elseif not failure and mover.phase == "leave" then
             if character.on_ground == true then
                 -- 爬绳顶端已经自然落到平台：直接校验落点，不再要求一次跳跃。
-                local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
-                if platform == edge.to and math.abs(character.x - edge.destination) <= 20 then
-                    mover.phase = "complete"
+                local platform=terrain.platform_at(mover.graph,character.x,character.y,20)
+                local target=mover.graph.platforms and mover.graph.platforms[edge.to]
+                local native_top_landing=mover.leave_top_exit and target
+                    and character.x>=target.left and character.x<=target.right
+                if platform==edge.to and (math.abs(character.x-edge.destination)<=20 or native_top_landing) then
+                    mover.phase="complete"
                 else
                     failure = "landing_mismatch"
                 end

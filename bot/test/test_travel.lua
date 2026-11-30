@@ -171,8 +171,12 @@ ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={v
 world={ready=true,map_id=103020000,scene_generation=1,character={x=2412,y=575,on_ground=true}}
 local forest_state=travel.new({{map=103020000,portal="east00",x=4618,y=334}},103030000)
 status,reason,event=travel.step(forest_state,ctx,world)
-assert(status=="running" and event.kind=="plan"
+assert(status=="running" and event.kind=="plan" and #forest_state.mover.edges==23
     and forest_state.mover.edges[1].from==3
+    and forest_state.mover.edges[6].kind=="rope_climb"
+    and forest_state.mover.edges[6].from==51 and forest_state.mover.edges[6].to==50
+    and forest_state.mover.edges[8].kind=="rope_grab"
+    and forest_state.mover.edges[8].from==8 and forest_state.mover.edges[8].rope_index==1
     and forest_state.mover.edges[#forest_state.mover.edges].to==5)
 local travel_bridge
 for _,edge in ipairs(forest_state.mover.edges) do
@@ -181,6 +185,17 @@ end
 assert(travel_bridge and travel_bridge.kind=="horizontal_jump"
     and travel_bridge.provenance=="native_drop_promoted",
     "portal travel must carry the real planner's evidenced directional bridge")
+move.step=function(mover)
+    mover.index=#mover.edges+1
+    world.character.x,world.character.y,world.character.on_ground=4618,335,true
+    return "done"
+end
+ctx.tick.time=20
+assert(travel.step(forest_state,ctx,world)=="running" and forest_state.path==nil)
+ctx.tick.time=20.1
+assert(travel.step(forest_state,ctx,world)=="running" and forest_state.portal_wait==20.1
+    and commands[#commands]=="up",
+    "completed production movement must activate east00 from captured platform 5")
 terrain.build=function() return graph end
 terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
