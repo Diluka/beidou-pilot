@@ -8,6 +8,7 @@ const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8")
 const remoteConsole = await readFile(new URL("../app/remote-console.tsx", import.meta.url), "utf8");
 const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.meta.url), "utf8");
 const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
+const dashboard = await readFile(new URL("../app/dashboard.tsx", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
@@ -19,6 +20,14 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
 test("Web Compose 默认不绑定宿主 IP", () => {
   assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
   assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
+});
+
+test("工作台列表后台刷新保持稳定并默认显示常驻服", () => {
+  assert.match(dashboard, /useState<Environment>\("live"\)/);
+  assert.match(dashboard, /find\(\(item\) => item\.environment === "live"\) \?\? null/);
+  assert.doesNotMatch(dashboard, /rolesLoading|setRolesLoading/);
+  assert.match(dashboard, /const displayStatus: RoleDisplayStatus = activeJob \? "loading" : role\.status/);
+  assert.ok(dashboard.indexOf(">常驻服</button>") < dashboard.indexOf(">开发服</button>"));
 });
 
 test("远程控制默认内嵌并允许同一工作台建立多个独立会话", () => {
