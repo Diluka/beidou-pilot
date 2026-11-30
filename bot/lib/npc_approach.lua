@@ -120,6 +120,7 @@ function M.run(context, config_path, label)
     if not navigation.moving and not navigation.point then
         if not navigation.approach_candidates then
             local candidates = {}
+            local candidate_radius = NATIVE_INTERACTION_DISTANCE - 1
             for platform_index, platform in ipairs(state.graph.platforms) do
                 local best
                 for segment_index = 1, #platform.segments, 4 do
@@ -129,7 +130,8 @@ function M.run(context, config_path, label)
                     local y = left == right and y1 or y1 + (x - left) / (right - left) * (y2 - y1)
                     local dx, dy = x - npc.x, y - npc.y
                     local distance_sq = dx * dx + dy * dy
-                    if distance_sq <= 99 * 99 and (not best or distance_sq < best.distance_sq) then
+                    if distance_sq <= candidate_radius * candidate_radius
+                        and (not best or distance_sq < best.distance_sq) then
                         best = {platform = platform_index, x = x, y = y, distance_sq = distance_sq}
                     end
                 end
@@ -169,7 +171,7 @@ function M.run(context, config_path, label)
             navigation.point = {x = candidate.x, y = candidate.y}
             navigation.stop_distance = math.max(1, math.min(
                 defaults.stop_distance,
-                100 - math.sqrt(candidate.distance_sq) - 1
+                NATIVE_INTERACTION_DISTANCE - math.sqrt(candidate.distance_sq) - 1
             ))
             if planned then return end
         else

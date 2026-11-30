@@ -113,6 +113,15 @@ assert(quest_tick(ctx) == "done", "quest approach must share the verified conser
 local ready_graph = ctx.state.graph
 target_status = "moving"
 local npc = ctx.game.scene.npcs[1]
+npc.x,npc.y=230,170; ctx.state={graph=ready_graph}
+local calls_before_native_foothold = #calls
+assert(
+    quest_tick(ctx) == nil
+        and #calls == calls_before_native_foothold + 1
+        and calls[#calls].point.x == 230
+        and calls[#calls].point.y == 20,
+    "a reachable foothold 150px from the NPC must use the native 200px interaction radius"
+)
 for _, position in ipairs({{53,170},{-110,180},{210,20}}) do
     npc.x,npc.y = position[1],position[2]
     ctx.state={graph=ready_graph}; ctx.tick.time=0
@@ -253,8 +262,8 @@ assert(
         and calls[#calls].kind == "point"
         and calls[#calls].point.x == -10
         and calls[#calls].point.y == 96
-        and calls[#calls].stop_distance < 3,
-    "a reachable foothold inside the verified interaction radius must replace an unreachable NPC foothold"
+        and calls[#calls].stop_distance == 40,
+    "a reachable foothold inside the native interaction radius must replace an unreachable NPC foothold"
 )
 ctx.tick.time = 4
 assert(
