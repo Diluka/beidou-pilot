@@ -27,9 +27,9 @@ function M.step(player, world, pending)
             if waiting_for_window[status.reason] then
                 pending.reason = status.reason
                 if status.input_action ~= "revive" then pending.submitted = nil end
-            elseif status.reason == "revive_dialog_ambiguous" or status.reason == "revive_layout_changed"
-                or status.reason == "revive_already_dispatched" then
-                return false, status.reason
+            elseif status.effect == "rejected" or status.reason == "revive_dialog_ambiguous"
+                or status.reason == "revive_layout_changed" or status.reason == "revive_already_dispatched" then
+                return false, status.reason or "revive_request_rejected"
             end
         end
     end
@@ -45,7 +45,7 @@ function M.step(player, world, pending)
         pending.retry_at = now + 0.2
         local ok, reason = player.revive()
         if ok then
-            if reason == "already_requested" then return false, "revive_not_confirmed" end
+            if reason == "already_requested" then return false, "revive_request_in_flight" end
             pending.submitted, pending.reason = true, nil
         elseif not waiting_for_window[reason] then
             return false, reason or "revive_request_rejected"

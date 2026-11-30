@@ -454,6 +454,12 @@ assert(revive_calls == 3 and receipt("hunt-second-death")._reason == "revive_not
 ctx.game.character.hp = 100
 death_tick(41)
 assert(receipt("hunt-second-death")._ok == false and ctx.state.bot.mode ~= "hunt")
+ctx.game.character.hp = 0
+player.revive = function() return true, "already_requested" end
+death_tick(42, request("existing-revive", "hunt"))
+death_tick(42.1)
+assert(receipt("existing-revive")._reason == "revive_request_in_flight",
+    "an existing revive intent is distinct from a dispatch that timed out")
 
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game
