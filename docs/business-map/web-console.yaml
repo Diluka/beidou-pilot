@@ -93,7 +93,7 @@ flows:
     steps:
       - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出。}
       - {id: start, kind: action, name: 发起构建或管理动作, summary: 服务端为所选工作台创建独立作业；同一工作台同时只允许一个作业。}
-      - {id: build-kind, kind: decision, name: 是否为构建作业, summary: 构建和重建需要准备镜像；启动、退出、CLI 与机器人指令直接执行。}
+      - {id: prepare-kind, kind: decision, name: 是否需要准备镜像, summary: 构建、重建以及停止实例的启动需要准备镜像；已运行实例的启动、退出、CLI 与机器人指令直接执行。}
       - {id: proxy, kind: decision, name: 当前请求是否匹配代理, summary: 按请求协议核对 HTTP、HTTPS、ALL 和 NO_PROXY 可选配置。, concept: web-console.build-proxy}
       - {id: direct, kind: action, name: 直接下载并构建, summary: 没有匹配代理或命中 NO_PROXY 时保持直连。}
       - {id: proxied, kind: action, name: 通过匹配代理下载并构建, summary: GitHub 工件下载与 Docker 构建步骤按协议继承匹配的标准代理环境。}
@@ -102,9 +102,9 @@ flows:
       - {id: finish, kind: action, name: 醒目显示终态并刷新工作台, summary: 成功显示绿色勾选提示，失败显示红色警示与退出码；完整输出继续保留供排障。}
     transitions:
       - {from: select, to: start}
-      - {from: start, to: build-kind}
-      - {from: build-kind, to: proxy, when: 构建或重建}
-      - {from: build-kind, to: poll, when: 其他管理动作}
+      - {from: start, to: prepare-kind}
+      - {from: prepare-kind, to: proxy, when: 构建、重建或停止实例的启动}
+      - {from: prepare-kind, to: poll, when: 无需准备镜像}
       - {from: proxy, to: direct, when: 没有匹配代理或命中 NO_PROXY}
       - {from: proxy, to: proxied, when: 当前协议匹配 HTTP、HTTPS 或 ALL_PROXY}
       - {from: direct, to: poll}
