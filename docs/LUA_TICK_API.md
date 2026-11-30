@@ -114,6 +114,23 @@ end
 
 buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完整 buff 效果及剩余时间来源，返回 `buffs=nil`（JSON `null`）、`buffs_status="unsupported"` 和 `buffs_unavailable="native_buff_details_unavailable"`；不把未知列表伪造成 `{}`，不通过服务端查询补齐。
 
+`game.scene.monsters_complete`、`game.scene.drops_complete` 分别表示本次**客户端观察列表**的完整性。`true` 表示原生列表遍历及成员复核通过；`false` 表示读取失败或确认不完整；`nil` 表示没有可判断的样本。`game.scene.status="ok"` 不保证两个列表都完整。仅空列表且对应标志为 `true` 时，才可确认本端没有观察到该类对象；这个结论不覆盖全图，也不保证每条记录的可选字段都已知。
+
+下面是最小只读探针：只在列表完整时返回计数，否则保留未知。
+
+```lua
+local function main(context)
+    local scene = context.game.scene
+    return "done", {
+        map_id = scene.map_id,
+        monsters_complete = scene.monsters_complete,
+        drops_complete = scene.drops_complete,
+        monsters_count = scene.monsters_complete == true and #scene.monsters or nil,
+        drops_count = scene.drops_complete == true and #scene.drops or nil,
+    }
+end
+```
+
 ### 当前静态场景与跨图
 
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：

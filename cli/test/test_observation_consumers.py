@@ -62,10 +62,29 @@ class SnapshotConsumerContract(unittest.TestCase):
         self.assertIsNone(unknown["monsters"][0]["visible"])
         self.assertIn("欢迎", format_snapshot(unknown))
         self.domains["dialog"]["camera_viewport"] = {"left": 0, "right": 100, "top": -10, "bottom": 10}
-        self.assertEqual([], collect(self.backend)["monsters"])
+        self.domains["scene"].update(monsters_complete=True, drops_complete=True)
+        filtered = collect(self.backend)
+        self.assertEqual([], filtered["monsters"])
+        self.assertIs(filtered["monsters_complete"], False)
+        self.assertIs(filtered["drops_complete"], True)
         full = collect(self.backend, all_entities=True)
         self.assertFalse(full["monsters"][0]["visible"])
+        self.assertIs(full["monsters_complete"], True)
         self.assertIn("画外", format_snapshot(full))
+
+    def test_snapshot_does_not_promote_unavailable_lists_to_known_empty(self) -> None:
+        self.domains["dialog"] = None
+        self.domains["scene"].update(monsters=None, monsters_complete=False, drops=None)
+        report = collect(self.backend)
+        self.assertIsNone(report["monsters"])
+        self.assertIs(report["monsters_complete"], False)
+        self.assertIsNone(report["drops"])
+        self.assertIsNone(report["drops_complete"])
+        self.domains["scene"].update(monsters=[], monsters_complete=True, drops=[], drops_complete=True)
+        empty = collect(self.backend)
+        for group in ("monsters", "drops"):
+            self.assertEqual([], empty[group])
+            self.assertIs(empty[f"{group}_complete"], True)
 
     def test_beidou_players_use_native_identity_completeness_and_viewport(self) -> None:
         self.backend.name = "beidou"

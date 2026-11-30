@@ -1039,6 +1039,8 @@ end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "dead-facts", "completed", "script_returned");
     const std::vector<std::string> writes{"game.character.hp=0",
+                                          "game.scene.monsters_complete=true",
+                                          "game.scene.drops_complete=true",
                                           "game.scene.monsters[1].x=0",
                                           "game.scene.monsters[1]={}",
                                           "table.insert(game.scene.monsters,{})",
@@ -1060,6 +1062,41 @@ end)lua"));
         Step(native, runtime);
         StatusIs(runtime, id, "cancelled", "script_error");
     }
+}
+
+void SceneListCompleteness() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    native.state.monsters.clear();
+    native.state.monstersComplete = Fact::True;
+    native.state.dropsKnown = true;
+    native.state.dropsComplete = Fact::False;
+    Start(runtime, "scene-list-facts", Source(R"lua(function main(c)
+  local scene = c.game.scene
+  if c.tick.index == 1 then
+    assert(#scene.monsters == 0 and scene.monsters_complete == true)
+    assert(#scene.drops == 0 and scene.drops_complete == false)
+  elseif c.tick.index == 2 then
+    assert(scene.monsters == nil and scene.monsters_complete == false)
+    assert(#scene.drops == 0 and scene.drops_complete == true)
+  else
+    assert(scene.monsters == nil and scene.monsters_complete == nil)
+    assert(scene.drops == nil and scene.drops_complete == nil)
+    return 'done'
+  end
+end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "scene-list-facts", "running");
+    native.state.monstersKnown = false;
+    native.state.monstersComplete = Fact::False;
+    native.state.dropsComplete = Fact::True;
+    Step(native, runtime);
+    StatusIs(runtime, "scene-list-facts", "running");
+    native.state.monstersComplete = Fact::Unknown;
+    native.state.dropsKnown = false;
+    native.state.dropsComplete = Fact::Unknown;
+    Step(native, runtime);
+    StatusIs(runtime, "scene-list-facts", "completed", "script_returned");
 }
 
 void Draft() {
@@ -2415,6 +2452,8 @@ int main(int argc, char** argv) {
         SceneScript(argv[2]);
     else if (scenario == "domains")
         Domains();
+    else if (scenario == "scene-list-completeness")
+        SceneListCompleteness();
     else if (scenario == "draft")
         Draft();
     else if (scenario == "actions")

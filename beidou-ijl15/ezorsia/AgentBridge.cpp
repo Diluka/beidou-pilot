@@ -923,8 +923,10 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
         if (!ReadAt(position - 12, node)) return false;
         position = node == 0 ? 0 : node + 16;
     }
+    std::uint32_t currentPool = 0;
     std::array<std::uint32_t, 3> after{};
-    return position == 0 && monsters.size() == membership[0] && ReadAt(pool + 0x24, after) && after == membership;
+    return position == 0 && monsters.size() == membership[0] && ReadAt(0x00BEBFA4, currentPool) && currentPool == pool
+           && ReadAt(pool + 0x24, after) && after == membership;
 }
 
 bool CaptureDrops(std::vector<MapleControl::Drop>& drops) {
@@ -959,8 +961,10 @@ bool CaptureDrops(std::vector<MapleControl::Drop>& drops) {
         if (!ReadAt(position - 12, node)) return false;
         position = node == 0 ? 0 : node + 16;
     }
+    std::uint32_t currentPool = 0;
     std::array<std::uint32_t, 3> after{};
-    return position == 0 && drops.size() == membership[0] && ReadAt(pool + 0x28, after) && after == membership;
+    return position == 0 && drops.size() == membership[0] && ReadAt(0x00BED6AC, currentPool) && currentPool == pool
+           && ReadAt(pool + 0x28, after) && after == membership;
 }
 
 bool CaptureInventory(std::uint32_t stats, std::vector<MapleControl::Item>& inventory) {
@@ -1099,10 +1103,6 @@ MapleControl::State CaptureState(NativeContext& native) {
             state.facingLeft = (facing & 1) != 0;
         }
     }
-    if (state.mapKnown) {
-        state.monstersKnown = CaptureMonsters(state.monsters);
-        if (!state.monstersKnown) state.monsters.clear();
-    }
     if (state.characterKnown) {
         state.inventoryKnown = CaptureInventory(native.stats, state.inventory);
         if (!state.inventoryKnown) state.inventory.clear();
@@ -1131,14 +1131,17 @@ MapleControl::State CaptureState(NativeContext& native) {
             state.onGround = physics.pose.onGround;
         state.actionIdle = CaptureNativeAction(native.user).idle;
     }
-    if (state.mapKnown) {
-        state.dropsKnown = CaptureDrops(state.drops);
-        if (!state.dropsKnown) state.drops.clear();
-    }
     state.playersKnown = false;
     state.players.clear();
     state.playersComplete = MapleControl::Fact::Unknown;
     if (state.ready) {
+        using MapleControl::Fact;
+        state.monstersKnown = CaptureMonsters(state.monsters);
+        state.monstersComplete = state.monstersKnown ? Fact::True : Fact::False;
+        if (!state.monstersKnown) state.monsters.clear();
+        state.dropsKnown = CaptureDrops(state.drops);
+        state.dropsComplete = state.dropsKnown ? Fact::True : Fact::False;
+        if (!state.dropsKnown) state.drops.clear();
         try {
             NativeObservation::Players(state.players);
             state.playersKnown = true;
@@ -2013,7 +2016,7 @@ bool Publish(const MapleControl::State& state) {
         out << Quote(state.facingLeft ? "Left" : "Right");
     else
         out << "null";
-    out << ",\"monsters\":";
+    out << ",\"monsters_complete\":" << MapleControl::FactValue(state.monstersComplete).Dump() << ",\"monsters\":";
     if (state.monstersKnown) {
         out << '[';
         bool separator = false;
@@ -2050,7 +2053,7 @@ bool Publish(const MapleControl::State& state) {
         out << ']';
     } else
         out << "null";
-    out << ",\"drops\":";
+    out << ",\"drops_complete\":" << MapleControl::FactValue(state.dropsComplete).Dump() << ",\"drops\":";
     if (state.dropsKnown) {
         out << '[';
         bool separator = false;
