@@ -702,6 +702,74 @@ class QuestSupervisorContract(unittest.TestCase):
             released.assert_called_once_with(request, "first-job:talk:preflight")
             supervisor.close()
 
+    def test_first_job_reuses_exact_instructor_dialog_opened_by_approach(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            request = quest_supervisor.QuestRequest("first-job-auto-dialog", "cli", "first-job:warrior")
+            characters = [
+                {"id": 7, "job": 0, "level": 10},
+                {"id": 7, "job": 0, "level": 10},
+                {"id": 7, "job": 100, "level": 10},
+            ]
+            calls: list[list[str]] = []
+
+            def call(arguments: list[str], _timeout: float = 10) -> dict[str, object]:
+                calls.append(arguments)
+                return response(arguments[0], {})
+
+            with (
+                patch.object(supervisor, "_character", side_effect=characters),
+                patch.object(
+                    supervisor,
+                    "_script_status",
+                    return_value={"script": None, "scripts": [], "held_keys": []},
+                ),
+                patch.object(supervisor, "_navigate"),
+                patch.object(supervisor, "_run_script", return_value=({}, None)),
+                patch.object(supervisor, "_call", side_effect=call),
+                patch.object(
+                    supervisor,
+                    "_data",
+                    return_value={"dialog_open": True, "npc_id": 1022000, "dialog_type": 0, "choices": []},
+                ),
+            ):
+                message = supervisor._run_first_job(request, "warrior")
+            self.assertEqual("冒险家一转完成：warrior，job=100。", message)
+            self.assertNotIn(["talk", "1022000"], calls)
+            self.assertIn(["dialog", "advance", "--accept", "--seconds", "15"], calls)
+            supervisor.close()
+
+    def test_first_job_rejects_nonexact_open_dialog_without_talk_or_advance(self) -> None:
+        cases = (
+            {"dialog_open": True, "npc_id": 1032001, "dialog_type": 0, "choices": []},
+            {"dialog_open": True, "npc_id": 1022000, "dialog_type": 2, "choices": []},
+            {"dialog_open": True, "npc_id": 1022000, "dialog_type": 0, "choices": [{"text": "其他任务"}]},
+        )
+        for dialog in cases:
+            with self.subTest(dialog=dialog), tempfile.TemporaryDirectory() as temporary:
+                supervisor = self.make_supervisor(Path(temporary), FakeCli())
+                request = quest_supervisor.QuestRequest("first-job-wrong-dialog", "cli", "first-job:warrior")
+                with (
+                    patch.object(
+                        supervisor,
+                        "_character",
+                        side_effect=[{"id": 7, "job": 0, "level": 10}, {"id": 7, "job": 0, "level": 10}],
+                    ),
+                    patch.object(
+                        supervisor,
+                        "_script_status",
+                        return_value={"script": None, "scripts": [], "held_keys": []},
+                    ),
+                    patch.object(supervisor, "_navigate"),
+                    patch.object(supervisor, "_run_script", return_value=({}, None)),
+                    patch.object(supervisor, "_call") as call,
+                    patch.object(supervisor, "_data", return_value=dialog),
+                    self.assertRaisesRegex(quest_supervisor.SupervisorError, "没有打开可直接推进"),
+                ):
+                    supervisor._run_first_job(request, "warrior")
+                call.assert_not_called()
+                supervisor.close()
+
     def test_first_job_stops_before_confirmation_on_ambiguous_dialog(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             supervisor = self.make_supervisor(Path(temporary), FakeCli())

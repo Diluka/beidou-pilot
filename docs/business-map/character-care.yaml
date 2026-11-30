@@ -398,7 +398,7 @@ flows:
       - {id: navigate, kind: action, name: 前往预设导师地图, summary: 从当前地图查询普通门户路线并运行现有 travel 脚本，目标地图内不重复派发空路线。, concept: script-execution.run}
       - {id: arrived, kind: decision, name: 是否实际到达导师地图, summary: 导航终态不能替代当前地图观察；失败或未知时停止。}
       - {id: approach, kind: action, name: 接近精确导师, summary: 写入地图与 NPC 模板并运行现有 quest_approach 脚本。}
-      - {id: page, kind: decision, name: 是否打开精确职业页面, summary: talk 后必须是预设导师且没有未解析任务选项；代理页或歧义选择停止。}
+      - {id: page, kind: decision, name: 是否打开精确职业页面, summary: 接近时若原生已打开同一预设导师页面则直接复用，否则仅在确认窗口关闭后 talk；导师不符、代理页或歧义选择停止。}
       - {id: advance, kind: action, name: 推进原版 next 与 yes 页面, summary: 使用 dialog advance --accept 有界推进；不新增对话原语，也不盲目重放。}
       - {id: changed, kind: decision, name: 同一角色是否变为目标 job, summary: 五系目标分别是100、200、300、400、500；只以实际职业读数确认。}
       - {id: completed, kind: outcome, name: 一转完成并保留停止状态, summary: 返回实际目标 job；不自动加 AP/SP，也不恢复此前 Lua 任务。}

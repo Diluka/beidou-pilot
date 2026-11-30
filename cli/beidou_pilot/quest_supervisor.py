@@ -1316,13 +1316,15 @@ class QuestSupervisor:
         current = self._character()
         if current.get("id") != character_id or current.get("job") != 0:
             raise SupervisorError("接近导师后角色身份或职业发生变化，未继续。", uncertain=True)
-        if not self._dialog_closed(self._data(["dialog", "read"])):
-            raise SupervisorError("已有 NPC 窗口阻塞一转导师对话，已停下。")
-        self._ensure_lua_released(request, "first-job:talk:preflight")
-        self._write_fence(request, "processing", step="first-job:talk:dispatch")
-        if self._call(["talk", str(plan.npc_id)], 15).get("ok") is not True:
-            raise SupervisorError("一转导师对话结果未知，未重放。", uncertain=True)
         dialog = self._data(["dialog", "read"])
+        if dialog.get("dialog_open") is not True:
+            if not self._dialog_closed(dialog):
+                raise SupervisorError("一转导师窗口状态无法确认，已停下。")
+            self._ensure_lua_released(request, "first-job:talk:preflight")
+            self._write_fence(request, "processing", step="first-job:talk:dispatch")
+            if self._call(["talk", str(plan.npc_id)], 15).get("ok") is not True:
+                raise SupervisorError("一转导师对话结果未知，未重放。", uncertain=True)
+            dialog = self._data(["dialog", "read"])
         if (
             dialog.get("dialog_open") is not True
             or dialog.get("npc_id") != plan.npc_id
