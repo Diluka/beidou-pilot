@@ -109,6 +109,7 @@ assert(
     "one multi-target rope search must fall back from a nearer unreachable rope to a reachable rope"
 )
 
+world.mobs = { { object_id = 5, x = 20, y = 150, platform = 3, active = true } }
 selected_rope_index, calls = 2, {}
 local preferred_rope = { kind = "rope", rope = 1, path = { { kind = "rope_climb" } } }
 target = assert(refuge.find(ctx, world, graph, {
