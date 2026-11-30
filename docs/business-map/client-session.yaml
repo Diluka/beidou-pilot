@@ -16,7 +16,7 @@ nodes:
   - id: client-session.open
     kind: scenario
     name: 打开或复用客户端
-    summary: 在目标与角色匹配时复用现有会话，或核验环境后创建容器并等待已有角色入图。
+    summary: 在目标与角色匹配时复用现有会话；最终选角提交绑定运行与目标角色，结果未知时只观察且同一运行不重放。
     aliases: [启动, 登录, 重用实例]
     anchors:
       - kind: symbol
@@ -174,13 +174,13 @@ flows:
       - {id: select, kind: action, name: 选择并核验所属实例, summary: 按 live/NAME 或 dev/NAME 选择角色、读取登记并核验所属容器。, concept: client-session.open}
       - {id: existing, kind: decision, name: 是否已有运行会话, summary: 判断所选实例是否已有所属容器运行。}
       - {id: matching, kind: decision, name: 请求是否允许复用现有会话, summary: 核对可证明的显式目标和账号中的角色、世界与频道，不匹配时保留现场。}
-      - {id: continue-gui, kind: action, name: 继续已有GUI会话的登录与入图等待, summary: 根据当前登录、频道或选角阶段继续正常GUI流程，不新建客户端容器。, concept: client-session.open}
+      - {id: continue-gui, kind: action, name: 继续已有GUI会话的登录与入图等待, summary: 最终选角前绑定并最终重验deadline、run、PID、窗口、索引与CID，先持久记录提交意图；明确未调用才可重试，结果未知只观察。, concept: client-session.open}
       - {id: validate, kind: action, name: 核验新会话前置条件, summary: 核对目标、角色配置、资源、镜像和其他实例的角色占用。, concept: client-session.open}
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
-      - {id: launch, kind: action, name: 启动容器并等待入图, summary: 登记新运行身份，登录已有角色并读取原生就绪状态。, concept: client-session.open}
-      - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 判断角色和场景是否在期限内就绪；GUI入图后另核对请求的角色与频道，不隐式切换已入图角色。}
+      - {id: launch, kind: action, name: 启动容器并等待入图, summary: 登记新运行身份，按同一最终选角防重放规则登录已有角色并读取原生就绪状态。, concept: client-session.open}
+      - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 判断角色和场景是否在期限内就绪；入图后仍核对目标CID与频道，不隐式切换已入图角色。}
       - {id: opened, kind: outcome, name: 客户端会话已入图, summary: 新建或继续已有GUI会话后，返回所选角色、场景和所属运行信息。}
-      - {id: interrupted, kind: outcome, name: 未确认入图并保留事实, summary: 报告启动退出或超时，保留日志与现场，不将请求成功当作入图。}
+      - {id: interrupted, kind: outcome, name: 未确认入图并保留事实, summary: 报告退出、超时或提交结果未知并保留现场；未知提交在同一运行只观察，不再次发送。}
       - {id: refused, kind: outcome, name: 拒绝启动或切换, summary: 返回核验或角色占用问题，保留已有客户端。}
     transitions:
       - {from: select, to: existing}

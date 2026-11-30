@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,17 @@ class VncTunnelConfigurationTest(unittest.TestCase):
         self.assertIn(" x11vnc ", dockerfile)
         self.assertIn("docker/gui/vnc-tunnel.py", dockerfile)
         self.assertNotIn("-clear_keys", vnc_tunnel.X11VNC_COMMAND)
+
+    def test_content_clip_prefers_the_game_rendering_child(self) -> None:
+        tree = ('  0x101 "北斗": ("beidou.exe" "beidou.exe")  1286x752+0+0  +0+0\n'
+                '    0x102 (has no name): ()  1280x720+3+29  +3+29\n')
+        with patch.object(vnc_tunnel.subprocess, "check_output", return_value=tree):
+            self.assertEqual("1280x720+3+29", vnc_tunnel.content_clip())
+
+    def test_content_clip_uses_a_borderless_game_window_directly(self) -> None:
+        tree = '  0x101 "北斗": ("beidou.exe" "beidou.exe")  1280x720+0+0  +0+0\n'
+        with patch.object(vnc_tunnel.subprocess, "check_output", return_value=tree):
+            self.assertEqual("1280x720+0+0", vnc_tunnel.content_clip())
 
 
 class VncTunnelProcessTest(unittest.TestCase):
@@ -55,6 +67,12 @@ request = sys.stdin.buffer.read(4)
 sys.stdout.buffer.write(b"PONG" + request)
 sys.stdout.buffer.flush()
 sys.stdin.buffer.read()
+""")
+        self.write_executable("xwininfo", """#!/bin/sh
+cat <<'EOF'
+  0x101 "北斗": ("beidou.exe" "beidou.exe")  1286x752+0+0  +0+0
+    0x102 (has no name): ()  1280x720+3+29  +3+29
+EOF
 """)
 
     def write_executable(self, name: str, source: str) -> None:
@@ -145,8 +163,9 @@ sys.stdin.buffer.read()
         self.assertEqual(second.wait(timeout=5), 0, second.stderr.read().decode())
         self.assertEqual(first.stdout.read(), b"")
         self.assertEqual(second.stdout.read(), b"")
-        self.assertEqual(json.loads(self.arguments_path("first").read_text()), vnc_tunnel.X11VNC_COMMAND[1:])
-        self.assertEqual(json.loads(self.arguments_path("second").read_text()), vnc_tunnel.X11VNC_COMMAND[1:])
+        expected = [*vnc_tunnel.X11VNC_COMMAND[1:], "-clip", "1280x720+3+29"]
+        self.assertEqual(json.loads(self.arguments_path("first").read_text()), expected)
+        self.assertEqual(json.loads(self.arguments_path("second").read_text()), expected)
 
     def test_rejects_oversized_frame_with_diagnostic_only_on_stderr(self) -> None:
         process = self.start()

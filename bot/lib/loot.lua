@@ -155,7 +155,12 @@ function M.select(world, options)
     -- Pickup is untargeted: a blocked nearby object can be chosen even when a
     -- different object is selected. Do not sweep or pick through that cluster.
     capacity_abandon(options.context, world, {})
-    local blocked, blocked_info, blocked_nearby = {}, nil, false
+    local state = options.context and options.context.state
+    local state_abandoned = state and state.loot_abandoned
+    local function is_abandoned(id)
+        return state_abandoned and state_abandoned[id] or options.abandoned and options.abandoned[id]
+    end
+    local blocked, blocked_info, known_blocked_info, blocked_nearby = {}, nil, nil, false
     for _, drop in ipairs(world.nearby_drops or world.drops) do
         local range = distance(character, drop)
         if drop.landed == true and not range then
@@ -166,8 +171,10 @@ function M.select(world, options)
             local allowed, info = capacity_check(world, drop)
             if not allowed then
                 blocked_nearby = true
-                if not (options.abandoned and options.abandoned[drop.object_id]) then
+                if not is_abandoned(drop.object_id) then
                     blocked[#blocked + 1] = drop; blocked_info = blocked_info or info
+                else
+                    known_blocked_info = known_blocked_info or info
                 end
             end
         end
@@ -180,15 +187,22 @@ function M.select(world, options)
                 cluster[#cluster + 1] = current
             end
         end
+        -- A nearby blocker can be on an adjacent platform but still intercept the
+        -- untargeted pickup key. Abandon it with the local cluster immediately.
+        for _, current in ipairs(blocked) do cluster[#cluster + 1] = current end
         blocked_info.abandoned_count = capacity_abandon(options.context, world, cluster, blocked)
         capacity_event(options.context, world, blocked_info)
         return nil, blocked_info.reason
+    end
+    if known_blocked_info then
+        known_blocked_info.abandoned_count = 0
+        capacity_event(options.context, world, known_blocked_info)
     end
     local candidates = {}
     for _, drop in ipairs(world.drops) do
         if drop.landed == true and drop.platform ~= nil
             and (drop.platform == character.platform or (options.graph and not options.local_only))
-            and drop.object_id ~= nil and not (options.abandoned and options.abandoned[drop.object_id]) then
+            and drop.object_id ~= nil and not is_abandoned(drop.object_id) then
             local drop_distance = distance(character, drop)
             local allowed, info = capacity_check(world, drop)
             if not allowed then capacity_event(options.context, world, info) end
@@ -355,7 +369,7 @@ function M.step(ctx, world, drop, mover)
                 cluster[#cluster + 1] = current
             end
         end
-        if not allowed and drop.platform == character.platform then cluster[#cluster + 1] = drop end
+        for _, current in ipairs(blocked) do cluster[#cluster + 1] = current end
         blocked_info.abandoned_count = capacity_abandon(ctx, world, cluster, blocked)
         if mover.loot and mover.loot.sweep then
             mover.loot.abandoned_count = (mover.loot.abandoned_count or 0) + blocked_info.abandoned_count

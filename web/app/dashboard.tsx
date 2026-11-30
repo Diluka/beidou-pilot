@@ -1,9 +1,10 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import RemoteConsole from "./remote-console";
 
-type Environment = "live" | "dev";
+type Environment = WorkbenchEnvironment;
 
 type Role = {
   environment: Environment;
@@ -89,9 +90,9 @@ export default function Dashboard() {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
   const [roles, setRoles] = useState<Role[]>([]);
-  const [rolesLoading, setRolesLoading] = useState(false);
   const rolesRequest = useRef<Promise<void> | null>(null);
-  const [environment, setEnvironment] = useState<Environment>("dev");
+  const [environment, setEnvironment] = useState<Environment>("live");
+  const environmentRef = useRef<Environment>("live");
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
   const [status, setStatus] = useState<unknown>(null);
@@ -113,22 +114,17 @@ export default function Dashboard() {
 
   const refreshRoles = useCallback((): Promise<void> => {
     if (rolesRequest.current) return rolesRequest.current;
-    setRolesLoading(true);
     const request = jsonRequest<{ ok: true; workbenches: Role[] }>("/api/workbenches")
       .then((response) => {
-        const next = response.workbenches.find((item) => item.id === selectedIdRef.current) ??
-          response.workbenches.find((item) => item.environment === "dev") ?? response.workbenches[0] ?? null;
+        const next = preferredWorkbench(response.workbenches, selectedIdRef.current, environmentRef.current);
         selectedIdRef.current = next?.id ?? "";
         setError("");
         setRoles(response.workbenches);
         setSelectedId(selectedIdRef.current);
-        setEnvironment(next?.environment ?? "dev");
+        setEnvironment(environmentRef.current);
       })
       .finally(() => {
-        if (rolesRequest.current === request) {
-          rolesRequest.current = null;
-          setRolesLoading(false);
-        }
+        if (rolesRequest.current === request) rolesRequest.current = null;
       });
     rolesRequest.current = request;
     return request;
@@ -238,6 +234,8 @@ export default function Dashboard() {
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
+    environmentRef.current = "live";
+    setEnvironment("live");
   }
 
   async function submitAction(body: Record<string, unknown>) {
@@ -262,13 +260,18 @@ export default function Dashboard() {
     selectedIdRef.current = id;
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
-    if (role) setEnvironment(role.environment);
+    if (role) {
+      environmentRef.current = role.environment;
+      setEnvironment(role.environment);
+    }
   }
 
-  async function loadEnvironment(next: Environment) {
+  function loadEnvironment(next: Environment) {
+    environmentRef.current = next;
     setEnvironment(next);
     const first = roles.find((item) => item.environment === next);
-    selectRole(first?.id ?? "");
+    selectedIdRef.current = first?.id ?? "";
+    setSelectedId(selectedIdRef.current);
   }
 
   if (!session) {
@@ -304,13 +307,13 @@ export default function Dashboard() {
           <div><strong>工作台</strong><span>Control Station</span></div>
         </div>
         <div className="environment-switch">
-          <button className={environment === "dev" ? "active" : ""} onClick={() => void loadEnvironment("dev")}>开发服</button>
           <button className={environment === "live" ? "active" : ""} onClick={() => void loadEnvironment("live")}>常驻服</button>
+          <button className={environment === "dev" ? "active" : ""} onClick={() => void loadEnvironment("dev")}>开发服</button>
         </div>
         <nav className="role-list">
           {visibleRoles.map((role) => {
             const activeJob = job?.role === role.id && (job.status === "queued" || job.status === "running");
-            const displayStatus: RoleDisplayStatus = rolesLoading || activeJob ? "loading" : role.status;
+            const displayStatus: RoleDisplayStatus = activeJob ? "loading" : role.status;
             const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
             return (
               <button

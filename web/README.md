@@ -1,6 +1,6 @@
 # 北斗工作台 Web 控制台
 
-该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制 Xvfb 桌面。
+该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制动态绑定的原版游戏内容窗口。登录后默认显示常驻服列表；列表在后台刷新时保留当前选择和既有状态，不切换成全列表加载态。
 
 ## 安全边界
 

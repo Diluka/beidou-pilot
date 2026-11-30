@@ -11,9 +11,11 @@
 #include "NativeObservation.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace BeiDouBridge {
@@ -26,6 +28,7 @@ const std::uint32_t kLoginState = 0x00BEDED4;
 const std::uint32_t kLoginVtable = 0x00AF6B24;
 const std::uint32_t kWindowManager = 0x00BEC20C;
 const std::uint32_t kWindowManagerVtable = 0x00B3F13C;
+const std::uint32_t kActiveWindowList = 0x00BF1650;
 
 const std::uint32_t kTermsVtable = 0x00AF79C8;
 const std::uint32_t kGenderVtable = 0x00AF7298;
@@ -127,37 +130,49 @@ std::string Quote(const std::string& text) {
 }
 
 bool WriteResult(const std::string& directory, const std::string& instance, const std::string& run,
-                 const ProtocolRequest& request, const char* status, const std::string& reason) {
+                 const ProtocolRequest& request, const DispatchResult& result) {
     std::ostringstream out;
-    out << "{\"protocol\":1,\"instance_id\":" << Quote(instance) << ",\"run_id\":" << Quote(run)
-        << ",\"request_id\":" << Quote(request.requestId) << ",\"action\":" << Quote(request.action)
-        << ",\"status\":" << Quote(status) << ",\"reason\":" << (reason.empty() ? "null" : Quote(reason)) << "}\n";
+    out << "{\"protocol\":2,\"instance_id\":" << Quote(instance) << ",\"run_id\":" << Quote(run)
+        << ",\"pid\":" << GetCurrentProcessId() << ",\"request_id\":" << Quote(request.requestId)
+        << ",\"deadline_ms\":" << request.deadlineMs << ",\"action\":" << Quote(request.action) << ",\"status\":"
+        << Quote(result.unknown      ? "unknown"
+                 : result.dispatched ? "dispatched"
+                                     : "rejected")
+        << ",\"reason\":" << (result.reason.empty() ? "null" : Quote(result.reason)) << "}\n";
     const std::string bytes = out.str();
-    const std::string temporary = directory + "\\login-action-result.tmp";
+    const std::string temporary = directory + "\\login-action-result-" + request.requestId + ".tmp";
+    const std::string target = directory + "\\login-action-result-" + request.requestId + ".json";
     const HANDLE file =
-        CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
     const bool complete =
         WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
     const bool closed = CloseHandle(file) != FALSE;
-    return complete && closed
-           && MoveFileExA(temporary.c_str(), (directory + "\\login-action-result.json").c_str(),
-                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    return complete && closed && MoveFileExA(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
-bool ReadRequest(const std::string& directory, std::string& instance, ProtocolRequest& request) {
+bool ReadRequest(const std::string& directory, ProtocolRequest& request) {
     const std::string path = directory + "\\login-action.txt";
-    const HANDLE input = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (input == INVALID_HANDLE_VALUE) return false;
+    const std::string claimed = directory + "\\login-action-claimed.txt";
+    if (!MoveFileExA(path.c_str(), claimed.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return false;
+    const HANDLE input = CreateFileA(claimed.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (input == INVALID_HANDLE_VALUE) {
+        DeleteFileA(claimed.c_str());
+        return false;
+    }
     std::array<char, 4097> bytes{};
     DWORD length = 0;
     const bool complete = ReadFile(input, bytes.data(), 4096, &length, nullptr) != FALSE && length < 4096;
-    CloseHandle(input);
-    DeleteFileA(path.c_str());
-    if (!complete) return false;
-    return ParseRequestLine(std::string(bytes.data(), length), instance, request);
+    const bool closed = CloseHandle(input) != FALSE;
+    return complete && closed && ParseRequestLine(std::string(bytes.data(), length), request);
+}
+
+std::uint64_t UnixMilliseconds() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
 }
 
 bool Read32(const std::uint32_t address, std::uint32_t& value) {
@@ -218,7 +233,70 @@ const WindowSpec* FindWindowSpec(const std::uint32_t vtable) {
     return nullptr;
 }
 
-bool Dispatch(const ProtocolRequest& request, std::string& reason) {
+bool UniqueActiveWindow(const std::uint32_t address, const std::uint32_t vtable) {
+    std::uint32_t beforeCount = 0, beforeHead = 0, beforeTail = 0;
+    if (!Read32(kActiveWindowList, beforeCount) || !Read32(kActiveWindowList + 4, beforeHead)
+        || !Read32(kActiveWindowList + 8, beforeTail) || beforeCount > 256)
+        return false;
+    std::uint32_t node = beforeHead;
+    std::uint32_t matches = 0;
+    bool expected = false;
+    for (std::uint32_t index = 0; index < beforeCount; ++index) {
+        if (node < 12) return false;
+        std::uint32_t window = 0, table = 0, next = 0;
+        if (!Read32(node, window) || !Read32(window, table) || !Read32(node - 12, next)) return false;
+        if (table == vtable) {
+            ++matches;
+            expected = expected || window == address;
+        }
+        if (next > UINT32_MAX - 16) return false;
+        node = next == 0 ? 0 : next + 16;
+    }
+    std::uint32_t afterCount = 0, afterHead = 0, afterTail = 0;
+    return node == 0 && matches == 1 && expected && Read32(kActiveWindowList, afterCount)
+           && Read32(kActiveWindowList + 4, afterHead) && Read32(kActiveWindowList + 8, afterTail)
+           && beforeCount == afterCount && beforeHead == afterHead && beforeTail == afterTail;
+}
+
+bool ObserveCharacterSelection(const std::uint32_t address, const std::uint32_t expectedIndex,
+                               const std::uint32_t characterId, CharacterSelectionSnapshot& snapshot,
+                               std::string& reason) {
+    LoginState state;
+    const WindowSpec* spec = FindWindowSpec(kCharacterListVtable);
+    if (!LoadLogin(state) || !RequireStep(state, kStepCharacterList) || spec == nullptr
+        || !UniqueActiveWindow(address, kCharacterListVtable)
+        || !PageWindow(state, address, kCharacterListVtable, spec->ownerOffset)
+        || !ButtonSlot(address, kCharacterListButton)) {
+        reason = "character_page_not_active";
+        return false;
+    }
+    std::uint32_t table = 0, owner = 0, handler = 0, characters = 0, count = 0, selected = 0;
+    if (!Read32(address, table) || !Read32(address + spec->ownerOffset, owner) || !Read32(table + 0x20, handler)
+        || !Read32(state.login + 0x194, characters) || characters == 0 || !Read32(characters - 4, count) || count == 0
+        || count > 24 || !Read32(state.login + 0x190, selected)) {
+        reason = "character_selection_unavailable";
+        return false;
+    }
+    std::vector<std::uint32_t> characterIds;
+    characterIds.reserve(count);
+    for (std::uint32_t slot = 0; slot < count; ++slot) {
+        std::uint32_t candidate = 0;
+        if (!Read32(characters + slot * 0x2AC, candidate)) {
+            reason = "character_list_unavailable";
+            return false;
+        }
+        characterIds.push_back(candidate);
+    }
+    if (!CharacterSelectionMatches(selected, expectedIndex, characterIds, characterId)) {
+        reason = "character_identity_changed";
+        return false;
+    }
+    snapshot = {state.login, state.step, state.transition, state.pending,          address, table, owner,
+                handler,     characters, selected,         std::move(characterIds)};
+    return true;
+}
+
+bool Dispatch(const ProtocolRequest& request, std::string& reason, bool& invocationStarted) {
     LoginState state;
     if (!LoadLogin(state)) {
         reason = "login_state_unavailable";
@@ -245,6 +323,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "login_form_edits_unavailable";
             return false;
         }
+        invocationStarted = true;
         const int accepted = submitLogin(reinterpret_cast<void*>(state.login), user.c_str(), password.c_str());
         if (accepted == 0) {
             reason = "login_submit_not_accepted";
@@ -264,6 +343,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "terms_page_not_active";
             return false;
         }
+        invocationStarted = true;
         reinterpret_cast<ButtonHandler>(kTermsButton)(reinterpret_cast<void*>(address), 1);
         return true;
     }
@@ -279,6 +359,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "gender_page_not_active";
             return false;
         }
+        invocationStarted = true;
         sendGender(reinterpret_cast<void*>(state.login), gender);
         return true;
     }
@@ -300,6 +381,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "world_selection_unavailable";
             return false;
         }
+        invocationStarted = true;
         reinterpret_cast<ButtonHandler>(kWorldButton)(reinterpret_cast<void*>(address), 1000 + index);
         return true;
     }
@@ -324,8 +406,32 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "channel_list_unavailable";
             return false;
         }
+        invocationStarted = true;
         selectChannel(reinterpret_cast<void*>(state.login), static_cast<int>(worldValue), channelIndex);
         return true;
+    }
+    if (request.action == "select_character") {
+        std::uint32_t address = 0;
+        int index = 0;
+        int characterId = 0;
+        if (!AddressArgument(request.arguments[0], address) || !IntegerArgument(request.arguments[1], 23, index)
+            || !IntegerArgument(request.arguments[2], INT32_MAX, characterId) || characterId == 0) {
+            reason = "invalid_arguments";
+            return false;
+        }
+        CharacterSelectionSnapshot observed;
+        CharacterSelectionSnapshot final;
+        if (!ObserveCharacterSelection(address, static_cast<std::uint32_t>(index),
+                                       static_cast<std::uint32_t>(characterId), observed, reason)
+            || !ObserveCharacterSelection(address, static_cast<std::uint32_t>(index),
+                                          static_cast<std::uint32_t>(characterId), final, reason)
+            || !SameCharacterSelectionSnapshot(observed, final)) {
+            if (reason.empty()) reason = "character_identity_changed";
+            return false;
+        }
+        return InvokeBeforeDeadline(request, UnixMilliseconds, invocationStarted, reason, [&] {
+            reinterpret_cast<ButtonHandler>(kCharacterListButton)(reinterpret_cast<void*>(address), 1000);
+        });
     }
     if (request.action == "check_name") {
         std::uint32_t address = 0;
@@ -347,6 +453,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
         }
         std::uint32_t value = 0;
         assignString(&value, name.c_str(), -1);
+        invocationStarted = true;
         checkName(reinterpret_cast<void*>(state.login), &value);
         releaseString(&value);
         return true;
@@ -373,6 +480,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
             reason = "window_state_mismatch";
             return false;
         }
+        invocationStarted = true;
         reinterpret_cast<ButtonHandler>(spec->button)(reinterpret_cast<void*>(address), control);
         return true;
     }
@@ -383,20 +491,30 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason) {
 } // namespace
 
 void Tick(const std::string& directory, const std::string& instance, const std::string& run) {
-    std::string target;
+    static RequestGuard guard;
     ProtocolRequest request;
-    if (!ReadRequest(directory, target, request)) return;
-    if (target != instance || !ValidRequestId(request.requestId)) return;
-    std::string reason;
-    bool dispatched = false;
-    try {
-        dispatched = Dispatch(request, reason);
-    } catch (const NativeObservation::ReadError&) {
-        reason = "native_read_failed";
-    } catch (...) {
-        reason = "native_action_failed";
+    if (!ReadRequest(directory, request)) return;
+    bool invocationStarted = false;
+    bool invocationUnknown = false;
+    auto result =
+        DispatchCurrentOnce(guard, request, instance, run, GetCurrentProcessId(), UnixMilliseconds(),
+                            [&](const ProtocolRequest& claimed, std::string& reason) {
+                                try {
+                                    return Dispatch(claimed, reason, invocationStarted);
+                                } catch (const NativeObservation::ReadError&) {
+                                    reason = invocationStarted ? "native_action_result_unknown" : "native_read_failed";
+                                } catch (...) {
+                                    reason =
+                                        invocationStarted ? "native_action_result_unknown" : "native_action_failed";
+                                }
+                                invocationUnknown = invocationStarted;
+                                return false;
+                            });
+    if (invocationUnknown) {
+        result.dispatched = false;
+        result.unknown = true;
     }
-    WriteResult(directory, instance, run, request, dispatched ? "dispatched" : "rejected", reason);
+    WriteResult(directory, instance, run, request, result);
 }
 
 } // namespace LoginAction

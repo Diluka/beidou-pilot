@@ -344,7 +344,7 @@ workbenches/workbench dev/GUI_NAME close
 
 GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核验目标，服务端公告地址保持原样。Wine prefix 的宿主数据位于角色级 `/work/runtime/default/prefix`，并以独立 bind mount 映射到本次 `$CLIENT_ROOT/runtime/prefix`，因此旧提交镜像也能按原路径使用同一角色的持久前缀；运行日志和桥数据仍位于本次 `$CLIENT_ROOT/runtime/`，均需允许 `1000:1000` 读写。旧版运行布局会在所属客户端正常 `close`、下一次启动或 `workbenches/cleanup-runtime --apply` 时迁移最后一次登记的前缀；角色级稳定前缀是后续保留副本，更早的前缀随历史 `RUN_ID` 目录由清理入口显式回收，活动实例始终保留。硬件路径使用 `/dev/dri/renderD128`、`DISPLAY=:97` 的 `1920x1080x24` Xvfb 和窗口管理器、VirtualGL EGL；Wine 虚拟桌面提供原客户端所需显示模式。GUI 启动诊断日志写入本次运行目录。
 
-构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。Docker 部署的 [Web 控制台](../web/README.md) 用认证 WebSocket 调用同一宿主 `remote` 入口，每条 noVNC 连接各自通过单次 `x11vnc -inetd` 双向转发鼠标和键盘流。同一工作台允许多条远程连接，远程会话不取得 `maple-input.lock`，也不因活动 Lua、残留按键或其他控制会话拒绝建立；并发输入按到达顺序作用于 X11。断线时只补发当前连接能够确定的键鼠释放帧并结束对应 x11vnc。RFB 不监听容器 TCP 端口，剪贴板保持关闭。
+构建成功、环境检查和实际入图分别记录；涉及动作时另核对实际游戏结果。Docker 部署的 [Web 控制台](../web/README.md) 用认证 WebSocket 调用同一宿主 `remote` 入口，每条 noVNC 连接动态定位唯一 `beidou.exe` 的最大内容窗口，并通过单次 `x11vnc -inetd -clip` 只转发该游戏矩形的画面、鼠标和键盘流。同一工作台允许多条远程连接，远程会话不取得 `maple-input.lock`，也不因活动 Lua、残留按键或其他控制会话拒绝建立；并发输入按到达顺序作用于 X11。断线时只补发当前连接能够确定的键鼠释放帧并结束对应 x11vnc。RFB 不监听容器 TCP 端口，剪贴板保持关闭。
 
 以下列出 GUI 的窗口操作：
 

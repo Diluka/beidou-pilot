@@ -2,6 +2,7 @@
 """把 docker exec 的分离标准流适配为 x11vnc inetd 所需的双向 socket。"""
 
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -38,6 +39,25 @@ def terminate(process: subprocess.Popen[bytes] | None) -> None:
         process.terminate()
 
 
+def content_clip() -> str:
+    tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+    windows = [match for line in tree.splitlines() if (match := re.match(
+        r'^(\s*)(0x[0-9a-f]+)\s+.*?\s+(\d+)x(\d+)[+-]\d+[+-]\d+\s+([+-]\d+)([+-]\d+)\s*$', line))]
+    games = [window for window in windows if '("beidou.exe" "beidou.exe")' in window[0]
+             and int(window[3]) > 1 and int(window[4]) > 1]
+    if len(games) != 1:
+        raise OSError("未能唯一确认北斗游戏窗口。")
+    outer = games[0]
+    children = []
+    for child in windows[windows.index(outer) + 1:]:
+        if len(child[1]) <= len(outer[1]):
+            break
+        if int(child[3]) > 1 and int(child[4]) > 1:
+            children.append(child)
+    content = max(children, key=lambda child: int(child[3]) * int(child[4])) if children else outer
+    return f"{content[3]}x{content[4]}{int(content[5]):+d}{int(content[6]):+d}"
+
+
 def serve() -> int:
     process: subprocess.Popen[bytes] | None = None
     relay: socket.socket | None = None
@@ -64,7 +84,7 @@ def serve() -> int:
             return 128 + terminated_by
         child_socket, relay = socket.socketpair()
         process = subprocess.Popen(
-            X11VNC_COMMAND,
+            [*X11VNC_COMMAND, "-clip", content_clip()],
             stdin=child_socket,
             stdout=child_socket,
             stderr=sys.stderr,

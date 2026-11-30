@@ -1,6 +1,7 @@
 """幂等打开客户端并用普通 GUI 完成已有角色登录。"""
 
 import json
+import os
 from pathlib import Path
 import time
 from typing import cast
@@ -9,6 +10,23 @@ import uuid
 from .backend import Backend, JsonObject
 from .errors import ClientError
 from .profile import LoginProfile
+
+
+def _fsync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _persist_character_attempt(path: Path, attempt: JsonObject) -> None:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(attempt, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    _fsync_directory(path.parent)
 
 
 def open_game(backend: Backend, *, profile: LoginProfile,
@@ -24,6 +42,24 @@ def open_game(backend: Backend, *, profile: LoginProfile,
     runtime.verify_request(server)
     if not runtime.running:
         raise ClientError("client_not_running", "本容器客户端已退出，请使用工作台入口重新启动。")
+    character_attempt_path = runtime.run_dir / "open-character-attempt.json"
+    character_attempt: JsonObject | None = None
+    if character_attempt_path.exists():
+        try:
+            raw_attempt = json.loads(character_attempt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ClientError("open_character_attempt_invalid",
+                              "选角提交记录不可读，已停止全部登录输入并保留现场。",
+                              {"attempt": str(character_attempt_path), "reason": str(error)}) from error
+        if (not isinstance(raw_attempt, dict) or raw_attempt.get("protocol") != 1
+                or raw_attempt.get("operation") != "select_character"
+                or raw_attempt.get("run_id") != runtime.run_id
+                or raw_attempt.get("character_id") != profile.character_id
+                or not isinstance(raw_attempt.get("request_id"), str)):
+            raise ClientError("open_character_attempt_invalid",
+                              "选角提交记录与当前运行或目标角色不一致，已停止全部登录输入。",
+                              {"attempt": str(character_attempt_path)})
+        character_attempt = cast(JsonObject, raw_attempt)
     stage = backend.read("stage")
     resumed = stage["stage"] == "IN_GAME"
     completed: list[str] = []
@@ -51,6 +87,9 @@ def open_game(backend: Backend, *, profile: LoginProfile,
             if (observed.get("native_values_valid") is not True
                     or observed.get("position") is None or not isinstance(current_character, dict)):
                 raise ClientError("in_game_observation_unavailable", "入图状态尚不能可靠确认。", stage)
+            if current_character.get("id") != profile.character_id:
+                raise ClientError("open_character_identity_mismatch", "客户端已入图，但角色 CID 与账号配置不一致。",
+                                  {"expected_character_id": profile.character_id, "character": current_character})
             return {"ready": True, "started": False, "resumed": resumed,
                     "skipped_login": "login" not in completed, "actions": completed,
                     "character": current_character, "channel": channel,
@@ -63,12 +102,22 @@ def open_game(backend: Backend, *, profile: LoginProfile,
             with diagnostic.open("x") as stream:
                 json.dump({"stage": stage, "completed_actions": completed,
                            "requested_channel": channel, "requested_character_id": profile.character_id,
+                           "character_attempt": character_attempt,
                            "server_file": str(backend.root / "server.json")},
                           stream, ensure_ascii=False, indent=2)
-            raise ClientError("open_stage_unknown" if current in {"STOPPED", "UNKNOWN"} else "open_timeout",
-                              "客户端未达到可确认的入图状态，已保存诊断并保留现场。",
+            code = ("open_character_result_unknown" if character_attempt is not None
+                    else "open_stage_unknown" if current in {"STOPPED", "UNKNOWN"} else "open_timeout")
+            raise ClientError(code,
+                              "选角提交结果未知，已停止全部登录输入并保留现场。"
+                              if character_attempt is not None
+                              else "客户端未达到可确认的入图状态，已保存诊断并保留现场。",
                               {"stage": stage, "completed_actions": completed,
+                               "character_attempt": character_attempt, "attempt": str(character_attempt_path),
                                "diagnostic": str(diagnostic), "server_file": str(backend.root / "server.json")})
+        if character_attempt is not None:
+            time.sleep(0.1)
+            stage = backend.read("stage")
+            continue
         if stage.get("renderer") == "software":
             raise ClientError("software_renderer", "当前客户端使用软件渲染，停止自动登录并保留诊断现场。", stage)
         login = stage.get("login")
@@ -132,7 +181,75 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                             or selected_login.get("selected_index") != expected_index):
                         raise ClientError("character_selection_unconfirmed", "角色键盘选择未由客户端索引确认，未继续输入或开始游戏。", selection)
                     active_index = expected_index
-                backend.desktop([{"action": "click", "x": x + 866, "y": y + 223}])
-                completed.append("character")
+                submission = backend.read("stage")
+                submission_login = submission.get("login")
+                windows = submission.get("windows")
+                if (submission.get("stage") != "CHARACTER_SELECT" or not isinstance(submission_login, dict)
+                        or submission_login.get("selected_index") != desired_index
+                        or submission_login.get("characters_available") is not True
+                        or not isinstance(windows, list)):
+                    raise ClientError("character_selection_changed",
+                                      "角色页或选中角色在最终提交前发生变化，未发布原生请求。", submission)
+                target_windows = [window for window in windows
+                                  if isinstance(window, dict) and isinstance(window.get("vtables"), list)
+                                  and window["vtables"] and window["vtables"][0] == "0xaf6d90"]
+                if len(target_windows) != 1 or not isinstance(target_windows[0].get("address"), str):
+                    raise ClientError("character_window_not_unique", "角色页最终确认窗口未唯一识别，未发布原生请求。",
+                                      {"windows": windows})
+                from .bridge import BridgeClient
+
+                bridge = BridgeClient(backend.root)
+                identity = bridge.snapshot()
+                if identity["run_id"] != runtime.run_id:
+                    raise ClientError("bridge_identity_changed", "角色页原生桥运行身份与当前客户端 run 不一致，未发布选角请求。")
+                request_id = uuid.uuid4().hex
+                deadline_ms = int(time.time() * 1000) + 2000
+                character_attempt = {
+                    "protocol": 1, "operation": "select_character", "request_id": request_id,
+                    "instance_id": identity["instance_id"], "run_id": identity["run_id"],
+                    "pid": identity["pid"], "deadline_ms": deadline_ms,
+                    "character_id": profile.character_id, "selected_index": desired_index,
+                    "window": target_windows[0]["address"], "status": "unknown",
+                }
+                try:
+                    _persist_character_attempt(character_attempt_path, cast(JsonObject, character_attempt))
+                except FileExistsError as error:
+                    raise ClientError("open_character_result_unknown",
+                                      "已有选角提交记录，已停止全部登录输入并保留现场。",
+                                      {"attempt": str(character_attempt_path)}) from error
+                except OSError as error:
+                    raise ClientError("open_character_attempt_write_failed",
+                                      "选角提交记录未持久化，未发布原生请求并保留现场。",
+                                      {"attempt": str(character_attempt_path), "reason": str(error)}) from error
+                try:
+                    bridge.login_action("select_character", cast(str, target_windows[0]["address"]),
+                                        str(desired_index), str(profile.character_id), request_id=request_id,
+                                        deadline_ms=deadline_ms, expected_run_id=identity["run_id"],
+                                        expected_pid=identity["pid"])
+                except ClientError as error:
+                    if error.code == "gui_native_action_rejected":
+                        try:
+                            character_attempt_path.unlink()
+                            _fsync_directory(runtime.run_dir)
+                        except OSError as clear_error:
+                            restore_error: OSError | None = None
+                            if not character_attempt_path.exists():
+                                try:
+                                    _persist_character_attempt(character_attempt_path, cast(JsonObject, character_attempt))
+                                except FileExistsError:
+                                    pass
+                                except OSError as failure:
+                                    restore_error = failure
+                            raise ClientError(
+                                "open_character_attempt_clear_failed",
+                                "原生桥明确未调用，但选角提交记录未可靠清除；已禁止重试并保留现场。",
+                                {"attempt": str(character_attempt_path), "retry_allowed": False,
+                                 "reason": str(clear_error),
+                                 "restore_reason": str(restore_error) if restore_error is not None else None},
+                            ) from clear_error
+                        character_attempt = None
+                        raise
+                else:
+                    completed.append("character")
         time.sleep(0.5)
         stage = backend.read("stage")
