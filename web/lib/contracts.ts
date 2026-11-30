@@ -225,14 +225,14 @@ export function parseActionRequest(value: unknown): ActionRequest {
       typeof input.x !== "number" ||
       !Number.isInteger(input.x) ||
       input.x < 0 ||
-      input.x >= 1280 ||
+      input.x >= 1920 ||
       typeof input.y !== "number" ||
       !Number.isInteger(input.y) ||
       input.y < 0 ||
-      input.y >= 720 ||
+      input.y >= 1080 ||
       (input.double !== undefined && typeof input.double !== "boolean")
     ) {
-      throw new Error("点击坐标须位于 1280×720 桌面内。");
+      throw new Error("点击坐标须位于 1920×1080 桌面内。");
     }
     return { action: "click", x: input.x, y: input.y, double: input.double === true };
   }
