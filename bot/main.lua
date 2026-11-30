@@ -102,6 +102,7 @@ local function main(context)
         memory.store.__synced = true
     end
     if not world then
+        context.game.player.stop()
         metric_call("observe", context, {ready = false})
         memory.metrics_visit = nil
         bot.last_error = observe_error or "world_unavailable"
@@ -166,7 +167,8 @@ local function main(context)
                         memory.idle_rope_exit = {started = now, map_id = world.map_id,
                             scene_generation = world.scene_generation, rope = refuge.rope,
                             exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
-                        context.game.player.skill(nil)
+                        context.game.player.jump(false)
+                        context.game.player.move(nil, "x")
                         context.game.player.move("up")
                         memory.mover, memory.mover_attempt_generation = nil, nil
                     elseif memory.mover and not preserve_idle_rope then
@@ -262,9 +264,12 @@ local function main(context)
     end
     if resident_result.block_dynamic then
         metric_call("target", nil)
-        -- 动态状态可在 resident 返回后清理，但不能覆盖本 tick 已受理的 resident 输入。
-        if not preserve_resident_movement then context.game.player.move(nil) end
-        if not preserve_resident_action then context.game.player.skill(nil) end
+        -- 停止动态输入，保留 resident 本次提交的移动、物品或一次性事务。
+        local p = context.game.player
+        if not preserve_resident_movement then p.move(nil); p.jump(false) end
+        p.skill(nil)
+        p.pickup(false)
+        if not preserve_resident_action then p.use_item(nil) end
         if memory.travel then
             memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
         end
@@ -330,7 +335,8 @@ local function main(context)
             publish(world)
             return
         else
-            context.game.player.skill(nil)
+            context.game.player.jump(false)
+            context.game.player.move(nil, "x")
             context.game.player.move("up")
             publish(world)
             return
@@ -423,7 +429,7 @@ local function main(context)
     local defer_idle_refuge = false
     if memory.follow_rope_exit and (memory.graph_generation ~= generation or bot.mode ~= "follow") then
         context.game.player.move(nil)
-        context.game.player.skill(nil)
+        context.game.player.jump(false)
         memory.follow_rope_exit = nil
     end
     if memory.graph_generation ~= generation then
@@ -736,6 +742,8 @@ local function main(context)
                 exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
             memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil
             context.game.player.skill(nil)
+            context.game.player.jump(false)
+            context.game.player.move(nil, "x")
             context.game.player.move("up")
             publish(world)
             return
@@ -917,7 +925,11 @@ local function main(context)
                 move.stop(memory.mover)
                 memory.mover.loot = nil
             end
-            context.game.player.skill(nil)
+            if memory.hunt_action == "loot" then
+                context.game.player.pickup(false)
+            elseif memory.hunt_action == "combat" then
+                context.game.player.skill(nil)
+            end
             memory.hunt_action, memory.hunt_drop = action, nil
             publish(world)
             return
@@ -995,7 +1007,7 @@ local function main(context)
             -- Re-evaluate the moving target after the edge safely completes.
             if rope_active then action, follow_error = nil, nil end
             if memory.follow_rope_exit and (not action or action.kind ~= "move") then
-                context.game.player.move(nil); context.game.player.skill(nil)
+                context.game.player.move(nil); context.game.player.jump(false)
                 memory.follow_rope_exit = nil
             end
             local active = memory.mover and memory.mover.status == "running" and memory.path_target
@@ -1082,15 +1094,16 @@ local function main(context)
                     end
                 end
                 if exit.phase == "prepare_jump" then
+                    p.move(nil, "y")
                     if p.move(exit.direction) then exit.phase, exit.jump_time = "jump", now else exit.phase = "failed" end
                 elseif exit.phase == "jump" then
                     if p.move(exit.direction) and p.jump() then exit.phase, exit.jump_time = "flight", now
                     else exit.phase = "failed" end
                 elseif exit.phase == "flight" then
-                    if now - exit.jump_time >= 0.3 then p.skill(nil) end
+                    if now - exit.jump_time >= 0.3 then p.jump(false) end
                     if now - exit.started >= 6 then exit.phase = "failed" end
                 end
-                if exit.phase == "failed" then p.move(nil); p.skill(nil) end
+                if exit.phase == "failed" then p.move(nil); p.jump(false) end
                 local reason = (exit.phase == "failed" or (exit.phase == "wait" and now - exit.started >= 2))
                     and "follow_ground_timeout" or "character_not_grounded"
                 if memory.follow_air_reason ~= reason then
@@ -1103,7 +1116,7 @@ local function main(context)
             end
             if character.on_ground == true then
                 if memory.follow_rope_exit then
-                    context.game.player.move(nil); context.game.player.skill(nil)
+                    context.game.player.move(nil); context.game.player.jump(false)
                     memory.follow_rope_exit = nil
                 end
                 memory.follow_air_since, memory.follow_air_reason = nil, nil
@@ -1180,6 +1193,7 @@ local function main(context)
                 else
                     if memory.mover then move.stop(memory.mover) end
                     context.game.player.move(nil)
+                    context.game.player.jump(false)
                     context.game.player.skill(nil)
                     memory.path_target = nil
                     skip_movement = true

@@ -30,6 +30,7 @@ io_module.event = function(_, kind, data)
 end
 
 game = {player = {
+    status = function() return {slots = {item = {}}, held = {}} end,
     move = function(direction) directions[#directions + 1] = direction or "stop"; return true end,
     -- The main-loop fixture also exercises combat; this is not pickup release.
     skill = function(value) assert(value == nil); return true end,

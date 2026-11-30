@@ -28,7 +28,8 @@ end
 local ctx = {tick = {time=0, script_id="session-1"}, state={bot_root="/test", bot={mode="hunt", config={}}},
     scene={terrain={status="unavailable"}}, game={character={hp=10, max_hp=10, mp=10, max_mp=10},
     world={ready=true, map_id=1, scene_generation=1}, scene={}, inventory={items={}},
-    player={stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
+    player={status=function() return {slots={item={}},held={}} end,
+        stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
 ctx.state.bot.player = ctx.game.player
 local file = assert(io.open("bot/main.lua")); local tick = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 assert(tick(ctx) == nil and stops > 0 and heals == 1)
@@ -42,9 +43,9 @@ assert(events[#events].data.reason == "route_unavailable")
 ctx.state.supply_retreat = nil; ctx.tick.time = 3; route = true; tick(ctx)
 assert(ctx.state.travel and events[#events].data.result == "started")
 potion = true; travel_result = "failed"; ctx.tick.time = 3.5; tick(ctx)
-assert(ctx.state.travel and heals == 5, "potion handling must precede retreat movement")
-potion = false; ctx.tick.time = 4; tick(ctx)
-assert(events[#events].data.result == "failed" and events[#events].data.reason == "blocked")
+assert(heals == 5 and events[#events].data.result == "failed" and events[#events].data.reason == "blocked",
+    "potion and retreat must proceed independently on the same tick")
+potion = false
 ctx.state.supply_retreat = nil; ctx.tick.time = 5; travel_result = "running"; tick(ctx)
 ctx.game.world.map_id = 2; ctx.tick.time = 6
 assert(tick(ctx) == "done" and events[#events].data.result == "arrived")

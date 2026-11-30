@@ -12,7 +12,9 @@ local ctx = {
         character = {x = 50, y = 100, on_ground = true, hp = 50, max_hp = 50, mp = 10, max_mp = 10, action_idle = true},
         world = {ready = true, map_id = 102000000, scene_generation = 1},
         scene = {players = {}, mobs = {}, drops = {}}, inventory = {items = {}},
-        player = {move = function(direction) inputs[#inputs + 1] = direction or "stop"; return true end,
+        player = {status = function() return {slots = {item = {}}, held = {}} end,
+            move = function(direction) inputs[#inputs + 1] = direction or "stop"; return true end,
+            jump = function(held) assert(held == false); return true end,
             skill = function() return true end},
     },
 }

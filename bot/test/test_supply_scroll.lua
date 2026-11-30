@@ -26,7 +26,13 @@ local ctx = {tick={time=0, script_id="scroll-session"}, state={bot_root="/test",
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=2}}},
         player={
             stop=function() stops=stops+1 end, move=function() end,
-            status=function() return player_status end,
+            jump=function(held) assert(held == false) end,
+            attack=function(held) assert(held == false) end,
+            pickup=function(held) assert(held == false) end,
+            skill=function(id) assert(id == nil) end,
+            use_item=function(id) assert(id == nil) end,
+            status=function() return {busy=player_status.busy, blocked_reason=player_status.blocked_reason,
+                held={}, slots={item={}, transaction=player_status}} end,
             return_scroll=function(id)
                 assert(id == 2030004)
                 requests = requests + 1
@@ -40,7 +46,7 @@ local file = assert(io.open("bot/main.lua")); local tick = assert(load(file:read
 assert(tick(ctx) == nil and requests == 1 and route_loads == 0 and stops > 0)
 assert(events[#events].kind == "supply/return_scroll" and events[#events].data.result == "requested")
 ctx.tick.time = 1
-player_status = {input_action="return_scroll", busy=false, dispatched=true, reason="native_dispatched"}
+player_status = {input_action="return_scroll", busy=false, dispatched=true, reason="native_dispatched", feedback_session_id="scroll-session"}
 assert(tick(ctx) == nil and requests == 1 and route_loads == 0)
 ctx.tick.time = 2
 plan = "safe_map=102000000\n"

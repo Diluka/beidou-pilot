@@ -23,7 +23,8 @@ local ctx = {tick = {time = 0}, state = {bot_root = "/test", bot = {mode = "hunt
     scene = {terrain = {status = "available", navigation = dofile("bot/test/fixtures/synthetic.lua").navigation}},
     game = {character = {x = 50, y = 100, on_ground = true, hp = 50, max_hp = 50, mp = 10, max_mp = 10},
         world = {ready = true, map_id = 1, scene_generation = 1}, scene = {players = {}, mobs = {}, drops = {}},
-        inventory = {items = {}}, player = {stop = function() stops = stops + 1; return true end,
+        inventory = {items = {}}, player = {status = function() return {slots = {item = {}}, held = {}} end,
+            stop = function() stops = stops + 1; return true end,
             move = function() end, skill = function() end}}}
 ctx.state.bot.player = ctx.game.player
 local file = assert(old_open("bot/main.lua")); local tick = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()

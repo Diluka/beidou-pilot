@@ -26,6 +26,7 @@ end
 local fixture = dofile("bot/test/fixtures/synthetic.lua")
 local graph = assert(terrain.build(fixture.navigation))
 local player = {
+    status = function() return {slots = {item = {}}, held = {}} end,
     move = function(direction)
         moves[#moves + 1] = direction or "stop"
         return true
@@ -34,8 +35,20 @@ local player = {
         moves[#moves + 1] = skill_id and "skill" or "skill_stop"
         return true
     end,
-    attack = function()
-        moves[#moves + 1] = "attack"
+    use_item = function(item_id)
+        moves[#moves + 1] = item_id == nil and "item_stop" or "item"
+        return true
+    end,
+    pickup = function(held)
+        moves[#moves + 1] = held == false and "pickup_stop" or "pickup"
+        return true
+    end,
+    jump = function(held)
+        moves[#moves + 1] = held == false and "jump_stop" or "jump"
+        return true
+    end,
+    attack = function(held)
+        moves[#moves + 1] = held == false and "attack_stop" or "attack"
         return true
     end,
     equip = function()
@@ -281,7 +294,7 @@ ctx.game.character.x, ctx.game.character.y = observed_x, observed_y
 local saw_equip, overwritten = false, false
 for index = first_new_action, #moves do
     if moves[index] == "equip" then saw_equip = true end
-    if saw_equip and moves[index] == "skill_stop" then overwritten = true end
+    if saw_equip and moves[index] == "player_stop" then overwritten = true end
 end
 assert(ctx.state.combat == nil and ctx.state.idle_guard == nil and saw_equip and not overwritten,
     "idle cleanup must preserve a resident one-shot action submitted in the same tick")
@@ -348,7 +361,7 @@ assert(ctx.state.equipment_takeover_active == true,
 local first_safe_move = #moves + 1
 resident_module.step = function(context)
     context.game.player.move("right")
-    context.game.player.skill(1)
+    context.game.player.jump()
     return {module = "equipment", status = "claiming", block_dynamic = true,
         action_owned = true, movement_owned = true}
 end
@@ -358,9 +371,9 @@ tick(ctx)
 local saw_right, saw_jump, movement_overwritten, action_overwritten = false, false, false, false
 for index = first_safe_move, #moves do
     if moves[index] == "right" then saw_right = true end
-    if moves[index] == "skill" then saw_jump = true end
+    if moves[index] == "jump" then saw_jump = true end
     if saw_right and moves[index] == "stop" then movement_overwritten = true end
-    if saw_jump and moves[index] == "skill_stop" then action_overwritten = true end
+    if saw_jump and moves[index] == "jump_stop" then action_overwritten = true end
 end
 assert(saw_right and saw_jump and not movement_overwritten and not action_overwritten,
     "equipment safe movement must retain both resident input channels after main cleanup")

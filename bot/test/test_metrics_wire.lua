@@ -21,7 +21,9 @@ combat.select = function() return selected end
 combat.step = function() return 'running', 'attacking' end
 sustain.step = function() return false end
 local nav = dofile('bot/test/fixtures/synthetic.lua').navigation
-local player = {move=function() return true end, skill=function() return true end, stop=function() return true end}
+local player = {move=function() return true end, skill=function() return true end, stop=function() return true end,
+    jump=function() return true end, pickup=function() return true end, use_item=function() return true end,
+    status=function() return {slots={item={}},held={}} end}
 local function context(enabled)
     return {tick={time=0}, state={bot_root='/test',bot={mode='hunt',config={metrics_enabled=enabled},player=player}},
         scene={terrain={status='available',navigation=nav}},
