@@ -505,7 +505,7 @@ class QuestSupervisorContract(unittest.TestCase):
 
     def test_consumable_dispatch_outcomes_keep_fence(self) -> None:
         quest = replace(QUEST_2132, objectives=(Objective("item", 2000000, 0),), consumable_item_id=2000000)
-        for outcome in ("dispatched", "draft_rejected", "no_script", "wrong_reason", "no_id", "wrong_status", "not_released", "timeout", "unreleased", "bad_checksum"):
+        for outcome in ("dispatched", "draft_rejected", "no_script", "wrong_reason", "no_id", "wrong_status", "not_released", "success_no_id", "success_wrong_status", "success_not_released", "timeout", "unreleased", "bad_checksum"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temporary:
                 fake = FakeCli(progress=None)
                 count = [1]
@@ -535,7 +535,9 @@ class QuestSupervisorContract(unittest.TestCase):
                                   "return_reason": "draft_rejected" if outcome != "wrong_reason" else "other"}
                         return ({"script": None if outcome == "no_script" else script}, "draft_rejected")
                     count[0] = 0
-                    return ({"script": {"id": "session-1", "status": "completed", "control_released": True,
+                    return ({"script": {"id": "" if outcome == "success_no_id" else "session-1",
+                                        "status": "failed" if outcome == "success_wrong_status" else "completed",
+                                        "control_released": outcome != "success_not_released",
                                         "return_reason": "dispatched"}}, None)
                 with patch.object(supervisor, "_run_script", side_effect=run) as dispatch, patch.object(
                     supervisor, "_interaction", return_value=quest_supervisor.QuestState("completed", None)) as interaction:
@@ -548,7 +550,7 @@ class QuestSupervisorContract(unittest.TestCase):
                     if outcome == "draft_rejected":
                         self.assertIn("未派发", supervisor.process(attempt))
                         self.assertEqual(dispatch.call_count, 1)
-                        dispatch.side_effect = lambda *args, **kwargs: (count.__setitem__(0, 0) or {"script": {"return_reason": "dispatched"}}, None)
+                        dispatch.side_effect = lambda *args, **kwargs: (count.__setitem__(0, 0) or {"script": {"id": "session-2", "status": "completed", "control_released": True, "return_reason": "dispatched"}}, None)
                         supervisor.process(quest_supervisor.QuestRequest("retry", "玩家", "2132"))
                         self.assertEqual(dispatch.call_count, 2)
                         self.assertEqual(json.loads((supervisor.fences / "consumable-7-2132-2000000.json").read_text())["status"], "confirmed")

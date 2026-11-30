@@ -1367,15 +1367,17 @@ class QuestSupervisor:
                 try:
                     report, failure = self._run_script(request, "bot/quest_consumable.lua", 10, "use")
                     script = _dictionary(report.get("script"))
+                    released_session = (isinstance(script.get("id"), str) and bool(script["id"])
+                                        and script.get("control_released") is True)
                     if (failure in {"invalid_config", "identity_mismatch", "inventory_unknown", "inventory_quantity_not_one", "draft_rejected"}
-                        and script.get("status") == "failed" and isinstance(script.get("id"), str) and script["id"]
-                        and script.get("control_released") is True and script.get("return_reason") == failure):
+                        and released_session and script.get("status") == "failed" and script.get("return_reason") == failure):
                         self._save_consumable_fence(fence, "rejected", character_id, quest.quest_id, cast(int, item_id), request)
                         return f"{label}：消费未派发，已停下（{failure}）。"
                     after = self._data(["inspect", "inventory"])
                     after_client = _dictionary(after.get("client"))
                     after_items = after.get("items")
-                    if (failure is not None or script.get("return_reason") != "dispatched"
+                    if (failure is not None or not released_session or script.get("status") != "completed"
+                        or script.get("return_reason") != "dispatched"
                         or after.get("instance_id") != instance or after.get("scene_generation") != generation
                         or after_client.get("run_id") != request.run_id or after_client.get("instance_id") != instance
                         or self._consumable_count(after, cast(int, item_id)) != 0):
