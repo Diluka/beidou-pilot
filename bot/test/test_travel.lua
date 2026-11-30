@@ -195,6 +195,8 @@ world.character = {x = -4, y = -8, on_ground = false}
 status, reason, event = travel.step(retry_state, ctx, world)
 assert(status == "running" and event.kind == "edge/retry" and not event.blocked
     and retry_state.edge_retries == 1 and commands[#commands] == "stop")
+assert(captured_events[#captured_events].data.jump_submitted == false
+    and not captured_events[#captured_events].data.interruption_evidence)
 ctx.tick.time = 4
 assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1 and commands[#commands] == "stop")
 world.character.on_ground = true
@@ -205,6 +207,98 @@ retry_state.edge_retries = 4
 world.character.on_ground = false
 status, reason = travel.step(retry_state, ctx, world)
 assert(status == "failed" and reason == "runup_unavailable" and commands[#commands] == "stop")
+
+-- Run real mover and travel against the same landing twice: only the jump
+-- with an observed post-submission HP decrease may keep the failed edge.
+do
+    local prior_plan, prior_at, prior_build = terrain.plan, terrain.platform_at, terrain.build
+    local prior_step, prior_new, prior_set = move.step, move.new, move.set_path
+    local prior_game, prior_character = _G.game, ctx.game.character
+    local prior_time, prior_tick = ctx.tick.time, ctx.tick.index
+    terrain.platform_at = original_at
+    move.step, move.new, move.set_path = original_step, original_new, original_set
+    _G.game = ctx.game
+    ctx.game.character = {movement={max_speed=125,max_jump_height=77},physics={velocity={x=0,y=0}}}
+    local velocity = ctx.game.character.physics.velocity
+    local model = dofile("bot/test/fixtures/map_10000.lua").navigation.model
+    for _, kind in ipairs({"horizontal_jump", "jumpup"}) do
+        local target_left, target_y = 40, 0
+        if kind == "jumpup" then target_left,target_y = 20,-60 end
+        local fixture = assert(original_build({model=model,terrain_left=-100,terrain_right=100,
+            platforms={
+                {index=1,left=-100,right=20,open_left=true,open_right=true,segments={-100,20,0,0}},
+                {index=2,left=target_left,right=100,open_left=true,open_right=true,
+                    segments={target_left,100,target_y,target_y}},
+            },walls={},ropes={},candidates={walk={},step={},drop={},rope={},
+                jumpup=kind == "jumpup" and {1,2,14,30,60} or {}}}))
+        local planned = assert(original_plan(fixture,1,2,{speed=125,max_jump_height=77}))[1]
+        assert(planned.kind == kind and planned.directional_launch, "expected " .. kind .. ", got " .. planned.kind)
+        local key = "1:2:" .. kind
+        local replans = 0
+        terrain.build = function() return fixture end
+        terrain.plan = function(_, from, to, options)
+            replans = replans + 1
+            assert(from == 1 and to == 2, "replan must start from the confirmed source landing")
+            if options.blocked[key] then return nil,"no_path" end
+            return {planned}
+        end
+        for _, interrupted_limit in ipairs({1, 5}) do
+            local w = {ready=true,map_id=1,scene_generation=1,character={x=0,y=0,hp=100,on_ground=true}}
+            local route = travel.new({{map=1,portal="out",x=80,y=target_y}},2)
+            local c = w.character
+            local function frame()
+                ctx.tick.time, ctx.tick.index = ctx.tick.time+.03,(ctx.tick.index or 0)+1
+                return travel.step(route,ctx,w)
+            end
+            assert(frame() == "running") -- plan before executing the edge
+            for n=1,interrupted_limit == 1 and 2 or 5 do
+                local interrupted = n <= interrupted_limit
+                local before, after = c.hp - 1, c.hp - 14
+                assert(frame() == "running") -- directional prepare
+                c.hp = before -- prelaunch loss is not evidence for this jump
+                c.x, velocity.x = planned.directional_launch.start_x, 0
+                assert(frame() == "running" and not held.jump)
+                assert(frame() == "running" and not held.jump)
+                c.x, velocity.x = planned.directional_launch.launch_x, 125
+                assert(frame() == "running" and held.jump)
+                c.x,c.y,c.on_ground = 10,-30,false
+                if interrupted then c.hp = after end
+                assert(frame() == "running")
+                if interrupted then c.hp = before end -- retain evidence despite recovery
+                c.x,c.y,c.on_ground,velocity.x = 0,0,true,0
+                local result, failure, recovery = frame()
+                local data = captured_events[#captured_events].data
+                assert(data.jump_submitted == true and data.expected_platform == 2
+                    and data.actual_platform == 1 and data.landing_x == 0 and data.landing_y == 0)
+                assert(not held.jump and held.x == nil and held.y == nil, "stop before replanning")
+                if interrupted then
+                    local evidence = data.interruption_evidence
+                    assert(evidence.kind == "hp_decrease" and evidence.hp_before == before and evidence.hp_after == after)
+                    assert(not data.blocked and not route.blocked)
+                    if n == 5 then
+                        assert(result == "failed" and failure == "jump_recovery_exhausted" and route.edge_retries == 4)
+                    else
+                        assert(result == "running" and recovery.kind == "edge/retry" and recovery.attempt == n)
+                        local plans_before_contact = replans
+                        c.on_ground = false
+                        assert(frame() == "running" and replans == plans_before_contact and held.x == nil)
+                        c.on_ground = true
+                        assert(frame() == "running" and replans == plans_before_contact + 1)
+                    end
+                else
+                    assert(result == "running" and recovery.blocked == key and data.blocked == key
+                        and not data.interruption_evidence, "without in-flight HP loss the same landing still excludes the edge")
+                    result, failure = frame()
+                    assert(result == "failed" and failure == "no_path", "a stable failure must not repeat the excluded edge")
+                end
+            end
+        end
+    end
+    move.step, move.new, move.set_path = prior_step, prior_new, prior_set
+    terrain.plan, terrain.platform_at, terrain.build = prior_plan, prior_at, prior_build
+    _G.game, ctx.game.character = prior_game, prior_character
+    ctx.tick.time, ctx.tick.index = prior_time, prior_tick
+end
 
 -- Captured 106010000: already climbing, then knocked off the rope axis.
 terrain.platform_at = function(_, x) return x == 1000 and 4 or x >= 620 and 3 or 1 end

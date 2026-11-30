@@ -195,7 +195,12 @@ function M.step(s, context, world)
             data.landing_distance, data.landing_ambiguous = edge.landing_distance, edge.landing_ambiguous
             data.landing_candidates = edge.landing_candidates
             data.expected_platform, data.actual_platform = edge.to, edge.actual_platform or edge.landing_platform
+            data.expected_y = edge.target_y
             data.on_ground, data.velocity_x, data.velocity_y = edge.on_ground, edge.velocity_x, edge.velocity_y
+            if edge.kind == "horizontal_jump" or edge.kind == "jumpup" then
+                data.jump_submitted = edge.launch_source == "jump_command"
+                data.interruption_evidence = edge.jump_hp_loss
+            end
         end
         return data
     end
@@ -345,6 +350,7 @@ function M.step(s, context, world)
                     phase="edge_complete",reason=reason,
                     launch_x=s.mover.launch_x,launch_y=s.mover.launch_y,launch_speed=s.mover.launch_speed,
                     launch_source=s.mover.launch_source,launch_min_speed=s.mover.runup_min_speed,
+                    jump_hp_loss=s.mover.jump_hp_loss,
                     launch_direction=s.mover.runup_direction,launch_contract_source=s.mover.runup_contract_source,
                     launch_model_speed=s.mover.runup_model_speed,
                     launch_model_jump_height=s.mover.runup_model_jump_height,
@@ -377,8 +383,13 @@ function M.step(s, context, world)
                 io_module.event(context, "travel/edge_failed", edge_failure_data(reason, failure))
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason, edge=failure}
             end
-            local interrupted_runup = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
-                and c.on_ground == false and reason == "runup_unavailable" and failure and failure.detail == "runup_airborne"
+            local jump_edge = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
+            local interrupted_runup = jump_edge and c.on_ground == false and reason == "runup_unavailable"
+                and failure and failure.detail == "runup_airborne"
+            -- A wrong landing plus HP loss after submitting this jump is not a
+            -- clean test of the edge, even though HP alone cannot identify the cause.
+            local interrupted_jump = jump_edge and reason == "landing_mismatch" and failure
+                and failure.launch_source == "jump_command" and failure.jump_hp_loss
             -- A walk-off cannot launch upward while still before the lip and moving away from it.
             local interrupted_drop = edge and edge.kind == "drop" and reason == "landing_mismatch" and failure
                 and type(edge.x) == "number" and failure.launch_source == "airborne_observation" and failure.launch_x
@@ -391,7 +402,7 @@ function M.step(s, context, world)
                 and (reason == "rope_source_mismatch" or reason == "rope_grab_failed")
             local interrupted_grab = failed_rope_grab
                 and (reason == "rope_source_mismatch" or not (failure and failure.grab_attempted))
-            local interrupted = interrupted_runup or interrupted_drop or detached_rope or interrupted_grab
+            local interrupted = interrupted_runup or interrupted_jump or interrupted_drop or detached_rope or interrupted_grab
             if edge and not s.rope_portal_armed
                 and (failed_rope_grab or not s.rope_portal and (interrupted
                     or (reason == "landing_mismatch" or reason == "no_progress"
@@ -403,8 +414,11 @@ function M.step(s, context, world)
                 p.stop()
                 local key
                 if interrupted then
-                    -- 动作未提交或被打断，不能据此禁用这条边。
-                    context.game.log(string.format("travel replan after interrupted %s %d:%d", edge.kind, edge.from, edge.to))
+                    -- 动作未提交或可能被打断，不能据此禁用这条边。
+                    local evidence = interrupted_jump and string.format(" hp=%d->%d", interrupted_jump.hp_before,
+                        interrupted_jump.hp_after) or ""
+                    context.game.log(string.format("travel replan after interrupted %s %d:%d%s",
+                        edge.kind, edge.from, edge.to, evidence))
                 else
                     s.blocked = s.blocked or {}
                     key = edge.kind == "downjump" and string.format("%d:%d", edge.from, edge.to)
@@ -421,6 +435,9 @@ function M.step(s, context, world)
                     edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
+            end
+            if interrupted_jump and (s.edge_retries or 0) >= 4 then
+                reason = "jump_recovery_exhausted"
             end
             if s.mover.last_failure then
                 io_module.event(context, "travel/edge_failed", edge_failure_data(reason, s.mover.last_failure))
