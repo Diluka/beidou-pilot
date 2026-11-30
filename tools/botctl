@@ -2,7 +2,9 @@
 """Install and control the companion bot through the workbench CLI."""
 
 import argparse
+import fcntl
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -194,19 +196,67 @@ def main(argv=None):
         source = WORKTREE / "bot"
         target = role / "scripts/bot"
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            for child in source.iterdir():
-                dest = target / child.name
-                if child.is_dir():
-                    shutil.copytree(child, dest, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(child, dest)
-        else:
-            shutil.copytree(source, target)
-        (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
-        (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
-        for status in ("ready", "pending", "done", "unknown"):
-            (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
+        with (target.parent / ".bot-install.lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("机器人包正在加载或安装，请稍后重试。", file=sys.stderr)
+                return 1
+            result = call("status")
+            try:
+                response = json.loads(result.stdout)
+                if response.get("ok") is True:
+                    data = read_response(result.stdout)
+                    if not (data.get("stage") == "STOPPED" and data.get("running") is False):
+                        if (data.get("held_keys") != [] or any(
+                            script.get("status") == "running" or script.get("control_released") is not True
+                            for script in get_scripts(data)
+                        )):
+                            raise ValueError("请先停止活动脚本并确认放键。")
+                elif response.get("error", {}).get("code") != "client_not_running":
+                    raise ValueError("无法确认客户端脚本状态。")
+            except (ValueError, AttributeError, TypeError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            target.mkdir(parents=True, exist_ok=True)
+            marker = "-- beidou-bot-input-contract: slots-v1"
+            main_source = source / "main.lua"
+            # Invalidate an existing installation before touching any module.
+            temporary = target / ".main.lua.install"
+            temporary.write_text("-- installation incomplete\n", encoding="utf-8")
+            os.replace(temporary, target / "main.lua")
+            try:
+                main_text = main_source.read_text(encoding="utf-8")
+                if not main_text.startswith(marker + "\n"):
+                    raise ValueError("源机器人缺少输入合同标记。")
+                for entry in ("quest_hunt.lua", "travel.lua", "quest_approach.lua", "movement_probe.lua",
+                              "quest_consumable.lua", "safe_spot.lua", "shop_approach.lua", "supply_travel.lua"):
+                    if not (source / entry).is_file():
+                        raise ValueError(f"源机器人缺少入口 {entry}。")
+                # Validate transitive static require dependencies before publishing.
+                for path in source.rglob("*.lua"):
+                    if "test" in path.relative_to(source).parts:
+                        continue
+                    for name in re.findall(r'''require\s*\(\s*["']([^"']+)["']\s*\)''', path.read_text(encoding="utf-8")):
+                        if not (source / (name.replace(".", "/") + ".lua")).is_file():
+                            raise ValueError(f"源机器人缺少模块 {name}。")
+                for child in source.iterdir():
+                    if child.name == "main.lua":
+                        continue
+                    dest = target / child.name
+                    if child.is_dir():
+                        shutil.copytree(child, dest, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(child, dest)
+                (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
+                (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
+                for status in ("ready", "pending", "done", "unknown"):
+                    (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
+                temporary.write_text(main_text, encoding="utf-8")
+                os.replace(temporary, target / "main.lua")
+            except (OSError, UnicodeError, ValueError) as error:
+                print(f"机器人安装失败：{error}", file=sys.stderr)
+                return 1
         return 0
     if args.command == "ready":
         ready, reason, _ = readiness()

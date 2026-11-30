@@ -1,3 +1,4 @@
+-- beidou-bot-input-contract: slots-v1
 -- bot 主循环单次回调预算：GUI 宿主调度抖动和换图/规划/落盘叠加时实测可到 ~600ms。
 -- 放宽到 1000ms 并改用 skip：偶发超限只中断当次调用，不终止长跑会话；异常持续卡死仍由宿主监控。
 -- @tick.budget_ms 1000
