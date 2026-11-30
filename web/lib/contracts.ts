@@ -19,10 +19,10 @@ export interface WorkbenchSummary extends WorkbenchRole {
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 
 export type ActionRequest =
-  | { action: "open"; ref?: string; skipCi?: boolean }
+  | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "close" }
   | { action: "build"; ref: string; skipCi?: boolean }
-  | { action: "rebuild"; ref: string; skipCi?: boolean }
+  | { action: "rebuild"; ref: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
   | { action: "click"; x: number; y: number; double: boolean };
@@ -175,11 +175,17 @@ export function parseActionRequest(value: unknown): ActionRequest {
   if (typeof input.action !== "string") throw new Error("请求缺少 action。");
 
   if (input.action === "open" || input.action === "build" || input.action === "rebuild") {
-    exactKeys(input, ["action", "ref", "skipCi"]);
+    exactKeys(input, input.action === "build" ? ["action", "ref", "skipCi"] : ["action", "ref", "skipCi", "reuseImage"]);
     if (input.skipCi !== undefined && typeof input.skipCi !== "boolean") {
       throw new Error("skipCi 必须是布尔值。");
     }
-    const options = input.skipCi === true ? { skipCi: true } : {};
+    if (input.reuseImage !== undefined && typeof input.reuseImage !== "boolean") {
+      throw new Error("reuseImage 必须是布尔值。");
+    }
+    const options = {
+      ...(input.skipCi === true ? { skipCi: true } : {}),
+      ...(input.reuseImage === true ? { reuseImage: true } : {}),
+    };
     if (input.action === "open" && input.ref === undefined) return { action: "open", ...options };
     return { action: input.action, ref: parseSourceRef(input.ref), ...options };
   }

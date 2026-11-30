@@ -480,7 +480,7 @@ button.ghost {
 .action-grid,
 .shortcut-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -888,7 +888,6 @@ details pre {
     grid-column: auto;
   }
 
-  .action-grid,
   .shortcut-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

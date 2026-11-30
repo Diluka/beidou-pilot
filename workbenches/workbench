@@ -10,9 +10,9 @@ usage() {
       workbenches/workbench server dev up|status|stop|cli [参数]
 
   build [--ref REF] [--skip-ci] 从本次 REF 或工作台配置构建/复用镜像
-  rebuild [--ref REF] [--skip-ci] 先准备本次 REF（默认 main），成功后重建实例
+  rebuild [--ref REF] [--skip-ci] [--reuse-image] 准备镜像成功后重建实例
   plan             只读核对服务器，不构建或启动
-  open [--ref REF] [--skip-ci] 创建实例并确认入图；已有实例沿用原版本
+  open [--ref REF] [--skip-ci] [--reuse-image] 创建实例并确认入图；已有实例沿用原版本
   login            无 CID 账号登录；须先认领并核验账号在线状态
   character create 显式提交完整建角参数至运行中的实例
   status           查询本工作台，省略命令时默认执行
@@ -30,6 +30,7 @@ usage() {
 workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
 默认 main、90秒；build/open 的 --ref 只覆盖本次新建或准备，不写回配置。
 --skip-ci 仅为本次复用目标镜像或兼容的本地桥工件，不查询 GitHub Actions。
+--reuse-image 优先沿用此工作台的现用或上次镜像；找不到时才解析本次 REF。
 客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
 cache_dir 为角色目录内的宿主绝对路径，默认 <workbench>/cache；容器内固定为 /cache。
 两区只读取主检出 private/workbenches/config 下对应的服务器配置与共享资源路径。
@@ -232,6 +233,7 @@ command=${1:-status}
 if [ "$#" -gt 0 ]; then shift; fi
 source_ref_override=
 skip_ci=false
+reuse_image=false
 log_lines=200
 if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; then
     while [ "$#" -gt 0 ]; do
@@ -245,7 +247,12 @@ if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; 
                 shift 2
                 ;;
             --skip-ci) skip_ci=true; shift ;;
-            *) fail usage "$command 仅接受 --ref REF 和 --skip-ci。" ;;
+            --reuse-image)
+                [ "$command" != build ] || fail usage '--reuse-image 仅适用于 open 或 rebuild。'
+                reuse_image=true
+                shift
+                ;;
+            *) fail usage "不支持的 $command 参数；请查看 workbench --help。" ;;
         esac
     done
 elif [ "$command" = logs ]; then
@@ -452,7 +459,7 @@ if [ "$command" = remote ]; then
         --env "BEIDOU_VNC_TUNNEL_SOURCE=$tunnel_source" "$id" python3 -c \
         'import os; source = os.environ.pop("BEIDOU_VNC_TUNNEL_SOURCE"); exec(compile(source, "/opt/beidou/vnc-tunnel.py", "exec"))'
 fi
-if [ "$command" = open ] && "$running" && [ -n "$source_ref_override" ]; then
+if [ "$command" = open ] && "$running" && [ -n "$source_ref_override" ] && ! "$reuse_image"; then
     fail ref_requires_new_instance '运行中的实例沿用原版本；请先 close，再用 --ref 新建。'
 fi
 case "$command" in
@@ -583,10 +590,6 @@ if [ "$command" != build ] && [ "$command" != resources-check ]; then
     fi
 fi
 
-begin_preparation_stage context
-revision=$(git -C "$repository" rev-parse --verify --end-of-options "$source_ref^{commit}")
-image_tag="local/beidou-pilot-beidou:$revision"
-context="$main_root/tmp/client-images/$revision"
 native_paths=(beidou-ijl15/ezorsia beidou-ijl15/ezorsia.sln beidou-ijl15/tools/build-agent-bridge.ps1
     shared/lua-runtime shared/img third_party/lua third_party/detours .github/workflows/agent-bridge.yml)
 bridge_matches_revision() {
@@ -717,7 +720,33 @@ build_image() {
     image=$(docker image inspect "$image_tag" --format '{{.Id}}')
     complete_preparation_stage created "$(jq -nc --arg tag "$image_tag" --arg image "$image" '{tag:$tag,image:$image}')"
 }
-build_image
+image=
+if "$reuse_image"; then
+    if [ -n "$id" ]; then
+        previous_image=$(jq -r '.Image' <<<"$inspect")
+    elif [ -f "$record" ]; then
+        previous_image=$(jq -r '.image // empty' "$record")
+    else
+        previous_image=
+    fi
+    begin_preparation_stage client_image
+    if [[ "$previous_image" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+       image_info=$(docker image inspect "$previous_image" 2>/dev/null) &&
+       revision=$(jq -er --arg id "$previous_image" --arg backend "$backend" '
+           .[0] | select(.Id == $id and .Config.Labels["beidou.backend"] == $backend) |
+           .Config.Labels["org.opencontainers.image.revision"] | strings | select(test("^[0-9a-f]{40}$"))' <<<"$image_info"); then
+        image=$previous_image
+        complete_preparation_stage reused "$(jq -nc --arg image "$image" '{image:$image,source:"workbench"}')"
+        printf '沿用此工作台的镜像 %s（提交 %s），未比较所选版本。\n' "$image" "$revision" >&2
+    fi
+fi
+if [ -z "$image" ]; then
+    begin_preparation_stage context
+    revision=$(git -C "$repository" rev-parse --verify --end-of-options "$source_ref^{commit}")
+    image_tag="local/beidou-pilot-beidou:$revision"
+    context="$main_root/tmp/client-images/$revision"
+    build_image
+fi
 if [ "$command" = build ] || [ "$command" = rebuild ]; then
     if [ -n "$id" ]; then
         current_instance=$(jq -c --arg image "$image" '.matches_prepared_image=(.image==$image)' <<<"$current_instance")

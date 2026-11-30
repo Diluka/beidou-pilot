@@ -86,34 +86,40 @@ relations:
   - {from: web-console.login, type: constrained_by, to: web-console.access-boundary, summary: 浏览器只凭随机 cookie 进入管理界面。}
 flows:
   - id: web-console.jobs.flow
-    name: 发起构建并在工作台间切换查看
-    summary: 操作者可为本次启动或构建选择不等待 CI；控制台按工作台分别跟踪作业、显示输出及最终结果。
+    name: 启动或重启客户端并跟踪作业
+    summary: 主按钮随当前工作台运行状态显示启动或重启；可为本次操作选择不等待 CI，控制台分别跟踪各工作台的作业。
     scenario: web-console.jobs
     startsAt: select
     steps:
       - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出；确认当前机器人会话与新鲜心跳后才开放邮箱快捷操作。}
-      - {id: start, kind: action, name: 发起启动、构建或其他操作, summary: 可为本次启动、仅构建或重建勾选不等待 CI；同一工作台同时只允许一个作业。}
-      - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 构建、重建和新启动需要准备镜像。}
-      - {id: bridge-mode, kind: decision, name: 已有目标镜像或选择不等待 CI 吗, summary: 已有目标镜像直接复用；否则按本次选择取得 Windows 桥。}
+      - {id: start, kind: action, name: 点击启动、重启或其他操作, summary: 未运行显示启动，运行中显示重启；两者都可选择本次不等待 CI。}
+      - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 启动和重启需要镜像；退出与其他操作不需要。}
+      - {id: reuse, kind: decision, name: 是否直接复用本工作台的镜像, summary: 取消重新构建且现用或上次使用的镜像仍存在时，直接复用，不比较所选版本。}
+      - {id: bridge-mode, kind: decision, name: 已有目标镜像或选择不等待 CI 吗, summary: 按所选提交查找镜像；缺少镜像时按本次选择取得 Windows 桥。}
       - {id: default-bridge, kind: decision, name: 默认方式能取得桥工件吗, summary: 优先使用指定工件或本地缓存；缺少工件时查询目标提交成功的 Windows 桥 CI。}
       - {id: local-bridge, kind: decision, name: 本地有兼容的桥工件吗, summary: 核对 DLL 摘要和原生构建输入；不查询 GitHub Actions。}
-      - {id: assemble, kind: action, name: 用目标提交与选定工件构建镜像, summary: 下载和构建步骤按部署的代理配置联网；重建准备成功后才关闭旧实例。, concept: web-console.build-proxy}
+      - {id: assemble, kind: decision, name: 目标镜像构建成功了吗, summary: Docker 构建按部署的代理配置联网；准备失败时保留旧实例。, concept: web-console.build-proxy}
+      - {id: launch, kind: action, name: 启动目标版本, summary: 镜像准备成功后才启动；重启在启动前正常关闭旧实例。}
       - {id: poll, kind: decision, name: 轮询作业并判断是否完成, summary: 即使操作者切换到其他工作台，原作业仍继续执行和更新。}
       - {id: switch, kind: action, name: 切换到另一个工作台, summary: 命令区立即改为该工作台自己的最后作业，不沿用先前工作台的日志。}
       - {id: finish, kind: action, name: 醒目显示终态并刷新工作台, summary: 成功显示绿色勾选提示，失败显示红色警示与退出码；完整输出继续保留供排障。}
     transitions:
       - {from: select, to: start}
       - {from: start, to: prepare-kind}
-      - {from: prepare-kind, to: bridge-mode, when: 需要准备镜像}
+      - {from: prepare-kind, to: reuse, when: 需要准备镜像}
       - {from: prepare-kind, to: poll, when: 无需准备镜像}
-      - {from: bridge-mode, to: poll, when: 复用目标提交的已有镜像}
+      - {from: reuse, to: launch, when: 取消重新构建且有工作台镜像}
+      - {from: reuse, to: bridge-mode, when: 勾选重新构建或没有工作台镜像}
+      - {from: bridge-mode, to: launch, when: 复用目标提交的已有镜像}
       - {from: bridge-mode, to: default-bridge, when: 没有镜像且沿用默认方式}
       - {from: bridge-mode, to: local-bridge, when: 没有镜像且选择不等待 CI}
       - {from: default-bridge, to: assemble, when: 取得桥工件}
       - {from: default-bridge, to: poll, when: 工件未就绪或获取失败}
       - {from: local-bridge, to: assemble, when: 找到并验证兼容工件}
       - {from: local-bridge, to: poll, when: 缺少兼容工件并报告失败}
-      - {from: assemble, to: poll}
+      - {from: assemble, to: launch, when: 构建成功}
+      - {from: assemble, to: poll, when: 构建失败}
+      - {from: launch, to: poll}
       - {from: poll, to: switch, when: 操作者在作业执行中切换工作台}
       - {from: switch, to: poll}
       - {from: poll, to: finish, when: 作业成功或失败}

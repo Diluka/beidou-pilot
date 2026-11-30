@@ -29,7 +29,9 @@
 
 ## 版本、挂载与输出
 
-客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；它们都先用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
+客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；默认用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
+
+`open` 和 `rebuild` 可附加 `--reuse-image`，例如 `workbenches/workbench dev/NAME rebuild --ref BRANCH --reuse-image`。只要该工作台现用或上次使用的 GUI 镜像仍可用，就按镜像 ID 复用，不解析所选 ref、不比较版本，也不准备桥工件。找不到该镜像时按原流程使用 ref。`rebuild` 的实际版本仍由 `data.source_revision` 报告；直接复用时 `preparation.client_image.source` 为 `workbench`。
 
 `build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则核对配置的 `bridge_artifact` 或寻找兼容的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
 
