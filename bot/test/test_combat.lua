@@ -24,9 +24,10 @@ movement.step = function(mover)
     return "running"
 end
 local test_player
-movement.stop = function()
+movement.stop = function(mover)
     calls[#calls + 1] = "move_stop"
-    if test_player then test_player.move(nil); test_player.skill(nil) end
+    if test_player then test_player.move(nil) end
+    mover.status = "done"
 end
 combat_io.event = function(_, kind, data)
     events[#events + 1] = {kind = kind, data = data}
@@ -86,7 +87,9 @@ local function player_context()
         attack = function() calls[#calls + 1] = "attack"; return true end,
         stop = function() error("combat must not call player.stop") end,
     }
-    local context = {tick = {time = 0, index = 1}, state = {}, game = {player = test_player, character = {action_idle = true}}}
+    local context = {tick = {time = 0, index = 1, script_id = "combat-test"}, state = {},
+        game = {player = test_player, character = {action_idle = true}}}
+    test_player.status = function() return {slots = {attack = context.attack_slot or {}}} end
     return context
 end
 local function mover()
@@ -583,6 +586,109 @@ ctx.tick.time = 3.1
 status, reason = combat.step(ctx, world, target, path_mover, {defensive = true})
 assert(status == "failed" and reason == "defense_no_progress" and #edges == 0,
     "defensive combat must not reposition after unconfirmed progress")
+
+local function claw_case(target_x, mode)
+    world = make_world()
+    world.owner = {present = false}
+    world.character.on_ground = true
+    world.config = {attack_mode = mode or "skill", attack_skill_id = 4001344, skill_mp_cost = 8}
+    target = entity(550, target_x, 1)
+    world.mobs = {target}
+    ctx, path_mover = player_context(), mover()
+    ctx.state.graph = {platforms = {{left = -100, right = 100}}}
+    ctx.game.world = {facing = "Right"}
+    ctx.game.inventory = {status = "ok", equipped = {{slot = -11, item_id = 1472000}}}
+    test_player.jump = function(held)
+        calls[#calls + 1] = held == false and "jump_off" or "jump_on"
+        return true
+    end
+end
+
+claw_case(90)
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "attacking" and calls[#calls] == "skill_4001344", "a clear distant target uses a ground throw")
+target.x = 45
+ctx.game.character.action_idle = false
+ctx.tick.time = 0.1
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "action_busy" and calls[#calls - 1] == "skill_nil", "a closing target clears held attack even while busy")
+ctx.game.character.action_idle = true
+ctx.tick.time = 0.2
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_launching" and calls[#calls] == "jump_on" and #edges == 0)
+ctx.tick.time = 0.21
+local count = #calls
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_launching" and #calls == count, "setting jump is not evidence of takeoff")
+world.character.on_ground, world.character.platform, world.character.y = false, nil, -8
+ctx.tick.time = 0.24
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_attacking" and calls[#calls - 1] == "jump_off" and calls[#calls] == "skill_4001344",
+    "the first rising sample can throw even without a projected foot platform")
+ctx.attack_slot = {session_id = "combat-test", feedback_session_id = "combat-test", reason = "native_skill_pending"}
+ctx.tick.time = 0.27
+count = #calls
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_airborne" and #calls == count, "a safe airborne pulse must survive pending dispatch")
+ctx.attack_slot.reason, ctx.attack_slot.dispatched = "native_skill_admitted", true
+ctx.tick.time = 0.30
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_airborne" and calls[#calls] == "skill_nil", "air attacks withdraw after real dispatch")
+world.character.on_ground, world.character.platform, world.character.y = true, 1, 0
+ctx.tick.time = 0.7
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_landed" and not ctx.state.combat.star_jump and calls[#calls] == "skill_nil")
+combat.step(ctx, world, nil, path_mover)
+
+claw_case(4)
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "retreating" and edges[1].destination < 0 and calls[#calls] == "move_step",
+    "an overlapping target needs actual horizontal spacing, not a jump in place")
+combat.step(ctx, world, nil, path_mover)
+
+claw_case(4)
+ctx.game.world.facing = "Left"
+world.mobs[2] = entity(551, -80, 1)
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "retreat_shooting" and calls[#calls - 1] == "move_step" and calls[#calls] == "skill_4001344",
+    "retreat keeps walking and may fire at a clear target on the retreat side")
+ctx.attack_slot = {session_id = "combat-test", feedback_session_id = "combat-test", reason = "native_skill_pending"}
+ctx.tick.time = 0.04
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "retreating" and calls[#calls] == "move_step" and ctx.state.combat.pulse_at,
+    "a safe retreat pulse waits for dispatch while continuing to move")
+ctx.attack_slot.reason, ctx.attack_slot.dispatched = "native_skill_rejected", true
+ctx.tick.time = 0.08
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "retreating" and calls[#calls] == "skill_nil" and not ctx.state.combat.pulse_at,
+    "a native rejection ends the pulse without replaying the same retreat shot")
+combat.step(ctx, world, nil, path_mover)
+
+claw_case(4)
+ctx.game.world.facing = "Left"
+world.mobs[2], world.mobs[3] = entity(551, -80, 1), entity(552, -12, 1)
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "retreating" and calls[#calls] == "move_step", "a second close mob blocks ground fire on the retreat side")
+combat.step(ctx, world, nil, path_mover)
+
+claw_case(45, "ranged")
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_launching")
+world.character.on_ground, world.character.platform, world.character.y = false, nil, -8
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_attacking" and calls[#calls] == "attack", "a claw can also throw plain stars from the air")
+world.mobs = {}
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(status == "done" and calls[#calls - 1] == "skill_nil" and calls[#calls] == "jump_off",
+    "an invalidated airborne target releases both slots")
+
+claw_case(45)
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_launching")
+ctx.tick.time = 0.4
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(status == "failed" and reason == "no_progress" and calls[#calls] == "jump_off",
+    "unconfirmed takeoff times out without a ground punch")
 
 movement.set_path, movement.step, movement.stop = original_set_path, original_step, original_stop
 combat_io.event = original_event

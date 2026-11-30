@@ -4,6 +4,7 @@ local io_module = require("lib.io")
 local M = {}
 local abandoned, selection_scope = {}, nil
 local low_events = {}
+local CLAW_JUMP_MIN_RANGE = 20 -- 重叠时抬高出手点仍不足以出镖，先后撤。
 
 local function emit_low(ctx, name, detail)
     local now = (ctx.tick and ctx.tick.time) or 0
@@ -30,6 +31,7 @@ end
 local active_target, active_player, active_mover, active_state
 
 local function release_active(preserve_action)
+    local combat = active_state and active_state.combat
     if active_mover and active_mover.status == "running" then
         if preserve_action == true then
             move.stop_preserving_action(active_mover)
@@ -38,7 +40,10 @@ local function release_active(preserve_action)
         end
     elseif active_player then
         active_player.move(nil)
+    end
+    if active_player then
         if preserve_action ~= true then active_player.skill(nil) end
+        if combat and combat.star_jump then active_player.jump(false) end
     end
     if active_state then active_state.combat = nil end
     active_target, active_player, active_mover, active_state = nil, nil, nil, nil
@@ -283,9 +288,6 @@ function M.step(ctx, world, mob, mover, options)
         return status, reason
     end
 
-    if character.platform == nil or mob.platform == nil then
-        return finish("failed", "target_platform_unreachable", true)
-    end
     if not (state.bot and state.bot.mode == "hunt") and world.owner and world.owner.present ~= false
         and type(world.owner.x) == "number" and type(world.owner.y) == "number"
         and distance(world.owner, mob) > 400 then
@@ -295,16 +297,109 @@ function M.step(ctx, world, mob, mover, options)
     local config = world.config or state.bot and state.bot.config or {}
     local attack_mode = config.attack_mode or "melee"
     local min_range = tonumber(config.min_range) or 60
+    local observed = ctx.game.character or {}
+    local attack_range = attack_mode == "melee" and (tonumber(config.attack_range) or 110)
+        or ranged_range(config, observed)
+    local skill_id = tonumber(config.attack_skill_id) or 0
+    local mp_cost = tonumber(config.skill_mp_cost) or 10
+    local can_skill = attack_mode == "skill" and skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
+    local inventory = ctx.game.inventory
+    local claw = false
+    if not defensive and inventory and inventory.status == "ok" then
+        for _, item in ipairs(inventory.equipped or {}) do
+            if item.slot == -11 then
+                claw = math.floor(item.item_id / 10000) == 147
+                break
+            end
+        end
+    end
+    local dx = mob.x - character.x
+    local horizontal_distance = math.abs(dx)
+    local observed_facing = ctx.game.world and ctx.game.world.facing
+    local facing = type(observed_facing) == "string" and observed_facing:lower() or nil
+    local direction = dx == 0 and claw and facing or (dx >= 0 and "right" or "left")
+    local function submit_attack()
+        if can_skill then return player.skill(skill_id) end
+        return player.attack()
+    end
+    if mob.hp_percent ~= nil and combat.progress_hp ~= nil and mob.hp_percent < combat.progress_hp then
+        combat.progress_hp, combat.progress_at, combat.repositioned = mob.hp_percent, now, false
+    end
+
+    local function clear_attack()
+        player.skill(nil)
+        combat.action, combat.skill_id, combat.pulse_at = nil, nil, nil
+    end
+    local function settle_pulse(still_safe)
+        if not combat.pulse_at then return end
+        if still_safe and now - combat.pulse_at < 0.09 then
+            local slot = player.status().slots.attack
+            local session = ctx.tick.script_id
+            if slot.session_id == session and not (slot.feedback_session_id == session and slot.dispatched) then return end
+        end
+        clear_attack()
+    end
+    local jump = combat.star_jump
+    if jump then
+        if not claw or world.map_id ~= jump.map_id or world.scene_generation ~= jump.scene_generation
+            or mob.platform ~= jump.platform or character.on_ground == nil or observed.on_rope == true then
+            return finish("failed", "jump_shot_interrupted", false)
+        end
+        if character.on_ground == true then
+            settle_pulse(false)
+            if jump.airborne then
+                combat.star_jump = nil
+                return "running", "jump_landed"
+            end
+            if now - jump.started_at >= 0.35 then return finish("failed", "no_progress", true) end
+            return "running", "jump_launching"
+        end
+        if not jump.airborne then
+            player.jump(false)
+            jump.airborne = true
+        end
+        local velocity = observed.physics and observed.physics.velocity
+        local rising = velocity and velocity.y < 0 or not velocity and character.y < jump.y
+        local can_throw = rising and horizontal_distance >= CLAW_JUMP_MIN_RANGE and horizontal_distance <= attack_range
+            and direction == jump.direction and (not facing or facing == direction)
+            and observed.action_idle == true and not observed.attacking
+        settle_pulse(can_throw)
+        -- Throw on the first observed rising update that allows it, not at the apex.
+        if not jump.shot_attempted and can_throw then
+            local accepted, reason = submit_attack()
+            if accepted == false then
+                return finish("failed", "combat_action_" .. tostring(reason or "rejected"), false)
+            end
+            jump.shot_attempted, combat.pulse_at = true, now
+            return "running", "jump_attacking"
+        end
+        return "running", "jump_airborne"
+    end
+
+    if character.platform == nil or mob.platform == nil then
+        return finish("failed", "target_platform_unreachable", true)
+    end
     local graph = state.graph or mover and mover.graph
     local platform = graph and graph.platforms and graph.platforms[mob.platform]
-    if attack_mode ~= "melee" and state.bot and state.bot.mode == "hunt" and platform
+    local close_claw = claw and mob.platform == character.platform and horizontal_distance < min_range
+        and not (combat.moving == "cross_platform" and mover and mover.status == "running")
+    if attack_mode ~= "melee" and not claw and state.bot and state.bot.mode == "hunt" and platform
         and mob.platform == character.platform and platform.right - platform.left < min_range + 60 then
         return finish("failed", "narrow_platform", true)
     end
-    if attack_mode ~= "melee" and mob.platform == character.platform
-        and not (combat.moving == "cross_platform" and mover and mover.status == "running")
-        and distance(character, mob) < min_range then
-        player.skill(nil)
+    local jump_shot = close_claw and horizontal_distance >= CLAW_JUMP_MIN_RANGE
+    local held_ground_attack = combat.action ~= nil
+    if close_claw then
+        if not combat.pulse_at then clear_attack() end
+        if character.on_ground ~= true or observed.on_rope == true then
+            settle_pulse(false)
+            return "running", "jump_wait_ground"
+        end
+    end
+    if (close_claw and not jump_shot) or (attack_mode ~= "melee" and not claw
+        and mob.platform == character.platform and distance(character, mob) < min_range
+        and not (combat.moving == "cross_platform" and mover and mover.status == "running")) then
+        if not claw then player.skill(nil) end
         if defensive then return finish("failed", "defense_too_close", false) end
         combat.action, combat.skill_id, combat.facing_direction = nil, nil, nil
         local direction = mob.x > character.x and "left" or "right"
@@ -332,7 +427,8 @@ function M.step(ctx, world, mob, mover, options)
             local ok, err = move.set_path(mover, {{kind = "walk", from = character.platform, to = character.platform,
                 x = character.x, destination = destination, rise = 0}})
             if not ok then return finish("failed", err or "no_path", true) end
-            combat.moving, combat.retreat_direction = "retreat", direction
+            settle_pulse(false)
+            combat.moving, combat.retreat_direction, combat.retreat_shot = "retreat", direction, nil
         end
         local status, reason = move.step(mover, ctx, world)
         if status == "failed" then
@@ -340,9 +436,31 @@ function M.step(ctx, world, mob, mover, options)
                 retreat_distance = available, target_distance = distance(character, mob)})
             return finish("failed", "retreat_blocked", true)
         end
+        local can_throw = false
+        if claw and status == "running" and observed.action_idle == true and not observed.attacking
+            and facing == direction then
+            local sign = direction == "left" and -1 or 1
+            for _, other in ipairs(world.mobs or {}) do
+                if other.active == true and other.platform == character.platform
+                    and (other.hp_percent == nil or other.hp_percent > 0) and (other.hp == nil or other.hp > 0) then
+                    local ahead = (other.x - character.x) * sign
+                    if ahead >= 0 and ahead < min_range then can_throw = false; break end
+                    if ahead >= min_range and ahead <= math.min(available, attack_range) then can_throw = true end
+                end
+            end
+        end
+        settle_pulse(can_throw)
+        if can_throw and not held_ground_attack and not combat.retreat_shot then
+            local accepted, rejection = submit_attack()
+            if accepted == false then
+                return finish("failed", "combat_action_" .. tostring(rejection or "rejected"), false)
+            end
+            combat.retreat_shot, combat.pulse_at = true, now
+            return "running", "retreat_shooting"
+        end
         return "running", "retreating"
     end
-    local observed = ctx.game.character or {}
+    settle_pulse(false)
     local ranged_cross = attack_mode ~= "melee" and state.bot and state.bot.mode == "hunt"
         and mob.platform ~= character.platform
     if ranged_cross then
@@ -389,19 +507,10 @@ function M.step(ctx, world, mob, mover, options)
         if mover and mover.status == "running" then move.stop(mover) end
         combat.moving, combat.progress_at = nil, now
     end
-    local target_distance = ranged_cross and math.abs(character.x - mob.x) or distance(character, mob)
-    -- 射程与武器/技能挂钩：弓弩基础射程 + 已学「远程箭」加成。
-    -- 远程箭（弓箭手 1 转）= 3000002：Data/Skill/300.img/skill/3000002 最高 8 级，
-    -- range 依次为 15/30/…/120，即每级 +15。弓弩基础射程 110 来自真机距离预判，
-    -- 原版客户端公式待核实。技能列表不可读时用 ranged_skill_level 兜底。
-    local attack_range = tonumber(config.attack_range) or 110
-    if attack_mode ~= "melee" then attack_range = ranged_range(config, observed) end
+    local target_distance = (ranged_cross or claw) and horizontal_distance or distance(character, mob)
     if combat.moving == "retreat" then
         if mover and mover.status == "running" then move.stop(mover) end
-        combat.moving, combat.progress_at = nil, now
-    end
-    if mob.hp_percent ~= nil and combat.progress_hp ~= nil and mob.hp_percent < combat.progress_hp then
-        combat.progress_hp, combat.progress_at, combat.repositioned = mob.hp_percent, now, false
+        combat.moving, combat.progress_at, combat.retreat_shot = nil, now, nil
     end
     if now - combat.progress_at >= 3 then
         if defensive then return finish("failed", "defense_no_progress", false) end
@@ -426,8 +535,9 @@ function M.step(ctx, world, mob, mover, options)
         return finish("failed", "no_progress", true)
     end
 
-    local approach_range = attack_mode == "melee" and 60 or attack_range
-    if target_distance > approach_range then
+    local approach_range = attack_mode == "melee" and not claw and 60 or attack_range
+    if not jump_shot and target_distance > approach_range then
+        if claw and combat.action then clear_attack() end
         if defensive then return finish("failed", "defense_out_of_range", false) end
         if not mover or type(mover) ~= "table" then return finish("failed", "mover_unavailable", true) end
         local move_target = mob.object_id
@@ -451,15 +561,17 @@ function M.step(ctx, world, mob, mover, options)
         player.skill(nil)
     end
 
-    local direction = mob.x >= character.x and "right" or "left"
-    local observed_facing = ctx.game.world and ctx.game.world.facing
-    if defensive and (type(observed_facing) ~= "string" or observed_facing:lower() ~= direction) then
-        return finish("failed", "defense_wrong_facing", false)
+    if claw and (character.on_ground ~= true or observed.on_rope == true) then
+        clear_attack()
+        return "running", "jump_wait_ground"
     end
-    if combat.facing_direction ~= direction then
+    if defensive and facing ~= direction then return finish("failed", "defense_wrong_facing", false) end
+    if (claw and facing ~= nil and facing ~= direction)
+        or (not (claw and facing == direction) and combat.facing_direction ~= direction) then
         if defensive then
             combat.facing_direction = direction
         else
+            if claw and combat.action then clear_attack() end
             player.move(direction)
             combat.facing_direction = direction
             return "running", "facing"
@@ -467,10 +579,7 @@ function M.step(ctx, world, mob, mover, options)
     end
     player.move(nil)
 
-    local skill_id = tonumber(config.attack_skill_id) or 0
-    local mp_cost = tonumber(config.skill_mp_cost) or 10
-    local can_skill = attack_mode == "skill" and skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
-    if attack_mode ~= "melee" then
+    if attack_mode ~= "melee" or claw then
         if attack_mode == "skill" and character.max_mp and character.max_mp > 0
             and (character.mp or 0) / character.max_mp < 0.2 then
             emit_low(ctx, "combat/mp_low", {mp = character.mp, max_mp = character.max_mp})
@@ -482,15 +591,18 @@ function M.step(ctx, world, mob, mover, options)
             emit_low(ctx, "combat/ammo_low", {item_id = ammo_id, count = ammo_count, low = ammo_low})
         end
     end
-    local action = "attack"
-    if can_skill then action = "skill" end
-    if combat.action ~= action or combat.skill_id ~= (action == "skill" and skill_id or nil) then
-        local accepted, reason
-        if action == "skill" then
-            accepted, reason = player.skill(skill_id)
-        else
-            accepted, reason = player.attack()
+    if jump_shot then
+        local accepted, reason = player.jump()
+        if accepted == false then
+            return finish("failed", "combat_action_" .. tostring(reason or "rejected"), false)
         end
+        combat.star_jump = {target = mob, started_at = now, y = character.y, direction = direction,
+            platform = character.platform, map_id = world.map_id, scene_generation = world.scene_generation}
+        return "running", "jump_launching"
+    end
+    local action = can_skill and "skill" or "attack"
+    if combat.action ~= action or combat.skill_id ~= (can_skill and skill_id or nil) then
+        local accepted, reason = submit_attack()
         if accepted == false then
             return finish("failed", "combat_action_" .. tostring(reason or "rejected"), false)
         end

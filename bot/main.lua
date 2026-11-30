@@ -104,6 +104,7 @@ local function main(context)
         memory.store.__synced = true
     end
     if not world then
+        memory.combat = nil
         context.game.player.stop()
         metric_call("observe", context, {ready = false})
         memory.metrics_visit = nil
@@ -119,8 +120,8 @@ local function main(context)
             loot.step(context, world, {sweep_abort = true, preserve_action = preserve_action}, memory.mover)
         end
     end
-    local function cancel_idle_combat(preserve_action)
-        if memory.idle_guard and memory.idle_guard.action == "combat" then
+    local function cancel_combat(preserve_action)
+        if memory.combat or (memory.idle_guard and memory.idle_guard.action == "combat") then
             combat.step(context, world, nil, memory.mover, {preserve_action = preserve_action == true})
         end
     end
@@ -128,7 +129,7 @@ local function main(context)
     local character = world.character or {}
     if character.hp ~= nil and character.hp <= 0 and bot.mode ~= "dead" then
         local previous = bot.mode
-        cancel_idle_combat()
+        cancel_combat()
         abort_sweep()
         bot.player.stop()
         if memory.mover then move.stop(memory.mover) end
@@ -242,7 +243,7 @@ local function main(context)
                     and memory.mover and memory.mover.on_rope == true
                 local leave_idle_rope = on_idle_rope and bot.mode ~= "idle"
                 local preserve_idle_rope = on_idle_rope and bot.mode == "idle"
-                cancel_idle_combat()
+                cancel_combat()
                 abort_sweep()
                 if leave_idle_rope then
                     memory.idle_rope_exit = {started = now, map_id = world.map_id,
@@ -331,6 +332,7 @@ local function main(context)
         memory.equipment_takeover_active = nil
     end
     if resident_result.block_dynamic then
+        memory.combat = nil
         metric_call("target", nil)
         -- 停止动态输入，保留 resident 本次提交的移动、物品或一次性事务。
         local p = context.game.player
@@ -350,7 +352,7 @@ local function main(context)
             local holding_rope = refuge and refuge.kind == "rope" and memory.mover
                 and memory.mover.on_rope == true and memory.mover.rope_index == refuge.rope
             if not holding_rope then
-                cancel_idle_combat(preserve_resident_action)
+                cancel_combat(preserve_resident_action)
                 memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
             end
         end
@@ -474,6 +476,7 @@ local function main(context)
             and world.inventory or nil
         local low = supply.check(memory.bot_root or "/work/bot", items)
         if low.status == "low" or low.status == "error" then
+            cancel_combat()
             abort_sweep()
             metric_call("observe", context, {ready = false})
             metric_call("target", nil)
@@ -502,7 +505,7 @@ local function main(context)
     end
     if memory.graph_generation ~= generation then
         defer_idle_refuge = memory.graph_generation ~= nil
-        cancel_idle_combat()
+        cancel_combat()
         abort_sweep()
         if memory.mover then move.stop(memory.mover) end
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
@@ -582,6 +585,7 @@ local function main(context)
         if low.status == "low" then
             low.session_id, low.request_id, low.map_id = context.tick.script_id, request_id, world.map_id
             io_module.event(context, "supply/low", low)
+            cancel_combat()
             memory.supply_retreat = {reason = "command", request_id = request_id}
             memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
             io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
@@ -904,11 +908,21 @@ local function main(context)
         return
     end
 
+    if bot.mode == "hunt" and not terrain_ready then cancel_combat() end
     if bot.mode == "hunt" and terrain_ready then
         mark("hunt")
-        -- Do not interrupt an in-flight navigation edge when platform_at is unknown.
-        if character.on_ground == false and memory.mover and memory.hunt_action then
-            if memory.mover.status == "running" then move.step(memory.mover, context, world) end
+        local star_jump = memory.hunt_action == "combat" and memory.combat and memory.combat.star_jump
+        -- Keep navigation edges intact in flight. Combat-owned jumps must get the airborne tick.
+        if character.on_ground == false and memory.mover and memory.hunt_action and not star_jump then
+            if memory.mover.status == "running" then
+                if memory.combat and memory.combat.pulse_at then
+                    context.game.player.skill(nil)
+                    memory.combat.pulse_at = nil
+                end
+                move.step(memory.mover, context, world)
+            elseif memory.hunt_action == "combat" then
+                cancel_combat()
+            end
             publish(world)
             return
         end
@@ -948,14 +962,15 @@ local function main(context)
         if memory.loot_abandoned_scope ~= scope then
             memory.loot_abandoned, memory.loot_abandoned_scope = {}, scope
         end
-        -- 经过掉落物时优先顺手捡：同平台、贴身范围内的掉落优先于选怪。
+        -- 经过掉落物时优先顺手捡；已经起跳的战斗先结束本次跳镖。
         local priority_drop
-        if character.on_ground == true and type(world.drops) == "table" and #world.drops > 0 then
+        if not star_jump and character.on_ground == true and type(world.drops) == "table" and #world.drops > 0 then
             priority_drop = loot.select(world, {local_only = true, radius = 60,
                 abandoned = memory.loot_abandoned, context = context})
         end
-        local mob = not priority_drop and combat.select(world, {hunt = true, platform_only = local_only,
-            config = bot.config or defaults, graph = memory.graph, context = context}) or nil
+        local mob = star_jump and star_jump.target or not priority_drop and combat.select(world, {
+            hunt = true, platform_only = local_only, config = bot.config or defaults,
+            graph = memory.graph, context = context}) or nil
         metric_call("target", mob)
         local drop
         if priority_drop then drop = priority_drop end
@@ -1010,6 +1025,7 @@ local function main(context)
             if memory.hunt_action == "loot" then
                 context.game.player.pickup(false)
             elseif memory.hunt_action == "combat" then
+                cancel_combat()
                 context.game.player.skill(nil)
             end
             memory.hunt_action, memory.hunt_drop = action, nil

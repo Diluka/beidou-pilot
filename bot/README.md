@@ -306,7 +306,7 @@ workbenches/workbench dev/NAME script run bot/travel.lua --seconds 240
 ```ini
 attack_mode=ranged                 # melee | ranged | skill
 attack_range=110                   # 弓/弩基础射程，不含技能加成
-min_range=60                       # 过近后撤阈值
+min_range=60                       # 地面远程攻击的保守最短距离
 ranged_skill_id=3000002            # 远程箭（弓箭手 1 转）
 ranged_skill_bonus_per_level=15    # 远程箭每级射程增量
 ranged_skill_level=0               # 技能列表不可读时的手动档位
@@ -321,16 +321,19 @@ skill_mp_cost=10
 - 弓/弩基础射程 110 来自真机距离预判，原版客户端公式待核实；其他武器可按实测改 `attack_range`；
 - 弓箭手默认：未学远程箭时射程 110px，远程箭 8 级后 230px。
 
-- `ranged`：进入有效射程即停、转向、`player.attack()`（弓/弩消耗箭矢），`< min_range` 先后撤，不贴脸；
-- `skill`：MP 足够时 `player.skill(attack_skill_id)`，否则普攻；目标丢失/切换时释放技能意图；
-- `melee`：保持旧行为（60px 内普攻）。
-弓箭手推荐：`attack_mode=ranged`，技能可用后改 `skill`。
+- `ranged`：进入有效射程后停下普攻，弓/弩消耗箭矢；
+- `skill`：MP 足够时使用 `attack_skill_id`，否则普攻；目标丢失或切换时撤下攻击；
+- `melee`：普通近战在 60px 内普攻；观察到装备拳套时，狩猎按远程距离使用普攻飞镖。弓箭手可先用 `ranged`，学到主攻技能后再用 `skill`。
+
+### 拳套跳镖
+
+常驻和任务狩猎从已装备武器识别拳套。地面可出镖时保持地面攻击；同平台目标进入 `min_range` 且仍留有跳镖间距时，先撤下地面攻击，再面向目标起跳，在第一个可用的上升采样提交一次攻击。用双飞斩时将 `attack_mode` 设为 `skill`、`attack_skill_id` 设为 `4001344`，并按实际技能设定 `skill_mp_cost`。目标完全贴身时沿同平台拉开；拉距方向本来就在射程内且前方无近身怪阻挡时，可以边走边朝另一只怪出镖，否则先完成拉距。目标失效、动作被抢占或落地时撤下跳镖输入。空闲原地防御保持原规则；策略不自动施放快速镖，也不会为了攻击远处目标默认跳到顶点。
 
 ### 远程走位与平台限制
 
 狩猎时，远程和技能模式优先从安全的当前平台攻击射程内其他平台的怪：仅接受水平距离在射程内、垂直差不超过 40px 且墙与平台边界未阻断的目标，不为跨平台目标追击或换位。射程使用已学远程箭或配置兜底值；`combat/ranged_target` 和 `combat/range_blocked` 记录选择与阻断。几何判断仅为保守近似，弹道和命中需真机验证。
 
-远程和技能模式下，目标小于 `min_range` 时释放攻击输入，以同平台有界步行后撤；平台边缘或墙的可用退距不足 `min(40, min_range/2)`、地形不可用或移动失败时放弃目标并记录 `combat/retreat_blocked`。巡逻跳过宽度小于 `min_range + 60` 的平台并按场景记录 `hunt/skip`；狩猎不会攻击该类平台的目标。贴身时无论血量均不输出；无药时 `sustain/no_potion` 事件限频记录，主流程继续；不保证可以脱离追击。墙与平台判断依赖当前地形快照，真实效果仍需客户端验证。
+弓弩等非拳套远程方式在目标小于 `min_range` 时撤下攻击，以同平台有界步行后撤。需要后撤时，平台边缘或墙的可用退距不足 `min(40, min_range/2)`、地形不可用或移动失败会触发 `combat/retreat_blocked`。远程和技能模式的巡逻跳过宽度小于 `min_range + 60` 的平台并记录 `hunt/skip`；拳套可在已经就位的窄平台尝试跳镖。无药时 `sustain/no_potion` 事件限频记录，主流程继续。墙与平台判断为当前地形近似，不保证脱离追击或命中。
 
 ## 刷怪指标采集合同
 

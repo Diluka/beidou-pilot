@@ -266,7 +266,26 @@ loot.select = function() return nil end
 assert(tick(ctx) == nil and calls[1] == "hunt_step",
     "quest hunting must patrol the terrain until a configured monster is reachable")
 
+ctx = context()
 combat.select, combat.step = saved.combat_select, saved.combat_step
+ctx.state.bot.config.attack_skill_id, ctx.state.bot.config.skill_mp_cost = 4001344, 8
+ctx.game.inventory = {status = "ok", equipped = {{slot = -11, item_id = 1472000}}}
+ctx.game.world, ctx.game.character = {facing = "Right"}, {action_idle = true}
+ctx.game.player.jump = function(held) calls[#calls + 1] = held == false and "jump_off" or "jump_on"; return true end
+target.x, current_world.character.on_ground = 45, true
+assert(tick(ctx) == nil and calls[#calls] == "jump_on")
+local saved_platform_at = terrain.platform_at
+terrain.platform_at = function(_, _, y) return y >= 0 and 1 or nil end
+current_world.character.y, current_world.character.on_ground = -15, false
+ctx.tick.time = 1.04
+assert(tick(ctx) == nil and calls[#calls - 1] == "jump_off" and calls[#calls] == "skill",
+    "quest hunt must throw on the rising update even without an observed foot platform")
+current_world.mobs = {other}
+ctx.tick.time = 1.08
+assert(tick(ctx) == nil and not ctx.state.combat and calls[#calls - 1] == "skill_nil" and calls[#calls] == "jump_off",
+    "quest target loss must clear both slots before the character lands")
+assert(tick(ctx) == nil, "an airborne character without a target must wait for landing, not fail the quest")
+terrain.platform_at, target.x = saved_platform_at, 20
 hunt.step = saved.hunt_step
 loot.select, loot.step = saved.loot_select, saved.loot_step
 move.new, move.stop = saved.move_new, saved.move_stop
