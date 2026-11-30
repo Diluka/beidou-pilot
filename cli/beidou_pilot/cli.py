@@ -13,6 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_package import IMAGE_BOT_ROOT
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -35,33 +36,8 @@ if TYPE_CHECKING:
 
 
 WORKBENCH_SCRIPTS = Path("/work/scripts")
-BOT_INPUT_CONTRACT = "-- beidou-bot-input-contract: slots-v1"
-
-
-@contextmanager
-def verified_bot_package(package_root: Path | None, entry: Path | None = None) -> Iterator[bool]:
-    """Prevent a pre-slot Bot from running with the new meaning of skill(nil)."""
-    installed = (WORKBENCH_SCRIPTS / "bot").resolve()
-    if (package_root is None or package_root.resolve() != installed) and (
-        entry is None or not entry.resolve().is_relative_to(installed)
-    ):
-        yield False
-        return
-    with (WORKBENCH_SCRIPTS / ".bot-install.lock").open("a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
-        entry = installed / "main.lua"
-        try:
-            with entry.open("rb") as file:
-                header = file.readline(256).rstrip(b"\r\n")
-        except FileNotFoundError:
-            header = b""
-        if header != BOT_INPUT_CONTRACT.encode("ascii"):
-            raise ClientError(
-                "bot_input_contract_mismatch",
-                "此工作台的 Bot 脚本与当前输入接口不兼容。请停止旧会话并使用当前版本的 botctl install 重新安装。",
-                {"expected": "slots-v1"},
-            )
-        yield True
+WORKBENCH_BOT_STATE = Path("/work/bot")
+BOT_INPUT_CONTRACT = b"-- beidou-bot-input-contract: slots-v1"
 
 
 class Parser(argparse.ArgumentParser):
@@ -310,6 +286,10 @@ def control(backend: Backend, name: str) -> Iterator[None]:
 def read_script_package(package: Path) -> tuple[str, StrategyMetadata]:
     entry = package / "main.lua"
     if not entry.is_file():
+        if package == IMAGE_BOT_ROOT:
+            raise ClientError(
+                "image_bot_package_missing", "客户端镜像缺少公共 Bot 入口，请重建镜像。", {"path": str(entry)}
+            )
         raise ClientError(
             "script_package_entry_missing",
             "目录脚本包缺少入口 main.lua，未发布执行请求。",
@@ -335,7 +315,7 @@ def launch_script(
     report = bridge.run_script(
         None,
         seconds=seconds,
-        code=compile_strategy(source, options, scene),
+        code=compile_strategy(source, options, scene, isolated_package=package_root == IMAGE_BOT_ROOT),
         package_root=str(package_root) if package_root is not None else None,
         wait_for_start=wait_for_start,
         admission_control=admission_control,
@@ -346,17 +326,16 @@ def launch_script(
 def start_default_bot(
     backend: Backend,
     bridge: "BridgeClient",
-    package: Path,
     source: str,
     options: JsonObject,
     *,
     seconds: float | None = None,
     automatic: bool = False,
 ) -> JsonObject:
-    """启动当前角色的机器人包；调用方持有客户端输入锁直到受理。"""
+    """启动镜像公共机器人包；调用方持有客户端输入锁直到受理。"""
     state = bridge.snapshot()
-    package_root = package.resolve()
-    entry = package / "main.lua"
+    package_root = IMAGE_BOT_ROOT
+    entry = package_root / "main.lua"
     scripts = [
         script
         for script in state.get("scripts", [])
@@ -627,11 +606,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             source = override_tick_budget(source, args.budget_ms)
         seconds = None if args.continuous else args.seconds
         if args.default_bot:
-            with verified_bot_package(consumer_file), control(backend, "script start"):
-                current, _ = read_script_package(consumer_file)
-                if current != args.strategy_source:
-                    raise ClientError("bot_install_changed", "读取脚本期间 Bot 包已更新，请重新发起。")
-                return start_default_bot(backend, bridge, consumer_file, source, args.strategy_options, seconds=seconds)
+            with control(backend, "script start"):
+                return start_default_bot(backend, bridge, source, args.strategy_options, seconds=seconds)
         package = args.script_package
         if args.package_root is not None:
             if not args.package_root.is_dir():
@@ -652,21 +628,36 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 {"script_file": str(consumer_file)},
             )
         entry_file = cast(Path, package) / "main.lua" if package is not None else consumer_file
-        with verified_bot_package(package_root, entry_file) as guarded:
-            if guarded:
-                current, _ = read_strategy_entry(entry_file)
-                if current != args.strategy_source:
-                    raise ClientError("bot_install_changed", "读取脚本期间 Bot 包已更新，请重新发起。")
-            return launch_script(
-                bridge,
-                entry_file,
-                source,
-                args.strategy_options,
-                package_root=package_root,
-                seconds=seconds,
-                wait_for_start=args.action == "start",
-                admission_control=control(backend, "script " + args.action),
+        resolved_entry = entry_file.resolve()
+        workbench_bot = (WORKBENCH_SCRIPTS / "bot").resolve()
+        if package_root == workbench_bot or resolved_entry.is_relative_to(workbench_bot):
+            # An explicitly chosen older copy still needs the current action-slot contract.
+            legacy_entry = workbench_bot / "main.lua"
+            try:
+                with legacy_entry.open("rb") as file:
+                    header = file.readline(256).rstrip(b"\r\n")
+            except OSError:
+                header = b""
+            if header != BOT_INPUT_CONTRACT:
+                raise ClientError(
+                    "bot_input_contract_mismatch",
+                    "显式选择的工作台 Bot 不支持当前输入接口；请改用公共 Bot 或先迁移该副本。",
+                    {"expected": "slots-v1"},
+                )
+        if (package_root == IMAGE_BOT_ROOT) != resolved_entry.is_relative_to(IMAGE_BOT_ROOT):
+            raise ClientError(
+                "script_package_root_invalid", "镜像公共 Bot 入口与依赖必须使用同一镜像包，不能与工作台脚本混用。"
             )
+        return launch_script(
+            bridge,
+            entry_file,
+            source,
+            args.strategy_options,
+            package_root=package_root,
+            seconds=seconds,
+            wait_for_start=args.action == "start",
+            admission_control=control(backend, "script " + args.action),
+        )
     if cmd == "notifications":
         from .notifications import read_notifications, respond
 
@@ -694,25 +685,20 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
-        package = script_path("bot")
-        if package.exists():
+        queue = WORKBENCH_BOT_STATE / "queue"
+        if (queue / "done").is_dir() and (queue / "rejected").is_dir():
             from .bridge import BridgeClient
 
             try:
-                with verified_bot_package(package):
-                    source, metadata = read_script_package(package)
-                    bot = start_default_bot(
-                        backend,
-                        BridgeClient(backend.root, backend.name, backend.instance),
-                        package,
-                        source,
-                        parse_options(metadata, []),
-                        automatic=True,
-                    )
+                source, metadata = read_script_package(IMAGE_BOT_ROOT)
+                bot = start_default_bot(
+                    backend,
+                    BridgeClient(backend.root, backend.name, backend.instance),
+                    source,
+                    parse_options(metadata, []),
+                    automatic=True,
+                )
             except ClientError as error:
-                if error.code == "bot_input_contract_mismatch":
-                    opened["bot"] = {"status": "incompatible", "reason": error.code, "message": error.message}
-                    return opened
                 raise ClientError(
                     "bot_autostart_failed",
                     "角色已入图但机器人自动启动未确认：" + error.message,
@@ -1036,7 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.default_bot:
                 if args.package_root is not None:
                     raise ClientError("usage", "覆盖模块根目录时，请显式选择脚本路径。")
-                args.file = script_path("bot")
+                args.file = IMAGE_BOT_ROOT
                 if args.seconds is None:
                     args.continuous = True
             if args.seconds is None:

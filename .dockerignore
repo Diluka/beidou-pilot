@@ -14,9 +14,10 @@
 !cli/beidou_pilot/**/*.py
 !cli/beidou_pilot/lua/*.lua
 !bot/
+!bot/*.lua
 !bot/lib/
-!bot/lib/terrain.lua
-!bot/lib/move.lua
+!bot/lib/**/
+!bot/lib/**/*.lua
 !tools/
 !tools/bot_supply.py
 !LICENSE

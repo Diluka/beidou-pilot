@@ -1,6 +1,6 @@
 # 伴游机器人 Lua 包
 
-该目录是可复制到角色 `/work/scripts/bot` 的 tick 脚本包。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和 tick 主流程；`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain`、`lib.return_scroll` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
+该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和 tick 主流程；`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain`、`lib.return_scroll` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
 
 `main.lua` 按 tick API 定义唯一的顶层 `local function main(context)`。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。此骨架不会在顶层调用 `game` 或 `player`。
 
@@ -48,7 +48,7 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 ## 运行范围与已知限制
 
-机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。更新后先停止旧脚本，再用同版本 `tools/botctl install dev/NAME`（或授权的 `live/NAME`）重装；新客户端能入图，但不会自动启动或显式运行固定 Bot 包中的旧脚本。`open` 的 `bot.status="incompatible"` 表示角色已入图、机器人未启动，应核对并重装，不应反复登录。自行维护的 Lua 还需把停跳、停药和停止拾取迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
+机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。公共 Bot 随镜像更新，已有客户端必须重建到目标提交才能切换；不再重装或覆盖工作台副本。手动运行自行维护的旧 Lua 时，须确保停跳、停药和停止拾取已迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
 常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。`lib.metrics` 已合入但主流程未接线，安装后不会自动产生指标。
 
@@ -220,6 +220,14 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
+`hunt/platform_visit` 每次结束时记录一个完整访问窗口，`data` 包含 `session_id`、`map_id`、`scene_generation`、`platform`、`entered_at`、`left_at`、`dwell_s` 和 `reason`。访问以连续两拍接地且观察到同一平台为准，起点用第一拍的时间。不同平台确认后，从前一平台第一次观察不到的位置截断驻留时间；短跳或单拍抖动后回到同一平台不拆分。切图（包括同地图新代次）、死亡、补给撤退、模式切换、跨图旅行和观察中断分别记作 `scene_changed`、`death`、`retreat`、`mode_changed`、`travel`、`observation_lost`；普通换平台记作 `platform_changed`。同一拍既换场景又明确停止狩猎时，优先记录明确的终止原因。起止时间使用当前脚本 tick 的单调秒值，仅在同一次会话内比较。未结束窗口不输出；外部直接取消脚本、断线或关客户端时没有后续 tick，不能补造离开时间。此事件不改变狩猎决策，也不调整现有 metrics 的计算。
+
+在工作台日志中只读取已结束的平台访问：
+
+```bash
+tools/botctl logs dev/NAME --lines 200 | jq -c 'select(.type == "hunt/platform_visit") | .data'
+```
+
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
 拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。普通杂物和未被 resident 证明覆盖的装备仍用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 人工检查；自动出售只消费 resident 已确认换装后生成的单件证明，并在宿主领取、Python 现场内容核对和游戏线程 fingerprint 重验三层通过后执行。相同内容的多个普通装备不扩大证明数量，未知交易进入 `unknown` 且不重发。
@@ -246,7 +254,7 @@ tools/botctl logs dev/NAME --lines 50
 tools/botctl stop dev/NAME
 ```
 
-`install` 从当前检出复制并覆盖 `scripts/bot` 中的机器人代码，创建邮箱目录但保留 `state.json`、事件日志等角色状态。`open` 在确认角色入图后自动启动连续机器人会话，不主动进入 `hunt` 或 `follow`。手工启动可用 `workbenches/workbench dev/NAME script start`；这不会启动客户端。`ready` 只读核对所属当前会话与新鲜心跳，`status` 同时显示 workbench 脚本状态和 `state.json`。`stop` 按 `script.id` 取消并检查 `control_released`；关闭客户端仍由 workbench 单独管理。
+`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后启动镜像公共 Bot，不主动进入 `hunt` 或 `follow`。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一个公共包，不启动客户端；如果要运行工作台副本，显式使用 `script start bot --continuous`。`ready` 只读核对所属当前会话与新鲜心跳，`status` 同时显示 workbench 脚本状态和 `state.json`。`stop` 按 `script.id` 取消并检查 `control_released`；关闭客户端仍由 workbench 单独管理。
 
 `send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
 
@@ -275,7 +283,7 @@ python3 tools/bot_route.py dev/NAME 10000 20000 \
   --output private/workbenches/dev/NAME/bot/route.json
 
 # 在客户端内逐航点走到传送门并按上
-workbenches/workbench dev/NAME script run bot/travel.lua --seconds 240
+workbenches/workbench dev/NAME script run /opt/beidou-pilot/bot/travel.lua --seconds 240
 ```
 
 - 航点来源是客户端原生 `world-map route`，只覆盖普通门户；船、出租车等脚本交通不在图中，找不到路线时返回非零并提示调用方分段处理，不能保证识别所有脚本门。CLI 当前提供停手后的 `taxi fixed henesys-ellinia` 精确事务，以及分阶段的 `ship ticket/board/await ellinia-orbis` 精确定时船事务；它们都不会写入 `route.json`，也不能由普通运行中 bot 直接调用。定时船检票成功后会单独启动内置受信 guard，在甲板立即进入安全船舱并等待到站；事务完成后普通 bot 仍须重新规划并重启。
@@ -399,10 +407,6 @@ bot smoke ok: 15 modules
 
 这些测试辅助脚本不会自行启动机器人；行为以各模块及实际场景验证为准。
 
-## 手工同步
+## 手工试用工作台脚本
 
-将包内容复制到角色脚本目录；该命令可用于首次同步和更新已有目录，不会额外嵌套一层 `bot/`：
-
-```bash
-cp -r bot/. <角色>/scripts/bot/
-```
+将试验脚本放到所属工作台的 `scripts/`，用 `script run 路径` 或 `script start 路径` 显式运行。测试完整目录包时另取目录名，保留已有工作台脚本；试用结果不会替换公共包或影响下次自动启动。

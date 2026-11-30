@@ -16,6 +16,13 @@ from beidou_pilot.errors import ClientError
 from beidou_pilot.quest_catalog import ItemCondition, Objective, Prerequisite, QuestRecord
 
 
+TRAVEL_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "travel.lua")
+QUEST_APPROACH_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_approach.lua")
+QUEST_HUNT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_hunt.lua")
+SAFE_SPOT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "safe_spot.lua")
+MOVEMENT_PROBE_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "movement_probe.lua")
+
+
 def response(command: str, data: dict[str, object]) -> dict[str, object]:
     return {"ok": True, "command": command, "backend": "beidou", "instance": "default", "data": data}
 
@@ -234,7 +241,7 @@ class FakeCli:
                     "legs": [{"from": self.map_id, "portal": "east00", "portal_at": [[120, 30]], "to": goal}],
                 },
             )
-        if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+        if arguments[:3] == ["script", "run", TRAVEL_SCRIPT]:
             assert self.root is not None
             route = json.loads((self.root / "bot/route.json").read_text(encoding="utf-8"))
             self.travel_routes.append(route)
@@ -266,7 +273,7 @@ class FakeCli:
                 "last_state": {"held_keys": []},
             }
             return response("script", report)
-        if arguments[:3] == ["script", "run", "bot/quest_approach.lua"]:
+        if arguments[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]:
             return response(
                 "script",
                 {
@@ -275,7 +282,7 @@ class FakeCli:
                     "last_state": {"held_keys": []},
                 },
             )
-        if arguments[:3] == ["script", "start", "bot/quest_hunt.lua"]:
+        if arguments[:3] == ["script", "start", QUEST_HUNT_SCRIPT]:
             self.script = {
                 "id": "c" * 32,
                 "status": "failed" if self.hunt_failure else "running",
@@ -291,7 +298,7 @@ class FakeCli:
                 "script",
                 {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": True},
             )
-        if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
+        if arguments[:3] == ["script", "run", SAFE_SPOT_SCRIPT]:
             if self.safe_run_timeout:
                 self.script = {"id": "d" * 32, "status": "running", "control_released": False}
                 raise quest_supervisor.SupervisorError("safe spot timeout", uncertain=True)
@@ -397,7 +404,7 @@ class FakeCli:
             self.quest_guide_open = False
             self.dialog_choices = []
             return response("dialog", {"status": "closed"})
-        if arguments[:3] == ["script", "run", "bot/movement_probe.lua"]:
+        if arguments[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT]:
             return response(
                 "script",
                 {
@@ -975,7 +982,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 self.assertEqual(1, fake.calls.count(["revive"]))
                 self.assertLess(fake.calls.index(["script", "cancel", "--session", "a" * 32]),
                                 fake.calls.index(["revive"]))
-                hunt_starts = [index for index, args in enumerate(fake.calls) if args[:3] == ["script", "start", "bot/quest_hunt.lua"]]
+                hunt_starts = [index for index, args in enumerate(fake.calls) if args[:3] == ["script", "start", QUEST_HUNT_SCRIPT]]
                 if error is None:
                     self.assertEqual(50, fake.hp)
                     self.assertTrue(hunt_starts)
@@ -1133,11 +1140,11 @@ class QuestSupervisorContract(unittest.TestCase):
         cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
         route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
         travel_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", TRAVEL_SCRIPT]
         )
         travel_call = fake.calls[travel_index]
         hunt_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", "bot/quest_hunt.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", QUEST_HUNT_SCRIPT]
         )
         self.assertLess(cancel_index, travel_index)
         self.assertIn(["world-map", "route", "101000003", "101010000"], fake.calls)
@@ -1150,7 +1157,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=1\nseconds=240\nexternal_state=1\n", quest_conf)
         self.assertEqual("map_id=101000003\nnpc_id=1032001\n", quest_target)
         approach_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_approach.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]
         )
         talk_index = fake.calls.index(["talk", "1032001"])
         self.assertLess(approach_index, talk_index)
@@ -1215,7 +1222,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(before_duplicate, len(fake.calls))
         self.assertEqual("unknown", fence["status"])
         self.assertTrue(lease_exists)
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/travel.lua"] for call in fake.calls))
+        self.assertFalse(any(call[:3] == ["script", "run", TRAVEL_SCRIPT] for call in fake.calls))
 
     def test_interrupted_processing_becomes_unknown_reply_without_cli(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1331,7 +1338,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("已接任务：2137 新手弓箭手的第二次修炼（进行中；绿水灵 1/40）", listed)
         self.assertIn("绿水灵 5/40", message)
         self.assertIn("quest_id=2137", quest_conf)
-        self.assertTrue(any(call[:3] == ["script", "start", "bot/quest_hunt.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for call in fake.calls))
 
     def test_started_task_is_authoritative_even_when_static_job_condition_differs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1341,7 +1348,7 @@ class QuestSupervisorContract(unittest.TestCase):
             (root / "bot/config.conf").write_text("attack_mode=melee\n", encoding="utf-8")
             message = supervisor.process(quest_supervisor.QuestRequest("started-other-job", "玩家", "2137"))
         self.assertIn("绿水灵 5/40", message)
-        self.assertTrue(any(call[:3] == ["script", "start", "bot/quest_hunt.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for call in fake.calls))
 
     def test_unstarted_task_applies_original_job_and_prerequisite_conditions(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1435,12 +1442,9 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("partial-1", "玩家", "2132"))
         self.assertEqual("2132 新手法师的第一次修炼：进行中；绿水灵 6/8，狩猎已停下。", message)
-        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "start", "bot/quest_hunt.lua"])
-        self.assertIn(
-            ["--package-root", "/work/scripts/bot"],
-            [hunt_call[index : index + 2] for index in range(len(hunt_call) - 1)],
-        )
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/travel.lua"] for call in fake.calls))
+        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "start", QUEST_HUNT_SCRIPT])
+        self.assertNotIn("--package-root", hunt_call)
+        self.assertFalse(any(call[:3] == ["script", "run", TRAVEL_SCRIPT] for call in fake.calls))
 
     def test_hunt_status_failure_targets_session_before_releasing_lease(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1554,7 +1558,7 @@ class QuestSupervisorContract(unittest.TestCase):
             message = supervisor.process(quest_supervisor.QuestRequest("supply-1", "玩家", "2132"))
         self.assertIn("low_supply_mp", message)
         self.assertIn("安全停点已确认", message)
-        self.assertTrue(any(call[:3] == ["script", "run", "bot/safe_spot.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "run", SAFE_SPOT_SCRIPT] for call in fake.calls))
 
     def test_slot_request_is_claimed_and_reply_blocks_reprocessing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1592,9 +1596,9 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(2, fake.calls.count(["dialog", "end"]))
         self.assertEqual(
             2,
-            sum(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls),
+            sum(call[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT] for call in fake.calls),
         )
-        approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_approach.lua"]]
+        approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]]
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
             self.assertIn(["--budget-ms", "500"], [call[index : index + 2] for index in range(len(call) - 1)])
@@ -1640,7 +1644,7 @@ class QuestSupervisorContract(unittest.TestCase):
             fence = json.loads(supervisor._fence_path(request).read_text(encoding="utf-8"))
         self.assertIn("NPC 窗口关闭无法确认", message)
         self.assertEqual("unknown", fence["status"])
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls))
+        self.assertFalse(any(call[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT] for call in fake.calls))
 
     def test_confirmed_accept_state_is_not_resampled_into_reaccept(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

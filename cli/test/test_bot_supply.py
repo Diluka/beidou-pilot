@@ -1144,7 +1144,7 @@ class BotSupplyContract(unittest.TestCase):
         self.assertIn(output, str(error.exception))
         self.assertIn("尚未购买", str(error.exception))
         route.assert_called_once_with("dev/test", 1, 2)
-        self.assertEqual("bot/supply_travel.lua", workbench.call_args.args[3])
+        self.assertEqual(str(bot_supply.IMAGE_BOT_ROOT / "supply_travel.lua"), workbench.call_args.args[3])
 
     def test_travel_refuses_unconfirmed_destination(self) -> None:
         import subprocess
@@ -1646,7 +1646,7 @@ class BotSupplyContract(unittest.TestCase):
             self.assertEqual("map_id=100000102\nnpc_id=1011100\n", (bot_dir / "shop_target.conf").read_text())
         self.assertEqual(
             [
-                ("script", "run", "bot/shop_approach.lua", "--seconds", "40"),
+                ("script", "run", str(bot_supply.IMAGE_BOT_ROOT / "shop_approach.lua"), "--seconds", "40"),
                 ("inspect", "scene"),
                 ("shop", "open", "--npc-object-id", "1002", "--npc-template-id", "1011100"),
             ],
@@ -2256,7 +2256,7 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_container_resume_sequence_confirms_session_and_cancels_on_post_start_failure(self) -> None:
         source = Path(bot_supply.__file__).read_text(encoding="utf-8")
-        start = source.index('cli_json(workbench_name, "script", "start", "bot", "--continuous")')
+        start = source.index('cli_json(workbench_name, "script", "start")')
         hunt = source.index('send_local_bot_command(workbench_name, "hunt", ttl_seconds=2)', start)
         confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
         cancel = source.index("_cancel_local_session(workbench_name, started_session)", confirm)

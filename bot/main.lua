@@ -49,6 +49,26 @@ local function main(context)
     end
     local function publish(current_world)
         mark("publish")
+        -- One observation after each decision, including ticks that return early
+        -- for resident work, retreat or a mode change. Never use a route target.
+        if bot.mode == "hunt" or memory.hunt_visit or memory.hunt_visit_candidate then
+            local character = current_world.character
+            local reason
+            if bot.mode == "dead" then reason = "death"
+            elseif memory.supply_retreat then reason = "retreat"
+            elseif bot.mode ~= "hunt" then reason = "mode_changed"
+            elseif memory.travel then reason = "travel" end
+            local platform
+            if not reason and current_world.ready and character and character.on_ground == true
+                and memory.graph and memory.graph_generation == current_world.scene_generation then
+                platform = character.platform
+                if not platform and character.x ~= nil and character.y ~= nil then
+                    platform = terrain.platform_at(memory.graph, character.x, character.y,
+                        memory.graph.model and memory.graph.model.stand_height)
+                end
+            end
+            hunt.observe_visit(context, current_world, platform, reason)
+        end
         return io_module.publish(context, current_world, now)
     end
     mark("metrics")
