@@ -1,4 +1,6 @@
 -- 由宿主维护编排使用独立路线文件跨图，不覆盖 main.lua 的 hunt/travel 计划。
+-- 大地图建图在真实客户端可能略超默认 500ms；750ms 与 NPC 接近脚本采用相同有界上限。
+-- @tick.budget_ms 750
 package.path = "/work/scripts/bot/?.lua;/work/scripts/bot/?/init.lua;" .. package.path
 local travel = require("lib.travel")
 local world = require("lib.world")

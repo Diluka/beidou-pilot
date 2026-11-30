@@ -726,7 +726,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn(["world-map", "route", "101010000", "101000000"], fake.calls)
         self.assertLess(route_index, travel_index)
         self.assertLess(travel_index, hunt_index)
-        self.assertIn(["--budget-ms", "500"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
+        self.assertIn(["--budget-ms", "750"], [travel_call[index : index + 2] for index in range(len(travel_call) - 1)])
         self.assertEqual(101000003, route["goal"])
         self.assertEqual([{"map": 101000000, "portal": "jobin00", "x": 334, "y": -3987}], route["legs"])
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=1\nseconds=240\nexternal_state=1\n", quest_conf)

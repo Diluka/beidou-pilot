@@ -1,6 +1,4 @@
 -- 按 /work/bot/route.json 的航点逐图走到传送门；仅在观察到目标地图后推进。
--- 大地图建图在真实客户端可能略超默认 500ms；750ms 与 NPC 接近脚本采用相同有界上限。
--- @tick.budget_ms 750
 package.path = "/work/scripts/bot/?.lua;/work/scripts/bot/?/init.lua;" .. package.path
 local travel = require("lib.travel")
 local world = require("lib.world")

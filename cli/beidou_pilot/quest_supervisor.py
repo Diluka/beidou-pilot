@@ -1573,7 +1573,7 @@ class QuestSupervisor:
             else:
                 route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
             self._write_route(start, route_goal, route)
-            _, failure = self._run_script(request, "bot/supervisor_travel.lua", 240, step + ":travel", budget_ms=500)
+            _, failure = self._run_script(request, "bot/supervisor_travel.lua", 240, step + ":travel", budget_ms=750)
             if failure is not None:
                 if not guide_closed and self._close_quest_guide(request, step + ":guide-close"):
                     guide_closed = True
