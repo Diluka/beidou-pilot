@@ -37,20 +37,13 @@ export default function RemoteWindow({ environment, name }: RemoteWindowProps) {
         <p className="eyebrow">RFB / {environment.toUpperCase()}</p>
         <h1>{environment}/{name}</h1>
         <p>{session === "checking" ? "正在核验控制台会话…" : session === "unauthenticated" ? "请先在主控制台登录，然后刷新此窗口。" : "控制台会话核验失败，请刷新重试。"}</p>
-        <div className="remote-actions">
-          <button className="ghost" onClick={() => window.location.reload()}>刷新</button>
-          <button className="danger" onClick={() => window.close()}>关闭窗口</button>
-        </div>
+        <button className="ghost" onClick={() => window.location.reload()}>刷新</button>
       </main>
     );
   }
 
   return (
     <main className="remote-window">
-      <header className="remote-window-heading">
-        <div><p className="eyebrow">RFB / DISPLAY :97</p><h1>{environment}/{name}</h1></div>
-        <button className="ghost" onClick={() => window.close()}>关闭窗口</button>
-      </header>
       <RemoteConsole environment={environment} name={name} running autoConnect detached />
     </main>
   );
