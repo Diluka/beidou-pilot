@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import call, patch
 
 from beidou_pilot.backend import Backend
+from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import main
 from beidou_pilot.errors import ClientError
 from beidou_pilot.profile import (
@@ -129,6 +130,71 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(2, code)
                 self.assertEqual("usage", json.loads(output.getvalue())["error"]["code"])
                 dispatch.assert_not_called()
+
+    def test_open_autostarts_only_after_entry_and_reuses_the_same_bot(self) -> None:
+        scripts = self.root / "scripts"
+        bot = scripts / "bot"
+        state = self.files.state
+        command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
+        opened = {"character": {"id": 7, "hp": 20}, "ready": True, "stage": "IN_GAME"}
+        with (
+            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
+            patch.object(BridgeClient, "snapshot", return_value=state),
+            patch.object(BridgeClient, "run_script") as launch,
+        ):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, main(command), output.getvalue())
+            self.assertNotIn("bot", json.loads(output.getvalue())["data"])
+            launch.assert_not_called()
+
+            bot.mkdir(parents=True)
+            (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+            launch.return_value = {"status": "running", "script_id": "bot-session", **{
+                key: state[key] for key in ("instance_id", "run_id")
+            }}
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, main(command), output.getvalue())
+            open_game_mock.assert_called()
+            self.assertEqual("bot-session", json.loads(output.getvalue())["data"]["bot"]["script_id"])
+            launch.assert_called_once()
+            self.assertIsNone(launch.call_args.kwargs["seconds"])
+            self.assertTrue(launch.call_args.kwargs["wait_for_start"])
+            self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
+
+            state["scripts"] = [{
+                "id": "bot-session", "status": "running", "error": None,
+                "module_root": "Z:" + str(bot).replace("/", "\\"), "modules": [{"name": "lib.idle"}],
+            }]
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, main(command), output.getvalue())
+            self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
+            launch.assert_called_once()
+
+    def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
+        scripts = self.root / "scripts"
+        bot = scripts / "bot"
+        bot.mkdir(parents=True)
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
+        with (
+            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.session.open_game", return_value={"character": {"hp": 20}}),
+            patch.object(BridgeClient, "snapshot", return_value=self.files.state),
+            patch.object(BridgeClient, "run_script", side_effect=ClientError("bridge_timeout", "未知")) as launch,
+        ):
+            for cause in ("bridge_timeout", "bot_autostart_already_attempted"):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(2, main(command))
+                error = json.loads(output.getvalue())["error"]
+                self.assertEqual("bot_autostart_failed", error["code"])
+                self.assertTrue(error["details"]["client_ready"])
+                self.assertEqual(cause, error["details"]["cause"])
+            launch.assert_called_once()
 
     def test_gui_selects_the_account_cid(self) -> None:
         first = {"id": 6, "name": "First", "index": 0}

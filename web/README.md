@@ -1,6 +1,6 @@
 # 北斗工作台 Web 控制台
 
-该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制动态绑定的原版游戏内容窗口。登录后默认显示常驻服列表；列表在后台刷新时保留当前选择和既有状态，不切换成全列表加载态。命令区按工作台保留作业输出，并用绿色成功或红色失败提示直接显示最终结果和退出码。
+该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制动态绑定的原版游戏内容窗口。登录后默认显示常驻服列表；列表在后台刷新时保留当前选择和既有状态，不切换成全列表加载态。当前选中角色的详情会定时刷新，并通过 `botctl ready ROLE` 显示机器人就绪状态；尚未就绪或无法确认时，快捷邮箱按钮保持禁用并显示原因。命令区按工作台保留作业输出，并用绿色成功或红色失败提示直接显示最终结果和退出码。
 
 ## 安全边界
 
@@ -8,7 +8,8 @@
 - 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。Docker 部署把会话记录持久化到仅宿主运行用户可读写的状态目录，因此控制台重启或重新部署后仍保持登录；主动退出或控制台令牌轮换会立即使对应会话失效。Web 作业和活动远程连接仍只保存在单个服务进程内。
 - Docker 部署默认不绑定宿主 IP，端口发布到所有宿主地址。对外暴露时必须在其前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口；代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
-- “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
+- “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。Web 只在 `botctl ready ROLE` 明确返回就绪时开放按钮，实际发送仍调用 `botctl send` 并保留其后端门禁。
+- Web 的“启动”只调用工作台 `open`，不额外叠加 `script start` 或 `botctl start`；机器人进图后的自动行为由客户端 `open` 生命周期负责。
 - noVNC 默认内嵌在当前工作台页面，切换工作台会释放该内嵌连接；按“弹出”会额外打开独立窗口，主页面随后可继续选择其他工作台。内嵌连接不会因弹出被强制断开，关闭任一窗口只结束该窗口自己的会话。
 - 同一工作台允许多个 WebSocket、`x11vnc -inetd` 和浏览器窗口同时连接，也不占用 `maple-input.lock`。RFB 只经过 `docker exec` 的标准流，不监听或发布 5900/6080 端口，也不开放剪贴板。
 - 每条 WebSocket 独立跟踪其完整 RFB 输入；清洁断线时只补发该连接记录到的键鼠释放帧，再让对应的单次 x11vnc 按 socket EOF 退出。残缺输入流只关闭当前会话，不阻塞其他远程、CLI 或 Lua 输入。并发输入按实际到达 X11 的顺序生效，调用方自行决定是否同时操作。

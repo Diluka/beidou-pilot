@@ -1,3 +1,4 @@
+import { parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
@@ -21,15 +22,41 @@ export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
   return parseWorkbenchListResponse(payload);
 }
 
+async function botReadiness(role: WorkbenchRole): Promise<BotReadiness> {
+  try {
+    const result = await runText(botctlProgram(), ["ready", role.id], 5_000);
+    if (result.code !== 0) {
+      const reason = (result.stderr || result.stdout).trim();
+      return { ready: null, reason: reason ? `就绪查询失败：${reason}` : `就绪查询失败（退出码 ${result.code}）。` };
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(result.stdout);
+    } catch {
+      return { ready: null, reason: "机器人就绪查询没有返回有效 JSON。" };
+    }
+    try {
+      return parseBotctlReadiness(payload);
+    } catch (error) {
+      return { ready: null, reason: error instanceof Error ? error.message : "机器人就绪状态格式无效。" };
+    }
+  } catch (error) {
+    return { ready: null, reason: `无法查询机器人就绪状态：${error instanceof Error ? error.message : "未知错误。"}` };
+  }
+}
+
 export async function workbenchStatus(role: WorkbenchRole) {
-  const result = await runText(workbenchProgram(), [role.id, "status"], 20_000);
+  const [result, bot] = await Promise.all([
+    runText(workbenchProgram(), [role.id, "status"], 20_000),
+    botReadiness(role),
+  ]);
   let payload: unknown = null;
   try {
     payload = JSON.parse(result.stdout);
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
-  return { code: result.code, stderr: result.stderr, payload };
+  return { code: result.code, stderr: result.stderr, payload, bot };
 }
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {
