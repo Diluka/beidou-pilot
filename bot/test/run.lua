@@ -134,6 +134,7 @@ for _, path in ipairs({
     "bot/test/test_movement_probe.lua",
     "bot/test/test_memory.lua",
     "bot/test/test_equipment.lua",
+    "bot/test/test_phase_profile.lua",
     "bot/safe_spot.lua",
 }) do
     local chunk, load_error = loadfile(path)
@@ -469,4 +470,5 @@ dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
+dofile("bot/test/test_phase_profile.lua")
 print("bot smoke ok: 18 modules")

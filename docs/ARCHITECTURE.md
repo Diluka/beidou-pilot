@@ -49,11 +49,11 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 [`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；列表状态由一次 `docker ps` 和至多一次批量 `docker inspect` 投影，不进入每个客户端逐项查询。服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
 
-Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口只绑定 loopback，控制令牌来自 Compose secret 文件。该控制面不适合无状态 serverless 平台。
+Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 
 `rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 
-生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验，每个工作台只分配一个进程内控制租约。服务器以固定参数执行宿主 `remote` 命令；GUI 容器只为本次连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关跟踪 RFB 输入字节流，并在正常断线时按顺序补发仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息确认清洁关闭；容器隧道只有收到该控制消息才向 x11vnc 传递 socket EOF。宿主进程消失、输入残缺或未知消息不会被当作清洁关闭，而是继续保留 x11vnc、`maple-input.lock` 和角色租约，直到工作台重启，避免持键断线关闭 X 显示。隧道锁内拒绝活动 Lua 和残留按键，禁用剪贴板；x11vnc 自然退出后再次清理并核对键盘和鼠标按钮，成功后才释放锁。会话失效、令牌轮换或第二个同角色连接都会关闭或拒绝控制。
+生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验；同一工作台可以建立多条独立连接。服务器为每条连接以固定参数执行宿主 `remote` 命令；GUI 容器按连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关分别跟踪每条 WebSocket 的 RFB 输入字节流，正常断线时按顺序补发该连接仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息让对应 x11vnc 收到 socket EOF；残缺输入流同样结束当前会话，不阻塞其他连接。远程会话不取得 `maple-input.lock`，不检查活动 Lua 或残留按键，也不在退出时全局释放 X11 键鼠；多个远程窗口及 CLI/Lua 输入按实际到达顺序共同作用于显示。剪贴板保持禁用，会话失效或令牌轮换仍会关闭对应控制连接。
 
 ## 外部资源与配置
 

@@ -5,6 +5,9 @@ import test from "node:test";
 const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
 const compose = await readFile(new URL("../compose.yaml", import.meta.url), "utf8");
 const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+const remoteConsole = await readFile(new URL("../app/remote-console.tsx", import.meta.url), "utf8");
+const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.meta.url), "utf8");
+const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
@@ -13,8 +16,19 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 
-test("Web Compose 默认只发布到宿主回环地址", () => {
-  assert.match(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT:-3000\}:3000/);
+test("Web Compose 默认不绑定宿主 IP", () => {
+  assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
+  assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
+});
+
+test("远程控制默认内嵌并允许同一工作台建立多个独立会话", () => {
+  assert.match(remoteConsole, /window\.open\(popupUrl, `beidou-remote-\$\{environment\}-\$\{name\}`/);
+  assert.match(remoteConsole, /generation !== connectGeneration\.current/);
+  assert.doesNotMatch(remoteConsole, /pendingPopup|input_busy|一次只允许一个浏览器/);
+  assert.match(remoteWindow, /<RemoteConsole[\s\S]*autoConnect detached/);
+  assert.match(remotePage, /parseRole\(environment, name\)/);
+  assert.match(server, /sessions\.add\(webSocket\)/);
+  assert.doesNotMatch(server, /sessions\.has\(role\)|sessions\.set\(role|input_busy/);
 });
 
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {

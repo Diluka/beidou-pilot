@@ -385,22 +385,22 @@ flows:
       - {from: resident, to: keep, when: 实际实例不再严格升级}
       - {from: resident, to: unknown, when: 换装结果未知}
   - id: character-care.supply.flow
-    name: 选择并补足四组补给
-    summary: 先选择满足恢复和武器条件的完整商店，再按预算、数量及背包约束同比减量购买；达到安全低水位才恢复狩猎。
+    name: 补足四组核心补给与回城卷储备
+    summary: 先选择满足恢复和武器条件的完整商店，按约束同比减量购买核心补给，再用剩余条件机会性补足10个回城卷；回城卷不足不阻止安全恢复。
     scenario: character-care.supply
     startsAt: observe
     steps:
       - {id: observe, kind: action, name: 读取角色与库存, summary: 取得最大 HP/MP、唯一武器、背包容量和已有数量。, concept: character-care.supply}
-      - {id: select, kind: decision, name: 是否有完整补给商店, summary: 先选授权路线最短且覆盖全部需求的商店；HP/MP 药在该店内取单次恢复至少对应上限一半的最小值，弹药匹配当前武器。}
-      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或现场报价时不再继续移动或购买。}
-      - {id: target, kind: action, name: 计算每类四组目标, summary: 显式堆叠上限优先，普通药品使用当前北斗服默认堆叠规则；已有库存从目标扣除。}
-      - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取唯一商品、实时报价、金币、数量上限和消费栏容量。}
-      - {id: reduce, kind: action, name: 按共同份额同比减量, summary: 预算、总数量或背包不足时三类按同一完成比例缩减，不按购买顺序耗尽条件。}
-      - {id: buy, kind: action, name: 分批购买并核对成交, summary: 单批不超过交易上限；逐批核对库存与金币。, concept: world-interaction.commerce}
+      - {id: select, kind: decision, name: 是否有完整补给商店, summary: 先选授权路线最短且覆盖全部核心需求的商店；HP/MP 药在该店内取最小充分值，弹药匹配当前武器；若同店出售通用回城卷则记录机会性储备。}
+      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或核心商品现场报价时不再继续移动或购买。}
+      - {id: target, kind: action, name: 计算核心与储备目标, summary: HP、MP 和弹药各以四组为核心目标；同店可买通用回城卷时另以10个为储备目标，已有库存分别扣除。}
+      - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取核心商品、实时报价、金币、数量上限和消费栏容量；回城卷现场不存在时只跳过储备。}
+      - {id: reduce, kind: action, name: 核心同比减量后补储备, summary: 预算、总数量或背包不足时核心类别按同一完成比例缩减；核心成交后才用剩余额度补回城卷，不反向挤占核心补给。}
+      - {id: buy, kind: action, name: 分批购买并核对成交, summary: 单批不超过交易上限；逐批核对库存与金币，已确认的核心和回城卷成交都保留回执。, concept: world-interaction.commerce}
       - {id: confirmed, kind: decision, name: 计划批次是否全部确认, summary: 未知批次不重放，已完成批次保留结构化回执。}
       - {id: unknown, kind: outcome, name: 保留已确认交易并停止, summary: 报告未知批次与已确认回执，并尝试关店；关店失败一并报告。}
       - {id: sync, kind: action, name: 同步使用和低水位配置, summary: 方案无未知交易后写入实际 HP/MP 药及弹药 ID；零购买也同步，并以一组作为每类安全低水位。}
-      - {id: safe, kind: decision, name: 各类是否达到安全低水位, summary: 四组是补足目标；部分购买至少达到每类一组才允许继续装备交易或恢复。}
+      - {id: safe, kind: decision, name: 核心类别是否达到安全低水位, summary: 四组是核心补足目标；HP、MP 和弹药至少各达到一组才允许继续装备交易或恢复，回城卷不足不阻止。}
       - {id: equipment, kind: action, name: 处理自动装备买卖, summary: 补给安全后消费可领取旧装备证明，并在已核验装备商店按预算购买至多一件严格升级。, concept: character-care.equipment-commerce}
       - {id: equipment-result, kind: decision, name: 装备交易是否可安全结束, summary: 已完成、无候选或明确跳过可以恢复；unknown 或需人工核对时停在安全地图。}
       - {id: hold, kind: outcome, name: 保留部分补给并停在安全地图, summary: 报告补给差额或装备交易未决，不恢复狩猎。}

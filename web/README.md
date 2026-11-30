@@ -5,12 +5,13 @@
 ## 安全边界
 
 - 浏览器不接触 Docker socket、账号文件或角色目录；服务端只通过固定的宿主入口执行参数数组，不使用 shell 拼接。
-- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。会话、Web 作业和远程控制租约只保存在单个服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
-- Docker 部署默认只监听宿主 `127.0.0.1`。若需远程访问，请在它前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口。代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
+- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。会话、Web 作业和活动远程连接只保存在单个服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
+- Docker 部署默认不绑定宿主 IP，端口发布到所有宿主地址。对外暴露时必须在其前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口；代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
-- 每个工作台一次只允许一个 noVNC 控制租约。GUI 容器按连接启动 `x11vnc -inetd`，RFB 只经过 `docker exec` 的标准流，不监听或发布 5900/6080 端口，也不开放剪贴板。
-- 远程会话持有现有 `maple-input.lock`，活动 Lua 或残留按键会阻止接管；清洁断线会先按 RFB 顺序补发键鼠释放，再让单次 x11vnc 按 socket EOF 自然退出并复核输入状态。宿主意外消失或 RFB 输入残缺时保留进程和锁，直到重启工作台，避免持键断线关闭 X 显示。接管期间其他 CLI 输入命令返回 `input_busy`。
+- noVNC 默认内嵌在当前工作台页面，切换工作台会释放该内嵌连接；按“弹出”会额外打开独立窗口，主页面随后可继续选择其他工作台。内嵌连接不会因弹出被强制断开，关闭任一窗口只结束该窗口自己的会话。
+- 同一工作台允许多个 WebSocket、`x11vnc -inetd` 和浏览器窗口同时连接，也不占用 `maple-input.lock`。RFB 只经过 `docker exec` 的标准流，不监听或发布 5900/6080 端口，也不开放剪贴板。
+- 每条 WebSocket 独立跟踪其完整 RFB 输入；清洁断线时只补发该连接记录到的键鼠释放帧，再让对应的单次 x11vnc 按 socket EOF 退出。残缺输入流只关闭当前会话，不阻塞其他远程、CLI 或 Lua 输入。并发输入按实际到达 X11 的顺序生效，调用方自行决定是否同时操作。
 
 ## Docker 部署
 
@@ -64,8 +65,8 @@ docker compose --file web/compose.yaml down
 - `BEIDOU_UID:BEIDOU_GID` 能读写主检出的 `private/workbenches/` 与 `tmp/`。
 - `DOCKER_GID` 对应 `/var/run/docker.sock` 的宿主组。
 - 原客户端和 Data 路径只读挂载；角色工作台和构建缓存仍位于主检出。
-- Web 控制台保持单容器、单 Node 进程运行，不使用 cluster 或多个副本；内存会话与每工作台控制租约依赖这一边界。
-- 远程控制要求角色客户端使用包含 `x11vnc` 与 `/opt/beidou/vnc-tunnel.py` 的当前 GUI 镜像；旧实例需要通过控制台或工作台重新构建。
+- Web 控制台保持单容器、单 Node 进程运行，不使用 cluster 或多个副本；内存登录会话和 Web 作业历史依赖这一边界。
+- 远程控制要求角色客户端镜像包含 `python3` 与 `x11vnc`。宿主 `remote` 入口会把当前检出的隧道实现注入本次进程，因此仅隧道逻辑更新时不要求重建已有实例；早于 noVNC 支持、尚未安装 x11vnc 的旧镜像仍需重建。
 - 指定分支或提交只解析本地 Git ref，不自动 fetch。需要远端新提交时先在宿主安全地获取；没有匹配的本地桥缓存时，控制台使用 GitHub 令牌只读下载该提交的成功 CI 工件。
 
 ## 本地开发

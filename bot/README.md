@@ -97,7 +97,7 @@ arrow_item=2060000
 arrow_low=2000
 ```
 
-只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。白名单补给工具会按当前最大 HP/MP 和武器选择实际物品，把每类四组作为补足目标，并在应用补货方案时同步 `config.conf` 的 `hp_item/mp_item/ammo_item_id` 与本文件的监控 ID；每类一组作为安全低水位。普通药品在北斗当前规则下省略 `slotMax` 时按 100 一组，箭矢使用资源中的显式堆叠上限。弓箭手未装备弓/弩、飞镖或子弹等当前不支持情况会在移动或购买前停止。狩猎时低于阈值、库存不可读或配置错误会发布 `supply/low`，停止攻击并继续 sustain，同时按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。回城卷白名单还必须证明相对普通门户路线至少节省1次跨图。当前精确记录 `源图100030000 + 射手村回城卷2030004 → safe_map 100000000` 的源图没有直达目标门户，普通门户路线至少需要2次跨图，因此会在停手、接地、动作空闲、未攻击且消费栏数量完整可知时优先提交一次 `player.return_scroll`；请求后以新场景和目标地图确认，库存差只作支持证据，不自动重试。未匹配、尚未派发的前置拒绝或库存无卷轴时保留普通门户路线；已派发、待派发超时、目标错误或结果未知则原地停手，不盲目切换路线。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。缺路线、起点不匹配或旅行失败时原地停手并发布 `supply/retreat` 失败事件，脚本继续尝试喝药，但不保证脱险。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易。预算、总数量或背包不足时三类缺口按同一比例减量购买，已确认部分交易保留；只有所有受监控类别至少达到一组才通过原有 plan/route 重新启动狩猎，否则留在安全地图。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
+只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。白名单补给工具会按当前最大 HP/MP 和武器选择实际物品，把 HP、MP 和弹药各四组作为核心补足目标，并在应用补货方案时同步 `config.conf` 的 `hp_item/mp_item/ammo_item_id` 与本文件的监控 ID；每类一组作为安全低水位。所选补给商店同时出售通用回城卷轴 `2030000` 时，核心补给成交后还会用剩余预算、数量与消费栏空间尽量补到 10 个；不会为此另行绕路，回城卷不足也不阻止安全恢复。该通用储备与后文按精确源图、目标城镇白名单使用的定向回城卷是两套规则。普通药品在北斗当前规则下省略 `slotMax` 时按 100 一组，箭矢使用资源中的显式堆叠上限。弓箭手未装备弓/弩、飞镖或子弹等当前不支持情况会在移动或购买前停止。狩猎时低于阈值、库存不可读或配置错误会发布 `supply/low`，停止攻击并继续 sustain，同时按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。回城卷白名单还必须证明相对普通门户路线至少节省1次跨图。当前精确记录 `源图100030000 + 射手村回城卷2030004 → safe_map 100000000` 的源图没有直达目标门户，普通门户路线至少需要2次跨图，因此会在停手、接地、动作空闲、未攻击且消费栏数量完整可知时优先提交一次 `player.return_scroll`；请求后以新场景和目标地图确认，库存差只作支持证据，不自动重试。未匹配、尚未派发的前置拒绝或库存无卷轴时保留普通门户路线；已派发、待派发超时、目标错误或结果未知则原地停手，不盲目切换路线。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。缺路线、起点不匹配或旅行失败时原地停手并发布 `supply/retreat` 失败事件，脚本继续尝试喝药，但不保证脱险。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易。预算、总数量或背包不足时三类缺口按同一比例减量购买，已确认部分交易保留；只有所有受监控类别至少达到一组才通过原有 plan/route 重新启动狩猎，否则留在安全地图。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
 宿主的单会话白名单补给编排与限制见 [补给工具说明](../tools/BOT_SUPPLY.md)。切勿在活动脚本期间操作商店。
 
 idle 地图绑定 travel 启动前也检查 `supply.conf`：低于配置阈值时保持 idle、放键，限频发布 `supply/low` 和 `travel/wait`；库存不可用或配置非法时发布 `supply/error` 并阻止 travel。恢复后下一次 tick 自动重试；不配置该文件时不增加限制。此检查只影响出发，不改变已经运行的旅行或狩猎撤退逻辑。
@@ -350,7 +350,9 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 
 ## 运行时预算
 
-bot 主循环以 `@tick.budget_ms 200` 运行（默认 100ms）：GUI 宿主的调度/桥抖动实测可让单次回调达到 110–170ms，按默认预算会以 `tick_overrun` 中止长跑会话。放宽到 200ms 继续保留 `overrun abort`，异常卡死仍会中止，只吸收宿主抖动；`script status` 的 `tick.overruns/max_us` 仍用于观察真实耗时。若需要更严格的实时性，可在复制脚本上覆盖 `@tick` 前导注释。
+bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 100ms / abort）：GUI 宿主的调度、换图规划、状态与指标落盘叠加时实测单次回调可到约 600ms；skip 在超限时只中断当次调用并保留会话，避免 200ms 的 `tick_overrun abort` 让长跑机器人直接停下。1000ms 以下慢帧不会增加 `tick.overruns`，但仍进入 `max_resume_us` 和 session phase profile；不能用 `overruns=0` 证明性能正常。
+
+主循环通过 `context.tick.profile_mark` 把墙钟时间标记为 `metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`，未进入首个标记的时间归 `entry`。`script status` 的 `tick.session_profile` 按当前会话累计 samples、总耗时、峰值和固定 histogram；正常返回、错误和 overrun 都会收尾，且不增加文件写入。该数据用于定位后再分帧或收敛热路径，不改变 1000ms 预算。当前仓库没有通用 bot 自动 watchdog；持续卡死或宿主失联仍需外部监督，不能把放宽预算或 skip 当作性能修复。
 
 ## 离线测试
 

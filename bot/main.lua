@@ -1,6 +1,7 @@
--- bot 主循环单次回调预算：GUI 宿主调度抖动在实测中可到 ~110–170ms，默认 100ms 会直接中止长跑会话。
--- 放宽到 200ms 仍保留 abort（异常卡死会中止），只吸收宿主抖动；见 docs/PHASE1.md / bot/README。
--- @tick.budget_ms 200
+-- bot 主循环单次回调预算：GUI 宿主调度抖动和换图/规划/落盘叠加时实测可到 ~600ms。
+-- 放宽到 1000ms 并改用 skip：偶发超限只中断当次调用，不终止长跑会话；异常持续卡死仍由宿主监控。
+-- @tick.budget_ms 1000
+-- @tick.overrun skip
 local io_module = require("lib.io")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
@@ -39,10 +40,17 @@ local function main(context)
 
     local bot = memory.bot
     local now = context.tick.time
-    if memory.advancement_checked ~= true then
-        memory.advancement_checked = true
-        memory.advancement_handover = advancement.pending(context)
+    local profile_mark = context.tick.profile_mark
+    local current_phase = "entry"
+    local function mark(phase)
+        current_phase = phase
+        if profile_mark then profile_mark(phase) end
     end
+    local function publish(current_world)
+        mark("publish")
+        return io_module.publish(context, current_world, now)
+    end
+    mark("metrics")
     local function metrics_error(reason)
         if not memory.metrics_error_at or now < memory.metrics_error_at or now - memory.metrics_error_at >= 20 then
             memory.metrics_error_at = now
@@ -62,8 +70,15 @@ local function main(context)
             end
         end
     end
+    mark("entry")
+    if memory.advancement_checked ~= true then
+        memory.advancement_checked = true
+        memory.advancement_handover = advancement.pending(context)
+    end
     local function metric_call(method, ...)
         if not memory.metrics then return end
+        local previous_phase = current_phase
+        mark("metrics")
         local ok, result, reason = pcall(metrics_module[method], memory.metrics, ...)
         if not ok then
             metrics_error(result)
@@ -71,6 +86,7 @@ local function main(context)
         elseif result == false and (method ~= "observe" or reason == "invalid_time") then
             metrics_error(reason)
         end
+        mark(previous_phase)
     end
     local persistence_config = bot.config or defaults
     local memory_reconcile_enabled = persistence_config.memory_enabled ~= nil and persistence_config.memory_enabled ~= 0
@@ -80,6 +96,7 @@ local function main(context)
         memory.store = memory_module.load(store_root .. "/memory.lua", now)
         memory.store_path = store_root .. "/memory.lua"
     end
+    mark("world")
     local world, observe_error = world_module.observe(context)
     if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
@@ -104,7 +121,7 @@ local function main(context)
         bot.last_error = observe_error or "world_unavailable"
         io_module.event(context, "error", { reason = bot.last_error })
         memory.force_publish = true
-        io_module.publish(context, { character = {} }, now)
+        publish({character = {}})
         return
     end
 
@@ -154,11 +171,12 @@ local function main(context)
         }
         bot.last_error = acknowledged and nil or handover.blocked_reason or handover.write_error
         memory.force_publish = true
-        io_module.publish(context, world, now)
+        publish(world)
         if acknowledged then return "done" end
         return
     end
 
+    mark("poll")
     if memory.last_poll == nil or now - memory.last_poll >= 0.5 then
         memory.last_poll = now
         local commands, poll_error = io_module.poll(context, now)
@@ -286,7 +304,7 @@ local function main(context)
             bot.resident = { module = "advancement", status = "waiting", reason = "advancement_identity_unavailable" }
             bot.last_error = "advancement_identity_unavailable"
             memory.force_publish = true
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         local ap = memory.ap_guard
@@ -316,12 +334,13 @@ local function main(context)
             error = handover.write_error,
         })
         memory.force_publish = true
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
     -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
+    mark("resident")
     local resume_guarded = advancement.resume_guard(context)
     local resident_result
     if resume_guarded then
@@ -399,7 +418,7 @@ local function main(context)
                 memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
             end
         end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
@@ -450,31 +469,33 @@ local function main(context)
                 io_module.event(context, "mode", { from = previous, mode = "idle", reason = exit_reason })
             end
             memory.idle_rope_exit = nil
-            io_module.publish(context, world, now)
+            publish(world)
             return
         elseif character.on_ground == true then
             context.game.player.move(nil)
-            io_module.publish(context, world, now)
+            publish(world)
             return
         else
             context.game.player.skill(nil)
             context.game.player.move("up")
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
     end
 
+    if bot.mode == "follow" then mark("follow") end
     if follow_crossmap.step(context, world) then
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
     if bot.mode == "travel" then
+        mark("travel")
         -- Summon travel: walk /work/bot/route.summon.json written by the bridge,
         -- then switch to follow for the caller that summoned us.
         if not world.ready or not world.map_id then
             context.game.player.stop()
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         if not memory.travel then
@@ -490,7 +511,7 @@ local function main(context)
                     result_file:close()
                 end
                 memory.force_publish = true
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             end
             if not legs or not legs[1] or legs[1].map ~= world.map_id then
@@ -499,7 +520,7 @@ local function main(context)
                 state_module.transition(bot, "idle", bot.last_error)
                 io_module.event(context, "mode", { from = previous, mode = "idle", reason = bot.last_error })
                 memory.force_publish = true
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             end
             memory.travel = travel.new(legs, goal)
@@ -534,10 +555,11 @@ local function main(context)
             end
             memory.force_publish = true
         end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
+    mark("supply")
     if bot.mode == "hunt" and world.ready and not memory.supply_retreat then
         local inventory = context.game.inventory
         local items = inventory and inventory.status == "ok" and type(inventory.items) == "table" and world.inventory
@@ -563,6 +585,7 @@ local function main(context)
         end
     end
 
+    mark("terrain")
     local scene = context.scene
     local terrain_scene = scene and scene.terrain
     local generation = world.scene_generation
@@ -671,9 +694,10 @@ local function main(context)
     if memory.travel and (not world.ready or not world.map_id) then
         context.game.player.stop()
         memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
+    mark("supply")
     local supply_blocked
     if
         bot.mode == "idle"
@@ -733,7 +757,7 @@ local function main(context)
     end
 
     if supply_blocked then
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
@@ -789,7 +813,7 @@ local function main(context)
                 session_id = context.tick.script_id,
             })
             memory.force_publish = true
-            io_module.publish(context, world, now)
+            publish(world)
             return "done"
         end
         if not retreat.failed then
@@ -799,7 +823,7 @@ local function main(context)
                 retreat.failed = "safe_map_unavailable"
             elseif not world.ready or not world.map_id then
                 context.game.player.stop()
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             end
             if not retreat.failed and retreat.scroll == nil and not memory.travel then
@@ -840,7 +864,7 @@ local function main(context)
                     retreat.failed = "return_scroll_" .. (reason or "failed")
                 end
                 if status == "running" or status == "done" then
-                    io_module.publish(context, world, now)
+                    publish(world)
                     return
                 end
             end
@@ -875,10 +899,11 @@ local function main(context)
             end
         end
         if retreat.failed then context.game.player.stop() end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
+    mark("terrain")
     local terrain_ready = world.ready
         and terrain_scene
         and terrain_scene.status == "available"
@@ -899,6 +924,7 @@ local function main(context)
     end
 
     if kind then
+        mark("follow")
         memory.navigation = memory.navigation
             or {
                 generation = generation,
@@ -932,10 +958,11 @@ local function main(context)
             io_module.event(context, "mode", { from = "follow", mode = "idle", reason = reason })
             memory.navigation, memory.force_publish = nil, true
         end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
+    mark("travel")
     -- idle 和 hunt 均遵循地图绑定；显式 stop/stay 保持暂停。
     local plan_file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
     local plan_text = plan_file and plan_file:read("*a") or ""
@@ -979,12 +1006,12 @@ local function main(context)
             memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil
             context.game.player.skill(nil)
             context.game.player.move("up")
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         if not memory.travel and not memory.travel_failed and not terrain_ready then
             context.game.player.stop()
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         if not memory.travel and not memory.travel_failed then
@@ -1035,7 +1062,7 @@ local function main(context)
         else
             context.game.player.stop()
         end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
@@ -1066,30 +1093,32 @@ local function main(context)
     end
 
     if bot.mode == "idle" and terrain_ready then
+        mark("idle")
         -- Scene transitions can make graph reconstruction and refuge search land
         -- in the same tick. Defer only the fresh idle search; command handling
         -- and stale-route cancellation above still complete immediately.
         if not defer_idle_refuge then idle.step(context, world, memory.graph, ensure_mover) end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
 
     if bot.mode == "hunt" and terrain_ready then
+        mark("hunt")
         -- Do not interrupt an in-flight navigation edge when platform_at is unknown.
         if character.on_ground == false and memory.mover and memory.hunt_action then
             if memory.mover.status == "running" then move.step(memory.mover, context, world) end
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         if character.on_ground and memory.mover and memory.mover.status == "failed" then
             if memory.hunt_action == "patrol" then
                 hunt.step(context, world, memory.graph, memory.mover)
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             elseif memory.hunt_action == "loot" and memory.hunt_drop then
                 loot_step(memory.hunt_drop, memory.mover)
                 memory.hunt_drop = nil
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             end
         end
@@ -1228,7 +1257,7 @@ local function main(context)
             end
             context.game.player.skill(nil)
             memory.hunt_action, memory.hunt_drop = action, nil
-            io_module.publish(context, world, now)
+            publish(world)
             return
         end
         memory.hunt_action = action
@@ -1293,12 +1322,13 @@ local function main(context)
                 end
             end
         end
-        io_module.publish(context, world, now)
+        publish(world)
         return
     end
     if terrain_ready then
         local skip_movement = false
         if bot.mode == "follow" then
+            mark("follow")
             if memory.follow_blocked_generation ~= generation then
                 memory.follow_blocked_generation, memory.follow_blocked = generation, {}
                 memory.follow_unreachable, memory.follow_unreachable_event_at = nil, nil
@@ -1472,7 +1502,7 @@ local function main(context)
                     memory.follow_air_reason = reason
                 end
                 bot.last_error = reason
-                io_module.publish(context, world, now)
+                publish(world)
                 return
             end
             if character.on_ground == true then
@@ -1658,5 +1688,5 @@ local function main(context)
         end
     end
 
-    io_module.publish(context, world, now)
+    publish(world)
 end

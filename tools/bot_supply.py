@@ -34,6 +34,8 @@ REPO_ROOT = (
 
 SUPPLY_STACKS = 4
 LOW_STACKS = 1
+RETURN_SCROLL_ITEM = 2030000
+RETURN_SCROLL_TARGET = 10
 DEFAULT_CONSUME_STACK = 100
 PURCHASE_CHUNK = 1000
 
@@ -51,6 +53,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
         "npc": "卢娜",
         "npc_id": 1011100,
         "items": {2000000, 2000001, 2000002, 2000003, 2000006, 2060000, 2061000, 2070000, 2330000},
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     200000002: {
         "npc": "妖精 易多",
@@ -71,6 +74,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     211000102: {
         "npc": "哈娜",
@@ -95,6 +99,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     220000002: {
         "npc": "米舍凯",
@@ -114,6 +119,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     240000002: {
         "npc": "史莱",
@@ -138,6 +144,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
 }
 
@@ -325,6 +332,16 @@ def supply_plan(workbench_name: str) -> dict[str, object]:
         entry["have"] = counted(items, item_id)
         entry["gap"] = max(0, int(entry["target"]) - int(entry["have"]))
         entry["safe"] = int(entry["have"]) >= int(entry["low"])
+    scroll_have = counted(items, RETURN_SCROLL_ITEM)
+    return_scroll = {
+        "item_id": RETURN_SCROLL_ITEM,
+        "target": RETURN_SCROLL_TARGET,
+        "have": scroll_have,
+        "gap": max(0, RETURN_SCROLL_TARGET - scroll_have),
+        "shop_available": isinstance(shop.get("return_scroll"), dict),
+    }
+    if isinstance(shop.get("return_scroll"), dict):
+        return_scroll.update(cast(dict[str, object], shop["return_scroll"]))
     return {
         "level": character["level"],
         "job": character["job"],
@@ -340,6 +357,7 @@ def supply_plan(workbench_name: str) -> dict[str, object]:
         "roles": roles,
         "items": aggregate,
         "gaps": {str(item_id): int(entry["gap"]) for item_id, entry in aggregate.items()},
+        "return_scroll": return_scroll,
         "complete": all(int(entry["gap"]) == 0 for entry in aggregate.values()),
         "safe_to_resume": all(bool(entry["safe"]) for entry in aggregate.values()),
     }
@@ -468,7 +486,12 @@ def nearest_potion_shop(
                 legs = route_legs(workbench_name, current, shop_map)
             except SystemExit:
                 continue
-        candidate = dict(shop, selected=selected, legs=legs)
+        return_scroll = (
+            {"item_id": RETURN_SCROLL_ITEM, "name": "回城卷轴", "stack_max": DEFAULT_CONSUME_STACK}
+            if shop.get("return_scroll_item") == RETURN_SCROLL_ITEM
+            else None
+        )
+        candidate = dict(shop, selected=selected, return_scroll=return_scroll, legs=legs)
         if best is None or len(legs) < len(best[1]["legs"]):
             best = (shop_map, candidate)
     if best is None:
@@ -1340,6 +1363,12 @@ def restock(
     plan = supply_plan(workbench_name)
     shop_map = int(plan["shop_map"])
     needs = {int(item_id): int(gap) for item_id, gap in cast(dict[str, int], plan["gaps"]).items() if gap > 0}
+    return_scroll = plan.get("return_scroll")
+    scroll_gap = (
+        int(return_scroll["gap"])
+        if isinstance(return_scroll, dict) and return_scroll.get("shop_available") is True
+        else 0
+    )
     candidates = [item for item in junk_list(workbench_name) if item["item_id"] in sell_etc]
     sale_preview = sell_ready_equipment(workbench_name, False)
     report = {
@@ -1347,6 +1376,8 @@ def restock(
         "shop_map": shop_map,
         "shop": plan["shop"],
         "buy": needs,
+        "return_scroll": return_scroll,
+        "return_scroll_buy": scroll_gap if needs else 0,
         "sell_candidates": candidates,
         "equipment_sales": sale_preview,
         "max_cost": max_cost,
@@ -1371,13 +1402,39 @@ def restock(
         open_shop(workbench_name, cast(int, plan.get("shop_npc_id")), shop_map)
     except SystemExit as error:
         raise SystemExit(f"打开商店失败，尚未购买；请核对当前位置、脚本终态和窗口：{error}") from error
-    results: dict[str, list[dict[str, object]]] = {"equipment_sell": [], "sell": [], "buy": []}
+    results: dict[str, list[dict[str, object]]] = {
+        "equipment_sell": [],
+        "sell": [],
+        "buy": [],
+        "return_scroll": [],
+    }
     report["results"] = results
 
     def confirmed_receipts() -> str:
-        if not results["equipment_sell"] and not results["sell"] and not results["buy"]:
+        if not any(results.values()):
             return ""
         return json.dumps(results, ensure_ascii=False, separators=(",", ":"))
+
+    def buy_confirmed(item_id: int, count: int, price: int, result_key: str) -> None:
+        remaining = count
+        while remaining > 0:
+            chunk = min(remaining, PURCHASE_CHUNK)
+            transaction = buy(workbench_name, item_id, chunk)
+            before, after = transaction.get("quantity_before"), transaction.get("quantity_after")
+            money_before, money_after = transaction.get("mesos_before"), transaction.get("mesos_after")
+            if (
+                transaction.get("completed") is not True
+                or type(before) is not int
+                or type(after) is not int
+                or type(money_before) is not int
+                or type(money_after) is not int
+                or after - before != chunk
+                or money_before - money_after != price * chunk
+                or money_after < 0
+            ):
+                raise SystemExit(f"购买结果未确认，可能已交易，请勿重放：{transaction}")
+            results[result_key].append(transaction)
+            remaining -= chunk
 
     try:
         try:
@@ -1395,6 +1452,27 @@ def restock(
                 if type(price) is not int or price < 0 or offer.get("bundle_quantity") != 1:
                     raise SystemExit(f"商品价格或数量不受支持：{item_id}；未购买")
                 offers[item_id] = offer
+            scroll_offer: dict[str, object] | None = None
+            if needs and scroll_gap > 0:
+                matches = [
+                    item for item in buy_items if isinstance(item, dict) and item.get("item_id") == RETURN_SCROLL_ITEM
+                ]
+                if len(matches) == 1:
+                    offer = matches[0]
+                    price = offer.get("unit_price")
+                    if type(price) is int and price >= 0 and offer.get("bundle_quantity") == 1:
+                        scroll_offer = offer
+                        report["return_scroll_status"] = "available"
+                    else:
+                        report["return_scroll_status"] = "unsupported_offer"
+                else:
+                    report["return_scroll_status"] = "unavailable_at_runtime"
+            elif isinstance(return_scroll, dict) and int(return_scroll.get("gap", 0)) == 0:
+                report["return_scroll_status"] = "complete"
+            elif not needs and scroll_gap > 0:
+                report["return_scroll_status"] = "deferred_until_core_restock"
+            else:
+                report["return_scroll_status"] = "not_offered_by_selected_shop"
             equipment_sales = sell_ready_equipment(workbench_name, True)
             report["equipment_sales"] = equipment_sales
             results["equipment_sell"].extend(cast(list[dict[str, object]], equipment_sales["results"]))
@@ -1409,45 +1487,50 @@ def restock(
                 wallet = read_character(workbench_name).get("mesos")
                 if type(wallet) is not int or wallet < 0:
                     raise SystemExit("出售后金币观察未知，停止购买")
-            if not needs:
-                sync_supply_configs(workbench_name, plan)
-                report["after"] = plan
-                report["status"] = "complete"
-                return report
-            inventory = read_inventory(workbench_name)
-            aggregate = cast(dict[int, dict[str, object]], plan["items"])
-            prices = {item_id: int(offers[item_id]["unit_price"]) for item_id in needs}
-            stack_maxes = {item_id: int(aggregate[item_id]["stack_max"]) for item_id in needs}
-            planned, scale = proportional_counts(
-                needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count
-            )
-            report["allocation_scale"] = scale
-            report["planned_buy"] = planned
-            if not any(planned.values()):
-                sync_supply_configs(workbench_name, plan)
-                report["after"] = plan
-                report["status"] = "insufficient_for_proportional_batch"
-                return report
-            for item_id, count in planned.items():
-                remaining = count
-                while remaining > 0:
-                    chunk = min(remaining, PURCHASE_CHUNK)
-                    transaction = buy(workbench_name, item_id, chunk)
-                    before, after = transaction.get("quantity_before"), transaction.get("quantity_after")
-                    money_before, money_after = transaction.get("mesos_before"), transaction.get("mesos_after")
-                    if (
-                        transaction.get("completed") is not True
-                        or type(before) is not int
-                        or type(after) is not int
-                        or type(money_before) is not int
-                        or type(money_after) is not int
-                        or after - before != chunk
-                        or money_before - money_after != prices[item_id] * chunk
-                        or money_after < 0
-                    ):
-                        raise SystemExit(f"购买结果未确认，可能已交易，请勿重放：{transaction}")
-                    results["buy"].append(transaction)
-                    remaining -= chunk
+            planned: dict[int, int] = {}
+            prices: dict[int, int] = {}
+            if needs:
+                inventory = read_inventory(workbench_name)
+                aggregate = cast(dict[int, dict[str, object]], plan["items"])
+                prices = {item_id: int(offers[item_id]["unit_price"]) for item_id in needs}
+                stack_maxes = {item_id: int(aggregate[item_id]["stack_max"]) for item_id in needs}
+                planned, scale = proportional_counts(
+                    needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count
+                )
+                report["allocation_scale"] = scale
+                report["planned_buy"] = planned
+                if not any(planned.values()):
+                    sync_supply_configs(workbench_name, plan)
+                    report["after"] = plan
+                    report["status"] = "insufficient_for_proportional_batch"
+                    return report
+                for item_id, count in planned.items():
+                    buy_confirmed(item_id, count, prices[item_id], "buy")
+            core_count = sum(planned.values())
+            core_cost = sum(planned[item_id] * prices[item_id] for item_id in planned)
+            if scroll_offer is not None:
+                wallet = read_character(workbench_name).get("mesos")
+                if type(wallet) is not int or wallet < 0:
+                    raise SystemExit("核心补给后金币观察未知，停止补回城卷")
+                scroll_inventory = read_inventory(workbench_name)
+                scroll_price = int(scroll_offer["unit_price"])
+                scroll_stack_max = int(cast(dict[str, object], return_scroll)["stack_max"])
+                scroll_planned, scroll_scale = proportional_counts(
+                    {RETURN_SCROLL_ITEM: scroll_gap},
+                    {RETURN_SCROLL_ITEM: scroll_price},
+                    {RETURN_SCROLL_ITEM: scroll_stack_max},
+                    scroll_inventory,
+                    min(max(0, max_cost - core_cost), wallet),
+                    max(0, max_count - core_count),
+                )
+                scroll_count = scroll_planned[RETURN_SCROLL_ITEM]
+                report["return_scroll_allocation_scale"] = scroll_scale
+                report["planned_return_scroll"] = scroll_count
+                if scroll_count > 0:
+                    buy_confirmed(RETURN_SCROLL_ITEM, scroll_count, scroll_price, "return_scroll")
+                    report["return_scroll_status"] = "complete" if scroll_count == scroll_gap else "partial"
+                else:
+                    report["return_scroll_status"] = "insufficient_remaining_limits"
             after = supply_plan(workbench_name)
             report["after"] = after
             sync_supply_configs(workbench_name, after)

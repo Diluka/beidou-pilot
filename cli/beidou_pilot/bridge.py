@@ -53,6 +53,7 @@ class BridgeCharacter(TypedDict):
     skill_points: int
     experience: int
     physics: NotRequired[BridgePhysicsPose | None]
+    on_ground: bool | None
 
 
 class BridgePosition(TypedDict):
