@@ -47,7 +47,7 @@ function M.step(ctx, world)
         if key == "use_item" then item_held = true end
     end
     -- The runtime transaction admission additionally fences physical key release.
-    if result.reason == "hp_potion" or result.reason == "mp_potion"
+    if state.supply_retreat or result.reason == "hp_potion" or result.reason == "mp_potion"
         or status.slots.item.input_action ~= nil or item_held then
         return result
     end

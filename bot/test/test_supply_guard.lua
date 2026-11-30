@@ -18,7 +18,7 @@ supply.check = function(_, inventory)
 end
 sustain.step = function() sustains = sustains + 1; return false end
 travel.load_route = function(path)
-    if path:match("retreat") then return {{map=2}}, 1 end
+    if path:match("retreat") then return {{map=2,portal="out00",x=50,y=100}}, 1 end
     return {{map=1}}, 2
 end
 travel.new = function(legs, goal) return {legs=legs,goal=goal} end
@@ -53,7 +53,7 @@ ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 2
 ctx.tick.time, check_result, events = 20, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
 local before_sustain = sustains
 assert(tick(ctx) == nil, "revived low-supply bot must not finish on the hunt map")
-assert(ctx.state.bot.mode == "idle" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
+assert(ctx.state.bot.mode == "retreat" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
     "recover-to-idle on the hunt map must hand low supply to the retreat state machine")
 local low, wait, retreat
 for _, event in ipairs(events) do
