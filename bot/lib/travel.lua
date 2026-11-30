@@ -131,7 +131,9 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
         s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
     end
-    s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
+    -- The one-shot marker survives suspension so the same request cannot
+    -- submit another Down after its active handoff is discarded.
+    s.edge_retries, s.edge_retry_wait, s.edge_recovery, s.rope_start = nil, nil, nil, nil
 end
 
 function M.stop(s, context)
@@ -305,6 +307,9 @@ function M.step(s, context, world)
         if dialog_open then p.stop(); return "running" end
     end
     if now - s.started > 120 then return retry("timeout") end
+    if s.rope_start and s.rope_start.generation ~= world.scene_generation then
+        return fail("rope_start_scene_changed")
+    end
     if s.generation and s.generation ~= world.scene_generation then
         if s.rope_portal_armed then return fail("rope_portal_result_unconfirmed") end
         s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
@@ -605,6 +610,73 @@ function M.step(s, context, world)
         end
         if not matched then return try_other_exit("exit_platform_unavailable") end
         s.rope_portal = matched
+    end
+    if s.rope_start then
+        local handoff = s.rope_start
+        if c.on_ground == true then
+            p.stop()
+            local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
+            if c.on_rope ~= false or actual ~= handoff.platform or not match or match.ambiguous
+                or math.abs(c.x - handoff.x) > 6 or c.y < handoff.bottom
+                or match.height < handoff.bottom or math.abs(match.height - handoff.height) > 6 then
+                return fail("rope_start_landing_unconfirmed")
+            end
+            io_module.event(context, "travel/rope_start", {phase="grounded",map=world.map_id,map_id=world.map_id,
+                index=s.index,rope=handoff.rope,platform=actual,x=c.x,y=c.y})
+            s.rope_start, platform = nil, actual
+        elseif now >= handoff.deadline then
+            return fail("rope_start_timeout")
+        elseif c.on_rope == true and c.on_ground == false then
+            if handoff.released then return fail("rope_start_attachment_changed") end
+            local matched
+            for _, rope in ipairs(s.graph.ropes or {}) do
+                if math.abs(c.x - rope.x) <= 6 and c.y >= math.min(rope.y1, rope.y2) - 5
+                    and c.y <= math.max(rope.y1, rope.y2) + 5 then
+                    if matched then return fail("rope_start_position_ambiguous") end
+                    matched = rope
+                end
+            end
+            if not matched or matched.index ~= handoff.rope then return fail("rope_start_position_mismatch") end
+            return "running"
+        else
+            p.stop()
+            handoff.released = true
+            return "running"
+        end
+    elseif target and not s.rope_portal
+        and type(world.scene_generation) == "number" and s.generation == world.scene_generation
+        and not s.platform_wait and not s.edge_retry_wait and not s.edge_recovery and not s.rope_start_used
+        and s.retries == nil and s.edge_retries == nil and not s.alternate and not s.blocked then
+        -- Consume the startup observation even when it is grounded, unknown, or
+        -- otherwise ineligible. A later knockback must not become a new handoff.
+        s.rope_start_used = true
+        if c.on_rope == true and c.on_ground == false then
+            local matched, ambiguous
+            for _, rope in ipairs(s.graph.ropes or {}) do
+                if math.abs(c.x - rope.x) <= 6 and c.y >= math.min(rope.y1, rope.y2) - 5
+                    and c.y <= math.max(rope.y1, rope.y2) + 5 then
+                    if matched then ambiguous = true else matched = rope end
+                end
+            end
+            if matched and not ambiguous then
+                local bottom = math.max(matched.y1, matched.y2)
+                local remaining = bottom - c.y
+                local landing, match = terrain.platform_at(s.graph, matched.x, bottom, 6, true)
+                if remaining >= 0 and remaining <= s.graph.model.rope_grab and landing and match
+                    and not match.ambiguous and match.height >= bottom then
+                    -- Bound the whole accepted near-tail range at the same
+                    -- conservative 55px/s rope speed used by airborne recovery.
+                    local budget = (s.graph.model.rope_grab + 6) / 55 + 0.5
+                    p.stop()
+                    if not p.move("down") then return fail("rope_start_input_failed") end
+                    s.rope_start = {rope=matched.index,x=matched.x,bottom=bottom,platform=landing,
+                        height=match.height,generation=world.scene_generation,deadline=now+budget}
+                    io_module.event(context, "travel/rope_start", {phase="descend",map=world.map_id,map_id=world.map_id,
+                        index=s.index,rope=matched.index,platform=landing,x=c.x,y=c.y})
+                    return "running"
+                end
+            end
+        end
     end
     if not platform or c.on_ground ~= true then
         p.stop()
