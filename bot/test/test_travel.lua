@@ -1098,6 +1098,63 @@ do
         "only a completed shortcut edge publishes its observed same-map landing")
 end
 
+do
+    local edge={kind="rope_grab",from=1,to=3,x=50,destination=50,rope_index=9}
+    local graph={ropes={{index=9,x=50,y1=0,y2=160}}}
+    local mover={index=1,edges={edge}}
+    local trip={legs={{map=1,portal="ordinary",x=500,y=160}},goal=2,graph=graph,mover=mover,path=true,generation=1}
+    world={ready=true,map_id=1,scene_generation=1,character={x=50,y=20,on_ground=false}}
+    ctx.tick.time=10
+    terrain.platform_at=function(_,x,y) if x==50 and y==160 then return 2 end end
+    terrain.portal_stands=function() return {{index=3,x=500}} end
+    move.step=function() return "failed","rope_source_mismatch" end
+    assert(travel.step(trip,ctx,world)=="running" and trip.edge_recovery.grab_rope==9 and next(trip.blocked or {})==nil)
+    ctx.tick.time=10.2
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "unknown attachment only waits")
+    world.character.on_rope=true
+    graph.ropes[2]={index=10,x=51,y1=0,y2=160}
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "ambiguous rope must not be probed")
+    graph.ropes[2]=nil
+    world.character.on_ground=true
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "contradictory contact cannot authorize descent")
+    world.character.on_ground=false
+    trip.rope_portal={index=9}
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "do not touch rope portal recovery")
+    trip.rope_portal=nil
+    local before_events=#captured_events
+    assert(travel.step(trip,ctx,world)=="running" and held.y=="down" and not held.jump)
+    assert(#captured_events==before_events+1 and captured_events[#captured_events].data.phase=="descend_confirmed_grab"
+        and captured_events[#captured_events].data.rope==9)
+    world.character.on_rope=nil
+    assert(travel.step(trip,ctx,world)=="running" and held.y==nil, "stop again when attachment is no longer known")
+    world.character.y,world.character.on_ground=160,true
+    terrain.plan=function(_,from,target,opts)
+        assert(from==2 and target==3 and next(opts.blocked)==nil)
+        return {{kind="walk",from=2,to=3}}
+    end
+    status,reason,event=travel.step(trip,ctx,world)
+    assert(status=="running" and event.kind=="plan" and not trip.edge_recovery and held.y==nil,
+        "replan only after actual unambiguous contact and retain the interrupted graph edge")
+
+    local stuck={legs=trip.legs,goal=2,graph=graph,mover={index=1,edges={edge}},path=true,generation=1}
+    world.character={x=50,y=20,on_ground=false,on_rope=true}
+    ctx.tick.time,commands=30,{}
+    assert(travel.step(stuck,ctx,world)=="running")
+    ctx.tick.time=30.2; world.character.y=180
+    assert(travel.step(stuck,ctx,world)=="running" and held.y==nil, "a nearby X without matching Y is not the intended rope")
+    ctx.tick.time=32.99; world.character.y=20
+    assert(travel.step(stuck,ctx,world)=="running" and held.y=="down")
+    ctx.tick.time=33
+    status,reason=travel.step(stuck,ctx,world)
+    assert(status=="failed" and reason=="rope_replan_not_grounded" and held.y==nil)
+    local down_count=0
+    for _, cmd in ipairs(commands) do
+        if cmd=="down" then down_count=down_count+1 end
+        assert(cmd~="up" and cmd~="jump", "the confirmed-grab recovery must never press Up or Jump")
+    end
+    assert(down_count==1, "descent must stop at the original deadline")
+end
+
 terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
