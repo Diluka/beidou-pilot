@@ -64,6 +64,9 @@ local expected = {
     world = {
         observe = 1,
     },
+    mob_hp = {
+        observe = 2,
+    },
     metrics = {
         new = 1,
         observe = 3,
@@ -336,6 +339,7 @@ end
 
 dofile("bot/test/test_move.lua")
 dofile("bot/test/test_io.lua")
+dofile("bot/test/test_mob_hp.lua")
 dofile("bot/test/test_target.lua")
 
 dofile("bot/test/test_terrain.lua")
@@ -374,4 +378,4 @@ dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
 dofile("bot/test/test_phase_profile.lua")
-print("bot smoke ok: 18 modules")
+print("bot smoke ok: 19 modules")
