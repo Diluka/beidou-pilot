@@ -86,6 +86,14 @@ function roleStatusText(status: RoleDisplayStatus): string {
   return "错误";
 }
 
+function jobStatusPresentation(job: Job): { title: string; icon: string } {
+  const operation = /^(构建|重建|启动|退出)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
+  if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
+  return { title: `${operation}失败`, icon: "!" };
+}
+
 export default function Dashboard() {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
@@ -107,6 +115,7 @@ export default function Dashboard() {
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
+  const jobPresentation = job ? jobStatusPresentation(job) : null;
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     .map((candidate) => candidate.id)
@@ -415,9 +424,19 @@ export default function Dashboard() {
               <input value={commandLine} onChange={(event) => setCommandLine(event.target.value)} spellCheck={false} />
               <button className="primary" disabled={!selected || busy}>发送</button>
             </form>
+            {job && jobPresentation && (
+              <div className={`job-result ${job.status}`} role="status" aria-live="polite" aria-atomic="true">
+                <span className="job-result-icon" aria-hidden="true">{jobPresentation.icon}</span>
+                <div className="job-result-copy">
+                  <strong>{jobPresentation.title}</strong>
+                  <span>{job.label}</span>
+                </div>
+                {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
+              </div>
+            )}
             <div className="terminal-output">
               <div className="terminal-meta">
-                <span>{job ? `${job.label} · ${job.status}` : "尚无 Web 作业"}</span>
+                <span>{job ? `${job.label} · ${jobPresentation?.title}` : "尚无 Web 作业"}</span>
                 {job?.exitCode !== null && job?.exitCode !== undefined && <span>exit {job.exitCode}</span>}
               </div>
               <pre>{job?.output || "命令将以参数数组执行，不经过 shell。构建、启动和重建会在这里持续输出进度。"}</pre>
