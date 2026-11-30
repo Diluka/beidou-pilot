@@ -44,14 +44,14 @@ nodes:
 - id: world-interaction.talk
   kind: scenario
   name: 打开或复用目标 NPC
-  summary: 按当前文字、模板 ID 或引用选择唯一 NPC；拒绝其他窗口阻塞、画外目标或缺少点击资料，点击后核对目标 NPC 的对话或商店。
+  summary: 按当前文字、模板 ID 或引用选择唯一 NPC；游戏线程最终重验后调用原版交互一次，并核对普通对话、商店或当前唯一白名单 Duyi 的稳定指纹窗口。
   aliases:
   - talk
   anchors:
   - kind: symbol
     file: cli/beidou_pilot/dialogs.py
     value: talk
-    description: 复用同 NPC 窗口或确认点击打开的实际 NPC。
+    description: 记录调用前 UI baseline，发布一次性原生请求，并确认实际打开的 NPC 对话、商店或严格匹配的新顶层窗口。
 - id: world-interaction.dialogue
   kind: scenario
   name: 推进对话并保留决策点
@@ -221,7 +221,7 @@ nodes:
 - id: world-interaction.gui-only
   kind: invariant
   name: 语义交互只属于原版 GUI 客户端
-  summary: NPC 对话、固定出租车和定时船购票检票仍在原版 GUI 上下文中处理；固定交通仅由停手放键后的外部 CLI 按精确白名单驱动，定时船成功检票后另启动内部受信 tick guard 进入安全船舱。普通商店打开、关闭和买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点、图形坐标或快捷键。公共 Lua API 不提供这些交通语义操作。
+  summary: NPC 对话、固定出租车和定时船购票检票仍在原版 GUI 上下文中处理；普通 talk 与普通商店开关买卖由同一客户端的游戏更新线程调用原版语义函数，不通过桌面鼠键、窗口焦点或图形坐标。固定交通仍由停手放键后的外部 CLI 按精确白名单驱动，定时船成功检票后另启动内部受信 tick guard 进入安全船舱。公共 Lua API 不提供这些交通语义操作。
   aliases: []
   anchors:
   - kind: symbol
@@ -308,10 +308,6 @@ relations:
   type: invokes
   to: game-observation.snapshot
   summary: 从本端快照选择当前 NPC。
-- from: world-interaction.talk
-  type: invokes
-  to: game-resources.lookup
-  summary: 按本地静态资料获得 NPC 点击范围。
 - from: world-interaction.dialogue
   type: invokes
   to: world-interaction.select
@@ -371,7 +367,7 @@ relations:
 - from: world-interaction.talk
   type: constrained_by
   to: world-interaction.current-context
-  summary: 只与当前唯一、可点击 NPC 交互。
+  summary: 只与当前唯一、近距离且原生身份稳定的 NPC 交互；调用结果未知时只观察，不重放。
 - from: world-interaction.dialogue
   type: constrained_by
   to: world-interaction.current-context
@@ -566,19 +562,19 @@ flows:
   - {from: sailing, to: ship-unknown, when: 身份、地图、蝙蝠魔或 guard 结果未知}
 - id: world-interaction.talk.flow
   name: 打开或复用 NPC
-  summary: 从当前目标和窗口上下文进入目标对话或商店；未确认时停止点击。
+  summary: 从当前目标和窗口上下文原生进入普通对话、商店或自定义 NPC 窗口；调用结果未知时只观察，不重放。
   scenario: world-interaction.talk
   startsAt: select
   steps:
   - id: select
     kind: action
     name: 读取当前目标与窗口
-    summary: 从当前快照选择唯一 NPC，读取已有对话及商店。
+    summary: 从当前快照选择唯一 NPC，读取已有对话、商店及顶层 UI window baseline。
     concept: world-interaction.talk
   - id: context
     kind: decision
     name: 当前能否进入目标交互
-    summary: 判断已有窗口归属、点击资料和目标是否在画面内。
+    summary: 判断已有窗口归属，并确认当前目标唯一且具有可提交的对象、模板与坐标身份。
     concept: world-interaction.current-context
   - id: reuse
     kind: outcome
@@ -586,25 +582,25 @@ flows:
     summary: 已有同 NPC 对话或商店，返回当前状态。
   - id: refuse
     kind: outcome
-    name: 保留现场并拒绝点击
-    summary: 其他窗口阻塞、目标歧义、画外或点击资料缺失。
-  - id: click
+    name: 保留现场并拒绝调用
+    summary: 其他窗口阻塞、目标歧义、角色忙碌、距离或原生身份不满足。
+  - id: call
     kind: action
-    name: 正常点击目标 NPC
-    summary: 按当前相机及静态点击范围投影执行双击。
+    name: 原生调用目标 NPC
+    summary: 请求绑定运行、原生进程、期限、场景、角色及 NPC 身份；游戏线程最终重验后只调用一次。
     concept: world-interaction.talk
   - id: opened
     kind: decision
     name: 实际窗口是否属于目标
-    summary: 重新读取 NPC 对话或商店并核对模板 ID。
+    summary: 重新读取对话或商店；自定义窗口仅接受 Duyi 9010009，且要求 sent、身份不变、唯一新 instance_ref、focus/keyboard handler 及稳定尺寸、vtable、control 指纹全部匹配。
   - id: ready
     kind: outcome
     name: 目标交互已打开
-    summary: 返回本次确认的对话或商店。
+    summary: 返回本次确认的对话、商店或精确自定义 window descriptor。
   - id: unconfirmed
     kind: outcome
     name: 打开未确认
-    summary: 停止后续点击，返回实际对话状态。
+    summary: 保留实际窗口与调用身份；sent 后任何观察 ClientError 均归一为 unknown，并携带观察错误与已见候选，不得重放。
   transitions:
   - from: select
     to: context
@@ -613,15 +609,15 @@ flows:
     when: 同目标窗口已打开
   - from: context
     to: refuse
-    when: 上下文不满足点击条件
+    when: 上下文不满足原生调用条件
   - from: context
-    to: click
-    when: 可点击且无其他窗口阻塞
-  - from: click
+    to: call
+    when: 原生请求准入条件满足
+  - from: call
     to: opened
   - from: opened
     to: ready
-    when: 目标对话或商店已确认
+    when: 目标对话、商店或严格归因的自定义窗口已确认
   - from: opened
     to: unconfirmed
     when: 未确认目标窗口
