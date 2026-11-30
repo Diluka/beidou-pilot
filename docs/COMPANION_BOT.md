@@ -118,7 +118,7 @@
 ### 4.2 部署形态
 
 - 每个机器人角色一个 GUI 工作台实例（Xvfb 无头部署），一个常驻 tick 会话。
-- 机器人代码是目录脚本包，装到该角色 `/work/scripts/bot/`；状态写在 `/work/bot/`。
+- 公共机器人代码随客户端镜像从同一源码提交装入 `/opt/beidou-pilot/bot/`；角色配置、邮箱和状态仍在 `/work/bot/`。角色的 `/work/scripts/` 仅供显式运行工作台脚本。
 - 宿主侧 `botctl` 通过现有 `workbenches/workbench` 启停客户端和脚本，不绕过生命周期锁。
 - 玩家和机器人同服；玩家用 GUI 工作台，机器人用另一个角色工作台。
 - LLM 代理跑在宿主，读 `/work/bot/` 的镜像目录（宿主路径 `private/workbenches/.../bot/`），不进入游戏容器执行任意命令。
@@ -130,7 +130,7 @@
 机器人是 tick 目录脚本包：
 
 ```text
-/work/scripts/bot/
+/opt/beidou-pilot/bot/
   main.lua              -- 入口：装配、tick 管线、返回 done
   defaults.lua          -- 默认参数（owner、阈值、技能、物品、安全点）；角色覆盖放 /work/bot/config.conf
   lib/

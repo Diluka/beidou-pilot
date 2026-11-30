@@ -15,6 +15,13 @@ from beidou_pilot.errors import ClientError
 from beidou_pilot.quest_catalog import ItemCondition, Objective, Prerequisite, QuestRecord
 
 
+TRAVEL_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "travel.lua")
+QUEST_APPROACH_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_approach.lua")
+QUEST_HUNT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_hunt.lua")
+SAFE_SPOT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "safe_spot.lua")
+MOVEMENT_PROBE_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "movement_probe.lua")
+
+
 def response(command: str, data: dict[str, object]) -> dict[str, object]:
     return {"ok": True, "command": command, "backend": "beidou", "instance": "default", "data": data}
 
@@ -184,11 +191,25 @@ class FakeCli:
                 records.append({"quest_id": 2136, "state": "completed", "progress": None})
             return response("inspect", {"quests": records, "unavailable": []})
         if arguments == ["inspect", "inventory"]:
-            return response("inspect", {"items": [], "equipped": [], "native_values_valid": True, "checksums_valid": True, "unavailable": [], "capacities": {"2": 24}})
+            return response(
+                "inspect",
+                {
+                    "items": [],
+                    "equipped": [],
+                    "native_values_valid": True,
+                    "checksums_valid": True,
+                    "unavailable": [],
+                    "capacities": {"2": 24},
+                },
+            )
         if arguments == ["inspect", "character"]:
             return response(
-                "inspect", {"map_id": self.map_id, "native_values_valid": True,
-                            "character": {"id": 7, "job": self.job, "level": self.level, "hp": self.hp}}
+                "inspect",
+                {
+                    "map_id": self.map_id,
+                    "native_values_valid": True,
+                    "character": {"id": 7, "job": self.job, "level": self.level, "hp": self.hp},
+                },
             )
         if arguments == ["revive"]:
             assert self.script is None or self.script["control_released"] is True
@@ -233,7 +254,7 @@ class FakeCli:
                     "legs": [{"from": self.map_id, "portal": "east00", "portal_at": [[120, 30]], "to": goal}],
                 },
             )
-        if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+        if arguments[:3] == ["script", "run", TRAVEL_SCRIPT]:
             assert self.root is not None
             route = json.loads((self.root / "bot/route.json").read_text(encoding="utf-8"))
             self.travel_routes.append(route)
@@ -265,7 +286,7 @@ class FakeCli:
                 "last_state": {"held_keys": []},
             }
             return response("script", report)
-        if arguments[:3] == ["script", "run", "bot/quest_approach.lua"]:
+        if arguments[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]:
             return response(
                 "script",
                 {
@@ -274,7 +295,7 @@ class FakeCli:
                     "last_state": {"held_keys": []},
                 },
             )
-        if arguments[:3] == ["script", "start", "bot/quest_hunt.lua"]:
+        if arguments[:3] == ["script", "start", QUEST_HUNT_SCRIPT]:
             self.script = {
                 "id": "c" * 32,
                 "status": "failed" if self.hunt_failure else "running",
@@ -290,7 +311,7 @@ class FakeCli:
                 "script",
                 {"script_id": self.script["id"], "status": "running", "seconds": None, "continuous": True},
             )
-        if arguments[:3] == ["script", "run", "bot/safe_spot.lua"]:
+        if arguments[:3] == ["script", "run", SAFE_SPOT_SCRIPT]:
             if self.safe_run_timeout:
                 self.script = {"id": "d" * 32, "status": "running", "control_released": False}
                 raise quest_supervisor.SupervisorError("safe spot timeout", uncertain=True)
@@ -396,7 +417,7 @@ class FakeCli:
             self.quest_guide_open = False
             self.dialog_choices = []
             return response("dialog", {"status": "closed"})
-        if arguments[:3] == ["script", "run", "bot/movement_probe.lua"]:
+        if arguments[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT]:
             return response(
                 "script",
                 {
@@ -415,18 +436,33 @@ class FakeCli:
 
 class ConsumableValidationTest(unittest.TestCase):
     def test_inventory_validation(self):
-        valid = {"native_values_valid": True, "checksums_valid": True, "unavailable": [], "capacities": {"2": 24},
-                 "items": [{"inventory_type": 2, "slot": 1, "item_id": 2000000, "quantity": 1}]}
+        valid = {
+            "native_values_valid": True,
+            "checksums_valid": True,
+            "unavailable": [],
+            "capacities": {"2": 24},
+            "items": [{"inventory_type": 2, "slot": 1, "item_id": 2000000, "quantity": 1}],
+        }
         self.assertEqual(quest_supervisor.QuestSupervisor._consumable_count(valid, 2000000), 1)
-        for key, value in (("native_values_valid", False), ("checksums_valid", False),
-                           ("unavailable", ["items"]), ("items", None), ("capacities", {}), ("capacities", {"2": 0})):
+        for key, value in (
+            ("native_values_valid", False),
+            ("checksums_valid", False),
+            ("unavailable", ["items"]),
+            ("items", None),
+            ("capacities", {}),
+            ("capacities", {"2": 0}),
+        ):
             with self.subTest(key=key), self.assertRaises(quest_supervisor.SupervisorError):
                 quest_supervisor.QuestSupervisor._consumable_count({**valid, key: value}, 2000000)
         for key, value in (("slot", 0), ("quantity", None), ("item_id", None), ("inventory_type", None)):
             item = {**valid["items"][0], key: value}
             with self.subTest(key=key), self.assertRaises(quest_supervisor.SupervisorError):
                 quest_supervisor.QuestSupervisor._consumable_count({**valid, "items": [item]}, 2000000)
-        for items in ([valid["items"][0], valid["items"][0]], [{**valid["items"][0], "slot": 25}], [{**valid["items"][0], "item_id": 0}]):
+        for items in (
+            [valid["items"][0], valid["items"][0]],
+            [{**valid["items"][0], "slot": 25}],
+            [{**valid["items"][0], "item_id": 0}],
+        ):
             with self.subTest(items=items), self.assertRaises(quest_supervisor.SupervisorError):
                 quest_supervisor.QuestSupervisor._consumable_count({**valid, "items": items}, 2000000)
         self.assertEqual(quest_supervisor.QuestSupervisor._consumable_count({**valid, "items": []}, 2000000), 0)
@@ -477,9 +513,15 @@ class QuestSupervisorContract(unittest.TestCase):
             fake = FakeCli(progress=None)
             supervisor = self.make_supervisor(Path(temporary), fake, quest)
             supervisor.fences.mkdir(parents=True)
-            (supervisor.fences / "consumable-7-2132-2000000.json").write_text(json.dumps(
-                {"status": "confirmed", "character_id": 7, "quest_id": 2132, "item_id": 2000000}))
-            with patch.object(supervisor, "_interaction", return_value=quest_supervisor.QuestState("completed", None)) as interaction, patch.object(supervisor, "_run_script") as run:
+            (supervisor.fences / "consumable-7-2132-2000000.json").write_text(
+                json.dumps({"status": "confirmed", "character_id": 7, "quest_id": 2132, "item_id": 2000000})
+            )
+            with (
+                patch.object(
+                    supervisor, "_interaction", return_value=quest_supervisor.QuestState("completed", None)
+                ) as interaction,
+                patch.object(supervisor, "_run_script") as run,
+            ):
                 message = supervisor.process(quest_supervisor.QuestRequest("confirmed", "玩家", "2132"))
                 self.assertIn("已完成", message)
                 interaction.assert_called_once()
@@ -491,78 +533,181 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             supervisor = self.make_supervisor(Path(temporary), FakeCli(progress="000"), base)
             with patch.object(supervisor, "_consumable_count", return_value=1):
-                for quest in (replace(base, objectives=base.objectives + (Objective("mob", 210100, 8),)),
-                              replace(base, completion_unsupported=("script",)),
-                              replace(base, completion_info_numbers=frozenset({1}))):
+                for quest in (
+                    replace(base, objectives=base.objectives + (Objective("mob", 210100, 8),)),
+                    replace(base, completion_unsupported=("script",)),
+                    replace(base, completion_info_numbers=frozenset({1})),
+                ):
                     with self.subTest(quest=quest):
-                        self.assertNotEqual(supervisor._plan(quest, quest_supervisor.QuestState("started", "000")).kind, "use")
+                        self.assertNotEqual(
+                            supervisor._plan(quest, quest_supervisor.QuestState("started", "000")).kind, "use"
+                        )
             supervisor.lock_file.close()
 
     def test_consumable_quest_identity_must_match(self) -> None:
         request = quest_supervisor.QuestRequest("identity", "玩家", "2132")
-        valid = {"instance_id": "instance", "scene_generation": 4,
-                 "client": {"instance_id": "instance", "run_id": "test-run"}, "unavailable": [],
-                 "quests": [{"quest_id": 2132, "state": "started", "progress": None}]}
+        valid = {
+            "instance_id": "instance",
+            "scene_generation": 4,
+            "client": {"instance_id": "instance", "run_id": "test-run"},
+            "unavailable": [],
+            "quests": [{"quest_id": 2132, "state": "started", "progress": None}],
+        }
         with tempfile.TemporaryDirectory() as temporary:
             supervisor = self.make_supervisor(Path(temporary), FakeCli(), QUEST_2132)
-            for changed in ({"scene_generation": 5}, {"instance_id": "other"},
-                            {"client": {"instance_id": "instance", "run_id": "other"}},
-                            {"unavailable": ["quests"]}):
-                with self.subTest(changed=changed), patch.object(supervisor, "_data", return_value={**valid, **changed}), self.assertRaises(quest_supervisor.SupervisorError):
+            for changed in (
+                {"scene_generation": 5},
+                {"instance_id": "other"},
+                {"client": {"instance_id": "instance", "run_id": "other"}},
+                {"unavailable": ["quests"]},
+            ):
+                with (
+                    self.subTest(changed=changed),
+                    patch.object(supervisor, "_data", return_value={**valid, **changed}),
+                    self.assertRaises(quest_supervisor.SupervisorError),
+                ):
                     supervisor._consumable_quest_state(QUEST_2132, request, "instance", 4)
             supervisor.lock_file.close()
 
     def test_consumable_dispatch_outcomes_keep_fence(self) -> None:
         quest = replace(QUEST_2132, objectives=(Objective("item", 2000000, 0),), consumable_item_id=2000000)
-        for outcome in ("dispatched", "draft_rejected", "no_script", "wrong_reason", "no_id", "wrong_status", "not_released", "success_no_id", "success_wrong_status", "success_not_released", "timeout", "unreleased", "bad_checksum"):
+        for outcome in (
+            "dispatched",
+            "draft_rejected",
+            "no_script",
+            "wrong_reason",
+            "no_id",
+            "wrong_status",
+            "not_released",
+            "success_no_id",
+            "success_wrong_status",
+            "success_not_released",
+            "timeout",
+            "unreleased",
+            "bad_checksum",
+        ):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temporary:
                 fake = FakeCli(progress=None)
                 count = [1]
-                identity = {"instance_id": "instance", "scene_generation": 4,
-                            "client": {"instance_id": "instance", "run_id": "test-run"}}
+                identity = {
+                    "instance_id": "instance",
+                    "scene_generation": 4,
+                    "client": {"instance_id": "instance", "run_id": "test-run"},
+                }
+
                 def runner(arguments, timeout):
                     if arguments == ["inspect", "character"]:
-                        return response("inspect", {**identity, "map_id": 123, "character": {"id": 7, "hp": 100}, "native_values_valid": True, "map_checksum_valid": True, "character_checksum_valid": True, "unavailable": []})
+                        return response(
+                            "inspect",
+                            {
+                                **identity,
+                                "map_id": 123,
+                                "character": {"id": 7, "hp": 100},
+                                "native_values_valid": True,
+                                "map_checksum_valid": True,
+                                "character_checksum_valid": True,
+                                "unavailable": [],
+                            },
+                        )
                     if arguments == ["inspect", "quests", "2132"]:
-                        return response("inspect", {**identity, "unavailable": [], "quests": [{"quest_id": 2132, "state": "started", "progress": None}]})
+                        return response(
+                            "inspect",
+                            {
+                                **identity,
+                                "unavailable": [],
+                                "quests": [{"quest_id": 2132, "state": "started", "progress": None}],
+                            },
+                        )
                     if arguments == ["inspect", "inventory"]:
-                        items = ([{"inventory_type": 2, "slot": 1, "item_id": 2000000, "quantity": 1}]
-                                 if count[0] else [])
-                        return response("inspect", {**identity, "native_values_valid": True,
-                            "checksums_valid": not (outcome == "bad_checksum" and count[0] == 0),
-                            "unavailable": [], "capacities": {"2": 24}, "items": items, "equipped": []})
+                        items = (
+                            [{"inventory_type": 2, "slot": 1, "item_id": 2000000, "quantity": 1}] if count[0] else []
+                        )
+                        return response(
+                            "inspect",
+                            {
+                                **identity,
+                                "native_values_valid": True,
+                                "checksums_valid": not (outcome == "bad_checksum" and count[0] == 0),
+                                "unavailable": [],
+                                "capacities": {"2": 24},
+                                "items": items,
+                                "equipped": [],
+                            },
+                        )
                     return fake(arguments, timeout)
+
                 supervisor = self.make_supervisor(Path(temporary), fake, quest)
                 supervisor.runner = runner
+
                 def run(*args, **kwargs):
                     if outcome in {"timeout", "unreleased"}:
-                        raise quest_supervisor.SupervisorError("unknown", uncertain=True, retain_lease=outcome == "unreleased")
-                    if outcome in {"draft_rejected", "no_script", "wrong_reason", "no_id", "wrong_status", "not_released"}:
-                        script = {"id": "" if outcome == "no_id" else "session-1",
-                                  "status": "completed" if outcome == "wrong_status" else "failed",
-                                  "control_released": outcome != "not_released",
-                                  "return_reason": "draft_rejected" if outcome != "wrong_reason" else "other"}
+                        raise quest_supervisor.SupervisorError(
+                            "unknown", uncertain=True, retain_lease=outcome == "unreleased"
+                        )
+                    if outcome in {
+                        "draft_rejected",
+                        "no_script",
+                        "wrong_reason",
+                        "no_id",
+                        "wrong_status",
+                        "not_released",
+                    }:
+                        script = {
+                            "id": "" if outcome == "no_id" else "session-1",
+                            "status": "completed" if outcome == "wrong_status" else "failed",
+                            "control_released": outcome != "not_released",
+                            "return_reason": "draft_rejected" if outcome != "wrong_reason" else "other",
+                        }
                         return ({"script": None if outcome == "no_script" else script}, "draft_rejected")
                     count[0] = 0
-                    return ({"script": {"id": "" if outcome == "success_no_id" else "session-1",
-                                        "status": "failed" if outcome == "success_wrong_status" else "completed",
-                                        "control_released": outcome != "success_not_released",
-                                        "return_reason": "dispatched"}}, None)
-                with patch.object(supervisor, "_run_script", side_effect=run) as dispatch, patch.object(
-                    supervisor, "_interaction", return_value=quest_supervisor.QuestState("completed", None)) as interaction:
+                    return (
+                        {
+                            "script": {
+                                "id": "" if outcome == "success_no_id" else "session-1",
+                                "status": "failed" if outcome == "success_wrong_status" else "completed",
+                                "control_released": outcome != "success_not_released",
+                                "return_reason": "dispatched",
+                            }
+                        },
+                        None,
+                    )
+
+                with (
+                    patch.object(supervisor, "_run_script", side_effect=run) as dispatch,
+                    patch.object(
+                        supervisor, "_interaction", return_value=quest_supervisor.QuestState("completed", None)
+                    ) as interaction,
+                ):
                     attempt = quest_supervisor.QuestRequest("attempt", "玩家", "2132")
                     supervisor.process(attempt)
                     record = json.loads((supervisor.fences / "consumable-7-2132-2000000.json").read_text())
-                    self.assertEqual(record["status"], {"dispatched": "confirmed", "draft_rejected": "rejected"}.get(outcome, "pending"))
+                    self.assertEqual(
+                        record["status"],
+                        {"dispatched": "confirmed", "draft_rejected": "rejected"}.get(outcome, "pending"),
+                    )
                     self.assertEqual(interaction.call_count, int(outcome == "dispatched"))
                     self.assertEqual(dispatch.call_count, 1)
                     if outcome == "draft_rejected":
                         self.assertIn("未派发", supervisor.process(attempt))
                         self.assertEqual(dispatch.call_count, 1)
-                        dispatch.side_effect = lambda *args, **kwargs: (count.__setitem__(0, 0) or {"script": {"id": "session-2", "status": "completed", "control_released": True, "return_reason": "dispatched"}}, None)
+                        dispatch.side_effect = lambda *args, **kwargs: (
+                            count.__setitem__(0, 0)
+                            or {
+                                "script": {
+                                    "id": "session-2",
+                                    "status": "completed",
+                                    "control_released": True,
+                                    "return_reason": "dispatched",
+                                }
+                            },
+                            None,
+                        )
                         supervisor.process(quest_supervisor.QuestRequest("retry", "玩家", "2132"))
                         self.assertEqual(dispatch.call_count, 2)
-                        self.assertEqual(json.loads((supervisor.fences / "consumable-7-2132-2000000.json").read_text())["status"], "confirmed")
+                        self.assertEqual(
+                            json.loads((supervisor.fences / "consumable-7-2132-2000000.json").read_text())["status"],
+                            "confirmed",
+                        )
                 supervisor.lock_file.close()
 
     def test_request_and_multiline_reply_preserve_utf8(self) -> None:
@@ -598,9 +743,12 @@ class QuestSupervisorContract(unittest.TestCase):
                 request = quest_supervisor.QuestRequest("dead-task", "玩家", "2132")
                 message = supervisor.process(request)
                 self.assertEqual(1, fake.calls.count(["revive"]))
-                self.assertLess(fake.calls.index(["script", "cancel", "--session", "a" * 32]),
-                                fake.calls.index(["revive"]))
-                hunt_starts = [index for index, args in enumerate(fake.calls) if args[:3] == ["script", "start", "bot/quest_hunt.lua"]]
+                self.assertLess(
+                    fake.calls.index(["script", "cancel", "--session", "a" * 32]), fake.calls.index(["revive"])
+                )
+                hunt_starts = [
+                    index for index, args in enumerate(fake.calls) if args[:3] == ["script", "start", QUEST_HUNT_SCRIPT]
+                ]
                 if error is None:
                     self.assertEqual(50, fake.hp)
                     self.assertTrue(hunt_starts)
@@ -758,11 +906,11 @@ class QuestSupervisorContract(unittest.TestCase):
         cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
         route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
         travel_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", TRAVEL_SCRIPT]
         )
         travel_call = fake.calls[travel_index]
         hunt_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", "bot/quest_hunt.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "start", QUEST_HUNT_SCRIPT]
         )
         self.assertLess(cancel_index, travel_index)
         self.assertIn(["world-map", "route", "101000003", "101010000"], fake.calls)
@@ -775,7 +923,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("quest_id=2132\nmob_ids=210100\ncount=1\nseconds=240\nexternal_state=1\n", quest_conf)
         self.assertEqual("map_id=101000003\nnpc_id=1032001\n", quest_target)
         approach_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/quest_approach.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]
         )
         talk_index = fake.calls.index(["talk", "1032001"])
         self.assertLess(approach_index, talk_index)
@@ -840,7 +988,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(before_duplicate, len(fake.calls))
         self.assertEqual("unknown", fence["status"])
         self.assertTrue(lease_exists)
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/travel.lua"] for call in fake.calls))
+        self.assertFalse(any(call[:3] == ["script", "run", TRAVEL_SCRIPT] for call in fake.calls))
 
     def test_interrupted_processing_becomes_unknown_reply_without_cli(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -956,7 +1104,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("已接任务：2137 新手弓箭手的第二次修炼（进行中；绿水灵 1/40）", listed)
         self.assertIn("绿水灵 5/40", message)
         self.assertIn("quest_id=2137", quest_conf)
-        self.assertTrue(any(call[:3] == ["script", "start", "bot/quest_hunt.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for call in fake.calls))
 
     def test_started_task_is_authoritative_even_when_static_job_condition_differs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -966,7 +1114,7 @@ class QuestSupervisorContract(unittest.TestCase):
             (root / "bot/config.conf").write_text("attack_mode=melee\n", encoding="utf-8")
             message = supervisor.process(quest_supervisor.QuestRequest("started-other-job", "玩家", "2137"))
         self.assertIn("绿水灵 5/40", message)
-        self.assertTrue(any(call[:3] == ["script", "start", "bot/quest_hunt.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for call in fake.calls))
 
     def test_unstarted_task_applies_original_job_and_prerequisite_conditions(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1060,12 +1208,9 @@ class QuestSupervisorContract(unittest.TestCase):
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("partial-1", "玩家", "2132"))
         self.assertEqual("2132 新手法师的第一次修炼：进行中；绿水灵 6/8，狩猎已停下。", message)
-        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "start", "bot/quest_hunt.lua"])
-        self.assertIn(
-            ["--package-root", "/work/scripts/bot"],
-            [hunt_call[index : index + 2] for index in range(len(hunt_call) - 1)],
-        )
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/travel.lua"] for call in fake.calls))
+        hunt_call = next(call for call in fake.calls if call[:3] == ["script", "start", QUEST_HUNT_SCRIPT])
+        self.assertNotIn("--package-root", hunt_call)
+        self.assertFalse(any(call[:3] == ["script", "run", TRAVEL_SCRIPT] for call in fake.calls))
 
     def test_hunt_status_failure_targets_session_before_releasing_lease(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1179,7 +1324,7 @@ class QuestSupervisorContract(unittest.TestCase):
             message = supervisor.process(quest_supervisor.QuestRequest("supply-1", "玩家", "2132"))
         self.assertIn("low_supply_mp", message)
         self.assertIn("安全停点已确认", message)
-        self.assertTrue(any(call[:3] == ["script", "run", "bot/safe_spot.lua"] for call in fake.calls))
+        self.assertTrue(any(call[:3] == ["script", "run", SAFE_SPOT_SCRIPT] for call in fake.calls))
 
     def test_slot_request_is_claimed_and_reply_blocks_reprocessing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1217,9 +1362,9 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(2, fake.calls.count(["dialog", "end"]))
         self.assertEqual(
             2,
-            sum(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls),
+            sum(call[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT] for call in fake.calls),
         )
-        approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", "bot/quest_approach.lua"]]
+        approach_calls = [call for call in fake.calls if call[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]]
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
             self.assertIn(["--budget-ms", "500"], [call[index : index + 2] for index in range(len(call) - 1)])
@@ -1265,7 +1410,7 @@ class QuestSupervisorContract(unittest.TestCase):
             fence = json.loads(supervisor._fence_path(request).read_text(encoding="utf-8"))
         self.assertIn("NPC 窗口关闭无法确认", message)
         self.assertEqual("unknown", fence["status"])
-        self.assertFalse(any(call[:3] == ["script", "run", "bot/movement_probe.lua"] for call in fake.calls))
+        self.assertFalse(any(call[:3] == ["script", "run", MOVEMENT_PROBE_SCRIPT] for call in fake.calls))
 
     def test_confirmed_accept_state_is_not_resampled_into_reaccept(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1480,8 +1625,8 @@ class QuestSupervisorContract(unittest.TestCase):
             lease = root / "state/maple-input.lease"
             lease.parent.mkdir(parents=True)
             lease.write_text(
-                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old",'
-                '"pid":1,"created_ms":1}\n', encoding="utf-8"
+                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old","pid":1,"created_ms":1}\n',
+                encoding="utf-8",
             )
             supervisor = self.make_supervisor(root, FakeCli())
             try:
@@ -1542,8 +1687,8 @@ class QuestSupervisorContract(unittest.TestCase):
             lease = root / "state/maple-input.lease"
             lease.parent.mkdir(parents=True)
             lease.write_text(
-                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old",'
-                '"pid":1,"created_ms":1}\n', encoding="utf-8"
+                '{"token":"stale","owner":"quest","run_id":"test-run","request_id":"old","pid":1,"created_ms":1}\n',
+                encoding="utf-8",
             )
             fake = FakeCli()
             fake.script = {"id": "terminal", "status": "failed", "control_released": False}
