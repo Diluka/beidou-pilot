@@ -57,7 +57,7 @@ function M.step(ctx, world)
         and (owner_id == nil or owner_id <= 0)
     local owner_name = (configured_name ~= nil and configured_name ~= "") and configured_name
         or (ownerless and bot.target or nil)
-    local eligible = bot.mode == "follow" and owner_name ~= nil and owner_name ~= ""
+    local eligible = not memory.quick_move and bot.mode == "follow" and owner_name ~= nil and owner_name ~= ""
         and (bot.target == owner_name or (owner_id and owner_id > 0 and bot.target == tostring(owner_id)))
     local cross = memory.follow_crossmap
     local binding = memory.follow_owner_binding

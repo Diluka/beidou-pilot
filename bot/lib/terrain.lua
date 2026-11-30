@@ -595,7 +595,7 @@ function M.plan(graph, from_index, to_index, options)
         platform_x[index] = (platform.left + platform.right) / 2
     end
 
-    local adjacency, edges = {}, {}
+    local adjacency, edges, shortcut_costs = {}, {}, {}
     local edge_kinds = {"walk", "step", "jumpup", "drop", "rope"}
     local tuple_sizes = {walk = 5, step = 5, jumpup = 5, drop = 5, rope = 6}
     local candidate_values = candidates
@@ -763,6 +763,7 @@ function M.plan(graph, from_index, to_index, options)
                 cost = cost,
                 provenance = "verified_shortcut",
             }
+            shortcut_costs[edge] = shortcut.trigger_cost
             adjacency[from] = adjacency[from] or {}
             adjacency[from][#adjacency[from] + 1] = edge
             edges[#edges + 1] = edge
@@ -1057,14 +1058,43 @@ function M.plan(graph, from_index, to_index, options)
         end)
     end
 
-    local minimum_cost_per_x = math.huge
+    -- Compare verified shortcuts with walking using the same endpoint-aware cost.
+    -- Only expand arrival positions when both ends are known and a verified
+    -- shortcut is in the graph; other callers/maps keep the platform search.
+    local start_x, goal_x = options.start_x, options.goal_x
+    local positioned = next(shortcut_costs) ~= nil and not rope_targets and finite_number(start_x)
+        and height_range(platforms[from_index], start_x, start_x) ~= nil and type(goal_x) == "table"
+    if positioned then
+        for index in pairs(target_platforms or {[to_index] = true}) do
+            local x = goal_x[index]
+            if not finite_number(x) or not height_range(platforms[index], x, x) then
+                positioned = false
+                break
+            end
+        end
+    end
+    local motion, minimum_cost_per_x = {}, positioned and 1 / effective_speed or math.huge
+    local fixed_motion = {walk=0, step=0.05, jumpup=0.6, drop=0.4, downjump=0.6}
     for _, edge in ipairs(edges) do
-        local dx = math.abs(node_x[edge.to] - node_x[edge.from])
-        if dx > 0 then minimum_cost_per_x = math.min(minimum_cost_per_x, edge.cost / dx) end
+        local dx, cost
+        if positioned then
+            local launch = edge.directional_launch
+            local align_x = launch and not launch.unavailable and launch.start_x or edge.x
+            local fixed = fixed_motion[edge.kind]
+            cost = shortcut_costs[edge] or (fixed and fixed + math.abs(edge.destination - edge.x) / effective_speed)
+                or edge.cost
+            cost = cost + math.abs(edge.x - align_x) / effective_speed
+            motion[edge] = {align_x=align_x, cost=cost}
+            dx = math.abs(edge.destination - align_x)
+        else
+            dx, cost = math.abs(node_x[edge.to] - node_x[edge.from]), edge.cost
+        end
+        if dx > 0 then minimum_cost_per_x = math.min(minimum_cost_per_x, cost / dx) end
     end
     if minimum_cost_per_x == math.huge then minimum_cost_per_x = 0 end
-    local function heuristic(index)
+    local function heuristic(index, x)
         if target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
+        if positioned then return minimum_cost_per_x * math.abs(goal_x[to_index] - x) end
         return minimum_cost_per_x * math.abs(platform_x[to_index] - node_x[index])
     end
     local function entry_before(left, right)
@@ -1072,7 +1102,8 @@ function M.plan(graph, from_index, to_index, options)
         if left.from ~= right.from then return left.from < right.from end
         if left.to ~= right.to then return left.to < right.to end
         if left.kind ~= right.kind then return left.kind < right.kind end
-        return left.index < right.index
+        if left.index ~= right.index then return left.index < right.index end
+        return (left.x or 0) < (right.x or 0)
     end
 
     -- For a lower destination, first search without descending rope transitions.
@@ -1086,43 +1117,60 @@ function M.plan(graph, from_index, to_index, options)
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
     local function search(avoid_descending_rope)
-        local distances = {[from_index] = 0}
-        local previous = {}
-        local open = {{index = from_index, from = from_index, to = from_index, kind = "", cost = 0,
-            estimate = heuristic(from_index)}}
-        local closed, selected, selected_rank, selected_rope = {}
+        local position_keys = {}
+        local function node_key(index, x)
+            if not positioned then return index end
+            local keys = position_keys[index]
+            if not keys then keys = {}; position_keys[index] = keys end
+            if not keys[x] then keys[x] = {} end
+            return keys[x]
+        end
+        local first = node_key(from_index, start_x)
+        local distances = {[first] = 0}
+        local open = {{index=from_index, key=first, x=positioned and start_x or nil,
+            from=from_index, to=from_index, kind="", cost=0, estimate=heuristic(from_index, start_x)}}
+        local closed, selected, selected_rank, selected_cost, selected_rope = {}
         while #open > 0 do
             table.sort(open, entry_before)
             local current = table.remove(open, 1)
-            if not closed[current.index] and current.cost == distances[current.index] then
+            if positioned and selected_rank == (best_rank or 1) and current.estimate >= selected_cost then break end
+            if not closed[current.key] and current.cost == distances[current.key] then
                 local rope = rope_target_by_node and rope_target_by_node[current.index]
                 local rank = target_platforms and target_platforms[current.index]
-                if current.index == to_index or rope or (rank and rank == best_rank) then
-                    selected, selected_rope = current.index, rope
+                local preferred = current.index == to_index and (not positioned or not target_platforms)
+                    or rope or (rank and rank == best_rank)
+                if preferred and not positioned then
+                    selected, selected_rope = current, rope
                     break
-                elseif rank and (not selected_rank or rank < selected_rank) then
-                    selected, selected_rank = current.index, rank
+                elseif preferred or rank then
+                    local cost = current.cost
+                    if positioned then cost = cost + math.abs(current.x - goal_x[current.index]) / effective_speed end
+                    rank = rank or 1
+                    if not selected_rank or rank < selected_rank or rank == selected_rank and cost < selected_cost then
+                        selected, selected_rank, selected_cost = current, rank, cost
+                    end
                 end
-                closed[current.index] = true
+                closed[current.key] = true
                 for _, edge in ipairs(adjacency[current.index] or {}) do
                     local descending_rope = (edge.kind == "rope" or edge.kind == "rope_climb"
                         or edge.kind == "rope_grab" or edge.kind == "rope_leave" or edge.kind == "rope_hop")
                         and edge.rise and edge.rise > 0
                     local kind_key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
                     local raw_kind_key = tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind
-                    if not closed[edge.to] and not blocked[kind_key] and not blocked[raw_kind_key]
+                    local key = node_key(edge.to, edge.destination)
+                    if not closed[key] and not blocked[kind_key] and not blocked[raw_kind_key]
                         and not (avoid_descending_rope and descending_rope) then
-                        local distance = current.cost + edge.cost
-                        if distances[edge.to] == nil or distance < distances[edge.to] then
-                            distances[edge.to] = distance
-                            previous[edge.to] = {from = current.index, edge = edge}
+                        local action = motion[edge]
+                        local cost = action and action.cost + math.abs(current.x - action.align_x) / effective_speed
+                            or edge.cost
+                        local distance = current.cost + cost
+                        if distances[key] == nil or distance < distances[key] then
+                            distances[key] = distance
                             open[#open + 1] = {
-                                index = edge.to,
-                                from = edge.from,
-                                to = edge.to,
-                                kind = edge.kind,
-                                cost = distance,
-                                estimate = distance + heuristic(edge.to),
+                                index=edge.to, key=key, x=positioned and edge.destination or nil,
+                                from=edge.from, to=edge.to, kind=edge.kind, cost=distance,
+                                estimate=distance + heuristic(edge.to, edge.destination),
+                                parent=current, edge=edge,
                             }
                         end
                     end
@@ -1130,14 +1178,13 @@ function M.plan(graph, from_index, to_index, options)
             end
         end
         if not selected then return nil end
-        local path, index = {}, selected
-        while index ~= from_index do
-            local parent = previous[index]
-            table.insert(path, 1, parent.edge)
-            index = parent.from
+        local path, current = {}, selected
+        while current.edge do
+            table.insert(path, 1, current.edge)
+            current = current.parent
         end
         for _, edge in ipairs(path) do edge.cost = nil end
-        return path, selected, selected_rope
+        return path, selected.index, selected_rope
     end
     local path, selected, selected_rope
     if prefer_fall then path, selected, selected_rope = search(true) end

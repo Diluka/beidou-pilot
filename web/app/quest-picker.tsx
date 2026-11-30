@@ -5,12 +5,14 @@ import { filterQuests, type CharacterIdentity, type QuestChoices } from "@/lib/q
 
 type QuestQuery = { state: "idle" | "loading" } | { state: "error"; message: string } | { state: "ready"; choices: QuestChoices };
 
-export default function QuestPicker({ endpoint, identity, disabled, run }: {
+export default function QuestPicker({ endpoint, identity, disabled, run, runExact }: {
   endpoint: string;
   identity: CharacterIdentity;
   disabled: boolean;
   run: (questId: number) => void;
+  runExact: (selector: string) => void;
 }) {
+  const [selector, setSelector] = useState("");
   const [query, setQuery] = useState<QuestQuery>({ state: "idle" });
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState("");
@@ -36,6 +38,14 @@ export default function QuestPicker({ endpoint, identity, disabled, run }: {
 
   return (
     <div className="quest-picker">
+      <form className="ref-row" onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled && selector.trim()) runExact(selector.trim());
+      }}>
+        <input aria-label="指定任务" placeholder="输入精确任务名称或 ID" value={selector} maxLength={64}
+          disabled={disabled} onChange={(event) => setSelector(event.target.value)} />
+        <button className="primary" disabled={disabled || !selector.trim()}>执行任务</button>
+      </form>
       <button className="quest-query" onClick={() => void load()} disabled={disabled || query.state === "loading"}>
         {query.state === "idle" ? "读取任务" : "刷新任务"}
       </button>

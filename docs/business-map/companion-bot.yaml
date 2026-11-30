@@ -183,7 +183,7 @@ flows:
     scenario: companion-bot.travel
     startsAt: check
     steps:
-      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，不规划或归因当前边；已发门仍只读等待明确结果。}
+      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，已发门继续只读确认。有已验证的同图快传可考虑时，从角色实际站位累计接近各动作与最终出口需要的步行，不因门可用便强制使用。}
       - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 跳错平台时先放键，再按实际落点有限重算。, concept: companion-bot.travel-jump-recovery}
       - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}

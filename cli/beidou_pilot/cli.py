@@ -148,10 +148,13 @@ def parser() -> Parser:
     command("stop", "显式释放当前客户端遗留控制")
     q = command("quick", "网页快捷操作", allow_abbrev=False)
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
-    for name in ("quests", "quest", "supply", "revive"):
+    for name in ("quests", "quest", "supply", "revive", "idle", "move"):
         action = actions.add_parser(name, parents=[common], allow_abbrev=False)
         if name == "quest":
-            action.add_argument("quest_id", type=int)
+            action.add_argument("quest_id")
+        if name == "move":
+            action.add_argument("move_kind", choices=["map", "npc", "point"])
+            action.add_argument("target")
         action.add_argument("--instance-id", required=True)
         action.add_argument("--character-id", type=int, required=True)
     command("revive", "提交一次正常复活请求并核对同角色恢复；存活时跳过")
@@ -437,6 +440,14 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .quick_revive import quick_revive
 
         return quick_revive(backend, args.instance_id, args.character_id)
+    if cmd == "quick" and args.quick_action == "idle":
+        from .quick_move import quick_idle
+
+        return quick_idle(backend, args.instance_id, args.character_id)
+    if cmd == "quick" and args.quick_action == "move":
+        from .quick_move import quick_move
+
+        return quick_move(backend, args.instance_id, args.character_id, args.move_kind, args.target)
     if cmd in {"login", "character"}:
         from .first_character import execute
 

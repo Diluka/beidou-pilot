@@ -1067,6 +1067,37 @@ assert(status=="failed" and reason=="dialog_open" and #commands==3,
     "a confirmed leg must not start the next leg through a dialog")
 ctx.game.dialog = nil
 
+do
+    local edge = {kind="portal",from=1,to=2,shortcut_id="verified",name="source",target_name="landing"}
+    local shortcut_travel = {legs={{map=1,portal="out",x=100,y=0}},goal=2,
+        graph={shortcuts={edge}},mover={},generation=1}
+    world = {ready=true,map_id=1,scene_generation=1,character={x=23,y=0,on_ground=true}}
+    terrain.portal_stands = function() return {{index=2,x=89}} end
+    terrain.platform_at = function() return 1 end
+    terrain.plan = function(_, from, target, options)
+        assert(from==1 and target==2 and options.start_x==23 and options.goal_x[2]==89,
+            "travel must use the observed position and valid exit stand, not the portal center")
+        return {edge}
+    end
+    move.set_path = function(mover, edges) mover.edges, mover.index = edges, 1; return true end
+    move.step = function(mover)
+        if world.character.x ~= 82 then return "running" end
+        mover.index = 2
+        return "done"
+    end
+    local before_events = #captured_events
+    status,reason,event = travel.step(shortcut_travel,ctx,world)
+    assert(status=="running" and event.kind=="plan" and #captured_events==before_events)
+    travel.step(shortcut_travel,ctx,world)
+    assert(#captured_events==before_events, "planned or pending shortcuts must not count as traversed")
+    world.character.x = 82
+    travel.step(shortcut_travel,ctx,world)
+    local landed = captured_events[#captured_events]
+    assert(#captured_events==before_events+1 and landed.kind=="travel/shortcut_confirmed"
+        and landed.data.shortcut_id=="verified" and landed.data.generation==1 and landed.data.x==82,
+        "only a completed shortcut edge publishes its observed same-map landing")
+end
+
 terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
