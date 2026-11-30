@@ -14,7 +14,7 @@ namespace {
 using BeiDouBridge::NativeKeyInput;
 using BeiDouBridge::NativeKeyUnion;
 using BeiDouBridge::NativeTickInput;
-constexpr unsigned Left = 37, Right = 39, Attack = 17;
+constexpr unsigned Left = 37, Up = 38, Right = 39, Down = 40, Attack = 17;
 constexpr std::uint32_t User = 7;
 
 void Check(bool condition, const char* message) {
@@ -309,7 +309,8 @@ public:
 
     bool SetHeldKeys(const std::vector<std::string>& names, std::string&) override {
         NativeKeyInput::Mask held{};
-        for (const auto& name : names) held[name == "left" ? Left : Right] = true;
+        for (const auto& name : names)
+            held[name == "left" ? Left : name == "right" ? Right : name == "up" ? Up : Down] = true;
         input.movement.Request(held, 0, User, frame);
         input.MovementChanged(User);
         return true;
@@ -471,6 +472,81 @@ void ActionOwnerCancellation() {
 }
 
 void HeldIntentUpdates() {
+    for (bool existingOwner : {false, true}) {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        const auto* source = existingOwner
+            ? "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==2 then c.game.player.move('right') end end"
+            : "-- @tick.gear 4\nfunction main(c) if not c.state.sent then c.game.player.move('right'); c.state.sent=true end end";
+        Check(runtime.Start("new-owner", source, 1000, error), error.c_str());
+        if (existingOwner) {
+            Check(runtime.Start("old-owner", "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==1 then c.game.player.move('left') elseif c.state.n==2 then c.game.player.move(nil,'x') end end", 1000, error), error.c_str());
+            axes.Advance(runtime);
+        } else {
+            Check(runtime.Start("non-owner", "-- @tick.gear 4\nfunction main(c) c.game.player.move(nil,'x') end", 1000, error), error.c_str());
+        }
+        axes.Advance(runtime);
+        Check(axes.input.movement.Held()[Right], "another session's clear lost a same-tick write");
+        runtime.CancelAll("cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+    }
+    {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        Check(runtime.Start("x-owner", R"lua(-- @tick.gear 4
+function main(c)
+    c.state.n=(c.state.n or 0)+1
+    if c.state.n==1 then assert(c.game.player.move('right'))
+    elseif c.state.n==3 then assert(c.game.player.move(nil)) end
+end
+)lua", 1000, error), error.c_str());
+        Check(runtime.Start("y-owner", R"lua(-- @tick.gear 4
+function main(c) if not c.state.sent then assert(c.game.player.move('up')); c.state.sent=true end end
+)lua", 1000, error), error.c_str());
+        axes.Advance(runtime);
+        auto status = runtime.CurrentStatus("x-owner");
+        auto player = Field(status, "player");
+        Check(Field(player, "moving_x").Text() == "right" && Field(player, "moving_y").Text() == "up"
+                  && Field(player, "moving").Type() == MapleControl::Value::Kind::Null,
+              "two axes must be held without inventing one direction");
+        Check(axes.input.movement.Held()[Right] && axes.input.movement.Held()[Up], "both native keys must be held");
+        axes.Advance(runtime);
+        axes.Advance(runtime);
+        status = runtime.CurrentStatus("y-owner");
+        player = Field(status, "player");
+        Check(Field(player, "moving_x").Type() == MapleControl::Value::Kind::Null
+                  && Field(player, "moving_y").Text() == "up" && Field(player, "moving").Text() == "up",
+              "clearing own axes must not clear another session's axis");
+        runtime.Cancel("y-owner", "cleanup");
+        runtime.Cancel("x-owner", "cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Right] && !axes.input.movement.Held()[Up]
+                  && Field(runtime.CurrentStatus("y-owner"), "control_released").Boolean(),
+              "axis cancellation must release keys and acknowledge owner");
+    }
+    {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        Check(runtime.Start("axis-clear", R"lua(-- @tick.gear 4
+function main(c)
+    c.state.n=(c.state.n or 0)+1
+    if c.state.n==1 then c.game.player.move('left'); c.game.player.move('down')
+    elseif c.state.n==2 then c.game.player.move(nil, 'x')
+    elseif c.state.n==3 then c.game.player.stop() end
+end
+)lua", 1000, error), error.c_str());
+        axes.Advance(runtime);
+        Check(axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down], "same tick must commit both axes");
+        axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down], "axis clear changed the other axis");
+        axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Down], "stop did not clear both axes");
+        runtime.CancelAll("cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+    }
     DeferredNativeAdapter native;
     MapleControl::TickRuntime runtime(native);
     std::string error;

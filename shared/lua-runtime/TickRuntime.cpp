@@ -358,9 +358,10 @@ struct TickRuntime::Impl {
     };
 
     struct Draft {
-        bool movementSet = false;
-        std::string movement;
-        Session* movementOwner = nullptr;
+        std::array<bool, 2> movementSet{};
+        std::array<std::string, 2> movement;
+        std::array<Session*, 2> movementOwner{};
+        bool forceMovementClear = false;
         bool actionSet = false;
         Action action;
         Session* actionOwner = nullptr;
@@ -380,11 +381,11 @@ struct TickRuntime::Impl {
     Value scene;
     bool scenePending = true;
     Session* current = nullptr;
-    Session* movementOwner = nullptr;
+    std::array<Session*, 2> movementOwner{};
     Session* actionOwner = nullptr;
     std::string inputError;
     std::vector<std::pair<std::string, std::string>> cancellations;
-    std::string movement;
+    std::array<std::string, 2> movement;
     std::vector<std::string> held;
     Action input;
     bool inputActive = false, updating = false;
@@ -572,20 +573,40 @@ struct TickRuntime::Impl {
 
     static int Move(lua_State* lua) {
         auto& session = Invocation(lua);
-        if (lua_gettop(lua) > 1) return luaL_error(lua, "move accepts one direction or nil");
-        const char* direction = "";
-        if (!lua_isnoneornil(lua, 1)) {
-            luaL_checktype(lua, 1, LUA_TSTRING);
-            direction = lua_tostring(lua, 1);
-            if (std::strlen(direction) != lua_rawlen(lua, 1)
-                || (std::strcmp(direction, "left") != 0 && std::strcmp(direction, "right") != 0
-                    && std::strcmp(direction, "up") != 0 && std::strcmp(direction, "down") != 0))
-                return luaL_error(lua, "undefined movement direction");
-        }
+        const auto count = lua_gettop(lua);
+        if (count > 2) return luaL_error(lua, "move accepts a direction or nil and optional axis");
         auto& target = session.runtime.draft;
-        target.movementSet = true;
-        target.movement = direction;
-        target.movementOwner = &session;
+        if (lua_isnoneornil(lua, 1)) {
+            int axis = -1;
+            if (count == 2) {
+                luaL_checktype(lua, 2, LUA_TSTRING);
+                const auto* name = lua_tostring(lua, 2);
+                if (lua_rawlen(lua, 2) != 1 || (name[0] != 'x' && name[0] != 'y'))
+                    return luaL_error(lua, "undefined movement axis");
+                axis = name[0] == 'x' ? 0 : 1;
+            }
+            for (int i = 0; i < 2; ++i) if (axis < 0 || axis == i) {
+                const auto* owner = target.movementSet[i]
+                                        ? (target.movement[i].empty() ? nullptr : target.movementOwner[i])
+                                        : session.runtime.movementOwner[i];
+                if (owner != &session) continue;
+                target.movementSet[i] = true;
+                target.movement[i].clear();
+                target.movementOwner[i] = &session;
+            }
+        } else {
+            if (count != 1) return luaL_error(lua, "axis is only valid with nil");
+            luaL_checktype(lua, 1, LUA_TSTRING);
+            const auto* direction = lua_tostring(lua, 1);
+            if (std::strlen(direction) != lua_rawlen(lua, 1)) return luaL_error(lua, "undefined movement direction");
+            int axis = -1;
+            if (std::strcmp(direction, "left") == 0 || std::strcmp(direction, "right") == 0) axis = 0;
+            if (std::strcmp(direction, "up") == 0 || std::strcmp(direction, "down") == 0) axis = 1;
+            if (axis < 0) return luaL_error(lua, "undefined movement direction");
+            target.movementSet[axis] = true;
+            target.movement[axis] = direction;
+            target.movementOwner[axis] = &session;
+        }
         return Reply(lua, true);
     }
 
@@ -698,9 +719,11 @@ struct TickRuntime::Impl {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 0) return luaL_error(lua, "stop accepts no arguments");
         auto& target = session.runtime.draft;
-        target.movementSet = target.actionSet = true;
-        target.movement.clear();
-        target.movementOwner = &session;
+        target.movementSet = {{true, true}};
+        target.movement = {};
+        target.movementOwner = {{&session, &session}};
+        target.forceMovementClear = true;
+        target.actionSet = true;
         target.action = {};
         target.actionOwner = nullptr;
         return Reply(lua, true);
@@ -720,7 +743,9 @@ struct TickRuntime::Impl {
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
         const bool nativeBusy = active != nullptr || idle == Fact::False;
         const Value busy = nativeBusy ? Value(true) : idle == Fact::True ? Value(false) : Value{};
-        Value value = Value::Object({{"moving", movement.empty() ? Value{} : Value(movement)},
+        Value value = Value::Object({{"moving", movement[0].empty() == movement[1].empty() ? Value{} : Value(movement[movement[0].empty() ? 1 : 0])},
+                                     {"moving_x", movement[0].empty() ? Value{} : Value(movement[0])},
+                                     {"moving_y", movement[1].empty() ? Value{} : Value(movement[1])},
                                      {"input_action", desired != nullptr ? Value(ActionName(*desired)) : Value{}},
                                      {"action", active != nullptr ? Value(ActionName(*active)) : Value{}},
                                      {"phase", nativeBusy           ? "running"
@@ -1217,7 +1242,7 @@ struct TickRuntime::Impl {
 
     std::vector<std::string> WantedKeys() const {
         std::vector<std::string> wanted;
-        if (!movement.empty()) wanted.push_back(movement);
+        for (const auto& axis : movement) if (!axis.empty()) wanted.push_back(axis);
         return wanted;
     }
 
@@ -1266,7 +1291,7 @@ struct TickRuntime::Impl {
             for (auto& session : sessions) session->actionFence = false;
         for (auto& session : sessions) {
             if (session->finalStatus.empty()) continue;
-            if (actionOwner == session.get() || movementOwner == session.get() || session->directionFence
+            if (actionOwner == session.get() || movementOwner[0] == session.get() || movementOwner[1] == session.get() || session->directionFence
                 || session->actionFence)
                 continue;
             session->status = session->finalStatus;
@@ -1281,10 +1306,12 @@ struct TickRuntime::Impl {
     }
 
     void Commit() {
-        if (draft.movementSet) {
-            if (movementOwner != nullptr && movement != draft.movement) movementOwner->directionFence = true;
-            movement = draft.movement;
-            movementOwner = movement.empty() ? nullptr : draft.movementOwner;
+        for (std::size_t i = 0; i < movement.size(); ++i) {
+            if (!draft.movementSet[i]) continue;
+            if (draft.movement[i].empty() && !draft.forceMovementClear && movementOwner[i] != draft.movementOwner[i]) continue;
+            if (movementOwner[i] != nullptr && movement[i] != draft.movement[i]) movementOwner[i]->directionFence = true;
+            movement[i] = draft.movement[i];
+            movementOwner[i] = movement[i].empty() ? nullptr : draft.movementOwner[i];
         }
         if (draft.actionSet) SetInput(draft.action, draft.actionOwner);
         SyncHeld();
@@ -1295,9 +1322,9 @@ struct TickRuntime::Impl {
         if (session.status != "running" || !session.finalStatus.empty()) return;
         session.reason = reason;
         session.finalStatus = status;
-        if (movementOwner == &session) {
-            movement.clear();
-            movementOwner = nullptr;
+        for (std::size_t i = 0; i < movement.size(); ++i) if (movementOwner[i] == &session) {
+            movement[i].clear();
+            movementOwner[i] = nullptr;
             session.directionFence = !held.empty() || !adapter.HeldKeysSettled();
         }
         if (actionOwner == &session) SetInput({}, nullptr);
@@ -1307,7 +1334,7 @@ struct TickRuntime::Impl {
 
     Value StatusValue(const Session& session) const {
         const bool owned =
-            actionOwner == &session || movementOwner == &session || session.directionFence || session.actionFence;
+            actionOwner == &session || movementOwner[0] == &session || movementOwner[1] == &session || session.directionFence || session.actionFence;
         auto logTail = Value::Array();
         for (const auto& line : session.logTail) logTail.Add(line);
         auto status =
@@ -1494,9 +1521,11 @@ void TickRuntime::Tick(bool sceneChanged) {
     if (transition) {
         // Never replay an old scene's intent after the host has independently
         // released its input. A stable subsequent main call must choose again.
-        if (runtime.movementOwner != nullptr) runtime.movementOwner->directionFence = true;
-        runtime.movement.clear();
-        runtime.movementOwner = nullptr;
+        for (std::size_t i = 0; i < runtime.movement.size(); ++i) {
+            if (runtime.movementOwner[i] != nullptr) runtime.movementOwner[i]->directionFence = true;
+            runtime.movement[i].clear();
+            runtime.movementOwner[i] = nullptr;
+        }
         runtime.SetInput({}, nullptr);
         std::string error;
         if (runtime.adapter.SetHeldKeys({}, error))
