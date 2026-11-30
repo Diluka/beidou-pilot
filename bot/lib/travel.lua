@@ -436,6 +436,7 @@ function M.step(s, context, world)
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, rope_grab=failed_rope_grab,
+                    grab_rope=interrupted_grab and edge.rope_index or nil,
                     x=c.x, y=c.y, stable_since=now, phase=(interrupted or s.rope_portal) and "wait" or "observe"}
                 io_module.event(context, "travel/edge_failed",
                     edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
@@ -491,6 +492,28 @@ function M.step(s, context, world)
         elseif now - s.edge_retry_wait >= (recovery.rope_grab and 3 or 10) then
             p.stop(); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
             return fail(recovery.rope_grab and "rope_replan_not_grounded" or "airborne_unrecoverable")
+        elseif recovery.phase == "wait" and recovery.grab_rope and not s.rope_portal and c.on_rope == true then
+            -- A grab may attach before the mover observes it. Do not equate
+            -- that attachment with a landing or retry the old grab. Only Down
+            -- on the uniquely verified rope, within the original wait budget.
+            local matched
+            for _, rope in ipairs(s.graph.ropes or {}) do
+                if math.abs(c.x-rope.x)<=6 and c.y>=math.min(rope.y1,rope.y2)-5
+                    and c.y<=math.max(rope.y1,rope.y2)+5 then
+                    if matched then matched=nil; break end
+                    matched=rope
+                end
+            end
+            if not matched or matched.index~=recovery.grab_rope then
+                p.stop()
+            else
+                if not recovery.on_rope then
+                    recovery.on_rope,recovery.rope_index=true,matched.index
+                    report("descend_confirmed_grab",matched.index)
+                end
+                if not p.move("down") then return fail("airborne_recovery_input_failed") end
+            end
+            return "running"
         elseif recovery.phase == "observe" then
             p.stop()
             if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
