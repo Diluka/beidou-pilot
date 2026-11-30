@@ -79,10 +79,6 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         data.mkdir()
         gui = self.directory / 'gui'
         gui.mkdir()
-        bridge = self.directory / 'bridge'
-        bridge.mkdir()
-        (bridge / 'manifest.json').write_text('{}')
-        (bridge / 'ijl15.dll').write_bytes(b'bridge fixture')
         (self.config / 'resources.json').write_text(json.dumps({'game_data': str(data), 'gui_client': str(gui)}))
         account = {'username': 'fixture-secret-user', 'password': 'fixture-secret-password', 'world': 1, 'channel': 2}
         if cid:
@@ -91,7 +87,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         path.write_text(json.dumps(account))
         path.chmod(0o600)
         (self.workbench / 'workbench.json').write_text(json.dumps({
-            'ref': self.revision, 'timeout': 37, 'bridge_artifact': str(bridge)}))
+            'ref': self.revision, 'timeout': 37, 'bridge_artifact': str(self.default_bridge)}))
         image_id = 'sha256:' + '1' * 64
         project = 'fixture-' + env
         (self.config / (env + '.server.json')).write_text(json.dumps({'project': project, 'service': 'beidou-server-all'}))
@@ -151,6 +147,26 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertEqual('42', state['client']['Config']['Labels']['beidou.character.id'])
         execution = next(c for c in state['calls'] if c[0] == 'exec')
         self.assertIn('open', execution)
+
+    def test_rebuild_keeps_running_instance_when_target_bridge_ci_fails(self):
+        self.prepare(cid=True)
+        opened = self.invoke('open')
+        self.assertEqual(0, opened.returncode, opened.stderr + opened.stdout)
+        record = self.workbench / 'runtime/default/host.json'
+        original = record.read_bytes()
+        calls_before = len(json.loads(self.state_path.read_text())['calls'])
+        (self.workbench / 'workbench.json').write_text('{}')
+        self.git('commit', '--allow-empty', '-m', 'target with no local image')
+        self.github([[{'databaseId': 456, 'status': 'completed', 'conclusion': 'failure',
+                       'url': 'https://github.com/example/repo/actions/runs/456'}]])
+
+        failed = self.invoke('rebuild', '--ref', 'main')
+        self.assertEqual(2, failed.returncode, failed.stderr + failed.stdout)
+        self.assertEqual('bridge_ci_failed', json.loads(failed.stdout)['error']['code'])
+        self.assertEqual(original, record.read_bytes())
+        state = json.loads(self.state_path.read_text())
+        self.assertTrue(state['client']['State']['Running'])
+        self.assertFalse(any(call[0] in ('stop', 'rm', 'compose') for call in state['calls'][calls_before:]))
 
     def test_reuse_image_restarts_current_and_reopens_last_image_without_resolving_ref(self):
         self.prepare(cid=True)

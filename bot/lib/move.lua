@@ -14,7 +14,7 @@ local function reset_edge_diagnostics(mover)
     mover.runup_window_before,mover.runup_window_after,mover.runup_window_after_effective=nil,nil,nil
     mover.runup_contract_source, mover.runup_available_distance = nil, nil
     mover.runup_model_speed, mover.runup_model_jump_height = nil, nil
-    mover.rope_grab_start_phase, mover.rope_retry_platform = nil, nil
+    mover.rope_grab_start_phase, mover.rope_retry_platform, mover.rope_ground_up_attempted = nil, nil, nil
     mover.launch_x, mover.launch_y, mover.launch_speed, mover.launch_source = nil, nil, nil, nil
     mover.launch_velocity_x, mover.launch_velocity_y = nil, nil
     mover.jump_previous_hp, mover.jump_hp_loss = nil, nil
@@ -597,7 +597,8 @@ local function step(mover, ctx, world)
             if edge.kind == "rope_grab" then
                 local source = mover.graph.platforms and mover.graph.platforms[edge.from]
                 if source and character.on_ground then
-                    local actual = terrain.platform_at(mover.graph, character.x, character.y, 20)
+                    local actual, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+                    if not unique_projection(match) then actual = nil end
                     local launch_supported = false
                     for i = 1, #(source.segments or {}), 4 do
                         if edge.x >= source.segments[i] and edge.x <= source.segments[i+1] then
@@ -698,11 +699,11 @@ local function step(mover, ctx, world)
             and (mover.phase == "ground" or mover.phase == "align" or directional_phase(mover.phase))
             and mover.graph.platforms and mover.graph.platforms[edge.from] then
             local actual, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+            if not unique_projection(match) then actual = nil end
             local transient_supported = (mover.phase == "ground" or mover.phase == "align"
-                or mover.phase == "directional_approach") and character.on_ground == false
-                and actual == edge.from and unique_projection(match)
+                or mover.phase == "directional_approach") and character.on_ground == false and actual == edge.from
             if not transient_supported and (character.on_ground ~= true or actual ~= edge.from) then
-                mover.rope_retry_platform, failure = actual, "rope_source_mismatch"
+                mover.rope_retry_platform, failure = character.on_ground == true and actual or nil, "rope_source_mismatch"
             end
         end
         if not failure and now - mover.edge_started >= mover.edge_timeout then
@@ -743,7 +744,10 @@ local function step(mover, ctx, world)
                         if not p.move(nil, "x") then failure = "unsupported_edge" end
                         mover.ground_up_started = true
                     end
-                    if not failure and not p.move("up") then failure = "unsupported_edge" end
+                    if not failure then
+                        if p.move("up") then mover.rope_ground_up_attempted = true
+                        else failure = "unsupported_edge" end
+                    end
                 end
             end
         elseif not failure and directional_phase(mover.phase) then
@@ -1437,6 +1441,8 @@ function M.step(mover, ctx, world)
             landing_x = character and character.x, landing_y = character and character.y,
             phase = mover.phase, attempts = (mover.retries or 0) + 1,
             actual_platform = mover.rope_retry_platform,
+            grab_attempted = type(edge) == "table" and edge.kind == "rope_grab"
+                and (mover.launch_source ~= nil or mover.rope_ground_up_attempted == true),
             grab_start_phase = mover.rope_grab_start_phase, grab_y = type(edge) == "table" and edge.grab_y or nil,
             runup_target = mover.runup_target, runup_speed = mover.runup_observed_speed,
             runup_min_speed = mover.runup_min_speed,
