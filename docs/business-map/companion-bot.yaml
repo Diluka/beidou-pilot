@@ -146,10 +146,10 @@ flows:
     scenario: companion-bot.travel
     startsAt: check
     steps:
-      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 复用普通移动规划；已确认落到其他平台时，从该落点重新判断。}
+      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先处理已观测换图；对话开启且无待确认门时放键并失败，不规划或归因当前边；已发门仍只读等待明确结果。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
       - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入。}
-      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门。}
+      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。}
       - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
       - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
     transitions:
