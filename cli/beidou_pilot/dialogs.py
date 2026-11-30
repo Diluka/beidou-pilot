@@ -243,12 +243,18 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                             isinstance(focused.get("address"), str) and focused.get("address") == window.get("address")
                         )
                     )
+                    handler_address_matches = False
+                    window_address = window.get("address")
+                    handler_address = handler.get("address")
+                    if isinstance(window_address, str) and isinstance(handler_address, str):
+                        try:
+                            handler_address_matches = int(handler_address, 16) == int(window_address, 16) + 4
+                        except ValueError:
+                            handler_address_matches = False
                     handler_matches = (
-                        handler_ref == window_ref
-                        if isinstance(handler_ref, str)
-                        else (
-                            isinstance(handler.get("address"), str) and handler.get("address") == window.get("address")
-                        )
+                        (handler_ref is None or handler_ref == window_ref)
+                        and handler.get("vtables") == ["0xafd078"]
+                        and handler_address_matches
                     )
                     if focus_matches and handler_matches:
                         candidates.append(window)

@@ -83,6 +83,12 @@ class DialogTalkContract(unittest.TestCase):
             ],
         }
 
+    def _duyi_handler(self, window: dict[str, object], offset: int = 4) -> dict[str, object]:
+        return {
+            "address": hex(int(str(window["address"]), 16) + offset),
+            "vtables": ["0xafd078"],
+        }
+
     def _talk(self, backend: FakeBackend, *, error: ClientError | None = None) -> tuple[dict[str, object], object]:
         with (
             patch.object(dialogs, "collect", return_value=self.snapshot),
@@ -134,10 +140,11 @@ class DialogTalkContract(unittest.TestCase):
         old = {"address": "0x1000", "instance_ref": "0x1000:0x10:0x20", "buttons": [{"control_id": 1}]}
         window = self._duyi_window()
         focus = {"address": window["address"], "instance_ref": window["instance_ref"]}
+        handler = self._duyi_handler(window)
         backend = FakeBackend(
             {"dialog_open": False},
             baseline_ui={"windows": [old], "dialog": {"focused_window": old, "keyboard_handler": old}},
-            current_ui={"windows": [old, window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
+            current_ui={"windows": [old, window], "dialog": {"focused_window": focus, "keyboard_handler": handler}},
         )
         with (
             patch.object(dialogs, "collect", return_value={"npcs": [duyi], "dialog": {"open": False}}),
@@ -163,6 +170,10 @@ class DialogTalkContract(unittest.TestCase):
             "wrong_vtables",
             "wrong_size",
             "missing_control",
+            "handler_plus_eight",
+            "wrong_handler_vtable",
+            "invalid_handler_address",
+            "handler_instance_mismatch",
             "unrelated_modal",
             "transport_unknown",
         )
@@ -170,7 +181,7 @@ class DialogTalkContract(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 window = {**base_window, "buttons": list(base_window["buttons"])}
                 focus: dict[str, object] | None = {"address": window["address"], "instance_ref": window["instance_ref"]}
-                handler: dict[str, object] | None = focus
+                handler: dict[str, object] | None = self._duyi_handler(window)
                 baseline_windows = [old]
                 current_windows = [old, window]
                 error = None
@@ -188,6 +199,14 @@ class DialogTalkContract(unittest.TestCase):
                     window["height"] = 540
                 elif scenario == "missing_control":
                     window["buttons"] = [button for button in window["buttons"] if button["control_id"] != 2032]
+                elif scenario == "handler_plus_eight":
+                    handler = self._duyi_handler(window, 8)
+                elif scenario == "wrong_handler_vtable":
+                    handler["vtables"] = ["0xafd074"]
+                elif scenario == "invalid_handler_address":
+                    handler["address"] = "not-an-address"
+                elif scenario == "handler_instance_mismatch":
+                    handler["instance_ref"] = "other-window"
                 elif scenario == "unrelated_modal":
                     modal = {
                         **window,
@@ -197,7 +216,7 @@ class DialogTalkContract(unittest.TestCase):
                     }
                     current_windows.append(modal)
                     focus = modal
-                    handler = modal
+                    handler = self._duyi_handler(modal)
                 else:
                     error = ClientError("npc_talk_not_confirmed", "unknown", self._native_request())
                 backend = FakeBackend(
@@ -233,7 +252,10 @@ class DialogTalkContract(unittest.TestCase):
         backend = FakeBackend(
             {"dialog_open": False},
             baseline_ui={"windows": [], "dialog": {"focused_window": None, "keyboard_handler": None}},
-            current_ui={"windows": [window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
+            current_ui={
+                "windows": [window],
+                "dialog": {"focused_window": focus, "keyboard_handler": self._duyi_handler(window)},
+            },
         )
         with (
             patch.object(dialogs, "collect", return_value=self.snapshot),
@@ -257,7 +279,10 @@ class DialogTalkContract(unittest.TestCase):
                 backend = FakeBackend(
                     {"dialog_open": False},
                     baseline_ui={"windows": [], "dialog": {"focused_window": None, "keyboard_handler": None}},
-                    current_ui={"windows": [window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
+                    current_ui={
+                        "windows": [window],
+                        "dialog": {"focused_window": focus, "keyboard_handler": self._duyi_handler(window)},
+                    },
                 )
                 changed = self._bridge_state()
                 changed[field] = {"id": 5} if field == "character" else "changed"
@@ -280,7 +305,10 @@ class DialogTalkContract(unittest.TestCase):
                 backend = FakeBackend(
                     {"dialog_open": False},
                     baseline_ui={"windows": [], "dialog": {"focused_window": None, "keyboard_handler": None}},
-                    current_ui={"windows": [window], "dialog": {"focused_window": focus, "keyboard_handler": focus}},
+                    current_ui={
+                        "windows": [window],
+                        "dialog": {"focused_window": focus, "keyboard_handler": self._duyi_handler(window)},
+                    },
                 )
                 original_read = backend.read
                 read_counts: dict[str, int] = {}
