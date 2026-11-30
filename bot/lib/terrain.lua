@@ -271,6 +271,92 @@ local function vertical_launch(platforms, from, to, probe, max_rise, apex)
     end
 end
 
+local function support_corridor(platform, x)
+    local left, right
+    for index = 1, #(platform.segments or {}), 4 do
+        local a, b = platform.segments[index], platform.segments[index + 1]
+        if finite_number(a) and finite_number(b) and a <= x and x <= b then
+            left, right = a, b
+            break
+        end
+    end
+    if not left then return nil end
+    local changed = true
+    while changed do
+        changed = false
+        for index = 1, #platform.segments, 4 do
+            local a, b = platform.segments[index], platform.segments[index + 1]
+            if finite_number(a) and finite_number(b) and a <= right and b >= left then
+                local expanded_left, expanded_right = math.min(left, a), math.max(right, b)
+                if expanded_left ~= left or expanded_right ~= right then
+                    left, right, changed = expanded_left, expanded_right, true
+                end
+            end
+        end
+    end
+    return left, right
+end
+
+local function directional_launch(source, target, from, to, x, destination, rise, walls, speed, max_jump_height, mode)
+    if not finite_number(x) or not finite_number(destination) or x == destination then return nil end
+    local sign = destination > x and 1 or -1
+    local launch_x = x
+    local left, right = support_corridor(source, launch_x)
+    local source_y=height_range(source,x,x,true)
+    local target_y=target and height_range(target,destination,destination,true) or nil
+    local contract = {
+        mode=mode,
+        source={platform=from,x=x,y=source_y,left=source.left,right=source.right},
+        target={platform=target and to or nil,node=to,x=destination,y=target_y,
+            left=target and target.left or nil,right=target and target.right or nil},
+        sign=sign,
+        direction=sign > 0 and "right" or "left",
+        model_speed=speed,
+        model_jump_height=max_jump_height,
+    }
+    if not left then contract.unavailable="launch_unsupported"; return contract end
+
+    if mode == "jumpup" and target and rise >= 40 then
+        local adjacent = sign > 0 and math.abs(target.left - source.right) <= 2
+            or sign < 0 and math.abs(target.right - source.left) <= 2
+        if adjacent then
+            if not finite_number(speed) or speed <= 0 or not finite_number(max_jump_height)
+                or max_jump_height <= rise then
+                contract.unavailable = "launch_model_unavailable"
+                return contract
+            end
+            local source_y = height_range(source, x, x)
+            local boundary = sign > 0 and target.left or target.right
+            for index = 1, #walls, 3 do
+                local wall_x, top, bottom = walls[index], walls[index + 1], walls[index + 2]
+                if (wall_x-x)*sign >= 0 and (wall_x-boundary)*sign <= 0
+                    and source_y and top <= source_y and bottom >= source_y-rise then
+                    boundary = wall_x
+                end
+            end
+            local ascent = 0.2775 * (1 - math.sqrt(1 - rise / max_jump_height))
+            contract.wall_x = boundary
+            contract.lead = speed * (ascent + 0.06)
+            launch_x = boundary - sign * contract.lead
+            left, right = support_corridor(source, launch_x)
+            if not left then contract.unavailable="insufficient_launch_space"; return contract end
+        end
+    end
+
+    local safe_left, safe_right = left + 8, right - 8
+    if safe_left > safe_right then contract.unavailable="insufficient_space"; return contract end
+    launch_x = math.max(safe_left, math.min(safe_right, launch_x))
+    local available = sign > 0 and launch_x - safe_left or safe_right - launch_x
+    contract.launch_x, contract.corridor_left, contract.corridor_right = launch_x, left, right
+    contract.available_distance = available
+    if available < 12 then contract.unavailable="insufficient_space"; return contract end
+    contract.runup_distance = math.min(100, available)
+    contract.start_x = launch_x - sign * contract.runup_distance
+    contract.min_speed = finite_number(speed) and speed > 0 and 0.8 * speed or 40
+    contract.window_before, contract.window_after = 8, 4
+    return contract
+end
+
 local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise)
     local rightward = source.right < target.left
     local leftward = target.right < source.left
@@ -375,7 +461,7 @@ function M.plan(graph, from_index, to_index, options)
     end
     if target_platforms and target_platforms[from_index] then return {}, "same_platform", from_index end
     if from_index == to_index then return {}, "same_platform" end
-    local speed = finite_number(options.speed) and options.speed or 100
+    local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
     local blocked = type(options.blocked) == "table" and options.blocked or {}
@@ -389,6 +475,7 @@ function M.plan(graph, from_index, to_index, options)
     end
     local effective_speed = math.max(1, speed)
     local model = graph.model
+    local walls = type(graph.walls) == "table" and graph.walls or {}
     local platform_x = {}
     for index, platform in ipairs(platforms) do
         platform_x[index] = (platform.left + platform.right) / 2
@@ -492,6 +579,10 @@ function M.plan(graph, from_index, to_index, options)
                         cost = cost,
                         provenance = provenance,
                     }
+                    if planned_kind == "jumpup" and x ~= destination then
+                        edge.directional_launch = directional_launch(platforms[from], platforms[to], from, to, x,
+                            destination, rise, walls, speed, math.min(model.jump_rise,max_jump_height), "jumpup")
+                    end
                     if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge
@@ -540,7 +631,6 @@ function M.plan(graph, from_index, to_index, options)
     end
 
     -- Derive horizontal jumps from supported platform strips; reject ceilings and walls.
-    local walls = type(graph.walls) == "table" and graph.walls or {}
     for from, source in ipairs(platforms) do
         for to, target in ipairs(platforms) do
             if from ~= to and not edge_blocked(from, to) then
@@ -550,6 +640,8 @@ function M.plan(graph, from_index, to_index, options)
                     local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
                         rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
                         provenance="derived_horizontal"}
+                    edge.directional_launch = directional_launch(source, target, from, to, x, destination, rise,
+                        walls, speed, math.min(model.jump_rise,max_jump_height), "horizontal_jump")
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge
                     edges[#edges + 1] = edge
@@ -670,10 +762,14 @@ function M.plan(graph, from_index, to_index, options)
     for from, source in ipairs(platforms) do
         for _, rope in ipairs(ropes) do
             local launch_x = math.max(source.left, math.min(source.right, rope.x))
-            local launch_y = height_range(source, launch_x, launch_x, true)
-            local horizontal = math.abs(rope.x - launch_x)
-            if launch_y and horizontal <= 70 then
-                local span_left, span_right = math.min(launch_x, rope.x), math.max(launch_x, rope.x)
+            local directional = math.abs(rope.x-launch_x) > 6 and directional_launch(source, nil, from, nil,
+                launch_x, rope.x, 0, walls, speed, math.min(model.jump_rise,max_jump_height), "rope_grab") or nil
+            local corridor_launch_x = directional and directional.launch_x or launch_x
+            local launch_y = height_range(source, corridor_launch_x, corridor_launch_x, true)
+            local horizontal = math.abs(rope.x - corridor_launch_x)
+            local horizontal_limit = 70 + math.abs(corridor_launch_x-launch_x)
+            if launch_y and horizontal <= horizontal_limit then
+                local span_left, span_right = math.min(corridor_launch_x, rope.x), math.max(corridor_launch_x, rope.x)
                 local apex_y = launch_y - model.jump_rise
                 local overhangs = {}
                 for index, platform in ipairs(platforms) do
@@ -709,9 +805,18 @@ function M.plan(graph, from_index, to_index, options)
                         end
                         if clear then
                             local rise = grab_y - launch_y
+                            local edge_launch
+                            if directional then
+                                edge_launch = {}
+                                for key,value in pairs(directional) do edge_launch[key]=value end
+                                edge_launch.source={}
+                                for key,value in pairs(directional.source) do edge_launch.source[key]=value end
+                                edge_launch.target={platform=nil,node=entry.node,x=rope.x,y=grab_y}
+                            end
                             add_edge({kind="rope_grab", from=from, to=entry.node, x=launch_x,
                                 destination=rope.x, rise=rise, rope_index=rope.index, grab_y=grab_y,
-                                cost=0.3 + horizontal / 125 + math.abs(rise) / 200})
+                                directional_launch=edge_launch,
+                                cost=0.3 + horizontal / effective_speed + math.abs(rise) / 200})
                         end
                     end
                 end

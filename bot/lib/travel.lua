@@ -89,6 +89,10 @@ function M.step(s, context, world)
             data.target_left, data.target_right = edge.target_left, edge.target_right
             data.launch_x, data.launch_y, data.launch_speed = edge.launch_x, edge.launch_y, edge.launch_speed
             data.launch_source, data.launch_min_speed = edge.launch_source, edge.launch_min_speed
+            data.launch_direction, data.launch_contract_source = edge.launch_direction, edge.launch_contract_source
+            data.launch_model_speed, data.launch_model_jump_height = edge.launch_model_speed, edge.launch_model_jump_height
+            data.runup_target, data.runup_launch_x = edge.runup_target, edge.runup_launch_x
+            data.runup_distance, data.runup_available_distance = edge.runup_distance, edge.runup_available_distance
             data.launch_velocity_x, data.launch_velocity_y = edge.launch_velocity_x, edge.launch_velocity_y
             data.landing_x, data.landing_y, data.landing_platform = edge.landing_x, edge.landing_y,
                 edge.landing_platform
@@ -197,6 +201,13 @@ function M.step(s, context, world)
                     phase="edge_complete",reason=reason,
                     launch_x=s.mover.launch_x,launch_y=s.mover.launch_y,launch_speed=s.mover.launch_speed,
                     launch_source=s.mover.launch_source,launch_min_speed=s.mover.runup_min_speed,
+                    launch_direction=s.mover.runup_direction,launch_contract_source=s.mover.runup_contract_source,
+                    launch_model_speed=s.mover.runup_model_speed,
+                    launch_model_jump_height=s.mover.runup_model_jump_height,
+                    runup_target=s.mover.runup_target,runup_launch_x=s.mover.runup_launch_x,
+                    runup_distance=s.mover.runup_target and s.mover.runup_launch_x
+                        and math.abs(s.mover.runup_launch_x-s.mover.runup_target) or nil,
+                    runup_available_distance=s.mover.runup_available_distance,
                     launch_velocity_x=s.mover.launch_velocity_x,
                     launch_velocity_y=s.mover.launch_velocity_y,
                     landing_x=c.x,landing_y=c.y,landing_platform=actual,

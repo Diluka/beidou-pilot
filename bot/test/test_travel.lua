@@ -456,12 +456,19 @@ status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="plan" and #state.mover.edges==1
     and state.mover.edges[1].kind=="horizontal_jump")
 status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and reason==nil)
+assert(status=="running" and reason==nil and state.mover.phase=="directional_approach")
+world.character.x=state.mover.runup_target;ctx.tick.time=30.1
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_settle")
+ctx.tick.time=30.2
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_runup")
+world.character.x=state.mover.runup_launch_x+8
+ctx.game.character.physics.velocity={x=-125,y=0};ctx.tick.time=30.3
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="flight")
 world.character={x=130,y=850,on_ground=false}
-ctx.game.character.physics.velocity={x=-100,y=-200};ctx.tick.time=30.1
+ctx.game.character.physics.velocity={x=-100,y=-200};ctx.tick.time=30.4
 assert(travel.step(state,ctx,world)=="running")
 world.character={x=85,y=1037,on_ground=true}
-ctx.game.character.physics.velocity={x=0,y=0};ctx.tick.time=30.5
+ctx.game.character.physics.velocity={x=0,y=0};ctx.tick.time=30.8
 status,reason,event=travel.step(state,ctx,world)
 local real_failure=captured_events[#captured_events]
 assert(status=="running" and event.kind=="edge/retry" and real_failure.kind=="travel/edge_failed")
@@ -469,8 +476,12 @@ assert(real_failure.data.edge_kind=="horizontal_jump"
     and real_failure.data.edge_provenance=="derived_horizontal"
     and real_failure.data.expected_platform==27 and real_failure.data.actual_platform==15
     and real_failure.data.source_left==174 and real_failure.data.target_right==113
-    and real_failure.data.launch_x==182 and real_failure.data.launch_y==893.61538461538
+    and real_failure.data.launch_x==190 and real_failure.data.launch_y==893.61538461538
     and real_failure.data.launch_source=="jump_command"
+    and real_failure.data.launch_direction=="left"
+    and real_failure.data.launch_contract_source=="planner"
+    and real_failure.data.runup_target==282 and real_failure.data.runup_launch_x==182
+    and real_failure.data.runup_distance==100 and real_failure.data.runup_available_distance==294
     and real_failure.data.landing_x==85 and real_failure.data.landing_platform==15,
     "real mover failures must retain structured planner, launch, and landing provenance")
 

@@ -17,6 +17,15 @@ end
 local route69 = assert(terrain.plan(route_map, 69, 33, {speed=125, max_jump_height=77.00625}))
 assert(route69[1].kind == "jumpup" and route69[1].from == 69 and route69[1].to == 67
     and route69[1].x == -3285 and route69[1].destination == -3269)
+assert(route69[1].directional_launch and route69[1].directional_launch.mode=="jumpup"
+    and route69[1].directional_launch.source.platform==69
+    and route69[1].directional_launch.source.x==route69[1].x
+    and route69[1].directional_launch.target.platform==67
+    and route69[1].directional_launch.target.node==67
+    and route69[1].directional_launch.target.x==route69[1].destination
+    and route69[1].directional_launch.model_speed==125
+    and route69[1].directional_launch.min_speed==100,
+    "native directional jumpups must carry the planner launch contract")
 -- Read-only GUI captures contain only navigation and scene identity. Check that
 -- each requested travel map is accepted by the production planner.
 for _,map_id in ipairs({100000000,100000100,100010000,100040000,103020000,104040001}) do
@@ -33,6 +42,18 @@ assert(town_landing==15 and town_match.distance<0.1 and #town_match.candidates==
 local town_jump=assert(terrain.plan(town,25,27,{speed=125,max_jump_height=77.00625}))
 assert(#town_jump==1 and town_jump[1].kind=="horizontal_jump" and town_jump[1].from==25
     and town_jump[1].to==27 and town_jump[1].provenance=="derived_horizontal")
+local town_launch=town_jump[1].directional_launch
+assert(town_launch and town_launch.mode=="horizontal_jump" and town_launch.sign==-1
+    and town_launch.source.platform==25 and town_launch.source.x==town_jump[1].x
+    and math.abs(town_launch.source.y-893.61538461538)<0.001
+    and town_launch.target.platform==27 and town_launch.target.node==27
+    and town_launch.target.x==town_jump[1].destination
+    and math.abs(town_launch.target.y-885.76595744681)<0.001
+    and town_launch.direction=="left" and town_launch.launch_x==182 and town_launch.start_x==282
+    and town_launch.corridor_left==174 and town_launch.corridor_right==484
+    and town_launch.available_distance==294 and town_launch.runup_distance==100
+    and town_launch.model_speed==125 and town_launch.min_speed==100,
+    "town horizontal geometry and movement model must be carried by the planned edge")
 local forest=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
 assert(terrain.platform_at(forest,2412,575,70)==3 and terrain.platform_at(forest,4618,334,70)==5)
 assert(terrain.plan(forest,3,5,{speed=125,max_jump_height=77.00625})==nil)
@@ -237,6 +258,21 @@ assert(#horizontal_path == 1 and horizontal_path[1].kind == "horizontal_jump"
     and horizontal_path[1].destination > horizontal_graph.platforms[2].left
     and horizontal_path[1].provenance=="derived_horizontal",
     "a clear 24px horizontal gap must create a supported jump edge")
+local horizontal_launch=horizontal_path[1].directional_launch
+assert(horizontal_launch and horizontal_launch.mode=="horizontal_jump"
+    and horizontal_launch.launch_x==32 and horizontal_launch.start_x==8
+    and horizontal_launch.runup_distance==24 and horizontal_launch.available_distance==24,
+    "derived horizontal edges must select their runup inside the same source corridor")
+local narrow_navigation=navigation_with_platforms({
+    {index=1,left=0,right=24,open_left=true,open_right=true,segments={0,24,100,100}},
+    {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
+})
+narrow_navigation.walls={}
+local narrow_path=assert(terrain.plan(assert(terrain.build(narrow_navigation)),1,2))
+assert(narrow_path[1].kind=="horizontal_jump" and narrow_path[1].directional_launch
+    and narrow_path[1].directional_launch.unavailable=="insufficient_space"
+    and narrow_path[1].directional_launch.available_distance==8,
+    "insufficient source distance remains explicit planner metadata for structured failure")
 local ceiling_navigation = navigation_with_platforms({
     {index=1,left=0,right=40,open_left=true,open_right=true,segments={0,40,100,100}},
     {index=2,left=64,right=104,open_left=true,open_right=true,segments={64,104,100,100}},
@@ -506,8 +542,19 @@ local rope_grab = climb_path[1]
 assert(rope_grab.kind == "rope_grab" and rope_grab.from == 1
     and rope_grab.to == rope_graph.rope_nodes[6].node
     and rope_grab.x == 260 and rope_grab.destination == 330
-    and rope_grab.grab_y == -60 and rope_grab.rise == -60 and rope_grab.rope_index == 1,
-    "rope_grab must launch from the interpolated sloped edge at the 70px horizontal boundary")
+    and rope_grab.directional_launch.launch_x==252
+    and rope_grab.grab_y == -60 and math.abs(rope_grab.rise+63.692307692308)<0.001
+    and rope_grab.rope_index == 1 and rope_grab.provenance=="derived_rope_grab"
+    and rope_grab.directional_launch.source.platform==1
+    and rope_grab.directional_launch.target.platform==nil
+    and rope_grab.directional_launch.target.node==rope_grab.to
+    and rope_grab.directional_launch.source.x==rope_grab.x
+    and rope_grab.directional_launch.source.y==0
+    and rope_grab.directional_launch.target.x==rope_grab.destination
+    and rope_grab.directional_launch.target.y==rope_grab.grab_y
+    and rope_grab.directional_launch.start_x==152
+    and rope_grab.directional_launch.model_speed==100,
+    "rope_grab keeps the native probe but plans its safe runup launch inside the sloped edge")
 for index = 2, #climb_path - 1 do
     local edge = climb_path[index]
     assert(edge.kind == "rope_climb" and edge.x == 330 and edge.destination == 330
@@ -527,7 +574,8 @@ for from = 1, #rope_graph.platforms do
     end
 end
 local descend_path = assert(terrain.plan(rope_graph, 1, 3, {blocked=rope_only_blocked}))
-assert(#descend_path == 2 and descend_path[1].kind == "rope_grab" and descend_path[1].rise == 20
+assert(#descend_path == 2 and descend_path[1].kind == "rope_grab"
+    and math.abs(descend_path[1].rise-16.307692307692)<0.001
     and descend_path[2].kind == "rope_leave" and descend_path[2].to == 3 and descend_path[2].rise == 180,
     "rope_leave must also support landing below the rope node")
 
