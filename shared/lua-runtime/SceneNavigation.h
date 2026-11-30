@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -181,43 +182,56 @@ inline void MergeWalls(const std::vector<SceneFoothold>& footholds, std::vector<
 
 struct MergedSegment {
     std::int64_t id = 0;
-    std::int64_t prev = 0;
-    std::int64_t next = 0;
+    std::int64_t leftNeighbor = 0;
+    std::int64_t rightNeighbor = 0;
     double left = 0;
     double right = 0;
     double y1 = 0;
     double y2 = 0;
 };
 
-inline void MergePlatforms(const std::vector<SceneFoothold>& footholds, std::vector<NavigationPlatform>& platforms) {
+inline std::set<std::pair<int, int>> MergePlatforms(const std::vector<SceneFoothold>& footholds,
+                                                    SceneNavigation& navigation) {
+    auto& platforms = navigation.platforms;
     std::vector<MergedSegment> segments;
     for (const auto& foothold : footholds) {
         if (foothold.x1 == foothold.x2) continue;
+        const bool forward = foothold.x1 < foothold.x2;
         const double left = static_cast<double>(std::min(foothold.x1, foothold.x2));
         const double right = static_cast<double>(std::max(foothold.x1, foothold.x2));
-        const double leftY = static_cast<double>(foothold.x1 < foothold.x2 ? foothold.y1 : foothold.y2);
-        const double rightY = static_cast<double>(foothold.x1 < foothold.x2 ? foothold.y2 : foothold.y1);
-        segments.push_back({foothold.id, foothold.prev, foothold.next, left, right, leftY, rightY});
+        const double leftY = static_cast<double>(forward ? foothold.y1 : foothold.y2);
+        const double rightY = static_cast<double>(forward ? foothold.y2 : foothold.y1);
+        // prev belongs to the raw first endpoint; next belongs to the second.
+        segments.push_back({foothold.id, forward ? foothold.prev : foothold.next,
+                            forward ? foothold.next : foothold.prev, left, right, leftY, rightY});
     }
     std::map<std::int64_t, std::size_t> byId;
     for (std::size_t index = 0; index < segments.size(); ++index) byId[segments[index].id] = index;
     std::map<std::int64_t, const SceneFoothold*> footholdById;
     for (const auto& foothold : footholds) footholdById[foothold.id] = &foothold;
-    std::vector<bool> assigned(segments.size(), false);
+    const auto neighborAt = [&](const MergedSegment& source, bool left) {
+        return left ? source.leftNeighbor : source.rightNeighbor;
+    };
+    const auto joins = [](const MergedSegment& source, const MergedSegment& target, bool left) {
+        return left ? source.left == target.right && source.y1 == target.y2
+                    : source.right == target.left && source.y2 == target.y1;
+    };
+    std::vector<int> owners(segments.size(), 0);
     for (std::size_t seed = 0; seed < segments.size(); ++seed) {
-        if (assigned[seed]) continue;
+        if (owners[seed]) continue;
+        const auto owner = static_cast<int>(platforms.size()) + 1;
         std::vector<std::size_t> parts{seed};
-        assigned[seed] = true;
+        owners[seed] = owner;
         for (std::size_t cursor = 0; cursor < parts.size(); ++cursor) {
             const auto& part = segments[parts[cursor]];
-            for (const auto neighborId : {part.prev, part.next}) {
-                const auto found = byId.find(neighborId);
-                if (found == byId.end() || assigned[found->second]) continue;
+            for (bool left : {true, false}) {
+                const auto found = byId.find(neighborAt(part, left));
+                if (found == byId.end() || owners[found->second]) continue;
                 const auto& neighbor = segments[found->second];
-                const bool joinsRight = part.right == neighbor.left && part.y2 == neighbor.y1;
-                const bool joinsLeft = part.left == neighbor.right && part.y1 == neighbor.y2;
-                if (!joinsRight && !joinsLeft) continue;
-                assigned[found->second] = true;
+                // Only reciprocal links form a strip. A junction can have
+                // two incoming branches but its return link selects just one.
+                if (!joins(part, neighbor, left) || neighborAt(neighbor, !left) != part.id) continue;
+                owners[found->second] = owner;
                 parts.push_back(found->second);
             }
         }
@@ -227,9 +241,7 @@ inline void MergePlatforms(const std::vector<SceneFoothold>& footholds, std::vec
         platform.left = segments[parts.front()].left;
         platform.right = segments[parts.back()].right;
         const auto blockedEnd = [&](const MergedSegment& segment, bool left) {
-            const auto& source = *footholdById.at(segment.id);
-            const auto neighborId = left ? source.prev : source.next;
-            const auto found = footholdById.find(neighborId);
+            const auto found = footholdById.find(neighborAt(segment, left));
             if (found == footholdById.end()) return false;
             const auto& neighbor = *found->second;
             const double x = left ? segment.left : segment.right;
@@ -245,10 +257,39 @@ inline void MergePlatforms(const std::vector<SceneFoothold>& footholds, std::vec
         }
         platforms.push_back(std::move(platform));
     }
+
+    // Exact native junctions between strips are directed, including when the
+    // geometry overlaps on the approach. Do not infer a reverse walk there.
+    std::set<std::pair<int, int>> linkedPairs;
+    for (std::size_t index = 0; index < segments.size(); ++index) {
+        const auto& source = segments[index];
+        const int from = owners[index];
+        const auto& platform = platforms[from - 1];
+        for (bool left : {true, false}) {
+            const auto found = byId.find(neighborAt(source, left));
+            if (found == byId.end()) continue;
+            const int to = owners[found->second];
+            if (from == to) continue;
+            const auto& target = segments[found->second];
+            if (!joins(source, target, left)) continue;
+            const double seam = left ? source.left : source.right;
+            if (seam != (left ? platform.left : platform.right)) continue;
+            linkedPairs.emplace(std::min(from, to), std::max(from, to));
+            const auto& targetPlatform = platforms[to - 1];
+            const double direction = left ? -1 : 1;
+            const double x = Inside(platform, seam - direction * 8);
+            const double destination = Inside(targetPlatform, seam + direction * 14);
+            // The Lua walk can complete within 12px of its destination: the
+            // destination must ensure that cannot happen before the seam.
+            if (std::abs(destination - seam) <= 12) continue;
+            navigation.walk.push_back({from, to, x, destination, 0, 0});
+        }
+    }
+    return linkedPairs;
 }
 
 inline void Connect(const std::vector<NavigationWall>& walls, double terrainLeft, double terrainRight,
-                    SceneNavigation& navigation) {
+                    const std::set<std::pair<int, int>>& linkedPairs, SceneNavigation& navigation) {
     auto& platforms = navigation.platforms;
     const auto height = [](const NavigationPlatform& platform, double x) { return PlatformHeight(platform, x); };
     const auto inside = [](const NavigationPlatform& platform, double x) { return Inside(platform, x); };
@@ -275,7 +316,8 @@ inline void Connect(const std::vector<NavigationWall>& walls, double terrainLeft
             const double rise = height(a, ax) - height(b, bx);
             const bool sourceOpen = direction == 1 ? a.openRight : a.openLeft;
             const bool targetOpen = direction == 1 ? b.openLeft : b.openRight;
-            if (gap >= 0 && gap <= 2 && std::abs(rise) <= 6 && sourceOpen && targetOpen) {
+            if (gap >= 0 && gap <= 2 && std::abs(rise) <= 6 && sourceOpen && targetOpen
+                && !linkedPairs.count({std::min(i, j) + 1, std::max(i, j) + 1})) {
                 const double fromX = inside(a, ax - direction * 8);
                 const double toX = inside(b, bx + direction * 14);
                 const double fromY = height(a, fromX), toY = height(b, toX);
@@ -428,9 +470,9 @@ inline SceneNavigation BuildSceneNavigation(const std::vector<SceneFoothold>& fo
         navigation.ropes[index].y2 = static_cast<double>(ropes[index].y2);
     }
     sn::MergeWalls(footholds, navigation.walls);
-    sn::MergePlatforms(footholds, navigation.platforms);
+    const auto linkedPairs = sn::MergePlatforms(footholds, navigation);
     if (!navigation.platforms.empty())
-        sn::Connect(navigation.walls, navigation.terrainLeft, navigation.terrainRight, navigation);
+        sn::Connect(navigation.walls, navigation.terrainLeft, navigation.terrainRight, linkedPairs, navigation);
     return navigation;
 }
 
