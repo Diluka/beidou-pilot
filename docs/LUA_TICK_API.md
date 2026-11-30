@@ -218,7 +218,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.move("left"/"right"/"up"/"down")` | 保持方向，重复设置幂等，改向覆盖；`up`可用于门户 |
 | `player.move(nil)` | 只清移动意图 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 将跳跃、普攻、拾取放入持续动作输入槽，直到替换或撤下 |
-| `player.skill(skill_id)`、`player.use_item(item_id)` | 正int32 ID，**保持**该技能或普通恢复品意图；实际准入由本端原生决定。注意这是持续输入而非一次性动作：不撤下时原生会按自身节奏重复使用，满血/满蓝也可能继续消耗恢复品（live 实测单次提交后未撤下消耗 6 瓶红药）；恢复品应“提交一次→下一 tick 或短延时后 `player.skill(nil)` 撤下”，再按 HP/MP 变化核对 |
+| `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，**保持**技能或消费物品意图。物品须在已知消费栏中有正槽和已知正数量；客户端原版入口及服务端仍可拒绝，派发不等于生效。这是持续输入而非一次性动作：不撤下时可能重复消耗；需要有界使用时提交一次、下一 tick 用 `player.skill(nil)` 撤下，再按背包与相应任务或效果核对；结果未决不重放。满血/满蓝也可能继续消耗（曾实测未撤下消耗 6 瓶红药） |
 | `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交一次普通复活请求。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发；请求派发不代表角色已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
@@ -239,6 +239,40 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
+技能诊断沿用上述同一份快照，不提供逐次施放事件历史：设置 `player.skill(id)` 的 `true` 仅表示草稿受理；`reason="native_skill_pending"` 表示原生技能请求尚在等待消费，`native_skill_rejected` 表示原生调用返回拒绝，`native_skill_admitted` 表示原生调用返回准入。拒绝的具体原因未知，不能由 `busy`、资源变化或任务计数猜测。当前 GUI tick 技能调用没有启用 helper 的方向门控；原生 pending 可在同一宿主更新内被消费，未出现 `native_skill_pending` 不代表没有等待，也不保证跨 tick 可见。保持同一意图时，先拒绝后准入是可能的；状态仅为最近反馈，Lua 档位和 CLI 采样可能错过中间状态，不能据此重建每次尝试。技能的 `dispatched=true` 可表示原生返回已知，拒绝时也可能为 true，不等于准入；`effect="unknown"` 不证明命中或未命中。
+
+回调内 `status().input_*` 可以是刚写的草稿，而 `reason/effect/dispatched` 仍是此前已提交输入的反馈；不要把旧反馈归因于新草稿。脚本外 `script status` 的 `player` 使用同一共享状态投影，不是按会话独立的历史记录；替换、撤下、跨会话写入及观察不完整时更不能推断对应关系。
+
+例如，先确认当前角色处于安全场景且没有其他输入控制者，再用以下有界探针观察。技能 ID 须换成当前角色已学会且场景允许的技能。它只设置一次意图，持续记录后续快照；观察到同一技能意图下的准入反馈就尽早撤槽，否则按观察期限撤槽。提前结束是减少输入的保守选择，不是对某次施放的认证，也不会因效果未知补发：
+
+```lua
+local function main(context)
+    local p, state = context.game.player, context.state
+    local skill_id = 1001004
+    if not state.started then
+        local before = p.status()
+        if before.input_action ~= nil then error("skill_probe_input_busy") end
+        local ok, reason = p.skill(skill_id)
+        if not ok then error(reason or "skill_not_accepted") end
+        state.started = context.tick.time
+        return
+    end
+    local s = p.status()
+    if s.reason ~= state.reason then
+        context.game.log(("reason=%s effect=%s dispatched=%s"):format(
+            tostring(s.reason), tostring(s.effect), tostring(s.dispatched)))
+        state.reason = s.reason
+    end
+    local admitted_feedback = s.input_skill_id == skill_id and s.reason == "native_skill_admitted" and s.dispatched == true
+    if admitted_feedback or context.tick.time - state.started >= 1 then
+        p.skill(nil)
+        return "done"
+    end
+end
+```
+
+该例仅观察快照而不确保每次过渡可见；结束后另核对会话 `control_released` 与具体游戏事实。
+
 `player` 不提供 `input_settled/control_released` 等内部握手字段。`skill(nil)` 或 `input_action=nil` 只表示槽已撤下，不证明所属持续输入已停止；脚本结束直接返回 `"done"`，由Runtime确认停止所属持续输入（持键路径包含真实释放）后发布终态，外部消费者读取会话顶层 `control_released`。按ID技能保持的是持续意图，有可读取动作锁时原生在动作结束且准入允许时继续派发；撤下移除意图和未执行派发，不制造技能实体键或技能key-up。`pending_action`已删除。A执行中放入B，当前输入为B、当前已知动作仍为A；撤下B或替换C后，只消费仍有效的输入，不在A结束后补发历史B。相同意图重复提交不重置按下边沿或原生重复节奏。方向独立保持，不为拾取/用药人工暂停；原生自行裁决哪些动作能同时发生。
 
 各动作保持语义按本端原生能力实现，不把Lua调用频率当连发速度：
@@ -247,7 +281,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 - **无动作锁技能**：成功但没有建立可读取动作锁时，每段连续保持只派发一次；没有可靠busy→idle依据不逐帧耗蓝。GUI需要原生按键释放的蓄力/引导类别明确不支持，不伪造真保持/释放。
 - **跳跃**：保持一次原生down，直到撤下才up；不新增地面轮询制造连跳。攀爬态按原版规则消费：jump+方向脱梯起跳，jump无方向被丢弃且不脱梯。需要再次按下时先撤下/换为其他输入，再设置jump。
 - **拾取**：GUI复用已核实CInputSystem实际首延迟/重复间隔，原生时钟缺失时不自动重复；不加统一100ms。
-- **用药**：连续保持会尝试重复消耗，当前覆盖200类恢复品；仅此路径增加100ms最小派发保护，换物品或撤下重设不能重置保护。目标达到时策略必须撤下，不能把一次调用理解为只喝一瓶。
+- **消费物品**：连续保持会尝试重复使用已知消费栏中的物品；此路径有 100ms 最小派发保护，换物品或撤下重设不能重置保护。原版客户端或服务端可能拒绝；副作用敏感时应尽早撤下，结果未决不重发，不能把一次调用理解为只消费一件。显式传入消费栏中的 `203xxxx` 等物品也走普通使用路径；它不是 `return_scroll` 的一次性地图确认事务，不触发 bot 撤退策略。
 - **回城卷轴**：不进入恢复品重复循环。当前只对已经真实验证、且相对普通门户路线至少节省1次跨图的 `100030000 + 2030004 → 100000000` 记录开放；源地图、物品ID、角色动作事实或库存任一不匹配即拒绝。请求后只等待一次结果，错误目标、库存减少但未换图或超时未知都停手且不自动重试。
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。

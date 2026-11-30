@@ -172,10 +172,14 @@ class ShopNativeContract(unittest.TestCase):
         self.assertIn("reinterpret_cast<NativeNpcAddRef>(0x006D9BAD)", bridge)
         self.assertIn("reinterpret_cast<NativeShopButton>(0x00754087)", bridge)
         self.assertIn("NativeShopLifecycleNpcStillMatches(admission)", bridge)
-        lifecycle_tick = bridge.index("TickNativeShopLifecycle()")
-        trade_tick = bridge.index("BeiDouBridge::NativeShopAction::Tick(")
+        talk_tick = bridge.index("TickNativeNpcTalk()")
+        lifecycle_tick = bridge.index("TickNativeShopLifecycle()", talk_tick)
+        trade_tick = bridge.index("BeiDouBridge::NativeShopAction::Tick(", lifecycle_tick)
+        self.assertLess(talk_tick, lifecycle_tick)
         self.assertLess(lifecycle_tick, trade_tick)
-        self.assertIn("if (!shopLifecycleClaimed)", bridge[lifecycle_tick:trade_tick])
+        lane = bridge[talk_tick:trade_tick]
+        self.assertIn("npcTalkClaimed ? false : TickNativeShopLifecycle()", lane)
+        self.assertIn("if (!npcTalkClaimed && !shopLifecycleClaimed)", lane)
 
     def test_cli_parses_equipment_sale_guard(self) -> None:
         args = parser().parse_args(

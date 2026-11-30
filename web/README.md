@@ -1,6 +1,6 @@
 # 北斗工作台 Web 控制台
 
-该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制动态绑定的原版游戏内容窗口。登录后默认显示常驻服列表；列表在后台刷新时保留当前选择和既有状态，不切换成全列表加载态。
+该 Next.js 应用把宿主 [`workbenches/workbench`](../workbenches/workbench) 和 [`tools/botctl`](../tools/botctl) 暴露为经过认证的本机管理界面。它用于列出角色工作台及运行状态、启动/退出、构建或重建指定提交、发送机器人邮箱快捷指令、执行角色 CLI、读取日志，以及通过 noVNC 实时查看并控制动态绑定的原版游戏内容窗口。登录后默认显示常驻服列表；列表在后台刷新时保留当前选择和既有状态，不切换成全列表加载态。命令区按工作台保留作业输出，并用绿色成功或红色失败提示直接显示最终结果和退出码。
 
 ## 安全边界
 
@@ -40,6 +40,17 @@ export BEIDOU_GID="$(id -g)"
 export DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 export BEIDOU_WEB_PORT=3000
 ```
+
+构建任务需要代理时，可在同一 `.env` 或当前环境中按需配置以下变量；全部省略或留空时保持直连：
+
+```bash
+BEIDOU_BUILD_HTTP_PROXY=http://192.168.3.145:1080
+BEIDOU_BUILD_HTTPS_PROXY=http://192.168.3.145:1080
+BEIDOU_BUILD_ALL_PROXY=socks5://192.168.3.145:1080
+BEIDOU_BUILD_NO_PROXY=localhost,127.0.0.1
+```
+
+Web 作业会把这些值分别映射为标准 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，供 `gh run download` 与两阶段 `docker build` 的联网构建步骤使用。代理地址必须能从 Web 容器和 Docker 构建网络访问；容器内的 `127.0.0.1` 不是宿主机，不要在代理 URL 中使用宿主回环地址。代理配置会出现在 Web 容器环境中，不应在 URL 中嵌入账号或密码。基础镜像拉取由 Docker daemon 执行，仍遵循 daemon 自身的代理或镜像源配置。
 
 构建并启动：
 

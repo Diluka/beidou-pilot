@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from beidou_pilot.img_resources import _library
 from beidou_pilot.quest_catalog import (
@@ -154,6 +155,69 @@ class QuestCatalogContract(unittest.TestCase):
                 },
             },
         )
+
+    def test_consumable_inference_requires_unambiguous_completion_prompt(self) -> None:
+        def parse(description, prompt, items, endscript=None):
+            info = ET.Element("imgdir")
+            ET.SubElement(info, "string", name="1", value=description)
+            check = ET.Element("imgdir")
+            completion = ET.SubElement(check, "imgdir", name="1")
+            if endscript is not None:
+                ET.SubElement(completion, "string", name="endscript", value=endscript)
+            item = ET.SubElement(completion, "imgdir", name="item")
+            for index, (item_id, count) in enumerate(items):
+                entry = ET.SubElement(item, "imgdir", name=str(index))
+                ET.SubElement(entry, "long", name="id", value=str(item_id))
+                if count is not None:
+                    ET.SubElement(entry, "long", name="count", value=str(count))
+            say = ET.Element("imgdir")
+            stage = ET.SubElement(say, "imgdir", name="1")
+            stop = ET.SubElement(stage, "imgdir", name="stop")
+            stop_item = ET.SubElement(stop, "imgdir", name="item")
+            for index, text in enumerate(prompt if isinstance(prompt, list) else [prompt]):
+                ET.SubElement(stop_item, "string", name=str(index), value=text)
+            return QuestCatalog._parse_record(1, "任务", info, check, say).consumable_item_id
+
+        apple = [(2010007, None)]
+        apple_desc = "按快捷键I，使用消耗窗里的#b#t02010007##k，再与 #b#p2000##k对话。"
+        self.assertEqual(2010007, parse(apple_desc, "把我给你的#r#t2010007##k全部吃掉。", apple, "q1021e"))
+        self.assertEqual(2000022, parse("先把药水喝下去，双击药水", "请赶紧服用这瓶药水吧！", [(2000022, None)], "q21010e"))
+        self.assertIsNone(parse("任务说明", "", [], "q1021e"))
+        self.assertIsNone(parse(apple_desc, "", apple, "q1021e"))
+        self.assertIsNone(parse(apple_desc, "请使用#t2010007#", [], "q1021e"))
+        self.assertEqual(2023456, parse("准备好补给后使用它。", "请使用#t2023456#。", [(2023456, None)]))
+        self.assertEqual(2034567, parse("试试#t2034567#。", "把#t2034567#吃掉。", [(2034567, None)]))
+        for desc, prompt, items in [
+            ("扔掉尾巴", "把#t4000007#扔掉", [(4000007, 10)]),
+            ("扔进炼成阵", "把#t4031709#带回来", [(4031709, 1)]),
+            ("鞋子", "请使用#t1072366#", [(1072366, None)]),
+            ("使用", "请使用#t2010007#和#t2010008#", apple),
+            ("使用", "请使用#t2010007#", apple + [(2010008, None)]),
+            ("使用", "我曾经使用#t2010007#", apple),
+            ("使用", "请不要使用#t2010007#", apple),
+            ("使用", "请先不要使用#t2010007#", apple),
+            ("使用", "请使用#t2010007#或扔掉另一物品", apple),
+            ("使用", "请使用#t2010007#或者继续", apple),
+            ("使用", "请使用#t2010007#。还有#i2010008#", apple),
+            ("使用", "", apple),
+            ("使用", "请使用它#t2010007#", apple),
+            ("药水喝下", "请服用这个道具", [(2000022, None)]),
+            ("不要把药水喝下", "请服用这瓶药水", [(2000022, None)]),
+            ("前往指定地图喝下药水", "请服用这瓶药水", [(2000022, None)]),
+            ("喝下药水#t2000023#", "请服用这瓶药水", [(2000022, None)]),
+            ("喝下药水#i2000023#", "请服用这瓶药水", [(2000022, None)]),
+            (apple_desc, ["请使用", "#t2010007#"], apple),
+            (apple_desc + "不要使用。", "请使用#t2010007#", apple),
+            (apple_desc + "在指定地点使用。", "请使用#t2010007#", apple),
+            (apple_desc + "对着NPC使用。", "请使用#t2010007#", apple),
+            (apple_desc + "需完成特殊进度。", "请使用#t2010007#", apple),
+            ("在#m100000000#使用", "请使用#t2010007#", apple),
+            ("请使用#t2010008#", "请使用#t2010007#", apple),
+            ("没有相关指示", "请服用这瓶药水", [(2000022, None)]),
+            ("使用", "请使用#t2010007#", [(2010007, 0)]),
+        ]:
+            with self.subTest(prompt=prompt, items=items):
+                self.assertIsNone(parse(desc, prompt, items))
 
     def test_parses_real_2137_shape_and_description_references(self) -> None:
         quest = QuestCatalog(self.root).get(2137)

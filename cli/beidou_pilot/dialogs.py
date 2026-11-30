@@ -1,4 +1,4 @@
-"""按客户端当前正文、选项与投影坐标完成普通鼠标交互。"""
+"""原生打开 NPC，并按客户端当前正文、选项与投影坐标处理对话页。"""
 
 import time
 from collections.abc import Callable
@@ -6,10 +6,13 @@ from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
-from .catalog import Catalog
+from .bridge import BridgeClient
 
 
 TASK_DIALOG_PROXY = 9010000
+DUIY_CUSTOM_WINDOW_TEMPLATE = 9010009
+DUIY_CUSTOM_WINDOW_VTABLES = ("0xafd0c4", "0xafd078", "0xafd074")
+DUIY_CUSTOM_WINDOW_CONTROLS = frozenset({2000, 2030, 2031, 2032})
 
 
 def choose(values: list[JsonObject], selector: str, field: str = "text") -> JsonObject:
@@ -124,37 +127,169 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
         if existing_shop.get("npc_id") == npc["template_id"]:
             return {"status": "already_open", "npc": npc, "shop": existing_shop}
         raise ClientError("shop_blocks_talk", "请先退出当前商店再与另一NPC交互。")
-    d = backend.read("dialog")
-    stage = backend.read("stage")
-    viewport, geometry = (cast(JsonObject, v) for v in (d["camera_viewport"], stage["game_geometry"]))
-    metadata = Catalog(backend.root).npc(cast(int, npc["template_id"]))
-    bounds = cast(JsonObject | None, metadata["click_rect"])
-    if bounds is None:
-        raise ClientError(
-            "npc_hitbox_unavailable", "缺少这个NPC的可点击图形资料，请以当前小截图辅助定位。", {"npc": npc}
-        )
-    offset_x = (cast(int, bounds["left"]) + cast(int, bounds["right"])) // 2
-    offset_y = (cast(int, bounds["top"]) + cast(int, bounds["bottom"])) // 2
-    x = cast(int, npc["x"]) + offset_x - cast(int, viewport["left"]) + cast(int, geometry["x"])
-    y = cast(int, npc["y"]) + offset_y - cast(int, viewport["top"]) + cast(int, geometry["y"])
-    if not (
-        cast(int, geometry["x"]) <= x < cast(int, geometry["x"]) + cast(int, geometry["width"])
-        and cast(int, geometry["y"]) <= y < cast(int, geometry["y"]) + cast(int, geometry["height"])
-    ):
-        raise ClientError("npc_offscreen", "NPC在画外，请先按 snapshot 的坐标移动靠近。", {"npc": npc})
+    baseline_ui = backend.read("ui")
+    baseline_windows = baseline_ui.get("windows")
+    baseline_refs = (
+        {
+            window["instance_ref"]
+            for window in baseline_windows
+            if isinstance(window, dict) and isinstance(window.get("instance_ref"), str)
+        }
+        if isinstance(baseline_windows, list)
+        else None
+    )
     if before_dispatch is not None:
         before_dispatch()
-    backend.desktop([{"action": "double-click", "x": x, "y": y}, {"action": "wait", "seconds": 0.5}])
-    d = backend.read("dialog")
-    if d["npc_id"] != npc["template_id"]:
-        shop = backend.read("shop")
-        if shop.get("open") and shop.get("npc_id") == npc["template_id"]:
-            return {"status": "shop_opened", "npc": npc, "shop": shop}
-        if (
-            d.get("npc_id") == TASK_DIALOG_PROXY
-            and d.get("dialog_open") is True
-            and d.get("focused_talk_dialog_open") is True
-        ):
-            return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True}
-        raise ClientError("talk_not_confirmed", "未确认目标NPC对话，已停止点击。", {"npc": npc, "dialog": d})
-    return {"status": "opened", "npc": npc, "dialog": d}
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    transport_error: ClientError | None = None
+    transport_sent = False
+    try:
+        request = bridge.npc_talk(
+            cast(int, npc["object_id"]), cast(int, npc["template_id"]), cast(int, npc["x"]), cast(int, npc["y"])
+        )
+        transport_sent = True
+    except ClientError as error:
+        if error.code == "npc_talk_rejected":
+            raise
+        if error.code not in {"npc_talk_publish_failed", "npc_talk_not_confirmed"}:
+            raise
+        request = error.details
+        transport_error = error
+
+    def observe(read: Callable[[], JsonObject], candidate: JsonObject | None) -> JsonObject:
+        try:
+            return read()
+        except ClientError as error:
+            if not transport_sent:
+                raise
+            raise ClientError(
+                "talk_not_confirmed",
+                "原生调用已发送，但窗口观察失败；结果未知，勿重放。",
+                {
+                    "talk_result": "unknown",
+                    "npc": npc,
+                    "request": request,
+                    "observation_error": {
+                        "code": error.code,
+                        "message": error.message,
+                        "details": error.details,
+                    },
+                    "observed_candidate": candidate,
+                },
+            ) from error
+
+    deadline = time.monotonic() + 2.0
+    while True:
+        d = observe(lambda: backend.read("dialog"), None)
+        if d.get("dialog_open") is True:
+            if d.get("npc_id") == npc["template_id"]:
+                return {"status": "opened", "npc": npc, "dialog": d, "request": request}
+            if d.get("npc_id") == TASK_DIALOG_PROXY and d.get("focused_talk_dialog_open") is True:
+                return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True, "request": request}
+            raise ClientError(
+                "talk_not_confirmed",
+                "原生调用后打开了其他 NPC 对话；请核对现场，勿重放。",
+                {"talk_result": "unknown", "npc": npc, "dialog": d, "request": request},
+            )
+        shop = observe(lambda: backend.read("shop"), {"dialog": d})
+        if shop.get("open"):
+            if shop.get("npc_id") == npc["template_id"]:
+                return {"status": "shop_opened", "npc": npc, "shop": shop, "request": request}
+            raise ClientError(
+                "talk_not_confirmed",
+                "原生调用后打开了其他 NPC 商店；请核对现场，勿重放。",
+                {"talk_result": "unknown", "npc": npc, "shop": shop, "request": request},
+            )
+        if transport_sent and baseline_refs is not None and npc.get("template_id") == DUIY_CUSTOM_WINDOW_TEMPLATE:
+            ui = observe(lambda: backend.read("ui"), {"dialog": d, "shop": shop})
+            windows = ui.get("windows")
+            ui_dialog = ui.get("dialog")
+            if isinstance(windows, list) and isinstance(ui_dialog, dict):
+                focused = ui_dialog.get("focused_window")
+                handler = ui_dialog.get("keyboard_handler")
+                candidates: list[JsonObject] = []
+                new_window_count = 0
+                for raw_window in windows:
+                    if not isinstance(raw_window, dict):
+                        continue
+                    window = cast(JsonObject, raw_window)
+                    window_ref = window.get("instance_ref")
+                    buttons = window.get("buttons")
+                    vtables = window.get("vtables")
+                    control_ids = (
+                        {button.get("control_id") for button in buttons if isinstance(button, dict)}
+                        if isinstance(buttons, list)
+                        else set()
+                    )
+                    if not isinstance(window_ref, str) or window_ref in baseline_refs:
+                        continue
+                    new_window_count += 1
+                    if (
+                        not isinstance(vtables, list)
+                        or tuple(vtables) != DUIY_CUSTOM_WINDOW_VTABLES
+                        or window.get("width") != 290
+                        or window.get("height") != 541
+                        or not DUIY_CUSTOM_WINDOW_CONTROLS.issubset(control_ids)
+                        or not isinstance(focused, dict)
+                        or not isinstance(handler, dict)
+                    ):
+                        continue
+                    focus_ref = focused.get("instance_ref")
+                    handler_ref = handler.get("instance_ref")
+                    focus_matches = (
+                        focus_ref == window_ref
+                        if isinstance(focus_ref, str)
+                        else (
+                            isinstance(focused.get("address"), str) and focused.get("address") == window.get("address")
+                        )
+                    )
+                    handler_address_matches = False
+                    window_address = window.get("address")
+                    handler_address = handler.get("address")
+                    if isinstance(window_address, str) and isinstance(handler_address, str):
+                        try:
+                            handler_address_matches = int(handler_address, 16) == int(window_address, 16) + 4
+                        except ValueError:
+                            handler_address_matches = False
+                    handler_matches = (
+                        (handler_ref is None or handler_ref == window_ref)
+                        and handler.get("vtables") == ["0xafd078"]
+                        and handler_address_matches
+                    )
+                    if focus_matches and handler_matches:
+                        candidates.append(window)
+                if new_window_count == 1 and len(candidates) == 1:
+                    current_bridge = observe(lambda: bridge.snapshot(), candidates[0])
+                    character = current_bridge.get("character")
+                    same_identity = (
+                        current_bridge.get("instance_id") == request.get("instance_id")
+                        and current_bridge.get("run_id") == request.get("run_id")
+                        and current_bridge.get("pid") == request.get("pid")
+                        and current_bridge.get("scene_generation") == request.get("scene_generation")
+                        and isinstance(character, dict)
+                        and character.get("id") == request.get("character_id")
+                    )
+                    if not same_identity:
+                        raise ClientError(
+                            "talk_not_confirmed",
+                            "原生调用后客户端身份或场景已变化；自定义 NPC 窗口结果未知，勿重放。",
+                            {"talk_result": "unknown", "npc": npc, "window": candidates[0], "request": request},
+                        )
+                    return {
+                        "status": "npc_window_opened",
+                        "npc": npc,
+                        "window": candidates[0],
+                        "request": request,
+                    }
+        if time.monotonic() >= deadline:
+            raise ClientError(
+                "talk_not_confirmed",
+                "未确认目标 NPC 对话或商店；请核对现场，勿重放。",
+                {
+                    "talk_result": "unknown",
+                    "npc": npc,
+                    "request": request,
+                    "transport_error": transport_error.code if transport_error is not None else None,
+                },
+            )
+        time.sleep(0.05)

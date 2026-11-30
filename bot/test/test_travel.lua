@@ -26,7 +26,12 @@ move.new = function() return {} end
 move.set_path = function(mover, edges) mover.edges, mover.index = edges, 1; return true end
 move.step = function(mover)
     steps = steps + 1
-    mover.last_failure = {kind="drop", from=1, to=2, x=10, destination=20, landing_x=15, landing_y=100}
+    mover.last_failure = {kind="drop", from=1, to=2, x=10, destination=20, rise=40,
+        provenance="native_drop",phase="wait",attempts=2,source_left=0,source_right=50,
+        target_left=50,target_right=120,launch_x=10,launch_y=60,launch_speed=80,
+        launch_source="airborne_observation",launch_min_speed=40,launch_velocity_x=80,launch_velocity_y=0,
+        landing_x=15,landing_y=100,landing_platform=1,landing_distance=.5,landing_ambiguous=false,
+        landing_candidates={{index=1,distance=.5}},on_ground=true,velocity_x=0,velocity_y=0}
     return "failed", "move_failed"
 end
 local p = {
@@ -46,6 +51,19 @@ assert(status == "failed" and reason == "move_failed" and event.edge.kind == "dr
     and event.edge.from == 1 and event.edge.to == 2 and event.edge.landing_x == 15
     and plans == 1 and steps == 1 and commands[#commands] == "stop",
     "a failed mover edge must stop and report details without retrying")
+local failure_event=captured_events[#captured_events]
+assert(failure_event.kind=="travel/edge_failed" and failure_event.data.edge_kind=="drop"
+    and failure_event.data.edge_from==1 and failure_event.data.edge_to==2
+    and failure_event.data.edge_provenance=="native_drop" and failure_event.data.phase=="wait"
+    and failure_event.data.source_left==0 and failure_event.data.target_right==120
+    and failure_event.data.launch_x==10 and failure_event.data.launch_speed==80
+    and failure_event.data.launch_source=="airborne_observation"
+    and failure_event.data.launch_min_speed==40 and failure_event.data.landing_platform==1
+    and failure_event.data.landing_distance==.5 and failure_event.data.landing_ambiguous==false
+    and #failure_event.data.landing_candidates==1
+    and failure_event.data.expected_platform==2 and failure_event.data.actual_platform==1
+    and failure_event.data.on_ground==true and failure_event.data.velocity_x==0,
+    "travel/edge_failed must expose stable structured edge diagnostics")
 
 local suspended = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
 suspended.started, suspended.portal_wait = 1, 5
@@ -75,6 +93,9 @@ local retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
 travel.step(retry_state,ctx,world)
 status,reason,event=travel.step(retry_state,ctx,world)
 assert(status=="running" and event.kind=="edge/retry" and event.blocked=="1:2:drop")
+local retry_event=captured_events[#captured_events]
+assert(retry_event.kind=="travel/edge_failed" and retry_event.data.blocked=="1:2:drop"
+    and retry_event.data.attempt==1 and retry_event.data.expected_platform==2)
 world.character.on_ground=false;ctx.tick.time=1.5
 assert(travel.step(retry_state,ctx,world)=="running" and retry_plans==1)
 world.character.on_ground=true;ctx.tick.time=1.6
@@ -139,6 +160,42 @@ move.step=function(mover) mover.index=2;return "running" end
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="running" and retry_state.path and not retry_state.edge_retries,
     "intermediate rope nodes must not be checked as platform landings")
+-- Real 103020000 portal travel must now plan the evidenced P3->P5 bridge.
+local forest_fixture=dofile("bot/test/fixtures/map_103020000.lua")
+local forest_graph=assert(original_build(forest_fixture.navigation))
+terrain.build=function() return forest_graph end
+terrain.platform_at,terrain.plan=original_at,original_plan
+move.new,move.set_path,move.step=original_new,original_set,original_step
+ctx.scene.terrain.navigation=forest_fixture.navigation
+ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=103020000,scene_generation=1,character={x=2412,y=575,on_ground=true}}
+local forest_state=travel.new({{map=103020000,portal="east00",x=4618,y=334}},103030000)
+status,reason,event=travel.step(forest_state,ctx,world)
+assert(status=="running" and event.kind=="plan" and #forest_state.mover.edges==23
+    and forest_state.mover.edges[1].from==3
+    and forest_state.mover.edges[6].kind=="rope_climb"
+    and forest_state.mover.edges[6].from==51 and forest_state.mover.edges[6].to==50
+    and forest_state.mover.edges[8].kind=="rope_grab"
+    and forest_state.mover.edges[8].from==8 and forest_state.mover.edges[8].rope_index==1
+    and forest_state.mover.edges[#forest_state.mover.edges].to==5)
+local travel_bridge
+for _,edge in ipairs(forest_state.mover.edges) do
+    if edge.from==1 and edge.to==4 then travel_bridge=edge;break end
+end
+assert(travel_bridge and travel_bridge.kind=="horizontal_jump"
+    and travel_bridge.provenance=="native_drop_promoted",
+    "portal travel must carry the real planner's evidenced directional bridge")
+move.step=function(mover)
+    mover.index=#mover.edges+1
+    world.character.x,world.character.y,world.character.on_ground=4618,335,true
+    return "done"
+end
+ctx.tick.time=20
+assert(travel.step(forest_state,ctx,world)=="running" and forest_state.path==nil)
+ctx.tick.time=20.1
+assert(travel.step(forest_state,ctx,world)=="running" and forest_state.portal_wait==20.1
+    and commands[#commands]=="up",
+    "completed production movement must activate east00 from captured platform 5")
 terrain.build=function() return graph end
 terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
@@ -418,6 +475,79 @@ move.step=function(mover) mover.on_rope=true;mover.rope_index=1;world.character.
 travel.step(state,ctx,world);ctx.tick.time=6.1
 status,reason=travel.step(state,ctx,world)
 assert(status=="failed" and reason=="rope_portal_timeout" and commands[#commands]=="stop")
+
+-- Production 104040000 geometry plans from the captured spawn through rope7
+-- and finishes on rope8 at the in00 portal; this is not a synthetic platform claim.
+move.new,move.set_path,move.step=original_new,original_set,original_step
+terrain.build,terrain.platform_at,terrain.plan=original_build,original_at,original_plan
+local training_navigation=dofile("bot/test/fixtures/map_104040000.lua")
+ctx.scene.terrain={status="available",navigation=training_navigation}
+ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=104040000,scene_generation=1,character={x=1247,y=150,on_ground=true}}
+state=travel.new({{map=104040000,portal="in00",x=958,y=-851}},104040001)
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and state.rope_portal.index==8
+    and #state.mover.edges==26 and state.mover.edges[7].from==6
+    and state.mover.edges[14].from==12 and state.mover.edges[#state.mover.edges].rope_portal,
+    "captured training-map travel must retain an executable rope8 portal plan")
+state.mover.index=#state.mover.edges
+move.step=function(mover)
+    mover.on_rope,mover.rope_index=true,8
+    mover.index=#mover.edges+1
+    world.character.x,world.character.y,world.character.on_ground=958,-851,false
+    return "done"
+end
+ctx.tick.time=7
+assert(travel.step(state,ctx,world)=="running" and state.portal_wait==7 and commands[#commands]=="up")
+world.map_id=104040001
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed")
+
+-- Drive the real mover through the captured P25->P27 wrong-platform landing so
+-- travel/edge_failed is verified against production failure metadata, not only mocks.
+move.new, move.set_path, move.step = original_new, original_set, original_step
+terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
+captured_events={}
+local town_fixture=dofile("bot/test/fixtures/map_100040000.lua")
+ctx.scene.terrain={status="available",navigation=town_fixture.navigation}
+ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=town_fixture.map_id,scene_generation=1,
+    character={x=182,y=893.61538461538,on_ground=true}}
+state=travel.new({{map=town_fixture.map_id,portal="diagnostic",x=105,y=885.76595744681}},100040001)
+ctx.tick.time=30
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and #state.mover.edges==1
+    and state.mover.edges[1].kind=="horizontal_jump")
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and reason==nil and state.mover.phase=="directional_approach")
+world.character.x=state.mover.runup_target;ctx.tick.time=30.1
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_settle")
+ctx.tick.time=30.2
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_runup")
+world.character.x=state.mover.runup_launch_x+8
+ctx.game.character.physics.velocity={x=-125,y=0};ctx.tick.time=30.3
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="flight")
+world.character={x=130,y=850,on_ground=false}
+ctx.game.character.physics.velocity={x=-100,y=-200};ctx.tick.time=30.4
+assert(travel.step(state,ctx,world)=="running")
+world.character={x=85,y=1037,on_ground=true}
+ctx.game.character.physics.velocity={x=0,y=0};ctx.tick.time=30.8
+status,reason,event=travel.step(state,ctx,world)
+local real_failure=captured_events[#captured_events]
+assert(status=="running" and event.kind=="edge/retry" and real_failure.kind=="travel/edge_failed")
+assert(real_failure.data.edge_kind=="horizontal_jump"
+    and real_failure.data.edge_provenance=="derived_horizontal"
+    and real_failure.data.expected_platform==27 and real_failure.data.actual_platform==15
+    and real_failure.data.source_left==174 and real_failure.data.target_right==113
+    and real_failure.data.launch_x==190 and real_failure.data.launch_y==893.61538461538
+    and real_failure.data.launch_source=="jump_command"
+    and real_failure.data.launch_direction=="left"
+    and real_failure.data.launch_contract_source=="planner"
+    and real_failure.data.runup_target==282 and real_failure.data.runup_launch_x==182
+    and real_failure.data.runup_distance==100 and real_failure.data.runup_available_distance==294
+    and real_failure.data.landing_x==85 and real_failure.data.landing_platform==15,
+    "real mover failures must retain structured planner, launch, and landing provenance")
+
 move.new, move.set_path, move.step = original_new, original_set, original_step
 io_module.event = original_event
 print("travel tests ok")

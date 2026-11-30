@@ -19,7 +19,7 @@ nodes:
   - id: field-play.primitive
     kind: operation
     name: 提交方向或动作意图
-    summary: 通过 player.move/jump/attack/pickup/skill/use_item 写入持续输入意图；设置函数返回受理和原因，不表示原生动作已开始或游戏效果已发生。
+    summary: 通过 player.move/jump/attack/pickup/skill/use_item 写入持续输入意图；物品须在已知消费栏正槽中有正数量，受理和派发均不表示游戏效果已发生。
     aliases: [move, jump, attack, pickup, skill, use_item, 语义动作]
     anchors:
       - kind: document

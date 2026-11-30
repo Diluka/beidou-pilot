@@ -1,4 +1,5 @@
 local M = {}
+local terrain = require("lib.terrain")
 
 local FOLLOW_DISTANCE = 80
 local STOP_DISTANCE = 40
@@ -54,17 +55,29 @@ function M.update(ctx, world)
         or matched_owner.on_ground == false then
         return wait("owner_airborne")
     end
-    if owner.platform == nil then return wait("owner_platform_unknown") end
-
     local character = world.character
     if type(matched_owner.x) ~= "number" or type(matched_owner.y) ~= "number"
         or type(character) ~= "table" or type(character.x) ~= "number" then
         return wait("owner_absent")
     end
+    local target_platform=owner.platform
+    local graph=ctx.state.graph
+    if graph and graph.model then
+        local resolved,match=terrain.platform_at(graph,matched_owner.x,matched_owner.y,
+            graph.model.stand_height,true)
+        local candidates=match and match.candidates
+        if not resolved or candidates and candidates[2]
+            and math.abs(candidates[1].distance-candidates[2].distance)<0.001 then
+            return wait("target_platform_unknown")
+        end
+        target_platform=resolved
+    elseif target_platform==nil then
+        return wait("owner_platform_unknown")
+    end
 
     local unreachable = ctx.state.follow_unreachable
     if unreachable then
-        if unreachable.from == character.platform and unreachable.to == owner.platform then
+        if unreachable.from == character.platform and unreachable.to == target_platform then
             local now = ctx.tick.time
             local last_event = ctx.state.follow_unreachable_event_at
             if last_event == nil or now - last_event >= EVENT_INTERVAL then
@@ -88,6 +101,7 @@ function M.update(ctx, world)
         kind = "move",
         x = matched_owner.x,
         y = matched_owner.y,
+        platform = target_platform,
         stop_distance = stop_distance,
     }
 end
