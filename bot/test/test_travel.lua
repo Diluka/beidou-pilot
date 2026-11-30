@@ -1390,7 +1390,36 @@ do
     assert(down_count==1, "descent must stop at the original deadline")
 end
 
+-- The exact East00 door must plan from the upper floor toward its corroborated lower stand.
+local lith_platforms={}
+for i=1,53 do lith_platforms[i]={index=i,left=-100,right=-90,open_left=true,open_right=true,segments={-100,-90,0,0}} end
+lith_platforms[2]={index=2,left=3973,right=5387,open_left=true,open_right=true,
+    segments={3973,5175,497,497,5175,5265,497,497,5265,5323,497,497,5323,5387,497,497}}
+lith_platforms[53]={index=53,left=5220,right=5310,open_left=true,open_right=true,segments={5220,5310,587,587}}
+local lith_graph = {model={stand_height=70},platforms=lith_platforms,ropes={}}
+graph = lith_graph
+terrain.build = function() return lith_graph end
 terrain.portal_stands = original_portal_stands
+terrain.platform_at = original_at
+local planned_from, planned_to
+terrain.plan = function(_,from,to) planned_from,planned_to=from,to;return {{from=from,to=to}} end
+ctx.scene.terrain={status="available",navigation={},portals={{name="east00",index=34,type=2,x=5247,y=584,
+    target_map_id=104000100,target_name="west00"}}}
+ctx.game.character.movement={max_speed=125,max_jump_height=77}
+world={ready=true,map_id=104000000,scene_generation=1,character={x=5247,y=497,on_ground=true}}
+state=travel.new({{map=104000000,portal="east00",x=5247,y=584},{map=104000100,portal="west00",x=0,y=0}},104000100)
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and planned_from==2 and planned_to==53,
+    "exact stacked East00 must plan toward the validated lower stand instead of activating above")
+-- Unknown local geometry fails closed without an Up or a retry.
+lith_graph.platforms[53].segments={5220,5310,588,588}
+state=travel.new({{map=104000000,portal="east00",x=5247,y=584}},104000100)
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="portal_stand_geometry_unconfirmed" and state.retries==nil,
+    "geometry mismatch must fail closed without falling back to the upper stand: "..tostring(status).."/"..tostring(reason))
+
+terrain.portal_stands = original_portal_stands
+terrain.platform_at=original_at
 move.new, move.set_path, move.step = original_new, original_set, original_step
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
 io_module.event = original_event
