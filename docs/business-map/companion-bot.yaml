@@ -80,7 +80,20 @@ nodes:
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
+  - id: companion-bot.ranged-hunt
+    kind: scenario
+    name: 从安全站位跨平台狩猎
+    summary: 按当前攻击的距离选择站位，不按职业排除近战；有合适站位才优先跨平台攻击，失效后重新选位或恢复普通狩猎。
+    aliases: [安全站位, 跨平台攻击, 远程打怪]
+    notes: 优先选不刷怪且地面怪到不了的平台，其次选不刷怪但地面怪可能到达的平台，最后选已清空的刷怪平台。当前有怪的平台不参加安全站位排序。
+    anchors:
+      - {kind: symbol, file: bot/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
+      - {kind: symbol, file: bot/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
+      - {kind: symbol, file: bot/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
 relations:
+  - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
+  - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
+  - {from: companion-bot.ranged-hunt, type: constrained_by, to: field-play.effect, summary: 以怪物血量或其他实际变化核对命中，不以动作受理代替。}
   - {from: companion-bot.idle-defense, type: part_of, to: companion-bot, summary: 空闲防御是伴游机器人模式决策的一部分。}
   - {from: companion-bot.refuge, type: part_of, to: companion-bot, summary: 避险点选择服务于机器人安全与恢复。}
   - {from: companion-bot.defensive-combat, type: part_of, to: companion-bot, summary: 原地防御是无避险路线时的降级动作。}
@@ -143,3 +156,22 @@ flows:
       - {from: attackable, to: wait, when: 威胁不可可靠攻击}
       - {from: defend, to: observe}
       - {from: wait, to: observe}
+  - id: companion-bot.ranged-hunt.flow
+    name: 选安全站位跨平台打怪
+    summary: 按当前攻击的射程、地形和怪物可达性选位；当前站位仍处在最优可达档位时继续使用。
+    scenario: companion-bot.ranged-hunt
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 读取静态刷怪点与当前怪物, summary: 任务狩猎只攻击任务怪，但用所有可见活动怪评估站位。}
+      - {id: choose, kind: decision, name: 是否有可达的跨平台站位, summary: 按攻击距离、墙、落脚余量与安全档位筛选。}
+      - {id: stay, kind: action, name: 留在站位跨平台攻击, summary: 不追到怪物平台；持续复查，失去站位或射程时停手。}
+      - {id: move, kind: action, name: 前往附近更安全的攻击站位, summary: 使用有界地形路径；落地复核后才攻击。}
+      - {id: fallback, kind: action, name: 回退到普通狩猎, summary: 缺少完整观察或没有合适位置时，继续原本的战斗、拾取或巡逻。}
+    transitions:
+      - {from: observe, to: choose}
+      - {from: choose, to: stay, when: 当前站位可攻击且没有更安全的可达候选}
+      - {from: choose, to: move, when: 有可用站位但尚未到达}
+      - {from: choose, to: fallback, when: 未能确认任何安全站位}
+      - {from: move, to: observe}
+      - {from: stay, to: observe}
+      - {from: fallback, to: observe}

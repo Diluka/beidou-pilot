@@ -21,10 +21,10 @@ export interface WorkbenchSummary extends WorkbenchRole {
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 
 export type ActionRequest =
-  | { action: "open"; ref?: string }
+  | { action: "open"; ref?: string; skipCi?: boolean }
   | { action: "close" }
-  | { action: "build"; ref: string }
-  | { action: "rebuild"; ref: string }
+  | { action: "build"; ref: string; skipCi?: boolean }
+  | { action: "rebuild"; ref: string; skipCi?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
   | ({ action: "supply" } & CharacterIdentity)
@@ -179,17 +179,18 @@ export function parseActionRequest(value: unknown): ActionRequest {
   const input = object(value);
   if (typeof input.action !== "string") throw new Error("请求缺少 action。");
 
-  if (input.action === "open") {
-    exactKeys(input, ["action", "ref"]);
-    return { action: "open", ...(input.ref === undefined ? {} : { ref: parseSourceRef(input.ref) }) };
+  if (input.action === "open" || input.action === "build" || input.action === "rebuild") {
+    exactKeys(input, ["action", "ref", "skipCi"]);
+    if (input.skipCi !== undefined && typeof input.skipCi !== "boolean") {
+      throw new Error("skipCi 必须是布尔值。");
+    }
+    const options = input.skipCi === true ? { skipCi: true } : {};
+    if (input.action === "open" && input.ref === undefined) return { action: "open", ...options };
+    return { action: input.action, ref: parseSourceRef(input.ref), ...options };
   }
   if (input.action === "close") {
     exactKeys(input, ["action"]);
     return { action: "close" };
-  }
-  if (input.action === "build" || input.action === "rebuild") {
-    exactKeys(input, ["action", "ref"]);
-    return { action: input.action, ref: parseSourceRef(input.ref) };
   }
   if (input.action === "cli") {
     exactKeys(input, ["action", "commandLine"]);

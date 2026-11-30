@@ -481,6 +481,18 @@ button.ghost {
   gap: 8px;
 }
 
+.build-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.build-option input {
+  width: auto;
+  accent-color: var(--accent);
+}
+
 .action-grid,
 .shortcut-grid {
   display: grid;

@@ -92,21 +92,18 @@ export async function listQuests(role: WorkbenchRole, identity: CharacterIdentit
 
 export function actionSteps(role: WorkbenchRole, request: ActionRequest): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
-  if (request.action === "open") {
-    const args = [role.id, "open", ...(request.ref ? ["--ref", request.ref] : [])];
-    return { label: `启动 ${role.id}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 30 * 60_000 }] };
+  if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
+    const args = [role.id, request.action];
+    if (request.ref !== undefined) args.push("--ref", request.ref);
+    if (request.skipCi) args.push("--skip-ci");
+    const label = request.action === "open" ? `启动 ${role.id}` :
+      `${request.action === "build" ? "构建" : "重建"} ${role.id}@${request.ref}`;
+    const timeoutMs = (request.action === "open" ? 30 : 60) * 60_000;
+    return { label, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs }] };
   }
   if (request.action === "close") {
     const args = [role.id, "close"];
     return { label: `退出 ${role.id}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60_000 }] };
-  }
-  if (request.action === "build") {
-    const args = [role.id, "build", "--ref", request.ref];
-    return { label: `构建 ${role.id}@${request.ref}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60 * 60_000 }] };
-  }
-  if (request.action === "rebuild") {
-    const args = [role.id, "rebuild", "--ref", request.ref];
-    return { label: `重建 ${role.id}@${request.ref}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60 * 60_000 }] };
   }
   if (request.action === "cli") {
     const args = [role.id, ...request.arguments];

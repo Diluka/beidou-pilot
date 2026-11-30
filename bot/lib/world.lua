@@ -117,12 +117,14 @@ function M.observe(ctx)
 
     local monsters = scene and scene.monsters
     world.monsters_known = type(monsters) == "table"
+    world.monsters_complete = scene and scene.monsters_complete
     if world.monsters_known then
         world.mobs = {}
         for _, monster in ipairs(monsters) do
             local mob = project_entity(monster, {
                 object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"},
                 x = {"x"}, y = {"y"}, active = {"active"},
+                hp_sequence = {"hp_sequence"}, hp_source = {"hp_source"},
             })
             if monster.hp ~= nil and monster.max_hp ~= nil and monster.max_hp > 0 then
                 mob.hp_percent = monster.hp * 100 / monster.max_hp

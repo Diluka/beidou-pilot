@@ -233,6 +233,58 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.assertEqual(manifest, report["data"]["preparation"]["bridge"]["manifest"])
         self.assertEqual("image", report["data"]["preparation"]["bridge"]["source"])
 
+    def test_skip_ci_reuses_compatible_cache_without_querying_actions(self) -> None:
+        bridge = self.repository / "tmp/client-images/bridges" / self.revision
+        bridge.mkdir(parents=True)
+        dll = b"bridge DLL fixture"
+        manifest = {
+            "schema_version": 1,
+            "source": {"commit_sha": self.revision, "tree_sha": self.git("rev-parse", "HEAD^{tree}")},
+            "artifact": {"file": "ijl15.dll", "machine": "I386", "sha256": hashlib.sha256(dll).hexdigest()},
+        }
+        (bridge / "manifest.json").write_text(json.dumps(manifest))
+        (bridge / "ijl15.dll").write_bytes(dll)
+        (self.repository / "README.md").write_text("non-native update\n")
+        self.git("add", "README.md")
+        self.git("commit", "-m", "update non-native input")
+        target = self.git("rev-parse", "HEAD")
+        gh = Path(self.environment["PATH"].split(":")[0]) / "gh"
+        gh.write_text("#!/bin/sh\nprintf '%s\\n' 'queried GitHub Actions' >&2\n")
+        gh.chmod(0o700)
+        self.environment.pop("GH_TOKEN_FILE", None)
+
+        normal = self.invoke("build", "--ref", target)
+        self.assertEqual("bridge_build_required", json.loads(normal.stdout)["error"]["code"])
+        self.assertIn("queried GitHub Actions", normal.stderr)
+
+        skipped = self.invoke("build", "--ref", target, "--skip-ci")
+        self.assertEqual(0, skipped.returncode, skipped.stderr)
+        report = json.loads(skipped.stdout)["data"]
+        self.assertEqual(target, report["source_revision"])
+        self.assertEqual("local-cache", report["preparation"]["bridge"]["source"])
+        self.assertEqual(manifest, report["preparation"]["bridge"]["manifest"])
+        self.assertEqual(dll, (self.repository / f"tmp/client-images/{target}/build-input/ijl15.dll").read_bytes())
+        self.assertNotIn("queried GitHub Actions", skipped.stderr)
+        self.assertFalse((self.workbench / "workbench.json").exists())
+
+        self.native.write_text("changed native inputs\n")
+        self.git("add", str(self.native))
+        self.git("commit", "-m", "change native input")
+        incompatible = self.invoke("build", "--skip-ci")
+        self.assertEqual(2, incompatible.returncode, incompatible.stderr)
+        error = json.loads(incompatible.stdout)["error"]
+        self.assertEqual(("bridge", "bridge_local_unavailable"), (error["stage"], error["code"]))
+        self.assertNotIn("queried GitHub Actions", incompatible.stderr)
+
+        (bridge / "ijl15.dll").write_bytes(b"tampered bridge")
+        (self.workbench / "workbench.json").write_text(json.dumps({"bridge_artifact": str(bridge)}))
+        tampered = self.invoke("build", "--ref", self.revision, "--skip-ci")
+        self.assertEqual(2, tampered.returncode, tampered.stderr)
+        self.assertEqual("bridge_artifact_mismatch", json.loads(tampered.stdout)["error"]["code"])
+        calls = json.loads(self.state_path.read_text())["calls"]
+        self.assertEqual(2, sum(call[0] == "build" for call in calls))
+        self.assertFalse({"start", "stop", "rm", "exec"} & {call[0] for call in calls})
+
     def test_build_command_failure_keeps_diagnostics_and_reports_the_phase(self) -> None:
         state = json.loads(self.state_path.read_text())
         state["fail_build"] = True

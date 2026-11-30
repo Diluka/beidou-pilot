@@ -193,6 +193,15 @@ local function main(context)
             return nil
         end
     end
+    if world.character.on_ground == false and state.combat and state.combat.perch then
+        if state.mover.status == "running" then
+            move.step(state.mover, context, world)
+        else
+            combat.step(context, world, nil, state.mover)
+            state.target = nil
+        end
+        return nil
+    end
     if not world.character.platform then
         if state.mover and state.mover.status == "running" then
             hunt.step(context, world, state.graph, state.mover)
@@ -232,24 +241,17 @@ local function main(context)
     for key, value in pairs(world) do quest_world[key] = value end
     quest_world.mobs = targets
 
-    if state.target then
-        local present = false
-        for _, mob in ipairs(targets) do
-            if mob.object_id == state.target.object_id then state.target, present = mob, true; break end
-        end
-        if not present then state.target = nil end
+    local previous = state.target
+    local target, perch = combat.select(quest_world, {
+        hunt = true, config = config, graph = state.graph, context = context, threats = world.mobs,
+    })
+    state.target = target
+    if target and not previous and state.mover.status == "running" then
+        move.stop(state.mover)
+        if not perch then return nil end
     end
-    if not state.target then
-        state.target = combat.select(quest_world, {
-            hunt = true, config = config, graph = state.graph, context = context,
-        })
-        if state.target and state.mover.status == "running" then
-            move.stop(state.mover)
-            return nil
-        end
-    end
-    if state.target then
-        local status, reason = combat.step(context, quest_world, state.target, state.mover)
+    if target then
+        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch})
         if status == "done" then
             state.target = nil
             return nil

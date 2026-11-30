@@ -980,7 +980,9 @@ world.character.x=-8; ctx.tick.time=3.22
 assert(step(mover,ctx,world)=="running" and action=="jump",
     "a long runup can launch after the former fixed timeout")
 move.stop(mover)
--- A path may be planned while descending inside platform_at's tolerance.
+-- Use actual geometry for airborne projection and approach recovery.
+local directional_platform_stub = terrain.platform_at
+terrain.platform_at = platform_at
 local airborne_graph,airborne_edge=planned_jumpup(1,80,125)
 mover=move.new(airborne_graph)
 begin(airborne_edge)
@@ -992,12 +994,29 @@ assert(step(mover,ctx,world)=="running" and mover.phase=="directional_prepare" a
 ctx.tick.time=0.1; world.character.y=0; world.character.on_ground=true
 assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
 assert(step(mover,ctx,world)=="running" and direction=="left")
+world.character={x=-55,y=-8,on_ground=false}; ctx.tick.time=0.13
+assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
+    "knockback over the runup source interrupts approach without starting the jump")
+world.character={x=-55,y=0,on_ground=true}; ctx.tick.time=0.17
+assert(step(mover,ctx,world)=="running" and direction=="left" and action==nil,
+    "landing on the source resumes approach")
 world.character.x=-80; ctx.tick.time=0.2
 assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle")
 ctx.tick.time=0.23; assert(step(mover,ctx,world)=="running" and mover.phase=="directional_runup")
 ctx.tick.time=0.3; world.character.x=-8; game.character.physics.velocity.x=125
 assert(step(mover,ctx,world)=="running" and action=="jump", "runup launches after landing")
+ctx.tick.time=0.32
+assert(step(mover,ctx,world)=="running" and action=="jump" and mover.phase=="launch",
+    "an earlier airborne sample must not count as the new jump leaving the ground")
 move.stop(mover)
+mover=move.new(airborne_graph)
+begin(airborne_edge)
+world.character={x=-50,y=0,on_ground=true}
+assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
+world.character={x=mover.runup_left-1,y=-8,on_ground=false}; ctx.tick.time=0.1
+status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="runup_unavailable" and direction==nil and action==nil,
+    "airborne outside the planned approach corridor still fails and releases input")
 -- An actor that never lands remains bounded by the existing edge deadline.
 mover=move.new(airborne_graph)
 begin(airborne_edge)
@@ -1006,6 +1025,7 @@ assert(step(mover,ctx,world)=="running")
 ctx.tick.time=20
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="timeout" and mover.last_failure.velocity_y==210)
+terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
 begin({kind="jumpup",from=1,to=2,x=0,destination=40});action=nil;direction=nil
@@ -1428,6 +1448,9 @@ mover=move.new(instance_graph);rope_reset({instance_edge})
 world.character={x=2482,y=211,on_ground=true};game.character=nil
 assert(step(mover,ctx,world)=="running" and mover.runup_target==2374 and action==nil)
 assert(step(mover,ctx,world)=="running" and direction=="left")
+assert(rope_tick(0.1,2450,203,false)=="running" and direction==nil and action==nil,
+    "directional grab also brakes during a brief airborne approach over its source")
+assert(rope_tick(0.2,2440,211,true)=="running" and direction=="left" and action==nil)
 assert(rope_tick(0.5,2374,211,true)=="running" and direction==nil)
 assert(rope_tick(0.6,2374,211,true)=="running" and mover.phase=="directional_runup")
 assert(rope_tick(0.7,2474,211,true)=="running" and action=="jump" and direction=="right")
@@ -1532,6 +1555,16 @@ rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, ri
 world.character.x = 85
 assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
     and mover.phase == "ground", "a rope reaching the platform is grabbed from the ground")
+-- #609: knocked airborne 21px short of the rope while still over the source platform.
+game.character.physics.velocity = { x = -139, y = -210 }
+status, reason = rope_tick(0.03, 79, 196, false)
+assert(status == "running" and reason == nil and direction == nil and action == nil,
+    "airborne approach over the source must brake and keep the planned rope edge")
+assert(rope_tick(0.06, 95, 192, false) == "running" and direction == nil and action == nil,
+    "approaching the axis in midair before pressing Up is not a ground attachment")
+game.character.physics.velocity = { x = 0, y = 0 }
+assert(rope_tick(0.09, 79, 200, true) == "running" and direction == "right" and action == nil,
+    "after landing on the source, resume the ground approach")
 assert(rope_tick(0.1, 100, 200, true) == "running" and direction == "up" and action == nil,
     "stand on the rope axis and press Up without jumping")
 assert(rope_tick(0.2, 100, 197, false) == "running" and mover.phase == "grab",
@@ -1555,6 +1588,13 @@ assert(rope_tick(0.5, 100, 160, false) == "running" and mover.on_rope == nil)
 assert(rope_tick(0.6, 100, 150, false) == "done" and mover.on_rope == true,
     "100ms ticks attach after three 10px climb steps")
 ctx.tick.delta = nil
+mover = move.new(ground_graph)
+rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = -1,
+    rope_index = 1, grab_y = -100}})
+assert(step(mover, ctx, world) == "running" and direction == "up")
+status, reason = rope_tick(0.1, 125, 196, false)
+assert(status == "failed" and reason == "rope_source_mismatch" and direction == nil and action == nil,
+    "leaving the source platform outside the grab range still fails and releases input")
 -- 没有附着就落回平台：按现有约定重试一次，第二次失败明确报 rope_grab_failed。
 mover = move.new(rope_graph)
 rope_reset({{kind = "rope_grab", from = 1, to = 3, x = 95, destination = 100, rise = -10,
