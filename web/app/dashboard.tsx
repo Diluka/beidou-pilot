@@ -406,7 +406,6 @@ export default function Dashboard() {
                 environment={selected.environment}
                 name={selected.name}
                 running={selected.running}
-                busy={busy}
               />
             ) : (
               <div className="monitor-placeholder">选择工作台后连接远程桌面</div>

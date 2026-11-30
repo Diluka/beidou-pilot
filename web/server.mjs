@@ -15,7 +15,7 @@ if (!repositoryRoot) throw new Error("BEIDOU_REPOSITORY_ROOT 未配置。");
 const app = next({ dev: false, hostname: listenHost, port: listenPort });
 await app.prepare();
 const handle = app.getRequestHandler();
-const sessions = new Map();
+const sessions = new Set();
 const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
 function writeTunnelFrame(stream, payload) {
@@ -87,11 +87,10 @@ server.on("upgrade", (request, socket, head) => {
     }
     if (!authorized) return rejectUpgrade(socket, "401 Unauthorized", "控制台会话未认证。");
     if (shuttingDown) return rejectUpgrade(socket, "503 Service Unavailable", "Web 控制台正在停止。");
-    if (sessions.has(role)) return rejectUpgrade(socket, "409 Conflict", "该工作台已被另一个浏览器接管。");
 
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
     upgraded = true;
-    sessions.set(role, webSocket);
+    sessions.add(webSocket);
     const command = spawn(`${repositoryRoot}/workbenches/workbench`, [role, "remote"], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -106,11 +105,8 @@ server.on("upgrade", (request, socket, head) => {
       stopping = true;
       if (!command.stdin.writable) return;
       const releaseFrames = inputRelease.releaseFrames();
-      if (!releaseFrames) {
-        console.error(`远程控制 ${role} 的 RFB 输入流不完整；保持输入锁直至工作台重启。`);
-        return;
-      }
-      for (const frame of releaseFrames) writeTunnelFrame(command.stdin, frame);
+      if (!releaseFrames) console.error(`远程控制 ${role} 的 RFB 输入流不完整；关闭当前会话。`);
+      else for (const frame of releaseFrames) writeTunnelFrame(command.stdin, frame);
       writeTunnelFrame(command.stdin, Buffer.alloc(0));
       command.stdin.end();
     };
@@ -151,12 +147,9 @@ server.on("upgrade", (request, socket, head) => {
     });
     command.on("close", (code) => {
       clearInterval(heartbeat);
-      if (sessions.get(role) === webSocket) sessions.delete(role);
+      sessions.delete(webSocket);
       if (code !== 0 && stderr.trim()) console.error(`远程控制 ${role} 退出`, stderr.trim());
-      if (webSocket.readyState === WebSocket.OPEN) {
-        const reason = stderr.includes("input_busy") ? "客户端输入正被其他命令占用。" : "远程控制已结束。";
-        webSocket.close(code === 0 ? 1000 : 1011, reason);
-      }
+      if (webSocket.readyState === WebSocket.OPEN) webSocket.close(code === 0 ? 1000 : 1011, "远程控制已结束。");
     });
     webSocket.on("pong", () => {
       alive = true;

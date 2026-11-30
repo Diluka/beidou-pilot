@@ -21,14 +21,14 @@ test("Web Compose 默认不绑定宿主 IP", () => {
   assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
 });
 
-test("远程控制默认内嵌并可迁移到保持连接的独立窗口", () => {
-  assert.match(remoteConsole, /window\.open\("", `beidou-remote-\$\{environment\}-\$\{name\}`/);
-  assert.match(remoteConsole, /pendingPopup\.current = popup;[\s\S]*disconnect\(\)/);
+test("远程控制默认内嵌并允许同一工作台建立多个独立会话", () => {
+  assert.match(remoteConsole, /window\.open\(popupUrl, `beidou-remote-\$\{environment\}-\$\{name\}`/);
   assert.match(remoteConsole, /generation !== connectGeneration\.current/);
-  assert.match(remoteConsole, /maxInitialConnectAttempts[\s\S]*setAutoConnectTrigger/);
-  assert.match(remoteConsole, /popup\.location\.replace\(popupUrl\)/);
+  assert.doesNotMatch(remoteConsole, /pendingPopup|input_busy|一次只允许一个浏览器/);
   assert.match(remoteWindow, /<RemoteConsole[\s\S]*autoConnect detached/);
   assert.match(remotePage, /parseRole\(environment, name\)/);
+  assert.match(server, /sessions\.add\(webSocket\)/);
+  assert.doesNotMatch(server, /sessions\.has\(role\)|sessions\.set\(role|input_busy/);
 });
 
 test("RFB 网关处理升级异常与已关闭的子进程输入流", () => {
