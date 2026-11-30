@@ -980,7 +980,9 @@ world.character.x=-8; ctx.tick.time=3.22
 assert(step(mover,ctx,world)=="running" and action=="jump",
     "a long runup can launch after the former fixed timeout")
 move.stop(mover)
--- A path may be planned while descending inside platform_at's tolerance.
+-- Use actual geometry for airborne projection and approach recovery.
+local directional_platform_stub = terrain.platform_at
+terrain.platform_at = platform_at
 local airborne_graph,airborne_edge=planned_jumpup(1,80,125)
 mover=move.new(airborne_graph)
 begin(airborne_edge)
@@ -992,12 +994,29 @@ assert(step(mover,ctx,world)=="running" and mover.phase=="directional_prepare" a
 ctx.tick.time=0.1; world.character.y=0; world.character.on_ground=true
 assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
 assert(step(mover,ctx,world)=="running" and direction=="left")
+world.character={x=-55,y=-8,on_ground=false}; ctx.tick.time=0.13
+assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
+    "knockback over the runup source interrupts approach without starting the jump")
+world.character={x=-55,y=0,on_ground=true}; ctx.tick.time=0.17
+assert(step(mover,ctx,world)=="running" and direction=="left" and action==nil,
+    "landing on the source resumes approach")
 world.character.x=-80; ctx.tick.time=0.2
 assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle")
 ctx.tick.time=0.23; assert(step(mover,ctx,world)=="running" and mover.phase=="directional_runup")
 ctx.tick.time=0.3; world.character.x=-8; game.character.physics.velocity.x=125
 assert(step(mover,ctx,world)=="running" and action=="jump", "runup launches after landing")
+ctx.tick.time=0.32
+assert(step(mover,ctx,world)=="running" and action=="jump" and mover.phase=="launch",
+    "an earlier airborne sample must not count as the new jump leaving the ground")
 move.stop(mover)
+mover=move.new(airborne_graph)
+begin(airborne_edge)
+world.character={x=-50,y=0,on_ground=true}
+assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
+world.character={x=mover.runup_left-1,y=-8,on_ground=false}; ctx.tick.time=0.1
+status,reason=step(mover,ctx,world)
+assert(status=="failed" and reason=="runup_unavailable" and direction==nil and action==nil,
+    "airborne outside the planned approach corridor still fails and releases input")
 -- An actor that never lands remains bounded by the existing edge deadline.
 mover=move.new(airborne_graph)
 begin(airborne_edge)
@@ -1006,6 +1025,7 @@ assert(step(mover,ctx,world)=="running")
 ctx.tick.time=20
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="timeout" and mover.last_failure.velocity_y==210)
+terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
 begin({kind="jumpup",from=1,to=2,x=0,destination=40});action=nil;direction=nil

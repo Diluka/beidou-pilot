@@ -97,6 +97,11 @@ local function directional_contract_valid(mover,edge,contract,complete)
     return true
 end
 
+local function unique_projection(match)
+    local candidates = match and match.candidates
+    return not candidates or not candidates[2] or math.abs(candidates[1].distance - candidates[2].distance) >= 0.001
+end
+
 local function directional_launch_step(mover, ctx, character, edge, now, player, terrain)
     if mover.phase == "directional_prepare" then
         if character.on_ground ~= true then
@@ -133,10 +138,19 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         return nil
     end
 
+    local in_corridor = character.x >= mover.runup_left and character.x <= mover.runup_right
+    if edge.kind == "jumpup" and mover.phase == "directional_approach" and character.on_ground == false
+        and in_corridor and now - mover.phase_time < mover.runup_timeout then
+        local projected, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+        if projected == edge.from and unique_projection(match) then
+            -- 等落回助跑平台；不能把这次腾空当作之后的正式起跳。
+            if not player.move(nil) then return nil, "unsupported_edge" end
+            return nil
+        end
+    end
     local actual = character.on_ground == true
         and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
-    if character.on_ground ~= true or actual ~= edge.from
-        or character.x < mover.runup_left or character.x > mover.runup_right then
+    if character.on_ground ~= true or actual ~= edge.from or not in_corridor then
         mover.runup_failure_detail = character.on_ground ~= true and "runup_airborne"
             or actual ~= edge.from and "source_mismatch" or "runup_outside_source"
         return nil, "runup_unavailable"
@@ -670,11 +684,8 @@ local function step(mover, ctx, world)
             and (mover.phase == "ground" or mover.phase == "align" or directional_phase(mover.phase))
             and mover.graph.platforms and mover.graph.platforms[edge.from] then
             local actual, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
-            local candidates = match and match.candidates
-            local unique = not candidates or not candidates[2]
-                or math.abs(candidates[1].distance - candidates[2].distance) >= 0.001
             local transient_supported = (mover.phase == "ground" or mover.phase == "align")
-                and character.on_ground == false and actual == edge.from and unique
+                and character.on_ground == false and actual == edge.from and unique_projection(match)
             if not transient_supported and (character.on_ground ~= true or actual ~= edge.from) then
                 mover.rope_retry_platform, failure = actual, "rope_source_mismatch"
             end
@@ -1121,6 +1132,7 @@ local function step(mover, ctx, world)
             launched,failure=directional_launch_step(mover,ctx,character,edge,now,p,terrain)
             if launched then
                 mover.phase,mover.phase_time,mover.start_y,mover.jump_held="launch",now,character.y,true
+                mover.airborne = nil
             end
         elseif not failure and mover.phase == "align" then
             local tolerance = edge.kind == "rope" and 6 or 8
