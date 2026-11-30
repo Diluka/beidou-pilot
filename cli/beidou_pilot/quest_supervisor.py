@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消费游戏内 ``#任务`` 固定槽请求并编排已覆盖任务。"""
+"""消费游戏内 ``#任务`` 固定槽请求并按原版任务事实编排当前可执行步骤。"""
 
 from __future__ import annotations
 
@@ -18,9 +18,10 @@ import time
 from typing import cast
 import uuid
 
+from .catalog import Catalog
 from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
-
 from .errors import ClientError, JsonObject, JsonValue
+from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
 
 
 SLOTS = range(1, 9)
@@ -32,53 +33,33 @@ HANS_TOWN_MAP = 101000000
 HANS_ENTRY_PORTAL = "jobin00"
 HANS_ENTRY_X = 334
 HANS_ENTRY_Y = -3987
+HUNT_SECONDS = 240
 
 
 @dataclass(frozen=True)
 class InteractionPlan:
     map_id: int
-    npc: str
-    selector: str
+    npc_id: int
+    selectors: tuple[str, ...]
     confirmation_selector: str | None = None
 
 
 @dataclass(frozen=True)
-class QuestDefinition:
-    quest_id: int
-    name: str
-    mob_ids: tuple[int, ...]
-    count: int
-    hunt_map: int
-    hunt_seconds: int
-    eligible_jobs: frozenset[int]
-    max_level: int
-    attack_skills: frozenset[int]
-    interaction_verified: bool
-    accept: InteractionPlan
-    turn_in: InteractionPlan
+class ObjectiveStatus:
+    complete: bool
+    summary: str
+    missing_mobs: tuple[int, ...]
+    missing_items: tuple[tuple[int, int], ...]
+    item_counts: tuple[tuple[int, int, int], ...]
+    progress_token: tuple[object, ...]
+    unsupported: str | None = None
 
 
-QUEST_2132 = QuestDefinition(
-    quest_id=2132,
-    name="新手法师的第一次修炼",
-    mob_ids=(210100,),
-    count=8,
-    hunt_map=101010000,
-    hunt_seconds=240,
-    eligible_jobs=frozenset({200, 210, 211, 212, 220, 221, 222, 230, 231, 232, 1200, 1210, 1211, 1212}),
-    max_level=40,
-    attack_skills=frozenset({2001004, 2001005}),
-    interaction_verified=True,
-    accept=InteractionPlan(
-        map_id=HANS_MAP,
-        npc="1032001",
-        selector="新手法师的第一次修炼",
-        confirmation_selector="我们开始修炼吧。",
-    ),
-    turn_in=InteractionPlan(map_id=HANS_MAP, npc="1032001", selector="新手法师的第一次修炼 (可完成)"),
-)
-COVERED_QUESTS = (QUEST_2132,)
-OBSERVED_QUEST_NAMES = {2137: "新手弓箭手的第二次修炼"}
+@dataclass(frozen=True)
+class QuestStep:
+    kind: str | None
+    message: str | None = None
+    objectives: ObjectiveStatus | None = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +74,7 @@ class QuestRequest:
 @dataclass(frozen=True)
 class QuestState:
     state: str
-    progress: int | None
+    progress: str | None
 
 
 class SupervisorError(Exception):
@@ -189,6 +170,8 @@ class QuestSupervisor:
         runner: Runner = run_cli,
         quest_root: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        quest_catalog: QuestCatalog | None = None,
+        catalog: Catalog | None = None,
     ) -> None:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
@@ -198,6 +181,8 @@ class QuestSupervisor:
         self.fences = self.root / "fences"
         self.runner = runner
         self.sleep = sleep
+        self.quest_catalog = quest_catalog
+        self.catalog = catalog
         self.active: set[Path] = set()
         self.input_lock_path = client_root / "state/maple-input.lock"
         self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
@@ -242,6 +227,16 @@ class QuestSupervisor:
         if response.get("ok") is not True:
             raise SupervisorError(_error_text(response))
         return _dictionary(response.get("data"))
+
+    def _quest_data(self) -> QuestCatalog:
+        if self.quest_catalog is None:
+            self.quest_catalog = QuestCatalog(self.client_root)
+        return self.quest_catalog
+
+    def _static_data(self) -> Catalog:
+        if self.catalog is None:
+            self.catalog = Catalog(self.client_root)
+        return self.catalog
 
     def _fence_path(self, request: QuestRequest) -> Path:
         digest = hashlib.sha256((request.sender + "\x00" + request.request_id).encode("utf-8")).hexdigest()
@@ -300,7 +295,9 @@ class QuestSupervisor:
                     try:
                         stale_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as error:
-                        raise SupervisorError("客户端已有不可恢复的控制租约；本次任务未执行。", uncertain=True) from error
+                        raise SupervisorError(
+                            "客户端已有不可恢复的控制租约；本次任务未执行。", uncertain=True
+                        ) from error
                     stale_token = stale_lease.get("token") if isinstance(stale_lease, dict) else None
                     if not isinstance(stale_token, str) or not stale_token:
                         raise SupervisorError("客户端已有不可恢复的控制租约；本次任务未执行。", uncertain=True)
@@ -319,7 +316,9 @@ class QuestSupervisor:
                         fcntl.flock(input_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                         fcntl.flock(bridge_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError as error:
-                        raise SupervisorError("恢复旧控制租约后另一个命令已取得客户端控制权。", uncertain=True) from error
+                        raise SupervisorError(
+                            "恢复旧控制租约后另一个命令已取得客户端控制权。", uncertain=True
+                        ) from error
                     try:
                         recovered_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
                     except (OSError, ValueError) as error:
@@ -388,39 +387,46 @@ class QuestSupervisor:
             self._fence_path(request), json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
         )
 
-    def _resolve(self, selector: str) -> QuestDefinition | None:
+    def _resolve(self, selector: str) -> QuestRecord:
+        catalog = self._quest_data()
         if selector.isdecimal():
             quest_id = int(selector)
-            return next((quest for quest in COVERED_QUESTS if quest.quest_id == quest_id), None)
-        return next((quest for quest in COVERED_QUESTS if quest.name == selector), None)
+            if catalog.is_internal_counter(quest_id):
+                raise SupervisorError(f"{quest_id} 是任务内部进度记录，不是可单独执行的任务。")
+            quest = catalog.get(quest_id)
+        else:
+            try:
+                quest = catalog.resolve_name(selector)
+            except AmbiguousQuestName as error:
+                candidates = "、".join(str(match.quest_id) for match in error.matches)
+                raise SupervisorError(f"任务名称“{selector}”不唯一，请改用 ID：{candidates}。") from error
+        if quest is None:
+            raise SupervisorError(f"没有找到真实任务“{selector}”。请使用任务 ID 或精确名称。")
+        if catalog.is_internal_counter(quest.quest_id):
+            raise SupervisorError(f"{quest.quest_id} 是任务内部进度记录，不是可单独执行的任务。")
+        return quest
 
-    @staticmethod
-    def _quest_state(record: JsonObject) -> QuestState:
-        state = record.get("state")
-        if state not in {"started", "completed", "unknown", "not_in_client_records"}:
-            raise SupervisorError("任务状态无法识别，已停下。")
-        progress_raw = record.get("progress")
-        progress: int | None = None
-        if state == "started":
-            if isinstance(progress_raw, str) and progress_raw.isdecimal():
-                progress = int(progress_raw)
-            else:
-                raise SupervisorError("任务进度无法确认，已停下。")
-        return QuestState(cast(str, state), progress)
-
-    def _inspect_quest(self, quest: QuestDefinition) -> QuestState:
+    def _inspect_quest(self, quest: QuestRecord) -> QuestState:
         data = self._data(["inspect", "quests", str(quest.quest_id)])
         records = data.get("quests")
         if (
             not isinstance(records, list)
             or len(records) != 1
             or not isinstance(records[0], dict)
-            or records[0].get("quest_id") != quest.quest_id
+            or type(records[0].get("quest_id")) is not int
+            or records[0]["quest_id"] != quest.quest_id
         ):
             raise SupervisorError("任务状态不可用，已停下。")
-        return self._quest_state(cast(JsonObject, records[0]))
+        record = records[0]
+        state = record.get("state")
+        if state not in {"started", "completed", "unknown", "not_in_client_records"}:
+            raise SupervisorError("任务状态无法识别，已停下。")
+        progress = record.get("progress")
+        if progress is not None and not isinstance(progress, str):
+            raise SupervisorError("任务进度原文无法确认，已停下。")
+        return QuestState(cast(str, state), cast(str | None, progress))
 
-    def _inspect_all_quests(self) -> tuple[dict[int, JsonObject], bool]:
+    def _quest_records(self) -> tuple[dict[int, QuestState], bool]:
         data = self._data(["inspect", "quests"])
         records = data.get("quests")
         unavailable = data.get("unavailable")
@@ -429,139 +435,279 @@ class QuestSupervisor:
             or not isinstance(unavailable, list)
             or any(not isinstance(value, str) for value in unavailable)
         ):
-            raise SupervisorError("任务列表不可用，已停下。")
-        observed: dict[int, JsonObject] = {}
-        for raw in records:
-            if not isinstance(raw, dict):
-                raise SupervisorError("任务列表格式无效，已停下。")
-            quest_id = raw.get("quest_id")
-            state = raw.get("state")
-            progress = raw.get("progress")
+            raise SupervisorError("当前任务列表不可用，已停下。")
+        result: dict[int, QuestState] = {}
+        for record in records:
+            if not isinstance(record, dict):
+                raise SupervisorError("当前任务列表包含无效记录，已停下。")
+            quest_id = record.get("quest_id")
+            state = record.get("state")
+            progress = record.get("progress")
             if (
                 type(quest_id) is not int
                 or not 1 <= quest_id <= 65535
+                or quest_id in result
                 or state not in {"started", "completed", "unknown", "not_in_client_records"}
                 or (progress is not None and not isinstance(progress, str))
-                or quest_id in observed
             ):
-                raise SupervisorError("任务列表格式无效，已停下。")
-            observed[quest_id] = cast(JsonObject, raw)
-        return observed, bool(unavailable)
+                raise SupervisorError("当前任务列表包含无法识别的记录，已停下。")
+            result[quest_id] = QuestState(cast(str, state), cast(str | None, progress))
+        return result, bool(unavailable)
 
-    def _eligible(self, quest: QuestDefinition) -> bool:
-        data = self._data(["inspect", "character"])
-        character = data.get("character")
+    def _character(self) -> JsonObject:
+        character = self._data(["inspect", "character"]).get("character")
         if not isinstance(character, dict):
-            raise SupervisorError("角色职业或等级不可用，已停下。")
-        job = character.get("job")
-        level = character.get("level")
+            raise SupervisorError("角色状态不可用，已停下。")
+        return cast(JsonObject, character)
+
+    def _inventory_counts(self) -> dict[int, int]:
+        inventory = self._data(["inspect", "inventory"])
+        items, equipped = inventory.get("items"), inventory.get("equipped")
+        if not isinstance(items, list) or not isinstance(equipped, list):
+            raise SupervisorError("背包状态不可用，已停下。")
+        counts: dict[int, int] = {}
+        for item in [*items, *equipped]:
+            if not isinstance(item, dict):
+                continue
+            item_id, quantity = item.get("item_id"), item.get("quantity")
+            if isinstance(item_id, int) and isinstance(quantity, int) and quantity > 0:
+                counts[item_id] = counts.get(item_id, 0) + quantity
+        return counts
+
+    def _eligibility(
+        self,
+        quest: QuestRecord,
+        character: JsonObject,
+        records: dict[int, QuestState],
+        inventory: dict[int, int],
+    ) -> tuple[bool | None, str | None]:
+        unsupported = quest.accept_unsupported
+        if quest.accept_info_numbers:
+            unsupported += ("infoNumber",)
+        if unsupported:
+            return None, "接取条件暂不能核验：" + "、".join(unsupported)
+        job, level = character.get("job"), character.get("level")
         if not isinstance(job, int) or not isinstance(level, int):
             raise SupervisorError("角色职业或等级不可用，已停下。")
-        return job in quest.eligible_jobs and level <= quest.max_level
+        if quest.jobs and job not in quest.jobs:
+            return False, "当前职业不满足任务原版条件"
+        if quest.min_level is not None and level < quest.min_level:
+            return False, f"需要等级 {quest.min_level}"
+        if quest.max_level is not None and level > quest.max_level:
+            return False, f"任务要求等级不高于 {quest.max_level}"
+        for prerequisite in quest.prerequisites:
+            actual = records.get(prerequisite.quest_id)
+            matched = prerequisite.state == 2 and actual is not None and actual.state == "completed"
+            matched = matched or prerequisite.state == 1 and actual is not None and actual.state == "started"
+            matched = matched or prerequisite.state == 0 and actual is None
+            if not matched:
+                return False, f"前置任务 {prerequisite.quest_id} 状态不满足"
+        for required in quest.accept_items:
+            current = inventory.get(required.item_id, 0)
+            if required.count > 0 and current < required.count:
+                return False, f"缺少接取物品 {required.item_id} ×{required.count}"
+            if required.count <= 0 and current > 0:
+                return False, f"接取条件要求不持有物品 {required.item_id}"
+        return True, None
 
-    def _hunting_ready(self, quest: QuestDefinition) -> bool:
-        data = self._data(["inspect", "character"])
-        character = data.get("character")
-        if not isinstance(character, dict):
-            raise SupervisorError("角色职业或等级不可用，已停下。")
-        character_id = character.get("id")
-        job = character.get("job")
-        level = character.get("level")
-        if not isinstance(character_id, int) or not isinstance(job, int) or not isinstance(level, int):
-            raise SupervisorError("角色职业或等级不可用，已停下。")
-        if job not in quest.eligible_jobs or level > quest.max_level:
-            return False
+    @staticmethod
+    def _skill_jobs(job: int) -> set[int]:
+        root = job // 1000 * 1000 if job >= 1000 else 0
+        first = job // 100 * 100
+        allowed = {root, first}
+        if job % 100:
+            branch = job // 10 * 10
+            allowed.update(range(branch, job + 1))
+        return allowed
 
+    def _combat_unavailable(self) -> str | None:
         try:
             lines = (self.bot_root / "config.conf").read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return False
+        except FileNotFoundError:
+            lines = []
+        except OSError as error:
+            raise SupervisorError("攻击配置不可读，已停下。") from error
         config = {
             key.strip(): value.strip()
             for line in lines
             if "=" in line and not line.lstrip().startswith("#")
             for key, value in [line.split("=", 1)]
         }
+        mode = config.get("attack_mode", "melee")
+        if mode not in {"melee", "ranged", "skill"}:
+            return f"当前攻击模式 {mode} 不受支持"
+        if mode != "skill":
+            return None
         skill_text = config.get("attack_skill_id", "")
-        if config.get("attack_mode") != "skill" or not skill_text.isdecimal():
-            return False
+        if not skill_text.isdecimal() or int(skill_text) <= 0:
+            return "skill 模式未配置有效 attack_skill_id"
         skill_id = int(skill_text)
-        if skill_id not in quest.attack_skills:
-            return False
-        skill_job = skill_id // 10000
-        if job == 200:
-            allowed_skill_jobs = {200}
-        elif 210 <= job <= 232:
-            branch = job // 10 * 10
-            allowed_skill_jobs = {200, *range(branch, job + 1)}
-        elif job == 1200:
-            allowed_skill_jobs = {1200}
-        elif 1210 <= job <= 1212:
-            allowed_skill_jobs = {1200, *range(1210, job + 1)}
-        else:
-            return False
-        if skill_job not in allowed_skill_jobs:
-            return False
-
+        character = self._character()
+        character_id, job = character.get("id"), character.get("job")
+        if not isinstance(character_id, int) or not isinstance(job, int):
+            raise SupervisorError("角色职业不可用，已停下。")
+        if skill_id // 10000 not in self._skill_jobs(job):
+            return f"技能 {skill_id} 不属于当前职业路径"
         learned = self._data(["inspect", "skills"])
         skills = learned.get("skills")
         if learned.get("skills_complete") is not True or learned.get("character_id") != character_id:
-            return False
+            return "当前已学技能列表无法完整确认"
         if not isinstance(skills, dict):
-            return False
+            return "当前已学技能列表无法读取"
         record = skills.get(str(skill_id))
-        return isinstance(record, dict) and isinstance(record.get("level"), int) and record["level"] > 0
+        if not isinstance(record, dict) or not isinstance(record.get("level"), int) or record["level"] <= 0:
+            return f"当前角色尚未学会配置技能 {skill_id}"
+        return None
+
+    def _objective_status(
+        self, quest: QuestRecord, state: QuestState, inventory: dict[int, int] | None = None
+    ) -> ObjectiveStatus:
+        blockers = quest.completion_unsupported
+        if quest.completion_info_numbers:
+            blockers += ("infoNumber",)
+        if blockers:
+            return ObjectiveStatus(False, "", (), (), (), (state.progress,), "完成条件暂不支持：" + "、".join(blockers))
+        mobs = tuple(objective for objective in quest.objectives if objective.kind in {"mob", "kill"})
+        items = tuple(objective for objective in quest.objectives if objective.kind == "item")
+        mob_counts: list[int] = []
+        if mobs:
+            raw = state.progress
+            if not isinstance(raw, str) or not raw.isdecimal():
+                return ObjectiveStatus(False, "", (), (), (), (raw,), "击杀进度原文无法解析")
+            if len(mobs) == 1:
+                mob_counts = [int(raw)]
+            elif len(raw) == len(mobs) * 3:
+                mob_counts = [int(raw[index : index + 3]) for index in range(0, len(raw), 3)]
+            else:
+                return ObjectiveStatus(False, "", (), (), (), (raw,), "多目标击杀进度编码暂不能确认")
+        inventory = inventory if inventory is not None else (self._inventory_counts() if items else {})
+        missing_mobs: list[int] = []
+        missing_items: list[tuple[int, int]] = []
+        item_counts: list[tuple[int, int, int]] = []
+        parts: list[str] = []
+        static = self._static_data()
+        for objective, current in zip(mobs, mob_counts, strict=True):
+            if objective.count is None:
+                return ObjectiveStatus(
+                    False, "", (), (), (), (state.progress,), f"怪物 {objective.target_id} 目标数量未知"
+                )
+            name = static.monster_name(objective.target_id) or str(objective.target_id)
+            parts.append(f"{name} {current}/{objective.count}")
+            if current < objective.count:
+                missing_mobs.append(objective.target_id)
+        for objective in items:
+            current = inventory.get(objective.target_id, 0)
+            name = static.item_name(objective.target_id) or str(objective.target_id)
+            if objective.count <= 0:
+                parts.append(f"{name} 当前 {current}（要求不持有）")
+                if current > 0:
+                    return ObjectiveStatus(
+                        False,
+                        "，".join(parts),
+                        tuple(missing_mobs),
+                        (),
+                        tuple(item_counts),
+                        (state.progress, current),
+                        f"任务要求不持有物品 {objective.target_id}，自动丢弃不支持",
+                    )
+                item_counts.append((objective.target_id, current, 0))
+                continue
+            parts.append(f"{name} {current}/{objective.count}")
+            item_counts.append((objective.target_id, current, objective.count))
+            if current < objective.count:
+                missing_items.append((objective.target_id, objective.count))
+        return ObjectiveStatus(
+            not missing_mobs and not missing_items,
+            "，".join(parts) if parts else "对话目标待交付",
+            tuple(missing_mobs),
+            tuple(missing_items),
+            tuple(item_counts),
+            (state.progress, *(current for _, current, _ in item_counts)),
+        )
+
+    def _plan(self, quest: QuestRecord, state: QuestState) -> QuestStep:
+        label = f"{quest.quest_id} {quest.name}"
+        if state.state == "completed":
+            return QuestStep(None, f"{label}：已完成。")
+        if state.state == "unknown":
+            return QuestStep(None, f"{label}：状态未知，已停下。")
+        if state.state == "not_in_client_records":
+            records, records_incomplete = self._quest_records()
+            if records_incomplete:
+                return QuestStep(None, f"{label}：接取条件无法核验（客户端任务记录不完整）。")
+            eligible, reason = self._eligibility(quest, self._character(), records, self._inventory_counts())
+            if eligible is False:
+                return QuestStep(None, f"{label}：当前不满足任务条件（{reason}）。")
+            if eligible is None:
+                return QuestStep(None, f"{label}：接取步骤不支持（{reason}）。")
+            if quest.start_npc is None:
+                return QuestStep(None, f"{label}：接取步骤不支持（原版资料没有可定位的开始 NPC）。")
+            return QuestStep("accept")
+        status = self._objective_status(quest, state)
+        if status.unsupported is not None:
+            return QuestStep(None, f"{label}：当前步骤不支持（{status.unsupported}）。", status)
+        if status.complete:
+            if quest.end_npc is None:
+                return QuestStep(None, f"{label}：交付步骤不支持（原版资料没有可定位的结束 NPC）。", status)
+            return QuestStep("turn_in", objectives=status)
+        mob_ids = set(status.missing_mobs)
+        if status.missing_items:
+            if len(quest.referenced_mobs) != 1:
+                items = "、".join(f"{item_id} ×{count}" for item_id, count in status.missing_items)
+                return QuestStep(
+                    None,
+                    f"{label}：收集步骤不支持（无法从原版客户端资料唯一确认 {items} 的来源怪物）。",
+                    status,
+                )
+            mob_ids.add(quest.referenced_mobs[0])
+        if not mob_ids:
+            return QuestStep(None, f"{label}：当前目标缺少可执行的怪物或物品来源。", status)
+        unavailable = self._combat_unavailable()
+        if unavailable is not None:
+            return QuestStep(None, f"{label}：狩猎步骤不支持（{unavailable}）。", status)
+        return QuestStep("hunt", objectives=status)
 
     def _list_message(self) -> str:
-        records, unavailable = self._inspect_all_quests()
-        covered_entries = []
-        observed_uncovered = []
-        unknown = []
-        covered_ids = {quest.quest_id for quest in COVERED_QUESTS}
-        for quest in COVERED_QUESTS:
-            record = records.get(quest.quest_id)
-            state = (
-                self._quest_state(record)
-                if record is not None
-                else QuestState("unknown" if unavailable else "not_in_client_records", None)
-            )
-            if state.state == "not_in_client_records":
-                if self._eligible(quest):
-                    covered_entries.append(f"{quest.quest_id} {quest.name}（可接：静态条件）")
+        catalog = self._quest_data()
+        records, records_incomplete = self._quest_records()
+        inventory = self._inventory_counts()
+        character = self._character()
+        started: list[str] = []
+        unknown: list[str] = []
+        for quest_id, state in sorted(records.items()):
+            if catalog.is_internal_counter(quest_id):
                 continue
+            quest = catalog.get(quest_id)
+            name = quest.name if quest is not None else "原版普通任务资料缺失"
             if state.state == "unknown":
-                unknown.append(f"{quest.quest_id} {quest.name}")
+                unknown.append(f"{quest_id} {name}")
                 continue
             if state.state != "started":
                 continue
-            assert state.progress is not None
-            label = (
-                f"待交 {state.progress}/{quest.count}"
-                if state.progress >= quest.count
-                else f"进行中 {state.progress}/{quest.count}"
-            )
-            covered_entries.append(f"{quest.quest_id} {quest.name}（{label}）")
-        for quest_id, record in sorted(records.items()):
-            if quest_id in covered_ids:
+            if quest is None:
+                started.append(f"{quest_id} {name}（进行中）")
                 continue
-            name = OBSERVED_QUEST_NAMES.get(quest_id)
-            label = f"{quest_id} {name}" if name else str(quest_id)
-            if record["state"] == "started":
-                observed_uncovered.append(f"{label}（进行中，未覆盖自动执行）")
-            elif record["state"] == "unknown":
-                unknown.append(label)
-        messages = []
-        if covered_entries:
-            messages.append("可执行的已覆盖任务：" + "；".join(covered_entries))
-        if observed_uncovered:
-            messages.append("客户端已接但未覆盖自动执行：" + "；".join(observed_uncovered))
+            status = self._objective_status(quest, state, inventory)
+            if status.unsupported is not None:
+                started.append(f"{quest_id} {name}（进行中；{status.unsupported}）")
+            else:
+                started.append(f"{quest_id} {name}（{'待交' if status.complete else '进行中'}；{status.summary}）")
+        available: list[str] = []
+        if not records_incomplete:
+            for quest in catalog.entries():
+                if quest.quest_id in records or quest.start_npc is None:
+                    continue
+                eligible, _ = self._eligibility(quest, character, records, inventory)
+                if eligible is True:
+                    available.append(f"{quest.quest_id} {quest.name}")
+        if records_incomplete:
+            unknown.append("客户端任务记录不完整，静态可接任务未列出")
+        messages = ["已接任务：" + "；".join(started)] if started else []
+        if available:
+            messages.append("静态条件可接：" + "；".join(available))
         if unknown:
             messages.append("状态未知、未列出：" + "；".join(unknown))
-        return (
-            "；".join(messages)
-            if messages
-            else "当前未观察到已接任务，也没有满足静态条件的已覆盖可接任务。"
-        )
+        return "\n".join(messages) if messages else "当前没有已接任务，也没有可完整核验为可接的任务。"
 
     def _script_status(self) -> JsonObject:
         return self._data(["script", "status"])
@@ -631,9 +777,7 @@ class QuestSupervisor:
                 ) from error
             cancel_report = response.get("data") if response.get("ok") is True else None
             if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
-                raise SupervisorError(
-                    "Lua 未确认终止并释放输入，已保留控制租约。", uncertain=True, retain_lease=True
-                )
+                raise SupervisorError("Lua 未确认终止并释放输入，已保留控制租约。", uncertain=True, retain_lease=True)
         try:
             final = self._script_status()
         except SupervisorError as error:
@@ -641,9 +785,7 @@ class QuestSupervisor:
                 "Lua 最终放键状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
             ) from error
         if not self._released(final):
-            raise SupervisorError(
-                "Lua 输入释放状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
-            )
+            raise SupervisorError("Lua 输入释放状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True)
 
     def _run_script(
         self, request: QuestRequest, script: str, seconds: int, step: str, *, budget_ms: int = 100
@@ -687,8 +829,8 @@ class QuestSupervisor:
         return report, failure
 
     def _run_hunt(
-        self, request: QuestRequest, quest: QuestDefinition, state: QuestState
-    ) -> tuple[QuestState, str | None]:
+        self, request: QuestRequest, quest: QuestRecord, state: QuestState, objectives: ObjectiveStatus
+    ) -> tuple[QuestState, ObjectiveStatus, str | None]:
         self._ensure_lua_released(request, "hunt:preflight")
         stop_path = self.bot_root / "quest.stop"
         stop_path.unlink(missing_ok=True)
@@ -734,7 +876,11 @@ class QuestSupervisor:
                 stop_path.unlink(missing_ok=True)
             script_report = report.get("script")
             return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
-            return state, return_reason if isinstance(return_reason, str) and return_reason else _error_text(response)
+            return (
+                state,
+                objectives,
+                return_reason if isinstance(return_reason, str) and return_reason else _error_text(response),
+            )
         started = _dictionary(response.get("data"))
         script_id = started.get("script_id")
         if not isinstance(script_id, str) or not script_id:
@@ -811,14 +957,17 @@ class QuestSupervisor:
                     stop_path.unlink(missing_ok=True)
 
         observed = state
-        last_progress = state.progress
+        current_objectives = objectives
+        last_progress = objectives.progress_token
         unchanged = 0
         polls_per_second = 4
         try:
-            for _ in range(quest.hunt_seconds * polls_per_second):
+            for _ in range(HUNT_SECONDS * polls_per_second):
                 self.sleep(1 / polls_per_second)
                 try:
                     observed = self._inspect_quest(quest)
+                    if observed.state == "started":
+                        current_objectives = self._objective_status(quest, observed)
                 except SupervisorError as error:
                     raise SupervisorError("狩猎中的任务状态无法确认，未重放。", uncertain=True) from error
                 report = self._script_status()
@@ -837,25 +986,23 @@ class QuestSupervisor:
                         raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
                     return_reason = script_report.get("return_reason")
                     failure = return_reason if isinstance(return_reason, str) and return_reason else None
-                    return observed, failure if script_report.get("status") == "failed" else None
-                if observed.state == "completed" or (
-                    observed.state == "started" and observed.progress is not None and observed.progress >= quest.count
-                ):
+                    return observed, current_objectives, failure if script_report.get("status") == "failed" else None
+                if observed.state == "completed" or current_objectives.complete:
                     stop_hunt("hunt:objective-complete")
-                    return observed, None
-                if observed.state != "started" or observed.progress is None:
+                    return observed, current_objectives, None
+                if observed.state != "started" or current_objectives.unsupported is not None:
                     stop_hunt("hunt:state-changed")
-                    return observed, None
-                if observed.progress == last_progress:
+                    return observed, current_objectives, None
+                if current_objectives.progress_token == last_progress:
                     unchanged += 1
                 else:
                     unchanged = 0
-                    last_progress = observed.progress
+                    last_progress = current_objectives.progress_token
                 if unchanged >= 60 * polls_per_second:
                     stop_hunt("hunt:no-progress")
-                    return observed, None
+                    return observed, current_objectives, None
             stop_hunt("hunt:time-limit")
-            return observed, "time_limit"
+            return observed, current_objectives, "time_limit"
         except SupervisorError as error:
             if not cleanup_attempted:
                 try:
@@ -976,70 +1123,132 @@ class QuestSupervisor:
                 continue
             return
 
-    def _write_quest_conf(self, quest: QuestDefinition) -> None:
+    def _select_map(self, candidates: tuple[int, ...], hints: tuple[int, ...] = ()) -> int | None:
+        if not candidates:
+            return None
+        hint_set = set(hints)
+        hint_matches = tuple(candidate for candidate in candidates if candidate in hint_set)
+        eligible = hint_matches or candidates
+        start = self._current_map()
+        if start in eligible:
+            return start
+        scored: list[tuple[int, int]] = []
+        for goal in eligible:
+            route_goal = HANS_TOWN_MAP if goal == HANS_MAP else goal
+            route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
+            legs = route.get("legs")
+            if route.get("status") == "ok" and isinstance(legs, list):
+                scored.append((len(legs) + (1 if goal == HANS_MAP else 0), goal))
+        return min(scored)[1] if scored else None
+
+    def _write_quest_conf(
+        self, quest: QuestRecord, mob_ids: tuple[int, ...], item_targets: tuple[tuple[int, int], ...]
+    ) -> None:
+        lines = [
+            f"quest_id={quest.quest_id}",
+            f"mob_ids={','.join(str(mob_id) for mob_id in mob_ids)}",
+            "count=1",
+            f"seconds={HUNT_SECONDS}",
+            "external_state=1",
+        ]
+        if item_targets:
+            lines.append("item_targets=" + ",".join(f"{item_id}:{count}" for item_id, count in item_targets))
         path = self.bot_root / "quest.conf"
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            f"quest_id={quest.quest_id}\n"
-            f"mob_ids={','.join(str(mob_id) for mob_id in quest.mob_ids)}\n"
-            f"count={quest.count}\n"
-            f"seconds={quest.hunt_seconds}\n"
-            "external_state=1\n",
-            encoding="utf-8",
-        )
+        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
         temporary.replace(path)
 
     def _write_quest_target(self, plan: InteractionPlan) -> None:
         path = self.bot_root / "quest_target.conf"
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(f"map_id={plan.map_id}\nnpc_id={plan.npc}\n", encoding="utf-8")
+        temporary.write_text(f"map_id={plan.map_id}\nnpc_id={plan.npc_id}\n", encoding="utf-8")
         temporary.replace(path)
 
-    def _interaction(self, request: QuestRequest, quest: QuestDefinition, phase: str) -> tuple[str, QuestState | None]:
-        if not quest.interaction_verified:
+    def _interaction(self, request: QuestRequest, quest: QuestRecord, phase: str) -> QuestState:
+        npc_id = quest.start_npc if phase == "accept" else quest.end_npc
+        if npc_id is None:
+            raise SupervisorError(f"{phase} 步骤没有可定位 NPC。")
+        target_map = self._select_map(self._static_data().maps_with_npc(npc_id), quest.referenced_maps)
+        if target_map is None:
             action = "接取" if phase == "accept" else "交付"
-            return f"{quest.quest_id} {quest.name}：完成方式尚未验证，请手动向汉斯{action}。", None
-        plan = quest.accept if phase == "accept" else quest.turn_in
+            raise SupervisorError(f"{quest.quest_id} {quest.name}：{action}步骤不支持（无法定位可达 NPC {npc_id}）。")
+        selectors = (
+            (quest.name, quest.name + " (开始)", quest.name + "(开始)")
+            if phase == "accept"
+            else (
+                quest.name + " (可完成)",
+                quest.name + "(可完成)",
+                quest.name + " (完成)",
+                quest.name + "(完成)",
+            )
+        )
+        plan = InteractionPlan(target_map, npc_id, selectors, quest.accept_choice if phase == "accept" else None)
         self._ensure_lua_released(request, phase + ":stop")
         self._navigate(request, plan.map_id, phase + ":navigate")
         self._write_quest_target(plan)
         _, approach_failure = self._run_script(
-            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=250
+            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=500
         )
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
+
         def dispatch(arguments: list[str], name: str, timeout: float = 15) -> None:
             self._ensure_lua_released(request, phase + ":" + name + ":preflight")
             self._write_fence(request, "processing", step=phase + ":" + name + ":dispatch")
             if self._call(arguments, timeout).get("ok") is not True:
                 raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
 
-        dispatch(["talk", plan.npc], "talk")
+        dispatch(["talk", str(plan.npc_id)], "talk")
         dialog = self._data(["dialog", "read"])
         choices = dialog.get("choices")
         if not isinstance(choices, list):
             raise SupervisorError("NPC 任务选项无法确认，未重放。", uncertain=True)
 
-        def has_choice(selector: str) -> bool:
-            return any(isinstance(choice, dict) and str(choice.get("text", "")).strip() == selector for choice in choices)
+        def matching(selectors_to_match: tuple[str, ...]) -> list[str]:
+            available = {str(choice.get("text", "")).strip() for choice in choices if isinstance(choice, dict)}
+            return list(dict.fromkeys(selector for selector in selectors_to_match if selector in available))
 
-        if has_choice(plan.selector):
-            dispatch(["dialog", "select", plan.selector], "select-task")
+        task_matches = matching(plan.selectors)
+        if len(task_matches) == 1:
+            dispatch(["dialog", "select", task_matches[0]], "select-task")
             dialog = self._data(["dialog", "read"])
             choices = dialog.get("choices")
             if not isinstance(choices, list):
                 raise SupervisorError("NPC 任务确认选项无法确认，未重放。", uncertain=True)
-        elif plan.confirmation_selector is None or not has_choice(plan.confirmation_selector):
-            raise SupervisorError("NPC 任务选项与已验证页面不符，未重放。", uncertain=True)
+        elif len(task_matches) > 1:
+            raise SupervisorError("NPC 页面出现多个同名任务选项，已停下。")
+        else:
+            direct_confirmation = [] if plan.confirmation_selector is None else matching((plan.confirmation_selector,))
+            if len(direct_confirmation) != 1:
+                if choices:
+                    raise SupervisorError("NPC 页面没有精确任务选项，已停下。")
+                raise SupervisorError("NPC 初始页面没有任务特异性证据，当前交互步骤不支持。")
 
+        observed: QuestState | None = None
         if plan.confirmation_selector is not None:
-            if not has_choice(plan.confirmation_selector):
-                raise SupervisorError("NPC 任务确认选项与已验证页面不符，未重放。", uncertain=True)
-            dispatch(["dialog", "select", plan.confirmation_selector], "select-confirmation")
-        dispatch(["dialog", "advance", "--accept", "--seconds", "10"], "advance")
-        observed = self._inspect_quest(quest)
+            confirmation = matching((plan.confirmation_selector,))
+            if not confirmation and not choices:
+                dispatch(["dialog", "advance", "--seconds", "10"], "advance-to-confirmation")
+                dialog = self._data(["dialog", "read"])
+                choices = dialog.get("choices")
+                if not isinstance(choices, list):
+                    raise SupervisorError("NPC 任务确认选项无法确认，未重放。", uncertain=True)
+                confirmation = matching((plan.confirmation_selector,))
+                if dialog.get("dialog_open") is not True:
+                    observed = self._inspect_quest(quest)
+                    if observed.state != "started":
+                        raise SupervisorError("NPC 操作后的任务状态无法确认，未重放。", uncertain=True)
+            if observed is None:
+                if len(confirmation) != 1:
+                    raise SupervisorError("NPC 接取确认选项无法唯一确认，已停下。")
+                dispatch(["dialog", "select", confirmation[0]], "select-confirmation")
+        elif choices:
+            raise SupervisorError("NPC 页面仍有未解析选项，当前交互步骤不支持。")
+        if observed is None:
+            dispatch(["dialog", "advance", "--accept", "--seconds", "10"], "advance")
+            observed = self._inspect_quest(quest)
         confirmed = observed.state == "started" if phase == "accept" else observed.state == "completed"
         if not confirmed:
             raise SupervisorError("NPC 操作后的任务状态无法确认，未重放。", uncertain=True)
@@ -1056,67 +1265,73 @@ class QuestSupervisor:
         movement_reason = movement_script.get("return_reason") if isinstance(movement_script, dict) else None
         if movement_failure is not None or movement_reason != "movement_confirmed":
             raise SupervisorError("NPC 操作后实际移动未确认，未恢复自动任务。", uncertain=True)
-        message = (
-            f"{quest.quest_id} {quest.name}：已确认接取。"
-            if phase == "accept"
-            else f"{quest.quest_id} {quest.name}：已确认完成。"
-        )
-        return message, observed
+        return observed
 
-    def _run_quest(self, request: QuestRequest, quest: QuestDefinition, state: QuestState) -> str:
-        if state.state == "completed":
-            return f"{quest.quest_id} {quest.name}：已完成。"
-        if state.state == "unknown":
-            return f"{quest.quest_id} {quest.name}：状态未知，已停下。"
-        if state.state == "not_in_client_records":
-            if not self._eligible(quest):
-                return f"{quest.quest_id} {quest.name}：当前职业或等级不满足已核验的静态条件。"
-            message, accepted = self._interaction(request, quest, "accept")
-            if accepted is not None:
-                return self._run_quest(request, quest, accepted)
-            return message
-        assert state.progress is not None
-        if state.progress >= quest.count:
-            message, _ = self._interaction(request, quest, "turn_in")
-            return message
-        if not self._hunting_ready(quest):
-            return f"{quest.quest_id} {quest.name}：未确认当前法师职业已学会配置的职业攻击技能，未开始狩猎。"
+    def _run_quest(self, request: QuestRequest, quest: QuestRecord, state: QuestState) -> str:
+        label = f"{quest.quest_id} {quest.name}"
+        for _ in range(8):
+            plan = self._plan(quest, state)
+            if plan.message is not None:
+                return plan.message
+            if plan.kind in {"accept", "turn_in"}:
+                state = self._interaction(request, quest, cast(str, plan.kind))
+                continue
+            if plan.kind != "hunt" or plan.objectives is None:
+                return f"{label}：当前步骤无法规划，已停下。"
 
-        self._write_fence(request, "processing", step="hunt:stop")
-        self._ensure_lua_released(request, "hunt:stop")
-        self._navigate(request, quest.hunt_map, "hunt:navigate")
-        self._write_quest_conf(quest)
-        try:
-            observed = self._inspect_quest(quest)
-        except SupervisorError as error:
-            raise SupervisorError("狩猎前的任务状态无法确认，未重放。", uncertain=True) from error
-        if observed.state == "completed":
-            return f"{quest.quest_id} {quest.name}：已完成。"
-        if observed.state != "started" or observed.progress is None:
-            return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
-        if observed.progress >= quest.count:
-            message, _ = self._interaction(request, quest, "turn_in")
-            return message
-        observed, failure = self._run_hunt(request, quest, observed)
-        safety_note = ""
-        if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
-            safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")
-            safety_script = safety_report.get("script")
-            safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
-            safety_note = (
-                "；安全停点已确认"
-                if safety_failure is None and safety_reason in {"already_safe", "arrived_safe"}
-                else "；安全停点未确认"
+            objectives = plan.objectives
+            mob_ids = set(objectives.missing_mobs)
+            if objectives.missing_items:
+                mob_ids.update(quest.referenced_mobs)
+            candidate_scores: dict[int, int] = {}
+            static = self._static_data()
+            for mob_id in mob_ids:
+                for map_id in static.maps_with_monster(mob_id):
+                    candidate_scores[map_id] = candidate_scores.get(map_id, 0) + 1
+            ordered_maps = tuple(
+                map_id for map_id, _ in sorted(candidate_scores.items(), key=lambda entry: (-entry[1], entry[0]))
             )
-        if observed.state == "completed":
-            return f"{quest.quest_id} {quest.name}：已完成。"
-        if observed.state == "started" and observed.progress is not None and observed.progress >= quest.count:
-            message, _ = self._interaction(request, quest, "turn_in")
-            return message
-        if observed.state == "started" and observed.progress is not None:
-            suffix = f"，狩猎已停下（{failure}）" if failure else "，狩猎已停下"
-            return f"{quest.quest_id} {quest.name}：进行中 {observed.progress}/{quest.count}{suffix}{safety_note}。"
-        return f"{quest.quest_id} {quest.name}：狩猎后状态未知，已停下。"
+            target_map = self._select_map(ordered_maps, quest.referenced_maps)
+            if target_map is None:
+                return f"{label}：狩猎步骤不支持（无法定位可达的目标怪物地图）。"
+            self._write_fence(request, "processing", step="hunt:stop")
+            self._ensure_lua_released(request, "hunt:stop")
+            self._navigate(request, target_map, "hunt:navigate")
+            self._write_quest_conf(quest, tuple(sorted(mob_ids)), objectives.missing_items)
+            try:
+                observed = self._inspect_quest(quest)
+            except SupervisorError as error:
+                raise SupervisorError("狩猎前的任务状态无法确认，未重放。", uncertain=True) from error
+            if observed.state == "completed":
+                state = observed
+                continue
+            if observed.state != "started":
+                raise SupervisorError("狩猎前的任务状态无法确认，未重放。", uncertain=True)
+            observed_objectives = self._objective_status(quest, observed)
+            if observed_objectives.complete:
+                state = observed
+                continue
+            observed, observed_objectives, failure = self._run_hunt(request, quest, observed, observed_objectives)
+            safety_note = ""
+            if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
+                safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")
+                safety_script = safety_report.get("script")
+                safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
+                safety_note = (
+                    "；安全停点已确认"
+                    if safety_failure is None and safety_reason in {"already_safe", "arrived_safe"}
+                    else "；安全停点未确认"
+                )
+            if observed.state == "completed" or observed_objectives.complete:
+                state = observed
+                continue
+            if failure is not None and failure.startswith("combat_action_"):
+                return f"{label}：狩猎步骤不支持（{failure}）。"
+            if observed.state == "started":
+                suffix = f"，狩猎已停下（{failure}）" if failure else "，狩猎已停下"
+                return f"{label}：进行中；{observed_objectives.summary}{suffix}{safety_note}。"
+            return f"{label}：狩猎后状态未知，已停下。"
+        return f"{label}：连续步骤超过安全上限，已停下。"
 
     @staticmethod
     def _request_error(request: QuestRequest) -> str | None:
@@ -1141,12 +1356,15 @@ class QuestSupervisor:
             return "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。"
         if not request.selector:
             return self._list_message()
-        quest = self._resolve(request.selector)
-        if quest is None:
-            return "未覆盖该任务。可用：2132 新手法师的第一次修炼。"
         try:
-            with self._workflow_control(request):
-                message = self._run_quest(request, quest, self._inspect_quest(quest))
+            quest = self._resolve(request.selector)
+            state = self._inspect_quest(quest)
+            plan = self._plan(quest, state)
+            if plan.message is not None:
+                message = plan.message
+            else:
+                with self._workflow_control(request):
+                    message = self._run_quest(request, quest, self._inspect_quest(quest))
         except SupervisorError as error:
             if error.uncertain:
                 self._write_fence(request, "unknown", step="unknown", message=error.message)
