@@ -14,19 +14,20 @@ class QuickQuestsTest(unittest.TestCase):
         backend.read.return_value = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7}}
         bridge.return_value.snapshot.return_value = {"instance_id": "instance"}
         worker = supervisor.return_value
-        worker.structured_list.return_value = {
-            "accepted": [],
-            "available": [{"id": 3, "name": "任务"}],
-            "incomplete": False,
-        }
         worker.process.return_value = QuestResult("已完成", "success")
-        with self.assertRaises(ClientError):
-            quick_quest(backend, "instance", 7, 4)
-        worker.process.assert_not_called()
-        self.assertEqual(quick_quest(backend, "instance", 7, 3), {"status": "success", "message": "已完成"})
-        worker.process.return_value = QuestResult("未确认", "unknown")
-        with self.assertRaises(ClientError):
-            quick_quest(backend, "instance", 7, 3)
+        for selector in (3, "任务"):
+            self.assertEqual(quick_quest(backend, "instance", 7, selector), {"status": "success", "message": "已完成"})
+            self.assertEqual(worker.process.call_args.args[0].selector, str(selector))
+        worker.structured_list.assert_not_called()
+        for selector in (0, "0", ""):
+            with self.assertRaises(ClientError):
+                quick_quest(backend, "instance", 7, selector)
+        self.assertEqual(worker.process.call_count, 2)
+        for status in ("unknown", "blocked"):
+            worker.process.return_value = QuestResult("未执行", status)
+            with self.assertRaises(ClientError) as caught:
+                quick_quest(backend, "instance", 7, 3)
+            self.assertEqual(caught.exception.code, "quest_" + status)
 
     @patch("beidou_pilot.quick_actions.QuestSupervisor")
     @patch("beidou_pilot.quick_mailbox.BridgeClient")

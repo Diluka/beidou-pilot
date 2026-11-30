@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import type { QuickContext } from "@/lib/quick-actions";
+import MoveForm from "./move-form";
 import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
 
@@ -30,6 +31,7 @@ type Job = {
   output: string;
   exitCode: number | null;
   resultMessage?: string;
+  moveAccepted?: boolean;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -123,7 +125,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|任务)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
@@ -148,6 +150,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
+  const [idleFeedback, setIdleFeedback] = useState<Record<string, { pending: boolean; message: string }>>({});
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
@@ -163,7 +166,9 @@ export default function Dashboard() {
     .map((candidate) => candidate.id)
     .sort()
     .join(",");
-  const busy = job?.status === "queued" || job?.status === "running";
+  const idle = idleFeedback[selectedId];
+  const moveActive = job?.moveAccepted === true && job.status === "running";
+  const busy = idle?.pending || job?.status === "queued" || job?.status === "running";
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
@@ -338,6 +343,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setIdleFeedback({});
     setCheckVersion(true);
     setSkipCi(false);
     environmentRef.current = "live";
@@ -345,20 +351,28 @@ export default function Dashboard() {
   }
 
   async function submitAction(body: Record<string, unknown>) {
-    if (!selected || busy) return;
+    const interrupt = body.action === "idle" && moveActive;
+    if (!selected || idle?.pending || (busy && !interrupt)) return;
+    const roleId = selected.id;
     setError("");
+    setIdleFeedback((current) => ({ ...current, [roleId]: { pending: interrupt, message: "" } }));
+    let idleMessage = "";
     try {
-      const response = await jsonRequest<{ ok: true; job: Job }>(
-        `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}/actions`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      );
-      setJobs((current) => ({ ...current, [response.job.role]: response.job }));
+      const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.interrupt) {
+        if (response.job.status !== "succeeded") throw new Error(response.job.resultMessage || "未确认机器人待命，请检查角色状态。");
+        idleMessage = response.job.resultMessage ?? "机器人已接受待命指令。";
+      } else {
+        setJobs((current) => ({ ...current, [response.job.role]: response.job }));
+      }
     } catch (requestError) {
       setError(message(requestError));
+    } finally {
+      if (interrupt) setIdleFeedback((current) => ({ ...current, [roleId]: { pending: false, message: idleMessage } }));
     }
   }
 
@@ -509,11 +523,14 @@ export default function Dashboard() {
                 {botAvailability.message}
               </p>
               <div className="shortcut-actions">
-                {(["status", "hunt", "stay", "stop"] as const).map((kind) => (
+                {(["status", "hunt"] as const).map((kind) => (
                   <button key={kind} disabled={!selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
-                    {kind === "status" ? "状态" : kind === "hunt" ? "打猎" : kind === "stay" ? "原地等待" : "停止"}
+                    {kind === "status" ? "状态" : "打猎"}
                   </button>
                 ))}
+                <button disabled={!characterIdentity || idle?.pending || (!botCommandsAvailable && !moveActive)} onClick={() => {
+                  if (characterIdentity) void submitAction({ action: "idle", ...characterIdentity });
+                }}>待命</button>
                 <button disabled={!characterIdentity || !botCommandsAvailable} onClick={() => {
                   if (characterIdentity) void submitAction({ action: "supply", ...characterIdentity });
                 }}>补给</button>
@@ -525,11 +542,17 @@ export default function Dashboard() {
                 <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)} placeholder="输入跟随角色名" />
                 <button disabled={!followTarget.trim() || !selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
               </div>
+              {idle?.pending && <p className="hint" role="status">等待机器人确认待命…</p>}
+              {idle?.message && <p className="hint" role="status">{idle.message}</p>}
               {quick && characterIdentity ? (
-                <QuestPicker key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}
-                  endpoint={endpoint} identity={characterIdentity} disabled={busy}
-                  run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })} />
-              ) : <p className="hint">入图并确认当前角色后可读取任务。</p>}
+                <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
+                  <MoveForm disabled={!botCommandsAvailable} run={(kind, target) =>
+                    void submitAction({ action: "move", kind, target, ...characterIdentity })} />
+                  <QuestPicker endpoint={endpoint} identity={characterIdentity} disabled={busy}
+                    run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
+                    runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />
+                </div>
+              ) : <p className="hint">入图并确认当前角色后，可移动到指定目的地或执行任务。</p>}
             </section>
 
             <section className="panel terminal-panel">
@@ -545,7 +568,7 @@ export default function Dashboard() {
                     <div className="job-result-copy">
                       <strong>{jobPresentation.title}</strong>
                       <span>{job.label}</span>
-                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务)\s/.test(job.label)
+                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
                     {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}

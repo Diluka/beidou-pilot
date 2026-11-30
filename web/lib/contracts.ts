@@ -19,6 +19,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 }
 
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
+export type MoveKind = "map" | "npc" | "point";
 
 export type ActionRequest =
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
@@ -30,6 +31,9 @@ export type ActionRequest =
   | ({ action: "supply" } & CharacterIdentity)
   | ({ action: "revive" } & CharacterIdentity)
   | ({ action: "quest"; questId: number } & CharacterIdentity)
+  | ({ action: "quest"; questSelector: string } & CharacterIdentity)
+  | ({ action: "move"; kind: MoveKind; target: string } & CharacterIdentity)
+  | ({ action: "idle" } & CharacterIdentity)
   | { action: "click"; x: number; y: number; double: boolean };
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -175,6 +179,14 @@ function exactKeys(value: Record<string, unknown>, allowed: readonly string[]): 
   }
 }
 
+function parseQuickTarget(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 64 ||
+      value.trim().startsWith("-") || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error(`请输入有效的${label}（1 至 64 个字符）。`);
+  }
+  return value.trim();
+}
+
 export function parseActionRequest(value: unknown): ActionRequest {
   const input = object(value);
   if (typeof input.action !== "string") throw new Error("请求缺少 action。");
@@ -231,17 +243,37 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ttl,
     };
   }
-  if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
+  if (input.action === "supply" || input.action === "revive" || input.action === "idle" ||
+      input.action === "quest" || input.action === "move") {
     const identity = parseCharacterIdentity(input.instanceId, input.characterId);
+    const keys = ["action", "instanceId", "characterId"];
     if (input.action === "quest") {
-      exactKeys(input, ["action", "instanceId", "characterId", "questId"]);
+      if ("questSelector" in input) {
+        exactKeys(input, [...keys, "questSelector"]);
+        const questSelector = parseQuickTarget(input.questSelector, "任务名称或 ID");
+        if (/^[0-9]+$/.test(questSelector) && (Number(questSelector) < 1 || Number(questSelector) > 2_147_483_647)) {
+          throw new Error("任务 ID 必须是正整数。");
+        }
+        return { action: "quest", questSelector, ...identity };
+      }
+      exactKeys(input, [...keys, "questId"]);
       const questId = input.questId;
       if (typeof questId !== "number" || !Number.isInteger(questId) || questId <= 0 || questId > 2_147_483_647) {
         throw new Error("请选择有效任务。");
       }
       return { action: "quest", questId, ...identity };
     }
-    exactKeys(input, ["action", "instanceId", "characterId"]);
+    if (input.action === "move") {
+      exactKeys(input, [...keys, "kind", "target"]);
+      const kind = input.kind;
+      if (kind !== "map" && kind !== "npc" && kind !== "point") throw new Error("请选择有效的目的地类型。");
+      const target = parseQuickTarget(input.target, "目的地");
+      if (kind === "map" && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
+        throw new Error("请输入有效的地图 ID。");
+      }
+      return { action: "move", kind, target, ...identity };
+    }
+    exactKeys(input, keys);
     return { action: input.action, ...identity };
   }
   if (input.action === "click") {

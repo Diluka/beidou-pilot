@@ -48,6 +48,29 @@ local function main(context)
         current_phase = phase
         if profile_mark then profile_mark(phase) end
     end
+    local function report_quick_move(reason)
+        local request = memory.quick_move
+        if not request then return end
+        memory.quick_move = nil
+        if not io_module.move_result(context, request.id, reason) then
+            io_module.event(context, "error", {reason = "move_result_write_failed", id = request.id})
+        end
+        io_module.event(context, "move/result", {id = request.id, kind = request.kind, target = request.target,
+            reason = reason or "arrived"})
+    end
+    local function finish_quick_move(reason)
+        local previous = bot.mode
+        if memory.travel then travel.stop(memory.travel, context) end
+        if memory.mover then move.stop(memory.mover) end
+        local released, release_reason = context.game.player.stop()
+        reason = reason or (not released and (release_reason or "player_stop_failed") or nil)
+        memory.travel, memory.navigation = nil, nil
+        state_module.transition(bot, "idle", reason or "arrived")
+        bot.target, bot.path, bot.last_error = nil, nil, reason
+        memory.force_publish = true
+        io_module.event(context, "mode", {from = previous, mode = "idle", reason = reason or "arrived"})
+        report_quick_move(reason)
+    end
     local metric_call, metrics_sampled
     local function publish(current_world)
         mark("publish")
@@ -144,6 +167,7 @@ local function main(context)
         metric_call("observe", context, {ready = false})
         memory.metrics_visit = nil
         bot.last_error = observe_error or "world_unavailable"
+        if memory.quick_move and now >= memory.quick_move.deadline then finish_quick_move("move_timeout") end
         io_module.event(context, "error", {reason = bot.last_error})
         memory.force_publish = true
         publish({character = {}})
@@ -200,6 +224,7 @@ local function main(context)
         bot.player.stop()
         if memory.mover then move.stop(memory.mover) end
         if memory.travel then travel.stop(memory.travel, context) end
+        report_quick_move("character_dead")
         if bot.supply_inflight or bot.supply_requested then
             io_module.event(context, "supply/command", {result = "error", reason = "character_dead",
                 request_id = bot.supply_inflight or bot.supply_requested, session_id = context.tick.script_id})
@@ -237,7 +262,9 @@ local function main(context)
         local finished, reason
         if pending.cancelled then finished, reason = false, "revive_cancelled" end
         for _, incoming in ipairs(commands) do
-            if incoming._ok and (incoming.kind == "stop" or incoming.kind == "stay") then
+            if incoming._ok and (incoming.kind == "stop" or incoming.kind == "stay")
+                and (not incoming.session_id or incoming.session_id == tostring(context.tick.script_id))
+                and (not incoming.character_id or character.id ~= nil and tonumber(incoming.character_id) == character.id) then
                 finished, reason = false, "revive_cancelled"
                 break
             end
@@ -269,17 +296,29 @@ local function main(context)
         local previous_mode, previous_target = bot.mode, bot.target
         local deferred, leave_supply_hold
         local retreat = memory.supply_retreat
-        if command._ok and (retreat or bot.supply_requested)
-            and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel") then
-            leave_supply_hold = retreat and retreat.failed and not bot.supply_requested
-                and retreat_observed and check_supply().status == "full"
-            if not leave_supply_hold then command._ok, command._reason = false, "supply_protected" end
-        end
-        if command._ok and (command.kind == "revive" or command.kind == "supply") then
+        if command._ok and (command.session_id or command.character_id) then
             if command.session_id and command.session_id ~= tostring(context.tick.script_id) then
                 command._ok, command._reason = false, "session_mismatch"
             elseif command.character_id and (character.id == nil or tonumber(command.character_id) ~= character.id) then
                 command._ok, command._reason = false, "character_changed"
+            end
+        end
+        if command._ok and (retreat or bot.supply_requested)
+            and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel" or command.kind == "move") then
+            leave_supply_hold = retreat and retreat.failed and not bot.supply_requested
+                and retreat_observed and check_supply().status == "full"
+            if not leave_supply_hold then command._ok, command._reason = false, "supply_protected" end
+        end
+        if command._ok and command.kind == "supply" and memory.quick_move then
+            command._ok, command._reason = false, "move_busy"
+        end
+        if command._ok and command.kind == "move" then
+            if not world.ready or world.map_id == nil or world.scene_generation == nil or character.hp == nil then
+                command._ok, command._reason = false, "character_unavailable"
+            elseif character.hp <= 0 then
+                command._ok, command._reason = false, "character_dead"
+            elseif bot.supply_inflight then
+                command._ok, command._reason = false, "supply_busy"
             end
         end
         if command._ok and command.kind == "revive" and not command._revive_finished then
@@ -346,8 +385,16 @@ local function main(context)
                     memory.travel_suspended = nil
                 end
             end
-            if command._ok and (command.kind == "stop" or command.kind == "stay"
+            if command._ok and (command.kind == "stop" or command.kind == "stay" or command.kind == "move"
+                or (memory.quick_move and command.kind ~= "status" and command.kind ~= "revive")
                 or bot.mode ~= previous_mode or bot.target ~= previous_target) then
+                report_quick_move("cancelled")
+                if command.kind == "move" then
+                    memory.quick_move = {id = command.id, kind = command.move_kind, target = command.target,
+                        path = command.route_path, deadline = now + 240, character_id = character.id,
+                        generation = world.scene_generation, map_id = world.map_id}
+                    memory.travel_suspended = true
+                end
                 local refuge = memory.idle_guard and memory.idle_guard.refuge
                 local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
                     and memory.mover and memory.mover.on_rope == true
@@ -389,6 +436,18 @@ local function main(context)
         end
     end
     if #commands > 0 then memory.force_publish = true end
+    local quick_move = memory.quick_move
+    if quick_move then
+        local reason = now >= quick_move.deadline and "move_timeout"
+            or world.ready and character.id ~= quick_move.character_id and "character_changed"
+            or quick_move.kind ~= "map" and world.ready and (world.map_id ~= quick_move.map_id
+                or world.scene_generation ~= quick_move.generation) and "scene_changed"
+        if reason then
+            finish_quick_move(reason)
+            publish(world)
+            return
+        end
+    end
     if bot.mode == "dead" then
         publish(world)
         return
@@ -573,6 +632,7 @@ local function main(context)
                 io_module.event(context, "mode", {from = previous, mode = "idle", reason = exit_reason})
             end
             memory.idle_rope_exit = nil
+            report_quick_move(exit_reason)
             publish(world)
             return
         elseif character.on_ground == true then
@@ -600,6 +660,34 @@ local function main(context)
         -- then switch to follow for the caller that summoned us.
         if not world.ready or not world.map_id then
             context.game.player.stop()
+            publish(world)
+            return
+        end
+        if quick_move then
+            local target = tonumber(quick_move.target)
+            if not memory.travel then
+                if world.map_id == target then
+                    finish_quick_move()
+                    publish(world)
+                    return
+                end
+                local expected = memory.bot_root .. "/routes/" .. quick_move.id .. ".json"
+                local legs, goal
+                if quick_move.path == expected then legs, goal = travel.load_route(expected) end
+                if not legs or goal ~= target or legs[1].map ~= world.map_id then
+                    finish_quick_move("route_unavailable")
+                    publish(world)
+                    return
+                end
+                memory.travel = travel.new(legs, goal)
+            end
+            local status, reason, event = travel.step(memory.travel, context, world)
+            if event then io_module.event(context, "travel/" .. event.kind, event) end
+            if status == "done" then
+                finish_quick_move(world.map_id ~= target and "destination_unconfirmed" or nil)
+            elseif status == "failed" then
+                finish_quick_move(reason or "travel_failed")
+            end
             publish(world)
             return
         end
@@ -940,23 +1028,48 @@ local function main(context)
 
     if kind then
         mark("follow")
-        memory.navigation = memory.navigation or {generation = generation, map_id = world.map_id,
-            instance_id = scene and scene.instance_id, started = now}
-        local nav = memory.navigation
+        if quick_move and context.game.dialog and context.game.dialog.dialog_open == true then
+            finish_quick_move("dialog_open")
+            publish(world)
+            return
+        end
         local status, reason = "wait", "terrain_unavailable"
+        if terrain_ready or not quick_move then
+            memory.navigation = memory.navigation or {generation = generation, map_id = world.map_id,
+                instance_id = scene and scene.instance_id, started = now}
+        end
         if terrain_ready then
-            status, reason = navigate.step(context, world, nav, kind, name, ensure_mover)
+            status, reason = navigate.step(context, world, memory.navigation, kind, name, ensure_mover)
+        end
+        if quick_move and status == "wait" and (reason == "terrain_unavailable" or reason == "movement_unavailable"
+            or reason == "character_unavailable" or reason == "scene_identity_unknown"
+            or (reason == "character_platform_unknown" and character.on_ground ~= true)) then
+            quick_move.wait_since = quick_move.wait_since or now
+            if now - quick_move.wait_since < 5 then
+                context.game.player.move(nil)
+                context.game.player.jump(false)
+                publish(world)
+                return
+            end
+        elseif quick_move then
+            quick_move.wait_since = nil
         end
         if status ~= "moving" then
-            if memory.mover then move.stop(memory.mover) end
-            state_module.transition(bot, "idle", reason)
+            local nav = memory.navigation or {started = now}
             io_module.event(context, "target/" .. status, {target = bot.target, reason = reason,
                 map_id = world.map_id, scene_generation = generation, elapsed = now - nav.started,
                 x = character.x, y = character.y, from = character.platform, to = nav.goal_platform,
                 target_x = nav.goal_x, target_y = nav.goal_y, object_id = nav.object_id,
                 vx = context.game.character and context.game.character.velocity and context.game.character.velocity.x})
-            io_module.event(context, "mode", {from = "follow", mode = "idle", reason = reason})
-            memory.navigation, memory.force_publish = nil, true
+            if quick_move then
+                if status == "arrived" then finish_quick_move()
+                else finish_quick_move(reason or "target_unavailable") end
+            else
+                if memory.mover then move.stop(memory.mover) end
+                state_module.transition(bot, "idle", reason)
+                io_module.event(context, "mode", {from = "follow", mode = "idle", reason = reason})
+                memory.navigation, memory.force_publish = nil, true
+            end
         end
         publish(world)
         return
