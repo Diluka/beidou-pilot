@@ -208,7 +208,7 @@ class QuestCatalog:
                 quest_id = int(raw_id)
                 records[quest_id] = self._parse_record(quest_id, name, info, checks.get(quest_id), says.get(quest_id))
         self._records = records
-        self._internal_counters = referenced_info_numbers - (records.keys() & checks.keys())
+        self._internal_counters = referenced_info_numbers - records.keys()
         by_name: dict[str, list[QuestRecord]] = {}
         for record in records.values():
             by_name.setdefault(record.name, []).append(record)

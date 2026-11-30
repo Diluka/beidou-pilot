@@ -80,7 +80,6 @@ class QuestCatalogContract(unittest.TestCase):
                 "4000": {"name": "物品目标任务", "0": "收集物品。"},
                 "2166": {"name": "闪亮之石", "0": "累计真实任务进度。"},
                 "5000": {"name": "默认条件任务", "0": "验证省略字段。"},
-                "27010": {"name": "内部信息计数器"},
             },
         )
         write_img(
@@ -224,7 +223,7 @@ class QuestCatalogContract(unittest.TestCase):
         self.assertTrue(catalog.is_internal_counter(27010))
         self.assertFalse(catalog.is_internal_counter(2137))
         self.assertEqual((2137, 2166, 3000, 3001, 4000, 5000), tuple(record.quest_id for record in catalog.entries()))
-        self.assertEqual("内部信息计数器", catalog.get(27010).name)
+        self.assertIsNone(catalog.get(27010))
 
 
 if __name__ == "__main__":
