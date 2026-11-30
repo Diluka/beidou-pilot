@@ -134,6 +134,7 @@ export default function Dashboard() {
   const selectedIdRef = useRef("");
   const [status, setStatus] = useState<SelectedStatus | null>(null);
   const [ref, setRef] = useState("main");
+  const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
   const [followTarget, setFollowTarget] = useState("");
   const [logs, setLogs] = useState("");
@@ -321,6 +322,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setSkipCi(false);
     environmentRef.current = "live";
     setEnvironment("live");
   }
@@ -343,8 +345,14 @@ export default function Dashboard() {
     }
   }
 
+  function submitVersionAction(action: "open" | "build" | "rebuild") {
+    setSkipCi(false);
+    return submitAction({ action, ref, skipCi });
+  }
+
   function selectRole(id: string) {
     selectedIdRef.current = id;
+    setSkipCi(false);
     setStatus(null);
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
@@ -357,6 +365,7 @@ export default function Dashboard() {
   function loadEnvironment(next: Environment) {
     environmentRef.current = next;
     setEnvironment(next);
+    setSkipCi(false);
     const first = roles.find((item) => item.environment === next);
     selectedIdRef.current = first?.id ?? "";
     setStatus(null);
@@ -441,14 +450,20 @@ export default function Dashboard() {
         <div className="dashboard-grid">
           <section className="panel lifecycle-panel">
             <div className="panel-heading"><div><p className="eyebrow">LIFECYCLE</p><h2>实例与版本</h2></div><span className="panel-index">01</span></div>
-            <label className="field-label">分支、标签或提交</label>
+            <label className="field-label" htmlFor="source-ref">分支、标签或提交</label>
             <div className="ref-row">
-              <input value={ref} onChange={(event) => setRef(event.target.value)} placeholder="main" />
-              <button className="primary" disabled={!selected || busy} onClick={() => void submitAction({ action: "rebuild", ref })}>重新构建</button>
+              <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
+              <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction("rebuild")}>重新构建</button>
             </div>
+            <label className="build-option">
+              <input type="checkbox" checked={skipCi} disabled={!selected || busy}
+                onChange={(event) => setSkipCi(event.target.checked)} aria-describedby="skip-ci-hint" />
+              本次不等待 CI
+            </label>
+            <p className="hint" id="skip-ci-hint">启动、仅构建和重新构建均可选。只使用目标镜像或兼容的本地 Windows 桥工件。</p>
             <div className="action-grid">
-              <button disabled={!selected || busy} onClick={() => void submitAction({ action: "open", ref })}>启动</button>
-              <button disabled={!selected || busy} onClick={() => void submitAction({ action: "build", ref })}>仅构建</button>
+              <button disabled={!selected || busy} onClick={() => void submitVersionAction("open")}>启动</button>
+              <button disabled={!selected || busy} onClick={() => void submitVersionAction("build")}>仅构建</button>
               <button className="danger" disabled={!selected || busy} onClick={() => void submitAction({ action: "close" })}>退出客户端</button>
             </div>
             <p className="hint">重建会先准备并核验目标镜像；准备成功后才关闭旧实例。ref 不会写回角色的私密配置。</p>
