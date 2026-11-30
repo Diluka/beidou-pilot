@@ -97,6 +97,11 @@ local function directional_contract_valid(mover,edge,contract,complete)
     return true
 end
 
+local function unique_projection(match)
+    local candidates = match and match.candidates
+    return not candidates or not candidates[2] or math.abs(candidates[1].distance - candidates[2].distance) >= 0.001
+end
+
 local function directional_launch_step(mover, ctx, character, edge, now, player, terrain)
     if mover.phase == "directional_prepare" then
         if character.on_ground ~= true then
@@ -133,10 +138,19 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         return nil
     end
 
+    local in_corridor = character.x >= mover.runup_left and character.x <= mover.runup_right
+    if mover.phase == "directional_approach" and character.on_ground == false
+        and in_corridor and now - mover.phase_time < mover.runup_timeout then
+        local projected, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+        if projected == edge.from and unique_projection(match) then
+            -- 等落回助跑平台；不能把这次腾空当作之后的正式起跳。
+            if not player.move(nil) then return nil, "unsupported_edge" end
+            return nil
+        end
+    end
     local actual = character.on_ground == true
         and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
-    if character.on_ground ~= true or actual ~= edge.from
-        or character.x < mover.runup_left or character.x > mover.runup_right then
+    if character.on_ground ~= true or actual ~= edge.from or not in_corridor then
         mover.runup_failure_detail = character.on_ground ~= true and "runup_airborne"
             or actual ~= edge.from and "source_mismatch" or "runup_outside_source"
         return nil, "runup_unavailable"
@@ -664,21 +678,17 @@ local function step(mover, ctx, world)
             end
         end
         local failure
-        if edge.kind == "rope_grab"
+        local attached_candidate = mover.phase == "ground" and mover.ground_up_started
+            and character.on_ground == false and math.abs(character.x - edge.destination) <= 8
+        if edge.kind == "rope_grab" and not attached_candidate
             and (mover.phase == "ground" or mover.phase == "align" or directional_phase(mover.phase))
             and mover.graph.platforms and mover.graph.platforms[edge.from] then
-            local attached_candidate = mover.phase == "ground" and character.on_ground == false
-                and math.abs(character.x - edge.destination) <= 8
-            if not attached_candidate then
-                local actual,match=terrain.platform_at(mover.graph,character.x,character.y,20,true)
-                local candidates=match and match.candidates
-                local unique=not candidates or not candidates[2]
-                    or math.abs(candidates[1].distance-candidates[2].distance)>=0.001
-                local transient_supported=mover.phase=="align" and character.on_ground==false
-                    and actual==edge.from and unique
-                if not transient_supported and (character.on_ground~=true or actual~=edge.from) then
-                    mover.rope_retry_platform,failure=actual,"rope_source_mismatch"
-                end
+            local actual, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+            local transient_supported = (mover.phase == "ground" or mover.phase == "align"
+                or mover.phase == "directional_approach") and character.on_ground == false
+                and actual == edge.from and unique_projection(match)
+            if not transient_supported and (character.on_ground ~= true or actual ~= edge.from) then
+                mover.rope_retry_platform, failure = actual, "rope_source_mismatch"
             end
         end
         if not failure and now - mover.edge_started >= mover.edge_timeout then
@@ -692,9 +702,15 @@ local function step(mover, ctx, world)
         end
         if not failure and mover.phase == "ground" then
             if character.on_ground == false then
-                if mover.launch_x == nil then record_launch(mover, ctx, character, nil, "airborne_observation") end
-                mover.phase, mover.phase_time, mover.airborne = "grab", now, true
-                if not (p.move(nil, "x") and p.move("up")) then failure = "unsupported_edge" end
+                if attached_candidate then
+                    if mover.launch_x == nil then record_launch(mover, ctx, character, nil, "airborne_observation") end
+                    mover.phase, mover.phase_time, mover.airborne = "grab", now, true
+                    if not (p.move(nil, "x") and p.move("up")) then failure = "unsupported_edge" end
+                else
+                    -- 被击飞时若仍在源平台上方，先松开方向，等真实接地后再继续靠近。
+                    mover.ground_up_started = nil
+                    if not p.move(nil) then failure = "unsupported_edge" end
+                end
             else
                 local physics = ctx.game.character and ctx.game.character.physics
                 local vx = physics and physics.velocity and physics.velocity.x
@@ -1117,6 +1133,7 @@ local function step(mover, ctx, world)
             launched,failure=directional_launch_step(mover,ctx,character,edge,now,p,terrain)
             if launched then
                 mover.phase,mover.phase_time,mover.start_y,mover.jump_held="launch",now,character.y,true
+                mover.airborne = nil
             end
         elseif not failure and mover.phase == "align" then
             local tolerance = edge.kind == "rope" and 6 or 8

@@ -117,6 +117,107 @@ terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,t
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+
+-- An interrupted runup did not launch. Wait for the actual landing, then reuse
+-- the edge if the new route still needs it; it has not been shown impassable.
+terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end
+local plan_from
+terrain.plan = function(_, from, _, options)
+    plan_from = from
+    assert(next(options.blocked) == nil)
+    local path = {{kind = "jumpup", from = 1, to = 2}}
+    if from == 3 then table.insert(path, 1, {kind = "walk", from = 3, to = 1}) end
+    return path
+end
+move.step = function(mover)
+    mover.last_failure = {kind = "jumpup", from = 1, to = 2, detail = "runup_airborne"}
+    return "failed", "runup_unavailable"
+end
+ctx.tick.time = 3
+world.character = {x = 0, y = 0, on_ground = true}
+retry_state = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1)
+world.character = {x = -4, y = -8, on_ground = false}
+status, reason, event = travel.step(retry_state, ctx, world)
+assert(status == "running" and event.kind == "edge/retry" and not event.blocked
+    and retry_state.edge_retries == 1 and commands[#commands] == "stop")
+ctx.tick.time = 4
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1 and commands[#commands] == "stop")
+world.character.on_ground = true
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3)
+assert(retry_state.mover.edges[1].from == 3 and retry_state.mover.edges[2].kind == "jumpup")
+retry_state.mover.index = 2
+retry_state.edge_retries = 4
+world.character.on_ground = false
+status, reason = travel.step(retry_state, ctx, world)
+assert(status == "failed" and reason == "runup_unavailable" and commands[#commands] == "stop")
+
+-- Captured 106010000: already climbing, then knocked off the rope axis.
+terrain.platform_at = function(_, x) return x == 1000 and 4 or x >= 620 and 3 or 1 end
+terrain.plan = function(_, from, _, options)
+    plan_from = from
+    assert(next(options.blocked) == nil)
+    return from == 1 and {{kind = "rope_climb", from = 59, to = 58, x = 608}}
+        or {{kind = "walk", from = 3, to = 4}}
+end
+move.step = function(mover)
+    mover.last_failure = {kind = "rope_climb", from = 59, to = 58, phase = "climb"}
+    return "failed", "rope_mismatch"
+end
+world.character = {x = 608, y = 169, on_ground = true}
+retry_state = travel.new({{map = 1, portal = "out", x = 1000, y = 0}}, 2)
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1)
+world.character = {x = 631, y = 169, on_ground = false}
+held.y = "up"
+status, reason, event = travel.step(retry_state, ctx, world)
+assert(status == "running" and event.kind == "edge/retry" and not event.blocked and held.y == nil)
+ctx.tick.time = 4.2
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1 and commands[#commands] == "stop")
+world.character = {x = 744, y = 275, on_ground = true}
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3)
+terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end
+
+-- Captured 106010000: the walk-off goes right, but the first flight sample
+-- is still well left of the lip and moving left/up. A normal failed crossing
+-- must still exclude the edge; only a predeparture interruption may retain it.
+for _, sample in ipairs({{1245, -139, -210, nil}, {1350, 125, 0, "6:3:drop"}}) do
+    world.character = {x = 0, y = 0, on_ground = true}
+    ctx.tick.time = 7
+    retry_state = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+    terrain.plan = function() return {{kind = "drop", from = 6, to = 3, x = 1336, destination = 1378.5}} end
+    move.step = function(mover)
+        mover.last_failure = {kind = "drop", from = 6, to = 3, launch_source = "airborne_observation",
+            launch_x = sample[1], launch_velocity_x = sample[2], launch_velocity_y = sample[3]}
+        return "failed", "landing_mismatch"
+    end
+    assert(travel.step(retry_state, ctx, world) == "running")
+    status, reason, event = travel.step(retry_state, ctx, world)
+    assert(status == "running" and event.kind == "edge/retry" and event.blocked == sample[4])
+    assert(retry_state.edge_retries == 1 and commands[#commands] == "stop")
+end
+
+-- 6->3 can land on the confirmed platform past the mover's 20px target.
+-- The expired recovery budget must not force an unnecessary return to 6.
+terrain.platform_at = function(_, x) return x == 100 and 4 or x >= 50 and 3 or 6 end
+terrain.plan = function(_, from, _, options)
+    plan_from = from
+    assert(next(options.blocked) == nil)
+    return from == 6 and {{kind = "drop", from = 6, to = 3, x = 30, destination = 55}}
+        or {{kind = "walk", from = 3, to = 4}}
+end
+move.step = function(mover)
+    mover.last_failure = {kind = "drop", from = 6, to = 3, phase = "wait", landing_platform = 3}
+    return "failed", "landing_mismatch"
+end
+world.character = {x = 0, y = 0, on_ground = true}
+retry_state = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 6)
+retry_state.edge_retries = 4
+world.character.x = 95
+status, reason, event = travel.step(retry_state, ctx, world)
+assert(status == "running" and event.kind == "edge/retry" and not event.blocked and commands[#commands] == "stop")
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3 and retry_state.edge_retries == 4)
+
 -- The real 32->39 failure is blocked by platform pair; the second plan starts
 -- from the actual confirmed platform and preserves the three-edge alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
@@ -537,6 +638,11 @@ assert(status=="running" and event.kind=="plan" and #state.mover.edges==1
     and state.mover.edges[1].kind=="horizontal_jump")
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and reason==nil and state.mover.phase=="directional_approach")
+world.character.y, world.character.on_ground = 890.61538461538, false
+ctx.tick.time = 30.03
+assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_approach"
+    and held.x==nil and not held.jump, "a horizontal jump approach waits over its source as well")
+world.character.y, world.character.on_ground = 893.61538461538, true
 world.character.x=state.mover.runup_target;ctx.tick.time=30.1
 assert(travel.step(state,ctx,world)=="running" and state.mover.phase=="directional_settle")
 ctx.tick.time=30.2
