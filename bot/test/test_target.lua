@@ -221,6 +221,20 @@ for _, outcome in ipairs({"arrived", "cancelled", "scene_changed", "no_target"})
     assert(ctx.state.quick_move == nil)
 end
 
+-- A command submitted in the air must not fail merely because there is no
+-- starting foothold yet. No input starts until the character lands.
+ctx = scenario("move", "路口", 95, 100)
+pending[1].session_id, pending[1].character_id, pending[1].move_kind = "script", "7", "point"
+ctx.tick.script_id, ctx.game.character.id, ctx.game.character.on_ground = "script", 7, false
+tick(ctx)
+assert(results["synthetic-command"] == nil and input.moves == 0)
+ctx.game.character.on_ground = true
+tick(ctx, 1)
+assert(input.direction == "left" and results["synthetic-command"] == nil)
+ctx.game.character.x = 12
+tick(ctx, 1)
+assert(results["synthetic-command"] == "arrived" and input.direction == nil)
+
 -- A map already observed at the request goal needs no route file. A different
 -- map cannot complete from a route belonging to a different request.
 for _, goal in ipairs({fixture.map_id, 999}) do

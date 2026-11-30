@@ -910,14 +910,29 @@ local function main(context)
 
     if kind then
         mark("follow")
-        memory.navigation = memory.navigation or {generation = generation, map_id = world.map_id,
-            instance_id = scene and scene.instance_id, started = now}
-        local nav = memory.navigation
         local status, reason = "wait", "terrain_unavailable"
+        if terrain_ready or not quick_move then
+            memory.navigation = memory.navigation or {generation = generation, map_id = world.map_id,
+                instance_id = scene and scene.instance_id, started = now}
+        end
         if terrain_ready then
-            status, reason = navigate.step(context, world, nav, kind, name, ensure_mover)
+            status, reason = navigate.step(context, world, memory.navigation, kind, name, ensure_mover)
+        end
+        if quick_move and status == "wait" and (reason == "terrain_unavailable" or reason == "movement_unavailable"
+            or reason == "character_unavailable" or reason == "scene_identity_unknown"
+            or (reason == "character_platform_unknown" and character.on_ground ~= true)) then
+            quick_move.wait_since = quick_move.wait_since or now
+            if now - quick_move.wait_since < 5 then
+                context.game.player.move(nil)
+                context.game.player.jump(false)
+                publish(world)
+                return
+            end
+        elseif quick_move then
+            quick_move.wait_since = nil
         end
         if status ~= "moving" then
+            local nav = memory.navigation or {started = now}
             io_module.event(context, "target/" .. status, {target = bot.target, reason = reason,
                 map_id = world.map_id, scene_generation = generation, elapsed = now - nav.started,
                 x = character.x, y = character.y, from = character.platform, to = nav.goal_platform,
