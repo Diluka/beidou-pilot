@@ -5,6 +5,7 @@ local expected = {
         build = 1,
         platform_at = 4,
         approach_points = 5,
+        portal_stands = 3,
         plan = 4,
     },
     move = {

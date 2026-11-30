@@ -437,22 +437,16 @@ function M.step(s, context, world)
         end
     end
     platform = platform or terrain.platform_at(s.graph, c.x, c.y, 20)
-    local target, approach = terrain.platform_at(s.graph, leg.x, leg.y, s.graph.model.stand_height, true)
-    local other_platforms
-    if approach then
-        target = nil
-        for _, candidate in ipairs(approach.candidates) do
-            if in_portal_range(leg.x, candidate.height, leg) then
-                if candidate.index == platform then
-                    target = platform
-                    break
-                elseif not target then
-                    target = candidate.index
-                else
-                    other_platforms = other_platforms or {[target] = 1}
-                    other_platforms[candidate.index] = 2
-                end
-            end
+    local target, stand_x, other_platforms
+    for _, point in ipairs(terrain.portal_stands(s.graph, leg.x, leg.y)) do
+        if point.index == platform then
+            target, stand_x = platform, point.x
+            break
+        elseif not target then
+            target = point.index
+        else
+            other_platforms = other_platforms or {[target] = 1}
+            other_platforms[point.index] = 2
         end
     end
     if s.alternate and not target then return try_other_exit("exit_platform_unavailable") end
@@ -480,17 +474,18 @@ function M.step(s, context, world)
         return "running"
     end
     s.platform_wait = nil
-    local dx = leg.x - c.x
+    local dx = stand_x and stand_x - c.x
     -- Once the direction is released, tolerate a small inertial drift inside
     -- the same activation window instead of immediately reversing direction.
-    if platform == target and math.abs(dx) <= (s.portal_settling and 16 or 6) then
-        if not in_portal_range(c.x, c.y, leg) then return try_other_exit("portal_outside_range") end
-        if s.alternate then
-            for _, portal in ipairs(context.scene.terrain.portals) do
-                if portal.name ~= leg.portal and portal.type ~= 0 and portal.x and portal.y
-                    and in_portal_range(c.x, c.y, portal) then
+    if platform == target and in_portal_range(c.x, c.y, leg)
+        and math.abs(dx) <= (s.portal_settling and 16 or 6) then
+        local matched = false
+        for _, portal in ipairs(context.scene.terrain.portals or {}) do
+            if portal.type ~= 0 and portal.x and portal.y and in_portal_range(c.x, c.y, portal) then
+                if matched or portal.name ~= leg.portal or portal.x ~= leg.x or portal.y ~= leg.y then
                     return try_other_exit("portal_activation_ambiguous")
                 end
+                matched = true
             end
         end
         p.stop()
@@ -510,6 +505,7 @@ function M.step(s, context, world)
     end
     s.portal_settling = nil
     if platform == target then
+        if math.abs(dx) < 0.5 then return try_other_exit("portal_outside_range") end
         s.path = nil
         -- Walking to the portal is an exclusive phase: a prior up intent or
         -- a jump from the completed path must not survive the horizontal set.

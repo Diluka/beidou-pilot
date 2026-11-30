@@ -276,6 +276,9 @@ inline std::set<std::pair<int, int>> MergePlatforms(const std::vector<SceneFooth
             if (seam != (left ? platform.left : platform.right)) continue;
             linkedPairs.emplace(std::min(from, to), std::max(from, to));
             const auto& targetPlatform = platforms[to - 1];
+            if (left ? seam == targetPlatform.right && !targetPlatform.openRight
+                     : seam == targetPlatform.left && !targetPlatform.openLeft)
+                continue;
             const double direction = left ? -1 : 1;
             const double x = Inside(platform, seam - direction * 8);
             const double destination = Inside(targetPlatform, seam + direction * 14);

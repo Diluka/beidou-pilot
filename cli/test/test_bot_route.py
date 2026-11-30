@@ -89,6 +89,10 @@ package.loaded["lib.terrain"] = {
         if x < 50 then if missing_character_platform then return nil end; return 1 end
         if missing_target_platform then return nil end; return 2
     end,
+    portal_stands = function(_, x)
+        if x >= 50 and missing_target_platform then return {} end
+        return {{index = x < 50 and 1 or 2, x = x}}
+    end,
     plan = function(graph, from, to, options)
         plans[#plans + 1] = options.blocked
         if no_path then return nil, "no_path" end

@@ -282,6 +282,42 @@ function M.approach_points(graph, x, y, radius, walk_tolerance)
     return points
 end
 
+-- Intersect the ordinary portal window with real floor segments, preferring
+-- a point inside the platform rather than the unsupported portal centre line.
+function M.portal_stands(graph, x, y)
+    local points = {}
+    local left, right, top, bottom = x - 24.5, x + 24.5, y - 99.5, y + 24.5
+    for index, platform in ipairs(graph.platforms) do
+        if platform.left <= right and platform.right >= left then
+            local inset = math.min(3, (platform.right - platform.left) / 2)
+            local preferred = math.max(platform.left + inset, math.min(x, platform.right - inset))
+            local segments, point = platform.segments, nil
+            for i = 1, #segments, 4 do
+                local a, b, y1, y2 = segments[i], segments[i+1], segments[i+2], segments[i+3]
+                local lo, hi = math.max(left, a), math.min(right, b)
+                if lo <= hi and b > a and math.max(y1, y2) >= top and math.min(y1, y2) <= bottom then
+                    local slope = (y2 - y1) / (b - a)
+                    if slope ~= 0 then
+                        local at_top, at_bottom = a + (top - y1) / slope, a + (bottom - y1) / slope
+                        lo, hi = math.max(lo, math.min(at_top, at_bottom)), math.min(hi, math.max(at_top, at_bottom))
+                    end
+                    if lo <= hi then
+                        local px = math.max(lo, math.min(preferred, hi))
+                        local score = (px - x)^2 + (y1 + (px - a) * slope - y)^2
+                        if not point or score < point.score then point = {x=px,index=index,score=score} end
+                    end
+                end
+            end
+            if point then points[#points + 1] = point end
+        end
+    end
+    table.sort(points, function(a, b)
+        if a.score == b.score then return a.index < b.index end
+        return a.score < b.score
+    end)
+    return points
+end
+
 local function vertical_launch(platforms, from, to, probe, max_rise, apex)
     local source, target = platforms[from], platforms[to]
     -- move aligns to within 8px. Check the whole strip, not just its midpoint.

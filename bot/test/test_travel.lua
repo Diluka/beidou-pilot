@@ -2,6 +2,12 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local terrain, move = require("lib.terrain"), require("lib.move")
 local travel = require("lib.travel")
 local original_build, original_at, original_plan = terrain.build, terrain.platform_at, terrain.plan
+local original_portal_stands = terrain.portal_stands
+terrain.portal_stands = function(g, x, y)
+    if g.platforms then return original_portal_stands(g, x, y) end
+    local index = terrain.platform_at(g, x, y)
+    return index and {{index=index,x=x}} or {}
+end
 local original_new, original_set, original_step = move.new, move.set_path, move.step
 local io_module
 for i=1,math.huge do
@@ -573,6 +579,26 @@ ctx.game.character.physics.velocity.x=0
 assert(travel.step(state,ctx,world)=="running" and state.portal_wait==0.16 and commands[#commands]=="up",
     "ordinary portal waits for braking and accepts legal drift within its window")
 
+-- The full native window can overlap solid floor even though the door's
+-- centre line is outside the platform or farther than stand_height.
+for _, sample in ipairs({{1050,80,1050},{85,0,79}}) do
+    local x, y, actor_x = table.unpack(sample)
+    ctx.scene.terrain={status="available",navigation=isolated,portals={door("out",x,y,2)}}
+    world.character={x=actor_x,y=0,on_ground=true}
+    state=travel.new({{map=1,portal="out",x=x,y=y}},2)
+    assert(travel.step(state,ctx,world)=="running" and state.portal_wait and commands[#commands]=="up",
+        "any supported position inside the activation window is a valid approach")
+end
+
+-- An original route does not authorize selecting whichever overlapping door
+-- the client happens to use, even if a duplicate shares the intended name.
+ctx.scene.terrain={status="available",navigation=isolated,
+    portals={door("out",40,0,2),door("out",43,0,9)}}
+world.character={x=40,y=0,on_ground=true}
+state=travel.new({{map=1,portal="out",x=40,y=0}},2)
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="portal_activation_ambiguous" and not state.portal_wait and held.y==nil)
+
 ctx.scene.terrain={status="available"}
 -- Use real graph planning with a synthetic rope, and simulate only the mover's
 -- confirmed attachment/position so we can test travel's portal lifecycle.
@@ -815,6 +841,7 @@ assert(real_failure.data.edge_kind=="horizontal_jump"
     and real_failure.data.landing_x==85 and real_failure.data.landing_platform==15,
     "real mover failures must retain structured planner, launch, and landing provenance")
 
+terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
 io_module.event = original_event
 print("travel tests ok")
