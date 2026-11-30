@@ -76,7 +76,22 @@ function M.find(ctx, world, graph, options)
     if #monsters == 0 then return nil, "not_wild" end
 
     local failed = options.failed or {}
-    local best
+    local preferred = options.preferred
+    local defer_platform = preferred and preferred.kind == "rope" and options.allow_rope ~= false
+    local platform_current, platform_targets, platform_target_data
+    local function plan_platform()
+        if not platform_targets or not next(platform_targets) then return end
+        local path, _, selected = terrain.plan(graph, character.platform, nil, {
+            blocked = options.blocked or {},
+            speed = speed,
+            max_jump_height = max_jump_height,
+            target_platforms = platform_targets,
+        })
+        if path and selected then
+            local target = platform_target_data[selected]
+            return { kind = "platform", platform = selected, x = target.x, y = target.y, path = path }
+        end
+    end
     if not unlocated then
         local adjacency, reachable, queue = {}, {}, {}
         for from, source in ipairs(graph.platforms) do
@@ -104,32 +119,40 @@ function M.find(ctx, world, graph, options)
                 end
             end
         end
-        local targets, target_data = {}, {}
+        if
+            preferred
+            and preferred.kind == "platform"
+            and graph.platforms[preferred.platform]
+            and not reachable[preferred.platform]
+            and not failed["platform:" .. tostring(preferred.platform)]
+        then
+            return preferred
+        end
+        platform_targets, platform_target_data = {}, {}
         for index, platform in ipairs(graph.platforms) do
             local key = "platform:" .. tostring(index)
             if not reachable[index] and not failed[key] then
                 local x = (platform.left + platform.right) / 2
                 if index == character.platform then
-                    return { kind = "platform", platform = index, x = x, y = height_at(platform, x), path = {} }
+                    platform_current = {
+                        kind = "platform",
+                        platform = index,
+                        x = x,
+                        y = height_at(platform, x),
+                        path = {},
+                    }
+                else
+                    platform_targets[index] = true
+                    platform_target_data[index] = { x = x, y = height_at(platform, x) }
                 end
-                targets[index] = true
-                target_data[index] = { x = x, y = height_at(platform, x) }
             end
         end
-        if next(targets) then
-            local path, _, selected = terrain.plan(graph, character.platform, nil, {
-                blocked = options.blocked or {},
-                speed = speed,
-                max_jump_height = max_jump_height,
-                target_platforms = targets,
-            })
-            if path and selected then
-                local target = target_data[selected]
-                best = { kind = "platform", platform = selected, x = target.x, y = target.y, path = path }
-            end
+        if not defer_platform then
+            if platform_current then return platform_current end
+            local target = plan_platform()
+            if target then return target end
         end
     end
-    if best then return best end
     if options.allow_rope == false then return nil, unlocated and "monster_unlocated" or "no_safe_platform" end
 
     local clearance = tonumber(options.rope_clearance) or math.min(60, graph.model.stand_height)
@@ -180,6 +203,12 @@ function M.find(ctx, world, graph, options)
             end
         end
     end
+    if preferred and preferred.kind == "rope" and rope_candidates[preferred.rope] then return preferred end
+    if defer_platform then
+        if platform_current then return platform_current end
+        local platform = plan_platform()
+        if platform then return platform end
+    end
     if #rope_targets > 0 then
         local path, _, selected = terrain.plan(graph, character.platform, nil, {
             blocked = options.blocked or {},
@@ -190,10 +219,9 @@ function M.find(ctx, world, graph, options)
         local target = selected and rope_candidates[selected]
         if path and #path > 0 and target then
             target.kind, target.path = "rope", path
-            best = target
+            return target
         end
     end
-    if best then return best end
     return nil, unlocated and "monster_unlocated" or "no_refuge"
 end
 

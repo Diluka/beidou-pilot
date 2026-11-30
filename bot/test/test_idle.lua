@@ -12,7 +12,7 @@ local movement, io_module = assert(dependencies.move), assert(dependencies.io_mo
 local saved_find, saved_combat = refuge.find, combat.step
 local saved_set, saved_step, saved_stop, saved_event, saved_game =
     movement.set_path, movement.step, movement.stop, io_module.event, game
-local events, combat_calls, paths = {}, {}, {}
+local events, combat_calls, paths, stops = {}, {}, {}, 0
 io_module.event = function(_, kind, data)
     events[#events + 1] = { kind = kind, data = data }
     return true
@@ -26,10 +26,13 @@ movement.set_path = function(mover, path)
     mover.status, mover.edges, mover.index = "running", path, 1
     return true
 end
-movement.stop = function(mover) mover.status = "done" end
+movement.stop = function(mover)
+    stops = stops + 1
+    mover.status = "done"
+end
 
 local function setup()
-    events, combat_calls, paths = {}, {}, {}
+    events, combat_calls, paths, stops = {}, {}, {}, 0
     local player_calls = {}
     local ctx = {
         tick = { time = 0, index = 1 },
@@ -119,9 +122,49 @@ assert(recovered, "displacement recovery must publish its reason: " .. table.con
 ))
 
 ctx, world, mover, ensure = setup()
+local stable_scans = 0
+refuge.find = function(_, _, _, options)
+    stable_scans = stable_scans + 1
+    if stable_scans > 1 then
+        assert(
+            options.preferred and options.preferred.kind == "platform" and options.preferred.platform == 2,
+            "an active refuge must be passed back to planning as the preferred target"
+        )
+    end
+    return {
+        kind = "platform",
+        platform = 2,
+        x = 100,
+        y = 50,
+        path = { { kind = "jumpup", from = 1, to = 2, x = 0, destination = 100, rise = -50 } },
+    }
+end
+movement.step = function() return "running", "jumping" end
+idle.step(ctx, world, {}, ensure)
+for _, now in ipairs({ 1, 2, 3, 11 }) do
+    world.now, ctx.tick.time = now, now
+    status, reason = idle.step(ctx, world, {}, ensure)
+end
+local changed = false
+for _, event in ipairs(events) do
+    if event.kind == "idle/recover" and event.data.reason == "refuge_changed" then changed = true end
+end
+assert(
+    status == "running"
+        and reason == "jumping"
+        and stable_scans == 5
+        and #paths == 1
+        and stops == 0
+        and ctx.state.idle_guard.target.platform == 2
+        and not changed,
+    "a still-safe active refuge must keep its mover instead of restarting toward an alternate target"
+)
+
+ctx, world, mover, ensure = setup()
 local scans = 0
-refuge.find = function()
+refuge.find = function(_, _, _, options)
     scans = scans + 1
+    if scans > 1 then assert(options.preferred and options.preferred.platform == 2) end
     local platform = scans == 1 and 2 or 3
     return {
         kind = "platform",
@@ -139,6 +182,7 @@ assert(
     status == "running"
         and reason == "seeking_refuge"
         and #paths == 2
+        and stops == 1
         and ctx.state.idle_guard.target.platform == 3
         and #combat_calls == 0,
     "a newly polluted target platform must replan at the next grounded boundary without fighting"
