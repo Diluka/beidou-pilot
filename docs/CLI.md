@@ -31,6 +31,8 @@
 
 客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；它们都先用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
 
+`build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则核对配置的 `bridge_artifact` 或寻找兼容的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
+
 `build` 保留 `data.image/source_revision/backend`，并在 `data.preparation` 中报告实际执行的准备阶段：
 
 | 阶段 | 可核对的结果 |
