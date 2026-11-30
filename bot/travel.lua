@@ -1,4 +1,6 @@
 -- 按 /work/bot/route.json 的航点逐图走到传送门；仅在观察到目标地图后推进。
+-- 大型场景的首轮地形求解沿用任务导航的有界预算。
+-- @tick.budget_ms 500
 package.path = "/work/scripts/bot/?.lua;/work/scripts/bot/?/init.lua;" .. package.path
 local travel = require("lib.travel")
 local world = require("lib.world")

@@ -102,6 +102,40 @@ assert(#alternative==3 and alternative[1].from==32 and alternative[1].to==31
 for _,edge in ipairs(alternative) do
     assert(edge.kind=="downjump" and edge.provenance=="derived_downjump")
 end
+-- From narrow P14 the old route to the real east00 portal tried to jump to
+-- P15 even though that jump's planner contract already rejected its runup.
+local east00 = assert(terrain.plan(construction,14,39,{speed=125,max_jump_height=77.00625,
+    drop_policy="conservative"}))
+assert(east00[1].from == 14 and east00[#east00].to == 39)
+for _, edge in ipairs(east00) do
+    assert(not edge.directional_launch or not edge.directional_launch.unavailable,
+        "routing to east00 must not choose a known non-executable jump")
+end
+-- Exercise ordinary exit approaches from the entrance and plausible later
+-- landings. All paths must connect and avoid known-impossible launch contracts.
+for _, sample in ipairs({
+    {100030000, -947, -865, {5, 69, 71}},
+    {103010000, 1530, 1618, {14, 24, 32, 50, 5}},
+    {103020000, 4618, 334, {3, 8, 4}},
+}) do
+    local map, x, y, starts = table.unpack(sample)
+    local graph = assert(terrain.build(dofile("bot/test/fixtures/map_" .. map .. ".lua").navigation))
+    local goal = assert(terrain.platform_at(graph, x, y, graph.model.stand_height))
+    for _, start in ipairs(starts) do
+        local label = string.format("map=%d, exit=(%d,%d), from=%d", map, x, y, start)
+        local path = assert(terrain.plan(graph, start, goal, {speed=125,max_jump_height=77.00625,
+            drop_policy="conservative"}), label)
+        local cursor = start
+        for _, edge in ipairs(path) do
+            assert(edge.from == cursor, label)
+            if edge.kind == "jumpup" or edge.kind == "horizontal_jump" then
+                assert(not edge.directional_launch or not edge.directional_launch.unavailable, label)
+            end
+            cursor = edge.to
+        end
+        assert(cursor == goal, label)
+    end
+end
 local shop = dofile("bot/test/fixtures/map_100000102.lua")
 local shop_graph = assert(terrain.build(shop.navigation))
 local old_shop = assert(terrain.plan(shop_graph, 6, 23, {speed = 125, max_jump_height = 77.00625}))
@@ -298,11 +332,37 @@ local narrow_navigation=navigation_with_platforms({
     {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
 })
 narrow_navigation.walls={}
-local narrow_path=assert(terrain.plan(assert(terrain.build(narrow_navigation)),1,2))
-assert(narrow_path[1].kind=="horizontal_jump" and narrow_path[1].directional_launch
-    and narrow_path[1].directional_launch.unavailable=="insufficient_space"
-    and narrow_path[1].directional_launch.available_distance==8,
-    "insufficient source distance remains explicit planner metadata for structured failure")
+local narrow_path, narrow_reason = terrain.plan(assert(terrain.build(narrow_navigation)), 1, 2)
+assert(narrow_path == nil and narrow_reason == "no_path",
+    "an approach that the jump executor always rejects must not certify reachability")
+
+-- With a lower launch strip, downjump then jump across instead of selecting the
+-- cheaper direct edge that has only 8px of usable runup.
+narrow_navigation.platforms[3] = {
+    index=3,left=-60,right=44,open_left=true,open_right=true,segments={-60,44,135,135},
+}
+narrow_navigation.terrain_left = -60
+local detour_graph = assert(terrain.build(narrow_navigation))
+local detour = assert(terrain.plan(detour_graph, 1, 2, {drop_policy="conservative"}))
+assert(#detour == 2 and detour[1].kind == "downjump" and detour[1].to == 3
+    and detour[2].kind == "horizontal_jump" and detour[2].to == 2
+    and detour[2].directional_launch and not detour[2].directional_launch.unavailable,
+    "a feasible detour must beat a direct jump with no usable runup")
+local blocked_detour, blocked_detour_reason = terrain.plan(detour_graph, 1, 2,
+    {drop_policy="conservative", blocked={["1:3:downjump"]=true}})
+assert(blocked_detour == nil and blocked_detour_reason == "no_path",
+    "blocking the feasible detour must not resurrect the non-executable jump")
+
+-- The native candidate's geometry does not override the directional executor's
+-- approach requirement, whether it was originally a jump or promoted from a step.
+narrow_navigation.platforms[3] = nil
+narrow_navigation.platforms[2].segments = {48,88,55,55}
+for _, kind in ipairs({"jumpup", "step"}) do
+    narrow_navigation.candidates[kind] = {1,2,18,54,45}
+    local path, reason = terrain.plan(assert(terrain.build(narrow_navigation)), 1, 2)
+    assert(path == nil and reason == "no_path", "native " .. kind .. " must also require a usable runup")
+    narrow_navigation.candidates[kind] = {}
+end
 local ceiling_navigation = navigation_with_platforms({
     {index=1,left=0,right=40,open_left=true,open_right=true,segments={0,40,100,100}},
     {index=2,left=64,right=104,open_left=true,open_right=true,segments={64,104,100,100}},
