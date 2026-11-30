@@ -186,7 +186,8 @@ class LoginProfileContract(unittest.TestCase):
                     patch.object(Backend, "desktop") as desktop,
                     patch("beidou_pilot.bridge.BridgeClient.snapshot",
                           return_value={"instance_id": "client-1",
-                                        "run_id": self.files.environment["RUN_ID"], "pid": os.getpid()}),
+                                        "run_id": self.files.environment["RUN_ID"],
+                                        "pid": self.files.runtime["pid"] + 1000}),
                     patch("beidou_pilot.bridge.BridgeClient.login_action",
                           return_value={"status": "dispatched"}) as login_action,
                     patch("beidou_pilot.session.os.fsync", wraps=os.fsync) as file_sync,
@@ -221,10 +222,13 @@ class LoginProfileContract(unittest.TestCase):
                 directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))
                 self.assertEqual(("select_character", "0x12340000", "1", "7"), login_action.call_args.args)
                 self.assertEqual(self.files.environment["RUN_ID"], login_action.call_args.kwargs["expected_run_id"])
-                self.assertEqual(os.getpid(), login_action.call_args.kwargs["expected_pid"])
-                self.assertEqual(login_action.call_args.kwargs["request_id"],
-                                 json.loads((Path(self.files.runtime["run_dir"]) /
-                                             "open-character-attempt.json").read_text())["request_id"])
+                native_pid = self.files.runtime["pid"] + 1000
+                self.assertNotEqual(native_pid, self.files.runtime["pid"], "合同必须覆盖容器 PID 与原生 PID 命名空间不同")
+                self.assertEqual(native_pid, login_action.call_args.kwargs["expected_pid"])
+                attempt = json.loads((Path(self.files.runtime["run_dir"]) /
+                                      "open-character-attempt.json").read_text())
+                self.assertEqual(login_action.call_args.kwargs["request_id"], attempt["request_id"])
+                self.assertEqual(native_pid, attempt["pid"])
                 self.assertEqual(
                     [
                         call("runtime-ui", ["type-private"], payload=secret)
@@ -237,6 +241,41 @@ class LoginProfileContract(unittest.TestCase):
                     ],
                 )
                 self.assertNotIn("fixture-password", output.getvalue())
+
+    def test_character_submit_rejects_mismatched_bridge_run(self) -> None:
+        desired = {"id": 7, "name": "Desired", "index": 1}
+        running = {
+            "running": True, "renderer": "intel",
+            "client": {"container_id": self.files.environment["HOSTNAME"],
+                       "run_id": self.files.environment["RUN_ID"]},
+            "game_geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+        }
+        character = {
+            **running, "stage": "CHARACTER_SELECT",
+            "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
+            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+        }
+        stages = iter((character, character))
+
+        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+            del arguments, payload
+            if name == "stage":
+                return json.dumps(next(stages))
+            self.fail(f"未预期的引擎调用：{name}")
+
+        with (
+            patch.object(Backend, "_run", side_effect=engine),
+            patch.object(Backend, "desktop") as desktop,
+            patch("beidou_pilot.bridge.BridgeClient.snapshot",
+                  return_value={"instance_id": "client-1", "run_id": "another-run", "pid": 364}),
+            patch("beidou_pilot.bridge.BridgeClient.login_action") as login_action,
+            self.assertRaises(ClientError) as raised,
+        ):
+            open_game(Backend(self.root), profile=load_profile(self.account), server=self.server, timeout=5)
+        self.assertEqual("bridge_identity_changed", raised.exception.code)
+        desktop.assert_not_called()
+        login_action.assert_not_called()
+        self.assertFalse((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").exists())
 
     def test_character_submit_timeout_is_fenced_across_open_calls(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}

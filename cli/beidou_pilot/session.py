@@ -200,8 +200,8 @@ def open_game(backend: Backend, *, profile: LoginProfile,
 
                 bridge = BridgeClient(backend.root)
                 identity = bridge.snapshot()
-                if identity["run_id"] != runtime.run_id or identity["pid"] != runtime.pid:
-                    raise ClientError("bridge_identity_changed", "角色页原生桥身份与当前客户端运行不一致，未发布选角请求。")
+                if identity["run_id"] != runtime.run_id:
+                    raise ClientError("bridge_identity_changed", "角色页原生桥运行身份与当前客户端 run 不一致，未发布选角请求。")
                 request_id = uuid.uuid4().hex
                 deadline_ms = int(time.time() * 1000) + 2000
                 character_attempt = {
