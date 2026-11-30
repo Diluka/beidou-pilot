@@ -56,8 +56,8 @@ class RecoveryContract(unittest.TestCase):
         self.run_script.assert_called_once()
         code = self.run_script.call_args.kwargs["code"]
         self.assertIn("context.game.player.revive()", code)
-        self.assertIn('context.game.player.status().slots.transaction', code)
-        self.assertIn('if status.feedback_session_id == context.tick.script_id then', code)
+        self.assertIn("context.game.player.status().slots.transaction", code)
+        self.assertIn("if status.feedback_session_id == context.tick.script_id then", code)
         self.assertIn('if status.dispatched or reason == "native_input_cleared" then return "done" end', code)
         self.assertIn("requested = true", code)
         self.assertEqual(1, code.count("context.game.player.revive()"))

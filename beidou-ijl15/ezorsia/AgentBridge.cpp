@@ -2688,11 +2688,9 @@ bool DeliverTickInput() {
     const auto epoch = movement.Epoch();
     const auto current = [&] { return sequence == frame && epoch == movement.Epoch(); };
     if (!movement.Released())
-        movement.Flush(
-            [&](unsigned int key, bool down, std::uint64_t targetEpoch) {
-                return SendOwnedKey(movement, key, down, targetEpoch);
-            },
-            [] { return characterUpdates; }, current);
+        movement.Flush([&](unsigned int key, bool down,
+                           std::uint64_t targetEpoch) { return SendOwnedKey(movement, key, down, targetEpoch); },
+                       [] { return characterUpdates; }, current);
     if (!current()) return false;
     tickInput.MovementFlushed(updatedCharacter, characterUpdates, currentNative.loginStage || !currentNative.user);
 

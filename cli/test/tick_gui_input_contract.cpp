@@ -260,12 +260,12 @@ void ItemAndSkillSlots() {
     oldSkill.Cancel("old_cancelled");
     Check(medicine.item.Pending(), "coroutine cancellation changed the tick item slot");
     bool invoked = false;
-    medicine.ConsumeItem(native.tick.itemThrottle, User, 1, 0x1234, 1,
-                         [&](const BeiDouBridge::NativeItemUse::Item& consumed) {
-        Check(consumed.itemId == 2000000 && consumed.slot == 2, "ordinary recovery request lost its real slot");
-        invoked = true;
-        medicine.item.Request(item);
-    });
+    medicine.ConsumeItem(
+        native.tick.itemThrottle, User, 1, 0x1234, 1, [&](const BeiDouBridge::NativeItemUse::Item& consumed) {
+            Check(consumed.itemId == 2000000 && consumed.slot == 2, "ordinary recovery request lost its real slot");
+            invoked = true;
+            medicine.item.Request(item);
+        });
     Check(invoked && medicine.item.Pending(), "reentrant ordinary recovery entry lost its newer request");
 }
 
@@ -481,9 +481,9 @@ public:
         }
         lane.ConsumeItem(input.itemThrottle, User, state.sceneGeneration, 0x1234, frame,
                          [&](const BeiDouBridge::NativeItemUse::Item& item) {
-            ++itemCalls;
-            itemEntries.emplace_back(item.itemId, frame);
-        });
+                             ++itemCalls;
+                             itemEntries.emplace_back(item.itemId, frame);
+                         });
     }
 
     void DeliverSkill(NativeTickAction& lane) {
@@ -575,7 +575,9 @@ void SharedNativeKeyOwnership() {
     std::string error;
     Check(runtime.Start("jumper", R"lua(-- @tick.gear 4
 function main(c) if c.tick.index == 1 then assert(c.game.player.jump()) end end
-)lua", 1000, error), error.c_str());
+)lua",
+                        1000, error),
+          error.c_str());
     Check(runtime.Start("collector", R"lua(-- @tick.gear 4
 function main(c)
     local p = c.game.player
@@ -585,7 +587,9 @@ function main(c)
         assert(p.pickup(false)); assert(p.skill(nil)); assert(p.move(nil, 'x'))
     end
 end
-)lua", 1000, error), error.c_str());
+)lua",
+                        1000, error),
+          error.c_str());
     native.Advance(runtime);
     const std::vector<std::pair<unsigned, bool>> initial{{Up, true}, {Right, true}, {Attack, true}, {Jump, true}};
     Check(native.edges == initial && native.input[ActionSlot::Jump].action.Held()[Jump]
@@ -614,15 +618,23 @@ void HeldIntentUpdates() {
         DeferredNativeAdapter axes;
         MapleControl::TickRuntime runtime(axes);
         std::string error;
-        const auto* source = existingOwner
-            ? "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==2 then c.game.player.move('right') end end"
-            : "-- @tick.gear 4\nfunction main(c) if not c.state.sent then c.game.player.move('right'); c.state.sent=true end end";
+        const auto* source =
+            existingOwner
+                ? "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==2 then c.game.player.move('right') end end"
+                : "-- @tick.gear 4\nfunction main(c) if not c.state.sent then c.game.player.move('right'); c.state.sent=true end end";
         Check(runtime.Start("new-owner", source, 1000, error), error.c_str());
         if (existingOwner) {
-            Check(runtime.Start("old-owner", "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==1 then c.game.player.move('left') elseif c.state.n==2 then c.game.player.move(nil,'x') end end", 1000, error), error.c_str());
+            Check(
+                runtime.Start(
+                    "old-owner",
+                    "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==1 then c.game.player.move('left') elseif c.state.n==2 then c.game.player.move(nil,'x') end end",
+                    1000, error),
+                error.c_str());
             axes.Advance(runtime);
         } else {
-            Check(runtime.Start("non-owner", "-- @tick.gear 4\nfunction main(c) c.game.player.move(nil,'x') end", 1000, error), error.c_str());
+            Check(runtime.Start("non-owner", "-- @tick.gear 4\nfunction main(c) c.game.player.move(nil,'x') end", 1000,
+                                error),
+                  error.c_str());
         }
         axes.Advance(runtime);
         Check(axes.input.movement.Held()[Right], "another session's clear lost a same-tick write");
@@ -639,10 +651,14 @@ function main(c)
     if c.state.n==1 then assert(c.game.player.move('right'))
     elseif c.state.n==3 then assert(c.game.player.move(nil)) end
 end
-)lua", 1000, error), error.c_str());
+)lua",
+                            1000, error),
+              error.c_str());
         Check(runtime.Start("y-owner", R"lua(-- @tick.gear 4
 function main(c) if not c.state.sent then assert(c.game.player.move('up')); c.state.sent=true end end
-)lua", 1000, error), error.c_str());
+)lua",
+                            1000, error),
+              error.c_str());
         axes.Advance(runtime);
         auto status = runtime.CurrentStatus("x-owner");
         auto player = Field(status, "player");
@@ -675,11 +691,14 @@ function main(c)
     elseif c.state.n==2 then c.game.player.move(nil, 'x')
     elseif c.state.n==3 then c.game.player.stop() end
 end
-)lua", 1000, error), error.c_str());
+)lua",
+                            1000, error),
+              error.c_str());
         axes.Advance(runtime);
         Check(axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down], "same tick must commit both axes");
         axes.Advance(runtime);
-        Check(!axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down], "axis clear changed the other axis");
+        Check(!axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down],
+              "axis clear changed the other axis");
         axes.Advance(runtime);
         Check(!axes.input.movement.Held()[Down], "stop did not clear both axes");
         runtime.CancelAll("cleanup");
@@ -788,8 +807,8 @@ end
 return {main=main,context={}}
 )lua";
     enum class Scenario { Delayed, AdmissionRejected, DeliveryRejected, SceneChanged };
-    for (const auto scenario : {Scenario::Delayed, Scenario::AdmissionRejected, Scenario::DeliveryRejected,
-                                Scenario::SceneChanged}) {
+    for (const auto scenario :
+         {Scenario::Delayed, Scenario::AdmissionRejected, Scenario::DeliveryRejected, Scenario::SceneChanged}) {
         DeferredNativeAdapter native;
         native.state.character.values[6] = 0;
         native.state.dead = MapleControl::Fact::True;
@@ -974,7 +993,9 @@ void PotionOwnerHandoff() {
     std::string error;
     Check(runtime.Start("first-dose", R"lua(-- @tick.gear 4
 function main(c) if c.tick.index == 1 then assert(c.game.player.use_item(2000000)) end end
-)lua", 1000, error), error.c_str());
+)lua",
+                        1000, error),
+          error.c_str());
     native.Advance(runtime);
     Check(runtime.Start("next-dose", R"lua(-- @tick.gear 4
 function main(c)
@@ -987,7 +1008,9 @@ function main(c)
         assert(p.skill(1001004))
     end
 end
-)lua", 1000, error), error.c_str());
+)lua",
+                        1000, error),
+          error.c_str());
     native.Advance(runtime);
     const auto& item = native.input[ActionSlot::Item];
     Check(native.keys.Held(Left) && native.keys.Held(Jump) && native.keys.Held(Pickup) && native.keys.Held(Attack),
@@ -1037,8 +1060,8 @@ void ReturnScrollReleaseGate() {
                   && native.SetHeldKeys({"right", "up"}, error),
               error.c_str());
         native.Advance(runtime);
-        Check(native.itemCalls == 1 && native.keys.Held(Jump) && native.keys.Held(Pickup)
-                  && native.keys.Held(Right) && native.keys.Held(Up),
+        Check(native.itemCalls == 1 && native.keys.Held(Jump) && native.keys.Held(Pickup) && native.keys.Held(Right)
+                  && native.keys.Held(Up),
               "return scroll gate fixture did not dispatch the dose and hold the continuous keys");
         Check(!native.SetActionIntent(ActionSlot::Transaction, scroll, error) && error == "transaction_input_busy",
               "a one-shot return scroll was admitted over live continuous input");
@@ -1056,15 +1079,15 @@ void ReturnScrollReleaseGate() {
         auto& transaction = native.input[ActionSlot::Transaction];
         for (unsigned i = 0; i < renderFrames; ++i) native.Advance(runtime, false, false);
         Check(transaction.DispatchPending() && !transaction.Result().dispatched && native.itemCalls == 1
-                  && !native.keys.Held(Jump) && !native.keys.Held(Pickup)
-                  && !native.keys.Held(Right) && !native.keys.Held(Up) && !native.input.ContinuousReleased(),
+                  && !native.keys.Held(Jump) && !native.keys.Held(Pickup) && !native.keys.Held(Right)
+                  && !native.keys.Held(Up) && !native.input.ContinuousReleased(),
               "return scroll bypassed the physical release consumption fence");
         std::uint64_t expected = renderFrames == 1 ? 101 : 127;
         while (native.frame + 1 < expected) native.Advance(runtime);
         Check(native.itemCalls == 1, "return scroll bypassed the 100 ms guard shared with ordinary medicine");
         native.Advance(runtime);
         Check(native.itemEntries
-                  == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}, {2030004, expected}}
+                      == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}, {2030004, expected}}
                   && transaction.Result().dispatched && transaction.Result().effect == "unknown",
               "return scroll did not dispatch exactly once after both native gates opened");
     }

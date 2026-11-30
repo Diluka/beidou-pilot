@@ -161,11 +161,13 @@ public:
     }
 
     bool ActionIntentSettled() const { return actionReleaseTicks == 0; }
+
     bool ActionIntentSettled(ActionSlot) const override { return ActionIntentSettled(); }
 
     const Action* ActiveAction() const override { return actionActive ? &active : nullptr; }
 
     ActionResult Result() const override { return result; }
+
     ActionResult Result(ActionSlot slot) const override { return slotResults[static_cast<std::size_t>(slot)]; }
 
     void Release() override {
@@ -179,6 +181,7 @@ public:
     }
 
     void ReleaseAction(ActionSlot) override { ReleaseAction(); }
+
     void ReleaseAction() {
         ++releases;
         events.push_back("release_action");
@@ -335,9 +338,13 @@ public:
         feedback[index].reason = "accepted";
         return true;
     }
+
     bool ActionIntentSettled(ActionSlot) const override { return true; }
+
     ActionResult Result(ActionSlot slot) const override { return feedback[static_cast<std::size_t>(slot)]; }
+
     void ReleaseAction(ActionSlot slot) override { intents[static_cast<std::size_t>(slot)] = {}; }
+
     std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> intents{};
     std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> feedback{};
     bool rejectItem = false;
@@ -1123,7 +1130,8 @@ void IndependentSlots() {
               && native.intents[2].kind == ActionKind::Stop && native.intents[3].kind == ActionKind::Pickup,
           "slot clear must not clear unrelated slots");
     runtime.Cancel("slot-owner", "cleanup");
-    Check(Field(runtime.CurrentStatus("slot-owner"), "control_released").Boolean(), "slot owner must release all slots");
+    Check(Field(runtime.CurrentStatus("slot-owner"), "control_released").Boolean(),
+          "slot owner must release all slots");
 
     SlotBoundary contested;
     TickRuntime shared(contested);
@@ -1156,7 +1164,10 @@ void IndependentSlots() {
     rejecting.feedback[2].effect = "old_effect";
     rejecting.feedback[2].sessionId = "old-owner";
     TickRuntime isolated(rejecting);
-    Start(isolated, "isolated", Source("function main(c) if c.tick.index==1 then c.game.player.attack(); c.game.player.use_item(2000000) end end"));
+    Start(
+        isolated, "isolated",
+        Source(
+            "function main(c) if c.tick.index==1 then c.game.player.attack(); c.game.player.use_item(2000000) end end"));
     Step(rejecting, isolated);
     const auto rejected = Field(Field(isolated.CurrentStatus("isolated"), "player"), "slots");
     Check(rejecting.intents[0].kind == ActionKind::Attack && rejecting.intents[2].kind == ActionKind::Stop
@@ -1241,7 +1252,12 @@ void HeldIntents() {
               Source("function main(c) local p=c.game.player; if c.tick.index==1 then "
                      "p.move('right'); assert(p."
                      + std::string(input.command) + ") elseif c.tick.index==3 then assert(p." + input.command
-                     + ") elseif c.tick.index==8 then assert(p." + std::string(input.kind == ActionKind::Jump ? "jump(false)" : input.kind == ActionKind::Pickup ? "pickup(false)" : input.kind == ActionKind::UseItem ? "use_item(nil)" : "skill(nil)") + ") "
+                     + ") elseif c.tick.index==8 then assert(p."
+                     + std::string(input.kind == ActionKind::Jump      ? "jump(false)"
+                                   : input.kind == ActionKind::Pickup  ? "pickup(false)"
+                                   : input.kind == ActionKind::UseItem ? "use_item(nil)"
+                                                                       : "skill(nil)")
+                     + ") "
                        "elseif c.tick.index==9 then return 'done' end end"));
         Step(native, runtime);
         Check(native.requests.size() == 1 && native.desired.kind == input.kind
