@@ -391,53 +391,109 @@ status, reason = combat.step(ctx, world, target_skill_range, path_mover)
 assert(status == "running" and reason == "attacking" and calls[#calls] == "skill_3001004",
     "skill mode must use the same skill-derived range")
 
--- Ranged hunt selects a visible cross-platform target without pursuing it.
-world = make_world()
-world.map_id = 155
-world.character.on_ground = true
-world.owner = {present = false}
-world.mobs = {entity(200, 90, 2), entity(201, 65, 1)}
-ctx, path_mover = player_context(), mover()
-ctx.state.bot = {mode = "hunt", config = {attack_mode = "ranged"}}
-ctx.state.graph = {platforms = {{left = -200, right = 200}, {left = 80, right = 200}}, walls = {}}
-local opts = {hunt = true, config = ctx.state.bot.config, graph = ctx.state.graph, context = ctx}
-assert(combat.select(world, opts) == world.mobs[1], "cross platform must outrank closer local target")
-local selected_event = events[#events]
-assert(selected_event.kind == "combat/ranged_target" and selected_event.data.platform == 2
-    and selected_event.data.horizontal_distance == 90 and selected_event.data.cross_platform == true)
-status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
-assert(status == "running" and reason == "facing" and #edges == 0)
-ctx.tick.time = 0.1
-status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
-assert(reason == "attacking" and calls[#calls] == "attack" and #edges == 0)
-world.mobs[1].x = 150
-status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
-assert(status == "failed" and reason == "range_blocked" and calls[#calls] == "skill_nil" and #edges == 0,
-    "moving out of range must release attack without pursuing")
-ctx.tick.time = 6
-ctx.game.character.skills = {["3000002"] = {level = 4}}
-assert(combat.select(world, opts) == world.mobs[1], "learned range must be used on the first selection")
-ctx.game.character.skills = nil
+-- Safe cross-platform attacks are selected by geometry and occupancy, not class.
+local function platform(index, left, right, y)
+    return {index = index, left = left, right = right, segments = {left, right, y, y}}
+end
+local function perch_fixture(config)
+    world = make_world()
+    world.map_id = 155
+    world.scene_generation = (ctx.tick.time or 0) + 20
+    world.character.on_ground, world.owner.present, world.monsters_complete = true, false, true
+    world.mobs = {entity(200, 90, 2, {y = 20})}
+    ctx, path_mover = player_context(), mover()
+    ctx.state.bot = {mode = "hunt", config = config}
+    ctx.state.graph = {platforms = {platform(1, -120, 50, 0), platform(2, 24, 220, 20)}, walls = {},
+        candidates = {}, model = {stand_height = 40, drop_min = 30, drop_max = 60}}
+    ctx.scene = {terrain = {monster_spawns = {{x = 90, y = 20}}}}
+    return {hunt = true, config = config, graph = ctx.state.graph, context = ctx}
+end
+local opts = perch_fixture({attack_mode = "ranged"})
+local chosen, perch = combat.select(world, opts)
+assert(chosen == world.mobs[1] and perch.risk == 1 and perch.spot.platform == 1)
+assert(events[#events].kind == "combat/perch" and events[#events].data.target_platform == 2)
+ctx.game.world = {facing = "Right"}
+status, reason = combat.step(ctx, world, chosen, path_mover, {perch = perch})
+assert(status == "running" and reason == "attacking" and calls[#calls] == "attack" and #edges == 0)
+world.mobs[1].x = 200
+assert(combat.select(world, opts) == nil and calls[#calls] == "skill_nil",
+    "out-of-range targets must release the attack instead of pursuing")
+ctx.game.character.skills = {["3000002"] = {level = 8}}
+assert(combat.select(world, opts) == chosen, "learned range must be used on the first selection")
+
+opts = perch_fixture({attack_mode = "skill", attack_skill_id = 123, min_range = 0, attack_range = 60})
+chosen = world.mobs[1]
+chosen.x = 42
+local _, short_perch = combat.select(world, opts)
+assert(short_perch and short_perch.spot.platform == 1, "short-range skills can attack a nearby platform")
+ctx.game.world = {facing = "Right"}
+status, reason = combat.step(ctx, world, chosen, path_mover, {perch = short_perch})
+assert(reason == "attacking" and calls[#calls] == "skill_123")
+world.mobs[2] = entity(201, 35, 1)
+local next_mob, next_perch = combat.select(world, opts)
+assert(next_mob == world.mobs[2] and next_perch == nil and calls[#calls] == "skill_nil",
+    "an intruder must invalidate the spot before ordinary combat resumes")
+
 for _, case in ipairs({
-    {reason = "out_of_range", x = 150}, {reason = "height_difference", y = 41},
-    {reason = "wall", wall = {40, -40, 0}}, {reason = "platform_boundary", left = -10},
+    {name = "out of range", x = 200}, {name = "vertical difference", y = 45},
+    {name = "wall", walls = {30, -40, 20}}, {name = "edge", left = -10},
+    {name = "unknown threats", threats = {entity(202, 10, nil)}},
 }) do
-    world.scene_generation = world.scene_generation + 1
-    world.mobs = {entity(202, case.x or 90, 2)}
-    world.mobs[1].y = case.y or 0
-    ctx.state.graph.platforms[1].left = case.left or -200
-    ctx.state.graph.walls = case.wall or {}
-    ctx.tick.time = ctx.tick.time + 6
-    assert(combat.select(world, opts) == nil, case.reason .. " must not be selected")
-    local e = events[#events]
-    assert(e.kind == "combat/range_blocked" and e.data.reason == case.reason)
-    status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
-    assert(status == "failed" and reason == "range_blocked" and #edges == 0)
+    opts = perch_fixture({attack_mode = "ranged"})
+    world.mobs[1].x, world.mobs[1].y = case.x or 90, case.y or 20
+    opts.graph.walls, opts.threats = case.walls or {}, case.threats
+    opts.graph.platforms[1].left = case.left or -120
+    assert(combat.select(world, opts) == nil, case.name .. " must not produce a safe shot")
 end
 
--- Cross-platform planning uses the same mover and keeps the target locked.
 local terrain = require("lib.terrain")
 local original_plan = terrain.plan
+
+opts = perch_fixture({attack_mode = "ranged"})
+world.character.x = -60
+chosen, perch = combat.select(world, opts)
+assert(chosen == world.mobs[1] and perch.spot.platform == 1)
+status, reason = combat.step(ctx, world, chosen, path_mover, {perch = perch})
+assert(reason == "moving_to_perch" and #edges == 1 and edges[1].from == 1 and edges[1].to == 1,
+    "move into range without leaving the safe platform")
+for _, call in ipairs(calls) do assert(call ~= "attack", "do not shoot before reaching range") end
+world.character.x, path_mover.status = edges[1].destination, "done"
+ctx.game.world = {facing = "Right"}
+assert(select(2, combat.step(ctx, world, chosen, path_mover, {perch = perch})) == "attacking")
+world.monsters_complete = false
+assert(combat.select(world, opts) == nil and calls[#calls] == "skill_nil",
+    "partial monster visibility invalidates the safety assessment")
+
+opts = perch_fixture({attack_mode = "ranged"})
+opts.graph.platforms[1] = platform(1, -140, 40, 0)
+opts.graph.platforms[3] = platform(3, -30, 65, -20)
+ctx.scene.terrain.monster_spawns[2] = {x = -100, y = 0}
+world.mobs[2] = entity(203, 0, 3, {y = -20})
+chosen, perch = combat.select(world, opts)
+assert(chosen == world.mobs[1] and perch.risk == 3 and perch.spot.platform == 1)
+ctx.game.world = {facing = "Right"}
+assert(select(2, combat.step(ctx, world, chosen, path_mover, {perch = perch})) == "attacking")
+world.mobs[2].active = false
+local route = {{kind = "jumpup", from = 1, to = 3, x = 0, destination = 10, rise = 20}}
+terrain.plan = function(_, from, _, options)
+    assert(from == 1 and options.target_platforms[3] == 1 and not options.target_platforms[1])
+    assert(options.drop_policy == "conservative")
+    return route, nil, 3
+end
+chosen, perch = combat.select(world, opts)
+assert(chosen == world.mobs[1] and perch.risk == 1 and perch.spot.platform == 3,
+    "prefer a reachable isolated platform over a recently cleared spawn platform")
+assert(select(2, combat.step(ctx, world, chosen, path_mover, {perch = perch})) == "moving_to_perch")
+assert(edges[1] == route[1])
+world.character.platform, world.character.x, world.character.y = 3, 15, -20
+local _, still_planned = combat.select(world, opts)
+assert(still_planned == perch and select(2, combat.step(ctx, world, chosen, path_mover, {perch = perch})) == "moving_to_perch",
+    "do not interrupt the remaining navigation edge to fire")
+path_mover.status, ctx.game.world = "done", {facing = "Right"}
+assert(select(2, combat.step(ctx, world, chosen, path_mover, {perch = perch})) == "attacking")
+assert(calls[#calls] == "attack" and #edges == 1)
+
+-- Ordinary cross-platform pursuit uses the same mover and keeps the target locked.
 local planned = 0
 terrain.plan = function(graph, from, to)
     assert(graph == ctx.state.graph and from == 1 and to == 2)
