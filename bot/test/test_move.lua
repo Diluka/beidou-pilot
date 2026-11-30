@@ -917,7 +917,7 @@ do
     local directional_platform_stub=terrain.platform_at
     terrain.platform_at=platform_at
 
-    local function observed_park_edge(sign,wide,slope)
+    local function observed_park_edge(sign,wide,slope,speed)
         local source,target,x,destination,terrain_left,terrain_right
         if sign<0 then
             source={index=1,left=1433,right=wide and 1700 or 1523,open_left=true,open_right=true,
@@ -936,7 +936,7 @@ do
         local graph=assert(terrain.build({model=map10000.model,terrain_left=terrain_left,
             terrain_right=terrain_right,platforms={source,target},walls={},ropes={},
             candidates={walk={},step={},jumpup={1,2,x,destination,60},drop={},rope={}}}))
-        local edge=assert(terrain.plan(graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
+        local edge=assert(terrain.plan(graph,1,2,{speed=speed or 125,max_jump_height=77.00625}))[1]
         assert(edge.kind=="jumpup" and edge.directional_launch.sign==sign)
         return graph,edge
     end
@@ -1030,6 +1030,16 @@ do
     assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
         and direction=="right" and action==nil,
         "speed beyond the planner model is not trusted as ordinary braking evidence")
+    move.stop(mover)
+
+    local fast_graph,fast_edge=observed_park_edge(-1,false,nil,150)
+    start=start_observed_approach(fast_graph,fast_edge)
+    early_x=start-13.095
+    world.character.x=early_x;game.character.physics.x=early_x
+    game.character.physics.velocity.x=125;ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach"
+        and direction=="right" and action==nil,
+        "a planner model above the observed ordinary speed range keeps the original approach gate")
     move.stop(mover)
 
     local slope_graph,slope_edge=observed_park_edge(-1,false,1)
