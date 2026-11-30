@@ -117,6 +117,41 @@ terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,t
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+
+-- An interrupted runup did not launch. Wait for the actual landing, then reuse
+-- the edge if the new route still needs it; it has not been shown impassable.
+terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end
+local plan_from
+terrain.plan = function(_, from, _, options)
+    plan_from = from
+    assert(next(options.blocked) == nil)
+    local path = {{kind = "jumpup", from = 1, to = 2}}
+    if from == 3 then table.insert(path, 1, {kind = "walk", from = 3, to = 1}) end
+    return path
+end
+move.step = function(mover)
+    mover.last_failure = {kind = "jumpup", from = 1, to = 2, detail = "runup_airborne"}
+    return "failed", "runup_unavailable"
+end
+ctx.tick.time = 3
+world.character = {x = 0, y = 0, on_ground = true}
+retry_state = travel.new({{map = 1, portal = "out", x = 100, y = 0}}, 2)
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1)
+world.character = {x = -4, y = -8, on_ground = false}
+status, reason, event = travel.step(retry_state, ctx, world)
+assert(status == "running" and event.kind == "edge/retry" and not event.blocked
+    and retry_state.edge_retries == 1 and commands[#commands] == "stop")
+ctx.tick.time = 4
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 1 and commands[#commands] == "stop")
+world.character.on_ground = true
+assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3)
+assert(retry_state.mover.edges[1].from == 3 and retry_state.mover.edges[2].kind == "jumpup")
+retry_state.mover.index = 2
+retry_state.edge_retries = 4
+world.character.on_ground = false
+status, reason = travel.step(retry_state, ctx, world)
+assert(status == "failed" and reason == "runup_unavailable" and commands[#commands] == "stop")
+
 -- The real 32->39 failure is blocked by platform pair; the second plan starts
 -- from the actual confirmed platform and preserves the three-edge alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))

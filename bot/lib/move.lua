@@ -139,7 +139,8 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
     end
 
     local in_corridor = character.x >= mover.runup_left and character.x <= mover.runup_right
-    if edge.kind == "jumpup" and mover.phase == "directional_approach" and character.on_ground == false
+    if (edge.kind == "jumpup" or edge.kind == "rope_grab")
+        and mover.phase == "directional_approach" and character.on_ground == false
         and in_corridor and now - mover.phase_time < mover.runup_timeout then
         local projected, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
         if projected == edge.from and unique_projection(match) then
@@ -684,8 +685,9 @@ local function step(mover, ctx, world)
             and (mover.phase == "ground" or mover.phase == "align" or directional_phase(mover.phase))
             and mover.graph.platforms and mover.graph.platforms[edge.from] then
             local actual, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
-            local transient_supported = (mover.phase == "ground" or mover.phase == "align")
-                and character.on_ground == false and actual == edge.from and unique_projection(match)
+            local transient_supported = (mover.phase == "ground" or mover.phase == "align"
+                or mover.phase == "directional_approach") and character.on_ground == false
+                and actual == edge.from and unique_projection(match)
             if not transient_supported and (character.on_ground ~= true or actual ~= edge.from) then
                 mover.rope_retry_platform, failure = actual, "rope_source_mismatch"
             end

@@ -1448,6 +1448,9 @@ mover=move.new(instance_graph);rope_reset({instance_edge})
 world.character={x=2482,y=211,on_ground=true};game.character=nil
 assert(step(mover,ctx,world)=="running" and mover.runup_target==2374 and action==nil)
 assert(step(mover,ctx,world)=="running" and direction=="left")
+assert(rope_tick(0.1,2450,203,false)=="running" and direction==nil and action==nil,
+    "directional grab also brakes during a brief airborne approach over its source")
+assert(rope_tick(0.2,2440,211,true)=="running" and direction=="left" and action==nil)
 assert(rope_tick(0.5,2374,211,true)=="running" and direction==nil)
 assert(rope_tick(0.6,2374,211,true)=="running" and mover.phase=="directional_runup")
 assert(rope_tick(0.7,2474,211,true)=="running" and action=="jump" and direction=="right")
