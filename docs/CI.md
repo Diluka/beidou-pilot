@@ -42,7 +42,9 @@ docker run --rm --entrypoint beidou-pilot "$image" --help
 
 再次执行同一条 `build` 并保存另一份结果，可比较 `data.preparation` 中各阶段的 `outcome/duration_ms` 与实际镜像 ID。GUI 报告复用已有桥 manifest。`data.current_instance` 用于核对所属实例与准备镜像的关系；准备不改变运行中的客户端。失败时结合 `error.stage`、已完成阶段及 stderr 定位问题，本次产物以实际构建结果为准。
 
-网络需能下载子模块、基础镜像及 Debian 构建包。确认网络权限并按项目网络规则选择代理后，可在启动构建前导出 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`；统一入口按 Docker标准build args 透传这些变量。代理地址须能从构建网络访问，文档不固定本机地址。
+网络需能下载子模块、基础镜像及发行版构建包。确认网络权限并按项目网络规则选择代理后，可在启动构建前导出 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`；统一入口按 Docker 标准 build args 透传这些变量。代理地址须能从构建网络访问，文档不固定本机地址。
+
+两个 Dockerfile 默认使用国内镜像源（基础镜像可用 `WINE_BASE`、`NODE_IMAGE` 指定），可用 build args 换回官方源：GUI 镜像的 `UBUNTU_ARCHIVE_MIRROR`、`UBUNTU_SECURITY_MIRROR`、`WINE_APT_MIRROR`，Web 镜像的 `ALPINE_MIRROR`、`NPM_REGISTRY`。CI 显式传官方源，检查门禁不依赖第三方镜像。apt/apk 包、corepack 与 pnpm store、Next 构建缓存以及 VirtualGL 安装包都挂成 BuildKit 构建缓存，重复构建直接复用；它们不进入镜像层，执行 `docker builder prune` 清理构建缓存后会重新下载。基础镜像与 Docker Hub 加速属于 Docker 守护进程配置，不在仓库内。
 
 工作台在 `workbench.json` 选择客户端 `ref`，然后执行 `workbenches/workbench dev/NAME build`。默认由 `gh` 获取所选提交成功的 Windows 桥 CI 工件；`bridge_artifact` 可指定原生输入匹配的本地工件。运行时使用当前启动器配套的 GUI Compose，挂载原客户端、只读 `Data/` 和所选角色目录。打包检查须确认容器内 CLI 可执行。
 

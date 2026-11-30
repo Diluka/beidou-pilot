@@ -1,23 +1,39 @@
+ARG NODE_IMAGE=node:24-alpine
+
+# 默认走国内镜像；CI 等海外构建用 --build-arg 换回官方源。
+ARG ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
 FROM docker:29.1-cli AS docker-cli
 
-FROM node:24-alpine AS dependencies
+FROM ${NODE_IMAGE} AS alpine-sources
+ARG ALPINE_MIRROR
+RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk/repositories \
+    && grep -qF "$ALPINE_MIRROR" /etc/apk/repositories
+
+FROM alpine-sources AS dependencies
 WORKDIR /app
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
-RUN corepack enable && corepack prepare pnpm@11.29.0 --activate
+ARG NPM_REGISTRY
+RUN --mount=type=cache,target=/root/.cache/node/corepack \
+    COREPACK_NPM_REGISTRY="$NPM_REGISTRY" corepack enable \
+    && COREPACK_NPM_REGISTRY="$NPM_REGISTRY" corepack prepare pnpm@11.29.0 --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,target=/pnpm/store \
+    pnpm install --frozen-lockfile --registry="$NPM_REGISTRY"
 
 FROM dependencies AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
-RUN pnpm build
+RUN --mount=type=cache,target=/app/.next/cache pnpm build
 
 FROM dependencies AS production-dependencies
 RUN pnpm prune --prod
 
-FROM node:24-alpine AS runtime
-RUN apk add --no-cache bash ca-certificates coreutils git github-cli jq python3 tar util-linux
+FROM alpine-sources AS runtime
+RUN --mount=type=cache,target=/var/cache/apk \
+    apk add bash ca-certificates coreutils git github-cli jq python3 tar util-linux
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 WORKDIR /app
