@@ -1153,6 +1153,186 @@ do
         "only a completed shortcut edge publishes its observed same-map landing")
 end
 
+-- #652: a new ordinary-ground-portal request may take over one uniquely
+-- confirmed near-bottom rope attachment, but only until actual contact.
+do
+    local prior_at, prior_stands, prior_plan = terrain.platform_at, terrain.portal_stands, terrain.plan
+    local prior_set = move.set_path
+    local handoff_graph = {
+        model={rope_grab=76},
+        ropes={{index=9,x=50,y1=20,y2=100,platforms={}}},
+        platforms={
+            {index=1,left=40,right=60,segments={40,60,102,102}},
+            {index=2,left=400,right=600,segments={400,600,102,102}},
+        },
+    }
+    terrain.platform_at = original_at
+    terrain.portal_stands = function() return {{index=2,x=500}} end
+    local handoff_plans = 0
+    terrain.plan = function(_, from, target, options)
+        handoff_plans = handoff_plans + 1
+        assert(from==1 and target==2 and options.start_x==50 and next(options.blocked)==nil)
+        return {{kind="walk",from=1,to=2}}
+    end
+    move.set_path = function(mover, edges) mover.edges,mover.index=edges,1;return true end
+    local function new_handoff(character)
+        world={ready=true,map_id=1,scene_generation=7,character=character}
+        return {legs={{map=1,portal="ordinary",x=500,y=102}},goal=2,index=1,
+            graph=handoff_graph,mover={},generation=7}
+    end
+    local function down_count()
+        local count=0
+        for _,command in ipairs(commands) do if command=="down" then count=count+1 end end
+        return count
+    end
+
+    commands,held.x,held.y,held.jump={},nil,nil,false
+    ctx.tick.time,ctx.game.dialog=50,nil
+    local handoff=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    local before_events=#captured_events
+    status,reason,event=travel.step(handoff,ctx,world)
+    assert(status=="running" and reason==nil and event==nil and handoff.rope_start
+        and handoff.rope_start.rope==9 and handoff.rope_start.platform==1 and not handoff.path
+        and held.y=="down" and down_count()==1,
+        "a fresh ordinary route may submit one Down from one verified near-bottom rope")
+    local started=captured_events[#captured_events]
+    assert(#captured_events==before_events+1 and started.kind=="travel/rope_start"
+        and started.data.phase=="descend" and started.data.map==1 and started.data.map_id==1
+        and started.data.index==1 and started.data.rope==9 and started.data.platform==1)
+    ctx.tick.time,world.character.y=50.1,96
+    assert(travel.step(handoff,ctx,world)=="running" and down_count()==1 and not handoff.path,
+        "the startup handoff must not resubmit Down while the same rope remains confirmed")
+    ctx.tick.time=50.2
+    world.character={x=50,y=102,on_ground=true,on_rope=false}
+    status,reason,event=travel.step(handoff,ctx,world)
+    assert(status=="running" and reason==nil and event.kind=="plan" and handoff.path
+        and not handoff.rope_start and handoff_plans==1 and down_count()==1 and held.y==nil,
+        "planning starts only after actual unique ground contact")
+    local grounded=captured_events[#captured_events]
+    assert(grounded.kind=="travel/rope_start" and grounded.data.phase=="grounded"
+        and grounded.data.map==1 and grounded.data.map_id==1 and grounded.data.index==1 and grounded.data.rope==9
+        and grounded.data.platform==1 and grounded.data.x==50 and grounded.data.y==102)
+
+    local function assert_no_start(character, mutate, message)
+        commands,held.x,held.y,held.jump={},nil,nil,false
+        ctx.tick.time,ctx.game.dialog=60,nil
+        local candidate=new_handoff(character)
+        if mutate then mutate(candidate) end
+        travel.step(candidate,ctx,world)
+        assert(not candidate.rope_start and down_count()==0 and held.y==nil,message)
+    end
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=nil},nil,
+        "unknown rope state must not submit Down")
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=false},nil,
+        "an ordinary airborne actor is not a rope attachment")
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=true},function(candidate)
+        world.scene_generation,candidate.generation=nil,nil
+    end, "an unknown scene generation cannot authorize startup Down")
+    handoff_graph.ropes[2]={index=10,x=51,y1=20,y2=100,platforms={}}
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=true},nil,
+        "ambiguous rope geometry must not submit Down")
+    handoff_graph.ropes[2]=nil
+    local original_floor=handoff_graph.platforms[1].segments
+    handoff_graph.platforms[1].segments={40,60,98,98}
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=true},nil,
+        "a platform above the rope tail is not a safe descent landing")
+    handoff_graph.platforms[1].segments=original_floor
+    assert_no_start({x=50,y=91,on_ground=false,on_rope=true},function(candidate) candidate.retries=1 end,
+        "an old route attempt must not be taken over by startup handoff")
+
+    local original_platforms=handoff_graph.platforms
+    handoff_graph.platforms={{index=1,left=40,right=600,segments={40,600,102,102}}}
+    terrain.portal_stands=function() return {{index=1,x=500}} end
+    commands={};ctx.tick.time=61
+    local grounded_start=new_handoff({x=100,y=102,on_ground=true,on_rope=false})
+    assert(travel.step(grounded_start,ctx,world)=="running" and grounded_start.rope_start_used
+        and not grounded_start.path and down_count()==0,
+        "the first grounded observation consumes startup handoff eligibility")
+    commands={};ctx.tick.time=61.1
+    world.character={x=50,y=91,on_ground=false,on_rope=true}
+    assert(travel.step(grounded_start,ctx,world)=="running" and not grounded_start.rope_start
+        and down_count()==0 and held.y==nil,
+        "a later knockback onto the rope in the same leg is not a startup handoff")
+    handoff_graph.platforms=original_platforms
+
+    terrain.portal_stands=function() return {} end
+    commands={}
+    local rope_portal=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    rope_portal.legs[1].x,rope_portal.legs[1].y=50,50
+    travel.step(rope_portal,ctx,world)
+    assert(rope_portal.rope_portal and not rope_portal.rope_start and down_count()==0,
+        "a rope portal retains its existing start boundary")
+    terrain.portal_stands=function() return {{index=2,x=500}} end
+    commands={}
+    ctx.game.dialog={dialog_open=true}
+    local dialog_start=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    status,reason=travel.step(dialog_start,ctx,world)
+    assert(status=="failed" and reason=="dialog_open" and down_count()==0,
+        "dialog priority prevents rope startup input")
+    ctx.game.dialog=nil
+
+    commands={};ctx.tick.time=70
+    local unknown=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(unknown,ctx,world)=="running" and down_count()==1)
+    world.character.on_ground=nil;ctx.tick.time=70.1
+    assert(travel.step(unknown,ctx,world)=="running" and unknown.rope_start.released and held.y==nil,
+        "contradictory or unknown ground contact releases Down even while on_rope remains true")
+    world.character.on_rope=nil;ctx.tick.time=70.15
+    assert(travel.step(unknown,ctx,world)=="running" and held.y==nil)
+    world.character={x=50,y=102,on_ground=true,on_rope=false};ctx.tick.time=70.2
+    status,reason,event=travel.step(unknown,ctx,world)
+    assert(status=="running" and event.kind=="plan" and down_count()==1,
+        "unknown attachment releases input and still accepts later actual landing")
+
+    commands={};ctx.tick.time=80
+    local changed=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(changed,ctx,world)=="running" and down_count()==1)
+    world.scene_generation=8;ctx.tick.time=80.1
+    status,reason=travel.step(changed,ctx,world)
+    assert(status=="failed" and reason=="rope_start_scene_changed" and down_count()==1 and held.y==nil,
+        "scene change stops the handoff without another Down")
+
+    commands={};ctx.tick.time=90
+    local wrong=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(wrong,ctx,world)=="running")
+    handoff_graph.ropes[2]={index=10,x=80,y1=20,y2=100,platforms={}}
+    world.character.x=80;ctx.tick.time=90.1
+    status,reason=travel.step(wrong,ctx,world)
+    assert(status=="failed" and reason=="rope_start_position_mismatch" and down_count()==1 and held.y==nil,
+        "moving onto another rope stops rather than guessing a descent")
+    handoff_graph.ropes[2]=nil
+
+    commands={};ctx.tick.time=95
+    local displaced=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(displaced,ctx,world)=="running")
+    world.character.y=150;ctx.tick.time=95.1
+    status,reason=travel.step(displaced,ctx,world)
+    assert(status=="failed" and reason=="rope_start_position_mismatch" and down_count()==1 and held.y==nil,
+        "an impossible on-rope position stops the startup handoff")
+
+    commands={};ctx.tick.time=100
+    local timed=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(timed,ctx,world)=="running" and down_count()==1)
+    ctx.tick.time=timed.rope_start.deadline
+    status,reason=travel.step(timed,ctx,world)
+    assert(status=="failed" and reason=="rope_start_timeout" and timed.retries==nil
+        and timed.edge_retries==nil and down_count()==1 and held.y==nil,
+        "an ineffective Down fails once at its geometry-derived deadline without retry")
+
+    commands={};ctx.tick.time=110
+    local suspended_start=new_handoff({x=50,y=91,on_ground=false,on_rope=true})
+    assert(travel.step(suspended_start,ctx,world)=="running" and suspended_start.rope_start)
+    travel.suspend(suspended_start,ctx,false)
+    assert(not suspended_start.rope_start and suspended_start.rope_start_used and held.y==nil,
+        "overall suspension releases and discards the startup handoff")
+    commands={};ctx.tick.time=111
+    assert(travel.step(suspended_start,ctx,world)=="running" and down_count()==0 and not suspended_start.rope_start,
+        "resuming the same request must not submit a second startup Down")
+
+    terrain.platform_at,terrain.portal_stands,terrain.plan=prior_at,prior_stands,prior_plan
+    move.set_path=prior_set
+end
+
 do
     local edge={kind="rope_grab",from=1,to=3,x=50,destination=50,rope_index=9}
     local graph={ropes={{index=9,x=50,y1=0,y2=160}}}

@@ -123,7 +123,8 @@ nodes:
     kind: scenario
     name: 走普通传送门到目标地图
     aliases: [跨图寻路, 普通门户, 出口换路]
-    summary: 世界路线提供途经地图，Bot 从当前实际平台核对所选出口能否接近；遇到图内断路可改走当前场景中通往剩余行程的普通出口。
+    summary: 世界路线提供途经地图；若新请求开始时角色已挂在唯一近地绳索，Bot 先沿绳下到真实地面，再从实际平台核对出口；图内断路时仍可改走能接回行程的普通出口。
+    notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。
     anchors:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
 relations:
@@ -181,8 +182,11 @@ flows:
     name: 选择可达出口并确认跨图
     summary: 优先尝试原定出口；在触发前确认图内无可执行路径时，才考虑能接回剩余行程的本图普通出口。
     scenario: companion-bot.travel
-    startsAt: check
+    startsAt: handoff
     steps:
+      - {id: handoff, kind: decision, name: 新请求是否从唯一近地绳索开始, summary: 只检查普通地面门、当前明确挂绳和绳尾唯一安全接地点。}
+      - {id: descend, kind: action, name: 沿已确认绳索提交一次下行, summary: 保持同绳核对；观察变未知或脱绳时先放键，不补按其他方向。}
+      - {id: landing, kind: decision, name: 是否确认落到绳尾下方平台, summary: 只接受同地图同代次、唯一平台的实际接地；异常位置或期限耗尽即停止。}
       - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，已发门继续只读确认。有已验证的同图快传可考虑时，从角色实际站位累计接近各动作与最终出口需要的步行，不因门可用便强制使用。重叠斜平台的中点不在跳高范围时，按实际地面分段找无墙的站位窗口，再以当下移动能力和完整落点复核。}
       - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 动作中断时先放键，再按实际落点有限重算。, notes: 普通行程的抓绳中断后，只有原版明确挂在唯一的原定绳梯，才在等待期内按下去尝试接地；不重提抓绳或激活绳门。, concept: companion-bot.travel-jump-recovery}
       - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
@@ -192,6 +196,11 @@ flows:
       - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
       - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
     transitions:
+      - {from: handoff, to: descend, when: 无旧动作且唯一近地绳索与绳尾平台均已确认}
+      - {from: handoff, to: check, when: 已在真实地面，或不满足开局交接条件}
+      - {from: descend, to: landing}
+      - {from: landing, to: check, when: 确认实际落到同一绳索的唯一绳尾平台}
+      - {from: landing, to: failed, when: 对话、换代、绳索不符、落点不明或有界等待耗尽}
       - {from: check, to: traverse, when: 有可执行路径但尚未到达出口}
       - {from: check, to: activate, when: 已在出口触发范围}
       - {from: traverse, to: progress}
