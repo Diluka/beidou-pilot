@@ -1342,6 +1342,7 @@ std::string TrimText(std::string text) {
 
 std::string SummonFailureText(const std::string& reason) {
     if (reason == "landing_mismatch") return "路线中的跳跃点无法通过";
+    if (reason == "jump_recovery_exhausted") return "跳跃掉血并偏离落点，路线恢复次数已用完";
     if (reason == "unexpected_map") return "路线经过的地图不符合预期";
     if (reason == "route_missing" || reason == "route_unavailable") return "路线数据不可用";
     if (reason == "world_unavailable") return "当前游戏状态不可用";

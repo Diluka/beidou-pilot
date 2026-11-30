@@ -17,6 +17,7 @@ local function reset_edge_diagnostics(mover)
     mover.rope_grab_start_phase, mover.rope_retry_platform = nil, nil
     mover.launch_x, mover.launch_y, mover.launch_speed, mover.launch_source = nil, nil, nil, nil
     mover.launch_velocity_x, mover.launch_velocity_y = nil, nil
+    mover.jump_previous_hp, mover.jump_hp_loss = nil, nil
 end
 
 local function record_launch(mover, ctx, character, speed, source)
@@ -27,6 +28,7 @@ local function record_launch(mover, ctx, character, speed, source)
     mover.launch_velocity_y = velocity and velocity.y or nil
     mover.launch_speed = speed or (type(mover.launch_velocity_x) == "number" and math.abs(mover.launch_velocity_x) or nil)
     mover.launch_source = source or "jump_command"
+    mover.jump_previous_hp, mover.jump_hp_loss = character.hp, nil
 end
 
 local function directional_phase(phase)
@@ -381,6 +383,17 @@ local function step(mover, ctx, world)
         return "failed", reason
     end
     local now = (ctx.tick and ctx.tick.time) or world.now
+    if (edge.kind == "horizontal_jump" or edge.kind == "jumpup") and mover.started
+        and mover.launch_source == "jump_command"
+        and (mover.phase == "flight" or mover.phase == "launch" or mover.phase == "wait") then
+        -- The launch tick supplies the baseline, not evidence. Sample through the
+        -- landing tick and remember a decrease even if HP recovers before contact.
+        local before, after = mover.jump_previous_hp, character.hp
+        if not mover.jump_hp_loss and before and after and after < before then
+            mover.jump_hp_loss = {kind = "hp_decrease", hp_before = before, hp_after = after}
+        end
+        mover.jump_previous_hp = after
+    end
     if edge.kind == "portal" then
         local p, terrain = ctx.game.player, require("lib.terrain")
         local function fail(failure)
@@ -508,6 +521,7 @@ local function step(mover, ctx, world)
             if failure ~= "timeout" and failure ~= "landing_mismatch"
                 and failure ~= "runup_unavailable" and mover.retries < 1 then
                 mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil
+                reset_edge_diagnostics(mover)
                 return "running"
             end
             mover.status, mover.reason = "failed", failure
@@ -1324,7 +1338,9 @@ local function step(mover, ctx, world)
             if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
             if failure ~= "timeout" and failure ~= "landing_mismatch" and failure ~= "downjump_unavailable"
                 and failure ~= "runup_unavailable" and mover.retries < 1 then
-                mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil; return "running"
+                mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil
+                if edge.kind == "jumpup" then reset_edge_diagnostics(mover) end
+                return "running"
             end
             mover.status, mover.reason = "failed", failure; return "failed", failure
         end
@@ -1435,6 +1451,7 @@ function M.step(mover, ctx, world)
             launch_x = mover.launch_x or mover.runup_launch_at, launch_y = mover.launch_y,
             launch_speed = mover.launch_speed or mover.runup_launch_speed,
             launch_source = mover.launch_source,
+            jump_hp_loss = mover.jump_hp_loss,
             launch_min_speed = mover.runup_min_speed,
             launch_velocity_x = mover.launch_velocity_x, launch_velocity_y = mover.launch_velocity_y,
             launch_lead = mover.runup_lead, wall_x = mover.runup_wall_x, wall_hit = mover.runup_wall_hit,
