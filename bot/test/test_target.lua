@@ -7,6 +7,13 @@ source:close()
 local fixture = dofile("bot/test/fixtures/synthetic.lua")
 local io_module = require("lib.io")
 local saved_poll, saved_publish, saved_event = io_module.poll, io_module.publish, io_module.event
+local saved_move_result = io_module.move_result
+local results
+io_module.move_result = function(_, id, reason)
+    assert(results[id] == nil, "move already reported a terminal result")
+    results[id] = reason or "arrived"
+    return true
+end
 local saved_open, saved_game = io.open, game
 local root = "/synthetic/target-test"
 local targets = [[
@@ -49,7 +56,7 @@ end
 
 local function scenario(kind, target, x, y)
     pending = {{id = "synthetic-command", source = "host", kind = kind, target = target, _ok = true}}
-    events, input = {}, {moves = 0, pickups = 0}
+    events, input, results = {}, {moves = 0, pickups = 0}, {}
     game = {
         player = {
             move = function(direction)
@@ -189,6 +196,43 @@ tick(ctx)
 assert(event_count("target/arrived") == 0 and input.direction == nil and ctx.state.bot.mode == "idle",
     "old portal coordinates and held input must not survive a scene generation change")
 
+-- A quick action reports exactly once to the same request and stops movement.
+for _, outcome in ipairs({"arrived", "cancelled", "scene_changed", "no_target"}) do
+    ctx = scenario("move", outcome == "no_target" and "不存在" or "路口", 95, 100)
+    pending[1].session_id, pending[1].character_id, pending[1].move_kind = "script", "7", "point"
+    ctx.tick.script_id, ctx.game.character.id = "script", 7
+    tick(ctx)
+    if outcome ~= "no_target" then
+        assert(input.direction == "left" and results["synthetic-command"] == nil, "mailbox acceptance is not arrival")
+        if outcome == "arrived" then
+            ctx.game.character.x = 12
+        elseif outcome == "cancelled" then
+            pending = {{id = "wrong-stop", kind = "stop", session_id = "old-script", character_id = "7", _ok = true}}
+            tick(ctx, 1)
+            assert(input.direction == "left" and results["synthetic-command"] == nil, "old session may not interrupt")
+            pending = {{id = "stop-this", kind = "stop", session_id = "script", character_id = "7", _ok = true}}
+        else
+            ctx.game.world.scene_generation, ctx.scene.scene_generation, ctx.tick.scene_generation = 2, 2, 2
+        end
+        tick(ctx, 1)
+    end
+    assert(results["synthetic-command"] == outcome and ctx.state.bot.mode == "idle" and input.direction == nil)
+    tick(ctx, 1)
+    assert(ctx.state.quick_move == nil)
+end
+
+-- A map already observed at the request goal needs no route file. A different
+-- map cannot complete from a route belonging to a different request.
+for _, goal in ipairs({fixture.map_id, 999}) do
+    ctx = scenario("move", tostring(goal), 10, 100)
+    pending[1].session_id, pending[1].character_id, pending[1].move_kind = "script", "7", "map"
+    pending[1].route_path = root .. "/routes/different-request.json"
+    ctx.tick.script_id, ctx.game.character.id = "script", 7
+    tick(ctx)
+    assert(results["synthetic-command"] == (goal == fixture.map_id and "arrived" or "route_unavailable"))
+    assert(ctx.state.bot.mode == "idle" and input.moves == 0)
+end
+
 -- No selectable mob or loot starts patrol; a newly landed drop preempts it.
 ctx = scenario("hunt", nil, 10, 100)
 ctx.game.scene.monsters = {{object_id = 9, template_id = 100, active = false, x = 10, y = 100}}
@@ -246,5 +290,6 @@ for _,edge in ipairs(shop_mover.edges) do
     assert(not (edge.kind=="drop" and edge.from==15 and edge.to==18), "known unsafe shop edge must not recur")
 end
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
+io_module.move_result = saved_move_result
 io.open, game = saved_open, saved_game
 print("target navigation and hunt wait contracts ok")

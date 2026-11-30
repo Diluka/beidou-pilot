@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
-import { repositoryRoot, signalProcessGroup } from "./processes";
-import type { ProcessStep } from "./workbenches";
-import { quickJobReceipt } from "./quick-actions";
+import type { ActionRequest } from "./contracts.ts";
+import { repositoryRoot, signalProcessGroup } from "./processes.ts";
+import type { ProcessStep } from "./workbenches.ts";
+import { quickJobReceipt } from "./quick-actions.ts";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 
@@ -11,10 +12,12 @@ export interface JobSnapshot {
   id: string;
   role: string;
   label: string;
+  action: ActionRequest["action"];
   status: JobStatus;
   output: string;
   exitCode: number | null;
   resultMessage?: string;
+  moveAccepted?: boolean;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -23,10 +26,13 @@ export interface JobSnapshot {
 interface JobStore {
   jobs: Map<string, JobSnapshot>;
   activeByRole: Map<string, string>;
+  idleInterrupts: Set<string>;
 }
 
 const globalJobs = globalThis as typeof globalThis & { __beidouWorkbenchJobs?: JobStore };
-const store = (globalJobs.__beidouWorkbenchJobs ??= { jobs: new Map(), activeByRole: new Map() });
+const store = (globalJobs.__beidouWorkbenchJobs ??= {
+  jobs: new Map(), activeByRole: new Map(), idleInterrupts: new Set(),
+});
 const maximumJobOutput = 256 * 1024;
 
 function append(job: JobSnapshot, text: string): void {
@@ -65,7 +71,12 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
       append(job, text);
       if (step.quickReceipt) receiptText = (receiptText + text).slice(-maximumJobOutput);
     });
-    child.stderr.setEncoding("utf8").on("data", (text: string) => append(job, text));
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      append(job, text);
+      if (job.action === "move" && job.output.includes("移动请求已受理，正在等待到达确认。\n")) {
+        job.moveAccepted = true;
+      }
+    });
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
@@ -122,18 +133,24 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
     job.status = "failed";
   } finally {
     job.finishedAt = new Date().toISOString();
-    store.activeByRole.delete(job.role);
   }
 }
 
-export function startJob(role: string, label: string, steps: ProcessStep[]): JobSnapshot {
+export async function startJob(role: string, action: ActionRequest["action"], label: string, steps: ProcessStep[]):
+    Promise<{ job: JobSnapshot; interrupt: boolean }> {
   const active = store.activeByRole.get(role);
-  if (active) throw new Error(`该工作台已有运行中的 Web 作业：${active}`);
-  if (store.activeByRole.size >= 32) throw new Error("Web 控制台已有过多运行中的作业，请等待现有作业结束。");
+  const interrupt = action === "idle" && active !== undefined && store.jobs.get(active)?.moveAccepted === true;
+  if (store.idleInterrupts.has(role) || (active && !interrupt)) {
+    throw new Error("该工作台已有运行中的 Web 作业。");
+  }
+  if (!interrupt && store.activeByRole.size + store.idleInterrupts.size >= 32) {
+    throw new Error("Web 控制台已有过多运行中的作业，请等待现有作业结束。");
+  }
   const job: JobSnapshot = {
     id: crypto.randomUUID(),
     role,
     label,
+    action,
     status: "queued",
     output: "",
     exitCode: null,
@@ -141,6 +158,16 @@ export function startJob(role: string, label: string, steps: ProcessStep[]): Job
     startedAt: null,
     finishedAt: null,
   };
+  if (interrupt) {
+    // Keep the move job visible. Only the Bot's confirmed idle receipt ends this request.
+    store.idleInterrupts.add(role);
+    try {
+      await runJob(job, steps);
+      return { job, interrupt: true };
+    } finally {
+      store.idleInterrupts.delete(role);
+    }
+  }
   store.jobs.set(job.id, job);
   store.activeByRole.set(role, job.id);
   while (store.jobs.size > 100) {
@@ -150,8 +177,8 @@ export function startJob(role: string, label: string, steps: ProcessStep[]): Job
     if (!completed) break;
     store.jobs.delete(completed);
   }
-  queueMicrotask(() => void runJob(job, steps));
-  return { ...job };
+  queueMicrotask(() => void runJob(job, steps).finally(() => store.activeByRole.delete(role)));
+  return { job: { ...job }, interrupt: false };
 }
 
 export function getJob(id: string): JobSnapshot | null {

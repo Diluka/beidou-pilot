@@ -114,7 +114,9 @@ local function parse_command(path)
     file:close()
 
     for key in pairs(fields) do
-        if key ~= "id" and key ~= "kind" and key ~= "target" and key ~= "ttl" and key ~= "source" and key ~= "created_ms" and key ~= "session_id" and key ~= "character_id" then
+        if key ~= "id" and key ~= "kind" and key ~= "target" and key ~= "ttl" and key ~= "source"
+            and key ~= "created_ms" and key ~= "session_id" and key ~= "character_id"
+            and key ~= "move_kind" and key ~= "route_path" then
             return fields, "unknown_field"
         end
     end
@@ -122,10 +124,22 @@ local function parse_command(path)
     if not fields.kind then return fields, "missing_kind" end
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop" and fields.kind ~= "travel"
-        and fields.kind ~= "supply" and fields.kind ~= "revive" then
+        and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move" then
         return fields, "unknown_kind"
     end
-    if fields.kind ~= "revive" and fields.kind ~= "supply" and (fields.session_id or fields.character_id) then
+    if fields.kind == "move" then
+        if not fields.session_id or not fields.character_id or not fields.target or fields.target == "" then
+            return fields, "move_identity_or_target_missing"
+        end
+        if fields.move_kind == "map" then
+            if not fields.target:match("^%d+$") or #fields.target > 9 then return fields, "invalid_map_id" end
+        elseif fields.move_kind ~= "npc" and fields.move_kind ~= "point" then
+            return fields, "invalid_move_kind"
+        elseif fields.route_path then
+            return fields, "unexpected_route"
+        end
+    elseif fields.move_kind or fields.route_path or ((fields.session_id or fields.character_id)
+        and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay") then
         return fields, "unknown_field"
     end
     local ttl = fields.ttl and tonumber(fields.ttl)
@@ -281,6 +295,16 @@ function M.publish(ctx, world, now)
     end
     if ctx.state then ctx.state.pending_receipts = remaining end
     return true
+end
+
+function M.move_result(ctx, id, reason)
+    local destination = root_for(ctx) .. "/queue/move-results/" .. id
+    local temporary = destination .. ".tmp"
+    local file = io.open(temporary, "w")
+    if not file then return false end
+    local written = file:write(reason and "rejected=" .. reason .. "\n" or "ok\n")
+    local closed = file:close()
+    return written and closed and os.rename(temporary, destination)
 end
 
 function M.event(ctx, kind, data)

@@ -57,6 +57,7 @@ local expected = {
         poll = 2,
         publish = 3,
         event = 3,
+        move_result = 3,
     },
     state = {
         new = 0,

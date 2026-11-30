@@ -44,7 +44,8 @@ button:disabled {
 }
 
 input,
-.quest-picker select {
+.quest-picker select,
+.move-form select {
   font: inherit;
   width: 100%;
   min-width: 0;
@@ -57,9 +58,13 @@ input,
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
+.quick-targets,
 .quest-picker {
   display: grid;
   gap: 8px;
+}
+
+.quest-picker {
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
@@ -73,7 +78,8 @@ input,
 }
 
 input:focus,
-.quest-picker select:focus {
+.quest-picker select:focus,
+.move-form select:focus {
   border-color: var(--accent-dark);
   box-shadow: 0 0 0 3px rgb(216 255 62 / 9%);
 }
@@ -468,6 +474,12 @@ button.ghost {
 .terminal-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.move-form {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
 }
 

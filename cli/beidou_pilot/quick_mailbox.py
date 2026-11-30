@@ -31,7 +31,8 @@ def quick_observe(backend: Backend, instance_id: str, character_id: int) -> tupl
 
 
 def publish_quick_command(
-    queue: Path, kind: Literal["supply", "revive"], request_id: str, created_ms: int, session_id: str, character_id: int
+    queue: Path, kind: Literal["supply", "revive", "stop", "move"], request_id: str, created_ms: int, session_id: str, character_id: int,
+    *, move_kind: str | None = None, target: str | None = None, route_path: str | None = None,
 ) -> None:
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
         raise ClientError("mailbox_missing", "机器人邮箱不可用，未执行操作。")
@@ -41,6 +42,10 @@ def publish_quick_command(
             f"id={request_id}\nkind={kind}\nttl=15\nsource=cli\ncreated_ms={created_ms}\n"
             f"session_id={session_id}\ncharacter_id={character_id}\n"
         )
+        if move_kind is not None:
+            file.write(f"move_kind={move_kind}\ntarget={target}\n")
+            if route_path is not None:
+                file.write(f"route_path={route_path}\n")
     try:
         for slot in range(1, 9):
             try:

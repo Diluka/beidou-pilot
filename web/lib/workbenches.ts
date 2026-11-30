@@ -119,13 +119,18 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
       steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000 }],
     };
   }
-  if (request.action === "supply" || request.action === "revive" || request.action === "quest") {
-    const task = request.action === "quest" ? [String(request.questId)] : [];
-    const args = [role.id, "quick", request.action, ...task, "--instance-id", request.instanceId,
+  if (request.action === "supply" || request.action === "revive" || request.action === "quest" ||
+      request.action === "move" || request.action === "idle") {
+    const operand = request.action === "quest" ? ["questId" in request ? String(request.questId) : request.questSelector]
+      : request.action === "move" ? [request.kind, request.target] : [];
+    const args = [role.id, "quick", request.action, ...operand, "--instance-id", request.instanceId,
       "--character-id", String(request.characterId)];
-    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${request.questId}`;
+    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活"
+      : request.action === "idle" ? "待命" : request.action === "move" ? `前往 ${request.target}` : `任务 ${operand[0]}`;
+    const timeoutMs = request.action === "idle" || request.action === "revive" ? 35_000
+      : request.action === "move" ? 11 * 60_000 : 65 * 60_000;
     return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: request.action === "revive" ? 35_000 : 65 * 60_000, quickReceipt: true }] };
+      display: args.join(" "), timeoutMs, quickReceipt: true }] };
   }
   const args = [role.id, "click", String(request.x), String(request.y), ...(request.double ? ["--double"] : [])];
   return { label: `${role.id} 画面点击`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15_000 }] };
