@@ -131,7 +131,9 @@ flows:
       - {id: jump, kind: action, name: 停止地面攻击并起跳, summary: 面向目标，从地面起跳。}
       - {id: airborne, kind: decision, name: 是否已离地且仍能朝目标出镖, summary: 继续核对原目标、朝向和角色动作。}
       - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 使用配置技能，或出普通飞镖。}
-      - {id: clear, kind: outcome, name: 撤掉跳跃和攻击输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
+      - {id: room, kind: decision, name: 已出镖且有后撤余量吗, summary: 核对原生派发、同平台落脚空间、墙和近身怪。}
+      - {id: steer, kind: action, name: 空中保持后撤方向, summary: 落地或失去余量就停止。}
+      - {id: clear, kind: outcome, name: 撤掉战斗方向和动作输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
     transitions:
       - {from: range, to: ground, when: 目标不需要跳镖或拉距}
       - {from: range, to: retreat, when: 目标完全贴身}
@@ -139,7 +141,10 @@ flows:
       - {from: jump, to: airborne}
       - {from: airborne, to: throw, when: 已确认腾空且目标与动作条件满足}
       - {from: airborne, to: clear, when: 未能起跳、没有出手窗口或战斗中断}
-      - {from: throw, to: clear}
+      - {from: throw, to: room}
+      - {from: room, to: steer, when: 是}
+      - {from: room, to: clear, when: 否}
+      - {from: steer, to: clear}
   - id: companion-bot.revive-on-demand.flow
     name: 从死亡待命到按需恢复
     summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。

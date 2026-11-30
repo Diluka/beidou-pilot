@@ -269,7 +269,7 @@ local function main(context)
         if not perch then return nil end
     end
     if target then
-        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch})
+        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch, threats = world.mobs})
         if status == "done" then
             state.target = nil
             return nil

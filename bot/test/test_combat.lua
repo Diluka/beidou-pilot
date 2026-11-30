@@ -659,7 +659,7 @@ local function claw_case(target_x, mode)
     target = entity(550, target_x, 1)
     world.mobs = {target}
     ctx, path_mover = player_context(), mover()
-    ctx.state.graph = {platforms = {{left = -100, right = 100}}}
+    ctx.state.graph = {platforms = {{left = -100, right = 100, segments = {-100, 100, 0, 0}}}}
     ctx.game.world = {facing = "Right"}
     ctx.game.inventory = {status = "ok", equipped = {{slot = -11, item_id = 1472000}}}
     test_player.jump = function(held)
@@ -757,6 +757,42 @@ ctx.tick.time = 0.4
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(status == "failed" and reason == "no_progress" and calls[#calls] == "jump_off",
     "unconfirmed takeoff times out without a ground punch")
+
+claw_case(48)
+world.monsters_complete = true
+ctx.game.character.physics = {velocity = {x = 84, y = 0}}
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_wait_brake" and calls[#calls] == "move_nil",
+    "do not carry a facing tap's momentum toward a close monster")
+ctx.game.character.physics.velocity.x = 0
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_launching")
+world.character.on_ground, world.character.platform, world.character.y = false, nil, -27
+ctx.game.character.physics = {velocity = {x = 0, y = -435}}
+ctx.tick.time = 0.06
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_attacking")
+ctx.attack_slot = {session_id = "combat-test", feedback_session_id = "combat-test", reason = "native_skill_pending"}
+ctx.tick.time = 0.08
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_airborne" and calls[#calls] == "skill_4001344",
+    "do not turn before the native shot has been dispatched")
+ctx.attack_slot.reason, ctx.attack_slot.dispatched, ctx.attack_slot.input_skill_id = "native_skill_admitted", true, 4001344
+ctx.game.character.action_idle = false
+ctx.tick.time = 0.10
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_steering" and calls[#calls] == "move_left",
+    "a clear landing strip allows movement away even during the attack animation")
+world.mobs[2] = entity(556, -45, 1)
+ctx.tick.time = 0.14
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_airborne" and calls[#calls] == "move_nil",
+    "release the held direction when a monster enters the landing strip")
+world.mobs[2] = nil
+world.character.x, ctx.tick.time = -78, 0.18
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_airborne" and calls[#calls] == "move_nil",
+    "do not steer toward a platform edge")
+world.character.x, ctx.tick.time = -10, 0.22
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_steering" and calls[#calls] == "move_left")
+world.character.on_ground, world.character.platform, world.character.y = true, 1, 0
+ctx.tick.time = 0.75
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_landed" and calls[#calls] == "move_nil",
+    "landing clears the combat-owned horizontal input")
+combat.step(ctx, world, nil, path_mover)
 
 movement.set_path, movement.step, movement.stop = original_set_path, original_step, original_stop
 combat_io.event = original_event

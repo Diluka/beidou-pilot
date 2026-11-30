@@ -425,15 +425,16 @@ function M.step(ctx, world, mob, mover, options)
         player.skill(nil)
         combat.action, combat.skill_id, combat.pulse_at = nil, nil, nil
     end
-    local function settle_pulse(still_safe)
+    local function settle_pulse(still_safe, slot)
         if not combat.pulse_at then return end
         if still_safe and now - combat.pulse_at < 0.09 then
-            local slot = player.status().slots.attack
+            slot = slot or player.status().slots.attack
             local session = ctx.tick.script_id
             if slot.session_id == session and not (slot.feedback_session_id == session and slot.dispatched) then return end
         end
         clear_attack()
     end
+    local graph = state.graph or mover and mover.graph
     local jump = combat.star_jump
     if jump then
         if not claw or world.map_id ~= jump.map_id or world.scene_generation ~= jump.scene_generation
@@ -444,6 +445,7 @@ function M.step(ctx, world, mob, mover, options)
             settle_pulse(false)
             if jump.airborne then
                 if not jump.released then player.jump(false) end
+                if jump.steering then player.move(nil) end
                 combat.star_jump = nil
                 return "running", "jump_landed"
             end
@@ -452,12 +454,20 @@ function M.step(ctx, world, mob, mover, options)
         end
         jump.airborne = true
         local velocity = observed.physics and observed.physics.velocity
-        local rising = velocity and velocity.y < 0 or not velocity and character.y < jump.y
+        local vy = velocity and velocity.y
+        local rising = vy and vy < 0 or not vy and character.y < jump.y
         local can_throw = rising and mob.y - character.y >= CLAW_JUMP_MIN_HEIGHT
             and horizontal_distance >= CLAW_JUMP_MIN_RANGE and horizontal_distance <= attack_range
             and direction == jump.direction and (not facing or facing == direction)
             and observed.action_idle == true and not observed.attacking
-        settle_pulse(can_throw)
+        if combat.pulse_at then
+            local slot = player.status().slots.attack
+            local session = ctx.tick.script_id
+            jump.dispatched = slot.session_id == session and slot.feedback_session_id == session and slot.dispatched
+                and (jump.skill_id and slot.input_skill_id == jump.skill_id and slot.reason == "native_skill_admitted"
+                    or not jump.skill_id and slot.input_action == "attack")
+            settle_pulse(can_throw, slot)
+        end
         if jump.shot_attempted and not combat.pulse_at and not jump.released then
             player.jump(false)
             jump.released = true
@@ -469,7 +479,43 @@ function M.step(ctx, world, mob, mover, options)
                 return finish("failed", "combat_action_" .. tostring(reason or "rejected"), false)
             end
             jump.shot_attempted, combat.pulse_at = true, now
+            jump.skill_id = can_skill and skill_id or nil
             return "running", "jump_attacking"
+        end
+        if jump.dispatched and not combat.pulse_at then
+            local platform = graph and graph.platforms[jump.platform]
+            local retreat = jump.direction == "right" and "left" or "right"
+            local sign = retreat == "right" and 1 or -1
+            local foot = character.x
+            -- Air input from rest is weak in V17; preserve safe momentum and make small corrections.
+            -- Releasing direction does not stop existing momentum, so include it in the clearance.
+            local clearance = velocity and velocity.x and math.max(30, math.abs(velocity.x) * 0.60 + 16)
+            local safe = clearance and platform and world.monsters_complete == true
+                and (mob.x - foot) * sign < 0
+                and foot - clearance >= platform.left and foot + clearance <= platform.right
+            if safe then
+                local target_x = foot + sign * clearance
+                local floor_platform = terrain.platform_at(graph, target_x, jump.y, 12)
+                safe = floor_platform == jump.platform
+                for i = 1, #(graph.walls or {}), 3 do
+                    local x, top, bottom = graph.walls[i], graph.walls[i + 1], graph.walls[i + 2]
+                    if math.abs(x - foot) <= clearance and top <= jump.y and bottom >= character.y then
+                        safe = false; break
+                    end
+                end
+                for _, threat in ipairs(options.threats or world.mobs) do
+                    if threat.active ~= false and threat.platform == jump.platform then
+                        local ahead = (threat.x - foot) * sign
+                        if ahead >= 0 and ahead <= clearance + 36 then safe = false; break end
+                    end
+                end
+            end
+            local steering = safe and retreat or nil
+            if jump.steering ~= steering then
+                player.move(steering)
+                jump.steering = steering
+            end
+            if steering then return "running", "jump_steering" end
         end
         return "running", "jump_airborne"
     end
@@ -477,7 +523,6 @@ function M.step(ctx, world, mob, mover, options)
     if character.platform == nil or mob.platform == nil then
         return finish("failed", "target_platform_unreachable", true)
     end
-    local graph = state.graph or mover and mover.graph
     local perch = not defensive and options.perch
     local cross_shot = perch and mob.platform ~= character.platform
     if perch then
@@ -710,6 +755,12 @@ function M.step(ctx, world, mob, mover, options)
         end
     end
     player.move(nil)
+    local takeoff_velocity = jump_shot and observed.physics and observed.physics.velocity
+    if takeoff_velocity and takeoff_velocity.x and takeoff_velocity.x * (dx > 0 and 1 or -1) > 12 then
+        -- A facing tap can leave momentum toward the monster. Let it decay on the floor,
+        -- where stopping is much faster than trying to reverse the resulting jump in air.
+        return "running", "jump_wait_brake"
+    end
 
     if attack_mode ~= "melee" or claw then
         if attack_mode == "skill" and character.max_mp and character.max_mp > 0
