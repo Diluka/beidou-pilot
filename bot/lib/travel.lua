@@ -234,23 +234,54 @@ function M.step(s, context, world)
                     return retry(reason)
                 end
             end
-            if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress"
-                or reason == "downjump_unavailable" or reason == "timeout")
-                and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"
-                    or reason == "landing_mismatch" and platform_edge)
+            local failure = s.mover.last_failure
+            if not s.rope_portal and edge and edge.kind == "drop" and reason == "landing_mismatch"
+                and c.on_ground == true and failure and failure.phase == "wait"
+                and failure.landing_platform == edge.to then
+                -- 已抵达目标平台，但偏离原落点；从实际坐标重新规划，不接着执行旧路径。
+                p.stop()
+                s.path, s.edge_retry_wait = nil, now
+                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, phase="wait"}
+                context.game.log(string.format("travel replan from off-target drop landing %d:%d", edge.from, edge.to))
+                io_module.event(context, "travel/edge_failed", edge_failure_data(reason, failure))
+                return "running", nil, {kind="edge/retry", index=s.index, reason=reason, edge=failure}
+            end
+            local interrupted_runup = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
+                and c.on_ground == false and reason == "runup_unavailable" and failure and failure.detail == "runup_airborne"
+            -- A walk-off cannot launch upward while still before the lip and moving away from it.
+            local interrupted_drop = edge and edge.kind == "drop" and reason == "landing_mismatch" and failure
+                and type(edge.x) == "number" and failure.launch_source == "airborne_observation" and failure.launch_x
+                and failure.launch_velocity_x and failure.launch_velocity_y and failure.launch_velocity_y < 0
+                and (edge.destination - edge.x) * (edge.x - failure.launch_x) > 0
+                and (edge.destination - edge.x) * failure.launch_velocity_x < 0
+            local detached_rope = edge and edge.kind == "rope_climb" and reason == "rope_mismatch"
+                and c.on_ground == false and failure and failure.phase == "climb" and math.abs(c.x - edge.x) > 10
+            local interrupted = interrupted_runup or interrupted_drop or detached_rope
+            if not s.rope_portal and edge
+                and (interrupted
+                    or (reason == "landing_mismatch" or reason == "no_progress"
+                        or reason == "downjump_unavailable" or reason == "timeout")
+                    and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"
+                        or reason == "landing_mismatch" and platform_edge))
                 and type(edge.from) == "number" and type(edge.to) == "number"
                 and (s.edge_retries or 0) < 4 then
                 p.stop()
-                s.blocked = s.blocked or {}
-                local key = edge.kind == "downjump" and string.format("%d:%d", edge.from, edge.to)
-                    or string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
-                if s.blocked[key] then return fail(reason) end
-                s.blocked[key] = true
+                local key
+                if interrupted then
+                    -- 受击中断或脱绳，不证明原路径边不可达。
+                    context.game.log(string.format("travel replan after interrupted %s %d:%d", edge.kind, edge.from, edge.to))
+                else
+                    s.blocked = s.blocked or {}
+                    key = edge.kind == "downjump" and string.format("%d:%d", edge.from, edge.to)
+                        or string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
+                    if s.blocked[key] then return fail(reason) end
+                    s.blocked[key] = true
+                    context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
+                end
                 s.edge_retries = (s.edge_retries or 0) + 1
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
-                    x=c.x, y=c.y, stable_since=now, phase="observe"}
-                context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
+                    x=c.x, y=c.y, stable_since=now, phase=interrupted and "wait" or "observe"}
                 io_module.event(context, "travel/edge_failed",
                     edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
