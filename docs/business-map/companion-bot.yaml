@@ -164,8 +164,8 @@ flows:
       - {id: advance, kind: outcome, name: 落点满足门禁并接续原路线, summary: 平台和动作落点均已确认，继续前往本段门户。}
       - {id: stop, kind: action, name: 释放方向与跳跃并记录落点, summary: 记录预期与实际平台，丢弃旧路径。}
       - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用四次普通边额度；同一原生下落身份另有四次重算。}
-      - {id: evidence, kind: decision, name: 本次跳跃提交后观察到掉血吗, summary: 只看本次提交到落地之间的连续观测。}
-      - {id: retain, kind: action, name: 保留可能受扰的动作, summary: 重算时仍可选择该动作。}
+      - {id: evidence, kind: decision, name: 现有证据要求保留动作吗, summary: 区分预期平台的下落偏位、可能受扰的动作及已确认失败。}
+      - {id: retain, kind: action, name: 保留未证实不可行的动作, summary: 预期平台的下落偏位不禁边；可能受扰的动作仍可重选。}
       - {id: exclude, kind: action, name: 本段路线暂时排除失败动作, summary: 重算时仍可使用其他有效动作。}
       - {id: replan, kind: outcome, name: 从实际接地平台重算, summary: 没有可确认接地点就有限等待；没有可走路线则结束。}
       - {id: failed, kind: outcome, name: 停止本段移动并报告失败, summary: 保留预期平台、实际落点、受扰线索及同一原生下落的耗尽原因。}
@@ -176,8 +176,8 @@ flows:
       - {from: stop, to: budget}
       - {from: budget, to: evidence, when: 有}
       - {from: budget, to: failed, when: 无}
-      - {from: evidence, to: retain, when: 有掉血线索}
-      - {from: evidence, to: exclude, when: 未观察到掉血}
+      - {from: evidence, to: retain, when: 下落已接地于预期平台，或动作有受扰证据}
+      - {from: evidence, to: exclude, when: 已有足够证据确认动作失败}
       - {from: retain, to: replan}
       - {from: exclude, to: replan}
   - id: companion-bot.travel.flow
