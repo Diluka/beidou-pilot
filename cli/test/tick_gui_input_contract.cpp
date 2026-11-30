@@ -612,7 +612,11 @@ void RejectedAttackRecovery() {
                             + "; c.state.sent=true end "
                             + (useSkill ? "if c.tick.index == 100 then local s=c.game.player.status(); "
                                           "assert(s.reason=='native_skill_rejected' and s.effect=='unknown' "
-                                          "and s.dispatched and s.input_skill_id==1001004) end " : "")
+                                          "and s.dispatched and s.input_skill_id==1001004) end "
+                                          "local s=c.game.player.status(); "
+                                          "if s.reason=='native_skill_admitted' and not c.state.saw_admitted then "
+                                          "assert(s.effect=='unknown' and s.dispatched and s.input_skill_id==1001004); "
+                                          "c.state.saw_admitted=true; c.game.log('lua-saw-admitted') end " : "")
                             + "end";
         Check(runtime.Start("recover", source, 1000, error), error.c_str());
         for (unsigned frame = 0; frame < 100; ++frame) native.Advance(runtime);
@@ -640,6 +644,9 @@ void RejectedAttackRecovery() {
             native.Advance(runtime);
             const auto status = runtime.CurrentStatus("recover");
             const auto& player = Field(status, "player");
+            Check(Field(status, "status").Text() == "running"
+                      && Field(status, "log_tail").Dump().find("lua-saw-admitted") != std::string::npos,
+                  "Lua must observe the admitted feedback and its unknown effect");
             Check(Field(player, "reason").Text() == "native_skill_admitted"
                       && Field(player, "effect").Text() == "unknown",
                   "admission must be visible without claiming a game effect");
