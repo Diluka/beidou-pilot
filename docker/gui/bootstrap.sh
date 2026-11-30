@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 
-Xvfb :97 -screen 0 1920x1080x24 -nolisten tcp >"$run_dir/xvfb.log" 2>&1 &
+Xvfb :97 -screen 0 1280x720x24 -nolisten tcp >"$run_dir/xvfb.log" 2>&1 &
 xvfb_pid=$!
 desktop_pids+=("$xvfb_pid")
 until xdpyinfo >/dev/null 2>&1; do
@@ -45,12 +45,13 @@ desktop_pids+=("$wm_pid")
 /opt/VirtualGL/bin/vglrun -d egl glxinfo -B >"$run_dir/renderer.log" 2>&1
 wineboot -u >>"$run_dir/wine.log" 2>&1
 wine regedit /S /opt/beidou/chinese-fontlink.reg >>"$run_dir/wine.log" 2>&1
+wine reg add 'HKCU\Software\Wizet\MapleStory' /v soFullScreen /t REG_DWORD /d 1 /f >>"$run_dir/wine.log" 2>&1
 python3 -m beidou_pilot.quest_supervisor >>"$run_dir/quest-supervisor.log" 2>&1 &
 quest_supervisor_pid=$!
 desktop_pids+=("$quest_supervisor_pid")
 
 cd "$CLIENT_ROOT/client"
-/opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1920x1080 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
+/opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1280x720 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
 game_pid=$!
 while true; do
   if ! kill -0 "$game_pid" 2>/dev/null; then

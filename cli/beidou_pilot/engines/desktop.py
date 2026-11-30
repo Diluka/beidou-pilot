@@ -13,6 +13,10 @@ from typing import Literal, TypedDict
 from ..runtime import load_runtime
 
 
+DESKTOP_WIDTH = 1280
+DESKTOP_HEIGHT = 720
+
+
 class HoldAction(TypedDict):
     action: Literal["hold"]
     keys: list[str]
@@ -92,22 +96,20 @@ def focus_keyboard():
                 break
             if int(child[3]) > 1 and int(child[4]) > 1:
                 children.append(child)
-        if not children:
-            raise RuntimeError("未找到北斗内容子窗口，不能安全定位标题栏。")
-        content = max(children, key=lambda child: int(child[3]) * int(child[4]))
-        outer_x, outer_y, width = int(outer[5]), int(outer[6]), int(outer[3])
-        content_y = int(content[6])
-        if content_y <= outer_y:
-            raise RuntimeError("未找到可安全单击的标题栏区域。")
-        points = [outer_x + width * 2 // 5, outer_x + width * 3 // 5]
-        state_path = Path(payload["run_dir"]) / "keyboard-activation.json"
-        previous = json.loads(state_path.read_text()) if state_path.exists() else None
-        x = max(points, key=lambda point: abs(point - previous["x"])) if previous else points[0]
-        activation_point = {"x": x, "y": (outer_y + content_y) // 2}
-        subprocess.run(["xdotool", "mousemove", str(activation_point["x"]), str(activation_point["y"]),
-                        "click", "1"], check=True)
-        state_path.write_text(json.dumps(activation_point))
-        time.sleep(0.06)
+        if children:
+            content = max(children, key=lambda child: int(child[3]) * int(child[4]))
+            outer_x, outer_y, width = int(outer[5]), int(outer[6]), int(outer[3])
+            content_y = int(content[6])
+            if content_y > outer_y:
+                points = [outer_x + width * 2 // 5, outer_x + width * 3 // 5]
+                state_path = Path(payload["run_dir"]) / "keyboard-activation.json"
+                previous = json.loads(state_path.read_text()) if state_path.exists() else None
+                x = max(points, key=lambda point: abs(point - previous["x"])) if previous else points[0]
+                activation_point = {"x": x, "y": (outer_y + content_y) // 2}
+                subprocess.run(["xdotool", "mousemove", str(activation_point["x"]), str(activation_point["y"]),
+                                "click", "1"], check=True)
+                state_path.write_text(json.dumps(activation_point))
+                time.sleep(0.06)
     subprocess.run(["xdotool", "windowfocus", keyboard_window], check=True)
     time.sleep(0.04)
 
@@ -170,6 +172,7 @@ try:
             tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
             outer_indent = None
             outer_count = 0
+            outer_geometry = None
             children = []
             for line in tree.splitlines():
                 window = re.match(r"^(\s*)(0x[0-9a-f]+)\s+.*?\s+(\d+)x(\d+)[+-]\d+[+-]\d+\s+([+-]\d+)([+-]\d+)\s*$", line)
@@ -182,12 +185,14 @@ try:
                 if '("beidou.exe" "beidou.exe")' in line and width > 1 and height > 1:
                     outer_count += 1
                     outer_indent = indent
+                    outer_geometry = {"window": window[2], "x": x, "y": y,
+                                      "width": width, "height": height}
                 elif outer_indent is not None and width > 1 and height > 1:
                     children.append({"window": window[2], "x": x, "y": y,
                                      "width": width, "height": height})
-            if outer_count != 1 or not children:
+            if outer_count != 1 or outer_geometry is None:
                 raise RuntimeError("未能唯一确认北斗游戏内容窗口；原始桌面截图已保留。")
-            game_geometry = max(children, key=lambda child: child["width"] * child["height"])
+            game_geometry = max(children, key=lambda child: child["width"] * child["height"]) if children else outer_geometry
             geometry = "{width}x{height}{x:+d}{y:+d}".format(**game_geometry)
             subprocess.run(["convert", payload["screenshot"], "-crop", geometry,
                             "+repage", payload["game_crop"]], check=True)
@@ -237,8 +242,8 @@ def parse_actions(raw: object, parser: argparse.ArgumentParser) -> DesktopAction
         elif kind in ("click", "double-click"):
             if set(item) != {"action", "x", "y"} or any(type(item.get(axis)) is not int for axis in ("x", "y")):
                 parser.error(f"第{index}项点击须且仅含action及整数x、y。")
-            if not 0 <= item["x"] < 1920 or not 0 <= item["y"] < 1080:
-                parser.error(f"第{index}项点击坐标须在1920×1080桌面内。")
+            if not 0 <= item["x"] < DESKTOP_WIDTH or not 0 <= item["y"] < DESKTOP_HEIGHT:
+                parser.error(f"第{index}项点击坐标须在{DESKTOP_WIDTH}×{DESKTOP_HEIGHT}桌面内。")
             actions.append({"action": kind, "x": item["x"], "y": item["y"]})
             duration += 0.2 if kind == "double-click" else 0.012
         elif kind == "wait":
@@ -250,9 +255,9 @@ def parse_actions(raw: object, parser: argparse.ArgumentParser) -> DesktopAction
             fields = ("from_x", "from_y", "to_x", "to_y")
             if set(item) != {"action", *fields} or any(type(item.get(field)) is not int for field in fields):
                 parser.error(f"第{index}项拖动须含action及四个整数坐标。")
-            if not (0 <= item["from_x"] < 1920 and 0 <= item["to_x"] < 1920
-                    and 0 <= item["from_y"] < 1080 and 0 <= item["to_y"] < 1080):
-                parser.error(f"第{index}项拖动坐标须在1920×1080桌面内。")
+            if not (0 <= item["from_x"] < DESKTOP_WIDTH and 0 <= item["to_x"] < DESKTOP_WIDTH
+                    and 0 <= item["from_y"] < DESKTOP_HEIGHT and 0 <= item["to_y"] < DESKTOP_HEIGHT):
+                parser.error(f"第{index}项拖动坐标须在{DESKTOP_WIDTH}×{DESKTOP_HEIGHT}桌面内。")
             actions.append({"action": "drag", "from_x": item["from_x"], "from_y": item["from_y"],
                             "to_x": item["to_x"], "to_y": item["to_y"]})
             duration += 0.83

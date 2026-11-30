@@ -37,7 +37,7 @@ elif a.action == "screenshot":
     invoke(["import", "-window", "root", str(target)])
     print(target)
 elif a.action == "click":
-    if not (0 <= a.x < 1920 and 0 <= a.y < 1080):
+    if not (0 <= a.x < 1280 and 0 <= a.y < 720):
         raise SystemExit("点击坐标超出桌面范围。")
     invoke(["xdotool", "mousemove", str(a.x), str(a.y), "click", "1"])
 elif a.action == "key":
