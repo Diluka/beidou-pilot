@@ -645,7 +645,13 @@ class QuestSupervisorContract(unittest.TestCase):
                     supervisor,
                     "_data",
                     side_effect=[
-                        {"dialog_open": False},
+                        {
+                            "dialog_open": None,
+                            "script_dialog_open": False,
+                            "focused_talk_dialog_open": False,
+                            "registered_talk_dialog_open": False,
+                            "registered_talk_count": 0,
+                        },
                         {"dialog_open": True, "npc_id": 1032001, "dialog_type": 0, "choices": []},
                     ],
                 ),
