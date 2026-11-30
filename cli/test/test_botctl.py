@@ -23,8 +23,7 @@ OTHER_SESSION = "fedcba9876543210fedcba9876543210"
 NOW_MS = 1_700_000_000_000
 
 
-def native_status(*, session=SESSION, status="running", reason=None, error=None,
-                  module_root=r"Z:\work\scripts\bot"):
+def native_status(*, session=SESSION, status="running", reason=None, error=None, module_root=r"Z:\work\scripts\bot"):
     script = {
         "id": session,
         "status": status,
@@ -179,9 +178,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
                 contextlib.redirect_stdout(output),
             ):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(status))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": True, "reason": None})
 
@@ -198,9 +195,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
                 contextlib.redirect_stdout(output),
             ):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(status))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "script_error"})
 
@@ -217,9 +212,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
                 contextlib.redirect_stdout(output),
             ):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(status))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "session_mismatch"})
 
@@ -232,9 +225,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
                 contextlib.redirect_stdout(output),
             ):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(native_status()))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "bot_recovering"})
 
@@ -244,9 +235,7 @@ class BotctlTests(unittest.TestCase):
             install_mailbox(root)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(native_status()))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_not_published"})
 
@@ -259,9 +248,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(Path, "read_text", side_effect=PermissionError("busy")),
                 contextlib.redirect_stdout(output),
             ):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(native_status()))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_unavailable"})
 
@@ -270,23 +257,17 @@ class BotctlTests(unittest.TestCase):
             root = Path(temp)
             bot = root / "private/workbenches/dev/hero/bot"
             bot.mkdir(parents=True)
-            (bot / "state.json").write_text(
-                json.dumps({"session_id": SESSION, "ts_ms": NOW_MS, "mode": "idle"})
-            )
+            (bot / "state.json").write_text(json.dumps({"session_id": SESSION, "ts_ms": NOW_MS, "mode": "idle"}))
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                code, _ = self.run_botctl(
-                    ["ready", "dev/hero"], [Result(stdout=response(native_status()))], root
-                )
+                code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "mailbox_missing"})
 
     def test_ready_reports_workbench_status_failure_as_not_ready(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            code, _ = self.run_botctl(
-                ["ready", "dev/hero"], [Result(returncode=1, stderr="offline")], Path("/repo")
-            )
+            code, _ = self.run_botctl(["ready", "dev/hero"], [Result(returncode=1, stderr="offline")], Path("/repo"))
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "workbench_status_failed"})
 
@@ -366,9 +347,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl.time, "sleep"),
                 contextlib.redirect_stderr(stderr),
             ):
-                code, calls = self.run_botctl(
-                    ["send", "dev/hero", "--kind", "hunt"], [status, status], root
-                )
+                code, calls = self.run_botctl(["send", "dev/hero", "--kind", "hunt"], [status, status], root)
             self.assertEqual(code, 1)
             self.assertEqual(len(calls), 2)
             self.assertIn("state_not_published", stderr.getvalue())

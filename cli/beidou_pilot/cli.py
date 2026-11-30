@@ -273,8 +273,14 @@ def read_script_package(package: Path) -> tuple[str, StrategyMetadata]:
 
 
 def launch_script(
-    bridge: "BridgeClient", entry: Path, source: str, options: JsonObject, *,
-    package_root: Path | None, seconds: float | None, wait_for_start: bool,
+    bridge: "BridgeClient",
+    entry: Path,
+    source: str,
+    options: JsonObject,
+    *,
+    package_root: Path | None,
+    seconds: float | None,
+    wait_for_start: bool,
     admission_control: AbstractContextManager[None] | None = None,
 ) -> JsonObject:
     from .strategy_scene import scene_context
@@ -292,15 +298,22 @@ def launch_script(
 
 
 def start_default_bot(
-    backend: Backend, bridge: "BridgeClient", package: Path, source: str, options: JsonObject, *,
-    seconds: float | None = None, automatic: bool = False,
+    backend: Backend,
+    bridge: "BridgeClient",
+    package: Path,
+    source: str,
+    options: JsonObject,
+    *,
+    seconds: float | None = None,
+    automatic: bool = False,
 ) -> JsonObject:
     """启动当前角色的机器人包；调用方持有客户端输入锁直到受理。"""
     state = bridge.snapshot()
     package_root = package.resolve()
     entry = package / "main.lua"
     scripts = [
-        script for script in state.get("scripts", [])
+        script
+        for script in state.get("scripts", [])
         if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
         # Other helpers, such as travel.lua, share the module root but not the idle loop.
         and any(module["name"] == "lib.idle" for module in script.get("modules", []))
@@ -308,8 +321,12 @@ def start_default_bot(
     for script in scripts:
         if script["status"] == "running" and script["error"] is None:
             return {
-                "status": "running", "reused": True, "instance_id": state["instance_id"],
-                "run_id": state["run_id"], "script_id": script["id"], "script_file": str(entry),
+                "status": "running",
+                "reused": True,
+                "instance_id": state["instance_id"],
+                "run_id": state["run_id"],
+                "script_id": script["id"],
+                "script_file": str(entry),
                 "script": cast(JsonObject, script),
             }
     if automatic:
@@ -325,7 +342,13 @@ def start_default_bot(
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
     report = launch_script(
-        bridge, entry, source, options, package_root=package_root, seconds=seconds, wait_for_start=True,
+        bridge,
+        entry,
+        source,
+        options,
+        package_root=package_root,
+        seconds=seconds,
+        wait_for_start=True,
     )
     if automatic and report["status"] != "running":
         raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
@@ -554,8 +577,13 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             )
         entry_file = cast(Path, package) / "main.lua" if package is not None else consumer_file
         return launch_script(
-            bridge, entry_file, source, args.strategy_options, package_root=package_root,
-            seconds=seconds, wait_for_start=args.action == "start",
+            bridge,
+            entry_file,
+            source,
+            args.strategy_options,
+            package_root=package_root,
+            seconds=seconds,
+            wait_for_start=args.action == "start",
             admission_control=control(backend, "script " + args.action),
         )
     if cmd == "notifications":
@@ -592,12 +620,17 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             try:
                 source, metadata = read_script_package(package)
                 bot = start_default_bot(
-                    backend, BridgeClient(backend.root, backend.name, backend.instance),
-                    package, source, parse_options(metadata, []), automatic=True,
+                    backend,
+                    BridgeClient(backend.root, backend.name, backend.instance),
+                    package,
+                    source,
+                    parse_options(metadata, []),
+                    automatic=True,
                 )
             except ClientError as error:
                 raise ClientError(
-                    "bot_autostart_failed", "角色已入图但机器人自动启动未确认：" + error.message,
+                    "bot_autostart_failed",
+                    "角色已入图但机器人自动启动未确认：" + error.message,
                     {"client_ready": True, "cause": error.code, "details": error.details},
                 ) from error
             opened["bot"] = {
