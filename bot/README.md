@@ -350,7 +350,9 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 
 ## 运行时预算
 
-bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 100ms / abort）：GUI 宿主的调度、换图规划、状态与指标落盘叠加时实测单次回调可到约 600ms；skip 在超限时只中断当次调用并保留会话，避免 200ms 的 `tick_overrun abort` 让长跑机器人直接停下。`script status` 的 `tick.overruns/max_us` 仍用于观察真实耗时；持续卡死或宿主失联由外部监控处理，不能把放宽预算当作性能修复。
+bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 100ms / abort）：GUI 宿主的调度、换图规划、状态与指标落盘叠加时实测单次回调可到约 600ms；skip 在超限时只中断当次调用并保留会话，避免 200ms 的 `tick_overrun abort` 让长跑机器人直接停下。1000ms 以下慢帧不会增加 `tick.overruns`，但仍进入 `max_resume_us` 和 session phase profile；不能用 `overruns=0` 证明性能正常。
+
+主循环通过 `context.tick.profile_mark` 把墙钟时间标记为 `metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`，未进入首个标记的时间归 `entry`。`script status` 的 `tick.session_profile` 按当前会话累计 samples、总耗时、峰值和固定 histogram；正常返回、错误和 overrun 都会收尾，且不增加文件写入。该数据用于定位后再分帧或收敛热路径，不改变 1000ms 预算。当前仓库没有通用 bot 自动 watchdog；持续卡死或宿主失联仍需外部监督，不能把放宽预算或 skip 当作性能修复。
 
 ## 离线测试
 

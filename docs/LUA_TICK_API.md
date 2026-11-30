@@ -80,7 +80,7 @@ end
 
 | 上下文 | 语义 |
 | --- | --- |
-| `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限 |
+| `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限；`profile_mark(name)` 切换当前 session 性能阶段，仅接受下文固定名称 |
 | `context.state` | 脚本自有可写表，跨 tick 保留，不解释、不序列化、不落盘 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
@@ -94,6 +94,10 @@ end
 原生桥顶层 `tick_profile` 及会话状态的 `tick.profile` 是同一份 **runtime 生命周期聚合**，不是 Lua `context.tick` 的字段，也不表示该会话独占成本。`host_tick_calls` 包含全部宿主调用和空闲早退，`active_frames` 为实际处理帧，`reentrant_tick_calls` 为重入早退。`tick/observe/refresh_core/lua` 各含 `samples/total_us/max_us`：分别计完整 Tick、宿主快照复制、核心领域刷新及 `main` 调用，单位微秒。Lua 项含调用过程中绑定与惰性领域读取，不含初始化或回调后的动作提交。子阶段已包含在完整 Tick 中，不能相加。排除 Start 初始化、宿主原有 Capture 及桥状态发布；空闲不会为了计时新增领域采集。降频时 `observe` 仍随活动宿主帧推进，`refresh_core` 只计有到期消费者的稳定帧，`lua` 只计实际入口调用，不能直接拿不同分母的均值相减作为净耗时。
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
+
+需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用与预算相同的 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。
+
+会话状态的 `tick.session_profile` 是该 session 独有的累计结果，终态后仍可读取：`scope="session"`，`last_overrun_phase` 为最近一次超限时所在阶段或 null，`phases` 固定包含上述名称。每阶段提供 `samples/total_us/max_us` 及非累计 histogram：`0_10ms`、`10_25ms`、`25_50ms`、`50_100ms`、`100_200ms`、`200_500ms`、`500_1000ms`、`gte_1000ms`。相邻 marker 之间的时间完整归前一阶段；同一阶段可在一次回调中出现多段，因此阶段 `samples` 不等于 tick 数。它与 runtime 生命周期 `tick.profile` 是两套不同作用域，不得混合求差或把阶段和完整 `lua` 时间相加。
 
 ### 独立只读领域
 

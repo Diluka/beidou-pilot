@@ -1829,6 +1829,102 @@ void Profiling() {
     }
     Check(Field(Field(runtime.CurrentStatus("profile"), "tick"), "profile").Dump() == profile.Dump(),
           "session status must identify the same runtime aggregate, not claim exclusive cost");
+    auto entryProfile = Field(Field(Field(runtime.CurrentStatus("profile"), "tick"), "session_profile"), "phases");
+    Check(Field(Field(entryProfile, "entry"), "samples").Number() == 1,
+          "unmarked main calls must still close the session entry phase");
+
+    NativeBoundary phaseNative;
+    TickRuntime phaseRuntime(phaseNative);
+    Start(phaseRuntime, "phase", Source(R"lua(function main(c)
+  c.tick.profile_mark('world')
+  c.tick.profile_mark('publish')
+  return 'done'
+end)lua"));
+    Step(phaseNative, phaseRuntime);
+    Drain(phaseNative, phaseRuntime, "phase", "completed");
+    auto sessionProfile = Field(Field(phaseRuntime.CurrentStatus("phase"), "tick"), "session_profile");
+    Check(Field(sessionProfile, "scope").Text() == "session"
+              && Field(sessionProfile, "last_overrun_phase").Type() == Value::Kind::Null,
+          "phase profile must be session-scoped and not invent an overrun phase");
+    auto phases = Field(sessionProfile, "phases");
+    Check(phases.Members().size() == 12 && Field(Field(phases, "entry"), "samples").Number() == 1
+              && Field(Field(phases, "world"), "samples").Number() == 1
+              && Field(Field(phases, "publish"), "samples").Number() == 1,
+          "fixed phases must record entry and explicit marks exactly once");
+    for (const char* name : {"entry", "world", "publish"}) {
+        const auto timing = Field(phases, name);
+        const auto histogram = Field(timing, "histogram");
+        std::uint64_t bucketSamples = 0;
+        for (const auto& bucket : histogram.Members())
+            bucketSamples += static_cast<std::uint64_t>(bucket.second.Number());
+        Check(bucketSamples == static_cast<std::uint64_t>(Field(timing, "samples").Number())
+                  && Field(timing, "total_us").Number() >= Field(timing, "max_us").Number(),
+              "phase histogram must account for every bounded timing sample");
+    }
+
+    Start(phaseRuntime, "phase-isolated", Source("function main(c) return 'done' end"));
+    Step(phaseNative, phaseRuntime);
+    Drain(phaseNative, phaseRuntime, "phase-isolated", "completed");
+    const auto isolatedPhases =
+        Field(Field(Field(phaseRuntime.CurrentStatus("phase-isolated"), "tick"), "session_profile"), "phases");
+    Check(Field(Field(isolatedPhases, "entry"), "samples").Number() == 1
+              && Field(Field(isolatedPhases, "world"), "samples").Number() == 0,
+          "phase aggregates must not leak between sessions in the same runtime");
+
+    Start(phaseRuntime, "phase-error", Source("function main(c) c.tick.profile_mark('world'); error('bad') end"));
+    Step(phaseNative, phaseRuntime);
+    Drain(phaseNative, phaseRuntime, "phase-error", "cancelled", "script_error");
+    Check(
+        Field(Field(Field(Field(Field(phaseRuntime.CurrentStatus("phase-error"), "tick"), "session_profile"), "phases"),
+                    "world"),
+              "samples")
+                .Number()
+            == 1,
+        "Lua errors must close the active phase");
+
+    Start(phaseRuntime, "phase-invalid", Source("function main(c) c.tick.profile_mark('unbounded') end"));
+    Step(phaseNative, phaseRuntime);
+    Drain(phaseNative, phaseRuntime, "phase-invalid", "cancelled", "script_error");
+    Check(Field(phaseRuntime.CurrentStatus("phase-invalid"), "error").Text().find("undefined tick profile phase")
+              != std::string::npos,
+          "phase names outside the fixed whitelist must be rejected");
+
+    Start(phaseRuntime, "phase-overrun", Source(R"lua(-- @tick.budget_ms 1
+-- @tick.overrun skip
+function main(c) c.tick.profile_mark('hunt'); while true do end end
+)lua"));
+    Step(phaseNative, phaseRuntime);
+    StatusIs(phaseRuntime, "phase-overrun", "running");
+    sessionProfile = Field(Field(phaseRuntime.CurrentStatus("phase-overrun"), "tick"), "session_profile");
+    Check(Field(sessionProfile, "last_overrun_phase").Text() == "hunt"
+              && Field(Field(Field(sessionProfile, "phases"), "hunt"), "samples").Number() == 1,
+          "skip overruns must close and attribute the interrupted phase");
+    phaseRuntime.Cancel("phase-overrun", "test_complete");
+    Drain(phaseNative, phaseRuntime, "phase-overrun", "cancelled", "test_complete");
+
+    phaseNative.onDomain = [](const std::string& domain) {
+        if (domain == "inventory") std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    };
+    Start(phaseRuntime, "phase-blocking", Source(R"lua(-- @tick.budget_ms 5
+-- @tick.overrun skip
+function main(c)
+  c.tick.profile_mark('world')
+  local inventory = c.game.inventory
+  c.tick.profile_mark('publish')
+  return inventory.status
+end
+)lua"));
+    Step(phaseNative, phaseRuntime);
+    phaseNative.onDomain = {};
+    StatusIs(phaseRuntime, "phase-blocking", "running");
+    sessionProfile = Field(Field(phaseRuntime.CurrentStatus("phase-blocking"), "tick"), "session_profile");
+    Check(
+        Field(sessionProfile, "last_overrun_phase").Text() == "world"
+            && Field(Field(Field(sessionProfile, "phases"), "world"), "samples").Number() == 1
+            && Field(Field(Field(sessionProfile, "phases"), "publish"), "samples").Number() == 1,
+        "a blocking native observation must remain attributed to the phase that crossed the budget before a later mark");
+    phaseRuntime.Cancel("phase-blocking", "test_complete");
+    Drain(phaseNative, phaseRuntime, "phase-blocking", "cancelled", "test_complete");
 }
 
 void MotionObservations() {
