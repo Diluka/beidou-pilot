@@ -128,10 +128,10 @@ flows:
       - {id: range, kind: decision, name: 判断目标的水平距离, summary: 按当前装备区分地面射程、近身跳镖窗口和完全贴身。}
       - {id: ground, kind: outcome, name: 保持普通远程走位与地面出镖, summary: 在适当距离按配置用技能或普攻。}
       - {id: retreat, kind: outcome, name: 拉开距离并寻找其他目标, summary: 拉距方向有合适目标时顺手出镖，否则先脱离重叠。}
-      - {id: jump, kind: action, name: 停止地面攻击并起跳, summary: 面向目标，从地面起跳。}
+      - {id: jump, kind: action, name: 停止地面攻击并起跳, summary: 后方安全时先反向迈步积累后撤速度，再面向目标起跳。}
       - {id: airborne, kind: decision, name: 是否已离地且仍能朝目标出镖, summary: 继续核对原目标、朝向和角色动作。}
       - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 使用配置技能，或出普通飞镖。}
-      - {id: room, kind: decision, name: 已出镖且有后撤余量吗, summary: 核对原生派发、同平台落脚空间、墙和近身怪。}
+      - {id: room, kind: decision, name: 已出镖且有后撤余量吗, summary: 核对原生派发、同平台落脚空间、墙和近身怪；预留已有惯性的位移。}
       - {id: steer, kind: action, name: 空中保持后撤方向, summary: 落地或失去余量就停止。}
       - {id: clear, kind: outcome, name: 撤掉战斗方向和动作输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
     transitions:

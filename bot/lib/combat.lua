@@ -99,6 +99,23 @@ local function attack_limits(config, observed, claw)
     return tonumber(config.min_range) or 60, ranged_range(config, observed)
 end
 
+local function clear_landing_strip(graph, platform_id, foot, height, floor_y, sign, clearance, threats)
+    local platform = graph and graph.platforms[platform_id]
+    if not platform or not threats or foot - clearance < platform.left or foot + clearance > platform.right
+        or terrain.platform_at(graph, foot + sign * clearance, floor_y, 12) ~= platform_id then return false end
+    for i = 1, #(graph.walls or {}), 3 do
+        local x, top, bottom = graph.walls[i], graph.walls[i + 1], graph.walls[i + 2]
+        if math.abs(x - foot) <= clearance and top < floor_y and bottom >= height then return false end
+    end
+    for _, threat in ipairs(threats) do
+        if threat.active ~= false and threat.platform == platform_id then
+            local ahead = (threat.x - foot) * sign
+            if ahead >= 0 and ahead <= clearance + 36 then return false end
+        end
+    end
+    return true
+end
+
 local function cross_range(character, mob, graph, minimum, maximum)
     local source, target = graph.platforms[character.platform], graph.platforms[mob.platform]
     if not source or not target or not character.on_ground then return "geometry_unavailable" end
@@ -446,7 +463,7 @@ function M.step(ctx, world, mob, mover, options)
             if jump.airborne then
                 if not jump.released then player.jump(false) end
                 if jump.steering then player.move(nil) end
-                combat.star_jump = nil
+                combat.star_jump, combat.jump_setup = nil, nil
                 return "running", "jump_landed"
             end
             if now - jump.started_at >= 0.35 then return finish("failed", "no_progress", true) end
@@ -483,33 +500,13 @@ function M.step(ctx, world, mob, mover, options)
             return "running", "jump_attacking"
         end
         if jump.dispatched and not combat.pulse_at then
-            local platform = graph and graph.platforms[jump.platform]
             local retreat = jump.direction == "right" and "left" or "right"
             local sign = retreat == "right" and 1 or -1
-            local foot = character.x
-            -- Air input from rest is weak in V17; preserve safe momentum and make small corrections.
-            -- Releasing direction does not stop existing momentum, so include it in the clearance.
+            -- Releasing direction does not stop existing momentum; include it in the clearance.
             local clearance = velocity and velocity.x and math.max(30, math.abs(velocity.x) * 0.60 + 16)
-            local safe = clearance and platform and world.monsters_complete == true
-                and (mob.x - foot) * sign < 0
-                and foot - clearance >= platform.left and foot + clearance <= platform.right
-            if safe then
-                local target_x = foot + sign * clearance
-                local floor_platform = terrain.platform_at(graph, target_x, jump.y, 12)
-                safe = floor_platform == jump.platform
-                for i = 1, #(graph.walls or {}), 3 do
-                    local x, top, bottom = graph.walls[i], graph.walls[i + 1], graph.walls[i + 2]
-                    if math.abs(x - foot) <= clearance and top <= jump.y and bottom >= character.y then
-                        safe = false; break
-                    end
-                end
-                for _, threat in ipairs(options.threats or world.mobs) do
-                    if threat.active ~= false and threat.platform == jump.platform then
-                        local ahead = (threat.x - foot) * sign
-                        if ahead >= 0 and ahead <= clearance + 36 then safe = false; break end
-                    end
-                end
-            end
+            local safe = clearance and world.monsters_complete == true and (mob.x - character.x) * sign < 0
+                and clear_landing_strip(graph, jump.platform, character.x, character.y, jump.y, sign,
+                    clearance, options.threats or world.mobs)
             local steering = safe and retreat or nil
             if jump.steering ~= steering then
                 player.move(steering)
@@ -744,6 +741,37 @@ function M.step(ctx, world, mob, mover, options)
         clear_attack()
         return "running", "jump_wait_ground"
     end
+    local takeoff_velocity = jump_shot and observed.physics and observed.physics.velocity
+    local vx = takeoff_velocity and takeoff_velocity.x
+    local sign = dx > 0 and 1 or -1
+    local setup = combat.jump_setup
+    local model = observed.movement
+    if jump_shot and vx and model and model.model == "v17_normal_continuous_v1" and model.max_speed
+        and model.max_jump_height and world.monsters_complete == true and facing then
+        local retreat = direction == "left" and "right" or "left"
+        if not setup and horizontal_distance <= 60 and horizontal_distance + 24 < attack_range
+            and vx * sign >= -20 then
+            setup = {started_at = now, direction = direction}
+            combat.jump_setup = setup
+        end
+        if setup then
+            local clearance = math.max(model.max_speed, math.abs(vx)) * 0.66 + 16
+            local clear = setup.direction == direction and horizontal_distance < attack_range - 16
+                and clear_landing_strip(graph, character.platform, character.x, character.y - model.max_jump_height - 12,
+                    character.y, -sign, clearance, options.threats or world.mobs)
+            if not setup.finished and clear and now - setup.started_at < 0.22
+                and vx * sign > -0.82 * model.max_speed then
+                player.move(retreat)
+                return "running", "jump_building_space"
+            end
+            setup.finished = true
+            setup.blocked = not clear
+        end
+    elseif not jump_shot then
+        combat.jump_setup = nil
+    elseif setup then
+        setup.finished, setup.blocked = true, true
+    end
     if defensive and facing ~= direction then return finish("failed", "defense_wrong_facing", false) end
     local observed_turn = claw or cross_shot
     if (observed_turn and facing ~= nil and facing ~= direction) or combat.facing_direction ~= direction then
@@ -755,10 +783,8 @@ function M.step(ctx, world, mob, mover, options)
         end
     end
     player.move(nil)
-    local takeoff_velocity = jump_shot and observed.physics and observed.physics.velocity
-    if takeoff_velocity and takeoff_velocity.x and takeoff_velocity.x * (dx > 0 and 1 or -1) > 12 then
-        -- A facing tap can leave momentum toward the monster. Let it decay on the floor,
-        -- where stopping is much faster than trying to reverse the resulting jump in air.
+    if vx and (vx * sign > 12 or setup and setup.blocked and math.abs(vx) > 12) then
+        -- Ground braking is much faster than trying to reverse unsafe momentum in the air.
         return "running", "jump_wait_brake"
     end
 

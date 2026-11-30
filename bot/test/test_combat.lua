@@ -794,6 +794,32 @@ assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_landed" a
     "landing clears the combat-owned horizontal input")
 combat.step(ctx, world, nil, path_mover)
 
+claw_case(45)
+world.monsters_complete = true
+ctx.state.graph = {platforms = {{left = -180, right = 180, segments = {-180, 180, 0, 0}}}}
+ctx.game.character.physics = {velocity = {x = 0, y = 0}}
+ctx.game.character.movement = {model = "v17_normal_continuous_v1", max_speed = 125, max_jump_height = 77}
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_building_space" and calls[#calls] == "move_left")
+ctx.game.world.facing, ctx.game.character.physics.velocity.x, ctx.tick.time = "Left", -125, 0.1
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "facing" and calls[#calls] == "move_right")
+ctx.game.world.facing, ctx.game.character.physics.velocity.x, ctx.tick.time = "Right", -83, 0.13
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_launching" and calls[#calls] == "jump_on",
+    "safe takeoff retains retreat velocity while facing the monster")
+combat.step(ctx, world, nil, path_mover)
+
+claw_case(45)
+world.monsters_complete = true
+ctx.state.graph = {platforms = {{left = -180, right = 180, segments = {-180, 180, 0, 0}}}}
+ctx.game.character.physics = {velocity = {x = 0, y = 0}}
+ctx.game.character.movement = {model = "v17_normal_continuous_v1", max_speed = 125, max_jump_height = 77}
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_building_space")
+ctx.state.graph.walls = {-90, -120, 0}
+ctx.game.character.physics.velocity.x, ctx.tick.time = -83, 0.1
+assert(select(2, combat.step(ctx, world, target, path_mover)) == "jump_wait_brake" and calls[#calls] == "move_nil",
+    "ground braking prevents carrying momentum into a subsequently blocked landing strip")
+combat.step(ctx, world, nil, path_mover)
+ctx.game.character.movement = nil
+
 movement.set_path, movement.step, movement.stop = original_set_path, original_step, original_stop
 combat_io.event = original_event
 print("combat tests passed")
