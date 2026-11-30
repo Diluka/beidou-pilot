@@ -86,6 +86,8 @@ test("远程控制默认内嵌并允许同一工作台建立多个独立会话",
   assert.match(remoteConsole, /generation !== connectGeneration\.current/);
   assert.doesNotMatch(remoteConsole, /pendingPopup|input_busy|一次只允许一个浏览器/);
   assert.match(remoteWindow, /<RemoteConsole[\s\S]*autoConnect detached/);
+  assert.doesNotMatch(remoteWindow, /window\.close\(/);
+  assert.match(remoteConsole, /window\.addEventListener\("pagehide", release\)/);
   assert.match(remotePage, /parseRole\(environment, name\)/);
   assert.match(server, /sessions\.add\(webSocket\)/);
   assert.doesNotMatch(server, /sessions\.has\(role\)|sessions\.set\(role|input_busy/);
