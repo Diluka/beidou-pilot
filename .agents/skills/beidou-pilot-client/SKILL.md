@@ -83,7 +83,7 @@ beidou-pilot --json script cancel --session SCRIPT_ID
 beidou-pilot --json bridge status
 ```
 
-- 有界执行使用 `--seconds N`；操作者明确选择长期持续脚本时使用 `script start LUA_PATH --continuous`。原生受理后 CLI 返回，脚本继续执行。
+- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 默认连续启动当前角色 `/work/scripts/bot/main.lua` 的目录包，已有活动机器人则沿用。已安装 Bot 的 `open` 确认入图后自动启动一次。原生受理后 CLI 返回；使用 `tools/botctl ready NAME` 核对当前会话已发布新鲜状态，再发邮箱指令。
 - 取消只针对匹配的当前 `script.id`。核对同一 `instance_id/run_id` 的终态与会话级 `control_released`；全局 `held_keys` 可能仍包含其他会话的合法持键。旧会话 ID 只对应历史脚本。活动 Lua 期间普通 GUI 输入遇到 `input_busy` 时先确认控制者。
 - `script run` 同步等待结果。`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待；已发布任务继续由原生执行。等待超时或陈旧观察错误时，任务是否受理与停止以当前状态为准。先用 `script status` 核对当前任务与身份，不重放 `start`；主动取消使用 `script cancel --session`，再核对终态和放键。
 - 脚本入口须声明 `main(context)`；需要调整调度或预算时在前导注释用 `@tick.*`。例如将下例保存为该角色的 `scripts/observe-tick.lua`：

@@ -53,7 +53,7 @@ workbenches/workbench dev/NAME script status
 
 按真实位置判断移动，按经验/等级判断成长，按库存和 HP/MP 判断恢复，按槽位变化判断换装。受理、输入派发、脚本完成与放键分别核对；命中、拾取或任务完成另行验证。结果不明时不重放消费、交易、奖励或加点。常驻角色按养成计划行动；开发样本按目标条件准备和核对。
 
-角色持续动作写在 tick Lua 文件或目录脚本包里，入口声明 `main(context)`。`script describe/run/start` 从本角色的 `/work/scripts` 解析相对路径，例如 `script run control-tick.lua --seconds 20`；内置示例使用明确的容器绝对路径。长时运行须显式 `--continuous`。维护示例前读 [shared/scripts/AGENTS.md](../shared/scripts/AGENTS.md)，写脚本查 [Tick Lua API](LUA_TICK_API.md)。
+角色持续动作写在 tick Lua 文件或目录脚本包里，入口声明 `main(context)`。`script describe/run/start` 从本角色的 `/work/scripts` 解析相对路径，例如 `script run control-tick.lua --seconds 20`；内置示例使用明确的容器绝对路径。显式指定路径时，长时运行须显式 `--continuous`；无路径的 `script start` 专用于连续启动已安装的角色机器人。维护示例前读 [shared/scripts/AGENTS.md](../shared/scripts/AGENTS.md)，写脚本查 [Tick Lua API](LUA_TICK_API.md)。
 
 同层移动、单根绳梯和门户都有场景前提。缺能力或静态资料时按实际错误与[缺口索引](CLIENT_LIMITATIONS.md)处理，未知事实保留原样。
 

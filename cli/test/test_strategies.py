@@ -109,10 +109,36 @@ class LuaStrategyContract(unittest.TestCase):
                     error = json.loads(output)["error"]
                     self.assertEqual((2, "invalid_script_file"), (code, error["code"]))
                     self.assertEqual(str(scripts / self.path.name), error["details"]["path"])
-                    for unnamed in ((), ("",)):
-                        code, output = self.cli("script", action, *unnamed)
-                        self.assertEqual((2, "usage"), (code, json.loads(output)["error"]["code"]))
+                    code, output = self.cli("script", action, "")
+                    self.assertEqual((2, "usage"), (code, json.loads(output)["error"]["code"]))
+                    code, output = self.cli("script", action)
+                    error = json.loads(output)["error"]
+                    if action == "start":
+                        self.assertEqual((2, "script_package_entry_missing"), (code, error["code"]))
+                        self.assertEqual(str(scripts / "bot"), error["details"]["path"])
+                    else:
+                        self.assertEqual((2, "usage"), (code, error["code"]))
             backend.assert_not_called()
+
+    def test_start_with_no_path_loads_role_bot_package_and_defaults_to_continuous(self) -> None:
+        scripts = self.files.root / "scripts"
+        bot = scripts / "bot"
+        bot.mkdir(parents=True)
+        (scripts / "main.lua").write_text("not the bot entry", encoding="utf-8")
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        for arguments, duration in (([], None), (["--seconds", "30"], 30), (["bot"], 30)):
+            with (
+                self.subTest(arguments=arguments),
+                patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+                patch.object(BridgeClient, "snapshot", return_value=self.files.state),
+                patch.object(BridgeClient, "run_script", return_value={"status": "running"}) as launch,
+            ):
+                code, output = self.cli("script", "start", *arguments)
+                self.assertEqual(0, code, output)
+                self.assertEqual(str(bot / "main.lua"), json.loads(output)["data"]["script_file"])
+                self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
+                self.assertEqual(duration, launch.call_args.kwargs["seconds"])
+                self.assertTrue(launch.call_args.kwargs["wait_for_start"])
 
     def test_run_and_start_parse_distinct_dynamic_options_into_main_context(self) -> None:
         cases = (

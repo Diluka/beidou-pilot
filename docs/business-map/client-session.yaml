@@ -179,7 +179,10 @@ flows:
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
       - {id: launch, kind: action, name: 启动容器并等待入图, summary: 登记新运行身份，按同一最终选角防重放规则登录已有角色并读取原生就绪状态。, concept: client-session.open}
       - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 判断角色和场景是否在期限内就绪；入图后仍核对目标CID与频道，不隐式切换已入图角色。}
-      - {id: opened, kind: outcome, name: 客户端会话已入图, summary: 新建或继续已有GUI会话后，返回所选角色、场景和所属运行信息。}
+      - {id: bot-installed, kind: decision, name: 角色是否安装机器人包, summary: 普通工作台仅确认入图；已安装的机器人包由所属客户端接续启动。}
+      - {id: bot-start, kind: decision, name: 连续机器人会话是否已受理, summary: 每次客户端运行只自动提交一次。同一运行已有机器人则沿用；未知结果不重发。}
+      - {id: bot-unavailable, kind: outcome, name: 角色已入图但机器人未就绪, summary: 保留客户端，报告失败原因；没有当前机器人心跳时不可投递邮箱。}
+      - {id: opened, kind: outcome, name: 返回所选角色与运行状态, summary: 返回入图信息和机器人受理结果。脚本进入 idle 后持续读取邮箱，受理不代表已发布状态。}
       - {id: interrupted, kind: outcome, name: 未确认入图并保留事实, summary: 报告退出、超时或提交结果未知并保留现场；未知提交在同一运行只观察，不再次发送。}
       - {id: refused, kind: outcome, name: 拒绝启动或切换, summary: 返回核验或角色占用问题，保留已有客户端。}
     transitions:
@@ -193,7 +196,11 @@ flows:
       - {from: permitted, to: launch, when: 前置条件通过}
       - {from: permitted, to: refused, when: 前置条件拒绝}
       - {from: launch, to: ready}
-      - {from: ready, to: opened, when: 原生状态确认入图}
+      - {from: ready, to: bot-installed, when: 原生状态确认入图}
+      - {from: bot-installed, to: opened, when: 未安装机器人包}
+      - {from: bot-installed, to: bot-start, when: 已安装机器人包}
+      - {from: bot-start, to: opened, when: 机器人会话已受理或仍运行}
+      - {from: bot-start, to: bot-unavailable, when: 脚本不可用或未确认受理}
       - {from: ready, to: refused, when: 入图后角色或频道不匹配}
       - {from: ready, to: interrupted, when: 退出或等待期限结束}
   - id: client-session.close.flow
