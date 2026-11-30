@@ -5,9 +5,7 @@ local terrain = require("lib.terrain")
 local world_module = require("lib.world")
 
 local M = {}
--- Keep in sync with NativeShopLifecycle::NativeMaximumOpenDistance; the
--- native talk/shop admission independently revalidates the live target.
-local NATIVE_INTERACTION_DISTANCE = 200
+local INTERACTION_DISTANCE = {shop = 100, quest = 200}
 
 local function load_target(path, label)
     local file = io.open(path, "r")
@@ -33,6 +31,8 @@ function M.run(context, config_path, label)
         player.stop()
         return "failed", reason
     end
+    local maximum_distance = INTERACTION_DISTANCE[label]
+    if not maximum_distance then return fail("invalid_interaction_label") end
     local configured, config_error = load_target(config_path, label)
     if not configured then return fail(config_error) end
     local world = world_module.observe(context)
@@ -90,8 +90,9 @@ function M.run(context, config_path, label)
         end
         state.npc_navigation.object_id = npc.object_id
         local dx, dy = character.x - npc.x, character.y - npc.y
-        -- NPC 原点不是脚底：同平台 NPC 的 y 可比角色站立点高约 60。
-        return character.on_ground == true and dx * dx + dy * dy <= NATIVE_INTERACTION_DISTANCE * NATIVE_INTERACTION_DISTANCE
+        -- 商店对齐宿主 100px 二次门禁；任务对齐原生 talk 的 200px 门禁。
+        -- 两条原生路径仍会重验精确 object/template 和 InputIdle。
+        return character.on_ground == true and dx * dx + dy * dy <= maximum_distance * maximum_distance
     end
     local reached, identity_error = interaction_reached()
     if identity_error then return fail(identity_error) end
@@ -109,10 +110,11 @@ function M.run(context, config_path, label)
     )
     reached, identity_error = interaction_reached()
     if identity_error then return fail(identity_error) end
-    if status == "arrived" or reached then
+    if reached then
         player.stop()
         return "done"
     end
+    if status == "arrived" then state.npc_wait_reason = "outside_" .. label .. "_interaction_range" end
     if status == "wait" then state.npc_wait_reason = reason end
 end
 

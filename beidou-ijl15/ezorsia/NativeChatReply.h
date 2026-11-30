@@ -12,8 +12,9 @@ namespace NativeChatReply {
 void OnPacket(void* packet);
 
 // Advances delayed chat work from the game update hook: forwards external
-// quest-supervisor replies, completes summon requests (location lookup, route
-// generation, bot travel command), and enforces the lookup timeout.
+// quest-supervisor replies and supply-supervisor replies, completes summon
+// requests (location lookup, route generation, bot travel command), and
+// enforces the lookup timeout.
 void Tick();
 
 } // namespace NativeChatReply

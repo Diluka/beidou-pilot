@@ -17,6 +17,8 @@
 !bot/lib/
 !bot/lib/terrain.lua
 !bot/lib/move.lua
+!tools/
+!tools/bot_supply.py
 !LICENSE
 !NOTICE
 !shared/img/

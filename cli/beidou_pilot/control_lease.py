@@ -1,13 +1,57 @@
 """实例级长事务控制租约。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
+import uuid
 
 from .errors import ClientError
 
 
 TOKEN_ENV = "BEIDOU_CONTROL_LEASE_TOKEN"
+
+
+def _fsync_directory(path: Path) -> None:
+    directory = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Durably replace one small protocol file and its directory entry."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def durable_unlink(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    _fsync_directory(path.parent)
+
+
+@contextmanager
+def hold_workflow_lock(path: Path) -> Iterator[None]:
+    """Serialize long-running supervisors before they inspect or replace a lease."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ClientError("input_busy", "另一个长期编排正在控制客户端；本次请求未执行。") from error
+        yield
 
 
 def require_control_lease_owner(path: Path) -> None:

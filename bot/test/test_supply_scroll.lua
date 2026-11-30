@@ -14,7 +14,7 @@ end
 io_module.poll = function() return {} end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind, data=data}; return true end
-supply.check = function() return {reason="low", items={{kind="red", quantity=0}}} end
+supply.check = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 sustain.step = function() return false end
 travel.load_route = function() route_loads = route_loads + 1 end
 
@@ -52,7 +52,7 @@ assert(events[#events].kind == "supply/retreat" and events[#events].data.result 
     and events[#events].data.goal == 100000000)
 
 plan = "safe_map=100000000\n"
-supply.check = function() return {reason="invalid_config", items={}} end
+supply.check = function() return {status="error", reason="invalid_config", items={}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx2 = {tick={time=10, script_id="invalid-supply-session"},
     state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
@@ -66,7 +66,7 @@ assert(tick(ctx2) == nil and requests == before and route_loads == 1,
     "invalid supply state must keep the existing route retreat without consuming a scroll")
 assert(events[#events].kind == "supply/retreat" and events[#events].data.result == "failed")
 
-supply.check = function() return {reason="low", items={{kind="red", quantity=0}}} end
+supply.check = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx3 = {tick={time=20, script_id="same-scene-session"},
     state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
