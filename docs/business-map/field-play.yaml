@@ -31,8 +31,8 @@ nodes:
         description: 运行时向适配器提交当前动作意图的原生边界。
   - id: field-play.slot
     kind: invariant
-    name: 单动作槽与共享 player
-    summary: 同一客户端全部 tick 会话共享唯一 player，按接纳顺序调用、后写覆盖；动作忙时仍可替换或撤下意图，只保留当前槽，不形成历史后继队列。方向与动作分别保持。
+    name: 独立输入槽与共享 player
+    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立输入槽；同轴和同槽相反意图互斥，同槽后写取得所有权，跨槽保持。槽不排历史队列；一次性回城、复活、配点和装备保留独立门禁。
     aliases: [共享玩家, 后写覆盖, 不排队, 替换意图]
     anchors:
       - kind: document
