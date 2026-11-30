@@ -583,10 +583,46 @@ function M.step(s, context, world)
             return "running"
         end
     end
-    platform = platform or terrain.platform_at(s.graph, c.x, c.y, 20)
+    local portal_stands = terrain.portal_stands(s.graph, leg.x, leg.y)
+    if not platform then
+        local display_platform, display_match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
+        platform = display_platform
+        local actor = context.game.character
+        local physics = actor and actor.physics
+        if actor and #portal_stands > 0 and not s.retreat and not s.rope_portal and not s.rope_start
+            and c.on_ground == true and c.on_rope ~= true
+            and actor.on_ground == true and physics and physics.on_ground == true
+            and type(actor.x) == "number" and type(actor.y) == "number"
+            and actor.x == c.x and actor.y == c.y and c.x % 1 == 0 and c.y % 1 == 0
+            and physics.update_id ~= nil and actor.native_updates == physics.update_id
+            and type(physics.x) == "number" and type(physics.y) == "number"
+            and math.abs(physics.x - c.x) <= 0.500001 and math.abs(physics.y - c.y) <= 0.500001
+            and s.generation == world.scene_generation and display_match and display_match.ambiguous then
+            local native_platform, native_match = terrain.platform_at(s.graph, physics.x, physics.y, 20, true)
+            local candidates = native_match and native_match.candidates
+            local display_contains_native = false
+            for _, candidate in ipairs(display_match.candidates or {}) do
+                if candidate.index == native_platform then display_contains_native = true; break end
+            end
+            if native_platform and native_platform ~= display_platform and display_contains_native
+                and native_match.distance <= 0.5 and candidates and candidates[1]
+                and (not candidates[2] or candidates[2].distance - candidates[1].distance >= 0.001) then
+                platform = native_platform
+                if not s.native_ground_projection_reported then
+                    s.native_ground_projection_reported = true
+                    io_module.event(context, "travel/native_ground_projection", {map_id=world.map_id,
+                        generation=world.scene_generation,display_platform=display_platform,
+                        native_platform=native_platform,display_x=c.x,display_y=c.y,
+                        native_x=physics.x,native_y=physics.y,display_distance=display_match.distance,
+                        native_distance=native_match.distance,
+                        native_next_distance=candidates[2] and candidates[2].distance})
+                end
+            end
+        end
+    end
     local target, stand_x, other_platforms
     local goal_x = s.graph.shortcuts and #s.graph.shortcuts > 0 and {} or nil
-    for _, point in ipairs(terrain.portal_stands(s.graph, leg.x, leg.y)) do
+    for _, point in ipairs(portal_stands) do
         if goal_x then goal_x[point.index] = point.x end
         if point.index == platform then
             target, stand_x = platform, point.x

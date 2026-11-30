@@ -227,6 +227,112 @@ do
     terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
 end
 
+-- A grounded ordinary travel projection may prefer the same-update native
+-- footpoint only when rounded display coordinates overlap multiple floors and
+-- the native projection has a distinct nearest platform.
+do
+    local prior_at, prior_plan = terrain.platform_at, terrain.plan
+    terrain.platform_at = original_at
+    local overlap_graph = {model={stand_height=20},ropes={},platforms={
+        {index=1,left=0,right=20,open_left=false,open_right=false,segments={0,20,10,10}},
+        {index=2,left=0,right=20,open_left=false,open_right=false,segments={0,20,10.4,10.4}},
+        {index=3,left=90,right=110,open_left=false,open_right=false,segments={90,110,0,0}},
+    }}
+    local tie_graph = {model={stand_height=20},ropes={},platforms={
+        {index=1,left=0,right=20,open_left=false,open_right=false,segments={0,20,10.2,10.2}},
+        {index=2,left=0,right=20,open_left=false,open_right=false,segments={0,20,10.8,10.8}},
+        {index=3,left=90,right=110,open_left=false,open_right=false,segments={90,110,0,0}},
+    }}
+    local distant_graph = {model={stand_height=20},ropes={},platforms={
+        {index=1,left=0,right=20,open_left=false,open_right=false,segments={0,20,0,0}},
+        {index=2,left=0,right=20,open_left=false,open_right=false,segments={0,20,20,20}},
+        {index=3,left=90,right=110,open_left=false,open_right=false,segments={90,110,0,0}},
+    }}
+    local seam_graph = {model={stand_height=20},ropes={},platforms={
+        {index=1,left=0,right=10,open_left=false,open_right=false,segments={0,10,10,10}},
+        {index=2,left=0,right=10,open_left=false,open_right=false,segments={0,10,10.4,10.4}},
+        {index=3,left=90,right=110,open_left=false,open_right=false,segments={90,110,0,0}},
+        {index=4,left=10.1,right=20,open_left=false,open_right=false,segments={10.1,20,10.39,10.39}},
+    }}
+    local function run_projection_case(display_y, physics_y, expected_from, changes, graph, retreat)
+        local planned_from
+        terrain.plan = function(_, from, target, options)
+            planned_from = from
+            assert(target == 3 and options.start_x == 10,
+                "native floor selection must not change portal target or steering coordinates")
+            return {{kind="walk",from=from,to=3}}
+        end
+        local actor={x=10,y=display_y,on_ground=true,on_rope=false,native_updates=7,
+            movement={max_speed=125,max_jump_height=77},
+            physics={update_id=7,x=10,y=physics_y,on_ground=true,velocity={x=0,y=0}}}
+        local observed={x=10,y=display_y,on_ground=true,on_rope=false}
+        if changes then changes(actor, observed) end
+        local portals=retreat and {{name="out",index=1,x=100,y=0,type=2,target_map_id=2,script=""}} or {}
+        local test_context={tick={time=40},scene={terrain={status="available",navigation={},portals=portals}},
+            game={player=p,character=actor,dialog={dialog_open=false},log=function() end}}
+        local test_world={ready=true,map_id=1,scene_generation=1,character=observed}
+        local route=travel.new({{map=1,portal="out",x=100,y=0}},2)
+        route.graph,route.mover,route.generation,route.retreat=graph or overlap_graph,{},1,retreat or nil
+        local before_events=#captured_events
+        local outcome,why,result=travel.step(route,test_context,test_world)
+        assert(outcome=="running" and why==nil and result.kind=="plan" and planned_from==expected_from)
+        return route,test_context,test_world,before_events
+    end
+
+    local selected,selected_context,selected_world,before_events=run_projection_case(10,10.39,2)
+    local projection_event=captured_events[#captured_events]
+    assert(#captured_events==before_events+1 and projection_event.kind=="travel/native_ground_projection"
+        and projection_event.data.display_platform==1 and projection_event.data.native_platform==2
+        and projection_event.data.display_y==10 and projection_event.data.native_y==10.39,
+        "same-update native footpoint must disambiguate rounded overlapping ground")
+    selected.path=nil
+    before_events=#captured_events
+    assert(travel.step(selected,selected_context,selected_world)=="running" and #captured_events==before_events,
+        "native projection evidence is reported once per travel request")
+
+    local _,_,_,negative_events=run_projection_case(11,10.5,2,nil,tie_graph)
+    assert(#captured_events==negative_events,
+        "a numerically tied native projection must retain the display-selected floor")
+    _,_,_,negative_events=run_projection_case(10,10.4,1,nil,distant_graph)
+    assert(#captured_events==negative_events,
+        "a native projection far from every floor must not promote a tolerance-only candidate")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,function(actor)
+        actor.physics.x=10.4
+    end,seam_graph)
+    assert(#captured_events==negative_events,
+        "native rounding drift must not select a platform absent from the display candidates")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,nil,nil,true)
+    assert(#captured_events==negative_events,
+        "retreat travel must preserve its verified display projection")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,function(actor)
+        actor.physics.update_id=8
+    end)
+    assert(#captured_events==negative_events,
+        "a stale native update must not replace the display projection")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,function(actor)
+        actor.physics.on_ground=false
+    end)
+    assert(#captured_events==negative_events,
+        "a non-grounded native pose must not replace the display projection")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,function(_, observed)
+        observed.on_rope=true
+    end)
+    assert(#captured_events==negative_events,
+        "a contradictory grounded rope observation must retain the display projection")
+    _,_,_,negative_events=run_projection_case(10.1,10.39,1)
+    assert(#captured_events==negative_events,
+        "a non-pixel display coordinate must not be treated as rounded native ground")
+    _,_,_,negative_events=run_projection_case(10,10.6,1)
+    assert(#captured_events==negative_events,
+        "a native coordinate outside pixel-rounding distance must not replace the display projection")
+    _,_,_,negative_events=run_projection_case(10,10.39,1,function(actor)
+        actor.physics=nil
+    end)
+    assert(#captured_events==negative_events,
+        "unknown native physics must retain ordinary display projection")
+    terrain.platform_at,terrain.plan=prior_at,prior_plan
+end
+
 -- An interrupted runup did not launch. Wait for the actual landing, then reuse
 -- the edge if the new route still needs it; it has not been shown impassable.
 terrain.platform_at = function(_, x) return x < 0 and 3 or x < 50 and 1 or 2 end
