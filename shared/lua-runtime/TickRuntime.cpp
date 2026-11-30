@@ -333,7 +333,6 @@ struct TickRuntime::Impl {
         Clock::duration period{};
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
-        bool reviveRequested = false;
         bool returnScrollRequested = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
@@ -671,12 +670,15 @@ struct TickRuntime::Impl {
             }
             return Reply(lua, true);
         }
+        auto& runtime = session.runtime;
         if (kind == ActionKind::Revive) {
-            if (session.reviveRequested) return Reply(lua, true, "already_requested");
-            const auto& state = session.runtime.adapter.Observe();
+            const auto& state = runtime.adapter.Observe();
             if (!state.ready || !state.characterKnown || !state.character.known[6])
                 return Reply(lua, false, "character_unavailable");
             if (state.character.values[6] != 0) return Reply(lua, false, "already_alive");
+            if (runtime.inputActive[slot] && runtime.input[slot].kind == ActionKind::Revive
+                && runtime.actionOwner[slot] == &session)
+                return Reply(lua, true, "already_requested");
             if (state.reviveRequestable == Fact::False) return Reply(lua, false, "revive_not_requestable");
         }
         lua_Integer id = 0;
@@ -687,7 +689,6 @@ struct TickRuntime::Impl {
         }
         if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
             return Reply(lua, true, "already_requested");
-        auto& runtime = session.runtime;
         const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
         const Action* existingTransaction =
             runtime.draft.actionSet[transaction]
@@ -793,17 +794,19 @@ struct TickRuntime::Impl {
             const auto* intent = current != nullptr && draft.actionSet[i]
                                      ? (draft.action[i].kind == ActionKind::Stop ? nullptr : &draft.action[i])
                                      : (inputActive[i] ? &input[i] : nullptr);
-            auto entry =
-                Value::Object({{"input_action", intent ? Value(ActionName(*intent)) : Value{}},
-                               {"input_skill_id", Value{}},
-                               {"input_item_id", Value{}},
-                               {"session_id", intent ? Value(intent->sessionId) : Value{}},
-                               {"feedback_session_id", !inputError[i].empty()        ? Value(inputErrorOwner[i])
-                                                       : result[i].sessionId.empty() ? Value{}
-                                                                                     : Value(result[i].sessionId)},
-                               {"reason", inputError[i].empty() ? result[i].reason : inputError[i]},
-                               {"effect", inputError[i].empty() ? result[i].effect : "unknown"},
-                               {"dispatched", inputError[i].empty() ? Value(result[i].dispatched) : Value(false)}});
+            auto entry = Value::Object(
+                {{"input_action", intent ? Value(ActionName(*intent)) : Value{}},
+                 {"input_skill_id", Value{}},
+                 {"input_item_id", Value{}},
+                 {"session_id", intent ? Value(intent->sessionId) : Value{}},
+                 {"feedback_session_id", !inputError[i].empty()        ? Value(inputErrorOwner[i])
+                                         : result[i].sessionId.empty() ? Value{}
+                                                                       : Value(result[i].sessionId)},
+                 {"reason", inputError[i].empty() ? result[i].reason : inputError[i]},
+                 {"effect", inputError[i].empty()
+                                ? result[i].effect
+                                : (i == static_cast<std::size_t>(ActionSlot::Transaction) ? "rejected" : "unknown")},
+                 {"dispatched", inputError[i].empty() ? Value(result[i].dispatched) : Value(false)}});
             if (intent && intent->skillId) entry["input_skill_id"] = intent->skillId;
             if (intent && intent->itemId) entry["input_item_id"] = intent->itemId;
             slots[names[i]] = entry;
@@ -1362,7 +1365,6 @@ struct TickRuntime::Impl {
         auto* previousOwner = actionOwner[index];
         std::string error;
         if (adapter.SetActionIntent(slot, requested, error)) {
-            if (owner != nullptr && requested.kind == ActionKind::Revive) owner->reviveRequested = true;
             if (owner != nullptr && requested.kind == ActionKind::ReturnScroll) owner->returnScrollRequested = true;
             input[index] = requested;
             inputActive[index] = requested.kind != ActionKind::Stop;
@@ -1385,6 +1387,13 @@ struct TickRuntime::Impl {
         for (std::size_t i = 0; i < result.size(); ++i) {
             const auto slot = static_cast<ActionSlot>(i);
             result[i] = adapter.Result(slot);
+            if (inputActive[i] && input[i].kind == ActionKind::Revive && result[i].effect == "rejected") {
+                adapter.ReleaseAction(slot);
+                if (actionOwner[i] != nullptr) actionOwner[i]->actionFence[i] = !adapter.ActionIntentSettled(slot);
+                input[i] = {};
+                actionOwner[i] = nullptr;
+                inputActive[i] = false;
+            }
             if (adapter.ActionIntentSettled(slot))
                 for (auto& session : sessions) session->actionFence[i] = false;
         }
@@ -1618,6 +1627,11 @@ void TickRuntime::Tick(bool sceneChanged) {
     runtime.sampled = true;
     runtime.lastGeneration = runtime.observed.sceneGeneration;
     runtime.Poll();
+    const bool alive = runtime.observed.ready && runtime.observed.characterKnown && runtime.observed.character.known[6]
+                       && runtime.observed.character.values[6] > 0;
+    const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
+    if (alive && runtime.inputActive[transaction] && runtime.input[transaction].kind == ActionKind::Revive)
+        runtime.SetInput(transaction, {}, nullptr);
     const auto now = runtime.now();
     // A scene-transition frame still handles cancellation, deadlines and native
     // completion; only Lua invocation is deferred until the next stable frame.

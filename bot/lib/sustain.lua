@@ -8,29 +8,10 @@ function M.step(ctx, world)
         player.use_item(nil)
         return true, "observation_unavailable"
     end
+    if character.hp <= 0 then return true, "character_dead" end
     local state = ctx.state
     state.sustain = state.sustain or {}
     local memory = state.sustain
-    if character.hp == 0 then
-        if not memory.revive_at then
-            player.stop()
-            local accepted, reason = player.revive()
-            if accepted then memory.revive_at = world.now end
-            return true, accepted and "reviving" or reason or "revive_rejected", accepted == true
-        end
-        if world.now - memory.revive_at >= 10 then
-            if not memory.revive_reported then
-                io_module.event(ctx, "revive", {reason = "revive_unknown"})
-                memory.revive_reported = true
-            end
-            return true, "revive_unknown"
-        end
-        return true, "reviving"
-    end
-    if memory.revive_at and not memory.revive_succeeded then
-        io_module.event(ctx, "revive", {reason = "revived"})
-        memory.revive_succeeded = true
-    end
 
     if character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
         or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then

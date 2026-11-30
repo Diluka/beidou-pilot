@@ -50,7 +50,8 @@ local function main(context)
             if reason == "character_unavailable" or reason == "already_alive"
                 or reason == "revive_not_requestable" or reason == "revive_ui_unavailable"
                 or reason == "revive_dialog_ambiguous" or reason == "revive_dialog_unavailable"
-                or reason == "revive_layout_changed" then error(reason) end
+                or reason == "revive_layout_changed" or reason == "revive_already_dispatched"
+                or status.effect == "rejected" then error(reason or "revive_request_rejected") end
             -- A cleared intent only advances to the read-only recovery check.
             if status.dispatched or reason == "native_input_cleared" then return "done" end
             if status.input_action ~= "revive" then error(reason or "revive_not_dispatched") end

@@ -136,6 +136,8 @@ thread_local BeiDouBridge::NativeAutoApTransaction nativeAutoApTransaction;
 BeiDouBridge::NativeAutoApTransaction::Identity nativeAutoApAdmission;
 std::uint32_t nativeAutoApField = 0, nativeAutoApStats = 0;
 bool nativeAutoApConfirmed = false;
+// Survives Lua cancellation/restart until a fresh character sample proves recovery.
+std::uint32_t reviveDispatchedCharacter = 0;
 
 bool InvokeNativeSkill(std::uint32_t skillId, int& result, std::string& error);
 bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
@@ -1964,6 +1966,10 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
             error = "already_alive";
             return false;
         }
+        if (reviveDispatchedCharacter == previousState.character.id) {
+            error = "revive_already_dispatched";
+            return false;
+        }
         if (previousState.reviveRequestable == MapleControl::Fact::False) {
             error = "revive_not_requestable";
             return false;
@@ -2557,6 +2563,8 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
             error = "character_unavailable";
         else if (previousState.character.values[6] != 0)
             error = "already_alive";
+        else if (reviveDispatchedCharacter == previousState.character.id)
+            error = "revive_already_dispatched";
         else if (previousState.reviveRequestable == MapleControl::Fact::False)
             error = "revive_not_requestable";
         else if (!ReviveWindow(window, error)) {
@@ -2567,6 +2575,7 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         input.TakeDispatch(now);
         input.result.dispatched = true;
         input.result.reason = "revive_request_dispatched";
+        reviveDispatchedCharacter = previousState.character.id;
         // The original CWnd notification handler dispatches control 1 to this slot.
         reinterpret_cast<ReviveButtonHandler>(0x008981E1)(reinterpret_cast<void*>(window), 1);
         if (!current()) return false;
@@ -2982,6 +2991,9 @@ void Tick() {
                                             sceneGeneration, sceneDataRoot);
 
     const bool ready = previousState.ready;
+    if (ready && previousState.characterKnown && previousState.character.known[6]
+        && previousState.character.id == reviveDispatchedCharacter && previousState.character.values[6] > 0)
+        reviveDispatchedCharacter = 0;
     const bool dead = ready && previousState.characterKnown && previousState.character.known[6]
                       && previousState.character.values[6] == 0;
     const bool characterExited = native.loginStage || native.user == 0;

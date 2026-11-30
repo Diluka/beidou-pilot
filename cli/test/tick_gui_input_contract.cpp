@@ -821,6 +821,13 @@ return {main=main,context={}}
         Check(runtime.Start("revive-runtime", script, 1000, error), error.c_str());
         native.Advance(runtime, false, false);
         Check(native.reviveCalls == 0, "revive dispatched while delayed or rejected");
+        if (scenario == Scenario::AdmissionRejected) {
+            const auto status = runtime.CurrentStatus("revive-runtime");
+            const auto& slot = Field(Field(Field(status, "player"), "slots"), "transaction");
+            Check(Field(slot, "effect").Text() == "rejected" && !Field(slot, "dispatched").Boolean()
+                      && Field(slot, "feedback_session_id").Text() == "revive-runtime",
+                  "admission rejection must identify the owner and prove no dispatch");
+        }
         native.Advance(runtime, scenario == Scenario::SceneChanged, false);
         if (scenario == Scenario::SceneChanged) {
             const auto status = runtime.CurrentStatus("revive-runtime");

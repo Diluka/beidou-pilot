@@ -14,6 +14,7 @@ local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
+local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply = require("lib.supply")
 local return_scroll = require("lib.return_scroll")
@@ -124,82 +125,6 @@ local function main(context)
         end
     end
 
-    mark("poll")
-    if memory.last_poll == nil or now - memory.last_poll >= 0.5 then
-        memory.last_poll = now
-        local commands, poll_error = io_module.poll(context, now)
-        if not commands then
-            bot.last_error = poll_error or "poll_failed"
-            io_module.event(context, "error", {reason = bot.last_error})
-        else
-            for _, command in ipairs(commands) do
-                local previous_mode, previous_target = bot.mode, bot.target
-                if command._ok then
-                    local applied, apply_error = state_module.apply(bot, command)
-                    command._ok = applied
-                    command._reason = apply_error
-                    if not applied then
-                        bot.last_error = apply_error
-                    end
-                end
-                if command._ok and command.kind == "follow" then
-                    memory.follow_crossmap_defer = true
-                end
-                if command._ok then
-                    bot.last_command = command.kind
-                    bot.last_error = nil
-                    if command.kind == "stop" or command.kind == "stay" then
-                        memory.travel_suspended = true
-                        memory.idle_rope_exit = nil
-                    elseif command.kind == "hunt" then
-                        memory.travel_suspended = nil
-                    end
-                end
-                if command._ok and (command.kind == "stop" or command.kind == "stay"
-                    or bot.mode ~= previous_mode or bot.target ~= previous_target) then
-                    local refuge = memory.idle_guard and memory.idle_guard.refuge
-                    local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
-                        and memory.mover and memory.mover.on_rope == true
-                    local leave_idle_rope = on_idle_rope and bot.mode ~= "idle"
-                    local preserve_idle_rope = on_idle_rope and bot.mode == "idle"
-                    cancel_idle_combat()
-                    abort_sweep()
-                    if leave_idle_rope then
-                        memory.idle_rope_exit = {started = now, map_id = world.map_id,
-                            scene_generation = world.scene_generation, rope = refuge.rope,
-                            exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
-                        context.game.player.jump(false)
-                        context.game.player.move(nil, "x")
-                        context.game.player.move("up")
-                        memory.mover, memory.mover_attempt_generation = nil, nil
-                    elseif memory.mover and not preserve_idle_rope then
-                        move.stop(memory.mover)
-                    end
-                    if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
-                    memory.travel_failed = nil
-                    memory.path_target, memory.navigation, memory.hunt_retry_at, memory.hunt_empty_since = nil, nil, nil, nil
-                    memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
-                    if not preserve_idle_rope then memory.idle_guard = nil end
-                end
-                local event_ok, event_error = io_module.event(context, "command/" .. tostring(command.kind or "invalid"), {
-                    id = command.id, kind = command.kind, target = command.target,
-                    source = command.source, ok = command._ok, reason = command._reason,
-                })
-                if not event_ok then bot.last_error = event_error end
-                if bot.mode ~= previous_mode then
-                    io_module.event(context, "mode", {from = previous_mode, mode = bot.mode, reason = command.kind})
-                end
-                if command.kind == "status" then memory.force_publish = true end
-                if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
-                if not command._skip_receipt then
-                    memory.pending_receipts = memory.pending_receipts or {}
-                    memory.pending_receipts[#memory.pending_receipts + 1] = command
-                end
-            end
-            if #commands > 0 then memory.force_publish = true end
-        end
-    end
-
     local character = world.character or {}
     if character.hp ~= nil and character.hp <= 0 and bot.mode ~= "dead" then
         local previous = bot.mode
@@ -207,13 +132,155 @@ local function main(context)
         abort_sweep()
         bot.player.stop()
         if memory.mover then move.stop(memory.mover) end
-        if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
-        memory.path_target = nil
+        if memory.travel then travel.stop(memory.travel, context) end
+        if bot.supply_inflight or bot.supply_requested then
+            io_module.event(context, "supply/command", {result = "error", reason = "character_dead",
+                request_id = bot.supply_inflight or bot.supply_requested, session_id = context.tick.script_id})
+        end
+        bot.supply_inflight, bot.supply_requested = nil, nil
+        bot.target, bot.path = nil, nil
+        bot.resident = {module = "recovery", status = "idle", reason = "character_dead"}
+        if memory.equipment_takeover_active then equipment.interrupt(context) end
+        memory.equipment_takeover_active = nil
+        memory.travel, memory.path_target, memory.navigation, memory.travel_failed = nil, nil, nil, nil
+        memory.mover, memory.mover_attempt_generation, memory.supply_retreat = nil, nil, nil
+        memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
+        memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+        memory.travel_suspended = true
         state_module.transition(bot, "dead", "hp_zero")
         io_module.event(context, "mode", {from = previous, mode = "dead", reason = "hp_zero"})
-    elseif bot.mode == "dead" and character.hp ~= nil and character.hp > 0 then
+        memory.force_publish = true
+    end
+
+    mark("poll")
+    local commands = {}
+    if memory.last_poll == nil or now - memory.last_poll >= 0.5 then
+        memory.last_poll = now
+        local polled, poll_error = io_module.poll(context, now)
+        if polled then
+            commands = polled
+        else
+            bot.last_error = poll_error or "poll_failed"
+            io_module.event(context, "error", {reason = bot.last_error})
+        end
+    end
+    local pending = memory.revive_pending
+    if pending then
+        local command = pending.command
+        local finished, reason
+        if pending.cancelled then finished, reason = false, "revive_cancelled" end
+        for _, incoming in ipairs(commands) do
+            if incoming._ok and (incoming.kind == "stop" or incoming.kind == "stay") then
+                finished, reason = false, "revive_cancelled"
+                break
+            end
+        end
+        if finished == nil and command.ttl and command.ttl > 0
+            and os.time() * 1000 - command.created_ms >= command.ttl * 1000 then
+            finished, reason = false, "expired"
+        end
+        if finished == nil then finished, reason = recovery.step(context, world, pending) end
+        if finished ~= nil then
+            bot.player.stop()
+            memory.revive_pending = nil
+            command._ok = finished
+            command._reason = not finished and reason or nil
+            table.insert(commands, 1, command)
+            io_module.event(context, "revive", {id = command.id, reason = reason})
+        end
+        bot.resident = {module = "recovery", status = finished == false and "fault" or "claiming", reason = reason}
+    end
+    if bot.mode == "dead" and world.ready and character.hp and character.hp > 0
+        and character.id and world.map_id and character.x and character.y then
         state_module.transition(bot, "recover", "revived")
         io_module.event(context, "mode", {from = "dead", mode = "recover", reason = "revived"})
+        memory.force_publish = true
+    end
+
+    for _, command in ipairs(commands) do
+        local previous_mode, previous_target = bot.mode, bot.target
+        local deferred
+        if command._ok and bot.mode == "dead"
+            and command.kind ~= "status" and command.kind ~= "stop" and command.kind ~= "stay" then
+            if command.kind == "follow" and (not command.target or command.target == "") then
+                command._ok, command._reason = false, "target_required"
+            elseif memory.revive_pending then
+                command._ok, command._reason = false, "revive_busy"
+            elseif character.hp ~= 0 or not character.id then
+                command._ok, command._reason = false, "character_unavailable"
+            else
+                memory.revive_pending = {command = command, character_id = character.id, started_at = now}
+                bot.resident = {module = "recovery", status = "claiming", reason = "reviving"}
+                io_module.event(context, "revive", {id = command.id, reason = "revive_requested_by_command"})
+                deferred = true
+            end
+        end
+        if not deferred then
+            if command._ok then
+                command._ok, command._reason = state_module.apply(bot, command)
+                if previous_mode == "dead" then bot.mode = "dead" end
+            end
+            if not command._ok then bot.last_error = command._reason end
+            if command._ok and command.kind == "follow" then
+                memory.follow_crossmap_defer = true
+            end
+            if command._ok then
+                bot.last_command = command.kind
+                if command.kind ~= "status" then bot.last_error = nil end
+                if command.kind == "stop" or command.kind == "stay" then
+                    if memory.revive_pending then memory.revive_pending.cancelled = true end
+                    memory.travel_suspended = true
+                    memory.idle_rope_exit = nil
+                elseif command.kind == "hunt" then
+                    memory.travel_suspended = nil
+                end
+            end
+            if command._ok and (command.kind == "stop" or command.kind == "stay"
+                or bot.mode ~= previous_mode or bot.target ~= previous_target) then
+                local refuge = memory.idle_guard and memory.idle_guard.refuge
+                local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
+                    and memory.mover and memory.mover.on_rope == true
+                local leave_idle_rope = on_idle_rope and bot.mode ~= "idle"
+                local preserve_idle_rope = on_idle_rope and bot.mode == "idle"
+                cancel_idle_combat()
+                abort_sweep()
+                if leave_idle_rope then
+                    memory.idle_rope_exit = {started = now, map_id = world.map_id,
+                        scene_generation = world.scene_generation, rope = refuge.rope,
+                        exit_platform = refuge.exit_platform, exit_y = refuge.exit_y}
+                    context.game.player.jump(false)
+                    context.game.player.move(nil, "x")
+                    context.game.player.move("up")
+                    memory.mover, memory.mover_attempt_generation = nil, nil
+                elseif memory.mover and not preserve_idle_rope then
+                    move.stop(memory.mover)
+                end
+                if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
+                memory.travel_failed = nil
+                memory.path_target, memory.navigation, memory.hunt_retry_at, memory.hunt_empty_since = nil, nil, nil, nil
+                memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+                if not preserve_idle_rope then memory.idle_guard = nil end
+            end
+            local event_ok, event_error = io_module.event(context, "command/" .. tostring(command.kind or "invalid"), {
+                id = command.id, kind = command.kind, target = command.target,
+                source = command.source, ok = command._ok, reason = command._reason,
+            })
+            if not event_ok then bot.last_error = event_error end
+            if bot.mode ~= previous_mode then
+                io_module.event(context, "mode", {from = previous_mode, mode = bot.mode, reason = command.kind})
+            end
+            if command.kind == "status" then memory.force_publish = true end
+            if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
+            if not command._skip_receipt then
+                memory.pending_receipts = memory.pending_receipts or {}
+                memory.pending_receipts[#memory.pending_receipts + 1] = command
+            end
+        end
+    end
+    if #commands > 0 then memory.force_publish = true end
+    if bot.mode == "dead" then
+        publish(world)
+        return
     end
 
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
