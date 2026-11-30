@@ -6,10 +6,8 @@ export const instant = false;
 
 export default async function RemotePage({
   params,
-  searchParams,
 }: {
   params: Promise<{ environment: string; name: string }>;
-  searchParams: Promise<{ handoff?: string | string[] }>;
 }) {
   const { environment, name } = await params;
   let role;
@@ -18,6 +16,5 @@ export default async function RemotePage({
   } catch {
     notFound();
   }
-  const handoff = (await searchParams).handoff === "1";
-  return <RemoteWindow environment={role.environment} name={role.name} handoff={handoff} />;
+  return <RemoteWindow environment={role.environment} name={role.name} />;
 }

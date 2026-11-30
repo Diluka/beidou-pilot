@@ -16,14 +16,17 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 
-test("Web Compose 默认只发布到宿主回环地址", () => {
-  assert.match(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT:-3000\}:3000/);
+test("Web Compose 默认发布到宿主全部接口", () => {
+  assert.match(compose, /"\$\{BEIDOU_WEB_PORT:-3000\}:3000"/);
+  assert.doesNotMatch(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT/);
 });
 
 test("远程控制默认内嵌并可迁移到保持连接的独立窗口", () => {
   assert.match(remoteConsole, /window\.open\("", `beidou-remote-\$\{environment\}-\$\{name\}`/);
   assert.match(remoteConsole, /pendingPopup\.current = popup;[\s\S]*disconnect\(\)/);
-  assert.match(remoteConsole, /popup\.location\.replace\(`\$\{popupUrl\}\?handoff=1`\)/);
+  assert.match(remoteConsole, /generation !== connectGeneration\.current/);
+  assert.match(remoteConsole, /maxInitialConnectAttempts[\s\S]*setAutoConnectTrigger/);
+  assert.match(remoteConsole, /popup\.location\.replace\(popupUrl\)/);
   assert.match(remoteWindow, /<RemoteConsole[\s\S]*autoConnect detached/);
   assert.match(remotePage, /parseRole\(environment, name\)/);
 });

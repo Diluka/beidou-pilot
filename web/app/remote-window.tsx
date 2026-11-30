@@ -6,14 +6,12 @@ import RemoteConsole from "./remote-console";
 interface RemoteWindowProps {
   environment: "live" | "dev";
   name: string;
-  handoff: boolean;
 }
 
 type SessionState = "checking" | "authenticated" | "unauthenticated" | "error";
 
-export default function RemoteWindow({ environment, name, handoff }: RemoteWindowProps) {
+export default function RemoteWindow({ environment, name }: RemoteWindowProps) {
   const [session, setSession] = useState<SessionState>("checking");
-  const [ready, setReady] = useState(!handoff);
 
   useEffect(() => {
     document.title = `${environment}/${name} · 远程控制`;
@@ -32,12 +30,6 @@ export default function RemoteWindow({ environment, name, handoff }: RemoteWindo
       });
     return () => controller.abort();
   }, [environment, name]);
-
-  useEffect(() => {
-    if (!handoff) return;
-    const timer = window.setTimeout(() => setReady(true), 750);
-    return () => window.clearTimeout(timer);
-  }, [handoff]);
 
   if (session !== "authenticated") {
     return (
@@ -59,11 +51,7 @@ export default function RemoteWindow({ environment, name, handoff }: RemoteWindo
         <div><p className="eyebrow">RFB / DISPLAY :97</p><h1>{environment}/{name}</h1></div>
         <button className="ghost" onClick={() => window.close()}>关闭窗口</button>
       </header>
-      {ready ? (
-        <RemoteConsole environment={environment} name={name} running busy={false} autoConnect detached />
-      ) : (
-        <div className="remote-window-message"><p>正在迁移远程控制…</p></div>
-      )}
+      <RemoteConsole environment={environment} name={name} running busy={false} autoConnect detached />
     </main>
   );
 }

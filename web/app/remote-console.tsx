@@ -14,17 +14,34 @@ interface RemoteConsoleProps {
 
 type ConnectionState = "idle" | "connecting" | "connected" | "disconnecting" | "error";
 
+const maxInitialConnectAttempts = 30;
+
 export default function RemoteConsole({ environment, name, running, busy, autoConnect = false, detached = false }: RemoteConsoleProps) {
   const screen = useRef<HTMLDivElement>(null);
   const client = useRef<RFB | null>(null);
   const pendingPopup = useRef<Window | null>(null);
   const autoConnectStarted = useRef(false);
+  const autoConnectAttempts = useRef(0);
+  const connectGeneration = useRef(0);
+  const connectedOnce = useRef(false);
+  const manualDisconnect = useRef(false);
+  const retryTimer = useRef<number | null>(null);
+  const [autoConnectTrigger, setAutoConnectTrigger] = useState(0);
   const [connection, setConnection] = useState<ConnectionState>("idle");
   const [error, setError] = useState("");
 
   function disconnect() {
+    manualDisconnect.current = true;
+    connectGeneration.current += 1;
+    if (retryTimer.current !== null) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
     const remote = client.current;
-    if (!remote) return;
+    if (!remote) {
+      setConnection("idle");
+      return;
+    }
     setConnection("disconnecting");
     remote.blur();
     remote.disconnect();
@@ -36,19 +53,33 @@ export default function RemoteConsole({ environment, name, running, busy, autoCo
     const popup = pendingPopup.current;
     pendingPopup.current = null;
     if (!popup || popup.closed) return;
-    popup.location.replace(`${popupUrl}?handoff=1`);
+    popup.location.replace(popupUrl);
     popup.focus();
   }, [popupUrl]);
 
+  const scheduleInitialRetry = useCallback(() => {
+    if (!autoConnect || manualDisconnect.current || connectedOnce.current || autoConnectAttempts.current >= maxInitialConnectAttempts) return false;
+    setConnection("idle");
+    setError("正在等待上一条远程连接释放，将自动重试。");
+    retryTimer.current = window.setTimeout(() => {
+      retryTimer.current = null;
+      autoConnectStarted.current = false;
+      setAutoConnectTrigger((value) => value + 1);
+    }, 500);
+    return true;
+  }, [autoConnect]);
+
   const connect = useCallback(async () => {
     if (!screen.current || !running || client.current || (connection !== "idle" && connection !== "error")) return;
+    const generation = ++connectGeneration.current;
+    manualDisconnect.current = false;
     setConnection("connecting");
     setError("");
     screen.current.replaceChildren();
 
     try {
       const { default: RFBClient } = await import("@novnc/novnc");
-      if (!screen.current) return;
+      if (generation !== connectGeneration.current || !screen.current) return;
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const remote = new RFBClient(
         screen.current,
@@ -65,6 +96,7 @@ export default function RemoteConsole({ environment, name, running, busy, autoCo
       remote.viewOnly = false;
       remote.addEventListener("connect", () => {
         if (client.current !== remote) return;
+        connectedOnce.current = true;
         setConnection("connected");
         setError("");
         remote.focus();
@@ -73,19 +105,24 @@ export default function RemoteConsole({ environment, name, running, busy, autoCo
         if (client.current !== remote) return;
         const clean = (event as CustomEvent<{ clean: boolean }>).detail.clean;
         client.current = null;
-        setConnection(clean ? "idle" : "error");
-        if (!clean) setError("远程连接已中断。请确认客户端已用当前版本重建，且没有其他输入命令占用工作台。");
+        if (!scheduleInitialRetry()) {
+          setConnection(clean ? "idle" : "error");
+          if (!clean) setError("远程连接已中断。请确认客户端已用当前版本重建，且没有其他输入命令占用工作台。");
+        }
         completePopupHandoff();
       });
       remote.addEventListener("securityfailure", () => {
         if (client.current === remote) setError("远程画面安全协商失败。");
       });
     } catch (connectError) {
+      if (generation !== connectGeneration.current) return;
       client.current = null;
-      setConnection("error");
-      setError(connectError instanceof Error ? connectError.message : "远程控制连接失败。");
+      if (!scheduleInitialRetry()) {
+        setConnection("error");
+        setError(connectError instanceof Error ? connectError.message : "远程控制连接失败。");
+      }
     }
-  }, [completePopupHandoff, connection, environment, name, running]);
+  }, [completePopupHandoff, connection, environment, name, running, scheduleInitialRetry]);
 
   function openDetached() {
     const popup = window.open("", `beidou-remote-${environment}-${name}`, "popup=yes,width=1280,height=800,resizable=yes,scrollbars=no");
@@ -93,7 +130,7 @@ export default function RemoteConsole({ environment, name, running, busy, autoCo
       setError("浏览器阻止了远程控制弹窗，请允许本站打开弹窗。");
       return;
     }
-    if (!client.current) {
+    if (!client.current && connection !== "connecting") {
       popup.location.replace(popupUrl);
       popup.focus();
       return;
@@ -102,18 +139,27 @@ export default function RemoteConsole({ environment, name, running, busy, autoCo
     popup.document.title = `${environment}/${name} · 正在迁移远程控制`;
     popup.document.body.textContent = "正在把远程控制迁移到独立窗口…";
     pendingPopup.current = popup;
+    const hadClient = client.current !== null;
     disconnect();
+    if (!hadClient) completePopupHandoff();
   }
 
   useEffect(() => {
     if (!autoConnect || !running || autoConnectStarted.current) return;
     autoConnectStarted.current = true;
+    autoConnectAttempts.current += 1;
     void connect();
-  }, [autoConnect, connect, running]);
+  }, [autoConnect, autoConnectTrigger, connect, running]);
 
   useEffect(() => {
     const blur = () => client.current?.blur();
     const release = () => {
+      manualDisconnect.current = true;
+      connectGeneration.current += 1;
+      if (retryTimer.current !== null) {
+        window.clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
       blur();
       client.current?.disconnect();
       client.current = null;
