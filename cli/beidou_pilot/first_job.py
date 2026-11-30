@@ -37,6 +37,11 @@ def direction_from_selector(value: str) -> str | None:
     return value[len(REQUEST_PREFIX) :]
 
 
+def _advancement_root(root: Path) -> Path:
+    configured = os.environ.get("BEIDOU_QUEST_ROOT")
+    return Path(configured).parent / "advancement" if configured else root / "bot/advancement"
+
+
 def _reply(path: Path, request_id: str, run_id: str) -> JsonObject | None:
     if not path.is_file():
         return None
@@ -72,7 +77,7 @@ def _reply(path: Path, request_id: str, run_id: str) -> JsonObject | None:
 def result(root: Path, request_id: str, slot: int, run_id: str) -> JsonObject:
     if slot not in SLOTS or not request_id or not run_id:
         raise ClientError("usage", "转职结果需要有效的 request_id、slot 和当前 run_id。")
-    reply = root / "bot/advancement" / f"slot{slot}.reply"
+    reply = _advancement_root(root) / f"slot{slot}.reply"
     value = _reply(reply, request_id, run_id)
     if value is None:
         return {"status": "pending", "request_id": request_id, "slot": slot}
@@ -95,7 +100,7 @@ def start(root: Path, direction: str, run_id: str) -> JsonObject:
         f"created_ms={created_ms}\n"
         f"run_id={run_id}\n"
     )
-    advancement_root = root / "bot/advancement"
+    advancement_root = _advancement_root(root)
     advancement_root.mkdir(parents=True, exist_ok=True)
     temporary = advancement_root / f".first-job-{os.getpid()}-{request_id}.request"
     temporary.write_text(content, encoding="utf-8")

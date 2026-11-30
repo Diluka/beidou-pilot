@@ -103,6 +103,28 @@ class FirstJobRequestTest(unittest.TestCase):
             self.assertIn("run_id=run-1\n", request)
             self.assertIn(f"sender=first-job:{pending['request_id']}\n", request)
 
+    def test_configured_quest_root_selects_the_supervisor_mailbox(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            quest_root = root / "stable/bot/quest"
+            with patch.dict("os.environ", {"BEIDOU_QUEST_ROOT": str(quest_root)}):
+                pending = first_job.start(root / "runtime/run-1", "warrior", "run-1")
+                request = quest_root.parent / f"advancement/slot{pending['slot']}.request"
+                self.assertTrue(request.is_file())
+                reply = request.with_suffix(".reply")
+                request.unlink()
+                reply.write_text(
+                    "run_id=run-1\n"
+                    "created_ms=123\n"
+                    f"sender=first-job:{pending['request_id']}\n"
+                    "outcome=succeeded\n"
+                    "message=冒险家一转完成：warrior，job=100。\n",
+                    encoding="utf-8",
+                )
+                result = first_job.result(root / "runtime/run-1", pending["request_id"], pending["slot"], "run-1")
+            self.assertEqual("succeeded", result["status"])
+            self.assertFalse(reply.exists())
+
     def test_wait_returns_structured_outcome_and_removes_consumed_reply(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
