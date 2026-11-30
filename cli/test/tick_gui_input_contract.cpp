@@ -659,6 +659,7 @@ void RejectedAttackRecovery() {
 
     DeferredNativeAdapter noLock;
     noLock.repeatSettings = {true, 250, 33};
+    noLock.nativeAction = {MapleControl::Fact::Unknown, -1};
     MapleControl::TickRuntime noLockRuntime(noLock);
     std::string error;
     Check(noLockRuntime.Start("no-lock",
@@ -668,6 +669,11 @@ void RejectedAttackRecovery() {
           error.c_str());
     for (unsigned frame = 0; frame < 600; ++frame) noLock.Advance(noLockRuntime);
     Check(noLock.skillCalls == 1, "successful no-lock hold was retried like a rejected skill");
+    const auto noLockStatus = noLockRuntime.CurrentStatus("no-lock");
+    const auto& noLockPlayer = Field(noLockStatus, "player");
+    Check(Field(noLockPlayer, "reason").Text() == "native_skill_admitted"
+              && Field(noLockPlayer, "phase").Text() == "unknown" && Field(noLockPlayer, "effect").Text() == "unknown",
+          "admission without action observations must not invent an action phase or effect");
     noLockRuntime.CancelAll("cleanup");
     for (unsigned frame = 0; frame < 5; ++frame) noLock.Advance(noLockRuntime);
 

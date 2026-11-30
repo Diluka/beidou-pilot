@@ -243,13 +243,16 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 回调内 `status().input_*` 可以是刚写的草稿，而 `reason/effect/dispatched` 仍是此前已提交输入的反馈；不要把旧反馈归因于新草稿。脚本外 `script status` 的 `player` 使用同一共享状态投影，不是按会话独立的历史记录；替换、撤下、跨会话写入及观察不完整时更不能推断对应关系。
 
-例如，以下有界探针只提交一次技能意图，在后续 tick 记录变化；技能 ID 须换成当前角色已学会且场景允许的技能，执行前确认安全。意图会持续尝试，发现准入或达到观察期限后撤槽；未知效果不自动补发：
+例如，先确认当前角色处于安全场景且没有其他输入控制者，再用以下有界探针观察。技能 ID 须换成当前角色已学会且场景允许的技能。它只设置一次意图，持续记录后续快照；观察到同一技能意图下的准入反馈就尽早撤槽，否则按观察期限撤槽。提前结束是减少输入的保守选择，不是对某次施放的认证，也不会因效果未知补发：
 
 ```lua
 local function main(context)
     local p, state = context.game.player, context.state
+    local skill_id = 1001004
     if not state.started then
-        local ok, reason = p.skill(1001004)
+        local before = p.status()
+        if before.input_action ~= nil then error("skill_probe_input_busy") end
+        local ok, reason = p.skill(skill_id)
         if not ok then error(reason or "skill_not_accepted") end
         state.started = context.tick.time
         return
@@ -260,7 +263,8 @@ local function main(context)
             tostring(s.reason), tostring(s.effect), tostring(s.dispatched)))
         state.reason = s.reason
     end
-    if s.reason == "native_skill_admitted" or context.tick.time - state.started >= 1 then
+    local admitted_feedback = s.input_skill_id == skill_id and s.reason == "native_skill_admitted" and s.dispatched == true
+    if admitted_feedback or context.tick.time - state.started >= 1 then
         p.skill(nil)
         return "done"
     end
