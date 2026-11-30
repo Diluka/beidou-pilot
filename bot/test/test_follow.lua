@@ -127,8 +127,35 @@ absent_context.tick.time = 92
 follow.update(absent_context, absent_world)
 assert(#events == 3, "a new absence episode must eventually emit its event")
 
--- Exercise the real follow -> plan -> mover pipeline with disconnected platforms.
+-- Captured Henesys step ownership must use the matched owner's real position,
+-- not a stale owner platform, and must choose the adjacent edge in either direction.
 local terrain = require("lib.terrain")
+local step_graph=assert(terrain.build(dofile("bot/test/fixtures/map_100000000.lua").navigation))
+local function step_follow(character,matched,reported_platform)
+    local step_ctx=context({matched})
+    step_ctx.state.graph=step_graph
+    return follow.update(step_ctx,{character=character,owner={present=true,character_id=matched.character_id,
+        name=matched.name,x=matched.x,y=matched.y,platform=reported_platform}})
+end
+local left_action=step_follow({x=3741,y=454,platform=27},
+    {character_id=12,name="Owner",x=3638,y=394,on_ground=true},27)
+assert(left_action.kind=="move" and left_action.platform==29)
+local left_step=assert(terrain.plan(step_graph,27,left_action.platform,{speed=125,max_jump_height=77.00625}))
+assert(#left_step==1 and left_step[1].kind=="jumpup"
+    and left_step[1].directional_launch.direction=="left",
+    "the nearby raised step must use its real platform and direct left approach")
+local right_action=step_follow({x=3500,y=394,platform=29},
+    {character_id=12,name="Owner",x=3646,y=454,on_ground=true},29)
+assert(right_action.kind=="move" and right_action.platform==27)
+local right_step=assert(terrain.plan(step_graph,29,right_action.platform,{speed=125,max_jump_height=77.00625}))
+assert(#right_step==1 and right_step[1].kind=="drop"
+    and right_step[1].destination>right_step[1].x,
+    "leaving the step must use the direct right approach instead of a map detour")
+local unknown_step=step_follow({x=3741,y=454,platform=27},
+    {character_id=12,name="Owner",x=3638,y=424,on_ground=true},29)
+assert_wait(unknown_step,"target_platform_unknown")
+
+-- Exercise the real follow -> plan -> mover pipeline with disconnected platforms.
 local raw_plan, raw_poll, raw_publish, raw_game = terrain.plan, io_module.poll, io_module.publish, game
 local plans, inputs = 0, {}
 terrain.plan = function(...)
