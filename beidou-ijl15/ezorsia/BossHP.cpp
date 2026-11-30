@@ -48,6 +48,22 @@ void BossHP::HookShowMobHPTag() {
 	{
 		_Field__ShowMobHPTag(pThis, edx, dwMobID, nColor, nBgColor, nHP, nMaxHP);
 		DrawBossHpNumber(nHP, nMaxHP);
+		// Development-only probe; not part of the shipping bridge.
+		static unsigned samples = 0;
+		char path[MAX_PATH]{};
+		constexpr char suffix[] = "\\mob-hp-tag-probe.log";
+		const DWORD length = GetEnvironmentVariableA("MAPLE_BRIDGE_DIR", path, MAX_PATH);
+		if (samples >= 128 || length == 0 || length >= MAX_PATH || length + sizeof(suffix) > MAX_PATH) return;
+		memcpy(path + length, suffix, sizeof(suffix));
+		const HANDLE output = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (output == INVALID_HANDLE_VALUE) return;
+		char row[200]{};
+		const int size = sprintf_s(row, "n=%u at_ms=%llu field=%p map=%u tag=%u hp=%d max=%d\n", ++samples,
+			GetTickCount64(), pThis, AgentBridge::CurrentMapId(), dwMobID, nHP, nMaxHP);
+		DWORD written = 0;
+		if (size > 0) WriteFile(output, row, static_cast<DWORD>(size), &written, nullptr);
+		CloseHandle(output);
 	};
 	Memory::SetHook(true, reinterpret_cast<void**>(&_Field__ShowMobHPTag), Hook);
 }
