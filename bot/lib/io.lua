@@ -212,6 +212,7 @@ function M.publish(ctx, world, now)
     if not force and last_publish ~= nil and now - last_publish < 1 then return true end
 
     local character, owner = world.character or {}, world.owner
+    local retreat = ctx.state and ctx.state.supply_retreat
     local status = {
         schema = 1, ts_ms = os.time() * 1000,
         session_id = ctx.tick and ctx.tick.script_id or JSON_NULL,
@@ -225,6 +226,8 @@ function M.publish(ctx, world, now)
             name = owner.name or JSON_NULL, distance = owner.distance or JSON_NULL,
         } or JSON_NULL,
         target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
+        supply_retreat = retreat and {status = retreat.status, goal = retreat.goal,
+            failure = retreat.failed, reason = retreat.protection_reason} or JSON_NULL,
         resident = bot.resident or JSON_NULL, last_error = bot.last_error or JSON_NULL,
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }

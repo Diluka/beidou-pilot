@@ -3,12 +3,31 @@ local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local io_module = require("lib.io")
 local M = {}
+local ENTRANCE_TYPES = {[1]=true, [2]=true, [3]=true, [6]=true, [10]=true}
 
-function M.load_route(path)
+function M.load_route(path, strict)
     local file = io.open(path, "r")
     if not file then return nil end
     local text = file:read("*a")
     file:close()
+    if strict then
+        -- The route generator writes this envelope and these four waypoint fields.
+        -- Reject malformed text before even considering a live portal.
+        local start, goal, entries = text:match('^%s*{%s*"from"%s*:%s*(%d+)%s*,%s*"goal"%s*:%s*(%d+)%s*,%s*"legs"%s*:%s*(%b[])%s*}%s*$')
+        if not entries then return nil end
+        local legs, rest = {}, entries:sub(2, -2)
+        while true do
+            local map, portal, x, y, next_pos = rest:match(
+                '^%s*{%s*"map"%s*:%s*(%d+)%s*,%s*"portal"%s*:%s*"([^"\\%c]+)"%s*,%s*"x"%s*:%s*(-?%d+%.?%d*)%s*,%s*"y"%s*:%s*(-?%d+%.?%d*)%s*}%s*()')
+            if not map or x:sub(-1) == "." or y:sub(-1) == "." then return nil end
+            legs[#legs + 1] = {map = tonumber(map), portal = portal, x = tonumber(x), y = tonumber(y)}
+            if next_pos > #rest then break end
+            if rest:sub(next_pos, next_pos) ~= "," then return nil end
+            rest = rest:sub(next_pos + 1)
+        end
+        if tonumber(start) ~= legs[1].map then return nil end
+        return legs, tonumber(goal)
+    end
     local goal = tonumber(text:match('"goal"%s*:%s*(%d+)'))
     local legs = {}
     for map, portal, x, y in text:gmatch('"map"%s*:%s*(%d+),%s*"portal"%s*:%s*"([^"]*)",%s*"x"%s*:%s*(-?%d+%.?%d*),%s*"y"%s*:%s*(-?%d+%.?%d*)') do
@@ -23,6 +42,40 @@ end
 
 function M.new(legs, goal)
     return {legs = legs, goal = goal, index = 1}
+end
+
+function M.retreat_start(legs, goal, current_map, safe_map)
+    local function map_id(value)
+        return type(value) == "number" and value >= 1 and value % 1 == 0
+    end
+    local function coordinate(value)
+        return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+    end
+    if type(legs) ~= "table" or #legs == 0 or not map_id(goal) or not map_id(current_map)
+        or not map_id(safe_map) then
+        return nil, "route_invalid"
+    end
+    if goal ~= safe_map then return nil, "goal_mismatch" end
+    local seen, current_count, index = {}, 0, nil
+    for i = 1, #legs do
+        local leg = legs[i]
+        if type(leg) ~= "table" or not map_id(leg.map) or type(leg.portal) ~= "string"
+            or not coordinate(leg.x) or not coordinate(leg.y) then
+            return nil, "route_invalid"
+        end
+        seen[leg.map] = (seen[leg.map] or 0) + 1
+        if leg.map == current_map then current_count, index = current_count + 1, i end
+    end
+    for i = 1, #legs do
+        local target = legs[i + 1] and legs[i + 1].map or goal
+        if legs[i].map == target then return nil, "route_self_loop" end
+    end
+    if current_count == 0 then return nil, "current_map_unavailable" end
+    if current_count ~= 1 or seen[goal] then return nil, "route_ambiguous" end
+    for _, count in pairs(seen) do
+        if count ~= 1 then return nil, "route_ambiguous" end
+    end
+    return {legs = legs, goal = goal, index = index, retreat = true}
 end
 
 local function stop(s, context, preserve_action, preserve_portal_confirmation)
@@ -124,6 +177,31 @@ function M.step(s, context, world)
             return "running", nil, event
         end
         return fail("unexpected_map")
+    end
+    if s.retreat then
+        local observed = context.scene and context.scene.terrain
+        if not observed or observed.status ~= "available" or type(observed.portals) ~= "table" then
+            return fail("retreat_portal_unavailable")
+        end
+        local portal, matches = nil, 0
+        for _, candidate in ipairs(observed.portals) do
+            if type(candidate) == "table" and candidate.name == leg.portal then
+                portal, matches = candidate, matches + 1
+            end
+        end
+        if matches == 0 then return fail("retreat_portal_missing") end
+        if matches ~= 1 then return fail("retreat_portal_ambiguous") end
+        if portal.malformed ~= nil or type(portal.index) ~= "number" or type(portal.x) ~= "number"
+            or type(portal.y) ~= "number" or type(portal.type) ~= "number"
+            or type(portal.target_map_id) ~= "number"
+            or portal.script ~= nil and type(portal.script) ~= "string" then
+            return fail("retreat_portal_invalid")
+        end
+        if portal.script ~= nil and portal.script ~= "" then return fail("retreat_portal_scripted") end
+        if not ENTRANCE_TYPES[portal.type] then return fail("retreat_portal_invalid") end
+        if portal.target_map_id ~= expected or portal.x ~= leg.x or portal.y ~= leg.y then
+            return fail("retreat_portal_mismatch")
+        end
     end
     local function retry(reason)
         p.stop()

@@ -25,7 +25,7 @@ local expected = {
         step = 5,
     },
     idle = {
-        step = 4,
+        step = 5,
     },
     refuge = {
         find = 4,
