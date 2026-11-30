@@ -33,7 +33,8 @@ local fake = {
         select = function() if action == "loot" then return {} end end,
         step = function(ctx) ctx.game.player.pickup(true); return "running" end,
     },
-    ["lib.hunt"] = {step = function(ctx) ctx.game.player.move("right"); return "running" end},
+    ["lib.hunt"] = {step = function(ctx) ctx.game.player.move("right"); return "running" end,
+        observe_visit = function() end},
 }
 local env = setmetatable({require = function(name) return fake[name] or require(name) end}, {__index = _G})
 local file = assert(io.open("bot/main.lua"))

@@ -230,6 +230,116 @@ assert(skips == 1, "narrow platform must emit a single scoped skip")
 ranged_world.character.platform = 3
 assert(select(2, hunt.step(ranged_ctx, ranged_world, ranged_graph, ranged_mover)) == "arrived")
 
+local visit_events = {}
+hunt_io.event = function(_, name, data) visit_events[#visit_events + 1] = {kind = name, data = data} end
+local function visit_context(session_id, map_id, scene_generation)
+    return {state = {}, tick = {time = 0, script_id = session_id}},
+        {ready = true, map_id = map_id, scene_generation = scene_generation}
+end
+local function observe(ctx, world, time, platform, reason)
+    ctx.tick.time = time
+    hunt.observe_visit(ctx, world, platform, reason)
+end
+local function assert_visit(event, expected)
+    assert(event and event.kind == "hunt/platform_visit", "visit closure must emit hunt/platform_visit")
+    local fields = 0
+    for _ in pairs(event.data) do fields = fields + 1 end
+    assert(fields == 8, "platform visit data must contain exactly the contracted fields")
+    for key, value in pairs(expected) do
+        assert(event.data[key] == value, "platform visit " .. key .. " mismatch")
+    end
+end
+
+-- A landing is confirmed by two consecutive samples, with the first sample as entered_at.
+local visit_ctx, visit_world = visit_context("visit-session", 102000000, 7)
+observe(visit_ctx, visit_world, 10, 4)
+assert(#visit_events == 0 and visit_ctx.state.hunt_visit == nil
+    and visit_ctx.state.hunt_visit_candidate.entered_at == 10,
+    "the first landing sample must remain an unreported candidate")
+observe(visit_ctx, visit_world, 11, 4)
+assert(#visit_events == 0 and visit_ctx.state.hunt_visit.platform == 4
+    and visit_ctx.state.hunt_visit.entered_at == 10,
+    "the second landing sample must confirm the visit from the first sample")
+
+-- A brief unknown sample or one-frame alternate platform must not split A -> A.
+observe(visit_ctx, visit_world, 12, nil)
+observe(visit_ctx, visit_world, 13, 4)
+observe(visit_ctx, visit_world, 14, 5)
+observe(visit_ctx, visit_world, 15, 4)
+assert(#visit_events == 0 and visit_ctx.state.hunt_visit.platform == 4
+    and visit_ctx.state.hunt_visit.departure_at == nil,
+    "transient nil or one-frame platform changes must not emit a visit")
+
+-- A -> departure -> two stable B samples closes A once and opens B at B's first sample.
+observe(visit_ctx, visit_world, 16, nil)
+observe(visit_ctx, visit_world, 17, 5)
+observe(visit_ctx, visit_world, 18, 5)
+assert(#visit_events == 1, "a confirmed platform transition must close the prior visit exactly once")
+assert_visit(visit_events[1], {map_id = 102000000, scene_generation = 7, platform = 4,
+    entered_at = 10, left_at = 16, dwell_s = 6, reason = "platform_changed", session_id = "visit-session"})
+assert(visit_ctx.state.hunt_visit.platform == 5 and visit_ctx.state.hunt_visit.entered_at == 17,
+    "the new visit must start at B's first stable candidate sample")
+
+-- Every explicit lifecycle reason closes the active visit once and preserves the event schema.
+for index, reason in ipairs({"death", "retreat", "mode_changed", "travel"}) do
+    visit_events = {}
+    local reason_ctx, reason_world = visit_context("reason-" .. reason, 200 + index, 3)
+    observe(reason_ctx, reason_world, 1, 10 + index)
+    observe(reason_ctx, reason_world, 2, 10 + index)
+    observe(reason_ctx, reason_world, 5, 10 + index, reason)
+    assert(#visit_events == 1, reason .. " must close an active visit exactly once")
+    assert_visit(visit_events[1], {map_id = 200 + index, scene_generation = 3, platform = 10 + index,
+        entered_at = 1, left_at = 5, dwell_s = 4, reason = reason, session_id = "reason-" .. reason})
+    observe(reason_ctx, reason_world, 6, 10 + index, reason)
+    assert(#visit_events == 1, reason .. " must not duplicate a closed visit")
+end
+
+-- Map identity and generation independently delimit a scene and close with scene_changed.
+for _, change in ipairs({
+    {field = "map_id", value = 301},
+    {field = "scene_generation", value = 9},
+}) do
+    visit_events = {}
+    local scene_ctx, scene_world = visit_context("scene-" .. change.field, 300, 8)
+    observe(scene_ctx, scene_world, 20, 6)
+    observe(scene_ctx, scene_world, 21, 6)
+    scene_world[change.field] = change.value
+    observe(scene_ctx, scene_world, 25, 6)
+    assert(#visit_events == 1, change.field .. " change must close the prior scene exactly once")
+    assert_visit(visit_events[1], {map_id = 300, scene_generation = 8, platform = 6,
+        entered_at = 20, left_at = 25, dwell_s = 5, reason = "scene_changed",
+        session_id = "scene-" .. change.field})
+end
+
+-- An explicit lifecycle decision wins when it coincides with a new scene.
+visit_events = {}
+local retreat_ctx, retreat_world = visit_context("retreat-transition", 500, 10)
+observe(retreat_ctx, retreat_world, 1, 2)
+observe(retreat_ctx, retreat_world, 2, 2)
+retreat_world.map_id, retreat_world.scene_generation = 501, 11
+observe(retreat_ctx, retreat_world, 3, 2, "retreat")
+assert(#visit_events == 1 and retreat_ctx.state.hunt_visit_candidate == nil)
+assert_visit(visit_events[1], {map_id = 500, scene_generation = 10, platform = 2,
+    entered_at = 1, left_at = 3, dwell_s = 2, reason = "retreat", session_id = "retreat-transition"})
+
+-- Any incomplete scene observation closes the visit as observation_lost.
+for index, unknown in ipairs({
+    {field = "ready", value = false},
+    {field = "map_id", value = nil},
+    {field = "scene_generation", value = nil},
+}) do
+    visit_events = {}
+    local lost_ctx, lost_world = visit_context("lost-" .. index, 400, 2)
+    observe(lost_ctx, lost_world, 30, 7)
+    observe(lost_ctx, lost_world, 31, 7)
+    lost_world[unknown.field] = unknown.value
+    observe(lost_ctx, lost_world, 34, nil)
+    assert(#visit_events == 1, unknown.field .. " loss must close the active visit exactly once")
+    assert_visit(visit_events[1], {map_id = 400, scene_generation = 2, platform = 7,
+        entered_at = 30, left_at = 34, dwell_s = 4, reason = "observation_lost",
+        session_id = "lost-" .. index})
+end
+
 terrain.plan, move.set_path, move.step, move.stop = old_plan, old_set, old_step, old_stop
 hunt_io.event = old_hunt_event
 io_module.event = saved_event
