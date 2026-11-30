@@ -3282,8 +3282,9 @@ bool AgentBridge::Install() {
     constexpr std::array<unsigned char, 12> mobHpEntry{0x55, 0x8B, 0xEC, 0x56, 0x8B, 0xF1,
                                                        0x8B, 0x4D, 0x08, 0xE8, 0xAC, 0x8F};
     std::array<unsigned char, mobHpEntry.size()> actual{};
-    if (ReadAt(reinterpret_cast<std::uintptr_t>(originalMobHpUpdate), actual) && actual == mobHpEntry)
-        Memory::SetHook(true, reinterpret_cast<void**>(&originalMobHpUpdate), MobHpUpdateHook);
+    if (!ReadAt(reinterpret_cast<std::uintptr_t>(originalMobHpUpdate), actual) || actual != mobHpEntry
+        || !Memory::SetHook(true, reinterpret_cast<void**>(&originalMobHpUpdate), MobHpUpdateHook))
+        std::cerr << "Mob HP observation unavailable: V17 decoder hook not installed" << std::endl;
     return true;
 }
 

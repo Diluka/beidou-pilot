@@ -24,11 +24,10 @@ public:
     }
 
     void Record(const Scene& scene, std::uint32_t address, std::uint32_t objectId, unsigned percent) {
-        // Zero also clears the pending native bar samples; it is not a death fact.
-        if (scene[0] == 0 || scene != scene_ || address == 0 || objectId == 0 || percent == 0 || percent > 100) return;
+        if (scene[0] == 0 || scene != scene_ || address == 0 || objectId == 0 || percent > 100) return;
         auto entry = samples_.find(address);
         if (entry == samples_.end()) {
-            if (samples_.size() >= 512) return;
+            if (percent == 0 || samples_.size() >= 512) return;
             entry = samples_.emplace(address, Entry{}).first;
         }
         auto& row = entry->second;
@@ -42,7 +41,9 @@ public:
         const auto row = samples_.find(address);
         if (row == samples_.end() || row->second.objectId != objectId) return {};
         if (frame != 0) row->second.frame = frame;
-        return row->second.sample;
+        // The native zero update can also clear the bar. Hide the sample,
+        // keeping its internal sequence so a later positive update cannot alias it.
+        return row->second.sample.percent == 0 ? Sample{} : row->second.sample;
     }
 
     void Prune(std::uint64_t completeFrame) {
