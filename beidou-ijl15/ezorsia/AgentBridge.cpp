@@ -2634,6 +2634,7 @@ bool DeliverTickAction(ActionSlot slot, std::uint64_t frame, std::uint64_t now) 
             }
         }
     } else if (slot == ActionSlot::Attack && input.HasIntent()) {
+        input.RepeatDue(now, CaptureNativeRepeat(), true);
         if (input.DispatchPending() && input.action.Released() && tickInput.HeldKeysSettled()
             && (!input.Dispatched() || CaptureNativeAction(currentNative.user).idle == MapleControl::Fact::True)) {
             const auto request = input.TakeDispatch(now);
@@ -2663,14 +2664,14 @@ bool DeliverTickAction(ActionSlot slot, std::uint64_t frame, std::uint64_t now) 
             context.facingLeft = previousState.facingLeft;
             const auto request = intent;
             const auto before = CaptureNativeAction(currentNative.user);
-            const bool consumed = input.skill.Consume(context, InvokeNativeSkill);
+            input.skill.Consume(context, InvokeNativeSkill);
             if (sequence != frame || revision != input.IntentRevision()) return false;
+            if (input.skill.Pending()) return true;
             input.result.skill = input.skill.Result();
             input.result.reason = input.result.skill.reason;
-            input.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user),
-                                consumed && input.result.skill.nativeResultKnown
-                                    && input.result.skill.nativeResult != 0,
-                                input.result.skill.nativeResultKnown);
+            if (input.result.skill.nativeResultKnown)
+                input.NativeStarted(request, revision, before, CaptureNativeAction(currentNative.user),
+                                    input.result.skill.dispatched);
         }
     } else if (slot == ActionSlot::Item && !DeliverTickItem(input, frame, now)) {
         return false;
