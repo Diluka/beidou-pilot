@@ -91,6 +91,11 @@ inline bool Expired(const Request& request, std::uint64_t nowMs) {
     return nowMs >= request.deadlineMs;
 }
 
+inline bool ExceedsProceedsLimit(const Request& request, std::uint32_t unitQuote) {
+    return request.direction == Direction::Sell && request.price != 0 && request.count != 0
+           && unitQuote > request.price / request.count;
+}
+
 inline void Append16(std::vector<unsigned char>& payload, std::uint32_t value) {
     payload.push_back(static_cast<unsigned char>(value & 0xff));
     payload.push_back(static_cast<unsigned char>((value >> 8) & 0xff));
@@ -106,8 +111,9 @@ inline void Append32(std::vector<unsigned char>& payload, std::uint32_t value) {
 inline bool Payload(const Request& request, std::vector<unsigned char>& payload) {
     const auto direction = static_cast<std::uint32_t>(request.direction);
     if (direction > 1 || request.item < 1000000 || request.item >= 5000000 || request.target > 0x7fff
-        || request.count == 0 || request.count > 1000 || request.price > static_cast<std::uint32_t>(INT32_MAX)
-        || (request.direction == Direction::Sell && request.price != 0) || !ValidEquipmentGuard(request))
+        || request.count == 0 || request.count > 1000
+        || (request.direction == Direction::Buy && request.price > static_cast<std::uint32_t>(INT32_MAX))
+        || !ValidEquipmentGuard(request))
         return false;
     payload.clear();
     Append16(payload, 0x003d);
@@ -209,6 +215,9 @@ inline bool Parse(const std::string& line, Request& request) {
     request.price = static_cast<std::uint32_t>(values[10]);
     request.buyTab = static_cast<std::uint32_t>(values[11]);
     request.deadlineMs = values[12];
+    // Protocol v2 predates sell proceeds limits. Keep rejecting its nonzero sell price
+    // so an older producer cannot have a requested cap silently reinterpreted or ignored.
+    if (version == "2" && request.direction == Direction::Sell && request.price != 0) return false;
     std::vector<unsigned char> payload;
     return Payload(request, payload);
 }

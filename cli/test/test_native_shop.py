@@ -49,7 +49,9 @@ class NativeShopTests(unittest.TestCase):
         shop = source[source.index("bool NativeShopWindowMatches") : source.index("// Native AutoAp entry points")]
         self.assertIn("focused != request.window", shop)
         self.assertIn('reason = "shop_window_not_focused"', shop)
-        self.assertGreaterEqual(shop.count("restoreSellList();"), 8)
+        self.assertIn("ExceedsProceedsLimit(request, quote)", shop)
+        self.assertIn('reason = "shop_sell_proceeds_limit"', shop)
+        self.assertGreaterEqual(shop.count("restoreSellList();"), 9)
 
 
 if __name__ == "__main__":
