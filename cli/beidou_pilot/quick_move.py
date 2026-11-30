@@ -98,7 +98,7 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
     deadline = time.monotonic() + 17
     while time.monotonic() < deadline:
         if (queue / "done" / request_id).is_file():
-            return {"status": "idle", "message": "机器人已进入待命。", "request_id": request_id}
+            return {"status": "idle", "message": "机器人已确认停止当前动作。", "request_id": request_id}
         rejected = queue / "rejected" / request_id
         if rejected.is_file():
             reason = rejected.read_text(encoding="utf-8").strip().removeprefix("rejected=")

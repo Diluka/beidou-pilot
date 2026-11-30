@@ -1,6 +1,7 @@
 local defaults = require("defaults")
 local M = {}
-local allowed_modes = {recover = true, idle = true, follow = true, hunt = true, dead = true, travel = true}
+local allowed_modes = {recover = true, idle = true, follow = true, hunt = true, dead = true, travel = true,
+    retreat = true, supply_hold = true}
 
 local function read_values(path)
     local values = {}

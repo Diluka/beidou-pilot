@@ -37,7 +37,9 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 
 `safe_towns` 须包含 bot 的 `safe_map`、允许交易的补给商店地图和装备商店地图。每次维护由客户端原生 `world-map route` 根据当前地图、补给店、装备店和 `hunt_map` 自动生成普通门户路线；不再读取或要求 `allowed_legs`。补给店或回 `hunt_map` 无路线时在移动或交易前停手；不可达的可选装备店会从候选中跳过。船、出租车等脚本交通仍不在自动路线图中。装备商店配置还必须是源码内真机注册的子集；首个注册是射手村武器店 `100000101` 的卡尔 `1011000`，现场核验商品为 `1302007` 和 `1322007`。山姆 `1011001` 的店内 conservative 接近路线未被证明，因此没有注册。运行时商店身份、商品和报价仍重新读取，静态目录只提供保守属性事实。
 
-`python3 tools/bot_supply.py supervise dev/NAME` 持续监听，默认预览；显式 `--apply` 才执行交易和回图，宿主进程必须持续运行。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。监听先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案，并预先确认自动生成的全部往返路线。安全目的地配置缺失、身份不匹配、必要的世界地图路线不存在、失败或超时即停止，不自动重放。
+无人值守补货需要显式运行 `python3 tools/bot_supply.py supervise dev/NAME --apply`。省略 `--apply` 只预览，宿主进程退出后不会继续自动补货。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。编排先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案和往返路线。缺少安全目的地或路线、身份不符、失败或超时均停止，不自动重放。
+
+游戏内 `#补给` 或 Web 快捷补给是另一种触发方式，仅在收到显式请求时处理；GUI 容器随实例启动固定槽编排器，但不会在没有请求时自动监听低水位并购买。同一角色使用其中一种编排方式，不在主动补给请求仍运行时另行启动宿主监听或手动执行 `cycle`。显式命令入口见 [CLI 补给](../docs/CLI.md#机器人补给)。
 
 补给达到安全低水位后，装备购买只在这次既有维护窗口中机会型执行，不额外打断战斗。每个周期最多购买一件，而且必须同时满足：
 
@@ -55,4 +57,6 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 
 ## 实测与剩余边界
 
-已在隔离 dev GUI 核验射手村武器店卡尔的模板/object 身份、实际商品 `1302007`/`1322007` 与报价，以及 generic conservative approach 在卡尔附近完成并确认放键。原生无图形开店/关店、自动 proof 出售、实际购买和 resident 精确实例换装必须在最终提交对应的 GUI 构建上继续验收；源码离线测试不能替代这些结果。山姆所在位置的 conservative 路线返回 `no_path:drop_rejected_unproven`，因此首版不自动访问。飞镖/子弹、空槽自动填装、跨区域特殊交通和未注册商店不在当前自动范围。
+隔离 dev 原版 GUI 已核对过低补给自动撤退、卢娜商店开店与药水/回城卷成交、返回绑定图并进入 `hunt`（[#585](https://github.com/Diluka/beidou-pilot/pull/585)）；按原生世界地图规划射手村跨图交易和回图见 [#572](https://github.com/Diluka/beidou-pilot/pull/572)。这些证据只覆盖各自版本和路线。预算不足而未达到安全低水位时不会恢复狩猎；`resume_requested` 也不等于已回图，应以实际地图和 Bot 模式为准。
+
+自动周期不推断未知 ETC 可卖；须用 `restock --sell-etc` 或 `junk --sell-etc` 显式确认，任务保护名单之外的物品也不能仅凭分类判定可卖。装备出售仍只走独立的严格支配 proof。山姆所在位置没有已核验的 conservative 接近路线，因此未注册。飞镖/子弹、空槽自动填装、跨区域特殊交通和未注册商店不在当前自动范围。
