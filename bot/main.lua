@@ -946,8 +946,10 @@ local function main(context)
         if character.on_ground and character.platform then
             local edge = memory.mover and memory.mover.status == "running" and memory.mover.edges
                 and memory.mover.edges[memory.mover.index or 1]
-            if memory.hunt_last_platform and memory.hunt_last_platform ~= character.platform
-                and not (memory.hunt_action == "patrol" and edge and edge.to == character.platform) then
+            local expected_landing = edge and edge.to == character.platform
+                and (memory.hunt_action == "patrol" or memory.hunt_action == "combat"
+                    and memory.combat and memory.combat.moving == "perch")
+            if memory.hunt_last_platform and memory.hunt_last_platform ~= character.platform and not expected_landing then
                 abort_sweep()
                 if memory.mover and memory.mover.status == "running" then move.stop(memory.mover) end
                 io_module.event(context, "hunt/recover", {reason = "platform_changed",
@@ -968,9 +970,13 @@ local function main(context)
             priority_drop = loot.select(world, {local_only = true, radius = 60,
                 abandoned = memory.loot_abandoned, context = context})
         end
-        local mob = star_jump and star_jump.target or not priority_drop and combat.select(world, {
-            hunt = true, platform_only = local_only, config = bot.config or defaults,
-            graph = memory.graph, context = context}) or nil
+        local mob, perch
+        if star_jump then
+            mob = star_jump.target
+        elseif not priority_drop then
+            mob, perch = combat.select(world, {hunt = true, platform_only = local_only,
+                config = bot.config or defaults, graph = memory.graph, context = context})
+        end
         metric_call("target", mob)
         local drop
         if priority_drop then drop = priority_drop end
@@ -1029,15 +1035,17 @@ local function main(context)
                 context.game.player.skill(nil)
             end
             memory.hunt_action, memory.hunt_drop = action, nil
-            publish(world)
-            return
+            if not perch then
+                publish(world)
+                return
+            end
         end
         memory.hunt_action = action
         local mover = ensure_mover()
         if mover then
             local status, reason
             if action == "combat" then
-                status, reason = combat.step(context, world, mob, mover)
+                status, reason = combat.step(context, world, mob, mover, {perch = perch})
             elseif action == "loot" then
                 memory.hunt_drop = drop
                 status, reason = loot_step(drop, mover)

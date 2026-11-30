@@ -79,6 +79,7 @@ SOURCES = {
         "beidou-ijl15/tests/native_equipment.cpp",
         "beidou-ijl15/ezorsia/NativeMotion.cpp",
         "beidou-ijl15/ezorsia/NativeMotion.h",
+        "beidou-ijl15/ezorsia/NativeMobHp.h",
         "beidou-ijl15/ezorsia/NativeDeath.h",
         "beidou-ijl15/ezorsia/NativeSceneTerrain.cpp",
         "beidou-ijl15/ezorsia/NativeSceneTerrain.h",

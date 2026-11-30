@@ -198,6 +198,15 @@ local function main(context)
             return nil
         end
     end
+    if world.character.on_ground == false and state.combat and state.combat.perch and not state.combat.star_jump then
+        if state.mover.status == "running" then
+            move.step(state.mover, context, world)
+        else
+            combat.step(context, world, nil, state.mover)
+            state.target = nil
+        end
+        return nil
+    end
     if not world.character.platform and not (state.combat and state.combat.star_jump) then
         if state.combat and state.combat.pulse_at then
             context.game.player.skill(nil)
@@ -245,26 +254,22 @@ local function main(context)
     for key, value in pairs(world) do quest_world[key] = value end
     quest_world.mobs = targets
 
+    local previous = state.target
+    local target, perch
     if state.combat and state.combat.star_jump then
-        state.target = state.combat.star_jump.target
-    elseif state.target then
-        local present = false
-        for _, mob in ipairs(targets) do
-            if mob.object_id == state.target.object_id then state.target, present = mob, true; break end
-        end
-        if not present then state.target = nil end
-    end
-    if not state.target then
-        state.target = combat.select(quest_world, {
-            hunt = true, config = config, graph = state.graph, context = context,
+        target = state.combat.star_jump.target
+    else
+        target, perch = combat.select(quest_world, {
+            hunt = true, config = config, graph = state.graph, context = context, threats = world.mobs,
         })
-        if state.target and state.mover.status == "running" then
-            move.stop(state.mover)
-            return nil
-        end
     end
-    if state.target then
-        local status, reason = combat.step(context, quest_world, state.target, state.mover)
+    state.target = target
+    if target and not previous and state.mover.status == "running" then
+        move.stop(state.mover)
+        if not perch then return nil end
+    end
+    if target then
+        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch})
         if status == "done" then
             state.target = nil
             return nil

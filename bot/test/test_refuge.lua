@@ -152,6 +152,25 @@ world.mobs = {}
 missing, reason = refuge.find(ctx, world, graph, {})
 assert(missing == nil and reason == "not_wild", "empty monster observations are not a field refuge request")
 
+local ranked = {
+    model = {stand_height = 40, drop_min = 10, drop_max = 65},
+    platforms = {
+        {index = 1, left = 0, right = 100, segments = {0, 100, 0, 0}},
+        {index = 2, left = 110, right = 200, segments = {110, 200, 20, 20}},
+        {index = 3, left = 230, right = 350, segments = {230, 350, -80, -80}},
+        {index = 4, left = 400, right = 500, segments = {400, 500, 0, 0}},
+    },
+    candidates = {walk = {1, 4, 100, 400, 0}},
+}
+assert(refuge.ranged_risk(ranked, {{x = 900, y = 900}}, {}) == nil,
+    "an unlocated spawn cannot establish safety")
+local spawns = {{x = 40, y = 0}}
+local risk = assert(refuge.ranged_risk(ranked, spawns, {}))
+assert(risk[1] == 3 and risk[2] == 2 and risk[3] == 1 and risk[4] == 2,
+    "cleared spawn, walk/drop reachable, and isolated platforms have different ranks")
+risk = assert(refuge.ranged_risk(ranked, spawns, {{active = true, platform = 1}, {active = false, platform = 3}}))
+assert(risk[1] == nil and risk[3] == 1, "only unoccupied platforms remain candidates")
+
 terrain.plan = original_plan
 local captured = dofile("bot/test/fixtures/map_102000000.lua")
 local real_graph = assert(terrain.build(captured.navigation))

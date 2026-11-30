@@ -29,6 +29,7 @@ local expected = {
     },
     refuge = {
         find = 4,
+        ranged_risk = 3,
     },
     sustain = {
         step = 2,

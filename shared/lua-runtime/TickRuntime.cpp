@@ -1031,11 +1031,7 @@ struct TickRuntime::Impl {
                     SetFact(item, "controlled", monster.controlled);
                     if (monster.templateKnown) item["template_id"] = monster.templateId;
                     if (!monster.name.empty()) item["name"] = monster.name;
-                    if (monster.hpSequence != 0) {
-                        item["hp_percent"] = monster.hpPercent;
-                        item["hp_sequence"] = monster.hpSequence;
-                        item["hp_source"] = "server_mob_hp";
-                    }
+                    monster.AddHpFacts(item);
                     value["monsters"].Add(item);
                 }
             }
