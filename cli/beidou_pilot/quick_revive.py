@@ -6,14 +6,14 @@ import uuid
 
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
-from .quick_mailbox import publish_quick_command, quick_observe
+from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
 
 
 def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
     from .cli import control
 
-    queue = backend.root / "bot" / "queue"
+    queue = bot_mailbox(backend)
     with control(backend, "quick revive"):
         state, character = quick_observe(backend, instance_id, character_id)
         hp = character.get("hp")

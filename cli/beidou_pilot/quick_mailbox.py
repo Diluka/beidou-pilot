@@ -9,6 +9,12 @@ from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, BridgeSnapshot
 
 
+def bot_mailbox(backend: Backend) -> Path:
+    # GUI runtime is per run, while Lua and the native chat bridge share the role's persistent mailbox.
+    root = Path(os.environ["BEIDOU_BOT_ROOT"]) if "BEIDOU_BOT_ROOT" in os.environ else backend.root / "bot"
+    return root / "queue"
+
+
 def quick_observe(backend: Backend, instance_id: str, character_id: int) -> tuple[BridgeSnapshot, JsonObject]:
     state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
     if state["instance_id"] != instance_id:

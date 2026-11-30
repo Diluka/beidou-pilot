@@ -11,8 +11,9 @@ from beidou_pilot.quick_revive import quick_revive
 class QuickReviveTests(unittest.TestCase):
     def test_active_bot_receipt_confirms_without_restarting_bot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            backend = MagicMock(root=Path(directory))
-            queue = backend.root / "bot/queue"
+            role = Path(directory)
+            backend = MagicMock(root=role / "runtime/default/current-run")
+            queue = role / "bot/queue"
             (queue / "done").mkdir(parents=True)
             state = {"scripts": [{"id": "session-1", "status": "running", "modules": [{"name": "lib.idle"}]}]}
 
@@ -21,6 +22,7 @@ class QuickReviveTests(unittest.TestCase):
                 (queue / "done" / request_id).write_text("ok\n", encoding="utf-8")
 
             with (
+                patch.dict("os.environ", {"BEIDOU_BOT_ROOT": str(role / "bot")}),
                 patch("beidou_pilot.cli.control", return_value=nullcontext()),
                 patch("beidou_pilot.quick_revive.quick_observe", return_value=(state, {"id": 22, "hp": 0})),
                 patch("beidou_pilot.quick_revive.publish_quick_command", side_effect=publish),

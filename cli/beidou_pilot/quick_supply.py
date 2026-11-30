@@ -6,14 +6,14 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .quick_mailbox import publish_quick_command, quick_observe
+from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
 def quick_supply(backend: Backend, expected_instance_id: str, expected_character_id: int) -> JsonObject:
     from .cli import control
 
-    queue = backend.root / "bot" / "queue"
+    queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
 
     def check_character() -> None:
