@@ -698,6 +698,62 @@ for _,case in ipairs({{4695,4665,4628,-56},{3345,3315,3277,183}}) do
     assert(step(mover,ctx,world)=="done", "grounded on target despite steering point drift")
 end
 
+-- Exact #488 db2e2b2: a sampled tick can cross the 4px post-launch window while
+-- retaining full run speed. Accept that one modeled tick on both left/right edges.
+do
+    local town=assert(terrain.build(dofile("bot/test/fixtures/map_100000000.lua").navigation))
+    local left_edge=assert(terrain.plan(town,27,29,{speed=125,max_jump_height=77.00625}))[1]
+    assert(left_edge.kind=="jumpup" and left_edge.directional_launch.direction=="left"
+        and math.abs(left_edge.directional_launch.launch_x-3664.6748)<.001)
+    local mirror=assert(terrain.build({model=town.model,terrain_left=-6338,terrain_right=-3458,
+        platforms={
+            {index=1,left=-6338,right=-3638,open_left=true,open_right=true,
+                segments={-6338,-3638,454,454}},
+            {index=2,left=-3638,right=-3458,open_left=true,open_right=true,
+                segments={-3638,-3458,394,394}},
+        },walls={},ropes={},candidates={walk={},step={},
+            jumpup={1,2,-3644,-3628,60},drop={},rope={}}}))
+    local right_edge=assert(terrain.plan(mirror,1,2,{speed=125,max_jump_height=77.00625}))[1]
+    assert(right_edge.kind=="jumpup" and right_edge.directional_launch.direction=="right")
+
+    local function execute_sampled_edge(graph,edge,start_x,landing_x)
+        mover=move.new(graph);begin(edge)
+        ctx.tick.time,ctx.tick.delta=0,.1;direction,action=nil,nil
+        game.character={movement={max_speed=125,max_jump_height=77.00625},
+            physics={velocity={x=0,y=0}}}
+        world.character={x=start_x,y=454,on_ground=true}
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
+        world.character.x=edge.directional_launch.start_x;ctx.tick.time=.1
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_settle")
+        ctx.tick.time=.2
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_runup")
+        game.character.physics.velocity.x=edge.directional_launch.sign*125
+        world.character.x=edge.directional_launch.launch_x-edge.directional_launch.sign*10.5
+        ctx.tick.time,ctx.tick.delta=.3,.1
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_runup"
+            and action==nil)
+        world.character.x=edge.directional_launch.launch_x+edge.directional_launch.sign*5.7
+        ctx.tick.time,ctx.tick.delta=.43,.13
+        assert(step(mover,ctx,world)=="running" and mover.phase=="launch"
+            and action=="jump" and direction==edge.directional_launch.direction
+            and mover.runup_window_after_effective>5.7,
+            "one modeled tick past the nominal window must launch instead of blocking the edge")
+        world.character.x=edge.directional_launch.launch_x+edge.directional_launch.sign*12
+        world.character.y,world.character.on_ground=424,false
+        ctx.tick.time,ctx.tick.delta=.48,.05
+        assert(step(mover,ctx,world)=="running")
+        game.character.physics.velocity.x=0
+        world.character.x,world.character.y,world.character.on_ground=landing_x,394,true
+        ctx.tick.time,ctx.tick.delta=.58,.1
+        assert(step(mover,ctx,world)=="done" and mover.last_failure==nil
+            and direction==nil and action==nil,
+            "the adjacent directional edge must complete without being blocked or routing away")
+    end
+    execute_sampled_edge(town,left_edge,3755,3539)
+    execute_sampled_edge(mirror,right_edge,-3755,-3539)
+    ctx.tick.delta=.03
+end
+
 -- The captured 103020000 bridge is a modeled directional jump, not a widened drop.
 local forest_graph=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
 local forest_path=assert(terrain.plan(forest_graph,3,5,{speed=125,max_jump_height=77.00625,
@@ -1157,11 +1213,11 @@ for _, sign in ipairs({1, -1}) do
 
     assert(prepare(model)=="running"); start_runup()
     game.character.physics.velocity.x=sign*125
-    world.character.x=launch+sign*5; ctx.tick.time=ctx.tick.time+0.1
+    world.character.x=launch+sign*25; ctx.tick.time=ctx.tick.time+0.1
     status,reason=step(mover,ctx,world)
     assert(status=="failed" and reason=="runup_unavailable" and action==nil
         and mover.last_failure.detail=="launch_overshoot" and mover.last_failure.attempts==1,
-        "an overshot modeled window fails once without jumping")
+        "an overshoot beyond one modeled tick fails once without jumping")
 
     -- Runtime movement metadata may be absent because the planner contract already
     -- captured the model; the controller still confirms observed launch velocity.

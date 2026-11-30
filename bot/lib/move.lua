@@ -11,7 +11,7 @@ local function reset_edge_diagnostics(mover)
     mover.runup_lead, mover.runup_wall_x, mover.runup_wall_hit = nil, nil, nil
     mover.runup_sign, mover.runup_direction, mover.runup_launch_x = nil, nil, nil
     mover.runup_left, mover.runup_right = nil, nil
-    mover.runup_window_before, mover.runup_window_after = nil, nil
+    mover.runup_window_before,mover.runup_window_after,mover.runup_window_after_effective=nil,nil,nil
     mover.runup_contract_source, mover.runup_available_distance = nil, nil
     mover.runup_model_speed, mover.runup_model_jump_height = nil, nil
     mover.rope_grab_start_phase, mover.rope_retry_platform = nil, nil
@@ -183,9 +183,18 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         local physics = ctx.game.character and ctx.game.character.physics
         local velocity = physics and physics.velocity and physics.velocity.x
         if type(velocity) == "number" then speed=velocity*mover.runup_sign end
-        mover.runup_observed_speed = speed
-        local relative = (character.x-mover.runup_launch_x)*mover.runup_sign
-        if now-mover.phase_time >= mover.runup_duration or relative > mover.runup_window_after then
+        mover.runup_observed_speed=speed
+        local relative=(character.x-mover.runup_launch_x)*mover.runup_sign
+        local tick_delta=ctx.tick and ctx.tick.delta
+        local interval=math.max(dt,type(tick_delta)=="number" and tick_delta>0 and tick_delta or 0)
+        local sampled_step=math.abs(character.x-mover.runup_x)
+        local modeled_step=edge.directional_launch.model_speed*interval*1.5
+        local window_after=mover.runup_window_after
+        if speed>=mover.runup_min_speed then
+            window_after=window_after+math.min(sampled_step,modeled_step)
+        end
+        mover.runup_window_after_effective=window_after
+        if now-mover.phase_time >= mover.runup_duration or relative > window_after then
             mover.runup_failure_detail = now-mover.phase_time >= mover.runup_duration
                 and "runup_timeout" or "launch_overshoot"
             return nil, "runup_unavailable"
