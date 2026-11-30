@@ -1,7 +1,7 @@
 """单一客户端入口，原生桥承接已验证的游戏动作。"""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import signal
 import sys
-from typing import Iterator, cast
+from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
 from .catalog import Catalog
@@ -25,9 +25,13 @@ from .strategies import (
     override_tick_budget,
     parse_script_execution,
     read_strategy_entry,
+    StrategyMetadata,
     read_strategy_file,
 )
 from . import __version__
+
+if TYPE_CHECKING:
+    from .bridge import BridgeClient
 
 
 WORKBENCH_SCRIPTS = Path("/work/scripts")
@@ -124,12 +128,12 @@ def parser() -> Parser:
         "file",
         type=script_path,
         nargs="?",
-        help="含 main(context) 的 tick Lua 文件或含 main.lua 的包目录；相对路径从 /work/scripts 解析，也接受容器绝对路径",
+        help="tick Lua 文件或目录包；相对路径从 /work/scripts 解析；start 省略路径时启动 bot 包并默认持续执行",
     )
     q.add_argument("--package-root", type=script_path, help="显式指定 require 模块搜索根目录")
     q.add_argument("--budget-ms", help="覆盖脚本的单次 tick 执行预算（正有限十进制毫秒数）")
     duration = q.add_mutually_exclusive_group()
-    duration.add_argument("--seconds", type=float, default=30, help="客户端内脚本时限，默认30秒")
+    duration.add_argument("--seconds", type=float, help="客户端内脚本时限；显式指定脚本时默认30秒")
     duration.add_argument(
         "--continuous", action="store_true", help="明确持续执行；结束等待保留任务，取消须script cancel"
     )
@@ -255,6 +259,100 @@ def control(backend: Backend, name: str) -> Iterator[None]:
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def read_script_package(package: Path) -> tuple[str, StrategyMetadata]:
+    entry = package / "main.lua"
+    if not entry.is_file():
+        raise ClientError(
+            "script_package_entry_missing",
+            "目录脚本包缺少入口 main.lua，未发布执行请求。",
+            {"path": str(package)},
+        )
+    return read_strategy_entry(entry)
+
+
+def launch_script(
+    bridge: "BridgeClient",
+    entry: Path,
+    source: str,
+    options: JsonObject,
+    *,
+    package_root: Path | None,
+    seconds: float | None,
+    wait_for_start: bool,
+    admission_control: AbstractContextManager[None] | None = None,
+) -> JsonObject:
+    from .strategy_scene import scene_context
+
+    scene = scene_context(bridge.snapshot())
+    report = bridge.run_script(
+        None,
+        seconds=seconds,
+        code=compile_strategy(source, options, scene),
+        package_root=str(package_root) if package_root is not None else None,
+        wait_for_start=wait_for_start,
+        admission_control=admission_control,
+    )
+    return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
+
+
+def start_default_bot(
+    backend: Backend,
+    bridge: "BridgeClient",
+    package: Path,
+    source: str,
+    options: JsonObject,
+    *,
+    seconds: float | None = None,
+    automatic: bool = False,
+) -> JsonObject:
+    """启动当前角色的机器人包；调用方持有客户端输入锁直到受理。"""
+    state = bridge.snapshot()
+    package_root = package.resolve()
+    entry = package / "main.lua"
+    scripts = [
+        script
+        for script in state.get("scripts", [])
+        if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
+        # Other helpers, such as travel.lua, share the module root but not the idle loop.
+        and any(module["name"] == "lib.idle" for module in script.get("modules", []))
+    ]
+    for script in scripts:
+        if script["status"] == "running" and script["error"] is None:
+            return {
+                "status": "running",
+                "reused": True,
+                "instance_id": state["instance_id"],
+                "run_id": state["run_id"],
+                "script_id": script["id"],
+                "script_file": str(entry),
+                "script": cast(JsonObject, script),
+            }
+    if automatic:
+        # Fence the submission before publishing: an interrupted admission is not safe to replay.
+        attempt = backend.runtime.run_dir / "bot-autostart.attempt"
+        try:
+            attempt.touch(mode=0o600, exist_ok=False)
+        except FileExistsError as error:
+            raise ClientError(
+                "bot_autostart_already_attempted",
+                "本次客户端运行已尝试自动启动且当前没有可确认的活动机器人；请先检查 script status，不自动重发。",
+            ) from error
+        except OSError as error:
+            raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
+    report = launch_script(
+        bridge,
+        entry,
+        source,
+        options,
+        package_root=package_root,
+        seconds=seconds,
+        wait_for_start=True,
+    )
+    if automatic and report["status"] != "running":
+        raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
+    return report
 
 
 def status(backend: Backend) -> JsonObject:
@@ -448,10 +546,16 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.file is None:
             raise ClientError("usage", "script run/start需要UTF-8 Lua文件或含main.lua的目录脚本包。")
         from .bridge import BridgeClient
-        from .strategy_scene import scene_context
 
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
         consumer_file = args.file
+        source = cast(str, args.strategy_source)
+        if args.budget_ms is not None:
+            source = override_tick_budget(source, args.budget_ms)
+        seconds = None if args.continuous else args.seconds
+        if args.default_bot:
+            with control(backend, "script start"):
+                return start_default_bot(backend, bridge, consumer_file, source, args.strategy_options, seconds=seconds)
         package = args.script_package
         if args.package_root is not None:
             if not args.package_root.is_dir():
@@ -465,27 +569,23 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             package_root = find_script_package_root(cast(Path, consumer_file))
         if package is not None and args.package_root is None:
             package_root = package.resolve()
-        source = cast(str, args.strategy_source)
         if package_root is None and re.search(r"\brequire\s*(?:\(\s*)?['\"]lib[./]", source):
             raise ClientError(
                 "script_package_root_missing",
                 "无法从脚本目录或父级识别包含 lib/ 的包根；请放入带 Lua 模块的 lib/，或显式传入 --package-root。",
                 {"script_file": str(consumer_file)},
             )
-        if args.budget_ms is not None:
-            source = override_tick_budget(source, args.budget_ms)
         entry_file = cast(Path, package) / "main.lua" if package is not None else consumer_file
-        scene = scene_context(bridge.snapshot())
-        code = compile_strategy(source, args.strategy_options, scene)
-        report = bridge.run_script(
-            None,
-            seconds=None if args.continuous else args.seconds,
-            code=code,
-            package_root=str(package_root) if package_root is not None else None,
+        return launch_script(
+            bridge,
+            entry_file,
+            source,
+            args.strategy_options,
+            package_root=package_root,
+            seconds=seconds,
             wait_for_start=args.action == "start",
             admission_control=control(backend, "script " + args.action),
         )
-        return {**report, "script_file": str(entry_file), "policy_entry": "main(context)"}
     if cmd == "notifications":
         from .notifications import read_notifications, respond
 
@@ -513,6 +613,30 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
+        package = script_path("bot")
+        if package.exists():
+            from .bridge import BridgeClient
+
+            try:
+                source, metadata = read_script_package(package)
+                bot = start_default_bot(
+                    backend,
+                    BridgeClient(backend.root, backend.name, backend.instance),
+                    package,
+                    source,
+                    parse_options(metadata, []),
+                    automatic=True,
+                )
+            except ClientError as error:
+                raise ClientError(
+                    "bot_autostart_failed",
+                    "角色已入图但机器人自动启动未确认：" + error.message,
+                    {"client_ready": True, "cause": error.code, "details": error.details},
+                ) from error
+            opened["bot"] = {
+                **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
+                "reused": bot.get("reused", False),
+            }
         return opened
     if cmd == "close":
         raise ClientError("host_lifecycle_required", "请通过宿主工作台入口 close 关闭并确认所属容器退出。")
@@ -817,6 +941,15 @@ def main(argv: list[str] | None = None) -> int:
         args.strategy_options = {}
         args.script_package = None
         if args.command == "script":
+            args.default_bot = args.action == "start" and args.file is None
+            if args.default_bot:
+                if args.package_root is not None:
+                    raise ClientError("usage", "覆盖模块根目录时，请显式选择脚本路径。")
+                args.file = script_path("bot")
+                if args.seconds is None:
+                    args.continuous = True
+            if args.seconds is None:
+                args.seconds = 30
             if args.budget_ms is not None:
                 try:
                     parse_script_execution("-- @tick.budget_ms " + args.budget_ms)
@@ -825,16 +958,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.action not in {"run", "start"} and (args.budget_ms is not None or args.package_root is not None):
                 raise ClientError("usage", "--budget-ms 与 --package-root 仅用于script run/start。")
         if args.command == "script" and args.action in {"run", "start", "describe"} and args.file is not None:
-            if args.file.is_dir():
+            if args.default_bot or args.file.is_dir():
                 args.script_package = args.file
-                entry = args.file / "main.lua"
-                if not entry.is_file():
-                    raise ClientError(
-                        "script_package_entry_missing",
-                        "目录脚本包缺少入口 main.lua，未发布执行请求。",
-                        {"path": str(args.file)},
-                    )
-                args.strategy_source, args.strategy_metadata = read_strategy_entry(entry)
+                args.strategy_source, args.strategy_metadata = read_script_package(args.file)
             else:
                 args.strategy_source, args.strategy_metadata = read_strategy_file(args.file)
             if args.action in {"run", "start"}:

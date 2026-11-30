@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import RemoteConsole from "./remote-console";
 
@@ -36,6 +37,15 @@ type Session = {
   authenticated: boolean;
 };
 
+type LoadedStatus = {
+  value: unknown;
+  bot: BotReadiness;
+};
+
+type SelectedStatus = LoadedStatus & {
+  roleId: string;
+};
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "请求失败。";
 }
@@ -47,15 +57,34 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-async function loadStatus(role: Role): Promise<unknown> {
+async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<LoadedStatus> {
   try {
-    return await jsonRequest(`/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/status`);
+    const response = await fetch(`/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/status`, { cache: "no-store" });
+    const body = (await response.json()) as {
+      bot?: BotReadiness;
+      error?: { message?: string };
+    };
+    if (
+      body.bot &&
+      (body.bot.ready === true || body.bot.ready === false || body.bot.ready === null) &&
+      (body.bot.reason === null || typeof body.bot.reason === "string")
+    ) {
+      return { value: body, bot: body.bot };
+    }
+    return {
+      value: body,
+      bot: {
+        ready: null,
+        reason: response.ok ? "状态响应缺少有效的机器人就绪结果。" : body.error?.message || `状态刷新失败（${response.status}）。`,
+      },
+    };
   } catch (requestError) {
-    return { ok: false, error: message(requestError) };
+    const reason = message(requestError);
+    return { value: { ok: false, error: reason }, bot: { ready: null, reason: `状态刷新失败：${reason}` } };
   }
 }
 
-async function loadLogs(role: Role, source: "container" | "bot"): Promise<string> {
+async function loadLogs(role: Pick<Role, "environment" | "name">, source: "container" | "bot"): Promise<string> {
   const response = await fetch(
     `/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/logs?source=${source}&lines=300`,
     { cache: "no-store" },
@@ -103,7 +132,7 @@ export default function Dashboard() {
   const environmentRef = useRef<Environment>("live");
   const [selectedId, setSelectedId] = useState("");
   const selectedIdRef = useRef("");
-  const [status, setStatus] = useState<unknown>(null);
+  const [status, setStatus] = useState<SelectedStatus | null>(null);
   const [ref, setRef] = useState("main");
   const [commandLine, setCommandLine] = useState("snapshot");
   const [followTarget, setFollowTarget] = useState("");
@@ -113,6 +142,8 @@ export default function Dashboard() {
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
+  const selectedEnvironment = selected?.environment ?? null;
+  const selectedName = selected?.name ?? null;
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
@@ -122,6 +153,11 @@ export default function Dashboard() {
     .sort()
     .join(",");
   const busy = job?.status === "queued" || job?.status === "running";
+  const selectedStatus = status?.roleId === selectedId ? status : null;
+  const botAvailability = selected
+    ? botCommandAvailability(selectedStatus?.bot ?? null)
+    : { enabled: false, message: "选择工作台后查询机器人就绪状态。", warning: false };
+  const botCommandsAvailable = botAvailability.enabled && !busy;
 
   const refreshSession = useCallback(async () => {
     setSession(await jsonRequest<{ ok: true } & Session>("/api/session"));
@@ -146,8 +182,11 @@ export default function Dashboard() {
   }, []);
 
   const refreshStatus = useCallback(async () => {
-    if (selected) setStatus(await loadStatus(selected));
-  }, [selected]);
+    if (!selectedEnvironment || !selectedName || !selectedId) return;
+    const roleId = selectedId;
+    const nextStatus = await loadStatus({ environment: selectedEnvironment, name: selectedName });
+    if (selectedIdRef.current === roleId) setStatus({ roleId, ...nextStatus });
+  }, [selectedEnvironment, selectedId, selectedName]);
 
   const refreshLogs = useCallback(async () => {
     if (!selected) return;
@@ -193,12 +232,28 @@ export default function Dashboard() {
   }, [refreshRoles, session?.authenticated]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selectedEnvironment || !selectedName || !selectedId) return;
+    const roleId = selectedId;
+    const role = { environment: selectedEnvironment, name: selectedName };
     let active = true;
-    void loadStatus(selected).then((nextStatus) => {
-      if (active) setStatus(nextStatus);
-    });
-    void loadLogs(selected, logSource)
+    let timer: number | null = null;
+    const poll = async () => {
+      const nextStatus = await loadStatus(role);
+      if (!active) return;
+      setStatus({ roleId, ...nextStatus });
+      timer = window.setTimeout(() => void poll(), 7_000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [selectedEnvironment, selectedId, selectedName]);
+
+  useEffect(() => {
+    if (!selectedEnvironment || !selectedName || !selectedId) return;
+    let active = true;
+    void loadLogs({ environment: selectedEnvironment, name: selectedName }, logSource)
       .then((nextLogs) => {
         if (active) setLogs(nextLogs);
       })
@@ -208,7 +263,7 @@ export default function Dashboard() {
     return () => {
       active = false;
     };
-  }, [logSource, selected]);
+  }, [logSource, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
     if (!activeJobKey) return;
@@ -264,6 +319,7 @@ export default function Dashboard() {
     setSession({ configured: true, authenticated: false });
     setRoles([]);
     setSelectedId("");
+    setStatus(null);
     setJobs({});
     environmentRef.current = "live";
     setEnvironment("live");
@@ -289,6 +345,7 @@ export default function Dashboard() {
 
   function selectRole(id: string) {
     selectedIdRef.current = id;
+    setStatus(null);
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
     if (role) {
@@ -302,6 +359,7 @@ export default function Dashboard() {
     setEnvironment(next);
     const first = roles.find((item) => item.environment === next);
     selectedIdRef.current = first?.id ?? "";
+    setStatus(null);
     setSelectedId(selectedIdRef.current);
   }
 
@@ -373,7 +431,7 @@ export default function Dashboard() {
             <h1>{selected?.name ?? "请选择工作台"}</h1>
           </div>
           <div className="top-actions">
-            <span className={`pill ${statusText(status) === "running" || statusText(status) === "运行中" ? "online" : ""}`}>{statusText(status)}</span>
+            <span className={`pill ${statusText(selectedStatus?.value) === "running" || statusText(selectedStatus?.value) === "运行中" ? "online" : ""}`}>{statusText(selectedStatus?.value)}</span>
             <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
           </div>
         </header>
@@ -396,7 +454,7 @@ export default function Dashboard() {
             <p className="hint">重建会先准备并核验目标镜像；准备成功后才关闭旧实例。ref 不会写回角色的私密配置。</p>
             <details>
               <summary>原始状态</summary>
-              <pre>{JSON.stringify(status, null, 2)}</pre>
+              <pre>{JSON.stringify(selectedStatus?.value ?? null, null, 2)}</pre>
             </details>
           </section>
 
@@ -404,7 +462,7 @@ export default function Dashboard() {
             <div className="panel-heading"><div><p className="eyebrow">BOT MAILBOX</p><h2>快捷指令</h2></div><span className="panel-index">02</span></div>
             <div className="shortcut-grid">
               {(["status", "hunt", "stay", "stop"] as const).map((kind) => (
-                <button key={kind} disabled={!selected || busy} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
+                <button key={kind} disabled={!selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
                   {kind === "status" ? "状态" : kind === "hunt" ? "打猎" : kind === "stay" ? "原地等待" : "停止"}
                 </button>
               ))}
@@ -412,8 +470,11 @@ export default function Dashboard() {
             <label className="field-label">跟随目标</label>
             <div className="ref-row">
               <input value={followTarget} onChange={(event) => setFollowTarget(event.target.value)} placeholder="角色名" />
-              <button disabled={!followTarget.trim() || !selected || busy} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
+              <button disabled={!followTarget.trim() || !selected || !botCommandsAvailable} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
             </div>
+            <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
+              {botAvailability.message}
+            </p>
             <p className="hint">这里发送机器人文件邮箱指令，不伪装成游戏聊天。#过来等依赖聊天发送者的命令不在此入口中。</p>
           </section>
 

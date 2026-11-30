@@ -64,6 +64,13 @@ test("切换工作台时显示各自的作业与构建日志", () => {
   assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
 });
 
+test("机器人快捷指令只在当前角色确认就绪时开放", () => {
+  assert.match(dashboard, /botCommandAvailability\(selectedStatus\?\.bot \?\? null\)/);
+  assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 7_000\)/);
+  assert.match(dashboard, /disabled=\{!selected \|\| !botCommandsAvailable\}/);
+  assert.match(dashboard, /\{botAvailability\.message\}/);
+});
+
 test("工作台作业最终结果使用明显的成功或失败提示", () => {
   assert.match(dashboard, /title: `\$\{operation\}成功`, icon: "✓"/);
   assert.match(dashboard, /title: `\$\{operation\}失败`, icon: "!"/);

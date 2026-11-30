@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
-import { actionSteps } from "../lib/workbenches.ts";
+import { actionSteps, workbenchStatus } from "../lib/workbenches.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
 const role = parseRole("dev", "probe");
@@ -62,6 +65,43 @@ test("批量工作台摘要拒绝矛盾的状态", () => {
     }),
     /运行标记不一致/,
   );
+});
+
+test("角色详情并行查询工作台状态与 botctl ready", async () => {
+  const temporaryParent = fileURLToPath(new URL("../../tmp/", import.meta.url));
+  mkdirSync(temporaryParent, { recursive: true });
+  const temporaryRoot = mkdtempSync(path.join(temporaryParent, "issue-590-web-"));
+  const originalRoot = process.env.BEIDOU_REPOSITORY_ROOT;
+  try {
+    mkdirSync(path.join(temporaryRoot, "workbenches"));
+    mkdirSync(path.join(temporaryRoot, "tools"));
+    const workbench = path.join(temporaryRoot, "workbenches", "workbench");
+    const botctl = path.join(temporaryRoot, "tools", "botctl");
+    writeFileSync(workbench, "#!/bin/sh\nprintf '%s' '{\"ok\":true,\"data\":{\"status\":\"running\"}}'\n");
+    writeFileSync(
+      botctl,
+      "#!/bin/sh\n[ \"$1\" = ready ] && [ \"$2\" = dev/probe ] || exit 2\nprintf '%s' '{\"ready\":false,\"reason\":\"尚无可确认消费者\"}'\n",
+    );
+    chmodSync(workbench, 0o755);
+    chmodSync(botctl, 0o755);
+    process.env.BEIDOU_REPOSITORY_ROOT = temporaryRoot;
+
+    const result = await workbenchStatus(role);
+
+    assert.equal(result.code, 0);
+    assert.deepEqual(result.bot, { ready: false, reason: "尚无可确认消费者" });
+  } finally {
+    if (originalRoot === undefined) delete process.env.BEIDOU_REPOSITORY_ROOT;
+    else process.env.BEIDOU_REPOSITORY_ROOT = originalRoot;
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("启动只调用工作台 open，不叠加启动机器人脚本", () => {
+  const plan = actionSteps(role, { action: "open", ref: "feature/web" });
+  assert.equal(plan.steps.length, 1);
+  assert.equal(plan.steps[0]?.program, "/srv/beidou-pilot/workbenches/workbench");
+  assert.deepEqual(plan.steps[0]?.arguments, ["dev/probe", "open", "--ref", "feature/web"]);
 });
 
 test("重建使用工作台的一等 rebuild 命令并固定 ref", () => {

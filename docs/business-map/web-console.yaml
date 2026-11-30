@@ -91,7 +91,7 @@ flows:
     scenario: web-console.jobs
     startsAt: select
     steps:
-      - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出。}
+      - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出；确认当前机器人会话与新鲜心跳后才开放邮箱快捷操作。}
       - {id: start, kind: action, name: 发起构建或管理动作, summary: 服务端为所选工作台创建独立作业；同一工作台同时只允许一个作业。}
       - {id: prepare-kind, kind: decision, name: 是否需要准备镜像, summary: 构建、重建以及停止实例的启动需要准备镜像；已运行实例的启动、退出、CLI 与机器人指令直接执行。}
       - {id: proxy, kind: decision, name: 当前请求是否匹配代理, summary: 按请求协议核对 HTTP、HTTPS、ALL 和 NO_PROXY 可选配置。, concept: web-console.build-proxy}
