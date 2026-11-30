@@ -1,32 +1,60 @@
 ARG WINE_BASE=scottyhardy/docker-wine:stable-11.0-20261025
 
-FROM ${WINE_BASE} AS img-parser-build
+# 默认走国内镜像；CI 等海外构建用 --build-arg 换回官方源。
+ARG UBUNTU_ARCHIVE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu/
+ARG UBUNTU_SECURITY_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu/
+ARG WINE_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/wine-builds/ubuntu/
+
+# 替换源只做一次，两个阶段复用这一层；包和下载一律挂在构建缓存里，不进镜像。
+FROM ${WINE_BASE} AS apt-sources
 USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends g++ \
-    && rm -rf /var/lib/apt/lists/*
+ARG UBUNTU_ARCHIVE_MIRROR
+ARG UBUNTU_SECURITY_MIRROR
+ARG WINE_APT_MIRROR
+RUN sed -i "s|http://archive.ubuntu.com/ubuntu/|${UBUNTU_ARCHIVE_MIRROR}|" /etc/apt/sources.list.d/ubuntu.sources \
+    && sed -i "s|http://security.ubuntu.com/ubuntu/|${UBUNTU_SECURITY_MIRROR}|" /etc/apt/sources.list.d/ubuntu.sources \
+    && sed -i "s|https://dl.winehq.org/wine-builds/ubuntu/|${WINE_APT_MIRROR}|" /etc/apt/sources.list \
+    && grep -qF "$UBUNTU_ARCHIVE_MIRROR" /etc/apt/sources.list.d/ubuntu.sources \
+    && grep -qF "$UBUNTU_SECURITY_MIRROR" /etc/apt/sources.list.d/ubuntu.sources \
+    && grep -qF "$WINE_APT_MIRROR" /etc/apt/sources.list
+
+FROM apt-sources AS img-parser-build
+USER root
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++
 WORKDIR /source
 COPY shared/img/ shared/img/
 RUN g++ -std=c++17 -O2 -fPIC -shared shared/img/ImgResources.cpp \
     shared/img/ImgKeys.cpp -o /libbeidou-img.so
 
-FROM ${WINE_BASE}
+FROM apt-sources AS runtime
 USER root
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl iptables iproute2 xdotool x11-utils x11-apps x11vnc xvfb xfwm4 \
     imagemagick fonts-wqy-microhei locales python3 util-linux \
     libgl1 libgl1:i386 libegl1 libegl1:i386 libgl1-mesa-dri libgl1-mesa-dri:i386 mesa-utils \
-    libxtst6 libxtst6:i386 libxv1 libxv1:i386 libglu1-mesa libglu1-mesa:i386 libstdc++6 \
-    && curl --fail --location --retry 3 \
-        https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/virtualgl_3.1.5_amd64.deb \
-        --output /tmp/virtualgl.deb \
-    && curl --fail --location --retry 3 \
-        https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/virtualgl32_3.1.5_amd64.deb \
-        --output /tmp/virtualgl32.deb \
-    && dpkg -i /tmp/virtualgl.deb /tmp/virtualgl32.deb \
-    && rm -rf /var/lib/apt/lists/* /tmp/virtualgl.deb /tmp/virtualgl32.deb \
-    && localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 \
+    libxtst6 libxtst6:i386 libxv1 libxv1:i386 libglu1-mesa libglu1-mesa:i386 libstdc++6
+
+RUN --mount=type=cache,target=/var/cache/beidou/debs \
+    set -eu \
+    && cd /var/cache/beidou/debs \
+    && for deb in virtualgl_3.1.5_amd64.deb virtualgl32_3.1.5_amd64.deb; do \
+        if [ ! -s "$deb" ]; then \
+            curl --fail --location --retry 3 \
+                "https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/$deb" \
+                --output "$deb.part"; \
+            mv -- "$deb.part" "$deb"; \
+        fi; \
+    done \
+    && dpkg -i virtualgl_3.1.5_amd64.deb virtualgl32_3.1.5_amd64.deb
+
+RUN localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 \
     && useradd --uid 1000 --create-home --shell /bin/bash v17client \
     && install -d -o 1000 -g 1000 /work \
     && install -d -m 1777 /tmp/.X11-unix
