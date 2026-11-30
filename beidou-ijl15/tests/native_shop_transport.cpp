@@ -84,9 +84,13 @@ int main() {
                                                                    : "shop_sell_dominator_changed";
             return false;
         }
+        quote = request.direction == Direction::Buy ? 50 : 10;
+        if (ExceedsProceedsLimit(request, quote)) {
+            reason = "shop_sell_proceeds_limit";
+            return false;
+        }
         ++sends;
         reason = "shop_packet_sent";
-        quote = request.direction == Direction::Buy ? 50 : 10;
         return true;
     };
     Tick("dir", "instance", "run", dispatch);
@@ -132,4 +136,14 @@ int main() {
     assert(calls == 4 && sends == 2);
     const auto sameContentResult = files.at("dir\\shop-action-result-" + sameContentId + ".json");
     assert(sameContentResult.find("\"status\":\"sent\"") != std::string::npos);
+
+    const std::string proceedsLimitId = "4123456789abcdef0123456789abcdef";
+    files["dir\\shop-action.txt"] =
+        "3 instance run " + proceedsLimitId + " 7 123 4096 16 32 11100 1 4000000 3 2 19 0 - 0 - 123456789";
+    Tick("dir", "instance", "run", dispatch);
+    assert(calls == 5 && sends == 2);
+    const auto proceedsLimitResult = files.at("dir\\shop-action-result-" + proceedsLimitId + ".json");
+    assert(proceedsLimitResult.find("\"status\":\"rejected\"") != std::string::npos);
+    assert(proceedsLimitResult.find("shop_sell_proceeds_limit") != std::string::npos);
+    assert(proceedsLimitResult.find("\"quote\":10") != std::string::npos);
 }
