@@ -19,16 +19,15 @@ class NativeChatQuestContract(unittest.TestCase):
     def test_source_keeps_utf8_bom_for_msvc(self) -> None:
         self.assertTrue(SOURCE.read_bytes().startswith(b"\xef\xbb\xbf"))
 
-    def test_task_aliases_queue_empty_or_named_selector_and_acknowledge(self) -> None:
+    def test_resolved_quest_action_queues_empty_or_named_selector_and_acknowledges(self) -> None:
         branch = re.search(
-            r'if \(verb == "任务".*?\n    }\n    if \(verb == "技能"',
+            r'if \(action == "quest"\).*?\n    }\n    if \(action == "skills"\)',
             self.source,
             flags=re.DOTALL,
         )
         self.assertIsNotNone(branch)
         text = branch.group(0)
-        self.assertIn('lowered == "task"', text)
-        self.assertIn('lowered == "quest"', text)
+        self.assertIn("ChatShortcuts::Resolve(shortcutConfig, verbUtf8, action)", self.source)
         self.assertIn("selector = GbkToUtf8(argument)", text)
         self.assertIn("WriteQuestRequest(senderUtf8, selector)", text)
         self.assertIn('reply("任务请求已受理")', text)
@@ -71,7 +70,7 @@ class NativeChatQuestContract(unittest.TestCase):
         self.assertIn("pending.parts[pending.next], pending.sender", self.source)
         self.assertIn("++pending.next", self.source)
         self.assertIn("if (!QueueQuestReply(pending)) return", self.source)
-        self.assertRegex(self.source, r"void Tick\(\) \{\n    PollQuestReply\(\);\n    ReportSummonOutcome\(\);")
+        self.assertRegex(self.source, r"void Tick\(\) \{[^}]*\bPollQuestReply\(\);\n    ReportSummonOutcome\(\);")
         self.assertIn("quest-supervisor replies", self.header)
 
     def test_help_advertises_task_usage_without_one_oversized_line(self) -> None:

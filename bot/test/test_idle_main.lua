@@ -413,7 +413,8 @@ player.revive = function()
     return true
 end
 player.status = function() return {slots = {transaction = revive_status}} end
-ctx.game.character.id, ctx.game.character.hp = 7, 0
+-- The native bridge can project character IDs as integral Lua floats (7.0).
+ctx.game.character.id, ctx.game.character.hp = 7.0, 0
 ctx.state.bot.mode = "hunt"
 local function death_tick(at, ...)
     commands = {...}
@@ -478,6 +479,34 @@ death_tick(42, request("existing-revive", "hunt"))
 death_tick(42.1)
 assert(receipt("existing-revive")._reason == "revive_request_in_flight",
     "an existing revive intent is distinct from a dispatch that timed out")
+
+ctx.game.character.hp = 100
+death_tick(43, request("revive-alive", "revive"))
+assert(receipt("revive-alive")._reason == "character_alive")
+ctx.game.character.hp = nil
+death_tick(43.5, request("revive-unknown", "revive"))
+assert(receipt("revive-unknown")._reason == "character_unavailable")
+ctx.game.character.hp = 0
+local wrong = request("revive-wrong", "revive")
+wrong.session_id = "wrong"
+death_tick(44, wrong)
+assert(receipt("revive-wrong")._reason == "session_mismatch")
+local old_supply = request("old-session-supply", "supply")
+old_supply.session_id = "wrong"
+death_tick(44.5, old_supply)
+assert(receipt("old-session-supply")._reason == "session_mismatch" and not ctx.state.revive_pending,
+    "a stale supply command must not start recovery or supply")
+local wrong_character = request("revive-character", "revive")
+wrong_character.character_id = "99"
+death_tick(45, wrong_character)
+assert(receipt("revive-character")._reason == "character_changed")
+local explicitly_bound_revive = request("revive-explicit", "revive")
+explicitly_bound_revive.session_id, explicitly_bound_revive.character_id = ctx.tick.script_id, "7"
+death_tick(46, explicitly_bound_revive, request("revive-duplicate", "revive"))
+assert(receipt("revive-duplicate")._reason == "revive_busy")
+ctx.game.character.hp = 100
+death_tick(47)
+assert(receipt("revive-explicit")._ok and ctx.state.bot.mode ~= "revive")
 
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

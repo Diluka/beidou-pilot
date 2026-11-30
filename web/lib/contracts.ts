@@ -1,3 +1,5 @@
+import { parseCharacterIdentity, type CharacterIdentity } from "./quick-actions.ts";
+
 export type WorkbenchEnvironment = "live" | "dev";
 
 export interface WorkbenchRole {
@@ -19,12 +21,15 @@ export interface WorkbenchSummary extends WorkbenchRole {
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 
 export type ActionRequest =
-  | { action: "open"; ref?: string }
+  | { action: "open"; ref?: string; skipCi?: boolean }
   | { action: "close" }
-  | { action: "build"; ref: string }
-  | { action: "rebuild"; ref: string }
+  | { action: "build"; ref: string; skipCi?: boolean }
+  | { action: "rebuild"; ref: string; skipCi?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
+  | ({ action: "supply" } & CharacterIdentity)
+  | ({ action: "revive" } & CharacterIdentity)
+  | ({ action: "quest"; questId: number } & CharacterIdentity)
   | { action: "click"; x: number; y: number; double: boolean };
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -174,17 +179,18 @@ export function parseActionRequest(value: unknown): ActionRequest {
   const input = object(value);
   if (typeof input.action !== "string") throw new Error("请求缺少 action。");
 
-  if (input.action === "open") {
-    exactKeys(input, ["action", "ref"]);
-    return { action: "open", ...(input.ref === undefined ? {} : { ref: parseSourceRef(input.ref) }) };
+  if (input.action === "open" || input.action === "build" || input.action === "rebuild") {
+    exactKeys(input, ["action", "ref", "skipCi"]);
+    if (input.skipCi !== undefined && typeof input.skipCi !== "boolean") {
+      throw new Error("skipCi 必须是布尔值。");
+    }
+    const options = input.skipCi === true ? { skipCi: true } : {};
+    if (input.action === "open" && input.ref === undefined) return { action: "open", ...options };
+    return { action: input.action, ref: parseSourceRef(input.ref), ...options };
   }
   if (input.action === "close") {
     exactKeys(input, ["action"]);
     return { action: "close" };
-  }
-  if (input.action === "build" || input.action === "rebuild") {
-    exactKeys(input, ["action", "ref"]);
-    return { action: input.action, ref: parseSourceRef(input.ref) };
   }
   if (input.action === "cli") {
     exactKeys(input, ["action", "commandLine"]);
@@ -218,6 +224,19 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
       ttl,
     };
+  }
+  if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
+    const identity = parseCharacterIdentity(input.instanceId, input.characterId);
+    if (input.action === "quest") {
+      exactKeys(input, ["action", "instanceId", "characterId", "questId"]);
+      const questId = input.questId;
+      if (typeof questId !== "number" || !Number.isInteger(questId) || questId <= 0 || questId > 2_147_483_647) {
+        throw new Error("请选择有效任务。");
+      }
+      return { action: "quest", questId, ...identity };
+    }
+    exactKeys(input, ["action", "instanceId", "characterId"]);
+    return { action: input.action, ...identity };
   }
   if (input.action === "click") {
     exactKeys(input, ["action", "x", "y", "double"]);

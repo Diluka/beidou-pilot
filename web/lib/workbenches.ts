@@ -2,12 +2,14 @@ import { parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
+import { parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
 
 export interface ProcessStep {
   program: string;
   arguments: string[];
   display: string;
   timeoutMs: number;
+  quickReceipt?: boolean;
 }
 
 export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
@@ -56,7 +58,7 @@ export async function workbenchStatus(role: WorkbenchRole) {
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
-  return { code: result.code, stderr: result.stderr, payload, bot };
+  return { code: result.code, stderr: result.stderr, payload, bot, quick: quickContext(payload) };
 }
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {
@@ -77,23 +79,31 @@ export async function workbenchPreview(role: WorkbenchRole) {
   return result.stdout;
 }
 
+export async function listQuests(role: WorkbenchRole, identity: CharacterIdentity) {
+  const result = await runText(workbenchProgram(), [role.id, "quick", "quests", "--instance-id", identity.instanceId,
+    "--character-id", String(identity.characterId)], 35_000);
+  const output: unknown = JSON.parse(result.stdout);
+  if (result.code !== 0) throw new Error(quickJobReceipt(output)?.message ?? "当前角色的任务列表读取失败。");
+  if (typeof output !== "object" || output === null || !("data" in output) || !("ok" in output) || output.ok !== true) {
+    throw new Error("任务列表返回格式无效。");
+  }
+  return parseQuestChoices(output.data);
+}
+
 export function actionSteps(role: WorkbenchRole, request: ActionRequest): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
-  if (request.action === "open") {
-    const args = [role.id, "open", ...(request.ref ? ["--ref", request.ref] : [])];
-    return { label: `启动 ${role.id}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 30 * 60_000 }] };
+  if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
+    const args = [role.id, request.action];
+    if (request.ref !== undefined) args.push("--ref", request.ref);
+    if (request.skipCi) args.push("--skip-ci");
+    const label = request.action === "open" ? `启动 ${role.id}` :
+      `${request.action === "build" ? "构建" : "重建"} ${role.id}@${request.ref}`;
+    const timeoutMs = (request.action === "open" ? 30 : 60) * 60_000;
+    return { label, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs }] };
   }
   if (request.action === "close") {
     const args = [role.id, "close"];
     return { label: `退出 ${role.id}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60_000 }] };
-  }
-  if (request.action === "build") {
-    const args = [role.id, "build", "--ref", request.ref];
-    return { label: `构建 ${role.id}@${request.ref}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60 * 60_000 }] };
-  }
-  if (request.action === "rebuild") {
-    const args = [role.id, "rebuild", "--ref", request.ref];
-    return { label: `重建 ${role.id}@${request.ref}`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 60 * 60_000 }] };
   }
   if (request.action === "cli") {
     const args = [role.id, ...request.arguments];
@@ -106,6 +116,14 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
       label: `${role.id} 机器人 ${request.kind}`,
       steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000 }],
     };
+  }
+  if (request.action === "supply" || request.action === "revive" || request.action === "quest") {
+    const task = request.action === "quest" ? [String(request.questId)] : [];
+    const args = [role.id, "quick", request.action, ...task, "--instance-id", request.instanceId,
+      "--character-id", String(request.characterId)];
+    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${request.questId}`;
+    return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: request.action === "revive" ? 35_000 : 65 * 60_000, quickReceipt: true }] };
   }
   const args = [role.id, "click", String(request.x), String(request.y), ...(request.double ? ["--double"] : [])];
   return { label: `${role.id} 画面点击`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15_000 }] };

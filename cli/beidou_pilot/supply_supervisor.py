@@ -75,9 +75,7 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
     else:
         command.extend(("--watch-seconds", "0"))
     try:
-        result = subprocess.run(
-            command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment
-        )
+        result = subprocess.run(command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SupplySupervisorError(
             "补货事务结果未知，已停止且不会重放。", uncertain=True, retain_lease=apply
@@ -94,9 +92,7 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
         raise SupplySupervisorError("补货事务回执无效。", uncertain=apply, retain_lease=apply)
     if result.returncode:
         retain = apply and report.get("retain_lease") is not False
-        raise SupplySupervisorError(
-            str(report.get("error") or "补货事务失败。"), uncertain=retain, retain_lease=retain
-        )
+        raise SupplySupervisorError(str(report.get("error") or "补货事务失败。"), uncertain=retain, retain_lease=retain)
     return cast(JsonObject, report)
 
 
@@ -144,6 +140,9 @@ class SupplySupervisor:
         supply_root: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+        consume_slots: bool = True,
+        progress: Callable[[str], None] | None = None,
+        character_check: Callable[[], None] | None = None,
     ) -> None:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_SUPPLY_ROOT")
@@ -156,18 +155,21 @@ class SupplySupervisor:
         self.cycle_runner = cycle_runner
         self.sleep = sleep
         self.now_ms = now_ms
+        self.progress = progress
+        self.character_check = character_check
         self.active: set[Path] = set()
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path = client_root / "state/maple-input.lock"
         self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
-        self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
-        try:
-            fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            self.lock_file.close()
-            raise SupplySupervisorError("已有补给编排器持有固定槽。", uncertain=True) from error
-        self._recover_completed_lease()
+        if consume_slots:
+            self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
+            try:
+                fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                self.lock_file.close()
+                raise SupplySupervisorError("已有补给编排器持有固定槽。", uncertain=True) from error
+            self._recover_completed_lease()
 
     def _identity(self) -> tuple[str, str]:
         run_id = os.environ.get("RUN_ID", "")
@@ -318,7 +320,9 @@ class SupplySupervisor:
         if (
             not isinstance(scripts, list)
             or any(not isinstance(script, dict) for script in scripts)
-            or any(script.get("status") not in terminal or script.get("control_released") is not True for script in scripts)
+            or any(
+                script.get("status") not in terminal or script.get("control_released") is not True for script in scripts
+            )
         ):
             return False
         if session_id is not None:
@@ -334,6 +338,7 @@ class SupplySupervisor:
 
     def _await_handoff(self, request: SupplyRequest, timeout: float = 3600) -> tuple[str | None, str]:
         deadline = time.monotonic() + timeout
+        reported_recovery: set[str] = set()
         while True:
             self._validate_identity(request)
             rejected = self.bot_root / "queue/rejected" / request.request_id
@@ -343,7 +348,17 @@ class SupplySupervisor:
             retreat = None
             for event in self._events():
                 data = event.get("data")
-                if not isinstance(data, dict) or data.get("request_id") != request.request_id:
+                if not isinstance(data, dict):
+                    continue
+                if self.progress is not None and event.get("type") == "revive" and data.get("id") == request.request_id:
+                    reason = data.get("reason")
+                    if isinstance(reason, str) and reason not in reported_recovery:
+                        if reason == "revive_requested_by_command":
+                            self.progress("角色已死亡，等待按需复活确认后再补给。")
+                        elif reason == "revived":
+                            self.progress("已确认角色复活，继续补给编排。")
+                        reported_recovery.add(reason)
+                if data.get("request_id") != request.request_id:
                     continue
                 if event.get("type") == "supply/command":
                     command = data
@@ -437,24 +452,31 @@ class SupplySupervisor:
                     durable_unlink(self.control_lease_path)
             workflow.__exit__(None, None, None)
 
-    def _process(self, slot: int, processing: Path, request: SupplyRequest) -> None:
+    def _process(self, slot: int | None, processing: Path | None, request: SupplyRequest) -> None:
         self._validate_request(request)
         fence = self._read_fence(request)
         if fence is not None:
             message = fence.get("message")
             if not isinstance(message, str) or not message:
                 message = "已有补给事务记录，未重放。"
-            self._reply(slot, request, message)
+            if slot is not None:
+                self._reply(slot, request, message)
             return
         self._write_fence(request, "processing", "retreat:wait", "补给请求已受理，等待安全撤退。")
         try:
             session_id, message = self._await_handoff(request)
+            if self.character_check is not None:
+                self.character_check()
             if session_id is None:
                 self._write_fence(request, "completed", "already-full", message)
             else:
                 self.preflight_runner(session_id)
                 with self._workflow_control(request, session_id):
                     self._validate_identity(request)
+                    if self.character_check is not None:
+                        self.character_check()
+                    if self.progress is not None:
+                        self.progress("已确认撤退和放键，正在执行补货。")
                     self._write_fence(
                         request,
                         "processing",
@@ -464,8 +486,21 @@ class SupplySupervisor:
                     )
                     report = self.cycle_runner(session_id)
                     self._validate_identity(request)
-                status = str(report.get("status") or "complete")
-                message = "补给完成，已请求恢复打猎。" if status == "resume_requested" else "补给事务已停止：" + status
+                    if self.character_check is not None:
+                        self.character_check()
+                status = str(report.get("status") or "unknown")
+                restock = report.get("restock")
+                after = restock.get("after") if isinstance(restock, dict) else None
+                if status == "resume_requested":
+                    if isinstance(after, dict) and after.get("complete") is False:
+                        status = "partial_resumed"
+                        message = "补给部分完成，已达到安全水位并请求恢复打猎。"
+                    else:
+                        message = "补给完成，已请求恢复打猎。"
+                elif status == "partial_stopped":
+                    message = "补给未达到安全水位，已停止，未恢复打猎。请查看库存和现场。"
+                else:
+                    message = "补给事务已停止：" + status
                 self._write_fence(request, "completed", "cycle:" + status, message, session_id)
         except SupplySupervisorError as error:
             status = "unknown" if error.uncertain else "completed"
@@ -473,7 +508,8 @@ class SupplySupervisor:
             self._write_fence(request, status, "stopped", message)
         fence = self._read_fence(request)
         message = fence.get("message") if fence else None
-        self._reply(slot, request, message if isinstance(message, str) else "补给请求已停止。")
+        if slot is not None:
+            self._reply(slot, request, message if isinstance(message, str) else "补给请求已停止。")
 
     def poll_once(self) -> bool:
         for slot in SLOTS:

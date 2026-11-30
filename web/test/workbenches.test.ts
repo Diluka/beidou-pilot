@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
+import { parseActionRequest, parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
 import { actionSteps, workbenchStatus } from "../lib/workbenches.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
@@ -109,6 +109,23 @@ test("重建使用工作台的一等 rebuild 命令并固定 ref", () => {
   assert.equal(plan.steps.length, 1);
   assert.equal(plan.steps[0]?.program, "/srv/beidou-pilot/workbenches/workbench");
   assert.deepEqual(plan.steps[0]?.arguments, ["dev/probe", "rebuild", "--ref", "feature/web"]);
+});
+
+test("启动、仅构建与重建只在明确选择时传入 --skip-ci", () => {
+  for (const action of ["open", "build", "rebuild"]) {
+    for (const skipCi of [undefined, false, true]) {
+      const plan = actionSteps(role, parseActionRequest({ action, ref: "feature/web", skipCi }));
+      assert.deepEqual(plan.steps[0]?.arguments, [
+        "dev/probe", action, "--ref", "feature/web", ...(skipCi ? ["--skip-ci"] : []),
+      ]);
+    }
+    for (const skipCi of ["true", 1, null]) {
+      assert.throws(() => parseActionRequest({ action, skipCi }), /skipCi 必须是布尔值/);
+    }
+  }
+  assert.throws(() => parseActionRequest({ action: "close", skipCi: true }), /未知字段/);
+  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "open", skipCi: true })).steps[0]?.arguments,
+    ["dev/probe", "open", "--skip-ci"]);
 });
 
 test("CLI 参数以数组传入，不经过 shell", () => {

@@ -1,0 +1,77 @@
+"use client";
+
+import { useId, useState } from "react";
+import { filterQuests, type CharacterIdentity, type QuestChoices } from "@/lib/quick-actions";
+
+type QuestQuery = { state: "idle" | "loading" } | { state: "error"; message: string } | { state: "ready"; choices: QuestChoices };
+
+export default function QuestPicker({ endpoint, identity, disabled, run }: {
+  endpoint: string;
+  identity: CharacterIdentity;
+  disabled: boolean;
+  run: (questId: number) => void;
+}) {
+  const [query, setQuery] = useState<QuestQuery>({ state: "idle" });
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const selectId = useId();
+  const filtered = query.state === "ready" ? filterQuests(query.choices, search) : null;
+  const options = (filtered?.accepted.length ?? 0) + (filtered?.available.length ?? 0);
+  const selection = [...(filtered?.accepted ?? []), ...(filtered?.available ?? [])].find((quest) => String(quest.id) === selectedId);
+
+  async function load() {
+    if (query.state === "loading") return;
+    setQuery({ state: "loading" });
+    setSearch("");
+    setSelectedId("");
+    try {
+      const params = new URLSearchParams({ instanceId: identity.instanceId, characterId: String(identity.characterId) });
+      const response = await fetch(`${endpoint}/quests?${params}`, { cache: "no-store" });
+      const data = await response.json() as { quests?: QuestChoices; error?: { message: string } };
+      if (!response.ok || !data.quests) throw new Error(data.error?.message ?? "任务列表读取失败。");
+      setQuery({ state: "ready", choices: data.quests });
+    } catch (error) {
+      setQuery({ state: "error", message: error instanceof Error ? error.message : "任务列表读取失败。" });
+    }
+  }
+
+  return (
+    <div className="quest-picker">
+      <div className="ref-row">
+        <label className="field-label" htmlFor={selectId}>任务</label>
+        <button onClick={() => void load()} disabled={disabled || query.state === "loading"}>
+          {query.state === "idle" ? "读取任务" : "刷新任务"}
+        </button>
+      </div>
+      {query.state === "loading" && <p className="hint" role="status">正在读取当前角色的任务…</p>}
+      {query.state === "error" && <p className="hint warning" role="alert">{query.message}</p>}
+      {filtered && (
+        <>
+          <input aria-label="搜索任务" value={search} placeholder="按任务名称或 ID 搜索" onChange={(event) => {
+            setSearch(event.target.value);
+            setSelectedId("");
+          }} />
+          <div className="ref-row">
+            <select id={selectId} value={selection ? selectedId : ""} disabled={!options || disabled} onChange={(event) => setSelectedId(event.target.value)}>
+              <option value="">请选择任务</option>
+              {filtered.accepted.length > 0 && <optgroup label="已接">
+                {filtered.accepted.map(({ id, name }) => <option key={id} value={id}>{name}（{id}）</option>)}
+              </optgroup>}
+              {filtered.available.length > 0 && <optgroup label="符合接取条件（静态核验）">
+                {filtered.available.map(({ id, name }) => <option key={id} value={id}>{name}（{id}）</option>)}
+              </optgroup>}
+            </select>
+            <button className="primary" disabled={!selection || disabled} onClick={() => {
+              if (!selection) return;
+              setSelectedId("");
+              run(selection.id);
+            }}>执行任务</button>
+          </div>
+          {!options && <p className="hint" role="status">{search.trim() ? "没有匹配的任务。" : "当前没有可选任务。"}</p>}
+          {filtered.incomplete && <p className="hint warning">原版任务记录不完整，未列出静态可接任务。</p>}
+        </>
+      )}
+      <p className="hint">可接任务只核对客户端可见条件，不是服务端完整清单。</p>
+    </div>
+  );
+}

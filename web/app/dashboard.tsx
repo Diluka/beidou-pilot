@@ -3,6 +3,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
+import type { QuickContext } from "@/lib/quick-actions";
+import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
 
 type Environment = WorkbenchEnvironment;
@@ -27,6 +29,7 @@ type Job = {
   status: "queued" | "running" | "succeeded" | "failed";
   output: string;
   exitCode: number | null;
+  resultMessage?: string;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -40,10 +43,12 @@ type Session = {
 type LoadedStatus = {
   value: unknown;
   bot: BotReadiness;
+  quick: QuickContext | null;
 };
 
 type SelectedStatus = LoadedStatus & {
   roleId: string;
+  containerId: string | null;
 };
 
 function message(error: unknown): string {
@@ -62,6 +67,7 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
     const response = await fetch(`/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/status`, { cache: "no-store" });
     const body = (await response.json()) as {
       bot?: BotReadiness;
+      quick?: QuickContext | null;
       error?: { message?: string };
     };
     if (
@@ -69,10 +75,11 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
       (body.bot.ready === true || body.bot.ready === false || body.bot.ready === null) &&
       (body.bot.reason === null || typeof body.bot.reason === "string")
     ) {
-      return { value: body, bot: body.bot };
+      return { value: body, bot: body.bot, quick: body.quick ?? null };
     }
     return {
       value: body,
+      quick: body.quick ?? null,
       bot: {
         ready: null,
         reason: response.ok ? "状态响应缺少有效的机器人就绪结果。" : body.error?.message || `状态刷新失败（${response.status}）。`,
@@ -80,7 +87,7 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
     };
   } catch (requestError) {
     const reason = message(requestError);
-    return { value: { ok: false, error: reason }, bot: { ready: null, reason: `状态刷新失败：${reason}` } };
+    return { value: { ok: false, error: reason }, quick: null, bot: { ready: null, reason: `状态刷新失败：${reason}` } };
   }
 }
 
@@ -116,7 +123,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重建|启动|退出)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重建|启动|退出|补给|复活|任务)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
@@ -134,6 +141,7 @@ export default function Dashboard() {
   const selectedIdRef = useRef("");
   const [status, setStatus] = useState<SelectedStatus | null>(null);
   const [ref, setRef] = useState("main");
+  const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
   const [followTarget, setFollowTarget] = useState("");
   const [logs, setLogs] = useState("");
@@ -144,6 +152,7 @@ export default function Dashboard() {
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
   const selectedEnvironment = selected?.environment ?? null;
   const selectedName = selected?.name ?? null;
+  const selectedContainerId = selected?.containerId ?? null;
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
@@ -153,7 +162,10 @@ export default function Dashboard() {
     .sort()
     .join(",");
   const busy = job?.status === "queued" || job?.status === "running";
-  const selectedStatus = status?.roleId === selectedId ? status : null;
+  const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
+  const quick = selected?.running ? selectedStatus?.quick ?? null : null;
+  const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
+  const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const botAvailability = selected
     ? botCommandAvailability(selectedStatus?.bot ?? null)
     : { enabled: false, message: "选择工作台后查询机器人就绪状态。", warning: false };
@@ -185,8 +197,8 @@ export default function Dashboard() {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
     const roleId = selectedId;
     const nextStatus = await loadStatus({ environment: selectedEnvironment, name: selectedName });
-    if (selectedIdRef.current === roleId) setStatus({ roleId, ...nextStatus });
-  }, [selectedEnvironment, selectedId, selectedName]);
+    if (selectedIdRef.current === roleId) setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
+  }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   const refreshLogs = useCallback(async () => {
     if (!selected) return;
@@ -240,7 +252,7 @@ export default function Dashboard() {
     const poll = async () => {
       const nextStatus = await loadStatus(role);
       if (!active) return;
-      setStatus({ roleId, ...nextStatus });
+      setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
       timer = window.setTimeout(() => void poll(), 7_000);
     };
     void poll();
@@ -248,7 +260,7 @@ export default function Dashboard() {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [selectedEnvironment, selectedId, selectedName]);
+  }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
@@ -321,6 +333,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setSkipCi(false);
     environmentRef.current = "live";
     setEnvironment("live");
   }
@@ -343,8 +356,14 @@ export default function Dashboard() {
     }
   }
 
+  function submitVersionAction(action: "open" | "build" | "rebuild") {
+    setSkipCi(false);
+    return submitAction({ action, ref, skipCi });
+  }
+
   function selectRole(id: string) {
     selectedIdRef.current = id;
+    setSkipCi(false);
     setStatus(null);
     setSelectedId(id);
     const role = roles.find((item) => item.id === id);
@@ -357,6 +376,7 @@ export default function Dashboard() {
   function loadEnvironment(next: Environment) {
     environmentRef.current = next;
     setEnvironment(next);
+    setSkipCi(false);
     const first = roles.find((item) => item.environment === next);
     selectedIdRef.current = first?.id ?? "";
     setStatus(null);
@@ -441,14 +461,20 @@ export default function Dashboard() {
         <div className="dashboard-grid">
           <section className="panel lifecycle-panel">
             <div className="panel-heading"><div><p className="eyebrow">LIFECYCLE</p><h2>实例与版本</h2></div><span className="panel-index">01</span></div>
-            <label className="field-label">分支、标签或提交</label>
+            <label className="field-label" htmlFor="source-ref">分支、标签或提交</label>
             <div className="ref-row">
-              <input value={ref} onChange={(event) => setRef(event.target.value)} placeholder="main" />
-              <button className="primary" disabled={!selected || busy} onClick={() => void submitAction({ action: "rebuild", ref })}>重新构建</button>
+              <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
+              <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction("rebuild")}>重新构建</button>
             </div>
+            <label className="build-option">
+              <input type="checkbox" checked={skipCi} disabled={!selected || busy}
+                onChange={(event) => setSkipCi(event.target.checked)} aria-describedby="skip-ci-hint" />
+              本次不等待 CI
+            </label>
+            <p className="hint" id="skip-ci-hint">启动、仅构建和重新构建均可选。只使用目标镜像或兼容的本地 Windows 桥工件。</p>
             <div className="action-grid">
-              <button disabled={!selected || busy} onClick={() => void submitAction({ action: "open", ref })}>启动</button>
-              <button disabled={!selected || busy} onClick={() => void submitAction({ action: "build", ref })}>仅构建</button>
+              <button disabled={!selected || busy} onClick={() => void submitVersionAction("open")}>启动</button>
+              <button disabled={!selected || busy} onClick={() => void submitVersionAction("build")}>仅构建</button>
               <button className="danger" disabled={!selected || busy} onClick={() => void submitAction({ action: "close" })}>退出客户端</button>
             </div>
             <p className="hint">重建会先准备并核验目标镜像；准备成功后才关闭旧实例。ref 不会写回角色的私密配置。</p>
@@ -475,7 +501,20 @@ export default function Dashboard() {
             <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
               {botAvailability.message}
             </p>
-            <p className="hint">这里发送机器人文件邮箱指令，不伪装成游戏聊天。#过来等依赖聊天发送者的命令不在此入口中。</p>
+            <div className="shortcut-grid">
+              <button disabled={!characterIdentity || !botCommandsAvailable} onClick={() => {
+                if (characterIdentity) void submitAction({ action: "supply", ...characterIdentity });
+              }}>补给</button>
+              <button disabled={!characterIdentity || busy || quick?.hp !== 0} onClick={() => {
+                if (characterIdentity) void submitAction({ action: "revive", ...characterIdentity });
+              }}>复活</button>
+            </div>
+            <p className="hint">补给沿用当前机器人编排。确认角色死亡后可手动复活，也可在游戏内使用 #复活。</p>
+            {quick && characterIdentity ? (
+              <QuestPicker key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}
+                endpoint={endpoint} identity={characterIdentity} disabled={busy}
+                run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })} />
+            ) : <p className="hint">入图并确认当前角色后可读取任务。</p>}
           </section>
 
           <section className="panel terminal-panel wide">
@@ -490,7 +529,8 @@ export default function Dashboard() {
                 <span className="job-result-icon" aria-hidden="true">{jobPresentation.icon}</span>
                 <div className="job-result-copy">
                   <strong>{jobPresentation.title}</strong>
-                  <span>{job.label}</span>
+                  <span>{job.resultMessage ?? (job.status === "running" && /^(补给|复活|任务)\s/.test(job.label)
+                    ? "已受理 Web 作业，正在等待游戏结果。" : job.label)}</span>
                 </div>
                 {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
               </div>
