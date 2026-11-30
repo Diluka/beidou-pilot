@@ -208,7 +208,7 @@ function M.set_path(mover, edges)
     mover.started, mover.retries, mover.reason, mover.downjump_preheld, mover.last_failure = nil, 0, nil, nil, nil
     reset_edge_diagnostics(mover)
     mover.diagnostic_edges, mover.diagnostic_index = nil, nil
-    mover.on_rope, mover.rope_index = nil, nil
+    mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil
     mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
     return true
 end
@@ -218,7 +218,7 @@ local function stop(mover, preserve_action)
     if not preserve_action then game.player.skill(nil) end
     mover.stop_pending = mover.stop_pending or mover.jump_held or nil
     mover.status, mover.started, mover.jump_held, mover.downjump_preheld = "done", nil, nil, nil
-    mover.on_rope, mover.rope_index = nil, nil
+    mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil
     mover.portal_phase, mover.portal_generation, mover.portal_started = nil, nil, nil
 end
 
@@ -493,7 +493,7 @@ local function step(mover, ctx, world)
             or (type(source_rope) == "number" and type(mover.rope_index) == "number"
                 and source_rope ~= mover.rope_index)) then
             p.move(nil)
-            mover.on_rope, mover.rope_index = nil, nil
+            mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil
             mover.status, mover.reason = "failed", "rope_mismatch"
             return "failed", mover.reason
         end
@@ -514,8 +514,10 @@ local function step(mover, ctx, world)
         if not mover.started then
             if mover.retries == 0 then mover.edge_started, mover.airborne = now, nil end
             mover.started, mover.phase_time = now, now
-            mover.rope_last_y, mover.rope_step_streak = nil, 0
-            mover.leave_preheld, mover.rope_align_wait, mover.rope_align_x, mover.rope_align_time = nil, nil, nil, nil
+            mover.rope_last_y,mover.rope_step_streak=nil,0
+            mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,mover.rope_static_since=
+                nil,nil,0,nil
+            mover.leave_preheld,mover.rope_align_wait,mover.rope_align_x,mover.rope_align_time=nil,nil,nil,nil
             if edge.kind == "rope_grab" then
                 local source = mover.graph.platforms and mover.graph.platforms[edge.from]
                 if source and character.on_ground then
@@ -729,27 +731,63 @@ local function step(mover, ctx, world)
                 end
                 if not p.move(direction) then failure = "unsupported_edge" end
             end
-        elseif not failure and mover.phase == "grab" then
+        elseif not failure and mover.phase=="grab" then
             if mover.rope_grab_steer then
-                local remaining = (edge.destination - character.x) * mover.runup_sign
-                if remaining <= 8 then mover.rope_grab_steer = nil end
+                local remaining=(edge.destination-character.x)*mover.runup_sign
+                if remaining<=8 then mover.rope_grab_steer=nil end
             end
-            if not p.move(mover.rope_grab_steer or "up") then failure = "unsupported_edge" end
-            if not failure and mover.jump_held and now - mover.phase_time >= 0.3 then
+            if not p.move(mover.rope_grab_steer or "up") then failure="unsupported_edge" end
+            if not failure and mover.jump_held and now-mover.phase_time>=0.3 then
                 p.skill(nil)
-                mover.jump_held, mover.release_tick = nil, ctx.tick.index
+                mover.jump_held,mover.release_tick=nil,ctx.tick.index
             end
-            if character.on_ground == false then mover.airborne = true end
-            if not failure and mover.airborne and character.on_ground == true then
-                failure = "rope_grab_failed"
+            if character.on_ground==false then mover.airborne=true end
+            if not failure and mover.airborne and character.on_ground==true then
+                failure="rope_grab_failed"
             end
-            if not failure and character.on_ground == false
-                and climb_step(mover, character, edge.destination, rope_at(mover.graph, edge.rope_index),
-                    ctx.tick and ctx.tick.delta) then
-                if mover.jump_held then p.skill(nil); mover.jump_held = nil end
+            local attached,attachment_node=false,nil
+            if not failure and character.on_ground==false then
+                attached=climb_step(mover,character,edge.destination,rope_at(mover.graph,edge.rope_index),
+                    ctx.tick and ctx.tick.delta)
+                if not attached and math.abs(character.x-edge.destination)<=10 then
+                    local physics=ctx.game.character and ctx.game.character.physics
+                    local velocity=physics and physics.velocity
+                    local velocity_unknown=not velocity
+                        or type(velocity.x)~="number" and type(velocity.y)~="number"
+                    if velocity_unknown then
+                        for _,node in ipairs(mover.graph.rope_nodes or {}) do
+                            if node.rope==edge.rope_index and math.abs(node.y-character.y)<=1 then
+                                attachment_node=node
+                                break
+                            end
+                        end
+                    end
+                    if attachment_node then
+                        if mover.rope_static_node==attachment_node.node and mover.rope_static_y==character.y then
+                            mover.rope_static_streak=(mover.rope_static_streak or 0)+1
+                        else
+                            mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+                                mover.rope_static_since=attachment_node.node,character.y,1,now
+                        end
+                        attached=mover.rope_static_streak>=3
+                            and now-(mover.rope_static_since or now)>=0.15
+                    end
+                end
+                if not attachment_node then
+                    mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+                        mover.rope_static_since=nil,nil,0,nil
+                end
+            end
+            if character.on_ground~=false then
+                mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+                    mover.rope_static_since=nil,nil,0,nil
+            end
+            if attached then
+                if mover.jump_held then p.skill(nil);mover.jump_held=nil end
                 p.move(nil)
-                mover.on_rope, mover.rope_index = true, edge.rope_index
-                mover.phase = "complete"
+                mover.on_rope,mover.rope_index=true,edge.rope_index
+                mover.rope_node=attachment_node and attachment_node.node or nil
+                mover.phase="complete"
             end
         elseif not failure and mover.phase == "climb" then
             local delta=edge.target_y-character.y
@@ -851,8 +889,8 @@ local function step(mover, ctx, world)
                     ctx.tick and ctx.tick.delta) then
                 if mover.jump_held then p.skill(nil); mover.jump_held = nil end
                 p.move(nil)
-                mover.on_rope, mover.rope_index = true, edge.rope_index
-                mover.phase = "complete"
+                mover.on_rope,mover.rope_index,mover.rope_node=true,edge.rope_index,nil
+                mover.phase="complete"
             end
         elseif not failure and mover.phase == "leave" then
             if character.on_ground == true then
@@ -935,14 +973,14 @@ local function step(mover, ctx, world)
                 mover.retries, mover.started, mover.airborne = mover.retries + 1, nil, nil
                 return "running"
             end
-            mover.on_rope, mover.rope_index = nil, nil
+            mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil
             mover.status, mover.reason = "failed", failure
             return "failed", failure
         end
         if mover.phase == "complete" then
             p.move(nil)
             if mover.jump_held then p.skill(nil); mover.jump_held = nil end
-            if edge.kind == "rope_leave" then mover.on_rope, mover.rope_index = nil, nil end
+            if edge.kind == "rope_leave" then mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil end
             mover.index, mover.started, mover.retries, mover.airborne = mover.index + 1, nil, 0, nil
             if mover.index > #mover.edges then mover.status = "done"; return "done" end
         end
