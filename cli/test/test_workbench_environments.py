@@ -150,6 +150,36 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.assertEqual(1, len([call for call in calls if call[0] == "inspect"]), calls)
         self.assertFalse(any(call[0] == "exec" for call in calls), calls)
 
+    def test_status_json_streams_inspect_payload_larger_than_single_argument_limit(self):
+        (self.workbench / "account.json").write_text("{}")
+        self.state["containers"]["large-client"] = {
+            "Id": "large-client",
+            "State": {"Running": True, "Status": "running"},
+            "Config": {
+                "Env": [f"FIXTURE_{index:03d}=" + "x" * 1024 for index in range(140)],
+                "Labels": {
+                    "beidou.workbench": str(self.workbench),
+                    "beidou.client.instance": "default",
+                    "beidou.task": "client-v17-maintained",
+                },
+            },
+            "HostConfig": {"Privileged": False, "NetworkMode": "bridge", "PortBindings": {}},
+        }
+        inspect_payload = json.dumps([self.state["containers"]["large-client"]])
+        self.assertGreater(len(inspect_payload.encode()), 128 * 1024)
+        self.state["calls"] = []
+        self.state_path.write_text(json.dumps(self.state))
+
+        result = self.command("list", "dev", "--status-json")
+
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        summary = json.loads(result.stdout)["data"]["workbenches"][0]
+        self.assertEqual("running", summary["status"])
+        self.assertTrue(summary["running"])
+        calls = self.calls()
+        self.assertEqual(1, len([call for call in calls if call[0] == "ps"]), calls)
+        self.assertEqual(1, len([call for call in calls if call[0] == "inspect"]), calls)
+
     def test_status_json_marks_a_mismatched_client_boundary_as_error(self):
         (self.workbench / "account.json").write_text("{}")
         self.state["containers"]["invalid-client"] = {
