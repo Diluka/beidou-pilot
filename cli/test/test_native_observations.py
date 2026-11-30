@@ -255,6 +255,18 @@ class NativeObservationContract(unittest.TestCase):
         self.assertEqual("world-map", result["command"])
         self.assertEqual("no_route", result["data"]["status"])
 
+    def test_cli_scene_preserves_empty_and_incomplete_lists_independently(self) -> None:
+        report = {"map_id": 100, "monsters": [], "monsters_complete": True, "drops": None, "drops_complete": False}
+        output = io.StringIO()
+        with self.responder(report), redirect_stdout(output):
+            code = main(["--root", str(self.root), "--json", "inspect", "scene"])
+        self.assertEqual(0, code)
+        result = json.loads(output.getvalue())["data"]
+        self.assertEqual([], result["monsters"])
+        self.assertIs(result["monsters_complete"], True)
+        self.assertIsNone(result["drops"])
+        self.assertIs(result["drops_complete"], False)
+
     def test_regular_observation_requests_keep_four_tokens(self) -> None:
         with patch("beidou_pilot.observations.active_session", return_value=self.session):
             observer = NativeObserver(self.root)

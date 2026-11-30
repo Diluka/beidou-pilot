@@ -104,6 +104,9 @@ struct State {
     std::vector<Item> inventory;
     bool dropsKnown = false;
     std::vector<Drop> drops;
+    // Completeness of each local client list, not server map coverage.
+    Fact monstersComplete = Fact::Unknown;
+    Fact dropsComplete = Fact::Unknown;
     bool playersKnown = false;
     std::vector<OtherPlayer> players;
     bool npcsKnown = false;

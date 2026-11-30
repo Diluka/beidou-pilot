@@ -900,6 +900,16 @@ struct TickRuntime::Impl {
             SetFact(value, "revive_requestable", observed.reviveRequestable);
         } else if (name == "scene") {
             if (observed.mapKnown) value["map_id"] = observed.mapId;
+            // An explicit State sample owns both the list and its completeness.
+            // With neither, leave the observation domain's pair intact.
+            if (observed.monstersKnown || observed.monstersComplete != Fact::Unknown) {
+                value["monsters_complete"] = FactValue(observed.monstersComplete);
+                if (!observed.monstersKnown) value["monsters"] = {};
+            }
+            if (observed.dropsKnown || observed.dropsComplete != Fact::Unknown) {
+                value["drops_complete"] = FactValue(observed.dropsComplete);
+                if (!observed.dropsKnown) value["drops"] = {};
+            }
             if (observed.monstersKnown) {
                 value["monsters"] = Value::Array();
                 for (const auto& monster : observed.monsters) {
