@@ -2161,6 +2161,7 @@ do
     move.stop(m)
     assert(axes.x == nil and axes.y == nil and not jump and skill == "attack")
     axes.x = "right"
+    local saved_platform_at = terrain.platform_at
     terrain.platform_at = function() return 1 end
     m = move.new({})
     assert(move.set_path(m, {{kind="portal", shortcut_id="verified", from=1, to=2,
@@ -2185,5 +2186,6 @@ do
     m.jump_held, jump = true, true
     move.stop_preserving_action(m)
     assert(not jump and skill == "attack" and axes.x == nil and axes.y == nil)
+    terrain.platform_at = saved_platform_at
 end
 print("move tests ok")
