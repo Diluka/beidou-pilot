@@ -1135,6 +1135,24 @@ do
     status,reason,event=travel.step(trip,ctx,world)
     assert(status=="running" and event.kind=="plan" and not trip.edge_recovery and held.y==nil,
         "replan only after actual unambiguous contact and retain the interrupted graph edge")
+
+    local stuck={legs=trip.legs,goal=2,graph=graph,mover={index=1,edges={edge}},path=true,generation=1}
+    world.character={x=50,y=20,on_ground=false,on_rope=true}
+    ctx.tick.time,commands=30,{}
+    assert(travel.step(stuck,ctx,world)=="running")
+    ctx.tick.time=30.2; world.character.y=180
+    assert(travel.step(stuck,ctx,world)=="running" and held.y==nil, "a nearby X without matching Y is not the intended rope")
+    ctx.tick.time=32.99; world.character.y=20
+    assert(travel.step(stuck,ctx,world)=="running" and held.y=="down")
+    ctx.tick.time=33
+    status,reason=travel.step(stuck,ctx,world)
+    assert(status=="failed" and reason=="rope_replan_not_grounded" and held.y==nil)
+    local down_count=0
+    for _, cmd in ipairs(commands) do
+        if cmd=="down" then down_count=down_count+1 end
+        assert(cmd~="up" and cmd~="jump", "the confirmed-grab recovery must never press Up or Jump")
+    end
+    assert(down_count==1, "descent must stop at the original deadline")
 end
 
 terrain.portal_stands = original_portal_stands
