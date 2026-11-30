@@ -18,6 +18,7 @@ import time
 from typing import cast
 import uuid
 
+from .bot_package import IMAGE_BOT_ROOT
 from .catalog import Catalog
 from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
@@ -849,9 +850,7 @@ class QuestSupervisor:
                 [
                     "script",
                     "run",
-                    script,
-                    "--package-root",
-                    "/work/scripts/bot",
+                    str(IMAGE_BOT_ROOT / Path(script).relative_to("bot")),
                     "--seconds",
                     str(seconds),
                     "--budget-ms",
@@ -901,9 +900,7 @@ class QuestSupervisor:
                 [
                     "script",
                     "start",
-                    "bot/quest_hunt.lua",
-                    "--package-root",
-                    "/work/scripts/bot",
+                    str(IMAGE_BOT_ROOT / "quest_hunt.lua"),
                     "--continuous",
                     "--budget-ms",
                     "100",

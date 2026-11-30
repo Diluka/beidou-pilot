@@ -101,6 +101,7 @@ class LuaStrategyContract(unittest.TestCase):
         with (
             chdir(self.files.root),
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", self.files.root / "image" / "bot"),
             patch("beidou_pilot.cli.Backend") as backend,
         ):
             for action in ("describe", "run", "start"):
@@ -114,24 +115,31 @@ class LuaStrategyContract(unittest.TestCase):
                     code, output = self.cli("script", action)
                     error = json.loads(output)["error"]
                     if action == "start":
-                        self.assertEqual((2, "script_package_entry_missing"), (code, error["code"]))
-                        self.assertEqual(str(scripts / "bot"), error["details"]["path"])
+                        self.assertEqual((2, "image_bot_package_missing"), (code, error["code"]))
+                        self.assertEqual(str(self.files.root / "image/bot/main.lua"), error["details"]["path"])
                     else:
                         self.assertEqual((2, "usage"), (code, error["code"]))
             backend.assert_not_called()
 
-    def test_start_with_no_path_loads_role_bot_package_and_defaults_to_continuous(self) -> None:
+    def test_default_start_uses_image_and_explicit_start_uses_workbench(self) -> None:
         scripts = self.files.root / "scripts"
-        bot = scripts / "bot"
-        bot.mkdir(parents=True)
-        (scripts / "main.lua").write_text("not the bot entry", encoding="utf-8")
-        (bot / "main.lua").write_text(
-            "-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8"
-        )
-        for arguments, duration in (([], None), (["--seconds", "30"], 30), (["bot"], 30)):
+        local_bot = scripts / "bot"
+        image_bot = self.files.root / "image" / "bot"
+        for root, label in ((local_bot, "local bot"), (image_bot, "image bot")):
+            root.mkdir(parents=True)
+            (root / "main.lua").write_text(
+                f'-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "{label}"\nend\n',
+                encoding="utf-8",
+            )
+        for arguments, duration, bot, label in (
+            ([], None, image_bot, "image bot"),
+            (["--seconds", "30"], 30, image_bot, "image bot"),
+            (["bot"], 30, local_bot, "local bot"),
+        ):
             with (
                 self.subTest(arguments=arguments),
                 patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+                patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
                 patch.object(BridgeClient, "run_script", return_value={"status": "running"}) as launch,
             ):
@@ -139,28 +147,40 @@ class LuaStrategyContract(unittest.TestCase):
                 self.assertEqual(0, code, output)
                 self.assertEqual(str(bot / "main.lua"), json.loads(output)["data"]["script_file"])
                 self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
+                self.assertIn(f'return "{label}"', launch.call_args.kwargs["code"])
+                self.assertEqual(bot == image_bot, 'package.cpath = ""' in launch.call_args.kwargs["code"])
                 self.assertEqual(duration, launch.call_args.kwargs["seconds"])
                 self.assertTrue(launch.call_args.kwargs["wait_for_start"])
 
-    def test_direct_bot_helpers_cannot_bypass_input_contract_check(self) -> None:
+    def test_explicit_old_workbench_bot_still_requires_current_action_slots(self) -> None:
         scripts = self.files.root / "scripts"
         bot = scripts / "bot"
-        bot.mkdir(parents=True)
-        (bot / "lib").mkdir()
-        stale_source = "local function main(context)\nend\n"
-        (bot / "main.lua").write_text(stale_source, encoding="utf-8")
-        (bot / "helper.lua").write_text(stale_source, encoding="utf-8")
+        (bot / "lib").mkdir(parents=True)
+        for name in ("main.lua", "helper.lua"):
+            (bot / name).write_text("local function main(context)\nend\n", encoding="utf-8")
         with (
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
             patch.object(BridgeClient, "run_script") as launch,
         ):
-            for arguments in (
-                ("start",),
-                ("run", "bot/helper.lua"),
-                ("run", "bot/helper.lua", "--package-root", str(scripts)),
-            ):
+            for arguments in (("start", "bot"), ("run", "bot/helper.lua", "--package-root", str(scripts))):
                 code, output = self.cli("script", *arguments)
                 self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
+            launch.assert_not_called()
+
+    def test_explicit_script_cannot_mix_image_entry_and_workbench_module_root(self) -> None:
+        scripts = self.files.root / "scripts"
+        image_bot = self.files.root / "image" / "bot"
+        for package in (scripts, image_bot):
+            package.mkdir(parents=True)
+            (package / "probe.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        with (
+            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+            patch.object(BridgeClient, "run_script") as launch,
+        ):
+            for entry, modules in ((scripts, image_bot), (image_bot, scripts)):
+                code, output = self.cli("script", "run", str(entry / "probe.lua"), "--package-root", str(modules))
+                self.assertEqual((2, "script_package_root_invalid"), (code, json.loads(output)["error"]["code"]))
             launch.assert_not_called()
 
     def test_run_and_start_parse_distinct_dynamic_options_into_main_context(self) -> None:

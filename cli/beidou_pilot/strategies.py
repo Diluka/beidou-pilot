@@ -425,17 +425,30 @@ def _lua_literal(value: JsonValue) -> str:
     )
 
 
-def compile_strategy(source: str, options: JsonObject, scene: JsonObject, extra: JsonObject | None = None) -> str:
+def compile_strategy(
+    source: str,
+    options: JsonObject,
+    scene: JsonObject,
+    extra: JsonObject | None = None,
+    *,
+    isolated_package: bool = False,
+) -> str:
     """把 tick 脚本包装为返回 {main,context} 入口表的源码。"""
     values: JsonObject = {"options": options, "scene": scene}
     if extra:
         values.update(extra)
     context = _lua_literal(values)
     header, body = split_script_header(source)
+    # The native package loader prepends the two patterns for this session's
+    # Wine-translated package root. The bundled Bot must not fall back to cwd/LUA_PATH.
+    package_setup = (
+        'package.path = assert(package.path:match("^[^;]+;[^;]+"))\npackage.cpath = ""\n' if isolated_package else ""
+    )
     return (
         header
         + ("\n" if header and not header.endswith("\n") else "")
         + f"local __beidou_context = {context}\ndo\n"
+        + package_setup
         + body
         + '\nif type(main) ~= "function" then error("strategy_entry_missing") end\n'
         + "return {main=main,context=__beidou_context}\nend\n"
