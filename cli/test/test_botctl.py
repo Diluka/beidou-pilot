@@ -92,7 +92,16 @@ class BotctlTests(unittest.TestCase):
             source = worktree / "bot"
             source.mkdir(parents=True)
             (source / "main.lua").write_text("-- beidou-bot-input-contract: slots-v1\nnew")
-            for entry in ("quest_hunt.lua", "travel.lua", "quest_approach.lua", "movement_probe.lua", "quest_consumable.lua", "safe_spot.lua", "shop_approach.lua", "supply_travel.lua"):
+            for entry in (
+                "quest_hunt.lua",
+                "travel.lua",
+                "quest_approach.lua",
+                "movement_probe.lua",
+                "quest_consumable.lua",
+                "safe_spot.lua",
+                "shop_approach.lua",
+                "supply_travel.lua",
+            ):
                 (source / entry).write_text("-- fixture\n")
             (root / "bot").mkdir()
             (root / "bot/main.lua").write_text("wrong source")
@@ -102,10 +111,19 @@ class BotctlTests(unittest.TestCase):
             (role / "bot").mkdir()
             (role / "bot/state.json").write_text("state")
             stopped = Result(returncode=1, stdout=json.dumps({"ok": False, "error": {"code": "client_not_running"}}))
-            with patch.object(botctl, "ROOT", root), patch.object(botctl, "WORKTREE", worktree), patch.object(botctl.subprocess, "run", return_value=stopped):
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", worktree),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+            ):
                 self.assertEqual(botctl.main(["install", "dev/hero"]), 0)
             self.assertEqual((role / "scripts/bot/main.lua").read_text(), "-- beidou-bot-input-contract: slots-v1\nnew")
-            with patch.object(botctl, "ROOT", root), patch.object(botctl, "WORKTREE", worktree), patch.object(botctl.subprocess, "run", return_value=stopped), patch.object(botctl.shutil, "copy2", side_effect=OSError("copy failed")):
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", worktree),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+                patch.object(botctl.shutil, "copy2", side_effect=OSError("copy failed")),
+            ):
                 self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
             self.assertNotIn("slots-v1", (role / "scripts/bot/main.lua").read_text())
             self.assertEqual((role / "bot/state.json").read_text(), "state")
@@ -122,9 +140,13 @@ class BotctlTests(unittest.TestCase):
             (source / "main.lua").write_text('-- beidou-bot-input-contract: slots-v1\nrequire("lib.missing")\n')
             target = root / "private/workbenches/dev/hero/scripts/bot"
             target.mkdir(parents=True)
-            (target / "main.lua").write_text('-- beidou-bot-input-contract: slots-v1\nold')
+            (target / "main.lua").write_text("-- beidou-bot-input-contract: slots-v1\nold")
             stopped = Result(returncode=1, stdout=json.dumps({"ok": False, "error": {"code": "client_not_running"}}))
-            with patch.object(botctl, "ROOT", root), patch.object(botctl, "WORKTREE", root / "worktree"), patch.object(botctl.subprocess, "run", return_value=stopped):
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", root / "worktree"),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+            ):
                 self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
             self.assertNotIn("slots-v1", (target / "main.lua").read_text())
 
