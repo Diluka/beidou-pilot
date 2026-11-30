@@ -48,4 +48,24 @@ workbenches/workbench server dev cli give "$WORLD" "$CID" mesos "$AMOUNT"
 
 ```bash
 python3 docker/dev-server/test_cli.py
+python3 docker/dev-server/test_character_fixture.py
 ```
+
+## 精确准备测试角色
+
+若测的是转职**之后**的战斗、位移或技能行为，不需要从一级练上去。先按[客户端操作指南](../../.agents/skills/beidou-pilot-client/references/first-login.md#缺少账号或角色)新建独享测试角色，或选一个空闲专用角色；在原版核对名称和当前职业后，关闭该角色客户端。不要停整个开发服，也不要改其他人的角色。
+
+[character-fixture](character-fixture) 从 `dev/ROLE` 的工作台绑定读取账号、CID 和世界。将下面的 `dev/ROLE`、`EXACTNAME` 和 `--expect-job` 替换为实际工作台、游戏角色名和原职业。其余参数示例把新手准备为会双飞斩和快速暗器的 30 级刺客：
+
+```bash
+workbenches/workbench dev/ROLE close
+
+docker/dev-server/character-fixture dev/ROLE --character EXACTNAME --expect-job 0 \
+  --level 30 --dex 25 --job 410 \
+  --skill 4001344:10 --skill 4100000:5 --skill 4101003:1
+```
+
+- **预览是默认方式。** 用只读事务核对离线账号、CID、世界、精确角色名和当前职业，并显示改写前的值。请先确认角色和改动，再把原命令附加 `--apply`；写入后同时输出结果。职业条件不匹配时不写。若错误发生在写入之后且结果不明，先重新观察，不重复运行。
+- 工具只连接本机 Docker socket 上唯一匹配固定 dev Compose 标签、无端口映射且未使用宿主网络的数据库。不会接受其他环境、服务器地址、账号凭据或任意 SQL。写入会和标准工作台的新启动互斥，并在数据库事务内再次核对账号确实已离线；不要在其他客户端同时登录该账号。
+- 可设置级别、职业、STR/DEX/INT/LUK、AP，以及显式技能等级。**改变级别会把经验清零**，不会补发 AP/SP、重算 HP/MP、加默认技能或改任务。技能条目按角色和技能 ID 写入；`--skill ID:LEVEL:MASTER` 可以显式指定技能上限。装备、消耗品和位置优先用开发服 CLI，再在客户端核对。
+- 重新登录目标角色，用 `snapshot` 核对级别、职业、属性和技能；在其 `STATE.md` 留下测试条件和来源。本流程只准备测试夹具，不能作为自然升级、转职、技能前置或任务流程已通过的证据；禁止用于常驻服。
