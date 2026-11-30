@@ -127,7 +127,6 @@ bool InvokeNativeSkill(std::uint32_t skillId, int& result, std::string& error);
 bool DispatchNativeSkillUp(const BeiDouBridge::NativeSkillUp::Request& request,
                            BeiDouBridge::NativeSkillUp::PendingFence& pending, bool resident, const char*& reason);
 bool NativeLogs(const std::string& scriptId, const std::vector<std::string>& lines);
-bool RequestNativeItem(std::uint32_t itemId, BeiDouBridge::NativeItemUse& target, std::string& error);
 const MapleControl::Value& Member(const MapleControl::Value& object, const std::string& name);
 
 // The native UI observation also serves the CLI. Its resource count is not a
@@ -1580,10 +1579,6 @@ bool ApplyOwnedKeys(BeiDouBridge::NativeKeyInput& target, const std::vector<unsi
 // NativeItemUse slot and cancellation/dispatched facts.
 bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiDouBridge::NativeItemUse& target,
                        std::string& error) {
-    if (kind == MapleControl::ActionKind::UseItem && itemId / 10000 != 200) {
-        error = "unsupported: ordinary HP/MP potion required";
-        return false;
-    }
     if (kind == MapleControl::ActionKind::ReturnScroll && itemId != 2030004) {
         error = "unsupported: verified return scroll required";
         return false;
@@ -1599,7 +1594,7 @@ bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiD
     int slot = 0;
     bool quantityUnknown = false;
     for (const auto& item : currentState->inventory) {
-        if (item.inventoryType != 2 || item.itemId != itemId) continue;
+        if (item.inventoryType != 2 || item.slot <= 0 || item.itemId != itemId) continue;
         if (!item.quantityKnown) {
             quantityUnknown = true;
             continue;
