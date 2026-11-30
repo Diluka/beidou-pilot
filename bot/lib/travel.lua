@@ -152,7 +152,7 @@ function M.step(s, context, world)
     local p = context.game.player
     local function fail(reason)
         p.stop()
-        local edge = s.mover and s.mover.last_failure
+        local edge = reason ~= "dialog_open" and s.mover and s.mover.last_failure or nil
         context.game.log("travel failed: " .. reason .. (edge and string.format(
             " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s rope=%s top=%s bottom=%s target_y=%s target_bounds=(%s,%s) leave_x=%s top_exit=%s actual_platform=%s vx=%s vy=%s",
             tostring(edge.kind), tostring(edge.from), tostring(edge.to), tostring(edge.x),
@@ -223,6 +223,10 @@ function M.step(s, context, world)
         end
         return fail("unexpected_map")
     end
+    local dialog_open = context.game.dialog and context.game.dialog.dialog_open == true
+    if dialog_open and not s.portal_wait and not s.rope_portal_armed then
+        return fail("dialog_open")
+    end
     if s.retreat then
         local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
         local observed = context.scene and context.scene.terrain
@@ -284,7 +288,7 @@ function M.step(s, context, world)
     end
     if s.portal_wait then
         if s.generation and s.generation ~= world.scene_generation then return fail("portal_result_unconfirmed") end
-        if now - s.portal_wait >= 0.2 then p.stop() end
+        if dialog_open or now - s.portal_wait >= 0.2 then p.stop() end
         if now - s.portal_wait >= 3 then
             return fail(s.rope_portal and "rope_portal_timeout" or "portal_timeout")
         end
@@ -293,6 +297,7 @@ function M.step(s, context, world)
     if s.rope_portal_armed then
         if not s.path then return fail("rope_portal_result_unconfirmed") end
         if now - s.started > 120 then return fail("rope_portal_timeout") end
+        if dialog_open then p.stop(); return "running" end
     end
     if now - s.started > 120 then return retry("timeout") end
     if s.generation and s.generation ~= world.scene_generation then

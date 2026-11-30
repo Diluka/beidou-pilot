@@ -547,6 +547,11 @@ bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& requ
             reason = "shop_state_changed";
             return false;
         }
+        if (BeiDouBridge::NativeShopAction::ExceedsProceedsLimit(request, quote)) {
+            restoreSellList();
+            reason = "shop_sell_proceeds_limit";
+            return false;
+        }
         return true;
     }
     std::uint32_t tabControl = 0;

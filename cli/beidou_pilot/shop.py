@@ -304,6 +304,7 @@ def sell(
     count: int = 1,
     slot: int | None = None,
     *,
+    max_proceeds: int | None = None,
     subject_fingerprint: str | None = None,
     dominator_slot: int | None = None,
     dominator_fingerprint: str | None = None,
@@ -317,6 +318,7 @@ def sell(
         subject_fingerprint,
         dominator_slot,
         dominator_fingerprint,
+        max_proceeds,
     )
 
 
@@ -484,9 +486,12 @@ def _trade(
     subject_fingerprint: str | None = None,
     dominator_slot: int | None = None,
     dominator_fingerprint: str | None = None,
+    max_proceeds: int | None = None,
 ) -> JsonObject:
     if not 1 <= count <= 1000:
         raise ClientError("invalid_count", "单次交易数量须为 1 至 1000。")
+    if max_proceeds is not None and (type(max_proceeds) is not int or not 1 <= max_proceeds <= 0xFFFFFFFF):
+        raise ClientError("invalid_max_proceeds", "成交总收入上限须为不超过 uint32 的正整数。")
     snapshot = cast(ShopSnapshot, backend.read("shop"))
     window = snapshot["window"]
     if not snapshot["open"] or window is None:
@@ -565,7 +570,7 @@ def _trade(
         item_id,
         target,
         count,
-        raw_price,
+        raw_price if direction == "buy" else max_proceeds or 0,
         subject_fingerprint,
         dominator_slot,
         dominator_fingerprint,

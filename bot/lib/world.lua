@@ -137,6 +137,19 @@ function M.observe(ctx)
     end
 
     local drops = scene and scene.drops
+    world.drops_complete = scene and scene.drops_complete
+    if world.ready == true then
+        local monsters_complete, drops_complete = world.monsters_complete, world.drops_complete
+        if monsters_complete == false or drops_complete == false
+            or (monsters_complete == true and not world.monsters_known)
+            or (drops_complete == true and type(drops) ~= "table") then
+            world.metrics_complete = false
+        elseif monsters_complete == true and drops_complete == true then
+            world.metrics_complete = true
+        end
+        -- List coverage is not a kill ledger or a source for the actor's experience gain.
+        world.metrics_targets_complete, world.metrics_exp_attributable = false, false
+    end
     if type(drops) == "table" then
         world.drops = {}
         for _, drop in ipairs(drops) do

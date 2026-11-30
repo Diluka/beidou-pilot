@@ -200,6 +200,46 @@ assert(state_module.apply(state, {kind = "stop"}) and state.mode == "idle" and s
 assert(not state_module.transition(state, "invalid", "test"))
 assert(state_module.transition(state, "dead", "test") and state.mode == "dead")
 
+local function observe_completeness(ready, monsters_complete, monsters, drops_complete, drops, exp)
+    return world_module.observe({
+        tick = {time = 1},
+        state = {bot_root = root, bot = {target = "Missing"}},
+        game = {
+            world = {ready = ready, map_id = 7, scene_generation = 2},
+            character = {id = 44, exp = exp},
+            scene = {
+                players = {}, players_complete = true,
+                monsters_complete = monsters_complete, monsters = monsters,
+                drops_complete = drops_complete, drops = drops,
+            },
+        },
+    })
+end
+
+local complete_world = observe_completeness(true, true, {}, true, {}, 100)
+assert(complete_world.monsters_complete == true and complete_world.drops_complete == true
+    and complete_world.metrics_complete == true)
+assert(complete_world.owner.present == false and complete_world.metrics_targets_complete == false
+    and complete_world.metrics_exp_attributable == false,
+    "complete native lists do not prove targets or experience attribution")
+local complete_world_after_exp = observe_completeness(true, true, {}, true, {}, 200)
+assert(complete_world_after_exp.metrics_targets_complete == false
+    and complete_world_after_exp.metrics_exp_attributable == false,
+    "experience changes and an absent owner must not infer attribution")
+
+assert(observe_completeness(true, false, {}, true, {}).metrics_complete == false)
+assert(observe_completeness(true, true, {}, false, {}).metrics_complete == false)
+assert(observe_completeness(true, true, nil, true, {}).metrics_complete == false)
+assert(observe_completeness(true, true, {}, true, "not-a-list").metrics_complete == false)
+local unknown_completeness = observe_completeness(true, nil, {}, nil, {})
+assert(unknown_completeness.metrics_complete == nil
+    and unknown_completeness.metrics_targets_complete == false
+    and unknown_completeness.metrics_exp_attributable == false)
+local unready_completeness = observe_completeness(false, false, nil, false, nil)
+assert(unready_completeness.metrics_complete == nil
+    and unready_completeness.metrics_targets_complete == nil
+    and unready_completeness.metrics_exp_attributable == nil)
+
 files[root .. "/config.conf"] = "follow_distance=99\n"
 local world = world_module.observe({
     tick = {time = 1}, state = {bot_root = root, bot = {target = "Other"}},
@@ -270,6 +310,7 @@ main_file:close()
 local rewritten_source, replacements = main_source:gsub("local function main%(context%)", "function __test_main(context)", 1)
 assert(replacements == 1, "main entry signature changed")
 local calls, selected_mob, selected_drop = {}, {}, nil
+local metrics_observations = {}
 local created_mover
 local sustain_handled, movement_result, resident_module = false, "done", nil
 local combat_result, combat_reason, follow_action = "done", nil, nil
@@ -357,6 +398,17 @@ local fake_modules = {
     end},
     ["lib.hunt"] = {step = function() calls[#calls + 1] = "patrol"; return "running" end,
         observe_visit = function() end},
+    ["lib.metrics"] = {
+        new = function() return {} end,
+        observe = function(_, _, sample)
+            metrics_observations[#metrics_observations + 1] = sample
+            return true
+        end,
+        event = function() return true end,
+        flush = function() return true end,
+        target = function() return true end,
+        visit = function() return true end,
+    },
     ["lib.loot"] = {
         select = function() calls[#calls + 1] = "loot_select"; return selected_drop end,
         step = function(_, _, drop)
@@ -406,6 +458,30 @@ assert(table.concat(calls, ",") == "observe,sustain,select,loot_select,loot_step
 calls, sustain_handled = {}, true
 environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,sustain,publish")
+
+metrics_observations = {}
+local metrics_early_context = {
+    tick = {time = 15},
+    state = {
+        bot = {mode = "idle", config = {metrics_enabled = 1}},
+        last_poll = 15, started_at = 1,
+        metrics_visit = {map_id = 7, generation = 1, platform = 1},
+    },
+    game = {player = {
+        move = function(value) assert(value == nil); return true end,
+        skill = function(value) assert(value == nil); return true end,
+        jump = function(value) assert(value == false); return true end,
+        pickup = function(value) assert(value == false); return true end,
+        use_item = function(value) assert(value == nil); return true end,
+        stop = function() return true end,
+    }},
+}
+calls = {}
+environment.__test_main(metrics_early_context)
+assert(table.concat(calls, ",") == "observe,sustain,publish")
+assert(#metrics_observations == 1 and metrics_observations[1].ready == false,
+    "resident early return must invalidate an unprojected metrics window")
+assert(metrics_early_context.state.metrics_visit == nil)
 
 -- equipment 首次接管必须由 main 清理既有动态 mover/follow/hunt 输入，不影响装备自己的 mover。
 calls, resident_module = {}, "equipment"

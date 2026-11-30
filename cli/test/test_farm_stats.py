@@ -65,12 +65,14 @@ class FarmStatsTests(unittest.TestCase):
         self.assertAlmostEqual(group["rates_per_minute"]["exp"], 100 / 60)
         self.assertEqual(group["sample_windows"], 1)
         self.assertIn("incomplete or unknown windows excluded from rates", group["notes"])
-        for changes in ({"kills": 4}, {"dwell_time": 59}, {"complete": None}):
+        self.assertAlmostEqual(group["rates_per_minute"]["kills"], 10 / 60)
+        for changes in ({"kills": 4}, {"kills": None}, {"dwell_time": 59}, {"complete": False}, {"complete": None}):
             group = farm_stats.aggregate({"schema": 1, "records": [row(**changes)]})["groups"][0]
             self.assertTrue(group["insufficient"])
             self.assertIsNone(group["rates_per_minute"]["exp"])
+            self.assertIsNone(group["rates_per_minute"]["kills"])
 
-    def test_platform_observations_are_independent_of_mob_completeness(self):
+    def test_incomplete_platform_preserves_raw_deltas_but_not_exp_rate(self):
         platform = row(mob_template=None, complete=False, platform_complete=True,
                        dwell_time=120, exp_delta_observed=200, arrow_delta_observed=6,
                        hp_potion_delta_observed=2, mp_potion_delta_observed=0,
@@ -78,7 +80,9 @@ class FarmStatsTests(unittest.TestCase):
         mob = row(mob_template=3, platform_complete=True, exp_delta_observed=9999)
         groups = farm_stats.aggregate({"schema": 1, "records": [platform, mob]})["groups"]
         observed = groups[0]["platform_observation"]
-        self.assertEqual(observed["rates_per_minute"]["exp_delta_observed"], 100)
+        self.assertEqual(observed["totals"]["exp_delta_observed"], 200)
+        self.assertIsNone(observed["rates_per_minute"]["exp_delta_observed"])
+        self.assertEqual(observed["rate_coverage"]["exp_delta_observed"], {"sample_windows": 0, "dwell_s": 0})
         self.assertEqual(observed["rates_per_minute"]["arrow_delta_observed"], 3)
         self.assertEqual(observed["rates_per_minute"]["mp_potion_delta_observed"], 0)
         self.assertEqual(observed["sample_windows"], 1)
@@ -149,6 +153,16 @@ class FarmStatsTests(unittest.TestCase):
                 self.assertNotIn("ranking", result)
             else:
                 self.assertIn("exp/minute: 1.666", output.getvalue())
+
+    def test_truncated_snapshot_does_not_emit_partial_rates(self):
+        content = '{"schema":1,"records":[' + json.dumps(row()) + ',{"complete":true'
+        output, error = io.StringIO(), io.StringIO()
+        with patch("pathlib.Path.open", mock_open(read_data=content)), contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
+            with self.assertRaises(SystemExit) as raised:
+                farm_stats.main(["metrics.json", "--json"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertTrue(error.getvalue())
 
     def test_role_resolution_and_traversal(self):
         self.assertEqual(farm_stats.input_path("dev/test-role").parts[-5:],

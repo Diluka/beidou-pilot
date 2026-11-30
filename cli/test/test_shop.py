@@ -195,11 +195,13 @@ class ShopNativeContract(unittest.TestCase):
                 "-5",
                 "--dominator-fingerprint",
                 DOMINATOR_FINGERPRINT,
+                "--max-proceeds",
+                "12345",
             ]
         )
         self.assertEqual(
-            (SUBJECT_FINGERPRINT, -5, DOMINATOR_FINGERPRINT),
-            (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint),
+            (SUBJECT_FINGERPRINT, -5, DOMINATOR_FINGERPRINT, 12345),
+            (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint, args.max_proceeds),
         )
 
     def test_cli_parses_native_shop_open_target(self) -> None:
@@ -602,6 +604,15 @@ class ShopNativeContract(unittest.TestCase):
         native.assert_called_once()
         self.assertTrue(result["completed"] and result["trade_result"])
 
+    def test_sell_rejects_invalid_max_proceeds_before_reading_state(self) -> None:
+        backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)
+        with patch.object(backend, "read") as read:
+            for value in (0, -1, 0x100000000):
+                with self.subTest(value=value), self.assertRaises(shop.ClientError) as raised:
+                    shop.sell(backend, 4000000, 2, 1, max_proceeds=value)
+                self.assertEqual("invalid_max_proceeds", raised.exception.code)
+        read.assert_not_called()
+
     def test_sell_uses_inventory_slot_without_ui_selection(self) -> None:
         backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)
 
@@ -611,11 +622,11 @@ class ShopNativeContract(unittest.TestCase):
             return {**IDENTITY, "quote": 10}
 
         with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
-            result = shop.sell(backend, 4000000, 2, 1)
+            result = shop.sell(backend, 4000000, 2, 1, max_proceeds=20)
         self.assertEqual(1, native.call_count)
         self.assertEqual(1, native.call_args.args[4])
         self.assertEqual(2, native.call_args.args[5])
-        self.assertEqual(0, native.call_args.args[6])
+        self.assertEqual(20, native.call_args.args[6])
         self.assertTrue(result["quote_known_before"])
         self.assertEqual(1, result["quantity_after"])
         self.assertEqual(3, result["slot_quantity_before"])
@@ -655,8 +666,9 @@ class ShopNativeContract(unittest.TestCase):
             backend.character["mesos"] = 1007
             return {**IDENTITY, "quote": 7}
 
-        with patch.object(shop, "_native_trade_request", side_effect=dispatch):
+        with patch.object(shop, "_native_trade_request", side_effect=dispatch) as native:
             result = shop.sell(backend, 3000000, 1, 4)
+        self.assertEqual(0, native.call_args.args[6])
         self.assertEqual(7, result["shop_quote"])
         self.assertTrue(result["quote_known_before"])
         self.assertEqual(7, result["actual_total_price"])

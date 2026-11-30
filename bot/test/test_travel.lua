@@ -940,6 +940,39 @@ status,reason,event=travel.step(retreat_state,ctx,world)
 assert(status=="running" and event.kind=="portal/confirmed" and retreat_state.index==3,
     "only the declared next map advances the saved retreat leg order")
 
+-- A confirmed NPC dialog stops before planning or advancing an existing mover.
+ctx.game.dialog = {dialog_open=true,registered_talk_count=3}
+world.map_id, world.scene_generation = 1, 9
+local dialog_legs = {{map=1,portal="out",x=100,y=0},{map=2,portal="next",x=20,y=0}}
+local dialog_plans, dialog_steps, dialog_events = plans, steps, #captured_events
+for _, dialog_state in ipairs({
+    travel.new(dialog_legs,3),
+    {legs=dialog_legs,goal=3,path=true,mover={last_failure={kind="drop",from=1,to=2}}},
+}) do
+    commands, held.x, held.jump = {}, "right", true
+    status,reason,event = travel.step(dialog_state,ctx,world)
+    assert(status=="failed" and reason=="dialog_open" and event.edge==nil
+        and plans==dialog_plans and steps==dialog_steps and #captured_events==dialog_events
+        and #commands==1 and commands[1]=="stop" and held.x==nil and held.jump==false
+        and dialog_state.blocked==nil,
+        "dialog-open travel must release input without treating UI interruption as a failed edge")
+end
+-- An already issued portal only waits for the result; no more directional input.
+local pending_state = {legs=dialog_legs,goal=3,portal_wait=12,generation=9,index=1,started=0}
+ctx.tick.time, commands, held.y = 12.05, {}, "up"
+status,reason = travel.step(pending_state,ctx,world)
+assert(status=="running" and pending_state.index==1 and pending_state.portal_wait==12
+    and #commands==1 and commands[1]=="stop" and held.y==nil and reason==nil,
+    "dialog immediately releases Up without abandoning portal confirmation")
+world.map_id, world.scene_generation = 2, 10
+status,reason,event = travel.step(pending_state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed" and pending_state.index==2,
+    "observed destination takes precedence over an open dialog")
+status,reason = travel.step(pending_state,ctx,world)
+assert(status=="failed" and reason=="dialog_open" and #commands==3,
+    "a confirmed leg must not start the next leg through a dialog")
+ctx.game.dialog = nil
+
 terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan

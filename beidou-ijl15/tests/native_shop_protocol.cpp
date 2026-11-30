@@ -27,6 +27,15 @@ int main() {
     assert(request.direction == Direction::Sell && request.target == 3 && request.price == 0);
     assert(Payload(request, payload));
     assert((payload == std::vector<unsigned char>{0x3d, 0x00, 0x01, 0x03, 0x00, 0x00, 0x09, 0x3d, 0x00, 0x02, 0x00}));
+    assert(Parse("3 instance run " + id + " 7 123 4096 16 32 11100 1 4000000 3 2 19 0 - 0 - 123456789", request));
+    assert(request.price == 19 && ExceedsProceedsLimit(request, 10));
+    assert(!ExceedsProceedsLimit(request, 9));
+    request.price = UINT32_MAX;
+    request.count = 1000;
+    assert(!ExceedsProceedsLimit(request, UINT32_MAX / 1000));
+    assert(ExceedsProceedsLimit(request, UINT32_MAX / 1000 + 1));
+    assert(Payload(request, payload));
+    assert((payload == std::vector<unsigned char>{0x3d, 0x00, 0x01, 0x03, 0x00, 0x00, 0x09, 0x3d, 0x00, 0xe8, 0x03}));
 
     assert(Parse("3 instance run " + id + " 7 123 4096 16 32 11100 1 1060013 3 1 0 0 " + subject + " -5 " + dominator
                      + " 123456789",

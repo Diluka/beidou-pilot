@@ -144,8 +144,11 @@ def aggregate(document, goal="balance"):
                 raw_observed[field] = sum(raw_values) if raw_values and all(value is not None for value in raw_values) else None
                 values = [row["platform_observations"][field] for row in eligible]
                 observed[field] = sum(values) if values and all(value is not None for value in values) else None
+                # Keep raw platform EXP deltas visible, but require full scene
+                # coverage for the EXP rate as well as contiguous platform time.
                 known = [row for row in eligible if row['platform_observations'][field] is not None
-                         and row['dwell_time'] is not None]
+                         and row['dwell_time'] is not None
+                         and (field != 'exp_delta_observed' or row['complete'] is True)]
                 known_dwell = sum(row['dwell_time'] for row in known)
                 rate_coverage[field] = {'sample_windows': len(known), 'dwell_s': known_dwell}
                 observed_rates[field] = (sum(row['platform_observations'][field] for row in known) * 60 / known_dwell

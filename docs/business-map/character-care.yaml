@@ -111,8 +111,8 @@ nodes:
         description: 复活的前提、一次确认和结果核对。
   - id: character-care.inventory-clean
     kind: scenario
-    name: 人工确认后清理背包
-    summary: 操作者先预览普通杂物或未被自动证明覆盖的装备，再确认出售项并在已打开的商店执行；resident 的严格支配旧装备改由独立自动交易流程处理，未来可用或未知装备仍不进入任何出售计划。
+    name: 按确认范围清理背包
+    summary: 操作者可手工确认杂物和装备槽位，也可授权按物品 ID 清理。按策略出售前，保留任务、收藏和日常补给品，只淘汰被身上同槽装备明确支配的已知实例；补货时在同一商店执行。
     aliases: [清包, junk]
     anchors:
       - kind: file
@@ -356,6 +356,8 @@ flows:
       - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或核心商品现场报价时不再继续移动或购买。}
       - {id: target, kind: action, name: 计算核心与储备目标, summary: HP、MP 和弹药各以四组为核心目标；同店可买通用回城卷时另以10个为储备目标，已有库存分别扣除。}
       - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取核心商品、实时报价、金币、数量上限和消费栏容量；回城卷现场不存在时只跳过储备。}
+      - {id: cleanup, kind: action, name: 在同店清理已授权物品, summary: 优先在完整的可达杂货店交易；下单前按现场核对已授权槽位、出售数量和原生报价上限。未启用则跳过。, concept: character-care.inventory-clean}
+      - {id: cleanup-result, kind: decision, name: 清包是否有未决交易, summary: 核对每笔已提交交易；未启用或已知超限跳过不阻碍补货。}
       - {id: reduce, kind: action, name: 核心同比减量后补储备, summary: 预算、总数量或背包不足时核心类别按同一完成比例缩减；核心成交后才用剩余额度补回城卷，不反向挤占核心补给。}
       - {id: buy, kind: action, name: 分批购买并核对成交, summary: 单批不超过交易上限；逐批核对库存与金币，已确认的核心和回城卷成交都保留回执。, concept: world-interaction.commerce}
       - {id: confirmed, kind: decision, name: 计划批次是否全部确认, summary: 未知批次不重放，已完成批次保留结构化回执。}
@@ -372,7 +374,10 @@ flows:
       - {from: select, to: target, when: 找到可达完整商店}
       - {from: target, to: quote}
       - {from: quote, to: unavailable, when: 现场商品或观察不可核对}
-      - {from: quote, to: reduce, when: 现场条件可核对}
+      - {from: quote, to: cleanup, when: 现场条件可核对}
+      - {from: cleanup, to: cleanup-result}
+      - {from: cleanup-result, to: reduce, when: 清包无未决交易}
+      - {from: cleanup-result, to: hold, when: 出售结果未知，保留现场并不再交易}
       - {from: reduce, to: buy}
       - {from: buy, to: confirmed}
       - {from: confirmed, to: unknown, when: 任一批次结果未知}
@@ -477,18 +482,18 @@ flows:
       - {from: confirmed, to: unknown, when: 超时、身份变化或等级变化矛盾}
   - id: character-care.inventory-clean.flow
     name: 核对并出售指定物品
-    summary: 先预览，按人工确认的物品与槽位执行；未知结果停止。
+    summary: 先预览，按人工确认的槽位或已授权的清理策略执行；未知结果不重放。
     scenario: character-care.inventory-clean
     startsAt: preview
     steps:
-      - {id: preview, kind: action, name: 预览背包候选, summary: 杂物按保护规则筛选，装备属性未知。, concept: character-care.inventory-clean}
-      - {id: choose, kind: decision, name: 是否确认出售项, summary: 操作者人工核对并明确指定物品或装备槽位。}
-      - {id: no-sale, kind: outcome, name: 保留物品, summary: 未确认或受保护的项目不出售。}
-      - {id: shop, kind: decision, name: 商店与槽位是否可核对, summary: 人工开店，执行前核对出售数量上限及当前槽位。}
-      - {id: sell, kind: action, name: 逐件出售并核对回执, summary: 通过商店接口提交指定物品；异常即停止。, concept: character-care.inventory-clean}
-      - {id: confirmed, kind: decision, name: 出售是否全部确认, summary: 核对返回结果并保留回执。}
-      - {id: done, kind: outcome, name: 返回已确认回执, summary: 不自动关店或返回练级地图。}
-      - {id: unknown, kind: outcome, name: 停止并保留现场, summary: 观察失败或成交未知时不重试并报告已确认回执。}
+      - {id: preview, kind: action, name: 预览背包候选, summary: 策略清包结合角色、装备实例和静态资料，保留受保护或无法判定的物品。, concept: character-care.inventory-clean}
+      - {id: choose, kind: decision, name: 是否明确执行并授权物品, summary: 操作者确认物品或槽位；策略模式只处理授权 ID 中满足规则的槽位。}
+      - {id: no-sale, kind: outcome, name: 保留物品, summary: 未确认、未知、等价、更优或受保护的项目不出售。}
+      - {id: shop, kind: decision, name: 商店与槽位是否可核对, summary: 独立清包需要已开普通商店，补货在同一商店处理。}
+      - {id: sell, kind: action, name: 按槽出售并核对回执, summary: 策略模式按整槽和总量计划；原生核对实际报价和剩余额度，并重验出售装备和支配者。, concept: character-care.inventory-clean}
+      - {id: confirmed, kind: decision, name: 出售结果能否确认, summary: 成交需看到槽位腾出和按实价收到金币；已知报价超限的槽位保留。}
+      - {id: done, kind: outcome, name: 返回已确认回执, summary: 独立清包留在商店，补货编排继续采购、关店及回图。}
+      - {id: unknown, kind: outcome, name: 停止并保留现场, summary: 策略交易不明时保留当前商店和待核对记录，停止后续补货与回图。}
     transitions:
       - {from: preview, to: choose}
       - {from: choose, to: no-sale, when: 未确认或受保护}

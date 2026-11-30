@@ -31,7 +31,7 @@ local function record(s, map, platform, mob, platform_observation)
             kills=NULL, kill_time_sum=NULL, kill_time_samples=NULL, exp=NULL, exp_unknown_kills=0,
             hp_potions=NULL, mp_potions=NULL, arrows=NULL, drops_seen=NULL, drops_picked=NULL,
             damage_taken=NULL, deaths=NULL, stuck_events=NULL, dwell_s=0, sample_windows=1,
-            estimated=false, kill_source='target_disappearance_or_inactive', complete=false, completeness_reason='open',
+            estimated=false, kill_source='selected_target_inactive', complete=false, completeness_reason='open',
             entries=NULL, arrival_reason=s.visit and s.visit.reason or NULL,
             collection_policy=s.visit and s.visit.policy or NULL, policy_seed=s.visit and s.visit.seed or NULL,
             visit_start=s.visit and s.visit.started or NULL, visit_end=NULL, exit_reason=NULL,
@@ -63,8 +63,12 @@ local function close_window(s, now, reason)
             r.platform_complete = reason == nil or reason == 'platform_changed'
         end
         r.completeness_reason = reason or (r.complete and 'complete' or 'observation_unverified')
+        if not r.complete or not s.targets_complete or r.kills == NULL then
+            r.kills, r.kill_time_sum, r.kill_time_samples, r.exp, r.exp_unknown_kills = NULL, NULL, NULL, NULL, NULL
+        elseif r.exp_unknown_kills > 0 then
+            r.exp = NULL
+        end
         r.insufficient = r.kills == NULL or r.kills < 5 or r.dwell_s < 60
-        if r.exp_unknown_kills > 0 then r.exp = NULL end
         s.rows[#s.rows + 1] = encode(r)
     end
     s.current = {}
@@ -96,7 +100,7 @@ function M.visit(s, data)
         if not data.exit_reason then reason = 'exit_reason_unknown' end
         close_window(s, s.now, reason)
     end
-    s.previous, s.target, s.complete = nil, nil, false
+    s.previous, s.target, s.complete, s.targets_complete = nil, nil, false, false
     s.window_start = nil
     s.visit = {reason=data.arrival_reason, policy=data.collection_policy, seed=data.policy_seed,
         started=s.now, counted={}}
@@ -144,8 +148,9 @@ function M.observe(s, ctx, world)
     local valid = world.ready == true and world.map_id ~= nil and world.scene_generation ~= nil
         and c.platform ~= nil
     local prev = s.previous
-    local boundary = prev and (not valid or prev.map ~= world.map_id or prev.scene ~= world.scene_generation
-        or prev.platform ~= c.platform or now < prev.time or now - prev.time > 2)
+    local continuous = prev and ctx.tick.overrun ~= true and now >= prev.time and now - prev.time <= 2
+    local boundary = prev and (not valid or not continuous or prev.map ~= world.map_id
+        or prev.scene ~= world.scene_generation or prev.platform ~= c.platform)
     if not s.started then
         io_module.event(ctx, 'metrics/reset', {reason='session_start'})
         s.started = true
@@ -155,8 +160,8 @@ function M.observe(s, ctx, world)
         for _, r in pairs(s.current) do
             r.visit_end, r.exit_reason = prev.time, 'scene_or_observation_changed'
         end
-        local platform_changed = valid and prev.map == world.map_id and prev.scene == world.scene_generation
-            and prev.platform ~= c.platform and now >= prev.time and now - prev.time <= 2
+        local platform_changed = valid and continuous and prev.map == world.map_id
+            and prev.scene == world.scene_generation and prev.platform ~= c.platform
         close_window(s, prev.time, platform_changed and 'platform_changed' or 'scene_or_observation_changed')
         s.window_start = nil
     end
@@ -165,12 +170,15 @@ function M.observe(s, ctx, world)
         s.window_start = nil
         return M.flush(s, now, ctx)
     end
+    local lists_complete = world.metrics_complete == true and type(world.mobs) == 'table' and type(world.drops) == 'table'
+    local targets_complete = world.metrics_targets_complete == true
     if not s.window_start then
         s.window_start, s.scene = now, world.scene_generation
-        s.complete = valid and type(world.mobs) == 'table' and world.metrics_complete == true
+        s.complete, s.targets_complete = lists_complete, targets_complete
     else
-        s.complete = s.complete and valid and type(world.mobs) == 'table' and world.metrics_complete == true
+        s.complete, s.targets_complete = s.complete and lists_complete, s.targets_complete and targets_complete
     end
+    if not s.complete or not s.targets_complete then s.target = nil end
     s.now, s.map, s.platform = now, world.map_id, c.platform
     local platform = record(s, world.map_id, c.platform, nil, true)
     local config = ctx.state and ctx.state.bot and ctx.state.bot.config or {}
@@ -238,7 +246,7 @@ function M.observe(s, ctx, world)
             if prev.exposures[key] then
                 local exposure = record(s, world.map_id, item.platform, item.template_id)
                 exposure.dwell_s = exposure.dwell_s + now - prev.time
-                if s.complete and world.metrics_targets_complete == true and exposure.kills == NULL then exposure.kills = 0 end
+                if s.complete and s.targets_complete and exposure.kills == NULL then exposure.kills = 0 end
             end
         end
         local t = s.target
@@ -246,17 +254,15 @@ function M.observe(s, ctx, world)
         if t and t.map == prev.map and t.scene == prev.scene then
             local found
             for _, mob in ipairs(world.mobs or {}) do if mob.object_id == t.object_id then found = mob; break end end
-            if (found and (found.platform ~= t.platform or found.template_id ~= t.template_id))
-                or (not found and (type(world.mobs) ~= 'table' or world.metrics_complete ~= true)) then
-                s.complete, s.target = false, nil
-            end
-            if s.target and ((not found and world.metrics_complete == true) or (found and (found.active == false or (found.hp_percent and found.hp_percent <= 0)))) then
+            if not found or found.platform ~= t.platform or found.template_id ~= t.template_id then
+                -- A complete native list describes visibility, not why a target left it.
+                s.targets_complete, s.target = false, nil
+            elseif found.active == false or (found.hp_percent and found.hp_percent <= 0) then
                 r.kills, r.estimated = (r.kills == NULL and 0 or r.kills) + 1, true
                 if t.started then
                     r.kill_time_sum = (r.kill_time_sum == NULL and 0 or r.kill_time_sum) + math.max(0, now - t.started)
                     r.kill_time_samples = (r.kill_time_samples == NULL and 0 or r.kill_time_samples) + 1
                 end
-                if not found then s.complete = false end -- disappearance can be lost visibility
                 if world.metrics_exp_attributable == true and type(exp) == 'number'
                     and type(prev.exp) == 'number' and exp > prev.exp and c.level ~= nil and c.level == prev.level then
                     r.exp = (r.exp == NULL and 0 or r.exp) + exp - prev.exp
@@ -283,7 +289,7 @@ function M.observe(s, ctx, world)
     if elapsed and not boundary then
         close_window(s, now, nil)
         s.window_start, s.scene = now, world.scene_generation
-        s.complete = valid and type(world.mobs) == 'table' and world.metrics_complete == true
+        s.complete, s.targets_complete = lists_complete, targets_complete
     end
     return M.flush(s, now, ctx)
 end

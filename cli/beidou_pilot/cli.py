@@ -245,6 +245,7 @@ def parser() -> Parser:
     q.add_argument("item", nargs="?", type=int)
     q.add_argument("--count", type=int, default=1)
     q.add_argument("--slot", type=int)
+    q.add_argument("--max-proceeds", type=int, help="sell 成交总收入上限（正整数，最大 uint32）")
     q.add_argument("--npc-object-id", type=int)
     q.add_argument("--npc-template-id", type=int)
     q.add_argument("--subject-fingerprint")
@@ -934,6 +935,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         sale_guard = (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint)
         npc_target = (args.npc_object_id, args.npc_template_id)
+        if args.action != "sell" and args.max_proceeds is not None:
+            raise ClientError("usage", "成交金额上限只适用于 shop sell。")
         if args.action != "sell" and any(value is not None for value in sale_guard):
             raise ClientError("usage", "装备出售身份门禁只适用于 shop sell。")
         if args.action != "open" and any(value is not None for value in npc_target):
@@ -961,6 +964,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 args.item,
                 args.count,
                 slot=args.slot,
+                max_proceeds=args.max_proceeds,
                 subject_fingerprint=args.subject_fingerprint,
                 dominator_slot=args.dominator_slot,
                 dominator_fingerprint=args.dominator_fingerprint,
