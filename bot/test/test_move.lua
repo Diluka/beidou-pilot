@@ -1993,13 +1993,14 @@ do
     local hop=path[9]
     assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running")
     assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running" and action=="jump")
-    for _,y in ipairs({530,527,524,521}) do
-        status=rope_tick(ctx.tick.time+.03,hop.destination,y,false)
-    end
-    assert(status=="running" and mover.index==10 and mover.on_rope==true)
+    game.character.physics.velocity={}
+    for _=1,7 do status=rope_tick(ctx.tick.time+.03,hop.destination,442,false) end
+    assert(status=="running" and mover.index==10 and mover.on_rope==true
+        and mover.rope_index==4 and mover.rope_node==80,
+        "the static y442 snapshot must prove attachment to rope4 node80")
     local leave4=path[10]
-    assert(rope_tick(ctx.tick.time+.1,leave4.x,521,false)=="running")
-    assert(rope_tick(ctx.tick.time+.1,leave4.x,521,false)=="running" and action=="jump")
+    assert(rope_tick(ctx.tick.time+.1,leave4.x,442,false)=="running")
+    assert(rope_tick(ctx.tick.time+.1,leave4.x,442,false)=="running" and action=="jump")
     assert(rope_tick(ctx.tick.time+.1,3275,540,false)=="running")
     assert(rope_tick(ctx.tick.time+.1,leave4.destination,575,true)=="running"
         and mover.index==11 and mover.on_rope==nil)
@@ -2036,6 +2037,40 @@ do
     status=rope_tick(ctx.tick.time+.2,finish.destination,335,true)
     assert(status=="done" and mover.status=="done" and direction==nil and action==nil,
         "the complete captured P3->P5 path must finish and release inputs")
+
+    mover=move.new(graph);rope_reset({path[9]})
+    mover.on_rope,mover.rope_index,mover.rope_node=true,1,17
+    game.character={movement={max_speed=125},physics={velocity={x=0,y=0}}}
+    world.character={x=3195,y=422,on_ground=false}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="hop")
+    assert(rope_tick(ctx.tick.time+.1,3195,422,false)=="running" and mover.phase=="hop_flight")
+    for _=1,7 do
+        assert(rope_tick(ctx.tick.time+.03,3252,442,false)=="running")
+    end
+    assert(mover.on_rope==true and mover.rope_index==1,
+        "numeric velocity at rope4's node must not prove hop attachment")
+    game.character.physics.velocity={}
+    for _=1,7 do
+        assert(rope_tick(ctx.tick.time+.03,3252,462,false)=="running")
+    end
+    assert(mover.on_rope==true and mover.rope_index==1,
+        "a node from the wrong rope chain must not prove rope4 attachment")
+    for _,x in ipairs({3252,3267,3252,3267,3252,3252}) do
+        assert(rope_tick(ctx.tick.time+.03,x,442,false)=="running")
+    end
+    assert(mover.on_rope==true and mover.rope_index==1 and mover.rope_static_streak==2,
+        "dispersed rope4 node samples must reset instead of accumulating")
+    for _=1,3 do
+        assert(rope_tick(ctx.tick.time+.03,3252,450,false)=="running")
+    end
+    assert(mover.phase=="hop_flight" and mover.rope_index==1,
+        "a velocity-null non-node freeze must not complete rope_hop")
+    ctx.tick.time=mover.edge_started+mover.edge_timeout+.1
+    assert(step(mover,ctx,world)=="running" and mover.retries==1)
+    status,reason=step(mover,ctx,world)
+    assert(status=="failed" and reason=="rope_grab_failed"
+        and direction==nil and action==nil,
+        "an unproven static rope_hop remains bounded and releases inputs")
 
     mover=move.new(graph);rope_reset({path[8]})
     game.character={movement={max_speed=125},physics={x=3195,velocity={x=0,y=0}}}

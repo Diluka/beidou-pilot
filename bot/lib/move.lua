@@ -274,6 +274,37 @@ local function climb_step(mover, character, axis_x, rope, tick_delta)
     return false
 end
 
+local function static_rope_attachment(mover,ctx,character,edge,now)
+    local physics=ctx.game.character and ctx.game.character.physics
+    local velocity=physics and physics.velocity
+    local velocity_unknown=not velocity
+        or type(velocity.x)~="number" and type(velocity.y)~="number"
+    local node
+    if character.on_ground==false and math.abs(character.x-edge.destination)<=10 and velocity_unknown then
+        for _,candidate in ipairs(mover.graph.rope_nodes or {}) do
+            if candidate.rope==edge.rope_index and math.abs(candidate.y-character.y)<=1 then
+                node=candidate
+                break
+            end
+        end
+    end
+    if not node then
+        mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+            mover.rope_static_since=nil,nil,0,nil
+        return nil
+    end
+    if mover.rope_static_node==node.node and mover.rope_static_y==character.y then
+        mover.rope_static_streak=(mover.rope_static_streak or 0)+1
+    else
+        mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+            mover.rope_static_since=node.node,character.y,1,now
+    end
+    if mover.rope_static_streak>=3 and now-(mover.rope_static_since or now)>=0.15 then
+        return node
+    end
+    return nil
+end
+
 local function rope_at(graph, rope_index)
     local ropes = type(graph) == "table" and graph.ropes
     if type(ropes) ~= "table" or type(rope_index) ~= "number" then return nil end
@@ -758,36 +789,11 @@ local function step(mover, ctx, world)
             if not failure and character.on_ground==false then
                 attached=climb_step(mover,character,edge.destination,rope_at(mover.graph,edge.rope_index),
                     ctx.tick and ctx.tick.delta)
-                if not attached and math.abs(character.x-edge.destination)<=10 then
-                    local physics=ctx.game.character and ctx.game.character.physics
-                    local velocity=physics and physics.velocity
-                    local velocity_unknown=not velocity
-                        or type(velocity.x)~="number" and type(velocity.y)~="number"
-                    if velocity_unknown then
-                        for _,node in ipairs(mover.graph.rope_nodes or {}) do
-                            if node.rope==edge.rope_index and math.abs(node.y-character.y)<=1 then
-                                attachment_node=node
-                                break
-                            end
-                        end
-                    end
-                    if attachment_node then
-                        if mover.rope_static_node==attachment_node.node and mover.rope_static_y==character.y then
-                            mover.rope_static_streak=(mover.rope_static_streak or 0)+1
-                        else
-                            mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
-                                mover.rope_static_since=attachment_node.node,character.y,1,now
-                        end
-                        attached=mover.rope_static_streak>=3
-                            and now-(mover.rope_static_since or now)>=0.15
-                    end
-                end
-                if not attachment_node then
-                    mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
-                        mover.rope_static_since=nil,nil,0,nil
-                end
             end
-            if character.on_ground~=false then
+            if not failure and not attached then
+                attachment_node=static_rope_attachment(mover,ctx,character,edge,now)
+                attached=attachment_node~=nil
+            elseif attached or failure then
                 mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
                     mover.rope_static_since=nil,nil,0,nil
             end
@@ -893,12 +899,23 @@ local function step(mover, ctx, world)
             if not failure and mover.airborne and character.on_ground == true then
                 failure = "rope_grab_failed"
             end
-            if not failure and character.on_ground == false
-                and climb_step(mover, character, edge.destination, rope_at(mover.graph, edge.rope_index),
-                    ctx.tick and ctx.tick.delta) then
-                if mover.jump_held then p.skill(nil); mover.jump_held = nil end
+            local attached,attachment_node=false,nil
+            if not failure and character.on_ground==false then
+                attached=climb_step(mover,character,edge.destination,rope_at(mover.graph,edge.rope_index),
+                    ctx.tick and ctx.tick.delta)
+            end
+            if not failure and not attached then
+                attachment_node=static_rope_attachment(mover,ctx,character,edge,now)
+                attached=attachment_node~=nil
+            elseif attached or failure then
+                mover.rope_static_node,mover.rope_static_y,mover.rope_static_streak,
+                    mover.rope_static_since=nil,nil,0,nil
+            end
+            if attached then
+                if mover.jump_held then p.skill(nil);mover.jump_held=nil end
                 p.move(nil)
-                mover.on_rope,mover.rope_index,mover.rope_node=true,edge.rope_index,nil
+                mover.on_rope,mover.rope_index=true,edge.rope_index
+                mover.rope_node=attachment_node and attachment_node.node or nil
                 mover.phase="complete"
             end
         elseif not failure and mover.phase == "leave" then
