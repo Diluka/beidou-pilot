@@ -221,6 +221,13 @@ for _, outcome in ipairs({"arrived", "cancelled", "scene_changed", "no_target"})
     assert(ctx.state.quick_move == nil)
 end
 
+ctx = scenario("move", "路口", 95, 100)
+pending[1].session_id, pending[1].character_id, pending[1].move_kind = "script", "7", "point"
+ctx.tick.script_id, ctx.game.character.id = "script", 7
+ctx.game.dialog = {dialog_open = true}
+tick(ctx)
+assert(results["synthetic-command"] == "dialog_open" and input.moves == 0)
+
 -- A command submitted in the air must not fail merely because there is no
 -- starting foothold yet. No input starts until the character lands.
 ctx = scenario("move", "路口", 95, 100)

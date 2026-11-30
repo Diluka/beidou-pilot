@@ -10,7 +10,7 @@ package.loaded['lib.metrics'] = nil
 local metrics = require('lib.metrics')
 local m = assert(metrics.new('/metrics.json'))
 local ctx = {tick={time=0}, game={character={experience=10}}}
-local w = {ready=true, map_id=1, scene_generation=1, metrics_complete=true,
+local w = {ready=true, map_id=1, scene_generation=1, metrics_complete=true, metrics_targets_complete=true,
     character={platform=2,hp=100,level=10}, mobs={{object_id=9,template_id=100,platform=2,active=true}}, drops={}}
 assert(metrics.observe(m,ctx,w))
 metrics.target(m,w.mobs[1])
@@ -20,25 +20,73 @@ w.mobs[1].active=false; w.metrics_exp_attributable=true
 assert(metrics.observe(m,ctx,w)); w.metrics_exp_attributable=nil
 assert(metrics.event(m,'hp_potion',{map_id=1,platform=2,mob_template=100}))
 assert(metrics.event(m,'drop_picked',{map_id=1,platform=2,mob_template=100,item_id=42}))
-ctx.tick.time=20
-assert(metrics.observe(m,ctx,w))
+for i=3,20 do ctx.tick.time=i; assert(metrics.observe(m,ctx,w)) end
 local text = snapshots[1]
 assert(text:find('"kills":1',1,true) and text:find('"estimated":true',1,true))
 assert(text:find('"exp":5',1,true) and text:find('"dwell_s":1',1,true))
 assert(text:find('"hp_potions":1',1,true) and text:find('"42":1',1,true))
 assert(text:find('"insufficient":true',1,true))
--- A disappearing target is only an estimate and invalidates rate eligibility.
+-- A disappearing target is not a confirmed kill even with full list coverage.
 w.mobs={{object_id=10,template_id=100,platform=2,active=true}}
-metrics.target(m,w.mobs[1]); ctx.tick.time=22; w.mobs={}
-assert(metrics.observe(m,ctx,w)); ctx.tick.time=40; assert(metrics.observe(m,ctx,w))
-text=snapshots[2]
-assert(text:find('"exp_unknown_kills":1',1,true) and text:find('"complete":false',1,true))
--- A scene change is never counted as a kill.
+ctx.tick.time=21; assert(metrics.observe(m,ctx,w)); metrics.target(m,w.mobs[1])
+ctx.tick.time=22; w.mobs={}; assert(metrics.observe(m,ctx,w))
+for i=23,40 do ctx.tick.time=i; assert(metrics.observe(m,ctx,w)) end
+text=table.concat(m.rows, ',', 3)
+assert(text:find('"exp":null',1,true) and text:find('"kills":null',1,true)
+    and not text:find('"kills":1',1,true) and text:find('"complete":true',1,true))
+-- A scene change closes the previous window as incomplete, without counting a kill.
 w.mobs={{object_id=11,template_id=100,platform=2,active=true}}
-metrics.target(m,w.mobs[1]); ctx.tick.time=42; w.scene_generation=2; w.mobs={}
-assert(metrics.observe(m,ctx,w)); ctx.tick.time=60; assert(metrics.observe(m,ctx,w))
-text=snapshots[3]
-assert(text:find('"scene_or_observation_changed"',1,true))
+ctx.tick.time=41; assert(metrics.observe(m,ctx,w)); metrics.target(m,w.mobs[1])
+ctx.tick.time=42; w.scene_generation=2; w.mobs={}; assert(metrics.observe(m,ctx,w))
+text=table.concat(m.rows, ',', #m.rows-1)
+assert(text:find('"scene_or_observation_changed"',1,true) and text:find('"complete":false',1,true)
+    and not text:find('"kills":1',1,true))
+-- Positive candidate counts do not survive a missing part of the observation window.
+for _, case in ipairs({
+    {field='metrics_complete', value=false, complete=false, kills='null'},
+    {field='metrics_complete', complete=false, kills='null'},
+    {field='drops', complete=false, kills='null'},
+    {field='metrics_targets_complete', value=false, complete=true, kills='null'},
+    {field='metrics_targets_complete', complete=true, kills='null'},
+    {field='metrics_exp_attributable', complete=true, kills='1', no_attribution=true},
+}) do
+    local samples = assert(metrics.new('/completeness.json'))
+    local mob = {object_id=70,template_id=700,platform=4,active=true}
+    local observation = {ready=true,map_id=7,scene_generation=3,metrics_complete=true,
+        metrics_targets_complete=true,metrics_exp_attributable=not case.no_attribution,
+        character={platform=4,hp=100,level=10},mobs={mob},drops={}}
+    ctx.tick.time=0; ctx.game.character.experience=10
+    assert(metrics.observe(samples,ctx,observation)); metrics.target(samples,mob)
+    local original = observation[case.field]
+    for i=1,20 do
+        ctx.tick.time=i
+        if i==1 then mob.active=false; ctx.game.character.experience=15 end
+        if not case.no_attribution then
+            if i==10 then observation[case.field]=case.value end
+            if i==11 then observation[case.field]=original end
+        end
+        assert(metrics.observe(samples,ctx,observation))
+    end
+    local found = false
+    for _, row in ipairs(samples.rows) do
+        if row:find('"mob_template":700',1,true) then
+            assert(row:find('"complete":'..tostring(case.complete),1,true), case.field)
+            assert(row:find('"kills":'..case.kills,1,true) and row:find('"exp":null',1,true), case.field)
+            found = true
+        end
+    end
+    assert(found, case.field..' target row missing')
+end
+
+-- The runtime can skip an over-budget tick even when the wall-time gap is short.
+local overrun = assert(metrics.new('/overrun.json'))
+ctx.tick.time=0; assert(metrics.observe(overrun,ctx,w))
+ctx.tick.time=1; assert(metrics.observe(overrun,ctx,w))
+ctx.tick.time=2; ctx.tick.overrun=true; assert(metrics.observe(overrun,ctx,w)); ctx.tick.overrun=nil
+text=table.concat(overrun.rows, ',')
+assert(text:find('"scene_or_observation_changed"',1,true) and text:find('"window_end":1',1,true)
+    and text:find('"complete":false',1,true) and overrun.window_start==2 and overrun.complete==true)
+
 -- Passive exposure includes time with no selected combat target, including zero kills.
 local n = assert(metrics.new('/other.json'))
 local q = {ready=true,map_id=7,scene_generation=3,metrics_complete=true,metrics_targets_complete=true,
