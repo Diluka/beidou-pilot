@@ -182,7 +182,7 @@ flows:
       - {from: exclude, to: replan}
   - id: companion-bot.travel.flow
     name: 选择可达出口并确认跨图
-    summary: 优先尝试原定出口；在触发前确认图内无可执行路径时，才考虑能接回剩余行程的本图普通出口。
+    summary: 普通门以当前路线下一地图核对目标；明珠港东门仅在门户身份与上下层原生几何唯一匹配时规划到已核实的下层站位，未知即停止；触发前确认图内无可执行路径时才考虑替代出口。
     scenario: companion-bot.travel
     startsAt: handoff
     steps:

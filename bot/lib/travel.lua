@@ -213,9 +213,9 @@ function M.step(s, context, world)
         s.suspended_at = nil
     end
     s.started = s.started or now
+    local next_index = leg.next_index or s.index + 1
+    local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
     if world.map_id ~= leg.map then
-        local next_index = leg.next_index or s.index + 1
-        local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
         if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
@@ -235,7 +235,6 @@ function M.step(s, context, world)
         return fail("dialog_open")
     end
     if s.retreat then
-        local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
         local observed = context.scene and context.scene.terrain
         if not observed or observed.status ~= "available" or type(observed.portals) ~= "table" then
             return fail("retreat_portal_unavailable")
@@ -583,13 +582,13 @@ function M.step(s, context, world)
             return "running"
         end
     end
-    local portal_stands = terrain.portal_stands(s.graph, leg.x, leg.y)
+    local stands = terrain.portal_stands(s.graph, leg.x, leg.y)
     if not platform then
         local display_platform, display_match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
         platform = display_platform
         local actor = context.game.character
         local physics = actor and actor.physics
-        if actor and #portal_stands > 0 and not s.retreat and not s.rope_portal and not s.rope_start
+        if actor and #stands > 0 and not s.retreat and not s.rope_portal and not s.rope_start
             and c.on_ground == true and c.on_rope ~= true
             and actor.on_ground == true and physics and physics.on_ground == true
             and type(actor.x) == "number" and type(actor.y) == "number"
@@ -621,8 +620,34 @@ function M.step(s, context, world)
         end
     end
     local target, stand_x, other_platforms
+    local lith_east_stand = world.map_id == 104000000 and leg.portal == "east00"
+        and leg.x == 5247 and leg.y == 584 and expected == 104000100
+    if lith_east_stand then
+        local doors, door_count = context.scene.terrain.portals, 0
+        local door
+        for _, candidate in ipairs(doors or {}) do
+            if candidate.name == leg.portal then door, door_count = candidate, door_count + 1 end
+        end
+        if door_count ~= 1 or door.malformed ~= nil or door.index ~= 34 or door.type ~= 2
+            or door.x ~= 5247 or door.y ~= 584 or door.target_map_id ~= 104000100
+            or door.target_name ~= "west00" or door.script ~= nil and door.script ~= "" then
+            return fail("portal_stand_geometry_unconfirmed")
+        end
+        local upper, upper_match = terrain.platform_at(s.graph, 5247, 497, 1, true)
+        local lower, lower_match = terrain.platform_at(s.graph, 5247, 587, 1, true)
+        if not upper or not upper_match or upper_match.ambiguous or upper_match.height ~= 497
+            or not lower or not lower_match or lower_match.ambiguous or lower_match.height ~= 587
+            or upper == lower then return fail("portal_stand_geometry_unconfirmed") end
+        if #stands ~= 2 then return fail("portal_stand_geometry_unconfirmed") end
+        local filtered = {}
+        for _, point in ipairs(stands) do
+            if point.x == 5247 and point.index == lower then filtered[#filtered + 1] = point end
+        end
+        if #filtered ~= 1 then return fail("portal_stand_geometry_unconfirmed") end
+        stands = filtered
+    end
     local goal_x = s.graph.shortcuts and #s.graph.shortcuts > 0 and {} or nil
-    for _, point in ipairs(portal_stands) do
+    for _, point in ipairs(stands) do
         if goal_x then goal_x[point.index] = point.x end
         if point.index == platform then
             target, stand_x = platform, point.x
