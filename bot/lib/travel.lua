@@ -17,6 +17,7 @@ function M.load_route(path)
     local count = 0
     for _ in text:gmatch('"map"%s*:') do count = count + 1 end
     local start = tonumber(text:match('"from"%s*:%s*(%d+)'))
+    if count == 0 and goal and start == goal then return legs, goal end
     if #legs == 0 or #legs ~= count or not goal or start ~= legs[1].map then return nil end
     return legs, goal
 end

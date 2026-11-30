@@ -198,6 +198,7 @@ def parser() -> Parser:
     )
     q.add_argument("selector", nargs="?")
     q.add_argument("--accept", action="store_true", help="advance遇Yes/No时明确接受")
+    q.add_argument("--allow-choice-next", action="store_true", help="next显式越过当前菜单选项保护")
     q.add_argument("--seconds", type=float, default=20)
     q = command("notifications", "读取所有原生通知气泡，按当前引用响应真实按钮")
     q.add_argument("action", choices=["read", "respond"], default="read", nargs="?")
@@ -647,7 +648,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             return dialogs.advance(backend, accept=args.accept, seconds=args.seconds)
         if args.action == "select" and args.selector is None:
             raise ClientError("usage", "dialog select需要文字、索引或当前引用。")
-        return dialogs.act(backend, args.action, args.selector)
+        return dialogs.act(
+            backend,
+            args.action,
+            args.selector,
+            allow_choice_next=args.allow_choice_next,
+        )
     if cmd == "click":
         if args.y is not None:
             return backend.desktop(

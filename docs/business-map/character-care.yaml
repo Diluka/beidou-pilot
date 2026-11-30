@@ -144,7 +144,25 @@ nodes:
         description: 常驻模块优先级和 scheduler 外层节流。
       - kind: file
         value: bot/main.lua
-        description: 常驻层在动态跟随、狩猎和旅行之前运行并阻断动作覆盖。
+        description: 转职到期检查之后，常驻层在动态跟随、狩猎和旅行之前运行并阻断动作覆盖。
+  - id: character-care.advancement-preemption
+    kind: scenario
+    name: 到达转职节点时暂停动态任务
+    summary: 只以当前职业、等级和 advancement.due 共同确认转职到期；打猎、跟随或旅行先保存可恢复意图、配置/计划字节指纹并协作放键，登记内容包完成且实际职业变化后回到原地图，以精确新会话和恢复 gate 重新规划；未知、失败、漂移、未支持或分支未明确时保持停止。
+    aliases: [转职抢占, advancement preemption, 自动转职维护]
+    anchors:
+      - kind: file
+        value: bot/lib/advancement.lua
+        description: Lua 侧可信节点规则、意图交接和 travel 路线指纹。
+      - kind: file
+        value: bot/main.lua
+        description: 邮箱意图之后、resident 之前停手，等待宿主匹配 ack 后主动结束来源会话。
+      - kind: file
+        value: cli/beidou_pilot/quest_supervisor.py
+        description: 复用任务监督器的控制租约、防重放 fence、法师二转内容包和动态任务恢复。
+      - kind: document
+        value: docs/COMPANION_BOT.md
+        description: 转职维护优先级、支持边界和失败停止规则。
   - id: character-care.auto-ap
     kind: scenario
     name: 用原版规则自动分配 AP
@@ -228,6 +246,10 @@ relations:
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
   - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
+  - {from: character-care.advancement-preemption, type: part_of, to: character-care, summary: 转职节点的强制维护抢占归角色维护。}
+  - {from: character-care.advancement-preemption, type: reads, to: game-observation.facts, summary: 只根据同一现场的职业、等级、advancement.due、地图和脚本会话判断是否到期及可恢复意图。}
+  - {from: character-care.advancement-preemption, type: constrained_by, to: character-care.skill-route, summary: 分支职业必须由显式技能路线唯一决定；auto 或错误路线停下。}
+  - {from: character-care.advancement-preemption, type: constrained_by, to: character-care.confirmation, summary: 只有实际职业变化、返回原地图及新会话接受恢复命令均确认后才恢复动态任务。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
   - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
   - {from: character-care.skill-route, type: part_of, to: character-care.auto-sp, summary: 冒险家路线和阶段容量约束自动 SP。}
@@ -251,6 +273,45 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.advancement-preemption.flow
+    name: 转职到期时暂停并恢复动态任务
+    summary: 从可信节点判断开始，保存动态意图与配置/计划指纹并确认精确旧会话仍运行后协作放键；只运行路线明确且已登记的转职包，核对实际职业变化后回到原地图，以绑定精确新会话的 resume gate 重新观察并恢复，否则保留停止 fence。
+    scenario: character-care.advancement-preemption
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 读取可信成长节点和机器人状态, summary: 同一现场读取当前 job、level、advancement.due，以及新鲜的 mode、target、map_id 和 session_id。}
+      - {id: due, kind: decision, name: 是否到达可抢占转职节点, summary: due 必须为 true，且当前活动仅限 hunt、follow 或 travel；idle 不自动发起。}
+      - {id: save, kind: action, name: 保存可恢复意图, summary: 持久记录来源会话、原地图、mode、target、完整 config.conf 指纹，以及 hunt plan.conf 或 travel 路线指纹，不保存 mover、怪物目标或动作帧。}
+      - {id: preempt, kind: action, name: 取得租约并停止旧会话, summary: 先确认精确来源 session 仍在运行，再写匹配交接确认让其主动放键退出；中断恢复先清理所有残留 Lua，超时才精确取消该 session。}
+      - {id: preempt-result, kind: decision, name: 旧会话是否终止并放键, summary: 脚本必须终态且 control_released=true，全局 held_keys 为空。}
+      - {id: route, kind: decision, name: 分支路线是否显式且唯一, summary: 旧活动停下后再由 skill_template 唯一映射目标职业；auto、未知模板、职业不匹配或未支持转职包均保持停止并报告。}
+      - {id: advance, kind: action, name: 执行已登记转职包, summary: 每个不可逆对话前写 fence，以信件、黑珠、英雄证书、当前地图和实际职业收敛；不分配 AP 或 SP。}
+      - {id: verify-job, kind: decision, name: 实际职业是否变为目标分支, summary: 仅客户端重新观察到目标 job 才确认完成；超时、页面漂移或派发未知均不重放。}
+      - {id: return, kind: action, name: 回到抢占前地图, summary: 从转职现场重新查询普通门户路线；不沿用转职前移动帧。}
+      - {id: return-result, kind: decision, name: 是否实际回到原地图, summary: 重新读取 map_id，只有等于保存地图才可恢复。}
+      - {id: resume, kind: action, name: 新会话恢复用户意图, summary: 先建立同时阻断 resident 与动态动作的 resume gate，再启动新的 bot/main.lua 并重新提交 hunt、follow 或 travel 命令，由当前场景重新观察和规划。}
+      - {id: resume-result, kind: decision, name: 新会话是否安全接受原意图, summary: 核对精确新 session_id、mode、target、脚本仍 running，且 AP/属性/SP/技能未被投入；持久完成标记绑定同一新 session 后才解除 gate。}
+      - {id: stopped, kind: outcome, name: 保持停止并报告, summary: 未支持、路线未明确、结果 unknown、返回失败或恢复未确认时保留 fence，不恢复原活动。}
+      - {id: resumed, kind: outcome, name: 转职后继续动态任务, summary: 目标职业、原地图、新会话和恢复模式均确认，旧会话输入保持释放。}
+    transitions:
+      - {from: observe, to: due}
+      - {from: due, to: observe, when: 未到期、idle 或没有匹配的活动会话}
+      - {from: due, to: save, when: due 且 hunt、follow 或 travel 会话身份匹配}
+      - {from: save, to: preempt}
+      - {from: preempt, to: preempt-result}
+      - {from: preempt-result, to: route, when: 旧会话终止且放键已确认}
+      - {from: preempt-result, to: stopped, when: 取消或放键无法确认}
+      - {from: route, to: advance, when: 路线唯一且转职包已登记并通过验收}
+      - {from: route, to: stopped, when: 路线缺失、冲突或包未支持}
+      - {from: advance, to: verify-job}
+      - {from: verify-job, to: return, when: 实际 job 等于目标分支}
+      - {from: verify-job, to: stopped, when: 结果未知或仍是旧职业}
+      - {from: return, to: return-result}
+      - {from: return-result, to: resume, when: 实际回到原地图}
+      - {from: return-result, to: stopped, when: 返回失败或地图未知}
+      - {from: resume, to: resume-result}
+      - {from: resume-result, to: resumed, when: 新会话接受同一 mode 与 target}
+      - {from: resume-result, to: stopped, when: 新会话或恢复命令无法确认}
   - id: character-care.resident-equipment.flow
     name: 发现并安全换上明确升级
     summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。

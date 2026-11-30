@@ -126,9 +126,9 @@ class FakeCli:
                     "legs": [{"from": self.map_id, "portal": "east00", "portal_at": [[120, 30]], "to": goal}],
                 },
             )
-        if arguments[:3] == ["script", "run", "bot/travel.lua"]:
+        if arguments[:3] == ["script", "run", "bot/supervisor_travel.lua"]:
             assert self.root is not None
-            route = json.loads((self.root / "bot/route.json").read_text(encoding="utf-8"))
+            route = json.loads((self.root / "bot/supervisor/route.json").read_text(encoding="utf-8"))
             self.travel_routes.append(route)
             self.travel_calls += 1
             if self.travel_guide_once and self.travel_calls == 1:
@@ -390,14 +390,14 @@ class QuestSupervisorContract(unittest.TestCase):
             fake = FakeCli(running_script=True, progress="003", hunt_progress="008")
             supervisor = self.make_supervisor(root, fake)
             message = supervisor.process(quest_supervisor.QuestRequest("hunt-1", "玩家", "2132"))
-            route = json.loads((root / "bot/route.json").read_text(encoding="utf-8"))
+            route = json.loads((root / "bot/supervisor/route.json").read_text(encoding="utf-8"))
             quest_conf = (root / "bot/quest.conf").read_text(encoding="utf-8")
             quest_target = (root / "bot/quest_target.conf").read_text(encoding="utf-8")
         self.assertIn("已确认完成", message)
         cancel_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["script", "cancel"])
         route_index = next(index for index, call in enumerate(fake.calls) if call[:2] == ["world-map", "route"])
         travel_index = next(
-            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/travel.lua"]
+            index for index, call in enumerate(fake.calls) if call[:3] == ["script", "run", "bot/supervisor_travel.lua"]
         )
         travel_call = fake.calls[travel_index]
         hunt_index = next(
@@ -441,10 +441,10 @@ class QuestSupervisorContract(unittest.TestCase):
             fake.root = root
             supervisor = quest_supervisor.QuestSupervisor(client_root, fake, quest_root, lambda _: None)
             supervisor.process(quest_supervisor.QuestRequest("stable-config", "玩家", "2132"))
-            self.assertTrue((root / "bot/route.json").is_file())
+            self.assertTrue((root / "bot/supervisor/route.json").is_file())
             self.assertTrue((root / "bot/quest.conf").is_file())
             self.assertTrue((root / "bot/quest_target.conf").is_file())
-            self.assertFalse((client_root / "bot/route.json").exists())
+            self.assertFalse((client_root / "bot/supervisor/route.json").exists())
             self.assertFalse((client_root / "bot/quest.conf").exists())
             self.assertFalse((client_root / "bot/quest_target.conf").exists())
 
