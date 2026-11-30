@@ -885,7 +885,8 @@ character_id=
 if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
 world=$(jq -er .world <<<"$identity")
 channel=$(jq -er .channel <<<"$identity")
-mkdir -p "$main_root/private/workbenches"
+chat_config_dir="$config_root/chat"
+mkdir -p "$chat_config_dir"
 exec 7>"$main_root/private/workbenches/.start.lock"
 flock 7
 if [ -f "$record" ]; then
@@ -906,7 +907,7 @@ export TARGET_CONTAINER_ID="$server_id" RUN_ID="$run_id" MAPLE_INSTANCE="$instan
 export MAPLE_LOGIN_MODE=character
 if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
-export BEIDOU_CACHE_DIR_HOST="$cache_dir"
+export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir"
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')

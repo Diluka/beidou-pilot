@@ -70,13 +70,13 @@ jobs:
       - name: Build GUI image
         run: |
           docker build --file docker/gui/Dockerfile --target base --tag local/beidou-pilot-gui-base:ci \
-            --build-arg UBUNTU_ARCHIVE_MIRROR=http://archive.ubuntu.com/ubuntu/ \
-            --build-arg UBUNTU_SECURITY_MIRROR=http://security.ubuntu.com/ubuntu/ \
+            --build-arg UBUNTU_ARCHIVE_MIRROR=https://archive.ubuntu.com/ubuntu/ \
+            --build-arg UBUNTU_SECURITY_MIRROR=https://security.ubuntu.com/ubuntu/ \
             --build-arg WINE_APT_MIRROR=https://dl.winehq.org/wine-builds/ubuntu/ .
           docker build --file docker/gui/Dockerfile --tag local/beidou-pilot-gui:ci \
             --build-arg GUI_BASE_IMAGE=local/beidou-pilot-gui-base:ci \
-            --build-arg UBUNTU_ARCHIVE_MIRROR=http://archive.ubuntu.com/ubuntu/ \
-            --build-arg UBUNTU_SECURITY_MIRROR=http://security.ubuntu.com/ubuntu/ \
+            --build-arg UBUNTU_ARCHIVE_MIRROR=https://archive.ubuntu.com/ubuntu/ \
+            --build-arg UBUNTU_SECURITY_MIRROR=https://security.ubuntu.com/ubuntu/ \
             --build-arg WINE_APT_MIRROR=https://dl.winehq.org/wine-builds/ubuntu/ .
       - name: Run the packaged CLI
         run: |

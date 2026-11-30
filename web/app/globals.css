@@ -43,8 +43,11 @@ button:disabled {
   opacity: 0.42;
 }
 
-input {
+input,
+.quest-picker select {
+  font: inherit;
   width: 100%;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   outline: none;
@@ -54,7 +57,20 @@ input {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-input:focus {
+.quest-picker {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.quest-picker button {
+  white-space: nowrap;
+}
+
+input:focus,
+.quest-picker select:focus {
   border-color: var(--accent-dark);
   box-shadow: 0 0 0 3px rgb(216 255 62 / 9%);
 }
@@ -665,7 +681,7 @@ details pre {
   flex-wrap: wrap;
 }
 
-.remote-toolbar > div:first-child {
+.remote-toolbar .remote-status {
   align-items: flex-start;
   flex-direction: column;
   gap: 2px;
@@ -772,40 +788,53 @@ details pre {
 }
 
 .remote-window {
-  min-height: 100vh;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 12px;
-  padding: 14px;
-}
-
-.remote-window-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.remote-window-heading h1,
-.remote-window-message h1 {
-  font-size: 18px;
+  height: 100dvh;
+  padding: 8px;
 }
 
 .remote-window > .remote-console {
-  min-height: 0;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 8px;
+}
+
+.remote-window .remote-toolbar .remote-status {
+  min-width: 0;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.remote-window .remote-status h1 {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.remote-window .remote-actions button {
+  padding: 5px 9px;
+  font-size: 13px;
 }
 
 .remote-window .remote-screen-shell {
+  flex: 1;
   min-height: 0;
-  height: 100%;
   aspect-ratio: auto;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
 .remote-window-message {
+  height: auto;
+  min-height: 100dvh;
+  display: grid;
+  gap: 12px;
   place-content: center;
   justify-items: center;
   text-align: center;
+}
+
+.remote-window-message h1 {
+  font-size: 18px;
 }
 
 .remote-window-message > p:not(.eyebrow) {

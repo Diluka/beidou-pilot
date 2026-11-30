@@ -1,3 +1,5 @@
+import { parseCharacterIdentity, type CharacterIdentity } from "./quick-actions.ts";
+
 export type WorkbenchEnvironment = "live" | "dev";
 
 export interface WorkbenchRole {
@@ -25,6 +27,9 @@ export type ActionRequest =
   | { action: "rebuild"; ref: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
+  | ({ action: "supply" } & CharacterIdentity)
+  | ({ action: "revive" } & CharacterIdentity)
+  | ({ action: "quest"; questId: number } & CharacterIdentity)
   | { action: "click"; x: number; y: number; double: boolean };
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -225,6 +230,19 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
       ttl,
     };
+  }
+  if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
+    const identity = parseCharacterIdentity(input.instanceId, input.characterId);
+    if (input.action === "quest") {
+      exactKeys(input, ["action", "instanceId", "characterId", "questId"]);
+      const questId = input.questId;
+      if (typeof questId !== "number" || !Number.isInteger(questId) || questId <= 0 || questId > 2_147_483_647) {
+        throw new Error("请选择有效任务。");
+      }
+      return { action: "quest", questId, ...identity };
+    }
+    exactKeys(input, ["action", "instanceId", "characterId"]);
+    return { action: input.action, ...identity };
   }
   if (input.action === "click") {
     exactKeys(input, ["action", "x", "y", "double"]);
