@@ -60,9 +60,12 @@ input,
 .quest-picker {
   display: grid;
   gap: 8px;
-  margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+
+.quest-query {
+  justify-self: start;
 }
 
 .quest-picker button {
@@ -149,6 +152,7 @@ button.ghost {
 }
 
 .brand-mark {
+  flex: none;
   width: 58px;
   height: 58px;
   display: grid;
@@ -160,7 +164,7 @@ button.ghost {
   transform: rotate(-2deg);
 }
 
-.brand-mark.small {
+.sidebar .brand-mark {
   width: 42px;
   height: 42px;
   font-size: 14px;
@@ -236,25 +240,14 @@ button.ghost {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 6px 24px;
 }
 
-.brand strong,
-.brand span {
-  display: block;
+.sidebar .brand {
+  padding: 4px 6px 24px;
 }
 
 .brand strong {
   font-size: 16px;
-}
-
-.brand span {
-  margin-top: 3px;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .environment-switch,
@@ -277,7 +270,7 @@ button.ghost {
 }
 
 .environment-switch button.active,
-.segmented button.active {
+.segmented button[aria-pressed="true"] {
   background: var(--panel-raised);
   color: var(--ink);
 }
@@ -307,20 +300,10 @@ button.ghost {
   background: #151c21;
 }
 
-.role strong,
-.role small {
-  display: block;
-}
-
 .role strong {
+  min-width: 0;
   font-size: 13px;
-}
-
-.role small {
-  margin-top: 3px;
-  color: #64717d;
-  font-family: var(--mono);
-  font-size: 9px;
+  overflow-wrap: anywhere;
 }
 
 .status-dot {
@@ -373,9 +356,15 @@ button.ghost {
   to { opacity: 1; }
 }
 
-.sidebar .bottom {
-  margin-top: auto;
-  margin-bottom: 7px;
+.sidebar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.sidebar-actions button {
+  flex: 1 0 auto;
 }
 
 .workspace {
@@ -387,22 +376,24 @@ button.ghost {
 }
 
 .topbar {
-  min-height: 76px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px 20px;
   margin-bottom: 22px;
 }
 
 .topbar h1 {
-  margin-top: 4px;
   font-size: clamp(25px, 4vw, 38px);
   letter-spacing: -0.055em;
+  overflow-wrap: anywhere;
 }
 
-.top-actions {
+.workspace-title {
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
 }
@@ -423,10 +414,20 @@ button.ghost {
   color: var(--accent);
 }
 
-.dashboard-grid {
+.dashboard-grid,
+.dashboard-column {
+  min-width: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+
+@media (min-width: 1280px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(350px, 2fr) minmax(0, 3fr);
+    align-items: start;
+  }
 }
 
 .panel {
@@ -440,30 +441,19 @@ button.ghost {
   padding: 20px;
 }
 
-.panel.wide {
-  grid-column: 1 / -1;
-}
-
 .panel-heading {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px 20px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line-soft);
 }
 
-.panel-heading h2 {
-  margin-top: 4px;
+.panel h2 {
   font-size: 18px;
   letter-spacing: -0.025em;
-}
-
-.panel-index {
-  color: #36424b;
-  font-family: var(--mono);
-  font-size: 22px;
-  font-weight: 800;
 }
 
 .field-label {
@@ -481,6 +471,20 @@ button.ghost {
   gap: 8px;
 }
 
+.version-field {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.build-options,
+.lifecycle-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
 .build-option {
   display: flex;
   align-items: center;
@@ -493,21 +497,34 @@ button.ghost {
   accent-color: var(--accent);
 }
 
-.action-grid,
-.shortcut-grid {
+.action-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
-.shortcut-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.shortcut-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.details,
-details {
+.shortcut-actions button {
+  flex: 1 0 auto;
+}
+
+.lifecycle-details {
   border-top: 1px solid var(--line-soft);
   padding-top: 12px;
+}
+
+.lifecycle-details details[open] {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.lifecycle-details .hint:first-of-type {
+  margin-top: 8px;
 }
 
 summary {
@@ -532,19 +549,11 @@ details pre {
 }
 
 .terminal-form {
-  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: #080c0f;
   padding: 7px;
-}
-
-.terminal-form span {
-  padding-left: 5px;
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 11px;
 }
 
 .terminal-form input {
@@ -589,12 +598,10 @@ details pre {
 }
 
 .job-result-copy span {
-  overflow: hidden;
   color: #9aaab5;
   font-family: var(--mono);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .job-result-code {
@@ -633,25 +640,10 @@ details pre {
 }
 
 .terminal-output {
-  min-height: 210px;
-  border: 1px solid #1d292f;
-  background: #06090b;
-}
-
-.terminal-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid #172126;
-  padding: 9px 12px;
-  color: #61717c;
-  font-family: var(--mono);
-  font-size: 10px;
-}
-
-.terminal-output pre {
   max-height: 420px;
   overflow: auto;
+  border: 1px solid #1d292f;
+  background: #06090b;
   padding: 14px;
   color: #a7b7c1;
 }
@@ -661,6 +653,10 @@ details pre {
   align-items: center;
   flex-wrap: wrap;
   gap: 13px;
+}
+
+.logs-toolbar .segmented {
+  grid-template-columns: repeat(2, auto);
 }
 
 .remote-console {
@@ -682,9 +678,7 @@ details pre {
 }
 
 .remote-toolbar .remote-status {
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
 }
 
 .remote-toolbar strong {
@@ -693,11 +687,6 @@ details pre {
   font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-}
-
-.remote-toolbar span {
-  color: var(--muted);
-  font-size: 11px;
 }
 
 .remote-actions {
@@ -753,8 +742,7 @@ details pre {
   font-size: 13px;
 }
 
-.remote-placeholder span,
-.monitor-placeholder {
+.remote-placeholder span {
   color: #5f6c74;
   font-family: var(--mono);
   font-size: 11px;
@@ -769,12 +757,14 @@ details pre {
   font-size: 12px;
 }
 
-.logs-toolbar {
-  justify-content: space-between;
+.monitor-panel .remote-screen-shell {
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-.segmented {
-  width: 230px;
+.monitor-panel .remote-screen-shell:has(.remote-placeholder) {
+  min-height: 84px;
+  aspect-ratio: auto;
 }
 
 .logs {
@@ -850,83 +840,49 @@ details pre {
     position: static;
     height: auto;
     display: grid;
-    grid-template-columns: auto minmax(230px, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 12px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
 
-  .brand {
+  .sidebar .brand {
     padding: 0;
   }
 
-  .environment-switch {
+  .environment-switch,
+  .sidebar-actions {
     align-self: center;
+  }
+
+  .sidebar-actions {
+    margin: 0;
   }
 
   .role-list {
     grid-column: 1 / -1;
     display: flex;
+    overflow-x: auto;
     margin: 4px 0 0;
   }
 
   .role {
+    flex: 0 0 auto;
     width: auto;
-  }
-
-  .sidebar .bottom {
-    margin: 0;
   }
 }
 
 @media (max-width: 720px) {
   .sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .brand {
-    display: none;
-  }
-
-  .role-list {
-    grid-column: auto;
-    overflow-x: auto;
-  }
-
-  .sidebar > .ghost {
+  .sidebar .brand {
     display: none;
   }
 
   .workspace {
     padding: 18px 12px 42px;
-  }
-
-  .topbar {
-    align-items: flex-end;
-  }
-
-  .top-actions .pill {
-    display: none;
-  }
-
-  .dashboard-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .panel.wide {
-    grid-column: auto;
-  }
-
-  .shortcut-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .terminal-form {
-    grid-template-columns: 1fr auto;
-  }
-
-  .terminal-form span {
-    grid-column: 1 / -1;
   }
 
   .job-result {
@@ -937,8 +893,10 @@ details pre {
     grid-column: 2;
     justify-self: start;
   }
+}
 
-  .ref-row {
-    grid-template-columns: 1fr;
+@media (max-width: 460px) {
+  .sidebar {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
