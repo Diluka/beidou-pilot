@@ -28,9 +28,12 @@ class SupplySupervisorContract(unittest.TestCase):
     def test_gui_image_installs_and_monitors_supply_supervisor(self) -> None:
         repo = Path(__file__).resolve().parents[2]
         dockerfile = (repo / "docker/gui/Dockerfile").read_text(encoding="utf-8")
+        dockerignore = (repo / ".dockerignore").read_text(encoding="utf-8")
         bootstrap = (repo / "docker/gui/bootstrap.sh").read_text(encoding="utf-8")
         entrypoint = (repo / "docker/gui/entrypoint.sh").read_text(encoding="utf-8")
         self.assertIn("tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py", dockerfile)
+        self.assertIn("!tools/", dockerignore)
+        self.assertIn("!tools/bot_supply.py", dockerignore)
         self.assertIn("BEIDOU_SUPPLY_ROOT=/work/bot/supply", dockerfile)
         self.assertIn('BEIDOU_SUPPLY_ROOT="$BEIDOU_SUPPLY_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
@@ -69,7 +72,9 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn('WriteBotCommand("supply", {}, requestId)', source)
         self.assertIn("InterlockedIncrement", source)
         self.assertIn("CREATE_NEW", source)
-        command_writer = source[source.index("bool WriteBotCommand"):source.index("const MapleControl::Value* Member")]
+        command_writer = source[
+            source.index("bool WriteBotCommand") : source.index("const MapleControl::Value* Member")
+        ]
         self.assertNotIn("MOVEFILE_REPLACE_EXISTING", command_writer)
         self.assertIn('base + ".processing"', source)
         self.assertIn("request_created_ms", source)
