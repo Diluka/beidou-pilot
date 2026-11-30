@@ -204,7 +204,7 @@ local function main(context)
         if command._ok and (command.kind == "revive" or command.kind == "supply") then
             if command.session_id and command.session_id ~= tostring(context.tick.script_id) then
                 command._ok, command._reason = false, "session_mismatch"
-            elseif command.character_id and command.character_id ~= tostring(character.id) then
+            elseif command.character_id and (character.id == nil or tonumber(command.character_id) ~= character.id) then
                 command._ok, command._reason = false, "character_changed"
             end
         end

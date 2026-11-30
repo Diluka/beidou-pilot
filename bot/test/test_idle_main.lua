@@ -413,7 +413,8 @@ player.revive = function()
     return true
 end
 player.status = function() return {slots = {transaction = revive_status}} end
-ctx.game.character.id, ctx.game.character.hp = 7, 0
+-- The native bridge can project character IDs as integral Lua floats (7.0).
+ctx.game.character.id, ctx.game.character.hp = 7.0, 0
 ctx.state.bot.mode = "hunt"
 local function death_tick(at, ...)
     commands = {...}
@@ -499,7 +500,9 @@ local wrong_character = request("revive-character", "revive")
 wrong_character.character_id = "99"
 death_tick(45, wrong_character)
 assert(receipt("revive-character")._reason == "character_changed")
-death_tick(46, request("revive-explicit", "revive"), request("revive-duplicate", "revive"))
+local explicitly_bound_revive = request("revive-explicit", "revive")
+explicitly_bound_revive.session_id, explicitly_bound_revive.character_id = ctx.tick.script_id, "7"
+death_tick(46, explicitly_bound_revive, request("revive-duplicate", "revive"))
 assert(receipt("revive-duplicate")._reason == "revive_busy")
 ctx.game.character.hp = 100
 death_tick(47)
