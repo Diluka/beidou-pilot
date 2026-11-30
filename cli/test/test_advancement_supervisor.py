@@ -1238,7 +1238,7 @@ class AdvancementSupervisorContract(unittest.TestCase):
                 supervisor.close()
         navigate.assert_called_once_with(request, 101020000, "advancement:test:navigate")
         run_script.assert_called_once_with(
-            request, "bot/quest_approach.lua", 35, "advancement:test:approach", budget_ms=500
+            request, "bot/quest_approach.lua", 35, "advancement:test:approach", budget_ms=750
         )
 
     def test_hans_proxy_override_rejects_unverified_choice_page_before_click(self) -> None:

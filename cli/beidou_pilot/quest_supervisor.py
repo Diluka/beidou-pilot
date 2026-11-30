@@ -1621,7 +1621,7 @@ class QuestSupervisor:
     def _approach_advancement_npc(self, request: QuestRequest, map_id: int, npc: str, step: str) -> None:
         self._navigate(request, map_id, step + ":navigate")
         self._write_quest_target(InteractionPlan(map_id=map_id, npc_id=int(npc), selectors=()))
-        _, failure = self._run_script(request, "bot/quest_approach.lua", 35, step + ":approach", budget_ms=500)
+        _, failure = self._run_script(request, "bot/quest_approach.lua", 35, step + ":approach", budget_ms=750)
         if failure is not None:
             raise SupervisorError("转职 NPC 接近失败，已停下：" + failure)
 
@@ -1754,7 +1754,7 @@ class QuestSupervisor:
         self._navigate(request, plan.map_id, phase + ":navigate")
         self._write_quest_target(plan)
         _, approach_failure = self._run_script(
-            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=500
+            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=750
         )
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)

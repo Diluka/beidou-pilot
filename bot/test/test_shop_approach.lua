@@ -61,7 +61,7 @@ assert(unknown_landing_status == "failed" and unknown_landing_reason == "charact
 assert(#calls == calls_before_unknown_landing, "unknown landed terrain must not dispatch another movement step")
 platform_result, character_on_ground, target_status = 1, true, "arrived"
 local quest_script = assert(io.open("bot/quest_approach.lua")); local quest_source = quest_script:read("*a"); quest_script:close()
-assert(quest_source:find("%-%- @tick%.budget_ms 250", 1, false), "quest approach needs bounded terrain-build tick budget")
+assert(quest_source:find("%-%- @tick%.budget_ms 750", 1, false), "quest approach needs bounded terrain-build tick budget")
 local quest_tick = assert(load(quest_source .. "\nreturn main"))()
 target_path = "/work/bot/quest_target.conf"
 ctx.state = {}; ctx.tick.time = 0
