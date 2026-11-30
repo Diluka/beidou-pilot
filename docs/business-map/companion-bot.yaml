@@ -101,6 +101,13 @@ nodes:
       - {kind: symbol, file: bot/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
       - {kind: symbol, file: bot/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
       - {kind: symbol, file: bot/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
+  - id: companion-bot.travel
+    kind: scenario
+    name: 走普通传送门到目标地图
+    aliases: [跨图寻路, 普通门户, 出口换路]
+    summary: 世界路线提供途经地图，Bot 从当前实际平台核对所选出口能否接近；遇到图内断路可改走当前场景中通往剩余行程的普通出口。
+    anchors:
+      - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
 relations:
   - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
@@ -117,9 +124,33 @@ relations:
   - {from: companion-bot.defensive-combat, type: constrained_by, to: field-play.effect, summary: 攻击受理不等于命中或击杀，目标消失等效果另行观察。}
   - {from: companion-bot.revive-on-demand, type: part_of, to: companion-bot, summary: 死亡待命和恢复后的指令派发由伴游机器人负责。}
   - {from: companion-bot.revive-on-demand, type: invokes, to: character-care.revive, summary: 复用原版确认与效果核对，不因新指令绕过复活门禁。}
+  - {from: companion-bot.travel, type: part_of, to: companion-bot, summary: 普通跨图由 Bot 执行图内移动并核对跨图结果。}
+  - {from: companion-bot.travel, type: reads, to: game-observation.facts, summary: 使用当前角色位置、地形和普通门户事实；不从地图号推断图内可达。}
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.travel.flow
+    name: 选择可达出口并确认跨图
+    summary: 优先尝试原定出口；在触发前确认图内无可执行路径时，才考虑能接回剩余行程的本图普通出口。
+    scenario: companion-bot.travel
+    startsAt: check
+    steps:
+      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 复用普通移动规划；已确认落到其他平台时，从该落点重新判断。}
+      - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
+      - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入。}
+      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门。}
+      - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
+      - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
+    transitions:
+      - {from: check, to: activate, when: 路径可执行且已到达出口}
+      - {from: check, to: alternate, when: 触发前从实际落点确认没有可执行路径}
+      - {from: check, to: failed, when: 位置不明或动作执行无法安全判定}
+      - {from: alternate, to: check, when: 有尚未检查的合格出口}
+      - {from: alternate, to: failed, when: 候选已用尽}
+      - {from: activate, to: confirm}
+      - {from: confirm, to: check, when: 已确认到下一张地图且还有剩余路段}
+      - {from: confirm, to: arrived, when: 已确认到指定地图}
+      - {from: confirm, to: failed, when: 结果未知或到达意外地图}
   - id: companion-bot.claw-combat.flow
     name: 按怪物距离选择地面出镖或跳镖
     summary: 只在本次战斗起跳后的空中窗口提交贴身攻击；目标失效或动作被打断时放键。

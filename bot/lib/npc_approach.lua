@@ -37,6 +37,9 @@ function M.run(context, config_path, label)
     if not configured then return fail(config_error) end
     local world = world_module.observe(context)
     if not world.ready or world.map_id ~= configured.map_id then return fail("wrong_" .. label .. "_map") end
+    if label == "quest" and (type(world.scene_generation) ~= "number" or world.scene_generation <= 0) then
+        return fail("scene_identity_unknown")
+    end
     local scene = context.scene
     local terrain_scene = scene and scene.terrain
     if not scene or not scene.instance_id or not terrain_scene or terrain_scene.status ~= "available" then
@@ -70,16 +73,24 @@ function M.run(context, config_path, label)
         instance_id = scene.instance_id,
         started = context.tick.time,
         drop_policy = "conservative",
+        interaction_distance = label == "quest" and maximum_distance or nil,
     }
+    if label == "quest" and state.npc_navigation.instance_id ~= scene.instance_id then
+        return fail("scene_changed")
+    end
     local function interaction_reached()
         local npcs = context.game.scene.npcs
-        if type(npcs) ~= "table" then return false end
+        if type(npcs) ~= "table" then
+            return false, label == "quest" and state.npc_navigation.object_id and "npcs_unavailable" or nil
+        end
         local matches = {}
         for _, npc in ipairs(npcs) do
             if npc.template_id == configured.npc_id then matches[#matches + 1] = npc end
         end
         if #matches > 1 then return false, "npc_identity_not_unique" end
-        if #matches == 0 then return false end
+        if #matches == 0 then
+            return false, label == "quest" and state.npc_navigation.object_id and "target_disappeared" or nil
+        end
         local npc = matches[1]
         if type(npc.object_id) ~= "number" or npc.object_id <= 0
             or type(npc.x) ~= "number" or type(npc.y) ~= "number" then
@@ -92,10 +103,30 @@ function M.run(context, config_path, label)
         local dx, dy = character.x - npc.x, character.y - npc.y
         -- 商店对齐宿主 100px 二次门禁；任务对齐原生 talk 的 200px 门禁。
         -- 两条原生路径仍会重验精确 object/template 和 InputIdle。
-        return character.on_ground == true and dx * dx + dy * dy <= maximum_distance * maximum_distance
+        return character.on_ground == true and dx * dx + dy * dy <= maximum_distance * maximum_distance,
+            nil, npc
     end
-    local reached, identity_error = interaction_reached()
+    local reached, identity_error, npc = interaction_reached()
     if identity_error then return fail(identity_error) end
+    if label == "quest" then
+        -- A walk can open a scripted talk window before reaching ordinary talk
+        -- range. Start from a proven closed window and hand off without clicking.
+        local dialog = context.game.dialog
+        if dialog and dialog.dialog_open == true then
+            if state.npc_navigation.moving and npc and dialog.npc_id == configured.npc_id
+                and dialog.focused_talk_dialog_open == true and dialog.registered_talk_dialog_open == true
+                and dialog.registered_talk_count == 1 then
+                player.stop()
+                return "done", "target_dialog_opened"
+            end
+            return fail("dialog_blocks_quest_approach")
+        end
+        if not dialog or not (dialog.dialog_open == false or (dialog.dialog_open == nil
+            and dialog.script_dialog_open == false and dialog.focused_talk_dialog_open == false
+            and dialog.registered_talk_dialog_open == false and dialog.registered_talk_count == 0)) then
+            return fail("dialog_state_unavailable")
+        end
+    end
     if reached then player.stop(); return "done" end
     local status, reason = target.step(
         context,
@@ -115,7 +146,14 @@ function M.run(context, config_path, label)
         return "done"
     end
     if status == "arrived" then state.npc_wait_reason = "outside_" .. label .. "_interaction_range" end
-    if status == "wait" then state.npc_wait_reason = reason end
+    if status == "wait" then
+        if label == "quest" and (reason == "interaction_stand_unavailable" or reason == "no_path"
+            or reason == "no_path:drop_rejected_unproven" or reason == "target_position_changed"
+            or state.mover and state.mover.status == "failed") then
+            return fail(reason)
+        end
+        state.npc_wait_reason = reason
+    end
 end
 
 return M

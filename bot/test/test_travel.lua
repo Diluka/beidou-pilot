@@ -2,6 +2,12 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local terrain, move = require("lib.terrain"), require("lib.move")
 local travel = require("lib.travel")
 local original_build, original_at, original_plan = terrain.build, terrain.platform_at, terrain.plan
+local original_portal_stands = terrain.portal_stands
+terrain.portal_stands = function(g, x, y)
+    if g.platforms then return original_portal_stands(g, x, y) end
+    local index = terrain.platform_at(g, x, y)
+    return index and {{index=index,x=x}} or {}
+end
 local original_new, original_set, original_step = move.new, move.set_path, move.step
 local io_module
 for i=1,math.huge do
@@ -48,8 +54,8 @@ local p = {
     skill = function() error("navigation must not clear the attack slot to release jump") end,
 }
 local ctx = {tick = {time = 0}, scene = {terrain = {status = "available", navigation = {}}},
-    game = {player = p, character = {movement = {}}, log = function() end}}
-local world = {ready = true, map_id = 1, scene_generation = 1, character = {x = 0, y = 0}}
+    game = {player = p, character = {movement = {}, velocity = {x=0}}, log = function() end}}
+local world = {ready = true, map_id = 1, scene_generation = 1, character = {x = 0, y = 0, on_ground = true}}
 local state = {legs = {{map = 1, portal = "out", x = 100, y = 0}}, goal = 2}
 local status, reason, event = travel.step(state, ctx, world)
 assert(status == "running" and event.kind == "plan")
@@ -117,6 +123,54 @@ terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,t
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+
+-- #616 replay: one real grab failed, then a different grab never launched
+-- because the character left its source. Use the reported platform IDs as
+-- observation stubs; historical IDs need not match the current map fixture.
+do
+    local plans_from = {}
+    terrain.platform_at = function(_, x)
+        return ({[1400]=70, [1500]=71, [631]=103, [1984]=17})[x]
+    end
+    terrain.plan = function(_, from, target, options)
+        plans_from[#plans_from+1] = from
+        assert(target == 17)
+        if from == 70 then return {{kind="rope_grab",from=70,to=235}} end
+        assert(options.blocked["70:235:rope_grab"] and not options.blocked["70:235"]
+            and not options.blocked["71:203:rope_grab"] and not options.blocked["71:203"])
+        if from == 71 then return {{kind="rope_grab",from=71,to=203}} end
+        assert(from == 103)
+        return {{kind="walk",from=103,to=17}}
+    end
+    move.step = function(mover)
+        local edge = mover.edges[mover.index]
+        if edge.from == 70 then
+            mover.last_failure={kind=edge.kind,from=edge.from,to=edge.to,phase="grab",grab_attempted=true}
+            return "failed", "rope_grab_failed"
+        end
+        assert(edge.from == 71)
+        mover.last_failure={kind=edge.kind,from=edge.from,to=edge.to,phase="directional_approach",
+            on_ground=true,landing_platform=103,grab_attempted=false}
+        return "failed", "rope_source_mismatch"
+    end
+    world.map_id, world.character, ctx.tick.time = 102000000, {x=1400,y=0,on_ground=true}, 1
+    local rope_route=travel.new({{map=102000000,portal="in02",x=1984,y=-107}},102000003)
+    assert(travel.step(rope_route,ctx,world)=="running" and plans_from[1]==70)
+    status,reason,event=travel.step(rope_route,ctx,world)
+    assert(status=="running" and event.kind=="edge/retry" and event.blocked=="70:235:rope_grab",
+        "an attempted grab failure must use the same bounded recovery as other path edges")
+    world.character,ctx.tick.time={x=1500,y=0,on_ground=true},1.1
+    assert(travel.step(rope_route,ctx,world)=="running" and plans_from[2]==71)
+    world.character,ctx.tick.time={x=631,y=598,on_ground=true},1.2
+    status,reason,event=travel.step(rope_route,ctx,world)
+    assert(status=="running" and event.kind=="edge/retry" and not event.blocked
+        and rope_route.edge_retries==2 and commands[#commands]=="stop",
+        "a different unattempted rope edge must not exhaust a portal retry or be blocked")
+    ctx.tick.time=1.3
+    assert(travel.step(rope_route,ctx,world)=="running" and plans_from[3]==103,
+        "replan from the latest confirmed landing, not from the failed edge's source")
+    world.map_id=1
+end
 
 -- An interrupted runup did not launch. Wait for the actual landing, then reuse
 -- the edge if the new route still needs it; it has not been shown impassable.
@@ -389,7 +443,7 @@ rec_tick(recovery,20.73,888,false);rec_tick(recovery,20.76,898,false)
 assert(not recovery.edge_recovery.on_rope, "free fall must not establish rope attachment")
 terrain.platform_at=function(_,x) return x<50 and 1 or 2 end
 terrain.plan=function(_,_,_,options) plans=plans+1;return {{from=1,to=2}} end
-world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0}}
+world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
 ctx.tick.time=0
 local alignment = travel.new({{map=1,portal="out",x=30,y=0}}, 2)
 held.y="up"; held.jump=true
@@ -420,11 +474,8 @@ state = travel.new({{map = 1, portal = "out", x = 0, y = 0}}, 2)
 travel.step(state, ctx, world)
 ctx.tick.time = 13.1
 status, reason, event = travel.step(state, ctx, world)
-assert(status == "running" and event.kind == "retry" and event.reason == "portal_timeout")
-travel.step(state, ctx, world)
-ctx.tick.time = 16.2
-status, reason = travel.step(state, ctx, world)
-assert(status == "failed" and reason == "portal_timeout")
+assert(status == "failed" and reason == "portal_timeout" and commands[#commands] == "stop",
+    "an unconfirmed portal must stop without a second attempt")
 travel.stop(state, ctx)
 assert(commands[#commands] == "stop")
 
@@ -443,6 +494,112 @@ assert(captured_events[#captured_events].kind=="drop_rejected_unproven"
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
 move.new, move.set_path, move.step = original_new, original_set, original_step
 
+-- Directed itinerary 1 -> 2 -> 3. The original exit and another door to 2
+-- stand on a separate island. The only usable alternative rejoins at 3.
+local function door(name, x, y, to)
+    return {name=name,x=x,y=y,type=2,target_map_id=to,target_name="in00"}
+end
+local doors = {
+    door("original", 1050, 0, 2), door("alternative", 1010, 0, 2), door("direct", 70, 0, 3),
+    door("backtrack", 1, 0, 1), door("off_itinerary", 2, 0, 4), door("script", 3, 0, 3),
+    door("duplicate", 4, 0, 3), door("duplicate", 5, 0, 3), door("malformed", 6, 0, 3),
+    door("special", 7, 0, 3), door("overlap_a", 8, 0, 3), door("overlap_b", 8, 0, 3),
+    door("too_high", 40, -69, 2), door("conflict", 10, 0, 2),
+}
+doors[6].script, doors[9].malformed, doors[10].type = "custom", true, 10
+local isolated = {model={stand_height=70,wall_margin=12,min_platform_width=16,jump_rise=75,
+    drop_min=4,drop_max=65,rope_grab=76},terrain_left=0,terrain_right=1100,walls={},ropes={},platforms={
+        {index=1,left=0,right=80,open_left=true,open_right=true,segments={0,80,0,0}},
+        {index=2,left=1000,right=1100,open_left=true,open_right=true,segments={1000,1100,0,0}}},
+    candidates={walk={},step={},jumpup={},drop={},rope={}}}
+ctx.scene.terrain={status="available",navigation=isolated,portals=doors}
+ctx.tick.time=0
+world={ready=true,map_id=1,scene_generation=1,character={x=40,y=0,on_ground=false}}
+local itinerary={{map=1,portal="original",x=1050,y=0},{map=2,portal="exit",x=0,y=0}}
+state=travel.new(itinerary,3)
+assert(travel.step(state,ctx,world)=="running" and not state.alternatives and not state.path
+    and commands[#commands]=="stop", "the projection of an airborne actor is not a valid starting platform")
+world.character.on_ground=true
+assert(travel.step(state,ctx,world)=="running" and state.alternate.portal=="alternative"
+    and #state.alternatives==4 and commands[#commands]=="stop")
+assert(travel.step(state,ctx,world)=="running" and state.alternate.portal=="conflict"
+    and state.index==1 and commands[#commands]=="stop", "an alternative itself must pass local preflight")
+world.character.x=10
+assert(travel.step(state,ctx,world)=="running" and state.alternate.portal=="too_high"
+    and commands[#commands]=="stop" and captured_events[#captured_events].data.reason=="portal_activation_ambiguous")
+assert(travel.step(state,ctx,world)=="running" and state.alternate.portal=="direct"
+    and commands[#commands]=="stop", "a floor below the portal window cannot activate the door")
+local switched=captured_events[#captured_events]
+assert(switched.kind=="travel/exit_alternate" and switched.data.rejected=="too_high"
+    and switched.data.portal=="direct" and switched.data.to==3 and switched.data.reason=="exit_platform_unavailable")
+world.character.x=70
+assert(travel.step(state,ctx,world)=="running" and commands[#commands]=="up" and state.portal_wait==0)
+world.map_id=3
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.portal=="direct" and state.index==3 and not state.alternate)
+assert(travel.step(state,ctx,world)=="done")
+
+-- A dispatched original door is an uncertain transaction until the scene
+-- matches its target; even an immediately reachable alternate is not attempted.
+world.map_id,world.character.x=1,1050
+ctx.tick.time=119
+state=travel.new(itinerary,3); state.started=0
+assert(travel.step(state,ctx,world)=="running" and commands[#commands]=="up")
+ctx.tick.time=122.1
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="portal_timeout" and not state.alternate and commands[#commands]=="stop")
+
+-- A suspension releases input without forgetting the generation of a
+-- pending portal. Re-entering the same map is not a confirmed transition.
+state=travel.new(itinerary,3)
+assert(travel.step(state,ctx,world)=="running" and state.portal_wait)
+travel.suspend(state,ctx)
+world.scene_generation=2
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="portal_result_unconfirmed" and commands[#commands]=="stop")
+
+-- The closest floor to the portal is below its window; a legal upper
+-- floor at the same X must still be used, without moving to the lower one.
+local stacked = {model=isolated.model,terrain_left=0,terrain_right=80,walls={},ropes={},
+    platforms={{index=1,left=0,right=80,open_left=false,open_right=false,segments={0,80,-30,-30}},
+        {index=2,left=0,right=80,open_left=false,open_right=false,segments={0,80,26,26}}},
+    candidates=isolated.candidates}
+ctx.scene.terrain={status="available",navigation=stacked}
+world={ready=true,map_id=1,scene_generation=1,character={x=40,y=-30,on_ground=true}}
+state=travel.new({{map=1,portal="upper",x=40,y=0}},2)
+ctx.tick.time=0
+ctx.game.character.physics.velocity.x=125
+assert(travel.step(state,ctx,world)=="running" and not state.portal_wait and commands[#commands]=="stop")
+world.character.x=50
+ctx.tick.time=0.1
+ctx.game.character.physics.velocity.x=4
+assert(travel.step(state,ctx,world)=="running" and not state.portal_wait and commands[#commands]=="stop")
+ctx.tick.time=0.16
+ctx.game.character.physics.velocity.x=0
+assert(travel.step(state,ctx,world)=="running" and state.portal_wait==0.16 and commands[#commands]=="up",
+    "ordinary portal waits for braking and accepts legal drift within its window")
+
+-- The full native window can overlap solid floor even though the door's
+-- centre line is outside the platform or farther than stand_height.
+for _, sample in ipairs({{1050,80,1050},{85,0,79}}) do
+    local x, y, actor_x = table.unpack(sample)
+    ctx.scene.terrain={status="available",navigation=isolated,portals={door("out",x,y,2)}}
+    world.character={x=actor_x,y=0,on_ground=true}
+    state=travel.new({{map=1,portal="out",x=x,y=y}},2)
+    assert(travel.step(state,ctx,world)=="running" and state.portal_wait and commands[#commands]=="up",
+        "any supported position inside the activation window is a valid approach")
+end
+
+-- An original route does not authorize selecting whichever overlapping door
+-- the client happens to use, even if a duplicate shares the intended name.
+ctx.scene.terrain={status="available",navigation=isolated,
+    portals={door("out",40,0,2),door("out",43,0,9)}}
+world.character={x=40,y=0,on_ground=true}
+state=travel.new({{map=1,portal="out",x=40,y=0}},2)
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="portal_activation_ambiguous" and not state.portal_wait and held.y==nil)
+
+ctx.scene.terrain={status="available"}
 -- Use real graph planning with a synthetic rope, and simulate only the mover's
 -- confirmed attachment/position so we can test travel's portal lifecycle.
 local fixture = dofile("bot/test/fixtures/rope_terrain.lua")
@@ -526,33 +683,46 @@ local old_edge=state.mover.edges[state.mover.index]
 assert(old_edge.kind=="rope_grab")
 assert(travel.step(state,ctx,world)=="running")
 world.character={x=330,y=100,on_ground=false};ctx.tick.time=10.1
-status,reason=travel.step(state,ctx,world)
-assert(status=="running" and state.pending_rope_retry==10.1 and commands[#commands]=="stop")
-local planned_from, blocked_edge, tolerances
-terrain.platform_at=function(g,x,y,tolerance)
-    tolerances[#tolerances+1]={x=x,y=y,tolerance=tolerance}
-    return original_at(g,x,y,tolerance)
-end
-tolerances={}
-terrain.plan=function(g,from,to,options)
-    planned_from,blocked_edge=from,options.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)]
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="edge/retry" and state.edge_retry_wait==10.1
+    and not event.blocked and commands[#commands]=="stop")
+local planned_from
+terrain.plan=function(_,from,_,options)
+    planned_from=from
+    assert(next(options.blocked)==nil, "interruptions before a grab must not block the edge")
     return {{kind="rope_grab",from=from,to=old_edge.to,x=330,destination=330,rope_index=1}}
 end
 ctx.tick.time=11
-assert(travel.step(state,ctx,world)=="running" and #tolerances==0 and commands[#commands]=="stop")
-world.character={x=330,y=200,on_ground=true};ctx.tick.time=11.1
+-- Matching a platform's height in midair does not confirm a landing.
+world.character={x=330,y=200,on_ground=false}
+assert(travel.step(state,ctx,world)=="running" and not planned_from and commands[#commands]=="stop")
+world.character.on_ground=true;ctx.tick.time=11.1
+terrain.platform_at=function(g,x,y,tolerance,details)
+    if x==330 and y==200 and details then
+        return 3, {candidates={{index=3,distance=0}, {index=2,distance=0}}}
+    end
+    return original_at(g,x,y,tolerance,details)
+end
+assert(travel.step(state,ctx,world)=="running" and not planned_from and commands[#commands]=="stop",
+    "a grounded but ambiguous projection does not establish a source platform")
+terrain.platform_at=original_at;ctx.tick.time=11.2
 status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="retry" and event.reason=="rope_source_mismatch"
-    and state.blocked[tostring(old_edge.from)..":"..tostring(old_edge.to)] and state.retry_platform==3)
-assert(tolerances[1].x==330 and tolerances[1].y==200 and tolerances[1].tolerance==20)
-status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="plan" and planned_from==3 and blocked_edge
-    and tolerances[2].tolerance==20, "replan must start at the exact landed platform and block the old edge")
--- A second mismatch exhausts the single retry instead of planning again.
+assert(status=="running" and event.kind=="plan" and planned_from==3 and not state.edge_retry_wait,
+    "replan must start at the actual landed platform without blocking the unattempted edge")
+state.edge_retries=4
 move.step=function() return "failed","rope_source_mismatch" end
 status,reason=travel.step(state,ctx,world)
 assert(status=="failed" and reason=="rope_source_mismatch" and commands[#commands]=="stop")
-terrain.platform_at,terrain.plan=original_at,original_plan
+terrain.plan=original_plan
+
+-- A possibly triggered rope portal cannot restart its path after a failure.
+state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_id+1)
+world.character={x=260,y=0,on_ground=true}
+assert(travel.step(state,ctx,world)=="running" and state.path)
+state.rope_portal_armed=true
+status,reason=travel.step(state,ctx,world)
+assert(status=="failed" and reason=="rope_source_mismatch" and not state.edge_retry_wait
+    and commands[#commands]=="stop", "no movement recovery after possible portal activation")
 
 -- Mocked mover: no platform (even while reporting grounded) must wait at most
 -- three seconds without issuing another mover step or replanning.
@@ -562,7 +732,7 @@ assert(travel.step(state,ctx,world)=="running")
 local mismatch_steps=0
 move.step=function() mismatch_steps=mismatch_steps+1;return "failed","rope_source_mismatch" end
 world.character={x=700,y=500,on_ground=false}
-assert(travel.step(state,ctx,world)=="running" and state.pending_rope_retry==20)
+assert(travel.step(state,ctx,world)=="running" and state.edge_retry_wait==20)
 world.character.on_ground=true;ctx.tick.time=22.99
 assert(travel.step(state,ctx,world)=="running" and mismatch_steps==1 and commands[#commands]=="stop")
 ctx.tick.time=23
@@ -671,6 +841,7 @@ assert(real_failure.data.edge_kind=="horizontal_jump"
     and real_failure.data.landing_x==85 and real_failure.data.landing_platform==15,
     "real mover failures must retain structured planner, launch, and landing provenance")
 
+terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
 io_module.event = original_event
 print("travel tests ok")
