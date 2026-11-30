@@ -150,9 +150,9 @@ local function context(mode, name, create_directory)
         _world = {
             ready = true,
             now = 1,
-            map_id = 10000,
+            map_id = 10000.0,
             scene_generation = 1,
-            character = { id = 7, job = 100, level = 30, hp = 100, max_hp = 100 },
+            character = { id = 7.0, job = 100.0, level = 30.0, hp = 100, max_hp = 100 },
         },
     }
     ctx._stops = function() return stops end
@@ -181,6 +181,7 @@ for _, mode in ipairs({ "hunt", "follow", "travel" }) do
     assert(
         handover:find("schema=1", 1, true)
             and handover:find("mode=" .. mode, 1, true)
+            and handover:find("id=session-" .. mode .. "-100-30", 1, true)
             and handover:find("session_id=session-" .. mode, 1, true)
             and handover:find("from_job=100", 1, true)
             and handover:find("from_level=30", 1, true)

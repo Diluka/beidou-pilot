@@ -73,6 +73,7 @@ end
 
 local function clean(value)
     if value == nil then return "" end
+    if type(value) == "number" and value % 1 == 0 then return string.format("%.0f", value) end
     return tostring(value):gsub("[\r\n]", " ")
 end
 
@@ -183,8 +184,8 @@ function M.begin(ctx, world, blocked_reason)
     local id = string.format(
         "%s-%s-%s",
         session_id:gsub("[^%w_-]", "_"),
-        tostring(character.job or "unknown"),
-        tostring(character.level or "unknown")
+        clean(character.job or "unknown"),
+        clean(character.level or "unknown")
     )
     local handover = {
         schema = 1,
