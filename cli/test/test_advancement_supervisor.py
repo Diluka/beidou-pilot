@@ -1223,6 +1223,24 @@ class AdvancementSupervisorContract(unittest.TestCase):
         self.assertTrue(raised.exception.uncertain)
         self.assertIn("观察不完整", raised.exception.message)
 
+    def test_advancement_npc_approach_uses_large_terrain_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            supervisor = self.make_supervisor(root, lambda arguments, timeout: response("unused", {}))
+            request = quest_supervisor.QuestRequest("approach", "advancement", "bishop", 1, "test-run")
+            try:
+                with (
+                    patch.object(supervisor, "_navigate") as navigate,
+                    patch.object(supervisor, "_run_script", return_value=({}, None)) as run_script,
+                ):
+                    supervisor._approach_advancement_npc(request, 101020000, "1072001", "advancement:test")
+            finally:
+                supervisor.close()
+        navigate.assert_called_once_with(request, 101020000, "advancement:test:navigate")
+        run_script.assert_called_once_with(
+            request, "bot/quest_approach.lua", 35, "advancement:test:approach", budget_ms=500
+        )
+
     def test_hans_proxy_override_rejects_unverified_choice_page_before_click(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1259,45 +1277,30 @@ class AdvancementSupervisorContract(unittest.TestCase):
                 supervisor.close()
         self.assertNotIn(["dialog", "select", "1"], calls)
 
-    def test_hans_proxy_selects_only_the_verified_advancement_entry(self) -> None:
+    def test_hans_proxy_rejects_known_unrelated_tasks_without_clicking_a_choice(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             calls: list[list[str]] = []
-            reads = iter(
-                [
-                    {
-                        "dialog_open": True,
-                        "focused_talk_dialog_open": True,
-                        "npc_id": 9010000,
-                        "dialog_type": 4,
-                        "choices": [
-                            {"link_id": 0, "text": " 一颗神秘的小蛋"},
-                            {"link_id": 1, "text": " 新手法师的第一次修炼"},
-                        ],
-                        "buttons": [{"control_id": 2}, {"control_id": 8193}],
-                    },
-                    {
-                        "dialog_open": True,
-                        "focused_talk_dialog_open": True,
-                        "npc_id": 1032001,
-                        "dialog_type": 4,
-                        "choices": [
-                            {"link_id": 0, "text": " 我们开始修炼吧。"},
-                            {"link_id": 1, "text": "凭借自己的力量能够完成。"},
-                        ],
-                        "buttons": [{"control_id": 2}, {"control_id": 8193}],
-                    },
-                ]
-            )
 
             def runner(arguments: list[str], _timeout: float) -> dict[str, object]:
                 calls.append(arguments)
                 if arguments == ["talk", "1032001"]:
                     return response("talk", {})
-                if arguments == ["dialog", "select", "1"]:
-                    return response("dialog", {})
                 if arguments == ["dialog", "read"]:
-                    return response("dialog", next(reads))
+                    return response(
+                        "dialog",
+                        {
+                            "dialog_open": True,
+                            "focused_talk_dialog_open": True,
+                            "npc_id": 9010000,
+                            "dialog_type": 4,
+                            "choices": [
+                                {"link_id": 0, "text": " 一颗神秘的小蛋"},
+                                {"link_id": 1, "text": " 新手法师的第一次修炼"},
+                            ],
+                            "buttons": [{"control_id": 2}, {"control_id": 8193}],
+                        },
+                    )
                 raise AssertionError(arguments)
 
             supervisor = self.make_supervisor(root, runner)
@@ -1306,12 +1309,13 @@ class AdvancementSupervisorContract(unittest.TestCase):
                 with (
                     patch.object(supervisor, "_ensure_lua_released"),
                     patch.object(supervisor, "_write_fence"),
+                    self.assertRaises(quest_supervisor.SupervisorError),
                 ):
-                    dialog = supervisor._open_advancement_dialog(request, "1032001", "advancement:test")
+                    supervisor._open_advancement_dialog(request, "1032001", "advancement:test")
             finally:
                 supervisor.close()
-        self.assertEqual(1032001, dialog["npc_id"])
-        self.assertEqual(1, calls.count(["dialog", "select", "1"]))
+        self.assertNotIn(["dialog", "select", "0"], calls)
+        self.assertNotIn(["dialog", "select", "1"], calls)
 
     def test_content_rechecks_exact_character_before_any_advancement_action(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

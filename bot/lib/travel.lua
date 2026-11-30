@@ -188,6 +188,23 @@ function M.step(s, context, world)
                     return retry(reason)
                 end
             end
+            if reason == "landing_mismatch" and edge and edge.verified_jump_id
+                and type(edge.from) == "number" and type(edge.to) == "number"
+                and (s.edge_retries or 0) < 4 then
+                p.stop()
+                s.edge_retries = (s.edge_retries or 0) + 1
+                s.path, s.edge_retry_wait = nil, now
+                s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
+                    x=c.x, y=c.y, stable_since=now, phase="observe"}
+                context.game.log(string.format("travel retrying verified jump %s reason=%s",
+                    edge.verified_jump_id, reason))
+                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
+                    reason=reason, edge=s.mover.last_failure, verified_jump_id=edge.verified_jump_id,
+                    attempt=s.edge_retries})
+                return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
+                    edge=s.mover.last_failure, verified_jump_id=edge.verified_jump_id,
+                    attempt=s.edge_retries}
+            end
             if not s.rope_portal and (reason == "landing_mismatch" or reason == "no_progress"
                 or reason == "downjump_unavailable" or reason == "timeout")
                 and edge and (edge.kind == "horizontal_jump" or edge.kind == "drop" or edge.kind == "downjump"

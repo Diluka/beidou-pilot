@@ -87,6 +87,29 @@ terrain.plan=function() retry_plans=retry_plans+1; return {{kind="drop",from=2,t
 travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_progress" and retry_state.edge_retries==4)
+
+local verified_plans=0
+terrain.plan=function(_,_,_,options)
+    verified_plans=verified_plans+1
+    assert(next(options.blocked)==nil, "a verified jump remains eligible for bounded retry")
+    return {{kind="jumpup",from=1,to=2,x=10,destination=10,rise=65,
+        verified_jump_id="verified:test"}}
+end
+move.step=function(mover)
+    mover.last_failure={kind="jumpup",from=1,to=2,verified_jump_id="verified:test"}
+    return "failed","landing_mismatch"
+end
+world.character={x=0,y=0,on_ground=true};ctx.tick.time=10
+local verified_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
+travel.step(verified_state,ctx,world)
+status,reason,event=travel.step(verified_state,ctx,world)
+assert(status=="running" and event.kind=="edge/retry" and event.verified_jump_id=="verified:test"
+    and event.blocked==nil and verified_state.edge_retries==1 and verified_state.blocked==nil)
+ctx.tick.time=10.1
+status,reason,event=travel.step(verified_state,ctx,world)
+assert(status=="running" and event.kind=="plan" and verified_plans==2,
+    "a grounded verified-jump retry must re-observe and plan the exact edge again")
+
 -- The real 32->39 failure is blocked by platform pair; the second plan starts
 -- from the actual confirmed platform and preserves the three-edge alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))

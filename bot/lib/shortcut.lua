@@ -26,6 +26,8 @@ local verified = {
 
 -- 2026-11-30，魔法密林 jobin00 入口实测前，原生平台候选把上层树冠拆成两个连通分量。
 -- 仅在脚本门和两侧平台几何都精确匹配时补入一次 53px 垂直跳跃；执行器仍逐步确认起跳与落地。
+-- 同日开发服原版 GUI 实测，魔法密林北郊 west00 路线在重叠树枝间缺少 65px 上跳边；
+-- 精确匹配出口和两侧平台后，角色可落到目标平台并继续穿过 101010100 到达 101020000。
 local verified_jumps = {
     {
         id = "v2:101000000:jobin00:upper-canopy",
@@ -35,6 +37,15 @@ local verified_jumps = {
         source = {x=-420, y=-3787, left=-508, right=1129},
         target = {x=-420, y=-3840, left=-426, right=213},
         rise = 53,
+    },
+    {
+        id = "v2:101010000:west00:under-west-branch",
+        map_id = 101010000,
+        portal = {index=13, name="west00", x=-1642, y=1561, type=2,
+            target_map_id=101010100, target_name="east00"},
+        source = {x=-1000, y=1787, left=-1313, right=-464},
+        target = {x=-1000, y=1722, left=-1728, right=-950},
+        rise = 65,
     },
 }
 
@@ -98,7 +109,7 @@ end
 function M.attach(graph, map_id, portals)
     if type(graph) ~= "table" then return nil, "graph_unavailable" end
     graph.shortcuts = M.candidates(graph, map_id, portals)
-    graph.verified_jumps, graph.verified_jumpups = {}, {}
+    graph.verified_jumps, graph.verified_jumpups, graph.verified_jump_edges = {}, {}, {}
     if type(graph.candidates) ~= "table" or type(graph.candidates.jumpup) ~= "table"
         or type(portals) ~= "table" then return graph.shortcuts end
     for _, rule in ipairs(verified_jumps) do
@@ -125,6 +136,7 @@ function M.attach(graph, map_id, portals)
                     values[#values + 1] = rule.target.x
                     values[#values + 1] = rule.rise
                     graph.verified_jumps[#graph.verified_jumps + 1] = rule.id
+                    graph.verified_jump_edges[string.format("%d:%d", from, to)] = rule.id
                 end
             end
         end

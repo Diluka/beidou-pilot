@@ -460,6 +460,9 @@ function M.plan(graph, from_index, to_index, options)
                         rise = rise,
                         cost = cost,
                     }
+                    if planned_kind == "jumpup" and type(graph.verified_jump_edges) == "table" then
+                        edge.verified_jump_id = graph.verified_jump_edges[string.format("%d:%d", from, to)]
+                    end
                     if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge

@@ -419,8 +419,20 @@ local function step(mover, ctx, world)
             local attached_candidate = mover.phase == "ground" and character.on_ground == false
                 and math.abs(character.x - edge.destination) <= 8
             if not attached_candidate then
-                local actual = character.on_ground and terrain.platform_at(mover.graph, character.x, character.y, 20) or nil
-                if actual ~= edge.from then mover.rope_retry_platform, failure = actual, "rope_source_mismatch" end
+                if character.on_ground then
+                    local actual = terrain.platform_at(mover.graph, character.x, character.y, 20)
+                    if actual ~= edge.from then mover.rope_retry_platform, failure = actual, "rope_source_mismatch" end
+                else
+                    local source = mover.graph.platforms[edge.from]
+                    local supported = false
+                    for i = 1, #(source.segments or {}), 4 do
+                        if character.x >= source.segments[i] and character.x <= source.segments[i+1] then
+                            supported = true
+                            break
+                        end
+                    end
+                    if not supported then failure = "rope_source_mismatch" end
+                end
             end
         end
         if not failure and now - mover.edge_started >= mover.edge_timeout then

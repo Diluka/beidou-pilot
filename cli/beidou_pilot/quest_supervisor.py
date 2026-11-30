@@ -1390,7 +1390,7 @@ class QuestSupervisor:
     def _approach_advancement_npc(self, request: QuestRequest, map_id: int, npc: str, step: str) -> None:
         self._navigate(request, map_id, step + ":navigate")
         self._write_quest_target(InteractionPlan(map_id=map_id, npc=npc, selector=""))
-        _, failure = self._run_script(request, "bot/quest_approach.lua", 35, step + ":approach", budget_ms=250)
+        _, failure = self._run_script(request, "bot/quest_approach.lua", 35, step + ":approach", budget_ms=500)
         if failure is not None:
             raise SupervisorError("转职 NPC 接近失败，已停下：" + failure)
 
@@ -1407,32 +1407,7 @@ class QuestSupervisor:
         ):
             raise SupervisorError("转职 NPC 对话结果未知，未重放。", uncertain=True, retain_lease=True)
         if npc == "1032001" and dialog.get("npc_id") == 9010000:
-            buttons = dialog.get("buttons")
-            choices = dialog.get("choices")
-            button_ids = {button.get("control_id") for button in buttons or [] if isinstance(button, dict)}
-            choice_identity = [
-                (choice.get("link_id"), str(choice.get("text", "")).strip())
-                for choice in choices or []
-                if isinstance(choice, dict)
-            ]
-            if (
-                dialog.get("dialog_open") is not True
-                or dialog.get("focused_talk_dialog_open") is not True
-                or dialog.get("dialog_type") != 4
-                or button_ids != {2, 8193}
-                or choice_identity != [(0, "一颗神秘的小蛋"), (1, "新手法师的第一次修炼")]
-            ):
-                raise SupervisorError("汉斯基础任务代理页面与已验证身份不符，已停下。")
-            self._write_fence(request, "processing", step=step + ":base-dialog-dispatch")
-            try:
-                select_response = self._call(["dialog", "select", "1"], 15)
-            except SupervisorError as error:
-                raise SupervisorError(
-                    "汉斯基础对话入口结果未知，未重放。", uncertain=True, retain_lease=True
-                ) from error
-            if select_response.get("ok") is not True:
-                raise SupervisorError("汉斯基础对话入口结果未知，未重放。", uncertain=True, retain_lease=True)
-            dialog = self._data(["dialog", "read"])
+            raise SupervisorError("汉斯存在待处理的任务代理页面，转职已停下。")
         if dialog.get("dialog_open") is not True or dialog.get("npc_id") != int(npc):
             raise SupervisorError("转职 NPC 页面与已验证身份不符，已停下。")
         return dialog

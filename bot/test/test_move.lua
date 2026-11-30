@@ -1508,6 +1508,9 @@ do
     game.character={physics={velocity={x=-125}}}
     assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
         "brake before a 125px/s approach reaches the left edge")
+    world.character={x=970,y=-620,on_ground=false}; ctx.tick.time=0.05
+    assert(step(mover,ctx,world)=="running" and direction==nil and action==nil,
+        "airborne displacement above the same source platform waits to settle")
     world.character={x=953,y=-630,on_ground=false}; ctx.tick.time=0.1
     status,reason=step(mover,ctx,world)
     assert(status=="failed" and reason=="rope_source_mismatch" and direction==nil and action==nil,

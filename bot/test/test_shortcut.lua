@@ -66,4 +66,26 @@ shortcut.attach(changed,101000000,jobin)
 assert(#changed.verified_jumps==0 and #changed.verified_jumpups==0 and #changed.candidates.jumpup==0,
     "unknown scripted portals never receive the verified jump")
 
+local north={model={stand_height=70,min_platform_width=20,jump_rise=77,drop_min=20,drop_max=300,rope_grab=80},platforms={
+    {left=-1313,right=-464,segments={-1014,-985,1789,1785}},
+    {left=-841,right=-202,segments={-841,-808,1741,1726}},
+    {left=-1728,right=-950,segments={-1040,-997,1718,1722,-997,-950,1722,1738}},
+},walls={},ropes={},rope_nodes={},terrain_left=-1821,terrain_right=80,
+    candidates={walk={},step={},jumpup={},drop={},rope={}}}
+local west={{index=13,name="west00",x=-1642,y=1561,type=2,target_map_id=101010100,
+    target_name="east00"}}
+shortcut.attach(north,101010000,west)
+assert(#north.verified_jumps==1
+    and north.verified_jumps[1]=="v2:101010000:west00:under-west-branch")
+assert(table.concat(north.verified_jumpups,",")=="1,3,-1000,-1000,65")
+local north_path=assert(terrain.plan(north,1,3,{max_jump_height=77}))
+assert(#north_path==1 and north_path[1].kind=="jumpup" and math.abs(north_path[1].rise-65)<=1
+    and north_path[1].verified_jump_id=="v2:101010000:west00:under-west-branch",
+    string.format("north path mismatch: count=%s kind=%s rise=%s", #north_path,
+        north_path[1] and tostring(north_path[1].kind), north_path[1] and tostring(north_path[1].rise)))
+west[1].target_name="other"
+shortcut.attach(north,101010000,west)
+assert(#north.verified_jumps==0 and #north.verified_jumpups==0,
+    "changed north-suburb portal metadata never receives the verified jump")
+
 print("shortcut catalog tests ok")
