@@ -2,13 +2,13 @@
 
 ## 当前工具
 
-`python3 tools/bot_supply.py status dev/NAME` 读取当前最大 HP/MP、消费栏、武器槽和已核验补给商店目录。HP/MP 候选必须单次名义恢复量达到对应上限的 50%；工具先按授权路线段数选择最近的完整商店，再在该店内按“满足条件后的恢复量最小”选择，因此不会为全局更小的药绕行更远商店。固定恢复读取 `spec.hp/mp`，百分比恢复读取 `spec.hpR/mpR`。每类核心目标为所选物品最大堆叠的四组；显式 `info.slotMax` 优先，北斗当前普通消耗品省略该字段时按服务端默认 100 计算。弓和弩分别匹配弓矢、弩矢，并优先攻击加成更高的兼容箭矢；飞镖和子弹不自动购买。只选择同一家能覆盖本轮全部 HP、MP 和所需弹药且当前地图可达的商店；不会为了回城卷另选更远商店。所选商店若静态目录及现场 `shop read` 都提供通用回城卷轴 `2030000`，工具另把它作为目标 10 个的机会性储备；所有成交仍以现场商品与 `unit_price` 为准。
+`python3 tools/bot_supply.py status dev/NAME` 读取当前最大 HP/MP、消费栏、武器槽和已核验补给商店目录。HP/MP 候选必须单次名义恢复量达到对应上限的 50%；工具先按原生世界地图门户段数选择最近的完整商店，再在该店内按“满足条件后的恢复量最小”选择，因此不会为全局更小的药绕行更远商店。固定恢复读取 `spec.hp/mp`，百分比恢复读取 `spec.hpR/mpR`。每类核心目标为所选物品最大堆叠的四组；显式 `info.slotMax` 优先，北斗当前普通消耗品省略该字段时按服务端默认 100 计算。弓和弩分别匹配弓矢、弩矢，并优先攻击加成更高的兼容箭矢；飞镖和子弹不自动购买。只选择同一家能覆盖本轮全部 HP、MP 和所需弹药且当前地图可达的商店；不会为了回城卷另选更远商店。所选商店若静态目录及现场 `shop read` 都提供通用回城卷轴 `2030000`，工具另把它作为目标 10 个的机会性储备；所有成交仍以现场商品与 `unit_price` 为准。
 
 `python3 tools/bot_supply.py restock dev/NAME` 默认只读预览；`--apply` 明确执行，默认总上限为 `--max-cost 5000000 --max-count 20000`。预算、金币、总数量或消费栏空间不足时，先把所有核心缺口乘以同一个完成比例后取整；无法让每个缺货品至少买到 1 件时不发送交易。核心批次确认后，才用剩余预算、数量和消费栏空间尽量把通用回城卷补到 10 个，回城卷不会反向挤占 HP、MP 或弹药。现场没有唯一受支持的回城卷商品时只跳过该储备，不使核心补给失败。每批最多购买 1000 件，逐批确认库存和金币变化。四组是核心补足目标，一组是安全低水位；部分购买后只有全部核心类别达到各自一组才可恢复狩猎，回城卷不足不阻止恢复。
 
 执行前须确认脚本已停止、角色处于安全位置、商店及路线可用。跨图使用独立的 `route.supply.json` 和 `bot/supply_travel.lua`，不覆盖 hunt 路线；使用前通过 `tools/botctl install` 更新角色脚本。`bot/shop_approach.lua` 从宿主写入的 `bot/shop_target.conf` 读取精确地图和 NPC 模板 ID，用 `lib.target.step`、稳定 NPC object 锁和 `drop_policy=conservative` 接近；地图、场景、对象或安全路径变化即停手。脚本只移动，不打开窗口。宿主随后重新读取场景中的唯一 object/template 身份，通过原生 `shop open --npc-object-id ... --npc-template-id ...` 打开商店；关店同样走游戏线程原版商店处理函数。自动闭环不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。
 
-可重复指定 `--sell-etc 物品ID` 出售人工确认的 ETC。自动装备出售只消费 resident 在确认严格支配换装后生成的单件证明，不从 `junk`、模板价格或普通 fingerprint 数量推导可卖数量。宿主把 `equipment-sales/ready/PROOF.json` 原子领取到 `pending`，重新读取当前正槽中的内容等价 subject 与负槽中的 dominator，再调用带 `subject_fingerprint`、`dominator_slot`、`dominator_fingerprint` 的原生 guarded sell；游戏线程发包前再次重读双方。一个 proof 只出售一个内容等价实例；相同 fingerprint 的其他副本不扩大数量。确认成交进入 `done`，resident 后续删除持久 proof；现场重验拒绝或交易结果未知进入 `unknown`，绝不自动回到 `ready` 或重放。进程崩溃遗留的 `pending` 与任何 `unknown` 都会冻结后续自动交易，必须先人工核对和处置。未来可用、属性未知、需求未知、非严格支配、路线不兼容或未被 resident 证明的装备不会自动出售。
+可重复指定 `--sell-etc 物品ID` 出售人工确认的 ETC。自动装备出售只消费 resident 在确认严格支配换装后生成的单件证明，不从 `junk`、模板价格或普通 fingerprint 数量推导可卖数量。宿主把 `equipment-sales/ready/PROOF.json` 原子领取到 `pending`，重新读取当前正槽中的内容等价 subject 与负槽中的 dominator，再调用带 `subject_fingerprint`、`dominator_slot`、`dominator_fingerprint` 的原生 guarded sell；游戏线程发包前再次重读双方。一个 proof 只出售一个内容等价实例；相同 fingerprint 的其他副本不扩大数量。确认成交进入 `done`，resident 后续删除持久 proof；现场重验拒绝或交易结果未知进入 `unknown`，绝不自动回到 `ready` 或重放。进程崩溃遗留的 `pending` 与任何 `unknown` 都会冻结后续自动交易，必须先人工核对和处置。未来可用、属性未知、需求未知、非严格支配或未被 resident 证明的装备不会自动出售。
 
 `junk` 仍是人工清理入口。它默认预览未命中保护规则的 ETC 和实例属性未知的装备；`--apply` 必须显式指定 `--sell-etc 物品ID` 或逐个 `--equipment-slot 槽位`。保护名单并非完整任务/收藏目录，预览不证明可出售。`junk` 不消费 resident proof，也不会自动旅行、开店、关店或回图。例如：
 
@@ -17,17 +17,13 @@ python3 tools/bot_supply.py junk dev/NAME --dry-run --include-equipment
 python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment-slot 3 --max-count 10
 ```
 
-## 白名单补给与装备交易编排
+## 自动路线补给与装备交易编排
 
-先在角色 `bot/supply.conf` 配好低水位，再由维护者创建角色 `bot/supply_host.json`。以下仅展示字段；地图与门户必须换成该角色实际核验的白名单：
+先在角色 `bot/supply.conf` 配好低水位，再由维护者创建角色 `bot/supply_host.json`。配置只授权安全交易目的地、预算和装备商店，不再逐段维护门户路线：
 
 ```json
 {
   "safe_towns": [100000101, 100000102],
-  "allowed_legs": [
-    {"from": 100000102, "portal": "out00", "to": 100000000},
-    {"from": 100000000, "portal": "in01", "to": 100000101}
-  ],
   "max_cost": 5000000,
   "max_count": 20000,
   "equipment_enabled": true,
@@ -39,9 +35,9 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 }
 ```
 
-`safe_towns` 须包含 bot 的 `safe_map`、补给商店地图和允许访问的装备商店地图；`allowed_legs` 须覆盖安全地图到补给店、补给店到装备店以及最终回 `hunt_map` 的每条门户。示例门户名不构成授权。装备商店配置还必须是源码内真机注册的子集；首个注册是射手村武器店 `100000101` 的卡尔 `1011000`，现场核验商品为 `1302007` 和 `1322007`。山姆 `1011001` 从入口的 conservative 路线未被证明，因此没有注册。运行时商店身份、商品和报价仍重新读取，静态目录只提供保守属性事实。
+`safe_towns` 须包含 bot 的 `safe_map`、允许交易的补给商店地图和装备商店地图。每次维护由客户端原生 `world-map route` 根据当前地图、补给店、装备店和 `hunt_map` 自动生成普通门户路线；不再读取或要求 `allowed_legs`。补给店或回 `hunt_map` 无路线时在移动或交易前停手；不可达的可选装备店会从候选中跳过。船、出租车等脚本交通仍不在自动路线图中。装备商店配置还必须是源码内真机注册的子集；首个注册是射手村武器店 `100000101` 的卡尔 `1011000`，现场核验商品为 `1302007` 和 `1322007`。山姆 `1011001` 的店内 conservative 接近路线未被证明，因此没有注册。运行时商店身份、商品和报价仍重新读取，静态目录只提供保守属性事实。
 
-`python3 tools/bot_supply.py supervise dev/NAME` 持续监听，默认预览；显式 `--apply` 才执行交易和回图，宿主进程必须持续运行。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。监听先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案和全部往返路线。没有白名单、身份不匹配、失败或超时即停止，不自动重放。
+`python3 tools/bot_supply.py supervise dev/NAME` 持续监听，默认预览；显式 `--apply` 才执行交易和回图，宿主进程必须持续运行。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。监听先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案，并预先确认自动生成的全部往返路线。安全目的地配置缺失、身份不匹配、必要的世界地图路线不存在、失败或超时即停止，不自动重放。
 
 补给达到安全低水位后，装备购买只在这次既有维护窗口中机会型执行，不额外打断战斗。每个周期最多购买一件，而且必须同时满足：
 
@@ -53,7 +49,7 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 
 购买前先在 `equipment-purchases/pending/` 持久化 fence，记录地图/场景、商店窗口、NPC、商品、报价、钱包和当前装备 fingerprint。成交须确认钱包与库存增量，并定位唯一新增的实际装备 object/fingerprint，随后 fence 进入 `done`。宿主只启动 resident，不由 Python 强制换装；resident 必须把该新增实例装入计划负槽。宿主同时核对 item ID、目标槽、fingerprint、同一 run/scene 内的原生对象指针身份，以及原正槽引用已经消失，不能用内容相同的另一副本冒充，之后才把 fence 标记为 `resident_equipped` 并发送 hunt。`pending`、`unknown` 或尚未由 resident 确认的 `done` 会阻断后续自动购买。任何可能已经派发但无法确认的购买或换装进入 `unknown`，不重放。
 
-每次应用补货方案都会把实际选择同步到角色 `bot/config.conf` 的 `hp_item`、`mp_item` 和适用的 `ammo_item_id`，并重写 `bot/supply.conf` 的监控 ID。已达到安全低水位后，通过 `botctl plan` 按绑定的 `hunt_map` 生成回图路线，逐段检查 `from`、`portal`、`to`；全部获准且购买实例换装确认后才启动机器人并发送 hunt。部分补给低于任一安全低水位时返回 `partial_stopped`，保留已确认交易和配置，不启动回图。
+每次应用补货方案都会把实际选择同步到角色 `bot/config.conf` 的 `hp_item`、`mp_item` 和适用的 `ammo_item_id`，并重写 `bot/supply.conf` 的监控 ID。已达到安全低水位后，通过 `botctl plan` 按当前地图和绑定的 `hunt_map` 重新生成回图路线；路线身份、起点与非空性有效且购买实例换装确认后才启动机器人并发送 hunt。部分补给低于任一安全低水位时返回 `partial_stopped`，保留已确认交易和配置，不启动回图。
 
 每个会话的 `supply-cycle-SESSION_ID.json` 在执行开始时建立防重放记录。进程崩溃、部分交易、原生调用后验未知或 resident 换装超时都可能已经改变现场，须核对对应 proof/fence/回执，不可直接重放。一次 cycle 只处理一个会话；`supervise` 可监听后续新会话，但不会恢复旧事务。
 
