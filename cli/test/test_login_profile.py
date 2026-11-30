@@ -133,12 +133,20 @@ class LoginProfileContract(unittest.TestCase):
 
     def test_open_autostarts_only_after_entry_and_reuses_the_same_bot(self) -> None:
         scripts = self.root / "scripts"
-        bot = scripts / "bot"
+        old_bot = scripts / "bot"
+        old_bot.mkdir(parents=True)
+        old_entry = old_bot / "main.lua"
+        old_entry.write_text('local function main(context)\n    return "old bot"\nend\n', encoding="utf-8")
+        bot = self.root / "image" / "bot"
+        bot_state = self.root / "workbench" / "bot"
+        queue = bot_state / "queue"
         state = self.files.state
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         opened = {"character": {"id": 7, "hp": 20}, "ready": True, "stage": "IN_GAME"}
         with (
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
             patch.object(BridgeClient, "run_script") as launch,
@@ -149,21 +157,25 @@ class LoginProfileContract(unittest.TestCase):
             self.assertNotIn("bot", json.loads(output.getvalue())["data"])
             launch.assert_not_called()
 
-            bot.mkdir(parents=True)
-            entry = bot / "main.lua"
-            entry.write_text("local function main(context)\nend\n", encoding="utf-8")
+            (queue / "done").mkdir(parents=True)
+            (queue / "rejected").mkdir()
             output = io.StringIO()
             with redirect_stdout(output):
-                self.assertEqual(0, main(command), output.getvalue())
-            incompatible = json.loads(output.getvalue())["data"]["bot"]
-            self.assertEqual("incompatible", incompatible["status"])
-            self.assertEqual("bot_input_contract_mismatch", incompatible["reason"])
+                self.assertEqual(2, main(command), output.getvalue())
+            error = json.loads(output.getvalue())["error"]
+            self.assertEqual("bot_autostart_failed", error["code"])
+            self.assertEqual("image_bot_package_missing", error["details"]["cause"])
+            self.assertTrue(error["details"]["client_ready"])
             launch.assert_not_called()
 
-            entry.write_text("-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8")
-            launch.return_value = {"status": "running", "script_id": "bot-session", **{
-                key: state[key] for key in ("instance_id", "run_id")
-            }}
+            bot.mkdir(parents=True)
+            entry = bot / "main.lua"
+            entry.write_text('local function main(context)\n    return "image bot"\nend\n', encoding="utf-8")
+            launch.return_value = {
+                "status": "running",
+                "script_id": "bot-session",
+                **{key: state[key] for key in ("instance_id", "run_id")},
+            }
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
@@ -173,11 +185,19 @@ class LoginProfileContract(unittest.TestCase):
             self.assertIsNone(launch.call_args.kwargs["seconds"])
             self.assertTrue(launch.call_args.kwargs["wait_for_start"])
             self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
+            self.assertIn('return "image bot"', launch.call_args.kwargs["code"])
+            self.assertNotIn('return "old bot"', launch.call_args.kwargs["code"])
+            self.assertEqual('local function main(context)\n    return "old bot"\nend\n', old_entry.read_text())
 
-            state["scripts"] = [{
-                "id": "bot-session", "status": "running", "error": None,
-                "module_root": "Z:" + str(bot).replace("/", "\\"), "modules": [{"name": "lib.idle"}],
-            }]
+            state["scripts"] = [
+                {
+                    "id": "bot-session",
+                    "status": "running",
+                    "error": None,
+                    "module_root": "Z:" + str(bot).replace("/", "\\"),
+                    "modules": [{"name": "lib.idle"}],
+                }
+            ]
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
@@ -185,15 +205,16 @@ class LoginProfileContract(unittest.TestCase):
             launch.assert_called_once()
 
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
-        scripts = self.root / "scripts"
-        bot = scripts / "bot"
+        bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
-        (bot / "main.lua").write_text(
-            "-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\nend\n", encoding="utf-8"
-        )
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        bot_state = self.root / "workbench" / "bot"
+        (bot_state / "queue/done").mkdir(parents=True)
+        (bot_state / "queue/rejected").mkdir()
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         with (
-            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.session.open_game", return_value={"character": {"hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
             patch.object(BridgeClient, "run_script", side_effect=ClientError("bridge_timeout", "未知")) as launch,

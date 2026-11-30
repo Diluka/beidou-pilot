@@ -76,6 +76,7 @@ jobs:
             --build-arg WINE_APT_MIRROR=https://dl.winehq.org/wine-builds/ubuntu/ .
           docker build --file docker/gui/Dockerfile --tag local/beidou-pilot-gui:ci \
             --build-arg GUI_BASE_IMAGE=local/beidou-pilot-gui-base:ci \
+            --build-arg SOURCE_REVISION="$GITHUB_SHA" \
             --build-arg UBUNTU_ARCHIVE_MIRROR=https://archive.ubuntu.com/ubuntu/ \
             --build-arg UBUNTU_SECURITY_MIRROR=https://security.ubuntu.com/ubuntu/ \
             --build-arg WINE_APT_MIRROR=https://dl.winehq.org/wine-builds/ubuntu/ .
@@ -83,3 +84,9 @@ jobs:
         run: |
           docker run --rm --network none --read-only --entrypoint beidou-pilot local/beidou-pilot-gui:ci --help
           docker run --rm --network none --read-only --entrypoint beidou-pilot local/beidou-pilot-gui:ci --version
+      - name: Verify the GUI image contains the selected Lua package
+        run: |
+          git ls-files -z 'bot/*.lua' 'bot/lib/**' -- ':!bot/test/**' \
+            | xargs -0 sha256sum \
+            | docker run --rm -i --network none --read-only --workdir /opt/beidou-pilot \
+              --entrypoint sha256sum local/beidou-pilot-gui:ci --check -

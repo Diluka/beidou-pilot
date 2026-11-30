@@ -152,6 +152,52 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         execution = next(c for c in state['calls'] if c[0] == 'exec')
         self.assertIn('open', execution)
 
+    def test_reuse_image_restarts_current_and_reopens_last_image_without_resolving_ref(self):
+        self.prepare(cid=True)
+        image_id = 'sha256:' + '1' * 64
+        state = json.loads(self.state_path.read_text())
+        image = state['images'][f'local/beidou-pilot-beidou:{self.revision}']
+        image['Id'] = image_id
+        state['images'][image_id] = image
+        self.state_path.write_text(json.dumps(state))
+        opened = self.invoke('open')
+        self.assertEqual(0, opened.returncode, opened.stderr + opened.stdout)
+        record = self.workbench / 'runtime/default/host.json'
+        first_run = json.loads(record.read_text())['run_id']
+        count = len(json.loads(self.state_path.read_text())['calls'])
+
+        failed = self.invoke('rebuild', '--ref', 'missing-ref')
+        self.assertNotEqual(0, failed.returncode)
+        self.assertEqual(first_run, json.loads(record.read_text())['run_id'])
+        calls = json.loads(self.state_path.read_text())['calls'][count:]
+        self.assertFalse(any(call[0] in ('stop', 'rm', 'compose') for call in calls))
+
+        restarted = self.invoke('rebuild', '--ref', 'missing-ref', '--reuse-image', '--skip-ci')
+        self.assertEqual(0, restarted.returncode, restarted.stderr + restarted.stdout)
+        data = json.loads(restarted.stdout)['data']
+        self.assertEqual(self.revision, data['source_revision'])
+        self.assertEqual({'client_image'}, set(data['preparation']))
+        self.assertEqual('workbench', data['preparation']['client_image']['source'])
+        self.assertNotEqual(first_run, json.loads(record.read_text())['run_id'])
+        calls = json.loads(self.state_path.read_text())['calls'][count:]
+        self.assertEqual([['image', 'inspect', image_id]], [call for call in calls if call[0] == 'image'])
+        self.assertFalse(any(call[0] == 'build' for call in calls))
+
+        closed = self.invoke('close')
+        self.assertEqual(0, closed.returncode, closed.stderr + closed.stdout)
+        reopened = self.invoke('open', '--ref', 'missing-ref', '--reuse-image')
+        self.assertEqual(0, reopened.returncode, reopened.stderr + reopened.stdout)
+        self.assertEqual(image_id, json.loads(record.read_text())['image'])
+
+    def test_reuse_image_falls_back_to_selected_ref_if_recorded_image_is_missing(self):
+        self.prepare(cid=True)
+        record = self.workbench / 'runtime/default/host.json'
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({'image': 'sha256:' + '2' * 64, 'run_id': '20261128T010203.123456789Z'}))
+        opened = self.invoke('open', '--ref', self.revision, '--reuse-image')
+        self.assertEqual(0, opened.returncode, opened.stderr + opened.stdout)
+        self.assertEqual('gui-image', json.loads(record.read_text())['image'])
+
     def test_gui_account_start_and_repeat_preserve_instance(self):
         self.prepare_gui()
         first = self.invoke('login', '--accept-terms', '--gender', 'female')

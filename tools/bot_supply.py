@@ -42,6 +42,7 @@ RETURN_SCROLL_ITEM = 2030000
 RETURN_SCROLL_TARGET = 10
 DEFAULT_CONSUME_STACK = 100
 PURCHASE_CHUNK = 1000
+IMAGE_BOT_ROOT = Path("/opt/beidou-pilot/bot")
 
 
 class RestockError(SystemExit):
@@ -703,7 +704,14 @@ def write_route(workbench_name: str, start: int, goal: int) -> Path:
 def travel(workbench_name: str, goal: int, timeout_seconds: int, route_prepared: bool = False) -> None:
     if not route_prepared:
         write_route(workbench_name, read_character(workbench_name).get("map_id"), goal)
-    result = workbench(workbench_name, "script", "run", "bot/supply_travel.lua", "--seconds", str(timeout_seconds))
+    result = workbench(
+        workbench_name,
+        "script",
+        "run",
+        str(IMAGE_BOT_ROOT / "supply_travel.lua"),
+        "--seconds",
+        str(timeout_seconds),
+    )
     if result.returncode != 0:
         raise SystemExit(
             f"跨图失败，尚未购买；请先核对会话终态和当前位置，勿盲目重试。\nstdout: {result.stdout}\nstderr: {result.stderr}"
@@ -721,7 +729,7 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     temporary.write_text(f"map_id={shop_map}\nnpc_id={npc_id}\n", encoding="utf-8")
     os.replace(temporary, target)
-    result = cli_json(workbench_name, "script", "run", "bot/shop_approach.lua", "--seconds", "40")
+    result = cli_json(workbench_name, "script", "run", str(IMAGE_BOT_ROOT / "shop_approach.lua"), "--seconds", "40")
     script = result.get("script")
     if (
         result.get("status") != "completed"
@@ -2057,7 +2065,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         if any(not isinstance(leg, dict) for leg in legs):
             raise SystemExit("回图路线无效，保持停手")
         if CLIENT_ROOT is not None:
-            started_session = _started_session(cli_json(workbench_name, "script", "start", "bot", "--continuous"))
+            started_session = _started_session(cli_json(workbench_name, "script", "start"))
             if started_session is None:
                 raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
         else:
