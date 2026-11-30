@@ -158,7 +158,9 @@ list)
     else
         roles=$(printf '%s\n' "${roles_json[@]}" | jq -s '.')
     fi
-    jq -nc --argjson roles "$roles" --argjson containers "$containers" '
+    printf '%s\n%s\n' "$roles" "$containers" | jq -cs '
+        .[0] as $roles |
+        .[1] as $containers |
         {ok:true,command:"list",data:{workbenches:($roles | map(
             . as $role |
             ([$containers[] | select(.Config.Labels["beidou.workbench"] == $role.workbench_root)]) as $matches |
