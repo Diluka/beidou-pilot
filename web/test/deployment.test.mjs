@@ -16,9 +16,9 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 
-test("Web Compose 默认发布到宿主全部接口", () => {
-  assert.match(compose, /"\$\{BEIDOU_WEB_PORT:-3000\}:3000"/);
-  assert.doesNotMatch(compose, /127\.0\.0\.1:\$\{BEIDOU_WEB_PORT/);
+test("Web Compose 默认不绑定宿主 IP", () => {
+  assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
+  assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
 });
 
 test("远程控制默认内嵌并可迁移到保持连接的独立窗口", () => {

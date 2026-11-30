@@ -49,7 +49,7 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 [`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 内存会话访问；Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；列表状态由一次 `docker ps` 和至多一次批量 `docker inspect` 投影，不进入每个客户端逐项查询。服务重启后会话与作业历史不恢复，原生工作台和容器状态仍是事实来源。
 
-Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口只绑定 loopback，控制令牌来自 Compose secret 文件。该控制面不适合无状态 serverless 平台。
+Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 
 `rebuild --ref REF` 在旧实例仍运行时先解析本地 ref、准备并核验镜像，准备成功后取得角色生命周期锁，正常关闭旧实例再启动目标版本。省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 

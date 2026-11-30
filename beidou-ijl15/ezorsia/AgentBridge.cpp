@@ -1814,6 +1814,9 @@ bool Publish(const MapleControl::State& state) {
         character["name"] = state.character.name;
         character["physics"] = state.character.physics.Document();
         character["movement"] = state.character.movement.Document();
+        character["on_ground"] = state.onGround == MapleControl::Fact::Unknown
+                                     ? MapleControl::Value{}
+                                     : MapleControl::Value(state.onGround == MapleControl::Fact::True);
         character["action_idle"] = state.actionIdle == MapleControl::Fact::Unknown
                                        ? MapleControl::Value{}
                                        : MapleControl::Value(state.actionIdle == MapleControl::Fact::True);

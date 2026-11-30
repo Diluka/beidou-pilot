@@ -6,7 +6,7 @@
 
 - 浏览器不接触 Docker socket、账号文件或角色目录；服务端只通过固定的宿主入口执行参数数组，不使用 shell 拼接。
 - 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。会话、Web 作业和远程控制租约只保存在单个服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
-- Docker 部署默认发布到宿主全部网络接口。请用宿主防火墙限制来源，只在可信局域网或 VPN 内开放；跨不可信网络时应在前面使用 TLS 反向代理。代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
+- Docker 部署默认不绑定宿主 IP，端口发布到所有宿主地址。对外暴露时必须在其前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口；代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
 - noVNC 默认内嵌在当前工作台页面，切换工作台会释放该内嵌连接；按“弹出”会把当前连接迁移到独立窗口，主页面随后可继续选择其他工作台。不同工作台的独立窗口可同时保持控制，关闭单个窗口只释放对应工作台。
