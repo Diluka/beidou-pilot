@@ -246,21 +246,21 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 例如，以下有界探针只提交一次技能意图，在后续 tick 记录变化；技能 ID 须换成当前角色已学会且场景允许的技能，执行前确认安全。意图会持续尝试，发现准入或达到观察期限后撤槽；未知效果不自动补发：
 
 ```lua
-local function main(c)
-    local p, state = c.game.player, c.state
+local function main(context)
+    local p, state = context.game.player, context.state
     if not state.started then
         local ok, reason = p.skill(1001004)
         if not ok then error(reason or "skill_not_accepted") end
-        state.started = c.tick.time
+        state.started = context.tick.time
         return
     end
     local s = p.status()
     if s.reason ~= state.reason then
-        c.game.log(("reason=%s effect=%s dispatched=%s"):format(
+        context.game.log(("reason=%s effect=%s dispatched=%s"):format(
             tostring(s.reason), tostring(s.effect), tostring(s.dispatched)))
         state.reason = s.reason
     end
-    if s.reason == "native_skill_admitted" or c.tick.time - state.started >= 1 then
+    if s.reason == "native_skill_admitted" or context.tick.time - state.started >= 1 then
         p.skill(nil)
         return "done"
     end
