@@ -96,8 +96,10 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     const args = [role.id, request.action];
     if (request.ref !== undefined) args.push("--ref", request.ref);
     if (request.skipCi) args.push("--skip-ci");
-    const label = request.action === "open" ? `启动 ${role.id}` :
-      `${request.action === "build" ? "构建" : "重建"} ${role.id}@${request.ref}`;
+    const reuseImage = request.action !== "build" && request.reuseImage;
+    if (reuseImage) args.push("--reuse-image");
+    const operation = request.action === "open" ? "启动" : request.action === "build" ? "构建" : "重启";
+    const label = `${operation} ${role.id}${request.action === "open" || reuseImage ? "" : `@${request.ref}`}`;
     const timeoutMs = (request.action === "open" ? 30 : 60) * 60_000;
     return { label, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs }] };
   }

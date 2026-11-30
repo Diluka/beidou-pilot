@@ -71,6 +71,16 @@ nodes:
         file: bot/lib/combat.lua
         value: M.step
         description: defensive 选项约束现有战斗执行器。
+  - id: companion-bot.claw-combat
+    kind: scenario
+    name: 狩猎时用拳套投掷飞镖
+    summary: 怪离得太近时停掉地面攻击，面向目标起跳，确认离地后再出镖；距离合适时仍在地面攻击。
+    aliases: [跳镖, 飞侠贴身战斗]
+    anchors:
+      - kind: symbol
+        file: bot/lib/combat.lua
+        value: M.step
+        description: 常驻狩猎和任务狩猎共用的距离判断、跳镖与输入清理。
   - id: companion-bot.refuge-model
     kind: invariant
     name: 避险结论保持有限
@@ -106,7 +116,35 @@ relations:
   - {from: companion-bot.defensive-combat, type: constrained_by, to: field-play.effect, summary: 攻击受理不等于命中或击杀，目标消失等效果另行观察。}
   - {from: companion-bot.revive-on-demand, type: part_of, to: companion-bot, summary: 死亡待命和恢复后的指令派发由伴游机器人负责。}
   - {from: companion-bot.revive-on-demand, type: invokes, to: character-care.revive, summary: 复用原版确认与效果核对，不因新指令绕过复活门禁。}
+  - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
+  - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.claw-combat.flow
+    name: 按怪物距离选择地面出镖或跳镖
+    summary: 只在本次战斗起跳后的空中窗口提交贴身攻击；目标失效或动作被打断时放键。
+    scenario: companion-bot.claw-combat
+    startsAt: range
+    steps:
+      - {id: range, kind: decision, name: 判断目标的水平距离, summary: 按当前装备区分地面射程、近身跳镖窗口和完全贴身。}
+      - {id: ground, kind: outcome, name: 保持普通远程走位与地面出镖, summary: 在适当距离按配置用技能或普攻。}
+      - {id: retreat, kind: outcome, name: 拉开距离并寻找其他目标, summary: 拉距方向有合适目标时顺手出镖，否则先脱离重叠。}
+      - {id: jump, kind: action, name: 停止地面攻击并起跳, summary: 后方安全时先反向迈步积累后撤速度，再面向目标起跳。}
+      - {id: airborne, kind: decision, name: 是否已离地且仍能朝目标出镖, summary: 继续核对原目标、朝向和角色动作。}
+      - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 使用配置技能，或出普通飞镖。}
+      - {id: room, kind: decision, name: 已出镖且有后撤余量吗, summary: 核对原生派发、同平台落脚空间、墙和近身怪；预留已有惯性的位移。}
+      - {id: steer, kind: action, name: 空中保持后撤方向, summary: 落地或失去余量就停止。}
+      - {id: clear, kind: outcome, name: 撤掉战斗方向和动作输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
+    transitions:
+      - {from: range, to: ground, when: 目标不需要跳镖或拉距}
+      - {from: range, to: retreat, when: 目标完全贴身}
+      - {from: range, to: jump, when: 在近身跳镖区间}
+      - {from: jump, to: airborne}
+      - {from: airborne, to: throw, when: 已确认腾空且目标与动作条件满足}
+      - {from: airborne, to: clear, when: 未能起跳、没有出手窗口或战斗中断}
+      - {from: throw, to: room}
+      - {from: room, to: steer, when: 是}
+      - {from: room, to: clear, when: 否}
+      - {from: steer, to: clear}
   - id: companion-bot.revive-on-demand.flow
     name: 从死亡待命到按需恢复
     summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。

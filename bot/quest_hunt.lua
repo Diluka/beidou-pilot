@@ -67,9 +67,13 @@ local function bot_config(root)
 end
 
 local function stop_player(context, mover)
-    if mover and mover.status == "running" then move.stop(mover) end
-    context.game.player.move(nil)
-    context.game.player.skill(nil)
+    if context.state.combat then
+        combat.step(context, nil, nil, mover)
+    else
+        if mover and mover.status == "running" then move.stop(mover) end
+        context.game.player.move(nil)
+        context.game.player.skill(nil)
+    end
 end
 
 local function finish(context, state, status, reason)
@@ -172,6 +176,7 @@ local function main(context)
         return finish(context, state, "failed", "time_limit")
     end
     if not state.graph or state.scene_generation ~= world.scene_generation then
+        if state.combat then stop_player(context, state.mover) end
         local graph, reason = terrain.build(context.scene and context.scene.terrain and context.scene.terrain.navigation)
         if not graph then return finish(context, state, "failed", reason or "terrain_unavailable") end
         state.graph = graph
@@ -193,7 +198,7 @@ local function main(context)
             return nil
         end
     end
-    if world.character.on_ground == false and state.combat and state.combat.perch then
+    if world.character.on_ground == false and state.combat and state.combat.perch and not state.combat.star_jump then
         if state.mover.status == "running" then
             move.step(state.mover, context, world)
         else
@@ -202,9 +207,17 @@ local function main(context)
         end
         return nil
     end
-    if not world.character.platform then
+    if not world.character.platform and not (state.combat and state.combat.star_jump) then
+        if state.combat and state.combat.pulse_at then
+            context.game.player.skill(nil)
+            state.combat.pulse_at = nil
+        end
         if state.mover and state.mover.status == "running" then
             hunt.step(context, world, state.graph, state.mover)
+            return nil
+        end
+        if world.character.on_ground == false then
+            if state.combat then stop_player(context, state.mover) end
             return nil
         end
         return finish(context, state, "failed", "player_platform_unknown")
@@ -242,16 +255,21 @@ local function main(context)
     quest_world.mobs = targets
 
     local previous = state.target
-    local target, perch = combat.select(quest_world, {
-        hunt = true, config = config, graph = state.graph, context = context, threats = world.mobs,
-    })
+    local target, perch
+    if state.combat and state.combat.star_jump then
+        target = state.combat.star_jump.target
+    else
+        target, perch = combat.select(quest_world, {
+            hunt = true, config = config, graph = state.graph, context = context, threats = world.mobs,
+        })
+    end
     state.target = target
     if target and not previous and state.mover.status == "running" then
         move.stop(state.mover)
         if not perch then return nil end
     end
     if target then
-        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch})
+        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch, threats = world.mobs})
         if status == "done" then
             state.target = nil
             return nil

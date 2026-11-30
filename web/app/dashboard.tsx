@@ -123,7 +123,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重建|启动|退出|补给|复活|任务)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|任务)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
@@ -141,6 +141,7 @@ export default function Dashboard() {
   const selectedIdRef = useRef("");
   const [status, setStatus] = useState<SelectedStatus | null>(null);
   const [ref, setRef] = useState("main");
+  const [checkVersion, setCheckVersion] = useState(true);
   const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
   const [followTarget, setFollowTarget] = useState("");
@@ -150,6 +151,7 @@ export default function Dashboard() {
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
+  const lifecycleAction = selected?.running ? "rebuild" : "open";
   const selectedEnvironment = selected?.environment ?? null;
   const selectedName = selected?.name ?? null;
   const selectedContainerId = selected?.containerId ?? null;
@@ -201,13 +203,13 @@ export default function Dashboard() {
   }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   const refreshLogs = useCallback(async () => {
-    if (!selected) return;
+    if (!selectedEnvironment || !selectedName) return;
     try {
-      setLogs(await loadLogs(selected, logSource));
+      setLogs(await loadLogs({ environment: selectedEnvironment, name: selectedName }, logSource));
     } catch (requestError) {
       setLogs(`日志读取失败：${message(requestError)}`);
     }
-  }, [logSource, selected]);
+  }, [logSource, selectedEnvironment, selectedName]);
 
   useEffect(() => {
     let active = true;
@@ -284,18 +286,20 @@ export default function Dashboard() {
     let timer: number | null = null;
     const poll = async () => {
       await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
-        .then((response) => {
+        .then(async (response) => {
           if (!active) return;
-          setJobs((current) => current[response.job.role]?.id === response.job.id
-            ? { ...current, [response.job.role]: response.job }
-            : current);
           if (response.job.status === "succeeded" || response.job.status === "failed") {
+            // 同步实例状态后再解除作业对启停按钮的禁用。
+            await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
+            if (!active) return;
             if (response.job.role === selectedIdRef.current) {
               void refreshStatus();
               void refreshLogs();
             }
-            void refreshRoles().catch((requestError) => setError(message(requestError)));
           }
+          setJobs((current) => current[response.job.role]?.id === response.job.id
+            ? { ...current, [response.job.role]: response.job }
+            : current);
         })
         .catch((requestError) => {
           if (active) setError(message(requestError));
@@ -333,6 +337,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setCheckVersion(true);
     setSkipCi(false);
     environmentRef.current = "live";
     setEnvironment("live");
@@ -356,9 +361,9 @@ export default function Dashboard() {
     }
   }
 
-  function submitVersionAction(action: "open" | "build" | "rebuild") {
+  function submitVersionAction() {
     setSkipCi(false);
-    return submitAction({ action, ref, skipCi });
+    return submitAction({ action: lifecycleAction, ref, skipCi, reuseImage: !checkVersion });
   }
 
   function selectRole(id: string) {
@@ -462,22 +467,26 @@ export default function Dashboard() {
           <section className="panel lifecycle-panel">
             <div className="panel-heading"><div><p className="eyebrow">LIFECYCLE</p><h2>实例与版本</h2></div><span className="panel-index">01</span></div>
             <label className="field-label" htmlFor="source-ref">分支、标签或提交</label>
-            <div className="ref-row">
-              <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
-              <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction("rebuild")}>重新构建</button>
-            </div>
+            <input id="source-ref" value={ref} onChange={(event) => { setRef(event.target.value); setSkipCi(false); }} placeholder="main" />
+            <label className="build-option">
+              <input type="checkbox" checked={checkVersion} disabled={!selected || busy}
+                onChange={(event) => setCheckVersion(event.target.checked)} aria-describedby="check-version-hint" />
+              重新构建
+            </label>
+            <p className="hint" id="check-version-hint">勾选时按所选版本准备镜像；取消时优先复用本工作台的现有镜像，不检查版本。</p>
             <label className="build-option">
               <input type="checkbox" checked={skipCi} disabled={!selected || busy}
                 onChange={(event) => setSkipCi(event.target.checked)} aria-describedby="skip-ci-hint" />
               本次不等待 CI
             </label>
-            <p className="hint" id="skip-ci-hint">启动、仅构建和重新构建均可选。只使用目标镜像或兼容的本地 Windows 桥工件。</p>
+            <p className="hint" id="skip-ci-hint">需要构建时，只使用兼容的本地 Windows 桥工件。</p>
             <div className="action-grid">
-              <button disabled={!selected || busy} onClick={() => void submitVersionAction("open")}>启动</button>
-              <button disabled={!selected || busy} onClick={() => void submitVersionAction("build")}>仅构建</button>
+              <button className="primary" disabled={!selected || busy} onClick={() => void submitVersionAction()}>
+                {lifecycleAction === "rebuild" ? "重启" : "启动"}
+              </button>
               <button className="danger" disabled={!selected || busy} onClick={() => void submitAction({ action: "close" })}>退出客户端</button>
             </div>
-            <p className="hint">重建会先准备并核验目标镜像；准备成功后才关闭旧实例。ref 不会写回角色的私密配置。</p>
+            {selected?.running && <p className="hint">重启会在镜像准备成功后关闭旧实例，再启动客户端。</p>}
             <details>
               <summary>原始状态</summary>
               <pre>{JSON.stringify(selectedStatus?.value ?? null, null, 2)}</pre>
