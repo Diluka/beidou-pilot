@@ -2,12 +2,12 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的人工维护、白名单补给与装备交易编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
+  summary: 原版 GUI 的人工维护、世界地图自动规划补给与装备交易编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 提供背包换装、死亡复活、快捷键绑定、白名单补给、自动装备交易和常驻角色养成；装备只替换或购买明确更优实例，严格支配证明只授权出售一件内容等价旧装备，未来可用或未知装备继续保留，所有结果按实际变化确认。
+    summary: 提供背包换装、死亡复活、快捷键绑定、世界地图自动规划补给、自动装备交易和常驻角色养成；装备只替换或购买明确更优实例，严格支配证明只授权出售一件内容等价旧装备，未来可用或未知装备继续保留，所有结果按实际变化确认。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
@@ -212,7 +212,7 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
-  - {from: character-care.supply, type: part_of, to: character-care, summary: 白名单补给编排属于角色维护。}
+  - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
   - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
@@ -220,7 +220,7 @@ relations:
   - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 自动装备升级是生存保护后的最高优先级常驻维护事务。}
   - {from: character-care.future-equipment, type: part_of, to: character-care.resident-equipment, summary: 暂不可穿和未知装备由自动换装模块负责保护。}
   - {from: character-care.equipment-sale-proof, type: part_of, to: character-care.resident-equipment, summary: 换下实例只有具备严格支配证明才生成单件出售授权。}
-  - {from: character-care.equipment-commerce, type: part_of, to: character-care, summary: 自动装备买卖在白名单维护停机窗口内执行。}
+  - {from: character-care.equipment-commerce, type: part_of, to: character-care, summary: 自动装备买卖在安全维护停机窗口内执行，往返路径由原生世界地图规划。}
   - {from: character-care.equipment-commerce, type: constrained_by, to: character-care.equipment-sale-proof, summary: 每份已领取证明最多出售一件内容等价旧装备。}
   - {from: character-care.equipment-commerce, type: constrained_by, to: character-care.future-equipment, summary: 未来可用、要求未知或价值未知的装备不出售也不作为自动购买依据。}
   - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.shop-lifecycle, summary: 到达精确 NPC 后通过原生生命周期打开并关闭普通商店，不依赖桌面或图形输入。}
@@ -285,7 +285,7 @@ flows:
       - {from: queue, to: done}
   - id: character-care.equipment-commerce.flow
     name: 到店安全出售旧装备并购买一次升级
-    summary: 复用补给维护的停手、白名单路线和商店窗口；每份证明最多卖一件，补给后按实际报价购买至多一件静态明确升级，并由 resident 对买入实例作最终换装确认。
+    summary: 复用补给维护的停手、世界地图自动路线和商店窗口；每份证明最多卖一件，补给后按实际报价购买至多一件静态明确升级，并由 resident 对买入实例作最终换装确认。
     scenario: character-care.equipment-commerce
     startsAt: proofs
     steps:
@@ -294,13 +294,13 @@ flows:
       - {id: recheck, kind: decision, name: 当前旧内容和支配者是否仍匹配, summary: 每卖一件前重新读取正槽内容签名和目标负槽支配者；事实变化、保护状态或规则版本不符即保留。}
       - {id: sell, kind: action, name: 游戏线程重验并出售一件, summary: 原生请求绑定旧装备 fingerprint、当前支配者槽位和 fingerprint；不符明确拒绝且不发包。, concept: world-interaction.commerce}
       - {id: sale-result, kind: decision, name: 出售结果是否已确认, summary: 同时核对目标槽清空、背包数量与金币；确认后 proof 进入 done，未知进入 unknown。}
-      - {id: offers, kind: action, name: 原生打开已核验装备商店并读取报价, summary: 只访问白名单路线可达且已真机登记的商店；精确 NPC object/template 由原生生命周期打开，目录用于筛选，商品与价格以现场为准。, concept: world-interaction.shop-lifecycle}
+      - {id: offers, kind: action, name: 自动规划至已核验装备商店并读取报价, summary: 只访问安全目的地配置且已真机登记的商店；往返路径由原生世界地图生成，精确 NPC object/template 由原生生命周期打开，目录用于筛选，商品与价格以现场为准。, concept: world-interaction.shop-lifecycle}
       - {id: upgrade, kind: decision, name: 是否有当前可穿的唯一严格升级, summary: Catalog 静态资料完整、同槽同武器类别、换下旧装备后仍满足要求、原生 FILETIME 期限不提前、全部比较属性不降且至少一项更优；歧义时不买。}
       - {id: budget, kind: decision, name: 预算和装备栏是否允许购买, summary: 补给优先；实际报价不超装备预算，扣款后保留配置金币，装备栏至少一个空槽。}
       - {id: buy, kind: action, name: 持久化 fence 并购买一件, summary: fence 先落盘再提交一次原生交易；本轮只提交一个候选。, concept: world-interaction.commerce}
       - {id: buy-result, kind: decision, name: 买入结果是否已确认, summary: 库存增加和金币按现场报价准确减少才确认；unknown fence 禁止重放。}
       - {id: resident, kind: decision, name: resident 是否确认实际买入实例为升级, summary: 关闭商店后由常驻模块读取实际实例并按原生 fence 换装；宿主以后验 item、目标槽、fingerprint、对象指针身份和源正槽消失确认是同一买入实例，静态预期或同内容副本不能替代。}
-      - {id: resume, kind: outcome, name: 恢复白名单回图, summary: 出售、购买及 resident 换装均无 unknown 后才恢复狩猎；本轮至多购买一件。}
+      - {id: resume, kind: outcome, name: 按世界地图路线恢复狩猎, summary: 出售、购买及 resident 换装均无 unknown 后，重新依据当前地图和绑定 hunt_map 规划路线并恢复狩猎；本轮至多购买一件。}
       - {id: keep, kind: outcome, name: 保留装备并继续其他维护, summary: 无证明、证明失效、无唯一升级、预算不足或容量不足时不交易该装备。}
       - {id: unknown, kind: outcome, name: 冻结证明或购买 fence, summary: 交易可能已发送但无法确认时保留现场，后续会话不得自动重放。}
     transitions:
@@ -330,7 +330,7 @@ flows:
     startsAt: observe
     steps:
       - {id: observe, kind: action, name: 读取角色与库存, summary: 取得最大 HP/MP、唯一武器、背包容量和已有数量。, concept: character-care.supply}
-      - {id: select, kind: decision, name: 是否有完整补给商店, summary: 先选授权路线最短且覆盖全部需求的商店；HP/MP 药在该店内取单次恢复至少对应上限一半的最小值，弹药匹配当前武器。}
+      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 依据原生世界地图选择门户段数最少且覆盖全部需求的安全商店；HP/MP 药在该店内取单次恢复至少对应上限一半的最小值，弹药匹配当前武器。}
       - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或现场报价时不再继续移动或购买。}
       - {id: target, kind: action, name: 计算每类四组目标, summary: 显式堆叠上限优先，普通药品使用当前北斗服默认堆叠规则；已有库存从目标扣除。}
       - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取唯一商品、实时报价、金币、数量上限和消费栏容量。}
@@ -343,7 +343,7 @@ flows:
       - {id: equipment, kind: action, name: 处理自动装备买卖, summary: 补给安全后消费可领取旧装备证明，并在已核验装备商店按预算购买至多一件严格升级。, concept: character-care.equipment-commerce}
       - {id: equipment-result, kind: decision, name: 装备交易是否可安全结束, summary: 已完成、无候选或明确跳过可以恢复；unknown 或需人工核对时停在安全地图。}
       - {id: hold, kind: outcome, name: 保留部分补给并停在安全地图, summary: 报告补给差额或装备交易未决，不恢复狩猎。}
-      - {id: resume, kind: outcome, name: 请求按白名单路线恢复狩猎, summary: 装备交易无 unknown 后，新会话加载同步后的补给配置；请求恢复不等于已回图成功。}
+      - {id: resume, kind: outcome, name: 自动规划并恢复狩猎, summary: 装备交易无 unknown 后，根据当前地图和绑定 hunt_map 生成世界地图路线，新会话加载同步后的补给配置；请求恢复不等于已回图成功。}
     transitions:
       - {from: observe, to: select}
       - {from: select, to: unavailable, when: 选择条件不完整}
