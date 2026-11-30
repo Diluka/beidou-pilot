@@ -1994,6 +1994,23 @@ do
     assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running")
     assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running" and action=="jump")
     game.character.physics.velocity={}
+    for _=1,7 do status=rope_tick(ctx.tick.time+.03,hop.x,422,false) end
+    assert(status=="running" and mover.index==9 and mover.phase=="hop"
+        and mover.hop_source_recoveries==1 and mover.rope_index==1 and mover.rope_node==17
+        and direction==nil and action==nil,
+        "a static reattachment to source rope1 must enter bounded hop recovery")
+    assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running"
+        and mover.phase=="hop" and direction=="right")
+    assert(rope_tick(ctx.tick.time+.1,hop.x,422,false)=="running"
+        and mover.phase=="hop_flight" and action=="jump")
+    game.character.physics.velocity={x=125,y=-100}
+    assert(rope_tick(ctx.tick.time+.03,hop.x,422,false)=="running"
+        and mover.hop_clear_source and direction=="right",
+        "the recovery hop must steer away instead of immediately pressing Up on rope1")
+    assert(rope_tick(ctx.tick.time+.03,hop.x+15,430,false)=="running"
+        and mover.hop_clear_source==nil and direction=="up",
+        "Up resumes only after the recovery clears the source rope axis")
+    game.character.physics.velocity={}
     for _=1,7 do status=rope_tick(ctx.tick.time+.03,hop.destination,442,false) end
     assert(status=="running" and mover.index==10 and mover.on_rope==true
         and mover.rope_index==4 and mover.rope_node==80,
@@ -2037,6 +2054,27 @@ do
     status=rope_tick(ctx.tick.time+.2,finish.destination,335,true)
     assert(status=="done" and mover.status=="done" and direction==nil and action==nil,
         "the complete captured P3->P5 path must finish and release inputs")
+
+    mover=move.new(graph);rope_reset({path[9]})
+    mover.on_rope,mover.rope_index,mover.rope_node=true,1,17
+    game.character={movement={max_speed=125},physics={velocity={}}}
+    world.character={x=3195,y=422,on_ground=false}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="hop")
+    assert(rope_tick(ctx.tick.time+.1,3195,422,false)=="running" and mover.phase=="hop_flight")
+    for _=1,7 do assert(rope_tick(ctx.tick.time+.03,3195,442,false)=="running") end
+    assert(mover.phase=="hop_flight" and mover.hop_source_recoveries==0,
+        "a node from a non-source rope must not trigger source-rope recovery")
+    for _=1,7 do assert(rope_tick(ctx.tick.time+.03,3195,422,false)=="running") end
+    assert(mover.phase=="hop" and mover.hop_source_recoveries==1)
+    assert(rope_tick(ctx.tick.time+.1,3195,422,false)=="running" and direction=="right")
+    assert(rope_tick(ctx.tick.time+.1,3195,422,false)=="running" and action=="jump")
+    for _=1,7 do
+        status,reason=rope_tick(ctx.tick.time+.03,3195,422,false)
+        if status=="failed" then break end
+    end
+    assert(status=="failed" and reason=="rope_grab_failed"
+        and mover.last_failure.attempts==2 and direction==nil and action==nil,
+        "two consecutive source-rope reattachments must fail bounded and release inputs")
 
     mover=move.new(graph);rope_reset({path[9]})
     mover.on_rope,mover.rope_index,mover.rope_node=true,1,17
