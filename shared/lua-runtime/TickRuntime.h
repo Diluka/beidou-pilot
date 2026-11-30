@@ -82,8 +82,10 @@ public:
     void CancelAll(const std::string& reason);
     bool Running() const;
 
-    // Null for an unknown id; otherwise the tick session status. Statuses
-    // returns an admission-order array.
+    // Null for an unknown id; otherwise the tick session status. Each tick
+    // status includes runtime-lifetime profile plus the session's fixed-phase
+    // steady-clock profile populated by context.tick.profile_mark(name).
+    // Statuses returns an admission-order array.
     Value CurrentStatus(const std::string& scriptId) const;
     Value Statuses() const;
 

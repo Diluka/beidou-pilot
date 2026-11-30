@@ -163,6 +163,48 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(200, plan["items"][2000004]["low"])
         self.assertEqual(700, plan["gaps"]["2000004"])
 
+    def test_supply_plan_tracks_ten_return_scrolls_without_changing_core_safety(self) -> None:
+        character = {
+            "level": 30,
+            "job": 100,
+            "hp": 500,
+            "max_hp": 500,
+            "mp": 300,
+            "max_mp": 300,
+            "mesos": 1000,
+            "map_id": 1,
+        }
+        inventory = {
+            "items": [
+                {"item_id": 2000002, "quantity": 400, "inventory_type": 2},
+                {"item_id": 2000006, "quantity": 400, "inventory_type": 2},
+                {"item_id": 2030000, "quantity": 7, "inventory_type": 2},
+            ],
+            "equipped": [{"slot": -11, "item_id": 1302000}],
+            "capacities": {"2": 24},
+        }
+        selected = {
+            "hp": {"item_id": 2000002, "name": "hp", "stack_max": 100},
+            "mp": {"item_id": 2000006, "name": "mp", "stack_max": 100},
+        }
+        scroll = {"item_id": 2030000, "name": "回城卷轴", "stack_max": 100}
+        with (
+            patch.object(bot_supply, "read_character", return_value=character),
+            patch.object(bot_supply, "read_inventory", return_value=inventory),
+            patch.object(
+                bot_supply,
+                "nearest_potion_shop",
+                return_value=(1, {"npc": "shop", "selected": selected, "return_scroll": scroll}),
+            ),
+        ):
+            plan = bot_supply.supply_plan("dev/test")
+        self.assertTrue(plan["complete"])
+        self.assertTrue(plan["safe_to_resume"])
+        self.assertEqual(10, plan["return_scroll"]["target"])
+        self.assertEqual(7, plan["return_scroll"]["have"])
+        self.assertEqual(3, plan["return_scroll"]["gap"])
+        self.assertTrue(plan["return_scroll"]["shop_available"])
+
     def test_item_facts_uses_consume_default_and_explicit_stack_max(self) -> None:
         potion = {"id": 2000002, "name": "白色药水", "info": {}, "spec": {"hp": 300}}
         arrow = {"id": 2060000, "name": "弓矢", "info": {"slotMax": 2000}, "spec": {}}
@@ -302,7 +344,11 @@ class BotSupplyContract(unittest.TestCase):
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1452000}], "capacities": {"2": 24}}
         shops = {
             2: {"npc": "near", "items": {2000002, 2060000}},
-            3: {"npc": "complete", "items": {2000002, 2000006, 2060000}},
+            3: {
+                "npc": "complete",
+                "items": {2000002, 2000006, 2060000},
+                "return_scroll_item": 2030000,
+            },
         }
         facts = {
             2000002: {
@@ -337,6 +383,39 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(3, shop_map)
         self.assertEqual("complete", shop["npc"])
         self.assertEqual(2000002, shop["selected"]["hp"]["item_id"])
+        self.assertEqual(2030000, shop["return_scroll"]["item_id"])
+
+    def test_nearest_shop_selects_only_configured_safe_destinations(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        shops = {
+            2: {"npc": "near-unsafe", "items": {2000002, 2000006}},
+            3: {"npc": "far-safe", "items": {2000002, 2000006}},
+        }
+        facts = {
+            2000002: {
+                "item_id": 2000002,
+                "name": "hp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0},
+            },
+            2000006: {
+                "item_id": 2000006,
+                "name": "mp",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0},
+            },
+        }
+        with (
+            patch.object(bot_supply, "POTION_SHOPS", shops),
+            patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [1] if goal == 2 else [1, 2]),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory, {3})
+        self.assertEqual(3, shop_map)
+        self.assertEqual("far-safe", shop["npc"])
 
     def test_crossbow_shop_prefers_stronger_compatible_bolts(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 322}
@@ -699,11 +778,19 @@ class BotSupplyContract(unittest.TestCase):
     def test_restock_already_complete_syncs_without_opening_shop(self) -> None:
         plan = {
             "map_id": 1,
-            "shop_map": 1,
+            "shop_map": 2,
             "shop": "shop",
             "gaps": {},
             "roles": {"hp": {"item_id": 2000002}},
             "items": {2000002: {"low": 100}},
+            "return_scroll": {
+                "item_id": 2030000,
+                "stack_max": 100,
+                "target": 10,
+                "have": 7,
+                "gap": 3,
+                "shop_available": True,
+            },
             "complete": True,
             "safe_to_resume": True,
         }
@@ -715,12 +802,236 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "supply_plan", return_value=plan),
                 patch.object(bot_supply, "junk_list", return_value=[]),
                 patch.object(bot_supply, "sync_supply_configs") as sync,
+                patch.object(bot_supply, "travel") as travel,
                 patch.object(bot_supply, "open_shop") as opened,
             ):
                 report = bot_supply.restock("dev/test", False)
         self.assertEqual("complete", report["status"])
+        self.assertEqual(0, report["return_scroll_buy"])
         sync.assert_called_once_with("dev/test", plan)
+        travel.assert_not_called()
         opened.assert_not_called()
+
+    def test_restock_uses_remaining_limits_to_fill_return_scroll_reserve(self) -> None:
+        before = {
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "shop_npc_id": 101,
+            "gaps": {"2000002": 2},
+            "roles": {"hp": {"item_id": 2000002}},
+            "items": {2000002: {"stack_max": 100}},
+            "return_scroll": {
+                "item_id": 2030000,
+                "name": "回城卷轴",
+                "stack_max": 100,
+                "target": 10,
+                "have": 7,
+                "gap": 3,
+                "shop_available": True,
+            },
+            "complete": False,
+            "safe_to_resume": True,
+        }
+        after = {
+            **before,
+            "gaps": {"2000002": 0},
+            "complete": True,
+            "return_scroll": {**before["return_scroll"], "have": 10, "gap": 0},
+        }
+        inventory_before = {"items": [], "equipped": [], "capacities": {"2": 24}}
+        inventory_after_core = {
+            "items": [
+                {"item_id": 2000002, "quantity": 2, "inventory_type": 2},
+                {"item_id": 2030000, "quantity": 7, "inventory_type": 2},
+            ],
+            "equipped": [],
+            "capacities": {"2": 24},
+        }
+        preview = {"ready": [], "dry_run": True, "results": []}
+        applied = {"ready": [], "dry_run": False, "results": []}
+        core_receipt = {
+            "completed": True,
+            "item_id": 2000002,
+            "count": 2,
+            "quantity_before": 0,
+            "quantity_after": 2,
+            "mesos_before": 1500,
+            "mesos_after": 1300,
+        }
+        scroll_receipt = {
+            "completed": True,
+            "item_id": 2030000,
+            "count": 3,
+            "quantity_before": 7,
+            "quantity_after": 10,
+            "mesos_before": 1300,
+            "mesos_after": 100,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "supply_plan", side_effect=[before, after]),
+                patch.object(bot_supply, "junk_list", return_value=[]),
+                patch.object(bot_supply, "sell_ready_equipment", side_effect=[preview, applied]),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={
+                        "buy_items": [
+                            {"item_id": 2000002, "unit_price": 100, "bundle_quantity": 1},
+                            {"item_id": 2030000, "unit_price": 400, "bundle_quantity": 1},
+                        ]
+                    },
+                ),
+                patch.object(bot_supply, "read_character", side_effect=[{"mesos": 1500}, {"mesos": 1300}]),
+                patch.object(bot_supply, "read_inventory", side_effect=[inventory_before, inventory_after_core]),
+                patch.object(bot_supply, "buy", side_effect=[core_receipt, scroll_receipt]) as buy,
+                patch.object(bot_supply, "sync_supply_configs"),
+            ):
+                report = bot_supply.restock("dev/test", False, max_cost=1400, max_count=100)
+        self.assertEqual({2000002: 2}, report["planned_buy"])
+        self.assertEqual(3, report["planned_return_scroll"])
+        self.assertEqual("complete", report["return_scroll_status"])
+        self.assertEqual("complete", report["status"])
+        self.assertEqual([2000002, 2030000], [call.args[1] for call in buy.call_args_list])
+
+    def test_restock_does_not_use_core_exhausted_limits_for_return_scroll(self) -> None:
+        before = {
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "shop_npc_id": 101,
+            "gaps": {"2000002": 2},
+            "roles": {"hp": {"item_id": 2000002}},
+            "items": {2000002: {"stack_max": 100}},
+            "return_scroll": {
+                "item_id": 2030000,
+                "name": "回城卷轴",
+                "stack_max": 100,
+                "target": 10,
+                "have": 7,
+                "gap": 3,
+                "shop_available": True,
+            },
+            "complete": False,
+            "safe_to_resume": True,
+        }
+        after = {**before, "gaps": {"2000002": 0}, "complete": True}
+        preview = {"ready": [], "dry_run": True, "results": []}
+        applied = {"ready": [], "dry_run": False, "results": []}
+        receipt = {
+            "completed": True,
+            "item_id": 2000002,
+            "count": 2,
+            "quantity_before": 0,
+            "quantity_after": 2,
+            "mesos_before": 1000,
+            "mesos_after": 800,
+        }
+        offers = {
+            "buy_items": [
+                {"item_id": 2000002, "unit_price": 100, "bundle_quantity": 1},
+                {"item_id": 2030000, "unit_price": 400, "bundle_quantity": 1},
+            ]
+        }
+        for label, max_cost, max_count, capacity in (
+            ("budget", 200, 100, 24),
+            ("count", 5000, 2, 24),
+            ("slots", 5000, 100, 1),
+        ):
+            with self.subTest(limit=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
+                inventory_before = {"items": [], "equipped": [], "capacities": {"2": capacity}}
+                inventory_after_core = {
+                    "items": [{"item_id": 2000002, "quantity": 2, "inventory_type": 2}],
+                    "equipped": [],
+                    "capacities": {"2": capacity},
+                }
+                with (
+                    patch.object(bot_supply, "REPO_ROOT", root),
+                    patch.object(bot_supply, "supply_plan", side_effect=[before, after]),
+                    patch.object(bot_supply, "junk_list", return_value=[]),
+                    patch.object(bot_supply, "sell_ready_equipment", side_effect=[preview, applied]),
+                    patch.object(bot_supply, "open_shop"),
+                    patch.object(bot_supply, "close_shop"),
+                    patch.object(bot_supply, "read_shop", return_value=offers),
+                    patch.object(bot_supply, "read_character", side_effect=[{"mesos": 1000}, {"mesos": 800}]),
+                    patch.object(bot_supply, "read_inventory", side_effect=[inventory_before, inventory_after_core]),
+                    patch.object(bot_supply, "buy", return_value=receipt) as buy,
+                    patch.object(bot_supply, "sync_supply_configs"),
+                ):
+                    report = bot_supply.restock("dev/test", False, max_cost=max_cost, max_count=max_count)
+            self.assertEqual("insufficient_remaining_limits", report["return_scroll_status"])
+            self.assertEqual(0, report["planned_return_scroll"])
+            buy.assert_called_once_with("dev/test", 2000002, 2)
+
+    def test_restock_buys_core_when_runtime_shop_does_not_offer_return_scroll(self) -> None:
+        before = {
+            "map_id": 1,
+            "shop_map": 1,
+            "shop": "shop",
+            "shop_npc_id": 101,
+            "gaps": {"2000002": 2},
+            "roles": {"hp": {"item_id": 2000002}},
+            "items": {2000002: {"stack_max": 100}},
+            "return_scroll": {
+                "item_id": 2030000,
+                "name": "回城卷轴",
+                "stack_max": 100,
+                "target": 10,
+                "have": 7,
+                "gap": 3,
+                "shop_available": True,
+            },
+            "complete": False,
+            "safe_to_resume": True,
+        }
+        after = {**before, "gaps": {"2000002": 0}, "complete": True}
+        preview = {"ready": [], "dry_run": True, "results": []}
+        applied = {"ready": [], "dry_run": False, "results": []}
+        receipt = {
+            "completed": True,
+            "item_id": 2000002,
+            "count": 2,
+            "quantity_before": 0,
+            "quantity_after": 2,
+            "mesos_before": 1000,
+            "mesos_after": 800,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private/workbenches/dev/test/bot").mkdir(parents=True)
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "supply_plan", side_effect=[before, after]),
+                patch.object(bot_supply, "junk_list", return_value=[]),
+                patch.object(bot_supply, "sell_ready_equipment", side_effect=[preview, applied]),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
+                patch.object(
+                    bot_supply,
+                    "read_shop",
+                    return_value={"buy_items": [{"item_id": 2000002, "unit_price": 100, "bundle_quantity": 1}]},
+                ),
+                patch.object(bot_supply, "read_character", return_value={"mesos": 1000}),
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    return_value={"items": [], "equipped": [], "capacities": {"2": 24}},
+                ),
+                patch.object(bot_supply, "buy", return_value=receipt) as buy,
+                patch.object(bot_supply, "sync_supply_configs"),
+            ):
+                report = bot_supply.restock("dev/test", False)
+        self.assertEqual("unavailable_at_runtime", report["return_scroll_status"])
+        self.assertEqual("complete", report["status"])
+        buy.assert_called_once_with("dev/test", 2000002, 2)
 
     def test_restock_consumes_ready_equipment_proofs_in_open_shop_window(self) -> None:
         plan = {
@@ -865,14 +1176,11 @@ class BotSupplyContract(unittest.TestCase):
                     bot_supply.supervise("dev/test", True)
             cycle.assert_called_once_with("dev/test", "active", True, 3600)
 
-    def test_authorized_route_enforces_every_portal(self) -> None:
+    def test_planned_route_accepts_world_map_route_without_manual_legs(self) -> None:
         route = {"from": 1, "goal": 3, "legs": [{"map": 1, "portal": "a"}, {"map": 2, "portal": "b"}]}
-        allowed = [{"from": 1, "to": 2, "portal": "a"}, {"from": 2, "to": 3, "portal": "b"}]
         result = subprocess.CompletedProcess([], 0, json.dumps(route), "")
         with patch.object(bot_supply.subprocess, "run", return_value=result):
-            self.assertEqual(route, bot_supply.authorized_route("dev/test", 1, 3, allowed))
-            with self.assertRaisesRegex(SystemExit, "未授权"):
-                bot_supply.authorized_route("dev/test", 1, 3, allowed[:1])
+            self.assertEqual(route, bot_supply.planned_route("dev/test", 1, 3))
 
     def test_cycle_rejects_unregistered_equipment_shop_before_movement(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -883,7 +1191,6 @@ class BotSupplyContract(unittest.TestCase):
                 json.dumps(
                     {
                         "safe_towns": [1],
-                        "allowed_legs": [],
                         "equipment_enabled": True,
                         "equipment_shops": [{"map_id": 1, "npc_id": 999, "items": [1302007]}],
                     }
@@ -894,7 +1201,7 @@ class BotSupplyContract(unittest.TestCase):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
-    def test_cycle_requires_whitelist_and_confirmed_stop(self) -> None:
+    def test_cycle_requires_safe_towns_and_confirmed_stop(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
@@ -902,7 +1209,7 @@ class BotSupplyContract(unittest.TestCase):
             with patch.object(bot_supply, "REPO_ROOT", root):
                 with self.assertRaisesRegex(SystemExit, "未配置安全城镇"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
-                (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1], "allowed_legs": []}))
+                (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
                 (bot_dir / "events.jsonl").write_text(
                     json.dumps(
                         {
@@ -941,12 +1248,12 @@ class BotSupplyContract(unittest.TestCase):
                         bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
-    def test_cycle_rejects_unapproved_route_before_start(self) -> None:
+    def test_cycle_rejects_unreachable_world_map_route_before_start(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1], "allowed_legs": []}))
+            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
             (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             (bot_dir / "events.jsonl").write_text(
                 json.dumps(
@@ -982,69 +1289,131 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
                 patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
                 patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}),
-                patch.object(bot_supply, "authorized_route", side_effect=SystemExit("未授权")),
+                patch.object(bot_supply, "planned_route", side_effect=SystemExit("world-map 无路线")),
                 patch.object(
                     bot_supply.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
                 ) as call,
             ):
-                with self.assertRaisesRegex(SystemExit, "未授权"):
+                with self.assertRaisesRegex(SystemExit, "world-map 无路线"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 self.assertEqual(0, call.call_count)  # rejected before transaction and movement
                 self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
-    def test_cycle_resumes_only_with_authorized_route(self) -> None:
+    def test_cycle_resumes_with_world_map_route_without_manual_legs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            allowed = [{"from": 1, "to": 2, "portal": "east"}]
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1], "allowed_legs": allowed}))
-            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
-            (bot_dir / "events.jsonl").write_text(
-                json.dumps(
-                    {
-                        "type": "supply/low",
-                        "data": {
-                            "session_id": "session1",
-                            "reason": "low",
-                            "map_id": 1,
-                            "items": [{"item_id": 2060000, "threshold": 50}],
-                        },
-                    }
-                )
-                + "\n"
-            )
-            with (bot_dir / "events.jsonl").open("a") as file:
-                file.write(
-                    json.dumps(
-                        {
-                            "type": "supply/retreat",
-                            "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
-                        }
-                    )
-                    + "\n"
-                )
-            (bot_dir / "route.json").write_text(
-                json.dumps({"from": 1, "goal": 2, "legs": [{"map": 1, "portal": "east", "x": 0, "y": 0}]})
-            )
+            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
+            (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "map_id": 1,
+                        "items": [{"item_id": 2060000, "threshold": 50}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            routes = {
+                (1, 2): {"from": 1, "goal": 2, "legs": [{"map": 1, "portal": "shop", "x": 10, "y": 20}]},
+                (2, 3): {"from": 2, "goal": 3, "legs": [{"map": 2, "portal": "hunt", "x": 30, "y": 40}]},
+            }
+
+            def run(command, **_kwargs):
+                if str(command[1]).endswith("bot_route.py"):
+                    route = routes[(int(command[3]), int(command[4]))]
+                    return subprocess.CompletedProcess(command, 0, json.dumps(route), "")
+                if str(command[1]).endswith("botctl") and command[2] == "plan":
+                    (bot_dir / "route.json").write_text(json.dumps(routes[(2, 3)]))
+                return subprocess.CompletedProcess(command, 0, "", "")
+
             status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
             with (
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "cli_json", return_value=status),
-                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
-                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
-                patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}) as restock,
-                patch.object(bot_supply, "authorized_route", return_value={}),
                 patch.object(
-                    bot_supply.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
-                ) as call,
+                    bot_supply,
+                    "read_character",
+                    side_effect=[{"map_id": 1}, {"map_id": 2}, {"map_id": 2}],
+                ),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 2}) as supply,
+                patch.object(bot_supply, "travel") as traveled,
+                patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}) as restock,
+                patch.object(bot_supply.subprocess, "run", side_effect=run) as call,
             ):
                 report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertEqual("resume_requested", report["status"])
-            self.assertEqual(1, restock.call_args.kwargs["town_only"])
-            self.assertEqual(["plan", "start", "send"], [c.args[0][2] for c in call.call_args_list])
+            supply.assert_called_once_with("dev/test", {1, 2})
+            traveled.assert_called_once_with("dev/test", 2, 240, route_prepared=True)
+            self.assertEqual(2, restock.call_args.kwargs["town_only"])
+            botctl = [c.args[0][2] for c in call.call_args_list if str(c.args[0][1]).endswith("botctl")]
+            self.assertEqual(["plan", "start", "send"], botctl)
+            self.assertEqual(routes[(1, 2)], json.loads((bot_dir / "route.supply.json").read_text()))
             self.assertEqual(
                 "resume_requested", json.loads((bot_dir / "supply-cycle-session1.json").read_text())["status"]
+            )
+
+    def test_cycle_skips_unreachable_equipment_shop_and_selects_reachable_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            config = {
+                "safe_towns": [1, 10, 11],
+                "equipment_enabled": True,
+                "equipment_shops": [
+                    {"map_id": 10, "npc_id": 100, "items": [1302007]},
+                    {"map_id": 11, "npc_id": 101, "items": [1302007]},
+                ],
+            }
+            (bot_dir / "supply_host.json").write_text(json.dumps(config))
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "items": [{"item_id": 2000002, "threshold": 5}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
+
+            def route(_workbench, start, goal):
+                if (start, goal) == (1, 10):
+                    raise bot_supply.RoutePlanningError("world-map 无路线")
+                return {"from": start, "goal": goal, "legs": [{"map": start, "portal": f"to-{goal}"}]}
+
+            registry = {
+                (10, 100): frozenset({1302007}),
+                (11, 101): frozenset({1302007}),
+            }
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "VERIFIED_EQUIPMENT_SHOPS", registry),
+                patch.object(bot_supply, "cli_json", return_value=status),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(bot_supply, "planned_route", side_effect=route),
+            ):
+                report = bot_supply.supply_cycle("dev/test", "session1", False, 0)
+            self.assertEqual(11, report["equipment_stop"]["shop"]["map_id"])
+            self.assertEqual(
+                {"from": 1, "goal": 11, "legs": [{"map": 1, "portal": "to-11"}]}, report["equipment_stop"]["route"]
             )
 
     def test_cycle_buys_at_most_one_equipment_and_waits_for_exact_resident_equip(self) -> None:
@@ -1054,11 +1423,6 @@ class BotSupplyContract(unittest.TestCase):
             bot_dir.mkdir(parents=True)
             config = {
                 "safe_towns": [1, 100000101],
-                "allowed_legs": [
-                    {"from": 1, "to": 2, "portal": "hunt"},
-                    {"from": 1, "to": 100000101, "portal": "gear"},
-                    {"from": 100000101, "to": 2, "portal": "return"},
-                ],
                 "equipment_enabled": True,
                 "equipment_max_cost": 2000,
                 "equipment_mesos_reserve": 3000,
@@ -1109,7 +1473,7 @@ class BotSupplyContract(unittest.TestCase):
             done.mkdir(parents=True)
             (done / "session1.json").write_text(json.dumps(purchase))
 
-            def route(_workbench, start, goal, _allowed):
+            def route(_workbench, start, goal):
                 portal = {(1, 2): "hunt", (1, 100000101): "gear", (100000101, 2): "return"}[(start, goal)]
                 return {"from": start, "goal": goal, "legs": [{"map": start, "portal": portal}]}
 
@@ -1123,7 +1487,7 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_character", side_effect=lambda _workbench: {"map_id": current["map"]}),
                 patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
                 patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}),
-                patch.object(bot_supply, "authorized_route", side_effect=route),
+                patch.object(bot_supply, "planned_route", side_effect=route),
                 patch.object(bot_supply, "travel", side_effect=travel) as traveled,
                 patch.object(bot_supply, "open_shop") as opened,
                 patch.object(bot_supply, "close_shop") as closed,
@@ -1178,7 +1542,7 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1], "allowed_legs": []}))
+            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
             (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             events = [
                 {
@@ -1204,13 +1568,13 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
                 patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
                 patch.object(bot_supply, "restock", return_value=restock_report),
-                patch.object(bot_supply, "authorized_route") as route,
+                patch.object(bot_supply, "planned_route") as route,
                 patch.object(bot_supply.subprocess, "run") as call,
             ):
                 report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertEqual("partial_stopped", report["status"])
             self.assertEqual({"2000002": 90}, report["deficits"])
-            route.assert_called_once_with("dev/test", 1, 2, [])
+            route.assert_called_once_with("dev/test", 1, 2)
             call.assert_not_called()
             receipt = json.loads((bot_dir / "supply-cycle-session1.json").read_text())
             self.assertEqual("partial_stopped", receipt["status"])
@@ -1220,7 +1584,7 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2], "allowed_legs": []}))
+            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
             (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
             events = [
                 {
@@ -1243,7 +1607,7 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "cli_json", return_value=status),
                 patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
                 patch.object(bot_supply, "supply_plan", return_value={"shop_map": 2}),
-                patch.object(bot_supply, "authorized_route", return_value={"from": 1, "goal": 2, "legs": [{"map": 1}]}),
+                patch.object(bot_supply, "planned_route", return_value={"from": 1, "goal": 2, "legs": [{"map": 1}]}),
                 patch.object(bot_supply, "travel", side_effect=SystemExit("跨图失败，尚未购买")),
                 patch.object(bot_supply, "restock") as restock,
             ):

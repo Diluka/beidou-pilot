@@ -80,7 +80,7 @@ end
 
 | 上下文 | 语义 |
 | --- | --- |
-| `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限 |
+| `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限；`profile_mark(name)` 切换当前 session 性能阶段，仅接受下文固定名称 |
 | `context.state` | 脚本自有可写表，跨 tick 保留，不解释、不序列化、不落盘 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
@@ -95,13 +95,17 @@ end
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
 
+需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用与预算相同的 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。
+
+会话状态的 `tick.session_profile` 是该 session 独有的累计结果，终态后仍可读取：`scope="session"`，`last_overrun_phase` 为最近一次超限时所在阶段或 null，`phases` 固定包含上述名称。每阶段提供 `samples/total_us/max_us` 及非累计 histogram：`0_10ms`、`10_25ms`、`25_50ms`、`50_100ms`、`100_200ms`、`200_500ms`、`500_1000ms`、`gte_1000ms`。相邻 marker 之间的时间完整归前一阶段；同一阶段可在一次回调中出现多段，因此阶段 `samples` 不等于 tick 数。它与 runtime 生命周期 `tick.profile` 是两套不同作用域，不得混合求差或把阶段和完整 `lua` 时间相加。
+
 ### 独立只读领域
 
 `context.game`（也作为全局 `game` 提供）不提供阻塞动作、`sleep`、任务控制或按键接口；动作通过 `player` 状态机提交。`game.log(text)` 接受字符串，单条最多4096字节、单次调用日志合计最多65536字节，写入该会话的原生事件日志；时间使用 `context.tick.time/delta`。标准库按 Lua 原样提供，基础语言、`io/os/package/debug/coroutine` 以及 `load`、`require`、`pcall`、`print`、`setmetatable` 等均可用；运行时只负责调度、预算和原生 I/O，不裁剪语言能力。每个领域是独立只读 table，嵌套表也只读；常规写入报 Lua 错误，`rawset` 只在脚本侧影子生效、不改变运行时观察。有到期会话时，核心 `character/world/scene` 在该宿主帧统一刷新一次，所有到期会话共用当帧新鲜结果；没有到期消费者的帧不为Lua刷新核心领域。其余领域每宿主帧按需采集一次，同帧跨会话复用；不会按地图ID复用上次决策的动态scene。领域直接展开原生观察的 `data` 字段并附带 `status/error`，不额外嵌套一层 `data`。不支持或暂时不可读通过领域状态和错误说明，未知字段缺失或为 `nil`，不借另一后端补齐。
 
 | 属性 | 内容与边界 |
 | --- | --- |
-| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
+| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；`max_hp/max_mp` 是客户端已应用装备与技能后的当前有效上限，不另以这两个字段发布基础上限；有效上限无法认证时角色观察保持未知，不回退成基础值。长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |

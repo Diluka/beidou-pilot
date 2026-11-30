@@ -34,6 +34,8 @@ REPO_ROOT = (
 
 SUPPLY_STACKS = 4
 LOW_STACKS = 1
+RETURN_SCROLL_ITEM = 2030000
+RETURN_SCROLL_TARGET = 10
 DEFAULT_CONSUME_STACK = 100
 PURCHASE_CHUNK = 1000
 
@@ -51,6 +53,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
         "npc": "卢娜",
         "npc_id": 1011100,
         "items": {2000000, 2000001, 2000002, 2000003, 2000006, 2060000, 2061000, 2070000, 2330000},
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     200000002: {
         "npc": "妖精 易多",
@@ -71,6 +74,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     211000102: {
         "npc": "哈娜",
@@ -95,6 +99,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     220000002: {
         "npc": "米舍凯",
@@ -114,6 +119,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
     240000002: {
         "npc": "史莱",
@@ -138,6 +144,7 @@ POTION_SHOPS: dict[int, dict[str, object]] = {
             2070000,
             2330000,
         },
+        "return_scroll_item": RETURN_SCROLL_ITEM,
     },
 }
 
@@ -294,13 +301,13 @@ def ammo_requirement(character: dict[str, int | str | None], equipped: list[dict
     return None
 
 
-def supply_plan(workbench_name: str) -> dict[str, object]:
+def supply_plan(workbench_name: str, shop_maps: set[int] | None = None) -> dict[str, object]:
     character = read_character(workbench_name)
     max_hp, max_mp, level = character.get("max_hp"), character.get("max_mp"), character.get("level")
     if type(max_hp) is not int or max_hp < 1 or type(max_mp) is not int or max_mp < 1 or type(level) is not int:
         raise SystemExit("角色最大 HP/MP 或等级未知，无法选择补给")
     inventory = read_inventory(workbench_name)
-    shop_map, shop = nearest_potion_shop(workbench_name, character, inventory)
+    shop_map, shop = nearest_potion_shop(workbench_name, character, inventory, shop_maps)
     selected = shop["selected"]
     items = inventory["items"]
     aggregate: dict[int, dict[str, object]] = {}
@@ -325,6 +332,16 @@ def supply_plan(workbench_name: str) -> dict[str, object]:
         entry["have"] = counted(items, item_id)
         entry["gap"] = max(0, int(entry["target"]) - int(entry["have"]))
         entry["safe"] = int(entry["have"]) >= int(entry["low"])
+    scroll_have = counted(items, RETURN_SCROLL_ITEM)
+    return_scroll = {
+        "item_id": RETURN_SCROLL_ITEM,
+        "target": RETURN_SCROLL_TARGET,
+        "have": scroll_have,
+        "gap": max(0, RETURN_SCROLL_TARGET - scroll_have),
+        "shop_available": isinstance(shop.get("return_scroll"), dict),
+    }
+    if isinstance(shop.get("return_scroll"), dict):
+        return_scroll.update(cast(dict[str, object], shop["return_scroll"]))
     return {
         "level": character["level"],
         "job": character["job"],
@@ -340,6 +357,7 @@ def supply_plan(workbench_name: str) -> dict[str, object]:
         "roles": roles,
         "items": aggregate,
         "gaps": {str(item_id): int(entry["gap"]) for item_id, entry in aggregate.items()},
+        "return_scroll": return_scroll,
         "complete": all(int(entry["gap"]) == 0 for entry in aggregate.values()),
         "safe_to_resume": all(bool(entry["safe"]) for entry in aggregate.values()),
     }
@@ -397,6 +415,7 @@ def nearest_potion_shop(
     workbench_name: str,
     character: dict[str, int | str | None] | None = None,
     inventory: dict[str, object] | None = None,
+    shop_maps: set[int] | None = None,
 ) -> tuple[int, dict[str, object]]:
     character = character or read_character(workbench_name)
     inventory = inventory or read_inventory(workbench_name)
@@ -411,6 +430,8 @@ def nearest_potion_shop(
     best: tuple[int, dict[str, object]] | None = None
     reasons: list[str] = []
     for shop_map, shop in sorted(POTION_SHOPS.items()):
+        if shop_maps is not None and shop_map not in shop_maps:
+            continue
         shop_items = shop.get("items")
         if not isinstance(shop_items, set):
             continue
@@ -468,7 +489,12 @@ def nearest_potion_shop(
                 legs = route_legs(workbench_name, current, shop_map)
             except SystemExit:
                 continue
-        candidate = dict(shop, selected=selected, legs=legs)
+        return_scroll = (
+            {"item_id": RETURN_SCROLL_ITEM, "name": "回城卷轴", "stack_max": DEFAULT_CONSUME_STACK}
+            if shop.get("return_scroll_item") == RETURN_SCROLL_ITEM
+            else None
+        )
+        candidate = dict(shop, selected=selected, return_scroll=return_scroll, legs=legs)
         if best is None or len(legs) < len(best[1]["legs"]):
             best = (shop_map, candidate)
     if best is None:
@@ -1340,6 +1366,12 @@ def restock(
     plan = supply_plan(workbench_name)
     shop_map = int(plan["shop_map"])
     needs = {int(item_id): int(gap) for item_id, gap in cast(dict[str, int], plan["gaps"]).items() if gap > 0}
+    return_scroll = plan.get("return_scroll")
+    scroll_gap = (
+        int(return_scroll["gap"])
+        if isinstance(return_scroll, dict) and return_scroll.get("shop_available") is True
+        else 0
+    )
     candidates = [item for item in junk_list(workbench_name) if item["item_id"] in sell_etc]
     sale_preview = sell_ready_equipment(workbench_name, False)
     report = {
@@ -1347,6 +1379,8 @@ def restock(
         "shop_map": shop_map,
         "shop": plan["shop"],
         "buy": needs,
+        "return_scroll": return_scroll,
+        "return_scroll_buy": scroll_gap if needs else 0,
         "sell_candidates": candidates,
         "equipment_sales": sale_preview,
         "max_cost": max_cost,
@@ -1371,13 +1405,39 @@ def restock(
         open_shop(workbench_name, cast(int, plan.get("shop_npc_id")), shop_map)
     except SystemExit as error:
         raise SystemExit(f"打开商店失败，尚未购买；请核对当前位置、脚本终态和窗口：{error}") from error
-    results: dict[str, list[dict[str, object]]] = {"equipment_sell": [], "sell": [], "buy": []}
+    results: dict[str, list[dict[str, object]]] = {
+        "equipment_sell": [],
+        "sell": [],
+        "buy": [],
+        "return_scroll": [],
+    }
     report["results"] = results
 
     def confirmed_receipts() -> str:
-        if not results["equipment_sell"] and not results["sell"] and not results["buy"]:
+        if not any(results.values()):
             return ""
         return json.dumps(results, ensure_ascii=False, separators=(",", ":"))
+
+    def buy_confirmed(item_id: int, count: int, price: int, result_key: str) -> None:
+        remaining = count
+        while remaining > 0:
+            chunk = min(remaining, PURCHASE_CHUNK)
+            transaction = buy(workbench_name, item_id, chunk)
+            before, after = transaction.get("quantity_before"), transaction.get("quantity_after")
+            money_before, money_after = transaction.get("mesos_before"), transaction.get("mesos_after")
+            if (
+                transaction.get("completed") is not True
+                or type(before) is not int
+                or type(after) is not int
+                or type(money_before) is not int
+                or type(money_after) is not int
+                or after - before != chunk
+                or money_before - money_after != price * chunk
+                or money_after < 0
+            ):
+                raise SystemExit(f"购买结果未确认，可能已交易，请勿重放：{transaction}")
+            results[result_key].append(transaction)
+            remaining -= chunk
 
     try:
         try:
@@ -1395,6 +1455,27 @@ def restock(
                 if type(price) is not int or price < 0 or offer.get("bundle_quantity") != 1:
                     raise SystemExit(f"商品价格或数量不受支持：{item_id}；未购买")
                 offers[item_id] = offer
+            scroll_offer: dict[str, object] | None = None
+            if needs and scroll_gap > 0:
+                matches = [
+                    item for item in buy_items if isinstance(item, dict) and item.get("item_id") == RETURN_SCROLL_ITEM
+                ]
+                if len(matches) == 1:
+                    offer = matches[0]
+                    price = offer.get("unit_price")
+                    if type(price) is int and price >= 0 and offer.get("bundle_quantity") == 1:
+                        scroll_offer = offer
+                        report["return_scroll_status"] = "available"
+                    else:
+                        report["return_scroll_status"] = "unsupported_offer"
+                else:
+                    report["return_scroll_status"] = "unavailable_at_runtime"
+            elif isinstance(return_scroll, dict) and int(return_scroll.get("gap", 0)) == 0:
+                report["return_scroll_status"] = "complete"
+            elif not needs and scroll_gap > 0:
+                report["return_scroll_status"] = "deferred_until_core_restock"
+            else:
+                report["return_scroll_status"] = "not_offered_by_selected_shop"
             equipment_sales = sell_ready_equipment(workbench_name, True)
             report["equipment_sales"] = equipment_sales
             results["equipment_sell"].extend(cast(list[dict[str, object]], equipment_sales["results"]))
@@ -1409,45 +1490,50 @@ def restock(
                 wallet = read_character(workbench_name).get("mesos")
                 if type(wallet) is not int or wallet < 0:
                     raise SystemExit("出售后金币观察未知，停止购买")
-            if not needs:
-                sync_supply_configs(workbench_name, plan)
-                report["after"] = plan
-                report["status"] = "complete"
-                return report
-            inventory = read_inventory(workbench_name)
-            aggregate = cast(dict[int, dict[str, object]], plan["items"])
-            prices = {item_id: int(offers[item_id]["unit_price"]) for item_id in needs}
-            stack_maxes = {item_id: int(aggregate[item_id]["stack_max"]) for item_id in needs}
-            planned, scale = proportional_counts(
-                needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count
-            )
-            report["allocation_scale"] = scale
-            report["planned_buy"] = planned
-            if not any(planned.values()):
-                sync_supply_configs(workbench_name, plan)
-                report["after"] = plan
-                report["status"] = "insufficient_for_proportional_batch"
-                return report
-            for item_id, count in planned.items():
-                remaining = count
-                while remaining > 0:
-                    chunk = min(remaining, PURCHASE_CHUNK)
-                    transaction = buy(workbench_name, item_id, chunk)
-                    before, after = transaction.get("quantity_before"), transaction.get("quantity_after")
-                    money_before, money_after = transaction.get("mesos_before"), transaction.get("mesos_after")
-                    if (
-                        transaction.get("completed") is not True
-                        or type(before) is not int
-                        or type(after) is not int
-                        or type(money_before) is not int
-                        or type(money_after) is not int
-                        or after - before != chunk
-                        or money_before - money_after != prices[item_id] * chunk
-                        or money_after < 0
-                    ):
-                        raise SystemExit(f"购买结果未确认，可能已交易，请勿重放：{transaction}")
-                    results["buy"].append(transaction)
-                    remaining -= chunk
+            planned: dict[int, int] = {}
+            prices: dict[int, int] = {}
+            if needs:
+                inventory = read_inventory(workbench_name)
+                aggregate = cast(dict[int, dict[str, object]], plan["items"])
+                prices = {item_id: int(offers[item_id]["unit_price"]) for item_id in needs}
+                stack_maxes = {item_id: int(aggregate[item_id]["stack_max"]) for item_id in needs}
+                planned, scale = proportional_counts(
+                    needs, prices, stack_maxes, inventory, min(max_cost, wallet), max_count
+                )
+                report["allocation_scale"] = scale
+                report["planned_buy"] = planned
+                if not any(planned.values()):
+                    sync_supply_configs(workbench_name, plan)
+                    report["after"] = plan
+                    report["status"] = "insufficient_for_proportional_batch"
+                    return report
+                for item_id, count in planned.items():
+                    buy_confirmed(item_id, count, prices[item_id], "buy")
+            core_count = sum(planned.values())
+            core_cost = sum(planned[item_id] * prices[item_id] for item_id in planned)
+            if scroll_offer is not None:
+                wallet = read_character(workbench_name).get("mesos")
+                if type(wallet) is not int or wallet < 0:
+                    raise SystemExit("核心补给后金币观察未知，停止补回城卷")
+                scroll_inventory = read_inventory(workbench_name)
+                scroll_price = int(scroll_offer["unit_price"])
+                scroll_stack_max = int(cast(dict[str, object], return_scroll)["stack_max"])
+                scroll_planned, scroll_scale = proportional_counts(
+                    {RETURN_SCROLL_ITEM: scroll_gap},
+                    {RETURN_SCROLL_ITEM: scroll_price},
+                    {RETURN_SCROLL_ITEM: scroll_stack_max},
+                    scroll_inventory,
+                    min(max(0, max_cost - core_cost), wallet),
+                    max(0, max_count - core_count),
+                )
+                scroll_count = scroll_planned[RETURN_SCROLL_ITEM]
+                report["return_scroll_allocation_scale"] = scroll_scale
+                report["planned_return_scroll"] = scroll_count
+                if scroll_count > 0:
+                    buy_confirmed(RETURN_SCROLL_ITEM, scroll_count, scroll_price, "return_scroll")
+                    report["return_scroll_status"] = "complete" if scroll_count == scroll_gap else "partial"
+                else:
+                    report["return_scroll_status"] = "insufficient_remaining_limits"
             after = supply_plan(workbench_name)
             report["after"] = after
             sync_supply_configs(workbench_name, after)
@@ -1476,14 +1562,18 @@ def restock(
     return report
 
 
-def authorized_route(workbench_name: str, start: int, goal: int, allowed: list[dict[str, object]]) -> dict[str, object]:
+class RoutePlanningError(SystemExit):
+    pass
+
+
+def planned_route(workbench_name: str, start: int, goal: int) -> dict[str, object]:
     result = subprocess.run(
         [sys.executable, str(WORKTREE / "tools/bot_route.py"), workbench_name, str(start), str(goal)],
         text=True,
         capture_output=True,
     )
     if result.returncode:
-        raise SystemExit(f"生成白名单路线失败：{result.stdout} {result.stderr}")
+        raise RoutePlanningError(f"世界地图无法生成路线：{result.stdout} {result.stderr}")
     route = json.loads(result.stdout)
     legs = route.get("legs")
     if (
@@ -1494,16 +1584,12 @@ def authorized_route(workbench_name: str, start: int, goal: int, allowed: list[d
         or any(not isinstance(leg, dict) for leg in legs)
         or (legs and legs[0].get("map") != start)
     ):
-        raise SystemExit("路线身份或起点无效；保持停手")
-    for index, leg in enumerate(legs):
-        destination = legs[index + 1].get("map") if index + 1 < len(legs) else goal
-        if {"from": leg.get("map"), "to": destination, "portal": leg.get("portal")} not in allowed:
-            raise SystemExit("路线包含未授权地图或传送门；保持停手")
+        raise RoutePlanningError("世界地图路线身份或起点无效；保持停手")
     return route
 
 
 def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_seconds: int) -> dict[str, object]:
-    """仅在明确授权的城镇交易，逐段验证回图路线；一次会话最多执行一次。"""
+    """仅在配置的安全城镇交易，按原生世界地图自动往返；一次会话最多执行一次。"""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
         raise SystemExit("会话 ID 无效")
     if not re.fullmatch(r"(?:live|dev)/[a-zA-Z0-9_-]+", workbench_name):
@@ -1513,9 +1599,9 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
     config_path = bot_dir / "supply_host.json"
     if not config_path.is_file():
-        raise SystemExit("未配置安全城镇和路线白名单；未移动、未购买")
+        raise SystemExit("未配置安全城镇；未移动、未购买")
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    towns, allowed = config.get("safe_towns"), config.get("allowed_legs")
+    towns = config.get("safe_towns")
     max_cost, max_count = config.get("max_cost", 5_000_000), config.get("max_count", 20_000)
     equipment_enabled = config.get("equipment_enabled", False)
     equipment_max_cost = config.get("equipment_max_cost", 0)
@@ -1525,7 +1611,6 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         not isinstance(towns, list)
         or not towns
         or any(type(x) is not int for x in towns)
-        or not isinstance(allowed, list)
         or type(max_cost) is not int
         or max_cost < 0
         or type(max_count) is not int
@@ -1537,15 +1622,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         or equipment_mesos_reserve < 0
         or not isinstance(equipment_shops, list)
     ):
-        raise SystemExit("安全城镇或路线白名单无效；未移动、未购买")
-    for leg in allowed:
-        if (
-            not isinstance(leg, dict)
-            or type(leg.get("from")) is not int
-            or type(leg.get("to")) is not int
-            or not isinstance(leg.get("portal"), str)
-        ):
-            raise SystemExit("路线白名单无效；未移动、未购买")
+        raise SystemExit("安全城镇或交易配置无效；未移动、未购买")
     for shop in equipment_shops:
         if (
             not isinstance(shop, dict)
@@ -1645,11 +1722,9 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     character = read_character(workbench_name)
     town = character.get("map_id")
     if type(town) is not int or town not in towns:
-        raise SystemExit("角色不在白名单安全城镇；未移动、未购买")
-    plan = supply_plan(workbench_name)
+        raise SystemExit("角色不在配置的安全城镇；未移动、未购买")
+    plan = supply_plan(workbench_name, set(towns))
     shop_map = int(plan["shop_map"])
-    if shop_map not in towns:
-        raise SystemExit("商店不在安全地图白名单；未移动、未购买")
     plan_path = bot_dir / "plan.conf"
     plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
     matches = re.findall(r"^\s*hunt_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
@@ -1662,38 +1737,36 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     receipt = bot_dir / ("supply-cycle-" + session_id + ".json")
     if receipt.exists():
         raise SystemExit("此会话已有补给记录；请核对现场，勿重放")
-    outbound = authorized_route(workbench_name, town, shop_map, allowed) if town != shop_map else None
-    authorized_route(workbench_name, shop_map, hunt_map, allowed) if shop_map != hunt_map else None
+    outbound = planned_route(workbench_name, town, shop_map) if town != shop_map else None
+    planned_route(workbench_name, shop_map, hunt_map) if shop_map != hunt_map else None
     equipment_stop: dict[str, object] | None = None
     if equipment_enabled:
-        choices: list[tuple[int, int, dict[str, object], dict[str, object] | None, dict[str, object] | None]] = []
+        choices: list[tuple[int, int, dict[str, object], dict[str, object] | None]] = []
         for shop in cast(list[dict[str, object]], equipment_shops):
             equipment_map = int(shop["map_id"])
             if equipment_map not in towns:
-                raise SystemExit("已核验装备商店不在安全地图白名单；未移动、未购买")
-            to_equipment = (
-                authorized_route(workbench_name, shop_map, equipment_map, allowed)
-                if shop_map != equipment_map
-                else None
-            )
-            to_hunt = (
-                authorized_route(workbench_name, equipment_map, hunt_map, allowed)
-                if equipment_map != hunt_map
-                else None
-            )
+                raise SystemExit("已核验装备商店不在配置的安全交易地图；未移动、未购买")
+            try:
+                to_equipment = (
+                    planned_route(workbench_name, shop_map, equipment_map) if shop_map != equipment_map else None
+                )
+                if equipment_map != hunt_map:
+                    planned_route(workbench_name, equipment_map, hunt_map)
+            except RoutePlanningError:
+                continue
             choices.append(
                 (
                     len(cast(list[object], to_equipment["legs"])) if to_equipment else 0,
                     equipment_map,
                     shop,
                     to_equipment,
-                    to_hunt,
                 )
             )
-        _, _, selected_shop, to_equipment, to_hunt = min(
-            choices, key=lambda entry: (entry[0], entry[1], int(entry[2]["npc_id"]))
-        )
-        equipment_stop = {"shop": selected_shop, "route": to_equipment, "return_route": to_hunt}
+        if choices:
+            _, _, selected_shop, to_equipment = min(
+                choices, key=lambda entry: (entry[0], entry[1], int(entry[2]["npc_id"]))
+            )
+            equipment_stop = {"shop": selected_shop, "route": to_equipment}
     report = {
         "session_id": session_id,
         "town": town,
@@ -1795,10 +1868,6 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             raise SystemExit("回图路线为空或起点不匹配，保持停手")
         if any(not isinstance(leg, dict) for leg in legs):
             raise SystemExit("回图路线无效，保持停手")
-        for index, leg in enumerate(legs):
-            destination = legs[index + 1].get("map") if index + 1 < len(legs) else hunt_map
-            if {"from": leg.get("map"), "to": destination, "portal": leg.get("portal")} not in allowed:
-                raise SystemExit("回图路线包含未授权地图或传送门，保持停手")
         result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
         if result.returncode:
             raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
@@ -1889,7 +1958,7 @@ def supervise(workbench_name: str, apply: bool) -> None:
         raise SystemExit("工作台名称无效")
     bot_dir = REPO_ROOT / "private/workbenches" / workbench_name / "bot"
     if not (bot_dir / "supply_host.json").is_file():
-        raise SystemExit("未配置安全白名单，未启动补货监听")
+        raise SystemExit("未配置安全交易目的地，未启动补货监听")
     handled = set()
     while True:
         state_path = bot_dir / "state.json"
@@ -2031,12 +2100,12 @@ def parser() -> argparse.ArgumentParser:
     restock_parser.add_argument(
         "--sell-etc", type=int, action="append", default=[], help="人工确认可出售的 etc 物品 ID，可重复"
     )
-    cycle = sub.add_parser("cycle", help="等待低补给事件并按白名单补货回图")
+    cycle = sub.add_parser("cycle", help="等待低补给事件并自动规划补货回图")
     cycle.add_argument("workbench")
     cycle.add_argument("--session", required=True)
     cycle.add_argument("--apply", action="store_true")
     cycle.add_argument("--watch-seconds", type=int, default=0)
-    supervisor = sub.add_parser("supervise", help="持续监听低补给并执行白名单闭环")
+    supervisor = sub.add_parser("supervise", help="持续监听低补给并执行自动路线闭环")
     supervisor.add_argument("workbench")
     supervisor.add_argument("--apply", action="store_true")
     junk_parser = sub.add_parser("junk", help="卖无用垃圾")

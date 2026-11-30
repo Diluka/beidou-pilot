@@ -2,9 +2,10 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local io_module, supply, travel, sustain = require("lib.io"), require("lib.supply"), require("lib.travel"), require("lib.sustain")
 local old_open, old_poll, old_publish, old_event = io.open, io_module.poll, io_module.publish, io_module.event
 local old_check, old_load, old_new, old_step, old_sustain = supply.check, travel.load_route, travel.new, travel.step, sustain.step
-local events, stops, check_result, checks = {}, 0, nil, 0
+local events, stops, check_result, checks, sustains = {}, 0, nil, 0, 0
+local plan = "hunt_map=2\nsafe_map=1\n"
 io.open = function(path, mode)
-    if path == "/guard/plan.conf" then return {read=function() return "hunt_map=2\n" end, close=function() end} end
+    if path == "/guard/plan.conf" then return {read=function() return plan end, close=function() end} end
     return old_open(path, mode)
 end
 io_module.poll = function() return {} end
@@ -15,8 +16,11 @@ supply.check = function(_, inventory)
     if inventory == nil then return {reason="inventory_unavailable"} end
     return check_result
 end
-sustain.step = function() return false end
-travel.load_route = function() return {{map=1}}, 2 end
+sustain.step = function() sustains = sustains + 1; return false end
+travel.load_route = function(path)
+    if path:match("retreat") then return {{map=2}}, 1 end
+    return {{map=1}}, 2
+end
 travel.new = function(legs, goal) return {legs=legs,goal=goal} end
 travel.step = function() return "running" end
 local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={mode="idle",config={}}},
@@ -41,6 +45,59 @@ ctx.game.inventory.status="ok"; check_result=nil; ctx.tick.time=14; tick(ctx)
 assert(ctx.state.travel, "restored supplies must start travel on next tick")
 ctx.state.travel=nil; ctx.tick.time=15; tick(ctx)
 assert(ctx.state.travel, "no supply config remains compatible")
+
+ctx.state.travel, ctx.state.supply_retreat = nil, nil
+ctx.state.bot.mode = "recover"
+ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 2
+ctx.tick.time, check_result, events = 20, {reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
+local before_sustain = sustains
+assert(tick(ctx) == nil, "revived low-supply bot must not finish on the hunt map")
+assert(ctx.state.bot.mode == "idle" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
+    "recover-to-idle on the hunt map must hand low supply to the retreat state machine")
+local low, wait, retreat
+for _, event in ipairs(events) do
+    if event.kind == "supply/low" then low = event end
+    if event.kind == "travel/wait" then wait = event end
+    if event.kind == "supply/retreat" then retreat = event end
+end
+assert(low and low.data.map_id == 2 and low.data.goal == 2)
+assert(wait and wait.data.reason == "supply_low" and wait.data.retreat == true)
+assert(retreat and retreat.data.result == "started" and ctx.state.travel,
+    "dangerous-map low supply must start configured retreat instead of idle guarding")
+ctx.tick.time = 21
+assert(tick(ctx) == nil and sustains == before_sustain + 2,
+    "running retreat must retain the main loop and sustain on every tick")
+
+plan = "safe_map=1\nretreat_route=/guard/route.retreat.json\n"
+ctx.state.travel, ctx.state.supply_retreat = nil, nil
+ctx.state.bot.mode = "recover"
+ctx.game.world.scene_generation = 3
+ctx.tick.time, check_result, events = 30, {reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
+assert(tick(ctx) == nil and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding")
+low, wait, retreat = nil, nil, nil
+for _, event in ipairs(events) do
+    if event.kind == "supply/low" then low = event end
+    if event.kind == "travel/wait" then wait = event end
+    if event.kind == "supply/retreat" then retreat = event end
+end
+assert(low and low.data.goal == nil and low.data.safe_map == 1,
+    "safe_map-only plans must still publish the confirmed low-supply facts")
+assert(wait and wait.data.reason == "supply_low" and wait.data.goal == nil
+    and wait.data.safe_map == 1 and wait.data.retreat == true)
+assert(retreat and retreat.data.result == "started" and ctx.state.travel,
+    "safe_map-only plans must hand dangerous-map low supply to retreat")
+
+ctx.state.travel, ctx.state.supply_retreat = nil, nil
+ctx.state.bot.mode = "recover"
+ctx.game.world.scene_generation = 4
+ctx.tick.time, check_result, events = 31, {reason="invalid_config"}, {}
+assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)
+assert(events[#events].kind == "supply/error" and events[#events].data.reason == "invalid_config",
+    "safe_map-only invalid config must block without fabricating a retreat")
+ctx.game.inventory.status, ctx.tick.time, check_result, events = "unavailable", 32, nil, {}
+assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)
+assert(events[#events].kind == "supply/error" and events[#events].data.reason == "inventory_unavailable",
+    "safe_map-only unknown inventory must block without fabricating a retreat")
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
 supply.check, travel.load_route, travel.new, travel.step, sustain.step = old_check, old_load, old_new, old_step, old_sustain
 print("travel supply guard tests passed")
