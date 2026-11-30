@@ -490,25 +490,29 @@ end
 drop_platforms[5] = {left=-200,right=-130,segments={-200,-130,485,485}}
 drop_platforms[7] = {left=-133,right=0,segments={-133,0,469,469}}
 local drop_graph = {platforms=drop_platforms}
-local natural_drop = {kind="drop",from=7,to=5,x=-133,destination=-175.5,rise=16}
+local natural_drop = {kind="drop",from=7,to=5,x=-133,destination=-175.5,rise=16,provenance="native_drop"}
+game.character={physics={velocity={x=-80,y=60}}}
 mover = move.new(drop_graph)
 begin(natural_drop)
 world.character = {x=-93,y=469,on_ground=true}
 ctx.tick.time = 0
-assert(step(mover,ctx,world)=="running" and direction=="left")
+assert(step(mover,ctx,world)=="running" and direction=="left" and mover.launch_x==nil)
 ctx.tick.time = 0.4; world.character.x = -135
-assert(step(mover,ctx,world)=="running" and direction=="left",
+assert(step(mover,ctx,world)=="running" and direction=="left" and mover.launch_x==nil,
     "a drop keeps moving past the source edge while still grounded")
 ctx.tick.time = 0.8; world.character.x = -150
 assert(step(mover,ctx,world)=="running" and direction=="left",
     "a drop does not stop merely for reaching the edge coordinate")
 ctx.tick.time = 1; world.character.y = 480
-assert(step(mover,ctx,world)=="running" and direction==nil and mover.phase=="wait",
-    "release movement after the ten-pixel descent signal")
+assert(step(mover,ctx,world)=="running" and direction==nil and mover.phase=="wait" and mover.launch_x==nil,
+    "a grounded descent signal releases movement without claiming a real launch")
 assert(step(mover,ctx,world)=="running" and not mover.airborne,
     "a grounded height change alone cannot confirm a landing")
 ctx.tick.time = 1.1; world.character.on_ground = false
-assert(step(mover,ctx,world)=="running" and mover.airborne)
+assert(step(mover,ctx,world)=="running" and mover.airborne and mover.launch_x==-150
+    and mover.launch_y==480 and mover.launch_source=="airborne_observation"
+    and mover.launch_velocity_x==-80 and mover.launch_velocity_y==60,
+    "drop launch diagnostics begin at the first observed airborne tick")
 ctx.tick.time = 1.2
 world.character.x, world.character.y, world.character.on_ground = -160, 485, true
 assert(terrain.platform_at(drop_graph,world.character.x,world.character.y,20)==5)
@@ -551,8 +555,9 @@ ctx.tick.time = 2.1
 assert(step(mover,ctx,world)=="running" and direction=="left")
 ctx.tick.time = 4.2
 status, reason = step(mover,ctx,world)
-assert(status=="failed" and reason=="no_progress" and direction==nil,
-    "a drop that cannot leave the edge reports no_progress")
+assert(status=="failed" and reason=="no_progress" and direction==nil
+    and mover.last_failure.launch_x==nil and mover.last_failure.launch_source==nil,
+    "a drop that never leaves the ground must not report a launch")
 
 -- A rejected Down+Jump fails promptly rather than waiting for the full edge deadline.
 local down_fixture=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
@@ -670,6 +675,67 @@ world.character.x,world.character.y,world.character.on_ground = 50,100,true
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
     "a horizontal jump landing on a different platform must fail explicitly")
+
+-- Current-main map 100040000 counterexample: the derived P25->P27 jump landed on P15.
+-- The fixture proves platform identity; it does not claim the static plan is physically executable.
+local town_graph=assert(terrain.build(dofile("bot/test/fixtures/map_100040000.lua").navigation))
+local town_edge=assert(terrain.plan(town_graph,25,27,{speed=125,max_jump_height=77.00625}))[1]
+assert(town_edge.kind=="horizontal_jump" and town_edge.provenance=="derived_horizontal")
+mover=move.new(town_graph)
+begin(town_edge)
+world.character={x=town_edge.x,y=893.61538461538,on_ground=true}
+game.character={physics={velocity={x=0,y=0}}}
+ctx.tick.time=0;direction,action=nil,nil
+assert(step(mover,ctx,world)=="running" and direction=="left" and action=="jump")
+world.character={x=130,y=850,on_ground=false};ctx.tick.time=.1
+assert(step(mover,ctx,world)=="running")
+world.character={x=85,y=1037,on_ground=true};ctx.tick.time=.5
+status,reason=step(mover,ctx,world)
+local town_failure=mover.last_failure
+assert(status=="failed" and reason=="landing_mismatch" and town_failure.landing_platform==15
+    and town_failure.landing_distance<0.1 and town_failure.landing_ambiguous==false
+    and #town_failure.landing_candidates==1)
+assert(town_failure.provenance=="derived_horizontal" and town_failure.source_left==174
+    and town_failure.source_right==484 and town_failure.target_left==-927 and town_failure.target_right==113)
+assert(town_failure.launch_x==town_edge.x and town_failure.launch_y==893.61538461538
+    and town_failure.launch_speed==0 and town_failure.launch_source=="jump_command"
+    and town_failure.launch_velocity_x==0 and town_failure.launch_velocity_y==0,
+    "wrong-platform failures must retain launch and platform geometry")
+
+-- Per-edge diagnostics must not leak a successful jump launch into a later walk/step failure.
+for _,next_kind in ipairs({"walk","step"}) do
+    local chained_graph={platforms={
+        {left=0,right=20,segments={0,20,100,100}},
+        {left=40,right=70,segments={40,70,90,90}},
+        {left=80,right=120,segments={80,120,90,90}},
+    }}
+    mover=move.new(chained_graph)
+    assert(move.set_path(mover,{
+        {kind="horizontal_jump",from=1,to=2,x=12,destination=50,provenance="derived_horizontal"},
+        {kind=next_kind,from=2,to=3,x=60,destination=100,provenance="native_"..next_kind},
+    }))
+    game.character={physics={velocity={x=25,y=0}}}
+    game.player.move=function(value) direction=value;return true end
+    game.player.jump=function() action="jump";return true end
+    world.character={x=12,y=100,on_ground=true};ctx.tick.time=0
+    assert(step(mover,ctx,world)=="running")
+    world.character={x=30,y=50,on_ground=false};ctx.tick.time=.1
+    assert(step(mover,ctx,world)=="running")
+    world.character={x=50,y=90,on_ground=true};ctx.tick.time=.5
+    assert(step(mover,ctx,world)=="running" and mover.index==2 and mover.launch_x==12)
+    game.player.move=function(value) direction=value;return false end
+    status,reason=step(mover,ctx,world)
+    local chained_failure=mover.last_failure
+    assert(status=="failed" and reason=="unsupported_edge" and chained_failure.kind==next_kind)
+    assert(chained_failure.provenance=="native_"..next_kind
+        and chained_failure.source_left==40 and chained_failure.target_right==120
+        and chained_failure.launch_x==nil and chained_failure.launch_y==nil
+        and chained_failure.launch_speed==nil and chained_failure.launch_source==nil
+        and chained_failure.launch_min_speed==nil
+        and chained_failure.runup_target==nil and chained_failure.actual_platform==nil
+        and chained_failure.grab_start_phase==nil and chained_failure.phase==nil,
+        "walk/step failures must contain only diagnostics from their own edge")
+end
 
 -- Directional jumpup retreats on the source platform, then measures speed across ticks.
 terrain.platform_at = function(_, _, y) return y < -5 and 2 or 1 end
@@ -1201,13 +1267,18 @@ local walkoff_graph = {
     platforms = {{left = 0, right = 90, segments = {0, 90, 200, 200}}},
 }
 mover = move.new(walkoff_graph)
+game.character={physics={velocity={x=70,y=90}}}
 rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = 60,
     rope_index = 1, grab_y = 300}})
 world.character.x = 80
 assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
-    and mover.phase == "walkoff", "a lower grab point is reached by walking off the platform edge")
+    and mover.phase == "walkoff" and mover.launch_x==nil,
+    "walking toward a lower grab point is not yet a launch")
 assert(rope_tick(0.1, 95, 200, false) == "running" and direction == "up" and action == nil
-    and mover.phase == "grab", "press Up after leaving the ground")
+    and mover.phase == "grab" and mover.launch_x==95 and mover.launch_y==200
+    and mover.launch_source=="airborne_observation"
+    and mover.launch_velocity_x==70 and mover.launch_velocity_y==90,
+    "walkoff launch diagnostics begin at the first observed airborne tick")
 assert(rope_tick(0.13, 100, 210, false) == "running" and mover.on_rope == nil)
 assert(rope_tick(0.16, 100, 244, false) == "running" and mover.on_rope == nil)
 assert(rope_tick(0.19, 100, 241, false) == "running" and mover.on_rope == nil)
@@ -1220,6 +1291,7 @@ local ground_graph = {
     platforms = {{left = 0, right = 120, segments = {0, 120, 200, 200}}},
 }
 mover = move.new(ground_graph)
+game.character={physics={velocity={x=0,y=0}}}
 rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = -1,
     rope_index = 1, grab_y = -100}})
 world.character.x = 85

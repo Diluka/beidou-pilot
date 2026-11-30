@@ -161,16 +161,18 @@ function M.build(navigation)
     }
 end
 
-function M.platform_at(graph, x, y, tolerance)
+local function platform_match(graph, x, y, tolerance, details)
     if type(graph) ~= "table" or type(graph.platforms) ~= "table"
         or not finite_number(x) or not finite_number(y)
         or not finite_number(tolerance) or tolerance < 0 then
         return nil
     end
 
-    local best_index, best_distance
+    local best_index, best_distance, best_height, best_segment
+    local candidates = details and {} or nil
     for platform_index, platform in ipairs(graph.platforms) do
         if x >= platform.left and x <= platform.right then
+            local matched_distance, matched_height, matched_segment
             for segment_index = 1, #platform.segments, 4 do
                 local left, right, y1, y2 = platform.segments[segment_index], platform.segments[segment_index + 1],
                     platform.segments[segment_index + 2], platform.segments[segment_index + 3]
@@ -183,16 +185,39 @@ function M.platform_at(graph, x, y, tolerance)
                     end
                     if height ~= nil then
                         local distance = math.abs(y - height)
-                        if distance <= tolerance and (best_distance == nil or distance < best_distance
-                            or (distance == best_distance and platform_index < best_index)) then
-                            best_index, best_distance = platform_index, distance
+                        if distance <= tolerance and (matched_distance == nil or distance < matched_distance
+                            or (distance == matched_distance and segment_index < matched_segment)) then
+                            matched_distance, matched_height, matched_segment = distance, height, segment_index
                         end
                     end
                 end
             end
+            if matched_distance ~= nil then
+                if details then
+                    candidates[#candidates + 1] = {index = platform_index, distance = matched_distance,
+                        height = matched_height, segment_index = matched_segment}
+                end
+                if best_distance == nil or matched_distance < best_distance
+                    or (matched_distance == best_distance and platform_index < best_index) then
+                    best_index, best_distance, best_height, best_segment =
+                        platform_index, matched_distance, matched_height, matched_segment
+                end
+            end
         end
     end
-    return best_index
+    if best_index == nil or not details then return best_index end
+    table.sort(candidates, function(left, right)
+        if left.distance ~= right.distance then return left.distance < right.distance end
+        return left.index < right.index
+    end)
+    return best_index, {index = best_index, distance = best_distance, height = best_height,
+        segment_index = best_segment, tolerance = tolerance, ambiguous = #candidates > 1,
+        candidates = candidates}
+end
+
+function M.platform_at(graph, x, y, tolerance, ...)
+    local details = ...
+    return platform_match(graph, x, y, tolerance, details == true)
 end
 
 -- Height envelope of the segments that intersect a possible launch/landing strip.
@@ -451,6 +476,12 @@ function M.plan(graph, from_index, to_index, options)
                     else
                         cost = 0.8 + math.abs(rise) / 100
                     end
+                    local provenance = "native_" .. kind
+                    if kind == "jumpup" and candidate_values ~= candidates and offset > #candidates.jumpup then
+                        provenance = "verified_jumpup"
+                    elseif kind == "step" and planned_kind == "jumpup" then
+                        provenance = "native_step_promoted"
+                    end
                     local edge = {
                         kind = planned_kind,
                         from = from,
@@ -459,6 +490,7 @@ function M.plan(graph, from_index, to_index, options)
                         destination = destination,
                         rise = rise,
                         cost = cost,
+                        provenance = provenance,
                     }
                     if planned_kind == "rope" then edge.rope_index = rope_index end
                     adjacency[from] = adjacency[from] or {}
@@ -499,6 +531,7 @@ function M.plan(graph, from_index, to_index, options)
                 timeout = shortcut.timeout,
                 landing_radius = shortcut.landing_radius,
                 cost = cost,
+                provenance = "verified_shortcut",
             }
             adjacency[from] = adjacency[from] or {}
             adjacency[from][#adjacency[from] + 1] = edge
@@ -515,7 +548,8 @@ function M.plan(graph, from_index, to_index, options)
                     model, math.min(model.jump_rise, max_jump_height))
                 if x then
                     local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
-                        rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed}
+                        rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
+                        provenance="derived_horizontal"}
                     adjacency[from] = adjacency[from] or {}
                     adjacency[from][#adjacency[from] + 1] = edge
                     edges[#edges + 1] = edge
@@ -560,7 +594,8 @@ function M.plan(graph, from_index, to_index, options)
                     if clear then
                         local edge = {kind="downjump", from=from, to=to, x=x, destination=x,
                             rise=height_range(target, x, x) - height_range(source, x, x),
-                            cost=0.6 + math.abs(platform_x[to] - platform_x[from]) / effective_speed}
+                            cost=0.6 + math.abs(platform_x[to] - platform_x[from]) / effective_speed,
+                            provenance="derived_downjump"}
                         adjacency[from] = adjacency[from] or {}
                         adjacency[from][#adjacency[from] + 1] = edge
                         edges[#edges + 1] = edge
@@ -603,6 +638,7 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
     local function add_edge(edge)
+        edge.provenance = edge.provenance or "derived_" .. edge.kind
         -- A portal node must be reached by a confirmed rope climb, not a grab
         -- that can attach at an arbitrary height along the rope.
         local target = rope_target_by_node and rope_target_by_node[edge.to]

@@ -77,6 +77,28 @@ function M.step(s, context, world)
         return fail("world_unavailable")
     end
     local now = context.tick.time
+    local function edge_failure_data(reason, edge, blocked, attempt)
+        local data = {index = s.index, map = world.map_id, reason = reason, edge = edge,
+            blocked = blocked, attempt = attempt}
+        if edge then
+            data.edge_kind, data.edge_from, data.edge_to = edge.kind, edge.from, edge.to
+            data.edge_x, data.edge_destination, data.edge_rise = edge.x, edge.destination, edge.rise
+            data.edge_provenance = edge.provenance
+            data.phase, data.attempts = edge.phase, edge.attempts
+            data.source_left, data.source_right = edge.source_left, edge.source_right
+            data.target_left, data.target_right = edge.target_left, edge.target_right
+            data.launch_x, data.launch_y, data.launch_speed = edge.launch_x, edge.launch_y, edge.launch_speed
+            data.launch_source, data.launch_min_speed = edge.launch_source, edge.launch_min_speed
+            data.launch_velocity_x, data.launch_velocity_y = edge.launch_velocity_x, edge.launch_velocity_y
+            data.landing_x, data.landing_y, data.landing_platform = edge.landing_x, edge.landing_y,
+                edge.landing_platform
+            data.landing_distance, data.landing_ambiguous = edge.landing_distance, edge.landing_ambiguous
+            data.landing_candidates = edge.landing_candidates
+            data.expected_platform, data.actual_platform = edge.to, edge.actual_platform or edge.landing_platform
+            data.on_ground, data.velocity_x, data.velocity_y = edge.on_ground, edge.velocity_x, edge.velocity_y
+        end
+        return data
+    end
     if s.suspended_at then
         local paused = math.max(0, now - s.suspended_at)
         if s.started then s.started = s.started + paused end
@@ -162,12 +184,25 @@ function M.step(s, context, world)
             or edge.kind == "horizontal_jump" or edge.kind == "downjump" or edge.kind == "drop"
             or edge.kind == "rope_leave")
         if status ~= "failed" and platform_edge and (status == "done" or s.mover.index ~= old_index) then
-            local actual = c.on_ground == true and terrain.platform_at(s.graph, c.x, c.y, 20)
+            local actual, actual_match
+            if c.on_ground == true then actual, actual_match = terrain.platform_at(s.graph, c.x, c.y, 20, true) end
             if not actual or actual ~= edge.to then
                 status, reason = "failed", "landing_mismatch"
+                local source = s.graph.platforms and s.graph.platforms[edge.from]
+                local target = s.graph.platforms and s.graph.platforms[edge.to]
                 s.mover.last_failure = {kind=edge.kind,from=edge.from,to=edge.to,x=edge.x,
-                    destination=edge.destination,rise=edge.rise,phase="edge_complete",reason=reason,
-                    landing_x=c.x,landing_y=c.y,landing_platform=actual,on_ground=c.on_ground,
+                    destination=edge.destination,rise=edge.rise,provenance=edge.provenance,
+                    source_left=source and source.left,source_right=source and source.right,
+                    target_left=target and target.left,target_right=target and target.right,
+                    phase="edge_complete",reason=reason,
+                    launch_x=s.mover.launch_x,launch_y=s.mover.launch_y,launch_speed=s.mover.launch_speed,
+                    launch_source=s.mover.launch_source,launch_min_speed=s.mover.runup_min_speed,
+                    launch_velocity_x=s.mover.launch_velocity_x,
+                    launch_velocity_y=s.mover.launch_velocity_y,
+                    landing_x=c.x,landing_y=c.y,landing_platform=actual,
+                    landing_distance=actual_match and actual_match.distance,
+                    landing_ambiguous=actual_match and actual_match.ambiguous,
+                    landing_candidates=actual_match and actual_match.candidates,on_ground=c.on_ground,
                     velocity_x=context.game.character.physics and context.game.character.physics.velocity
                         and context.game.character.physics.velocity.x,
                     velocity_y=context.game.character.physics and context.game.character.physics.velocity
@@ -204,14 +239,13 @@ function M.step(s, context, world)
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind,
                     x=c.x, y=c.y, stable_since=now, phase="observe"}
                 context.game.log("travel replan blocking " .. key .. " reason=" .. reason)
-                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
-                    reason=reason, edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries})
+                io_module.event(context, "travel/edge_failed",
+                    edge_failure_data(reason, s.mover.last_failure, key, s.edge_retries))
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
             if s.mover.last_failure then
-                io_module.event(context, "travel/edge_failed", {index=s.index, map=world.map_id,
-                    reason=reason, edge=s.mover.last_failure})
+                io_module.event(context, "travel/edge_failed", edge_failure_data(reason, s.mover.last_failure))
             end
             return fail(reason or "move_failed")
         end
