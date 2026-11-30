@@ -83,7 +83,7 @@ nodes:
   - id: game-observation.quest-state
     kind: data
     name: 客户端任务记录
-    summary: 任务原生记录只权威表达 started、completed 与记录缺失；进度字符串语义未覆盖，消费方只能使用内容包已核验的十进制格式，不能把空串或记录缺失转换成零、未接或实时可接。
+    summary: 任务原生记录只权威表达 started、completed 与记录缺失，并保留不透明进度原文；任务监督器按 Quest IMG 目标结构解释单怪十进制、多怪定长编码及背包物品计数，不能把空串、错配记录或不完整观察转换成零、未接或实时可接。
     aliases: [quests, 任务状态, 任务进度]
     anchors:
       - kind: file
@@ -92,10 +92,10 @@ nodes:
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._inspect_quest
-        description: 仅接受已知状态和内容包核验的十进制进度，其他结果保守停止。
+        description: 精确任务观察必须返回请求的同一任务 ID、已知状态和字符串进度原文；错配或无效结果保守停止。
       - kind: file
         value: cli/test/test_quest_supervisor.py
-        description: 覆盖空、缺失和非十进制进度不触发控制动作。
+        description: 覆盖错配任务 ID、重复或越界记录、不完整观察、空进度与多目标编码均不误触发控制动作。
   - id: game-observation.references
     kind: data
     name: 当前快照短引用

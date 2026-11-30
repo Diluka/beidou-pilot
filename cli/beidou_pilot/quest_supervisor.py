@@ -382,7 +382,13 @@ class QuestSupervisor:
     def _inspect_quest(self, quest: QuestRecord) -> QuestState:
         data = self._data(["inspect", "quests", str(quest.quest_id)])
         records = data.get("quests")
-        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+        if (
+            not isinstance(records, list)
+            or len(records) != 1
+            or not isinstance(records[0], dict)
+            or type(records[0].get("quest_id")) is not int
+            or records[0]["quest_id"] != quest.quest_id
+        ):
             raise SupervisorError("任务状态不可用，已停下。")
         record = records[0]
         state = record.get("state")
@@ -393,22 +399,33 @@ class QuestSupervisor:
             raise SupervisorError("任务进度原文无法确认，已停下。")
         return QuestState(cast(str, state), cast(str | None, progress))
 
-    def _quest_records(self) -> dict[int, QuestState]:
-        records = self._data(["inspect", "quests"]).get("quests")
-        if not isinstance(records, list):
+    def _quest_records(self) -> tuple[dict[int, QuestState], bool]:
+        data = self._data(["inspect", "quests"])
+        records = data.get("quests")
+        unavailable = data.get("unavailable")
+        if (
+            not isinstance(records, list)
+            or not isinstance(unavailable, list)
+            or any(not isinstance(value, str) for value in unavailable)
+        ):
             raise SupervisorError("当前任务列表不可用，已停下。")
         result: dict[int, QuestState] = {}
         for record in records:
-            if not isinstance(record, dict) or not isinstance(record.get("quest_id"), int):
+            if not isinstance(record, dict):
                 raise SupervisorError("当前任务列表包含无效记录，已停下。")
+            quest_id = record.get("quest_id")
             state = record.get("state")
             progress = record.get("progress")
-            if state not in {"started", "completed", "unknown"} or (
-                progress is not None and not isinstance(progress, str)
+            if (
+                type(quest_id) is not int
+                or not 1 <= quest_id <= 65535
+                or quest_id in result
+                or state not in {"started", "completed", "unknown", "not_in_client_records"}
+                or (progress is not None and not isinstance(progress, str))
             ):
                 raise SupervisorError("当前任务列表包含无法识别的记录，已停下。")
-            result[cast(int, record["quest_id"])] = QuestState(cast(str, state), cast(str | None, progress))
-        return result
+            result[quest_id] = QuestState(cast(str, state), cast(str | None, progress))
+        return result, bool(unavailable)
 
     def _character(self) -> JsonObject:
         character = self._data(["inspect", "character"]).get("character")
@@ -588,7 +605,9 @@ class QuestSupervisor:
         if state.state == "unknown":
             return QuestStep(None, f"{label}：状态未知，已停下。")
         if state.state == "not_in_client_records":
-            records = self._quest_records()
+            records, records_incomplete = self._quest_records()
+            if records_incomplete:
+                return QuestStep(None, f"{label}：接取条件无法核验（客户端任务记录不完整）。")
             eligible, reason = self._eligibility(quest, self._character(), records, self._inventory_counts())
             if eligible is False:
                 return QuestStep(None, f"{label}：当前不满足任务条件（{reason}）。")
@@ -623,7 +642,7 @@ class QuestSupervisor:
 
     def _list_message(self) -> str:
         catalog = self._quest_data()
-        records = self._quest_records()
+        records, records_incomplete = self._quest_records()
         inventory = self._inventory_counts()
         character = self._character()
         started: list[str] = []
@@ -647,12 +666,15 @@ class QuestSupervisor:
             else:
                 started.append(f"{quest_id} {name}（{'待交' if status.complete else '进行中'}；{status.summary}）")
         available: list[str] = []
-        for quest in catalog.entries():
-            if quest.quest_id in records or quest.start_npc is None:
-                continue
-            eligible, _ = self._eligibility(quest, character, records, inventory)
-            if eligible is True:
-                available.append(f"{quest.quest_id} {quest.name}")
+        if not records_incomplete:
+            for quest in catalog.entries():
+                if quest.quest_id in records or quest.start_npc is None:
+                    continue
+                eligible, _ = self._eligibility(quest, character, records, inventory)
+                if eligible is True:
+                    available.append(f"{quest.quest_id} {quest.name}")
+        if records_incomplete:
+            unknown.append("客户端任务记录不完整，静态可接任务未列出")
         messages = ["已接任务：" + "；".join(started)] if started else []
         if available:
             messages.append("静态条件可接：" + "；".join(available))

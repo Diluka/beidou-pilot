@@ -365,9 +365,9 @@ flows:
       - {id: receive, kind: action, name: 领取任务固定槽, summary: 将 request 原子改名为 processing，解析 UTF-8 sender、selector、request id、created_ms 和 run_id。, concept: script-execution.quest-slot}
       - {id: freshness, kind: decision, name: 请求是否属于当前运行且未过期, summary: 只接受当前 run_id 且五分钟内的请求。}
       - {id: stale, kind: action, name: 拒绝旧运行或过期请求, summary: 不读取或改变客户端控制状态，提示玩家重新发送。}
-      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 以客户端 started 记录和可完整核验的原版接取条件列出当前任务；非空只接受任意真实任务 ID 或精确名称。}
+      - {id: list-or-select, kind: decision, name: 列表还是明确选择, summary: 空 selector 列出已观察的 started 记录；只有客户端任务观察完整时才补充可完整核验的原版接取条件，不完整时明确标为未知；非空只接受任意真实任务 ID 或精确名称。}
       - {id: resolve, kind: decision, name: 是否唯一解析真实任务资料, summary: 从只读原版 Quest IMG 读取名称、接取和交付 NPC、前置条件、怪物与物品目标；任务不存在或名称重复时不进入执行。}
-      - {id: inspect, kind: action, name: 读取可信任务和背包状态, summary: 客户端权威观察 started、completed、记录缺失或 unknown；保留原始进度，并以任务目标结构解析可确认的击杀计数和物品数量。, concept: game-observation.quest-state}
+      - {id: inspect, kind: action, name: 读取可信任务和背包状态, summary: 精确观察必须返回请求的同一任务 ID；全量观察拒绝重复、越界和无效记录，并保留不可用标记。可信 started、completed、记录缺失或 unknown 保留原始进度，再以任务目标结构解析可确认的击杀计数和物品数量。, concept: game-observation.quest-state}
       - {id: plan, kind: decision, name: 规划当前具体步骤, summary: 已完成或状态未知直接回复；未接任务核对原版资格后规划接取；已接任务按未完成目标规划狩猎或收集，全部满足后规划交付。}
       - {id: capability, kind: decision, name: 当前步骤能力是否可用, summary: 只依据目标位置、可观察进度、当前攻击配置和对话结构判断本步骤；任务 ID、职业和技能均不使用代码白名单。}
       - {id: terminal, kind: action, name: 形成直接、阻断或不支持回复, summary: 已完成、状态未知、原版任务条件不满足、当前具体步骤不支持或已确认失败时不发送副作用。}

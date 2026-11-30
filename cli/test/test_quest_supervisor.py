@@ -470,6 +470,80 @@ class QuestSupervisorContract(unittest.TestCase):
             )
         self.assertEqual("状态未知、未列出：2132 新手法师的第一次修炼", unknown_message)
 
+    def test_targeted_quest_rejects_a_different_returned_id_before_control(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli()
+            supervisor = self.make_supervisor(root, fake)
+
+            def mismatched_record(arguments: list[str], timeout: float) -> dict[str, object]:
+                if arguments == ["inspect", "quests", "2132"]:
+                    fake.calls.append(arguments)
+                    return response(
+                        "inspect",
+                        {
+                            "quests": [{"quest_id": 2137, "state": "started", "progress": "001"}],
+                            "unavailable": [],
+                        },
+                    )
+                return fake(arguments, timeout)
+
+            supervisor.runner = mismatched_record
+            message = supervisor.process(quest_supervisor.QuestRequest("mismatched-record", "玩家", "2132"))
+        self.assertEqual("任务状态不可用，已停下。", message)
+        self.assertEqual([["inspect", "quests", "2132"]], fake.calls)
+
+    def test_incomplete_quest_observation_neither_claims_static_availability_nor_accepts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(quest_state="not_in_client_records", progress=None)
+            supervisor = self.make_supervisor(root, fake)
+
+            def incomplete_records(arguments: list[str], timeout: float) -> dict[str, object]:
+                if arguments == ["inspect", "quests"]:
+                    fake.calls.append(arguments)
+                    return response("inspect", {"quests": [], "unavailable": ["quests"]})
+                return fake(arguments, timeout)
+
+            supervisor.runner = incomplete_records
+            listed = supervisor.process(quest_supervisor.QuestRequest("incomplete-list", "玩家", ""))
+            selected = supervisor.process(quest_supervisor.QuestRequest("incomplete-select", "玩家", "2132"))
+        self.assertEqual(
+            "状态未知、未列出：客户端任务记录不完整，静态可接任务未列出",
+            listed,
+        )
+        self.assertEqual(
+            "2132 新手法师的第一次修炼：接取条件无法核验（客户端任务记录不完整）。",
+            selected,
+        )
+        self.assertFalse(any(call[0] in {"script", "talk", "dialog"} for call in fake.calls))
+
+    def test_full_quest_observation_rejects_duplicate_and_invalid_ids(self) -> None:
+        cases = (
+            [
+                {"quest_id": 2132, "state": "started", "progress": "001"},
+                {"quest_id": 2132, "state": "completed", "progress": None},
+            ],
+            [{"quest_id": 0, "state": "started", "progress": "001"}],
+            [{"quest_id": 65536, "state": "started", "progress": "001"}],
+            [{"quest_id": True, "state": "started", "progress": "001"}],
+        )
+        for index, records in enumerate(cases):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake = FakeCli()
+                supervisor = self.make_supervisor(root, fake)
+
+                def invalid_records(arguments: list[str], timeout: float) -> dict[str, object]:
+                    if arguments == ["inspect", "quests"]:
+                        fake.calls.append(arguments)
+                        return response("inspect", {"quests": records, "unavailable": []})
+                    return fake(arguments, timeout)
+
+                supervisor.runner = invalid_records
+                with self.assertRaisesRegex(quest_supervisor.SupervisorError, "无法识别"):
+                    supervisor._quest_records()
+
     def test_selector_accepts_only_id_or_exact_name(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
