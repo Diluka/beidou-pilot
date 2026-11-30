@@ -15,16 +15,23 @@ class GuiAutoApInstallStructure(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         cls.source = (root / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text(encoding="utf-8")
 
+    def auto_ap_dispatch(self) -> tuple[str, str]:
+        dispatch = self.source.split("bool DeliverTickTransaction(", 1)[1].split("bool DeliverTickAction(", 1)[0]
+        gate, branch = dispatch.split("if (kind == ActionKind::AutoAp) {", 1)
+        return gate, branch.split("} else if (kind == ActionKind::SkillUp)", 1)[0]
+
     def test_install_is_requested_only_after_runtime_tick(self) -> None:
         source = self.source
-        # The only invocation is inside the AutoAp pending dispatch branch;
+        # The only invocation is inside the AutoAp pending transaction;
         # UpdateHook's idle path must not initialize the optional hook.
         self.assertEqual(source.count("PrepareNativeAutoAp("), 2)  # definition + invocation
-        dispatch = source.split("bool DeliverTickInput() {", 1)[1].split("void Tick() {", 1)[0]
-        branch = dispatch.split("if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp", 1)[1]
-        branch = branch.split("if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive", 1)[0]
-        self.assertIn("PrepareNativeAutoAp(error)", branch)
-        self.assertLess(branch.index("PrepareNativeAutoAp(error)"), branch.index("tickInput.TakeDispatch(now)"))
+        gate, branch = self.auto_ap_dispatch()
+        self.assertIn("if (!input.DispatchPending() || !tickInput.ContinuousReleased()) return true;", gate)
+        self.assertIn('if (!identityMatches) return reject("transaction_identity_changed");', gate)
+        self.assertLess(branch.index("PrepareNativeAutoAp(error)"), branch.index("input.TakeDispatch(now)"))
+        dispatch = source.split("bool DeliverTickInput() {", 1)[1].split("bool SkillUpChannelAvailable(", 1)[0]
+        self.assertLess(dispatch.index("DeliverTickAction(slot, frame, now)"),
+                        dispatch.index("DeliverTickTransaction(frame, now)"))
         tick = source.split("void Tick() {", 1)[1].split("void DriveAutoApModal()", 1)[0]
         self.assertLess(tick.index("tickRuntime.Tick(changed)"), tick.index("DeliverTickInput()"))
         update = source.split("void __fastcall UpdateHook(", 1)[1].split("bool AgentBridge::Install()", 1)[0]
@@ -34,18 +41,16 @@ class GuiAutoApInstallStructure(unittest.TestCase):
     def test_auto_ap_calls_native_workflow_without_stat_window(self) -> None:
         source = self.source
         self.assertNotIn("AutoApWindow(", source)
-        dispatch = source.split("bool DeliverTickInput() {", 1)[1].split("void Tick() {", 1)[0]
-        branch = dispatch.split(
-            "if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::AutoAp", 1)[1]
-        branch = branch.split(
-            "if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp", 1)[0]
-        self.assertIn("reinterpret_cast<NativeAutoApWorkflow>(0x008C8692)", branch)
+        _, branch = self.auto_ap_dispatch()
+        native_call = "reinterpret_cast<NativeAutoApWorkflow>(0x008C8692)"
+        self.assertLess(branch.index("input.TakeDispatch(now)"), branch.index(native_call))
         self.assertNotIn("0x008C522F", branch)
         self.assertIn("workflowExpected", source)
+        self.assertIn("ReportedDispatched(result.dispatched, nativeAutoApConfirmed)", source)
 
     def test_uncertain_install_is_not_reported_as_unsupported(self) -> None:
         prepare = self.source.split("bool PrepareNativeAutoAp(std::string& error) {", 1)[1].split(
-            "bool DeliverTickInput() {", 1)[0]
+            "struct NativeDispatchScope", 1)[0]
         self.assertIn('error = "auto_ap_install_unknown"', prepare)
         self.assertIn('error = "auto_ap_unsupported"', prepare)
         self.assertIn("NativeAutoApHash::Unavailable", prepare)

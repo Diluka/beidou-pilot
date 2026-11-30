@@ -31,14 +31,19 @@ class NativeSkillUpTests(unittest.TestCase):
         bridge = (ROOT / 'beidou-ijl15/ezorsia/AgentBridge.cpp').read_text()
         self.assertEqual(bridge.count('bool DispatchNativeSkillUp('), 2)  # declaration + definition
         self.assertIn('DispatchNativeSkillUp(request, nativeSkillUpPending, false, reason)', bridge)
-        resident = bridge.split(
-            'if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::SkillUp', 1)[1].split(
-            'if (tickInput.DispatchPending() && intent.kind == MapleControl::ActionKind::Revive', 1)[0]
-        self.assertLess(resident.index('tickInput.TakeDispatch(now)'),
+        dispatch = bridge.split('bool DeliverTickTransaction(', 1)[1].split('bool DeliverTickAction(', 1)[0]
+        gate, resident = dispatch.split('} else if (kind == ActionKind::SkillUp) {', 1)
+        resident = resident.split('} else if (kind == ActionKind::Equip)', 1)[0]
+        self.assertIn('if (!input.DispatchPending() || !tickInput.ContinuousReleased()) return true;', gate)
+        self.assertLess(resident.index('input.TakeDispatch(now)'),
                         resident.index('DispatchNativeSkillUp(nativeSkillUpActionAdmission'))
-        self.assertIn('tickInput.HeldKeysSettled()', resident)
+        self.assertIn('nativeSkillUpActionPending, true, reason)', resident)
+        self.assertIn('result.dispatched = result.dispatched && nativeSkillUpActionInvoked;', bridge)
         self.assertIn('nativeSkillUpActionPending.ConfirmResident(', bridge)
-        self.assertIn('if (!resident) return !tickRuntime.Running() && !tickInput.HasIntent();', bridge)
+        channel = bridge.split('bool SkillUpChannelAvailable(bool resident) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('if (!resident) return !tickRuntime.Running() && tickAdapter.Released();', channel)
+        self.assertIn('transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp', channel)
+        self.assertIn('&& tickInput.ContinuousReleased()', channel)
 
     def test_reconcile_does_not_invoke_skill_event(self):
         bridge = (ROOT / 'beidou-ijl15/ezorsia/AgentBridge.cpp').read_text()
