@@ -9,6 +9,7 @@ const remoteConsole = await readFile(new URL("../app/remote-console.tsx", import
 const remoteWindow = await readFile(new URL("../app/remote-window.tsx", import.meta.url), "utf8");
 const remotePage = await readFile(new URL("../app/remote/[environment]/[name]/page.tsx", import.meta.url), "utf8");
 const dashboard = await readFile(new URL("../app/dashboard.tsx", import.meta.url), "utf8");
+const sessionRoute = await readFile(new URL("../app/api/session/route.ts", import.meta.url), "utf8");
 
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add --no-cache[^\n]*\bpython3\b/);
@@ -20,6 +21,13 @@ test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
 test("Web Compose 默认不绑定宿主 IP", () => {
   assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
   assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);
+});
+
+test("Web 登录会话持久化并在重新打开控制台时续期", () => {
+  assert.match(compose, /BEIDOU_WEB_SESSION_FILE: \/var\/lib\/beidou-web\/sessions\.json/);
+  assert.match(compose, /source: "\$\{BEIDOU_WEB_STATE_DIR:\?设置 Web 持久状态目录\}"/);
+  assert.match(sessionRoute, /state\.authenticated && value/);
+  assert.match(sessionRoute, /maxAge: sessionCookieMaxAge/);
 });
 
 test("工作台列表后台刷新保持稳定并默认显示常驻服", () => {

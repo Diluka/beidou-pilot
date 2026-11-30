@@ -1,0 +1,92 @@
+schemaVersion: 1
+map:
+  id: web-console
+  title: Web 工作台控制台
+  summary: 操作者通过受认证的单宿主管理界面查看和控制工作台；随机服务端会话跨控制台重启保留，并在退出或令牌轮换时撤销。
+nodes:
+  - id: web-console
+    kind: domain
+    name: Web 工作台控制台
+    summary: 负责浏览器登录、工作台列表与管理动作的认证边界；浏览器不接触宿主 Docker socket、账号文件或控制台令牌。
+    aliases: [工作台控制台, Web 控制台]
+    anchors:
+      - kind: document
+        value: web/README.md
+        description: 控制台能力、部署、安全与会话边界。
+  - id: web-console.login
+    kind: scenario
+    name: 登录并长期保持控制台会话
+    summary: 有效控制台令牌换取随机 HttpOnly 会话；服务端持久保存会话，页面重新打开时续期浏览器 cookie，直到主动退出或令牌轮换。
+    aliases: [控制台登录, 持久登录, 长期会话]
+    anchors:
+      - kind: symbol
+        file: web/lib/auth.ts
+        value: login
+        description: 校验控制台令牌、建立随机会话并持久保存。
+      - kind: file
+        value: web/app/api/session/route.ts
+        description: 登录、会话查询续期与退出接口。
+  - id: web-console.session
+    kind: data
+    name: 可撤销的随机登录会话
+    summary: 浏览器只保存随机 HttpOnly cookie；宿主持久文件只保存随机会话 ID 和令牌指纹，不保存明文控制台令牌。
+    aliases: [登录会话, session cookie, 会话文件]
+    anchors:
+      - kind: file
+        value: web/lib/auth.ts
+        description: 会话记录、令牌指纹、原子持久化与加载规则。
+      - kind: file
+        value: web/compose.yaml
+        description: 把宿主私有状态目录挂载为单写者会话存储。
+  - id: web-console.access-boundary
+    kind: invariant
+    name: 未认证浏览器不能操作工作台
+    summary: 所有 API 和远程控制连接都先验证随机会话；变更请求和 WebSocket 握手另核对同源，令牌始终留在服务端和登录请求边界。
+    aliases: [Web 认证边界, 控制台访问控制]
+    anchors:
+      - kind: symbol
+        file: web/lib/auth.ts
+        value: requireAuth
+        description: API 的统一认证门禁。
+      - kind: document
+        value: web/README.md
+        description: 控制台高权限边界与部署要求。
+relations:
+  - {from: web-console.login, type: part_of, to: web-console, summary: 登录会话为控制台管理能力提供认证入口。}
+  - {from: web-console.session, type: part_of, to: web-console, summary: 控制台拥有随机会话的创建、恢复和撤销生命周期。}
+  - {from: web-console.access-boundary, type: part_of, to: web-console, summary: 所有控制操作受统一认证和同源边界约束。}
+  - {from: web-console.login, type: writes, to: web-console.session, summary: 登录创建会话，退出或令牌轮换删除会话。}
+  - {from: web-console.login, type: constrained_by, to: web-console.access-boundary, summary: 浏览器只凭随机 cookie 进入管理界面。}
+flows:
+  - id: web-console.login.flow
+    name: 从登录到保持或撤销会话
+    summary: 先恢复仍有效的随机会话，否则校验令牌创建会话；重新打开页面续期 cookie，服务重启加载宿主持久记录，退出或令牌轮换立即撤销。
+    scenario: web-console.login
+    startsAt: open
+    steps:
+      - {id: open, kind: action, name: 打开工作台控制台, summary: 浏览器请求当前会话状态，不向页面脚本暴露控制台令牌或会话记录。}
+      - {id: existing, kind: decision, name: 是否携带已登记随机会话, summary: 服务端按 cookie 查找持久会话，并核对当前控制台令牌指纹。}
+      - {id: renew, kind: action, name: 续期浏览器会话 cookie, summary: 保持同一随机会话；每次重新打开控制台时按浏览器允许的最长 400 天续期。}
+      - {id: enter, kind: action, name: 进入已认证控制台, summary: 后续 API 和远程控制继续验证同一服务端会话。}
+      - {id: token, kind: action, name: 输入控制台令牌, summary: 令牌只提交给同源登录接口，不保存到浏览器可读存储。}
+      - {id: valid, kind: decision, name: 令牌是否与当前配置一致, summary: 至少 6 字符并使用恒定时间比较；未配置或不匹配时拒绝。}
+      - {id: reject, kind: action, name: 拒绝登录并保持未认证, summary: 不创建 cookie 或服务端会话。}
+      - {id: create, kind: action, name: 创建并持久保存随机会话, summary: 生成不可预测会话 ID，只持久保存 ID 与当前令牌指纹并写入 HttpOnly cookie。, concept: web-console.session}
+      - {id: lifecycle, kind: decision, name: 会话为何需要重新判断, summary: 页面重新打开、控制台重启、主动退出或控制台令牌轮换都会进入对应路径。}
+      - {id: restore, kind: action, name: 控制台重启后加载持久会话, summary: 单 Node 进程从宿主私有状态文件恢复记录，再按当前令牌指纹验证。}
+      - {id: revoke, kind: action, name: 撤销会话并删除 cookie, summary: 主动退出删除当前随机会话；令牌轮换清空所有旧指纹会话。}
+    transitions:
+      - {from: open, to: existing}
+      - {from: existing, to: renew, when: 会话存在且令牌指纹仍匹配}
+      - {from: existing, to: token, when: 没有会话、记录不存在或令牌指纹失效}
+      - {from: renew, to: enter}
+      - {from: token, to: valid}
+      - {from: valid, to: create, when: 令牌有效}
+      - {from: valid, to: reject, when: 令牌未配置或不匹配}
+      - {from: create, to: enter}
+      - {from: enter, to: lifecycle}
+      - {from: lifecycle, to: open, when: 页面重新打开}
+      - {from: lifecycle, to: restore, when: 控制台进程或容器重启}
+      - {from: restore, to: existing}
+      - {from: lifecycle, to: revoke, when: 主动退出或控制台令牌轮换}
+      - {from: revoke, to: token}
