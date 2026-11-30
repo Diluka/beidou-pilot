@@ -143,6 +143,7 @@ class GuiMotionContract(unittest.TestCase):
                     "state.character.physics.velocityX = 125.0;",
                     "state.character.physics.velocityY = 0.0;",
                     "state.character.physics.onGround = MapleControl::Fact::True;",
+                    "state.onGround = argc == 1 ? MapleControl::Fact::True : MapleControl::Fact::Unknown;",
                     'std::ostringstream out; out << "{\\"character\\":";',
                     section,
                     "out << '}'; std::cout << out.str(); }",
@@ -175,6 +176,7 @@ class GuiMotionContract(unittest.TestCase):
         self.assertEqual((2147.125, 1239.0), (physics["x"], physics["y"]))
         self.assertEqual({"x": 125.0, "y": 0.0}, physics["velocity"])
         self.assertIs(True, physics["on_ground"])
+        self.assertIs(True, character["on_ground"])
         self.assertIsNone(json.loads(subprocess.check_output([str(executable), "unknown"], text=True))["character"])
         # A known character without a native update still publishes an unknown record.
         without_sample = json.loads(
@@ -182,6 +184,7 @@ class GuiMotionContract(unittest.TestCase):
         )["character"]
         self.assertEqual(7, without_sample["id"])
         self.assertIsNone(without_sample["physics"])
+        self.assertIsNone(without_sample["on_ground"])
 
     def test_gui_pose_cache_is_the_single_source_for_state_and_cli_character(self) -> None:
         bridge = (self.project / "AgentBridge.cpp").read_text(encoding="utf-8")
