@@ -753,7 +753,7 @@ void PollReviveReply() {
         const std::string base = "Z:\\work\\bot\\queue\\";
         const std::string done = ReadFileText(base + "done\\" + pendingRevive.id);
         const std::string rejected = ReadFileText(base + "rejected\\" + pendingRevive.id);
-        if (done == "ok\n")
+        if (done == "ok\n" || done == "ok\r\n")
             pendingRevive.message = "复活成功";
         else if (rejected.rfind("rejected=", 0) == 0) {
             std::string reason = rejected.substr(9);
