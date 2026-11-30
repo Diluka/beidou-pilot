@@ -9,7 +9,7 @@ nodes:
     name: 伴游机器人应用策略
     summary: 负责角色长期运行时的模式、避险、跟随、狩猎和恢复决策；它是 Lua 应用层，不改变客户端动作与效果确认契约。
     aliases: [伴游机器人, bot 应用层, 长期策略]
-    notes: 狩猎期间按实际接地的平台记录访问窗口；同一平台的短跳或单拍定位抖动不分窗。换平台、切图、死亡、撤退或离开狩猎时记录窗口和原因，不影响狩猎决策。
+    notes: 伴游 Bot 按同一场景中的怪物实例累计相邻有效 HP 样本的正下降。重复序号不计，升血不计，缺样或跳号不补计；结果不归因于自身、队友或他人，不参与战斗决策。狩猎期间按实际接地的平台记录访问窗口；同一平台的短跳或单拍定位抖动不分窗。换平台、切图、死亡、撤退或离开狩猎时记录窗口和原因，不影响狩猎决策。
     anchors:
       - kind: document
         value: docs/COMPANION_BOT.md
@@ -101,6 +101,15 @@ nodes:
       - {kind: symbol, file: bot/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
       - {kind: symbol, file: bot/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
       - {kind: symbol, file: bot/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
+  - id: companion-bot.supply-retreat
+    kind: scenario
+    name: 低补给时撤退或保持保护
+    summary: 从保存路线唯一匹配的路段接续，每图先核验普通门与下一地图；失败时不恢复狩猎或跟随，继续 sustain 并按完整现场选择同图避险，无法核验或明确停止时放键。
+    aliases: [补给撤退, 路线中段, 补给保护]
+    anchors:
+      - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
+      - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
+      - {kind: symbol, file: bot/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
   - id: companion-bot.travel
     kind: scenario
     name: 走普通传送门到目标地图
@@ -109,6 +118,8 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
 relations:
+  - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
+  - {from: companion-bot.supply-retreat, type: invokes, to: companion-bot.refuge, summary: 路线失败后只复用同图避险，不以避险替代安全地图到达。}
   - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: field-play.effect, summary: 以怪物血量或其他实际变化核对命中，不以动作受理代替。}
