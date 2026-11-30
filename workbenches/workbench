@@ -9,10 +9,10 @@ usage() {
       workbenches/workbench list [live|dev] [--status-json]
       workbenches/workbench server dev up|status|stop|cli [参数]
 
-  build [--ref REF] 从 main、workbench.json.ref 或本次 REF 构建/复用镜像
-  rebuild [--ref REF] 先准备本次 REF（默认 main），成功后重建实例
+  build [--ref REF] [--skip-ci] 从本次 REF 或工作台配置构建/复用镜像
+  rebuild [--ref REF] [--skip-ci] 先准备本次 REF（默认 main），成功后重建实例
   plan             只读核对服务器，不构建或启动
-  open [--ref REF] 创建实例并确认入图；已有实例沿用原版本
+  open [--ref REF] [--skip-ci] 创建实例并确认入图；已有实例沿用原版本
   login            无 CID 账号登录；须先认领并核验账号在线状态
   character create 显式提交完整建角参数至运行中的实例
   status           查询本工作台，省略命令时默认执行
@@ -29,6 +29,7 @@ usage() {
 目录内维护 account.json、可选 workbench.json、计划、脚本与运行数据。
 workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
 默认 main、90秒；build/open 的 --ref 只覆盖本次新建或准备，不写回配置。
+--skip-ci 仅为本次复用目标镜像或兼容的本地桥工件，不查询 GitHub Actions。
 客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
 cache_dir 为角色目录内的宿主绝对路径，默认 <workbench>/cache；容器内固定为 /cache。
 两区只读取主检出 private/workbenches/config 下对应的服务器配置与共享资源路径。
@@ -230,6 +231,7 @@ done
 command=${1:-status}
 if [ "$#" -gt 0 ]; then shift; fi
 source_ref_override=
+skip_ci=false
 log_lines=200
 if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; then
     while [ "$#" -gt 0 ]; do
@@ -242,7 +244,8 @@ if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; 
                 source_ref_override=$2
                 shift 2
                 ;;
-            *) fail usage "$command 仅接受 --ref REF。" ;;
+            --skip-ci) skip_ci=true; shift ;;
+            *) fail usage "$command 仅接受 --ref REF 和 --skip-ci。" ;;
         esac
     done
 elif [ "$command" = logs ]; then
@@ -586,7 +589,21 @@ image_tag="local/beidou-pilot-beidou:$revision"
 context="$main_root/tmp/client-images/$revision"
 native_paths=(beidou-ijl15/ezorsia beidou-ijl15/ezorsia.sln beidou-ijl15/tools/build-agent-bridge.ps1
     shared/lua-runtime shared/img third_party/lua third_party/detours .github/workflows/agent-bridge.yml)
+bridge_matches_revision() {
+    local directory=$1 commit tree actual_tree digest checksum
+    [ -f "$directory/manifest.json" ] && [ -s "$directory/ijl15.dll" ] || return 1
+    read -r commit tree digest < <(jq -er 'select(.schema_version == 1 and .artifact.file == "ijl15.dll" and .artifact.machine == "I386") |
+        [.source.commit_sha, .source.tree_sha, .artifact.sha256] |
+        select(.[0] | strings | test("^[0-9a-f]{40}$")) |
+        select(.[1] | strings | test("^[0-9a-f]{40}$")) |
+        select(.[2] | strings | test("^[0-9a-f]{64}$")) | join(" ")' "$directory/manifest.json") || return 1
+    actual_tree=$(git -C "$repository" rev-parse --verify "$commit^{commit}^{tree}" 2>/dev/null) && [ "$tree" = "$actual_tree" ] || return 1
+    git -C "$repository" diff --quiet --no-ext-diff --ignore-submodules=none "$commit" "$revision" -- "${native_paths[@]}" || return 1
+    checksum=$(sha256sum < "$directory/ijl15.dll") && [ "$digest" = "${checksum%% *}" ]
+}
+
 build_image() {
+    local bridge_cache candidate
     mkdir -p "$main_root/tmp/client-images"
     exec 9>"$main_root/tmp/client-images/$revision.lock"
     flock 9
@@ -641,8 +658,24 @@ build_image() {
     bridge_outcome=reused
     bridge_source=artifact
     bridge_run=null
-    if [ -z "$bridge" ]; then
-        bridge="$main_root/tmp/client-images/bridges/$revision"
+    bridge_cache="$main_root/tmp/client-images/bridges"
+    if "$skip_ci"; then
+        if [ -n "$bridge" ]; then
+            bridge_matches_revision "$bridge" || fail bridge_artifact_mismatch '配置的 bridge_artifact 缺失、校验失败或与目标提交的原生输入不匹配。'
+        else
+            for candidate in "$bridge_cache/$revision" "$bridge_cache"/*; do
+                if bridge_matches_revision "$candidate"; then
+                    bridge=$candidate
+                    break
+                fi
+            done
+            [ -n "$bridge" ] || fail bridge_local_unavailable '已跳过 CI，但没有兼容的本地 Windows 桥工件。请提供匹配的 bridge_artifact，或取消跳过并等待目标提交的 Windows 桥 CI 成功。'
+            bridge_source=local-cache
+        fi
+        printf '本次不查询 CI；目标提交 %s 使用与原生输入匹配的本地桥 %s。\n' \
+            "$revision" "$(jq -r '.source.commit_sha' "$bridge/manifest.json")" >&2
+    elif [ -z "$bridge" ]; then
+        bridge="$bridge_cache/$revision"
         if [ ! -f "$bridge/manifest.json" ]; then
             if [ -n "${GH_TOKEN_FILE-}" ]; then
                 [ -r "$GH_TOKEN_FILE" ] || fail bridge_download_failed 'GH_TOKEN_FILE 不可读。'
@@ -651,7 +684,7 @@ build_image() {
                 export GH_TOKEN
             fi
             run=$(gh run list --repo Diluka/beidou-pilot --workflow agent-bridge.yml --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-            [ -n "$run" ] || fail bridge_build_required '该提交的 Windows 桥工件尚未就绪；可等待 CI，或在 workbench.json 中指定匹配的 bridge_artifact。'
+            [ -n "$run" ] || fail bridge_build_required '该提交的 Windows 桥工件尚未就绪；可等待 CI，或选择「本次不等待 CI」（--skip-ci）尝试复用兼容的本地桥工件。'
             mkdir -p "$bridge"
             gh run download "$run" --repo Diluka/beidou-pilot --name maple-agent-bridge-win32 --dir "$bridge" >&2
             bridge_outcome=downloaded
@@ -823,7 +856,8 @@ character_id=
 if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
 world=$(jq -er .world <<<"$identity")
 channel=$(jq -er .channel <<<"$identity")
-mkdir -p "$main_root/private/workbenches"
+chat_config_dir="$config_root/chat"
+mkdir -p "$chat_config_dir"
 exec 7>"$main_root/private/workbenches/.start.lock"
 flock 7
 if [ -f "$record" ]; then
@@ -844,7 +878,7 @@ export TARGET_CONTAINER_ID="$server_id" RUN_ID="$run_id" MAPLE_INSTANCE="$instan
 export MAPLE_LOGIN_MODE=character
 if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
-export BEIDOU_CACHE_DIR_HOST="$cache_dir"
+export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir"
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')

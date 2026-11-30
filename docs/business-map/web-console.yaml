@@ -50,6 +50,18 @@ nodes:
       - kind: file
         value: web/lib/jobs.ts
         description: 服务端作业队列、输出和每工作台并发边界。
+  - id: web-console.quick-actions
+    kind: scenario
+    name: 给当前角色补给、复活或执行任务
+    summary: 操作者在当前运行角色上执行快捷操作，或先读取当前角色的任务选项；控制台区分受理和实际结果，并在工作台或运行实例切换时清除旧列表和选择。
+    aliases: [快捷指令, 游戏补给, 手动复活, 任务选框]
+    anchors:
+      - kind: file
+        value: web/app/quest-picker.tsx
+        description: 展示当前角色的任务、分组与显式执行入口。
+      - kind: file
+        value: web/lib/workbenches.ts
+        description: 通过固定宿主入口查询列表并启动对应作业。
   - id: web-console.build-proxy
     kind: data
     name: 可选构建代理配置
@@ -84,31 +96,60 @@ relations:
   - {from: web-console.access-boundary, type: part_of, to: web-console, summary: 所有控制操作受统一认证和同源边界约束。}
   - {from: web-console.login, type: writes, to: web-console.session, summary: 登录创建会话，退出或令牌轮换删除会话。}
   - {from: web-console.login, type: constrained_by, to: web-console.access-boundary, summary: 浏览器只凭随机 cookie 进入管理界面。}
+  - {from: web-console.quick-actions, type: part_of, to: web-console, summary: 当前角色的快捷操作沿用工作台认证和作业回执。}
 flows:
+  - id: web-console.quick-actions.flow
+    name: 对当前角色使用快捷操作
+    summary: 只读选择任务或直接点击补给和复活，确认运行实例后使用游戏内编排并显示其实际结果。
+    scenario: web-console.quick-actions
+    startsAt: select-role
+    steps:
+      - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧任务列表和选中项。}
+      - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；补给和复活直接创建对应作业。}
+      - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、静态条件符合、条件未知与查询失败。}
+      - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
+      - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
+      - {id: request, kind: action, name: 核对实例后交给既有编排, summary: 补给沿用安全撤退；确认死亡才能手动复活；执行只接受当前实例的任务。}
+      - {id: result, kind: action, name: 显示受理与实际结果, summary: 未确认不显示成功，失败或未知不自动重放。}
+    transitions:
+      - {from: select-role, to: choose-action}
+      - {from: choose-action, to: list-quests, when: 打开或刷新任务}
+      - {from: list-quests, to: list-result}
+      - {from: list-result, to: choose-quest, when: 查询成功且有可选任务}
+      - {from: list-result, to: choose-action, when: 列表为空或查询失败}
+      - {from: choose-quest, to: request}
+      - {from: choose-action, to: request, when: 点击补给或确认死亡后点击复活}
+      - {from: request, to: result}
+      - {from: result, to: select-role}
   - id: web-console.jobs.flow
     name: 发起构建并在工作台间切换查看
-    summary: 构建请求按协议匹配代理或直连，控制台依次轮询所有进行中的作业，并只展示当前工作台对应的命令与输出。
+    summary: 操作者可为本次启动或构建选择不等待 CI；控制台按工作台分别跟踪作业、显示输出及最终结果。
     scenario: web-console.jobs
     startsAt: select
     steps:
       - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出；确认当前机器人会话与新鲜心跳后才开放邮箱快捷操作。}
-      - {id: start, kind: action, name: 发起构建或管理动作, summary: 服务端为所选工作台创建独立作业；同一工作台同时只允许一个作业。}
-      - {id: prepare-kind, kind: decision, name: 是否需要准备镜像, summary: 构建、重建以及停止实例的启动需要准备镜像；已运行实例的启动、退出、CLI 与机器人指令直接执行。}
-      - {id: proxy, kind: decision, name: 当前请求是否匹配代理, summary: 按请求协议核对 HTTP、HTTPS、ALL 和 NO_PROXY 可选配置。, concept: web-console.build-proxy}
-      - {id: direct, kind: action, name: 直接下载并构建, summary: 没有匹配代理或命中 NO_PROXY 时保持直连。}
-      - {id: proxied, kind: action, name: 通过匹配代理下载并构建, summary: GitHub 工件下载与 Docker 构建步骤按协议继承匹配的标准代理环境。}
+      - {id: start, kind: action, name: 发起启动、构建或其他操作, summary: 可为本次启动、仅构建或重建勾选不等待 CI；同一工作台同时只允许一个作业。}
+      - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 构建、重建和新启动需要准备镜像。}
+      - {id: bridge-mode, kind: decision, name: 已有目标镜像或选择不等待 CI 吗, summary: 已有目标镜像直接复用；否则按本次选择取得 Windows 桥。}
+      - {id: default-bridge, kind: decision, name: 默认方式能取得桥工件吗, summary: 优先使用指定工件或本地缓存；缺少工件时查询目标提交成功的 Windows 桥 CI。}
+      - {id: local-bridge, kind: decision, name: 本地有兼容的桥工件吗, summary: 核对 DLL 摘要和原生构建输入；不查询 GitHub Actions。}
+      - {id: assemble, kind: action, name: 用目标提交与选定工件构建镜像, summary: 下载和构建步骤按部署的代理配置联网；重建准备成功后才关闭旧实例。, concept: web-console.build-proxy}
       - {id: poll, kind: decision, name: 轮询作业并判断是否完成, summary: 即使操作者切换到其他工作台，原作业仍继续执行和更新。}
       - {id: switch, kind: action, name: 切换到另一个工作台, summary: 命令区立即改为该工作台自己的最后作业，不沿用先前工作台的日志。}
       - {id: finish, kind: action, name: 醒目显示终态并刷新工作台, summary: 成功显示绿色勾选提示，失败显示红色警示与退出码；完整输出继续保留供排障。}
     transitions:
       - {from: select, to: start}
       - {from: start, to: prepare-kind}
-      - {from: prepare-kind, to: proxy, when: 构建、重建或停止实例的启动}
+      - {from: prepare-kind, to: bridge-mode, when: 需要准备镜像}
       - {from: prepare-kind, to: poll, when: 无需准备镜像}
-      - {from: proxy, to: direct, when: 没有匹配代理或命中 NO_PROXY}
-      - {from: proxy, to: proxied, when: 当前协议匹配 HTTP、HTTPS 或 ALL_PROXY}
-      - {from: direct, to: poll}
-      - {from: proxied, to: poll}
+      - {from: bridge-mode, to: poll, when: 复用目标提交的已有镜像}
+      - {from: bridge-mode, to: default-bridge, when: 没有镜像且沿用默认方式}
+      - {from: bridge-mode, to: local-bridge, when: 没有镜像且选择不等待 CI}
+      - {from: default-bridge, to: assemble, when: 取得桥工件}
+      - {from: default-bridge, to: poll, when: 工件未就绪或获取失败}
+      - {from: local-bridge, to: assemble, when: 找到并验证兼容工件}
+      - {from: local-bridge, to: poll, when: 缺少兼容工件并报告失败}
+      - {from: assemble, to: poll}
       - {from: poll, to: switch, when: 操作者在作业执行中切换工作台}
       - {from: switch, to: poll}
       - {from: poll, to: finish, when: 作业成功或失败}
