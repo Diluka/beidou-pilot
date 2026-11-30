@@ -94,7 +94,7 @@ assert(tick(ctx) == nil and jump_inputs[#jump_inputs] == "on" and attack_inputs[
 ctx.game.character.y, ctx.game.character.on_ground = 0, false
 ctx.tick.time = 15.04
 tick(ctx)
-assert(jump_inputs[#jump_inputs] == "off" and attack_inputs[#attack_inputs] == 4001344,
+assert(jump_inputs[#jump_inputs] == "on" and attack_inputs[#attack_inputs] == 4001344,
     "the hunt loop must execute the airborne combat tick even with no current foot platform")
 combat.step(ctx, {character = ctx.game.character, mobs = {}}, nil, ctx.state.mover)
 ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 10, 100, true

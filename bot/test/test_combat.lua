@@ -620,11 +620,14 @@ ctx.tick.time = 0.21
 local count = #calls
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(reason == "jump_launching" and #calls == count, "setting jump is not evidence of takeoff")
-world.character.on_ground, world.character.platform, world.character.y = false, nil, -8
-ctx.tick.time = 0.24
+world.character.on_ground, world.character.platform, world.character.y = false, nil, -13
+ctx.tick.time = 0.23
 status, reason = combat.step(ctx, world, target, path_mover)
-assert(reason == "jump_attacking" and calls[#calls - 1] == "jump_off" and calls[#calls] == "skill_4001344",
-    "the first rising sample can throw even without a projected foot platform")
+assert(reason == "jump_airborne" and calls[#calls] == "jump_on", "a low first sample must not throw")
+world.character.y, ctx.tick.time = -20, 0.24
+status, reason = combat.step(ctx, world, target, path_mover)
+assert(reason == "jump_attacking" and calls[#calls - 1] == "jump_on" and calls[#calls] == "skill_4001344",
+    "a rising sample can throw without a foot platform and without interrupting the native jump key")
 ctx.attack_slot = {session_id = "combat-test", feedback_session_id = "combat-test", reason = "native_skill_pending"}
 ctx.tick.time = 0.27
 count = #calls
@@ -633,11 +636,12 @@ assert(reason == "jump_airborne" and #calls == count, "a safe airborne pulse mus
 ctx.attack_slot.reason, ctx.attack_slot.dispatched = "native_skill_admitted", true
 ctx.tick.time = 0.30
 status, reason = combat.step(ctx, world, target, path_mover)
-assert(reason == "jump_airborne" and calls[#calls] == "skill_nil", "air attacks withdraw after real dispatch")
+assert(reason == "jump_airborne" and calls[#calls - 1] == "skill_nil" and calls[#calls] == "jump_off",
+    "dispatch allows both the attack pulse and the stable jump key to be withdrawn")
 world.character.on_ground, world.character.platform, world.character.y = true, 1, 0
 ctx.tick.time = 0.7
 status, reason = combat.step(ctx, world, target, path_mover)
-assert(reason == "jump_landed" and not ctx.state.combat.star_jump and calls[#calls] == "skill_nil")
+assert(reason == "jump_landed" and not ctx.state.combat.star_jump and calls[#calls] == "jump_off")
 combat.step(ctx, world, nil, path_mover)
 
 claw_case(4)
@@ -674,7 +678,7 @@ combat.step(ctx, world, nil, path_mover)
 claw_case(45, "ranged")
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(reason == "jump_launching")
-world.character.on_ground, world.character.platform, world.character.y = false, nil, -8
+world.character.on_ground, world.character.platform, world.character.y = false, nil, -22
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(reason == "jump_attacking" and calls[#calls] == "attack", "a claw can also throw plain stars from the air")
 world.mobs = {}

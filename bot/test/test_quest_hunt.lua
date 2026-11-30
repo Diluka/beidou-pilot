@@ -276,9 +276,9 @@ target.x, current_world.character.on_ground = 45, true
 assert(tick(ctx) == nil and calls[#calls] == "jump_on")
 local saved_platform_at = terrain.platform_at
 terrain.platform_at = function(_, _, y) return y >= 0 and 1 or nil end
-current_world.character.y, current_world.character.on_ground = -15, false
+current_world.character.y, current_world.character.on_ground = -22, false
 ctx.tick.time = 1.04
-assert(tick(ctx) == nil and calls[#calls - 1] == "jump_off" and calls[#calls] == "skill",
+assert(tick(ctx) == nil and calls[#calls - 1] == "jump_on" and calls[#calls] == "skill",
     "quest hunt must throw on the rising update even without an observed foot platform")
 current_world.mobs = {other}
 ctx.tick.time = 1.08

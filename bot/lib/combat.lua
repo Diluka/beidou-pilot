@@ -4,7 +4,9 @@ local io_module = require("lib.io")
 local M = {}
 local abandoned, selection_scope = {}, nil
 local low_events = {}
-local CLAW_JUMP_MIN_RANGE = 20 -- 重叠时抬高出手点仍不足以出镖，先后撤。
+local CLAW_JUMP_MIN_RANGE = 20 -- 重叠时先拉距。
+local CLAW_GROUND_MIN_RANGE = 80 -- 近身跳镖区间的保守上限，不是原版命中公式。
+local CLAW_JUMP_MIN_HEIGHT = 20 -- V17 同层样本：13px 时拒绝，20px 时可派发。
 
 local function emit_low(ctx, name, detail)
     local now = (ctx.tick and ctx.tick.time) or 0
@@ -313,6 +315,7 @@ function M.step(ctx, world, mob, mover, options)
             end
         end
     end
+    if claw then min_range = math.max(min_range, CLAW_GROUND_MIN_RANGE) end
     local dx = mob.x - character.x
     local horizontal_distance = math.abs(dx)
     local observed_facing = ctx.game.world and ctx.game.world.facing
@@ -348,23 +351,26 @@ function M.step(ctx, world, mob, mover, options)
         if character.on_ground == true then
             settle_pulse(false)
             if jump.airborne then
+                if not jump.released then player.jump(false) end
                 combat.star_jump = nil
                 return "running", "jump_landed"
             end
             if now - jump.started_at >= 0.35 then return finish("failed", "no_progress", true) end
             return "running", "jump_launching"
         end
-        if not jump.airborne then
-            player.jump(false)
-            jump.airborne = true
-        end
+        jump.airborne = true
         local velocity = observed.physics and observed.physics.velocity
         local rising = velocity and velocity.y < 0 or not velocity and character.y < jump.y
-        local can_throw = rising and horizontal_distance >= CLAW_JUMP_MIN_RANGE and horizontal_distance <= attack_range
+        local can_throw = rising and mob.y - character.y >= CLAW_JUMP_MIN_HEIGHT
+            and horizontal_distance >= CLAW_JUMP_MIN_RANGE and horizontal_distance <= attack_range
             and direction == jump.direction and (not facing or facing == direction)
             and observed.action_idle == true and not observed.attacking
         settle_pulse(can_throw)
-        -- Throw on the first observed rising update that allows it, not at the apex.
+        if jump.shot_attempted and not combat.pulse_at and not jump.released then
+            player.jump(false)
+            jump.released = true
+        end
+        -- Keep the jump key stable through dispatch; the skill waits for native keys to settle.
         if not jump.shot_attempted and can_throw then
             local accepted, reason = submit_attack()
             if accepted == false then
