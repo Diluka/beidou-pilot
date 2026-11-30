@@ -164,6 +164,16 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.assertEqual(0, changed.returncode, changed.stderr)
         self.assertFalse(report["data"]["current_instance"]["native_inputs_match"])
 
+    def test_base_image_build_precedes_and_feeds_the_application_image(self) -> None:
+        result, _ = self.build({"ref": self.revision})
+        self.assertEqual(0, result.returncode, result.stderr)
+        builds = [call for call in json.loads(self.state_path.read_text())["calls"] if call[0] == "build"]
+        self.assertEqual(2, len(builds))
+        base, application = builds
+        self.assertEqual("base", base[base.index("--target") + 1])
+        self.assertEqual("local/beidou-pilot-gui-base:latest", base[base.index("--tag") + 1])
+        self.assertIn("GUI_BASE_IMAGE=local/beidou-pilot-gui-base:latest", application)
+
     def test_command_ref_overrides_config_without_writing_private_settings(self) -> None:
         configured = {"ref": self.revision, "bridge_artifact": str(self.default_bridge)}
         (self.workbench / "workbench.json").write_text(json.dumps(configured))

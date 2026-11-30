@@ -46,6 +46,8 @@ docker run --rm --entrypoint beidou-pilot "$image" --help
 
 两个 Dockerfile 默认使用国内镜像源（基础镜像可用 `WINE_BASE`、`NODE_IMAGE` 指定），可用 build args 换回官方源：GUI 镜像的 `UBUNTU_ARCHIVE_MIRROR`、`UBUNTU_SECURITY_MIRROR`、`WINE_APT_MIRROR`，Web 镜像的 `ALPINE_MIRROR`、`NPM_REGISTRY`。CI 显式传官方源，检查门禁不依赖第三方镜像。apt/apk 包、corepack 与 pnpm store、Next 构建缓存以及 VirtualGL 安装包都挂成 BuildKit 构建缓存，重复构建直接复用；它们不进入镜像层，执行 `docker builder prune` 清理构建缓存后会重新下载。基础镜像与 Docker Hub 加速属于 Docker 守护进程配置，不在仓库内。
 
+GUI 镜像拆成基础层与应用层。`docker build --target base --tag local/beidou-pilot-gui-base:latest .` 只构建 Wine 运行库、VirtualGL 与账号环境；工作台 `build` 每次先重建这个本地标签（未变化时命中缓存，只需一两秒），再用 `GUI_BASE_IMAGE` 构建只含 CLI、Lua 与桥工件的应用镜像。不传 `GUI_BASE_IMAGE` 时基础层内联构建，`docker compose build` 与 `up` 仍可从零自行完成，不需要先预构建基础镜像。基础层失效后重跑同一条 `--target base` 命令即可；构建缓存被清理时基础层仍从该标签复用，只有解析器的编译工具链需要重新安装。
+
 工作台在 `workbench.json` 选择客户端 `ref`，然后执行 `workbenches/workbench dev/NAME build`。默认由 `gh` 获取所选提交成功的 Windows 桥 CI 工件；`bridge_artifact` 可指定原生输入匹配的本地工件。运行时使用当前启动器配套的 GUI Compose，挂载原客户端、只读 `Data/` 和所选角色目录。打包检查须确认容器内 CLI 可执行。
 
 ## 查看结果与合并
