@@ -57,6 +57,9 @@ test("切换工作台时显示各自的作业与构建日志", () => {
   assert.match(dashboard, /const job = selectedId \? jobs\[selectedId\] \?\? null : null/);
   assert.match(dashboard, /const roleJob = jobs\[role\.id\]/);
   assert.match(dashboard, /\[response\.job\.role\]: response\.job/);
+  assert.match(dashboard, /await Promise\.all\(jobIds\.map/);
+  assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 1000\)/);
+  assert.doesNotMatch(dashboard, /window\.setInterval/);
   assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
 });
 

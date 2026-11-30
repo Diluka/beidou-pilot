@@ -205,30 +205,31 @@ export default function Dashboard() {
     if (!activeJobKey) return;
     const jobIds = activeJobKey.split(",");
     let active = true;
-    const timer = window.setInterval(() => {
-      for (const id of jobIds) {
-        void jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
-          .then((response) => {
-            if (!active) return;
-            setJobs((current) => current[response.job.role]?.id === response.job.id
-              ? { ...current, [response.job.role]: response.job }
-              : current);
-            if (response.job.status === "succeeded" || response.job.status === "failed") {
-              if (response.job.role === selectedIdRef.current) {
-                void refreshStatus();
-                void refreshLogs();
-              }
-              void refreshRoles().catch((requestError) => setError(message(requestError)));
+    let timer: number | null = null;
+    const poll = async () => {
+      await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
+        .then((response) => {
+          if (!active) return;
+          setJobs((current) => current[response.job.role]?.id === response.job.id
+            ? { ...current, [response.job.role]: response.job }
+            : current);
+          if (response.job.status === "succeeded" || response.job.status === "failed") {
+            if (response.job.role === selectedIdRef.current) {
+              void refreshStatus();
+              void refreshLogs();
             }
-          })
-          .catch((requestError) => {
-            if (active) setError(message(requestError));
-          });
-      }
-    }, 1000);
+            void refreshRoles().catch((requestError) => setError(message(requestError)));
+          }
+        })
+        .catch((requestError) => {
+          if (active) setError(message(requestError));
+        })));
+      if (active) timer = window.setTimeout(() => void poll(), 1000);
+    };
+    void poll();
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [activeJobKey, refreshLogs, refreshRoles, refreshStatus]);
 
