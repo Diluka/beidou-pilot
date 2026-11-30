@@ -45,7 +45,7 @@ class FakeBackend:
 
 class DialogTalkContract(unittest.TestCase):
     def setUp(self) -> None:
-        self.npc = {"template_id": 1032001, "object_id": 1000000002, "name": "汉斯", "x": -7, "y": -77}
+        self.npc = {"template_id": 1012100, "object_id": 1000000002, "name": "赫丽娜", "x": -7, "y": -77}
         self.snapshot = {"npcs": [self.npc], "dialog": {"open": False}}
 
     def _native_request(self) -> dict[str, object]:
@@ -84,17 +84,17 @@ class DialogTalkContract(unittest.TestCase):
                 bridge.return_value.npc_talk.return_value = {"request_id": "request"}
             else:
                 bridge.return_value.npc_talk.side_effect = error
-            result = dialogs.talk(backend, "1032001")
+            result = dialogs.talk(backend, "1012100")
         return result, bridge.return_value.npc_talk
 
     def test_native_talk_uses_exact_observed_npc_without_desktop_click(self) -> None:
-        backend = FakeBackend({"npc_id": 1032001, "dialog_open": True, "focused_talk_dialog_open": True})
+        backend = FakeBackend({"npc_id": 1012100, "dialog_open": True, "focused_talk_dialog_open": True})
         result, native = self._talk(backend)
         self.assertEqual("opened", result["status"])
-        native.assert_called_once_with(1000000002, 1032001, -7, -77)
+        native.assert_called_once_with(1000000002, 1012100, -7, -77)
         self.assertEqual([], backend.desktop_actions)
 
-    def test_verified_hans_quest_proxy_confirms_new_focused_talk_dialog(self) -> None:
+    def test_verified_generic_quest_proxy_confirms_new_focused_non_hans_dialog(self) -> None:
         backend = FakeBackend(
             {"npc_id": 9010000, "dialog_open": True, "focused_talk_dialog_open": True, "lines": ["任务列表"]}
         )
@@ -110,11 +110,11 @@ class DialogTalkContract(unittest.TestCase):
             dialogs, "BridgeClient"
         ) as bridge:
             def open_shop(*_arguments: object) -> dict[str, object]:
-                backend.shop = {"open": True, "npc_id": 1032001}
+                backend.shop = {"open": True, "npc_id": 1012100}
                 return {"request_id": "request"}
 
             bridge.return_value.npc_talk.side_effect = open_shop
-            result = dialogs.talk(backend, "1032001")
+            result = dialogs.talk(backend, "1012100")
         self.assertEqual("shop_opened", result["status"])
         bridge.return_value.npc_talk.assert_called_once()
         self.assertEqual([], backend.desktop_actions)
@@ -222,7 +222,7 @@ class DialogTalkContract(unittest.TestCase):
             dialogs.time, "sleep"
         ), self.assertRaises(ClientError) as raised:
             bridge.return_value.npc_talk.return_value = self._native_request()
-            dialogs.talk(backend, "1032001")
+            dialogs.talk(backend, "1012100")
         self.assertEqual("talk_not_confirmed", raised.exception.code)
         self.assertEqual(1, backend.ui_reads)
         bridge.return_value.snapshot.assert_not_called()
@@ -293,7 +293,7 @@ class DialogTalkContract(unittest.TestCase):
                 self.assertEqual([], backend.desktop_actions)
 
     def test_unknown_transport_only_observes_and_never_replays(self) -> None:
-        backend = FakeBackend({"npc_id": 1032001, "dialog_open": True, "focused_talk_dialog_open": True})
+        backend = FakeBackend({"npc_id": 1012100, "dialog_open": True, "focused_talk_dialog_open": True})
         result, native = self._talk(
             backend,
             error=ClientError("npc_talk_not_confirmed", "unknown", {"request_id": "request"}),
@@ -308,7 +308,7 @@ class DialogTalkContract(unittest.TestCase):
             dialogs, "BridgeClient"
         ) as bridge, self.assertRaises(ClientError) as raised:
             bridge.return_value.npc_talk.side_effect = ClientError("npc_talk_rejected", "not invoked")
-            dialogs.talk(backend, "1032001")
+            dialogs.talk(backend, "1012100")
         self.assertEqual("npc_talk_rejected", raised.exception.code)
         bridge.return_value.npc_talk.assert_called_once()
         self.assertEqual([], backend.desktop_actions)
@@ -325,7 +325,7 @@ class DialogTalkContract(unittest.TestCase):
                     dialogs, "BridgeClient"
                 ) as bridge, self.assertRaises(ClientError) as raised:
                     bridge.return_value.npc_talk.return_value = {"request_id": "request"}
-                    dialogs.talk(backend, "1032001")
+                    dialogs.talk(backend, "1012100")
                 self.assertEqual("talk_not_confirmed", raised.exception.code)
                 bridge.return_value.npc_talk.assert_called_once()
                 self.assertEqual([], backend.desktop_actions)
@@ -338,7 +338,7 @@ class DialogTalkContract(unittest.TestCase):
             dialogs.time, "sleep"
         ), self.assertRaises(ClientError) as raised:
             bridge.return_value.npc_talk.return_value = {"request_id": "request"}
-            dialogs.talk(backend, "1032001")
+            dialogs.talk(backend, "1012100")
         self.assertEqual("talk_not_confirmed", raised.exception.code)
         bridge.return_value.npc_talk.assert_called_once()
         self.assertEqual([], backend.desktop_actions)

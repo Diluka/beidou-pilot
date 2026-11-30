@@ -9,7 +9,7 @@ from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient
 
 
-DIALOG_NPC_PROXIES = frozenset({(1032001, 9010000)})
+TASK_DIALOG_PROXY = 9010000
 DUIY_CUSTOM_WINDOW_TEMPLATE = 9010009
 DUIY_CUSTOM_WINDOW_VTABLES = ("0xafd0c4", "0xafd078", "0xafd074")
 DUIY_CUSTOM_WINDOW_CONTROLS = frozenset({2000, 2030, 2031, 2032})
@@ -179,8 +179,7 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
         if d.get("dialog_open") is True:
             if d.get("npc_id") == npc["template_id"]:
                 return {"status": "opened", "npc": npc, "dialog": d, "request": request}
-            proxy = (npc["template_id"], d.get("npc_id"))
-            if proxy in DIALOG_NPC_PROXIES and d.get("focused_talk_dialog_open") is True:
+            if d.get("npc_id") == TASK_DIALOG_PROXY and d.get("focused_talk_dialog_open") is True:
                 return {"status": "opened", "npc": npc, "dialog": d, "dialog_npc_proxy": True, "request": request}
             raise ClientError(
                 "talk_not_confirmed",

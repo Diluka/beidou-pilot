@@ -469,7 +469,7 @@ function M.step(ctx, world, mob, mover, options)
 
     local skill_id = tonumber(config.attack_skill_id) or 0
     local mp_cost = tonumber(config.skill_mp_cost) or 10
-    local can_skill = skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
+    local can_skill = attack_mode == "skill" and skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
     if attack_mode ~= "melee" then
         if attack_mode == "skill" and character.max_mp and character.max_mp > 0
             and (character.mp or 0) / character.max_mp < 0.2 then
@@ -483,9 +483,17 @@ function M.step(ctx, world, mob, mover, options)
         end
     end
     local action = "attack"
-    if can_skill and (attack_mode == "skill" or attack_mode == "melee") then action = "skill" end
+    if can_skill then action = "skill" end
     if combat.action ~= action or combat.skill_id ~= (action == "skill" and skill_id or nil) then
-        if action == "skill" then player.skill(skill_id) else player.attack() end
+        local accepted, reason
+        if action == "skill" then
+            accepted, reason = player.skill(skill_id)
+        else
+            accepted, reason = player.attack()
+        end
+        if accepted == false then
+            return finish("failed", "combat_action_" .. tostring(reason or "rejected"), false)
+        end
         combat.action, combat.skill_id = action, action == "skill" and skill_id or nil
     end
     return "running", "attacking"
