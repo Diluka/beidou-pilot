@@ -8,7 +8,7 @@
 
 执行前须确认脚本已停止、角色处于安全位置、商店及路线可用。跨图使用独立的 `route.supply.json` 和公共 Bot 的 `supply_travel.lua`，不覆盖 hunt 路线；公共辅助脚本随当前客户端镜像更新。公共 Bot 的 `shop_approach.lua` 从宿主写入的 `bot/shop_target.conf` 读取精确地图和 NPC 模板 ID，用 `lib.target.step`、稳定 NPC object 锁和 `drop_policy=conservative` 接近；地图、场景、对象或安全路径变化即停手。脚本只移动，不打开窗口。宿主随后重新读取场景中的唯一 object/template 身份，通过原生 `shop open --npc-object-id ... --npc-template-id ...` 打开商店；关店同样走游戏线程原版商店处理函数。自动闭环不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。
 
-可重复指定 `--sell-etc 物品ID` 出售人工确认的 ETC。自动装备出售只消费 resident 在确认严格支配换装后生成的单件证明，不从 `junk`、模板价格或普通 fingerprint 数量推导可卖数量。宿主把 `equipment-sales/ready/PROOF.json` 原子领取到 `pending`，重新读取当前正槽中的内容等价 subject 与负槽中的 dominator，再调用带 `subject_fingerprint`、`dominator_slot`、`dominator_fingerprint` 的原生 guarded sell；游戏线程发包前再次重读双方。一个 proof 只出售一个内容等价实例；相同 fingerprint 的其他副本不扩大数量。确认成交进入 `done`，resident 后续删除持久 proof；现场重验拒绝或交易结果未知进入 `unknown`，绝不自动回到 `ready` 或重放。进程崩溃遗留的 `pending` 与任何 `unknown` 都会冻结后续自动交易，必须先人工核对和处置。未来可用、属性未知、需求未知、非严格支配或未被 resident 证明的装备不会自动出售。
+可重复指定 `--sell-etc 物品ID` 出售人工确认的 ETC。resident 换装后的自动出售只消费其单件证明，不从 `junk`、模板价格或普通 fingerprint 数量推导可卖数量。宿主把 `equipment-sales/ready/PROOF.json` 原子领取到 `pending`，重新读取当前正槽中的内容等价 subject 与负槽中的 dominator，再调用带 `subject_fingerprint`、`dominator_slot`、`dominator_fingerprint` 的原生 guarded sell；游戏线程发包前再次重读双方。一个 proof 只出售一个内容等价实例；相同 fingerprint 的其他副本不扩大数量。确认成交进入 `done`，resident 后续删除持久 proof；现场重验拒绝或交易结果未知进入 `unknown`，绝不自动回到 `ready` 或重放。进程崩溃遗留的 `pending` 与任何 `unknown` 都会冻结后续自动交易，必须先人工核对和处置。未来可用、属性未知、需求未知、非严格支配或未经 resident 证明的装备不走该出售路径。
 
 ### 策略清包
 
@@ -53,7 +53,11 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 
 `safe_towns` 须包含 bot 的 `safe_map`、允许交易的补给商店地图和装备商店地图。每次维护由客户端原生 `world-map route` 根据当前地图、补给店、装备店和 `hunt_map` 自动生成普通门户路线；不再读取或要求 `allowed_legs`。补给店或回 `hunt_map` 无路线时在移动或交易前停手；不可达的可选装备店会从候选中跳过。船、出租车等脚本交通仍不在自动路线图中。装备商店配置还必须是源码内真机注册的子集；首个注册是射手村武器店 `100000101` 的卡尔 `1011000`，现场核验商品为 `1302007` 和 `1322007`。山姆 `1011001` 的店内 conservative 接近路线未被证明，因此没有注册。运行时商店身份、商品和报价仍重新读取，静态目录只提供保守属性事实。
 
-`cleanup` 可选；不配置就不做策略清包。`python3 tools/bot_supply.py supervise dev/NAME` 持续监听，默认预览；显式 `--apply` 才执行交易和回图，宿主进程必须持续运行。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。监听先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案，并预先确认自动生成的全部往返路线。安全目的地配置缺失、身份不匹配、必要的世界地图路线不存在、失败或超时即停止，不自动重放。
+`cleanup` 可选；不配置就不做策略清包。
+
+无人值守补货需要显式运行 `python3 tools/bot_supply.py supervise dev/NAME --apply`。省略 `--apply` 只预览，宿主进程退出后不会继续自动补货。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话。编排先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案和往返路线。缺少安全目的地或路线、身份不符、失败或超时均停止，不自动重放。
+
+游戏内 `#补给` 或 Web 快捷补给是另一种触发方式，仅在收到显式请求时处理；GUI 容器随实例启动固定槽编排器，但不会在没有请求时自动监听低水位并购买。同一角色使用其中一种编排方式，不在主动补给请求仍运行时另行启动宿主监听或手动执行 `cycle`。显式命令入口见 [CLI 补给](../docs/CLI.md#机器人补给)。
 
 补给达到安全低水位后，装备购买只在这次既有维护窗口中机会型执行，不额外打断战斗。每个周期最多购买一件，而且必须同时满足：
 
@@ -71,4 +75,6 @@ python3 tools/bot_supply.py junk dev/NAME --apply --sell-etc 4000999 --equipment
 
 ## 实测与剩余边界
 
-已在隔离 dev GUI 核验射手村武器店卡尔的模板/object 身份、实际商品 `1302007`/`1322007` 与报价，以及 generic conservative approach 在卡尔附近完成并确认放键。原生无图形开店/关店、自动 proof 出售、实际购买和 resident 精确实例换装必须在最终提交对应的 GUI 构建上继续验收；源码离线测试不能替代这些结果。山姆所在位置的 conservative 路线返回 `no_path:drop_rejected_unproven`，因此首版不自动访问。飞镖/子弹、空槽自动填装、跨区域特殊交通和未注册商店不在当前自动范围。
+隔离 dev 原版 GUI 已核对过低补给自动撤退、卢娜商店开店与药水/回城卷成交、返回绑定图并进入 `hunt`（[#585](https://github.com/Diluka/beidou-pilot/pull/585)）；按原生世界地图规划射手村跨图交易和回图见 [#572](https://github.com/Diluka/beidou-pilot/pull/572)。这些证据只覆盖各自版本和路线。预算不足而未达到安全低水位时不会恢复狩猎；`resume_requested` 也不等于已回图，应以实际地图和 Bot 模式为准。
+
+自动周期不推断未知 ETC 可卖。授权清单和实例比较只作用于策略清包，resident 的换装证明仍单独执行。山姆所在位置没有已核验的 conservative 接近路线，因此未注册。飞镖/子弹、空槽自动填装、跨区域特殊交通和未注册商店不在当前自动范围。

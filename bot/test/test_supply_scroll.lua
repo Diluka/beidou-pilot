@@ -21,7 +21,7 @@ travel.load_route = function() route_loads = route_loads + 1 end
 local player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx = {tick={time=0, script_id="scroll-session"}, state={bot_root="/test", bot={mode="hunt", config={}}},
     scene={terrain={status="unavailable"}}, game={
-        character={hp=10, max_hp=10, mp=10, max_mp=10, on_ground=true, action_idle=true},
+        character={x=50,y=100,hp=10, max_hp=10, mp=10, max_mp=10, on_ground=true, action_idle=true},
         world={ready=true, map_id=100030000, scene_generation=1}, scene={},
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=2}}},
         player={
@@ -68,9 +68,10 @@ local ctx2 = {tick={time=10, script_id="invalid-supply-session"},
     }}
 ctx2.state.bot.player = ctx2.game.player
 local before = requests
-assert(tick(ctx2) == nil and requests == before and route_loads == 1,
-    "invalid supply state must keep the existing route retreat without consuming a scroll")
-assert(events[#events].kind == "supply/retreat" and events[#events].data.result == "failed")
+assert(tick(ctx2) == nil and requests == before and route_loads == 0,
+    "invalid supply state must not start a route or spend a scroll")
+assert(events[#events].kind == "supply/retreat" and events[#events].data.result == "failed"
+    and events[#events].data.reason == "invalid_config" and ctx2.state.bot.mode == "supply_hold")
 
 supply.check = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
@@ -81,10 +82,10 @@ local ctx3 = {tick={time=20, script_id="same-scene-session"},
         player=ctx.game.player,
     }}
 ctx3.state.bot.player = ctx3.game.player
-assert(tick(ctx3) == nil and requests == before + 1 and route_loads == 1)
+assert(tick(ctx3) == nil and requests == before + 1 and route_loads == 0)
 ctx3.tick.time = 21
 ctx3.game.world.map_id = 100000000
-assert(tick(ctx3) == nil and route_loads == 1, "same-scene target map must not be reported as arrived")
+assert(tick(ctx3) == nil and route_loads == 0, "same-scene target map must not be reported as arrived")
 assert(events[#events].kind == "supply/retreat" and events[#events].data.result == "failed")
 
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
@@ -95,10 +96,10 @@ local ctx4 = {tick={time=30, script_id="unknown-generation-session"},
         player=ctx.game.player,
     }}
 ctx4.state.bot.player = ctx4.game.player
-assert(tick(ctx4) == nil and requests == before + 2 and route_loads == 1)
+assert(tick(ctx4) == nil and requests == before + 2 and route_loads == 0)
 ctx4.tick.time = 31
 ctx4.game.world.map_id, ctx4.game.world.scene_generation = 100000000, nil
-assert(tick(ctx4) == nil and route_loads == 1, "unknown scene generation must not confirm scroll arrival")
+assert(tick(ctx4) == nil and route_loads == 0, "unknown scene generation must not confirm scroll arrival")
 
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
 supply.check, sustain.step, travel.load_route = old_check, old_sustain, old_load

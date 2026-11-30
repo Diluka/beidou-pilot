@@ -1,8 +1,10 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
-local io_module, supply = require("lib.io"), require("lib.supply")
+local io_module, supply, idle = require("lib.io"), require("lib.supply"), require("lib.idle")
 local sustain, travel = require("lib.sustain"), require("lib.travel")
-local old_sustain, old_open, old_load, old_new, old_step, old_stop = sustain.step, io.open, travel.load_route, travel.new, travel.step, travel.stop
-local plan, route, travel_result, heals, potion = "", false, "running", 0, false
+local old_sustain, old_idle, old_open, old_load, old_step = sustain.step, idle.step, io.open, travel.load_route, travel.step
+local old_poll, old_publish, old_event, old_check = io_module.poll, io_module.publish, io_module.event, supply.check
+local plan, route, result, reason, heals, advances, refuge_calls = "", nil, "running", nil, 0, 0, 0
+local events, stops, commands, potion, full = {}, 0, {}, false, false
 io.open = function(path, mode)
     if path == "/test/plan.conf" then return {read=function() return plan end, close=function() end} end
     return old_open(path, mode)
@@ -12,43 +14,91 @@ sustain.step = function()
     if potion then return true, "hp_potion", true end
     return false
 end
-travel.load_route = function() if route then return {{map=1}}, 2 end end
-travel.new = function() return {} end
-travel.step = function() return travel_result, "blocked" end
-travel.stop = function(_, context) context.game.player.stop() end
-local old_poll, old_publish, old_event, old_check = io_module.poll, io_module.publish, io_module.event, supply.check
-local events, stops = {}, 0
-io_module.poll = function() return {} end
-io_module.publish = function() return true end
-io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind, data=data}; return true end
-supply.check = function(_, inventory)
-    assert(inventory == nil, "unavailable inventory must not be interpreted as empty")
-    return {status="low", reason="low", items={{kind="arrow", quantity=3}}}
+travel.load_route = function(_, strict) assert(strict); if route then return route, 2 end end
+travel.step = function(state)
+    assert(state.retreat and state.index == 2, "start at the saved middle leg, not the first leg")
+    advances = advances + 1
+    return result, reason
 end
-local ctx = {tick = {time=0, script_id="session-1"}, state={bot_root="/test", bot={mode="hunt", config={}}},
-    scene={terrain={status="unavailable"}}, game={character={hp=10, max_hp=10, mp=10, max_mp=10},
-    world={ready=true, map_id=1, scene_generation=1}, scene={}, inventory={items={}},
-    player={status=function() return {slots={item={}},held={}} end,
-        stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
-ctx.state.bot.player = ctx.game.player
-local file = assert(io.open("bot/main.lua")); local tick = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
-assert(tick(ctx) == nil and stops > 0 and heals == 1)
-local low
-for _, event in ipairs(events) do if event.kind == "supply/low" then low = event end end
-assert(low and low.data.session_id == "session-1")
-assert(events[#events].data.reason == "safe_map_unavailable")
-ctx.tick.time = 1; tick(ctx); assert(heals == 2, "failed retreat must continue sustain")
-ctx.state.supply_retreat = nil; ctx.tick.time = 2; plan = "safe_map=2\n"; tick(ctx)
-assert(events[#events].data.reason == "route_unavailable")
-ctx.state.supply_retreat = nil; ctx.tick.time = 3; route = true; tick(ctx)
-assert(ctx.state.travel and events[#events].data.result == "started")
-potion = true; travel_result = "failed"; ctx.tick.time = 3.5; tick(ctx)
-assert(heals == 5 and events[#events].data.result == "failed" and events[#events].data.reason == "blocked",
-    "potion and retreat must proceed independently on the same tick")
-potion = false
-ctx.state.supply_retreat = nil; ctx.tick.time = 5; travel_result = "running"; tick(ctx)
-ctx.game.world.map_id = 2; ctx.tick.time = 6
-assert(tick(ctx) == "done" and events[#events].data.result == "arrived")
+idle.step = function(_, _, _, _, options)
+    assert(options.refuge_only)
+    refuge_calls = refuge_calls + 1
+    return "waiting", "safe_platform"
+end
+io_module.poll = function() local next_commands=commands; commands={}; return next_commands end
+io_module.publish = function() return true end
+io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind,data=data}; return true end
+supply.check = function(_, inventory)
+    if not inventory then return {status="error", reason="inventory_unavailable"} end
+    return full and {status="full", reason="full"}
+        or {status="low", reason="low", items={{kind="arrow", quantity=3}}}
+end
+local function start(mode)
+    local player = {status=function() return {slots={item={}},held={}} end,
+        stop=function() stops=stops+1; return true end, move=function() end, skill=function() end,
+        jump=function(held) assert(held==false) end, pickup=function(held) assert(held==false) end,
+        use_item=function() end}
+    return {tick={time=0,script_id="session-1"}, state={bot_root="/test",bot={mode=mode,config={},player=player}},
+        scene={terrain={status="available", navigation=dofile("bot/test/fixtures/synthetic.lua").navigation}},
+        game={character={x=50,y=100,on_ground=true,hp=10,max_hp=10,mp=10,max_mp=10},
+            world={ready=true,map_id=1,scene_generation=1},scene={},inventory={status="ok",items={}},player=player}}
+end
+local function last(kind)
+    for i=#events,1,-1 do if events[i].kind==kind then return events[i].data end end
+end
+local file=assert(old_open("bot/main.lua")); local tick=assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
+
+local ctx=start("hunt")
+assert(tick(ctx)==nil and stops>0 and heals==1 and advances==0)
+assert(last("supply/low").session_id=="session-1")
+assert(last("supply/retreat").reason=="safe_map_unavailable")
+assert(ctx.state.bot.mode=="supply_hold" and ctx.state.supply_retreat.status=="sheltered")
+assert(ctx.state.supply_retreat.failed=="safe_map_unavailable", "local shelter is not arrival at the configured safe map")
+ctx.tick.time=1; tick(ctx); assert(heals==2, "failed retreat must continue sustain")
+
+plan="safe_map=2\n"
+route={{map=9,portal="first",x=50,y=100},{map=1,portal="second",x=50,y=100}}
+ctx=start("follow")
+commands={{id="supply-1",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and advances==1 and ctx.state.bot.mode=="retreat" and ctx.state.bot.target==nil)
+assert(last("supply/retreat").leg==2 and last("supply/retreat").request_id=="supply-1")
+ctx.tick.time=1; ctx.game.world.ready=false
+assert(tick(ctx)==nil and advances==1 and ctx.state.supply_retreat.status=="waiting_observation")
+ctx.tick.time=2; ctx.game.world.ready=true; potion=true; result,reason="failed","blocked"
+assert(tick(ctx)==nil and advances==2)
+assert(last("supply/retreat").result=="failed" and last("supply/retreat").reason=="blocked")
+assert(ctx.state.bot.mode=="supply_hold" and ctx.state.bot.last_error=="supply_retreat_blocked")
+potion=false
+ctx.tick.time=3; commands={{id="follow-again",kind="follow",target="owner",_ok=true}}
+assert(tick(ctx)==nil and last("command/follow").reason=="supply_protected" and ctx.state.bot.mode=="supply_hold")
+local shelter_ticks=refuge_calls
+ctx.tick.time=4; commands={{id="stop",kind="stop",_ok=true}}
+assert(tick(ctx)==nil and refuge_calls==shelter_ticks and ctx.state.supply_retreat.status=="stopped")
+ctx.tick.time=5; ctx.game.world.map_id=2
+assert(tick(ctx)==nil and last("supply/retreat").result=="failed", "stop cannot become successful arrival")
+
+ctx=start("follow"); result,reason="running",nil; route[2].map=3
+commands={{id="off-route",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and last("supply/retreat").reason=="current_map_unavailable" and advances==2)
+route[2].map=1
+ctx=start("follow"); ctx.game.character.x=nil
+commands={{id="missing-observation",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and ctx.state.supply_retreat.status=="waiting_observation" and advances==2)
+ctx.tick.time=10
+assert(tick(ctx)==nil and last("supply/retreat").reason=="world_unavailable" and advances==2)
+
+ctx=start("follow")
+commands={{id="stopped-before-start",kind="supply",_ok=true},{id="early-stop",kind="stop",_ok=true}}
+assert(tick(ctx)==nil and last("supply/command").reason=="operator_stopped" and advances==2)
+assert(ctx.state.supply_retreat.status=="stopped")
+
+ctx=start("follow"); commands={{id="arrival",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and advances==3)
+ctx.tick.time=1; ctx.game.world.map_id=2; ctx.game.world.scene_generation=2
+assert(tick(ctx)==nil and last("supply/retreat").result=="started", "map id alone cannot complete active travel")
+ctx.tick.time=2; result="done"
+assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived" and ctx.state.supply_retreat.status=="arrived")
+
+sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check
-sustain.step, io.open, travel.load_route, travel.new, travel.step, travel.stop = old_sustain, old_open, old_load, old_new, old_step, old_stop
 print("supply stop tests passed")

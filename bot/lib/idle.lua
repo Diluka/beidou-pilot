@@ -45,11 +45,25 @@ local function threat(character, monsters, radius, ignored, now)
     return selected, selected_distance
 end
 
-function M.step(ctx, world, graph, ensure_mover)
+function M.step(ctx, world, graph, ensure_mover, options)
+    options = options or {}
+    local refuge_only = options.refuge_only == true
     local state, character, player = ctx.state, world.character, ctx.game.player
     local observed, now = ctx.game.character or {}, world.now or ctx.tick.time
     local config = state.bot and state.bot.config or {}
     local monsters_known = type(world.mobs) == "table"
+    local monsters_complete = not refuge_only
+        or world.monsters_known == true and world.monsters_complete == true
+    local monsters_located = true
+    if monsters_known and refuge_only then
+        for _, mob in ipairs(world.mobs) do
+            if mob.active ~= false and (type(mob.x) ~= "number" or type(mob.y) ~= "number") then
+                monsters_located = false
+                break
+            end
+        end
+    end
+    local monsters_available = monsters_known and monsters_complete and monsters_located
     local monsters = monsters_known and active_monsters(world) or {}
     local guard = state.idle_guard
     local scope = tostring(world.map_id) .. ":" .. tostring(world.scene_generation)
@@ -89,6 +103,10 @@ function M.step(ctx, world, graph, ensure_mover)
         stop_refuge()
         return "waiting", "character_unavailable"
     end
+    if refuge_only and guard.action == "combat" then
+        withdraw_combat()
+        guard.refuge, guard.next_scan = nil, now
+    end
     local holding_rope = guard.refuge
         and guard.refuge.kind == "rope"
         and state.mover
@@ -97,7 +115,7 @@ function M.step(ctx, world, graph, ensure_mover)
         and character.on_ground == false
         and math.abs(character.x - guard.refuge.x) <= 10
         and math.abs(character.y - guard.refuge.y) <= 12
-    if not monsters_known then
+    if not monsters_available then
         withdraw_combat()
         if holding_rope then
             player.move(nil)
@@ -213,7 +231,9 @@ function M.step(ctx, world, graph, ensure_mover)
             end
             if guard.action == "refuge" then
                 local status, reason = move.step(mover, ctx, world)
-                if status == "running" then return status, reason or "seeking_refuge" end
+                if status == "running" then
+                    return status, refuge_only and "seeking_refuge" or reason or "seeking_refuge"
+                end
                 local target = guard.target
                 guard.action, guard.target = nil, nil
                 if
@@ -330,6 +350,7 @@ function M.step(ctx, world, graph, ensure_mover)
         return combat.step(ctx, world, mob, mover, { defensive = true })
     end
 
+    local refuge_wait_reason
     if character.on_ground == true and character.platform ~= nil and now >= guard.next_scan then
         local target, reason = refreshed_target, refreshed_reason
         if not refreshed then
@@ -375,15 +396,17 @@ function M.step(ctx, world, graph, ensure_mover)
             guard.failed[refuge_key(target)] = now + 10
             reason = set_error or "set_path_failed"
         end
+        refuge_wait_reason = reason or "no_refuge"
         if not guard.wait_at or now - guard.wait_at >= 10 then
             guard.wait_at = now
-            io_module.event(ctx, "idle/wait", { reason = reason or "no_refuge", platform = character.platform })
+            io_module.event(ctx, "idle/wait", { reason = refuge_wait_reason, platform = character.platform })
         end
     end
 
-    if selected and attackable then return begin_combat(selected, selected_distance) end
+    if not refuge_only and selected and attackable then return begin_combat(selected, selected_distance) end
     player.move(nil)
     player.skill(nil)
+    if refuge_only and character.on_ground == true then return "waiting", refuge_wait_reason or "no_refuge" end
     return "waiting", character.on_ground == true and "no_refuge" or "airborne"
 end
 

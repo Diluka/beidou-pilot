@@ -390,6 +390,12 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 引用来自本次快照，换图、对话翻页、重登或目标变化后重新读取。任务/奖励、消费和交易按一次派发处理；以当前完整正文和实际变化判断。GUI 输入只允许一名明确操作者。
 
+## 机器人补给
+
+宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。配好低水位、安全城镇和狩猎绑定后，`python3 tools/bot_supply.py supervise dev/NAME --apply` 持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。省略 `--apply` 不交易；宿主未持续运行该命令时，低水位撤退不会自行购买。
+
+单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。要求当前实例只有一个活动的公共 Bot。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+
 ## 有限批次
 
 `batch [--file PATH]` 接受非空JSON参数数组，先解析全部CLI参数，再顺序执行。批次绑定当前实例，嵌套 batch 按错误拒绝。进度写stderr，最终仍是单个JSON；批内watch收为最终状态。
