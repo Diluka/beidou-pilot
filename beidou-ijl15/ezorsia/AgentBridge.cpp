@@ -11,6 +11,7 @@
 #include "NativeSkillUpStage.h"
 #include "NativeShopAction.h"
 #include "NativeShopLifecycleProtocol.h"
+#include "NpcTalkProtocol.h"
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
@@ -1158,11 +1159,76 @@ MapleControl::State CaptureState(NativeContext& native) {
     return state;
 }
 
+enum class NativeNpcLookup { Matched, PoolUnavailable, PoolChanged, NpcUnavailable, NpcChanged };
+
+struct NativeNpcAdmission {
+    NativeNpcReference reference;
+    BeiDouBridge::NativeShopLifecycle::NpcIdentity identity;
+    std::uint32_t node = 0;
+};
+
+NativeNpcLookup ReadUniqueNativeNpc(const std::uint32_t object, const std::uint32_t npcTemplate,
+                                    NativeNpcAdmission& admission) {
+    std::uint32_t pool = 0;
+    std::uint32_t table = 0;
+    std::array<std::uint32_t, 3> membership{};
+    if (!ReadAt(0x00BED780, pool) || pool == 0 || !ReadAt(pool, table) || table != 0x00AFC9F8
+        || !ReadAt(pool + 0x24, membership) || membership[0] > 512)
+        return NativeNpcLookup::PoolUnavailable;
+    auto node = membership[1];
+    std::set<std::uint32_t> visited;
+    std::uint32_t matches = 0;
+    for (std::uint32_t index = 0; index < membership[0]; ++index) {
+        if (node == 0 || !visited.insert(node).second) return NativeNpcLookup::PoolChanged;
+        NativeNpcReference candidate;
+        std::array<std::uint32_t, 3> tables{};
+        std::uint32_t definition = 0;
+        std::uint32_t candidateObject = 0;
+        std::uint32_t candidateTemplate = 0;
+        std::uint32_t next = 0;
+        if (!ReadAt(node + 0x0C, candidate) || candidate.npc == 0 || !ReadAt(candidate.npc, tables)
+            || tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
+            || !ReadAt(candidate.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, candidateTemplate)
+            || !ReadAt(candidate.npc + 0xA4, candidateObject) || !ReadAt(node + 4, next))
+            return NativeNpcLookup::NpcUnavailable;
+        if (candidateObject == object && candidateTemplate == npcTemplate) {
+            std::array<std::int32_t, 2> coordinates{};
+            if (!ReadAt(candidate.npc + 0x150, coordinates)) return NativeNpcLookup::NpcUnavailable;
+            admission.reference = candidate;
+            admission.identity = {candidate.owner, candidate.npc,     tables,
+                                  candidateObject, candidateTemplate, coordinates};
+            admission.node = node;
+            ++matches;
+        }
+        node = next;
+    }
+    std::uint32_t afterPool = 0;
+    std::array<std::uint32_t, 3> after{};
+    if (node != 0 || !ReadAt(0x00BED780, afterPool) || afterPool != pool || !ReadAt(pool + 0x24, after)
+        || after != membership)
+        return NativeNpcLookup::PoolChanged;
+    return matches == 1 ? NativeNpcLookup::Matched : NativeNpcLookup::NpcChanged;
+}
+
+bool NativeNpcStillMatches(const NativeNpcAdmission& admission) {
+    using namespace BeiDouBridge::NativeShopLifecycle;
+    if (admission.node == 0 || admission.reference.npc == 0) return false;
+    NativeNpcReference reference;
+    NpcIdentity current;
+    std::uint32_t definition = 0;
+    if (!ReadAt(admission.node + 0x0C, reference) || reference.npc == 0 || !ReadAt(reference.npc, current.tables)
+        || current.tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
+        || !ReadAt(reference.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, current.npcTemplate)
+        || !ReadAt(reference.npc + 0xA4, current.object) || !ReadAt(reference.npc + 0x150, current.coordinates))
+        return false;
+    current.owner = reference.owner;
+    current.npc = reference.npc;
+    return SameNpcIdentity(admission.identity, current);
+}
+
 struct NativeShopLifecycleAdmission {
     BeiDouBridge::NativeShopLifecycle::Request request;
-    NativeNpcReference npc;
-    BeiDouBridge::NativeShopLifecycle::NpcIdentity npcIdentity;
-    std::uint32_t npcNode = 0;
+    NativeNpcAdmission npc;
     std::uint32_t user = 0;
     std::uint32_t shop = 0;
 };
@@ -1177,7 +1243,8 @@ bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
 }
 
 bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request& request,
-                                NativeShopLifecycleAdmission& admission, const char*& reason) {
+                                NativeShopLifecycleAdmission& admission, const char*& reason,
+                                std::array<std::uint32_t, 3>* windowIdentity = nullptr) {
     std::array<std::uint32_t, 3> membership{};
     if (!ReadAt(0x00BF1650, membership) || membership[0] > 256) {
         reason = "shop_lifecycle_windows_unavailable";
@@ -1222,6 +1289,7 @@ bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request
         reason = "shop_lifecycle_windows_changed";
         return false;
     }
+    if (windowIdentity != nullptr) *windowIdentity = membership;
     if (request.action == BeiDouBridge::NativeShopLifecycle::Action::Open) {
         if (shops != 0 || talks != 0) {
             reason = "shop_lifecycle_blocked_by_window";
@@ -1250,91 +1318,36 @@ bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request
 
 bool NativeShopLifecycleNpc(const BeiDouBridge::NativeShopLifecycle::Request& request, const MapleControl::State& state,
                             NativeShopLifecycleAdmission& admission, const char*& reason) {
-    std::uint32_t pool = 0;
-    std::uint32_t table = 0;
-    std::array<std::uint32_t, 3> membership{};
-    if (!ReadAt(0x00BED780, pool) || pool == 0 || !ReadAt(pool, table) || table != 0x00AFC9F8
-        || !ReadAt(pool + 0x24, membership) || membership[0] > 512) {
-        reason = "shop_open_npc_pool_unavailable";
-        return false;
-    }
-    auto node = membership[1];
-    std::set<std::uint32_t> visited;
-    std::uint32_t matches = 0;
-    std::array<std::int32_t, 2> coordinates{};
-    NativeNpcReference reference;
-    BeiDouBridge::NativeShopLifecycle::NpcIdentity identity;
-    std::uint32_t matchedNode = 0;
-    for (std::uint32_t index = 0; index < membership[0]; ++index) {
-        if (node == 0 || !visited.insert(node).second) {
+    const auto result = ReadUniqueNativeNpc(request.npcObject, request.npcTemplate, admission.npc);
+    if (result != NativeNpcLookup::Matched) {
+        switch (result) {
+        case NativeNpcLookup::PoolUnavailable:
+            reason = "shop_open_npc_pool_unavailable";
+            break;
+        case NativeNpcLookup::PoolChanged:
             reason = "shop_open_npc_pool_changed";
-            return false;
-        }
-        // The pool node stores the 8-byte ZRef<CNpc> at +0x0C; its second word
-        // is the same CNpc pointer observed by ObserveWorld at node +0x10.
-        NativeNpcReference candidate;
-        std::array<std::uint32_t, 3> tables{};
-        std::uint32_t definition = 0;
-        std::uint32_t object = 0;
-        std::uint32_t templateId = 0;
-        std::uint32_t next = 0;
-        if (!ReadAt(node + 0x0C, candidate) || candidate.npc == 0 || !ReadAt(candidate.npc, tables)
-            || tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
-            || !ReadAt(candidate.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, templateId)
-            || !ReadAt(candidate.npc + 0xA4, object) || !ReadAt(node + 4, next)) {
+            break;
+        case NativeNpcLookup::NpcUnavailable:
             reason = "shop_open_npc_unavailable";
-            return false;
+            break;
+        default:
+            reason = "shop_open_npc_changed";
+            break;
         }
-        if (object == request.npcObject && templateId == request.npcTemplate) {
-            if (!ReadAt(candidate.npc + 0x150, coordinates)) {
-                reason = "shop_open_npc_unavailable";
-                return false;
-            }
-            reference = candidate;
-            identity = {candidate.owner, candidate.npc, tables, object, templateId, coordinates};
-            matchedNode = node;
-            ++matches;
-        }
-        node = next;
-    }
-    std::uint32_t afterPool = 0;
-    std::array<std::uint32_t, 3> after{};
-    if (node != 0 || !ReadAt(0x00BED780, afterPool) || afterPool != pool || !ReadAt(pool + 0x24, after)
-        || after != membership) {
-        reason = "shop_open_npc_pool_changed";
         return false;
     }
-    if (matches != 1) {
-        reason = "shop_open_npc_changed";
-        return false;
-    }
-    const auto dx = static_cast<double>(coordinates[0]) - state.x;
-    const auto dy = static_cast<double>(coordinates[1]) - state.y;
+    const auto dx = static_cast<double>(admission.npc.identity.coordinates[0]) - state.x;
+    const auto dy = static_cast<double>(admission.npc.identity.coordinates[1]) - state.y;
     const auto maximum = BeiDouBridge::NativeShopLifecycle::NativeMaximumOpenDistance;
     if (dx * dx + dy * dy > static_cast<double>(maximum) * maximum) {
         reason = "shop_open_npc_out_of_range";
         return false;
     }
-    admission.npc = reference;
-    admission.npcIdentity = identity;
-    admission.npcNode = matchedNode;
     return true;
 }
 
 bool NativeShopLifecycleNpcStillMatches(const NativeShopLifecycleAdmission& admission) {
-    using namespace BeiDouBridge::NativeShopLifecycle;
-    if (admission.npcNode == 0 || admission.npc.npc == 0) return false;
-    NativeNpcReference reference;
-    NpcIdentity current;
-    std::uint32_t definition = 0;
-    if (!ReadAt(admission.npcNode + 0x0C, reference) || reference.npc == 0 || !ReadAt(reference.npc, current.tables)
-        || current.tables != std::array<std::uint32_t, 3>{0x00AFC9D8, 0x00AFC9B4, 0x00AFC9B0}
-        || !ReadAt(reference.npc + 0xA8, definition) || definition == 0 || !ReadAt(definition, current.npcTemplate)
-        || !ReadAt(reference.npc + 0xA4, current.object) || !ReadAt(reference.npc + 0x150, current.coordinates))
-        return false;
-    current.owner = reference.owner;
-    current.npc = reference.npc;
-    return SameNpcIdentity(admission.npcIdentity, current);
+    return NativeNpcStillMatches(admission.npc);
 }
 
 bool ValidateNativeShopLifecycle(const BeiDouBridge::NativeShopLifecycle::Request& request,
@@ -1382,7 +1395,7 @@ bool InvokeNativeShopLifecycle(const NativeShopLifecycleAdmission& admission, co
         reason = "shop_close_called";
         return true;
     }
-    if (admission.user == 0 || admission.npc.npc == 0) {
+    if (admission.user == 0 || admission.npc.reference.npc == 0) {
         reason = "shop_open_call_unavailable";
         return false;
     }
@@ -1392,7 +1405,7 @@ bool InvokeNativeShopLifecycle(const NativeShopLifecycleAdmission& admission, co
     }
     nativeShopLaneBusy = true;
     InvokeNpcTalk(
-        reinterpret_cast<void*>(admission.user), admission.npc,
+        reinterpret_cast<void*>(admission.user), admission.npc.reference,
         [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
         [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
     nativeShopLaneBusy = false;
@@ -1437,6 +1450,149 @@ bool TickNativeShopLifecycle() {
                     && written == encoded.size();
     const bool resultClosed = CloseHandle(file) != FALSE;
     if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+    return true;
+}
+
+struct NativeNpcTalkAdmission {
+    BeiDouBridge::NpcTalk::Request request;
+    NativeNpcAdmission npc;
+    BeiDouBridge::NpcTalk::AdmissionFence fence;
+};
+
+bool ValidateNativeNpcTalk(const BeiDouBridge::NpcTalk::Request& request, NativeNpcTalkAdmission& admission,
+                           const char*& reason) {
+    using namespace BeiDouBridge::NpcTalk;
+    if (Expired(request, UnixMilliseconds())) {
+        reason = "npc_talk_expired";
+        return false;
+    }
+    const auto executable = NativeAutoApExecutableMatches();
+    if (executable != NativeAutoApHash::Match) {
+        reason = executable == NativeAutoApHash::Mismatch ? "npc_talk_executable_changed"
+                                                          : "npc_talk_executable_unavailable";
+        return false;
+    }
+    NativeContext native;
+    const auto state = CaptureState(native);
+    if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+        || state.character.id != request.character || request.scene != sceneGeneration || !state.positionKnown
+        || native.user == 0 || !NativeShopLifecycleInputIdle(state)) {
+        reason = "npc_talk_state_changed";
+        return false;
+    }
+    BeiDouBridge::NativeShopLifecycle::Request windowRequest;
+    windowRequest.action = BeiDouBridge::NativeShopLifecycle::Action::Open;
+    NativeShopLifecycleAdmission windowAdmission;
+    std::array<std::uint32_t, 3> windowIdentity{};
+    if (!NativeShopLifecycleWindows(windowRequest, windowAdmission, reason, &windowIdentity)) {
+        reason = "npc_talk_blocked_by_window";
+        return false;
+    }
+    std::uint32_t talking = 0;
+    if (!ReadAt(native.user + 0x3134, talking) || talking != 0) {
+        reason = "npc_talk_dialog_state_changed";
+        return false;
+    }
+    const auto found = ReadUniqueNativeNpc(request.npcObject, request.npcTemplate, admission.npc);
+    if (found != NativeNpcLookup::Matched) {
+        reason = found == NativeNpcLookup::PoolUnavailable  ? "npc_talk_npc_pool_unavailable"
+                 : found == NativeNpcLookup::PoolChanged    ? "npc_talk_npc_pool_changed"
+                 : found == NativeNpcLookup::NpcUnavailable ? "npc_talk_npc_unavailable"
+                                                            : "npc_talk_npc_changed";
+        return false;
+    }
+    const auto& coordinates = admission.npc.identity.coordinates;
+    if (coordinates[0] != request.npcX || coordinates[1] != request.npcY) {
+        reason = "npc_talk_npc_changed";
+        return false;
+    }
+    const auto dx = static_cast<double>(coordinates[0]) - state.x;
+    const auto dy = static_cast<double>(coordinates[1]) - state.y;
+    const auto maximum = BeiDouBridge::NativeShopLifecycle::NativeMaximumOpenDistance;
+    if (dx * dx + dy * dy > static_cast<double>(maximum) * maximum) {
+        reason = "npc_talk_npc_out_of_range";
+        return false;
+    }
+    admission.request = request;
+    admission.fence = {sceneGeneration, native.user, windowIdentity, admission.npc.identity};
+    return true;
+}
+
+BeiDouBridge::NpcTalk::Result InvokeNativeNpcTalk(const NativeNpcTalkAdmission& admitted, bool& invocationStarted) {
+    using namespace BeiDouBridge::NpcTalk;
+    const char* reason = "npc_talk_rejected";
+    NativeNpcTalkAdmission final;
+    if (!ValidateNativeNpcTalk(admitted.request, final, reason)) return {Status::Rejected, reason};
+    if (!NativeNpcStillMatches(final.npc)) return {Status::Rejected, "npc_talk_final_state_changed"};
+    return InvokeWithFinalFence(
+        admitted.request, admitted.fence, final.fence, UnixMilliseconds, invocationStarted, [&] {
+            nativeShopLaneBusy = true;
+            try {
+                InvokeNpcTalk(
+                    reinterpret_cast<void*>(final.fence.user), final.npc.reference,
+                    [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
+                    [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
+            } catch (...) {
+                nativeShopLaneBusy = false;
+                throw;
+            }
+            nativeShopLaneBusy = false;
+        });
+}
+
+bool TickNativeNpcTalk() {
+    using namespace BeiDouBridge::NpcTalk;
+    const std::string path = directory + "\\npc-talk-action.txt";
+    HANDLE action = CreateFileA(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (action == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    }
+    std::array<char, 4097> bytes{};
+    DWORD size = 0;
+    if (!ReadFile(action, bytes.data(), 4096, &size, nullptr) || size >= 4096) {
+        CloseHandle(action);
+        return true;
+    }
+    Request request;
+    if (!Parse(std::string(bytes.data(), size), request)) {
+        CloseHandle(action);
+        return true;
+    }
+    static RequestGuard guard;
+    bool invocationStarted = false;
+    Result result;
+    try {
+        const auto nowMs = UnixMilliseconds();
+        if (!IdentityMatches(request, instanceId, runId, GetCurrentProcessId()))
+            result = {Status::Rejected, "npc_talk_identity_changed"};
+        else if (Expired(request, nowMs))
+            result = {Status::Rejected, "npc_talk_expired"};
+        else
+            result = DispatchOnce(guard, request, nowMs, [&](const Request& claimedRequest) {
+                NativeNpcTalkAdmission admission;
+                const char* reason = "npc_talk_rejected";
+                if (!ValidateNativeNpcTalk(claimedRequest, admission, reason)) return Result{Status::Rejected, reason};
+                return InvokeNativeNpcTalk(admission, invocationStarted);
+            });
+    } catch (...) {
+        result = invocationStarted ? Result{Status::Unknown, "npc_talk_result_unknown"}
+                                   : Result{Status::Rejected, "npc_talk_native_failed"};
+    }
+    CloseHandle(action);
+    const auto encoded = EncodeResult(request, result);
+    const auto prefix = directory + "\\npc-talk-result-" + request.requestId;
+    HANDLE output =
+        CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        const bool ok = WriteFile(output, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
+                        && written == encoded.size();
+        const bool resultClosed = CloseHandle(output) != FALSE;
+        if (ok && resultClosed)
+            MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+    }
     return true;
 }
 
@@ -2735,8 +2891,9 @@ void Tick() {
     NativeObservation::Tick(directory, instanceId, runId, sceneGeneration, sequence, sceneDataRoot);
     BeiDouBridge::LoginAction::Tick(directory, instanceId, runId);
     if (!nativeShopLaneBusy) {
-        const bool shopLifecycleClaimed = TickNativeShopLifecycle();
-        if (!shopLifecycleClaimed)
+        const bool npcTalkClaimed = TickNativeNpcTalk();
+        const bool shopLifecycleClaimed = npcTalkClaimed ? false : TickNativeShopLifecycle();
+        if (!npcTalkClaimed && !shopLifecycleClaimed)
             BeiDouBridge::NativeShopAction::Tick(
                 directory, instanceId, runId,
                 [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {
