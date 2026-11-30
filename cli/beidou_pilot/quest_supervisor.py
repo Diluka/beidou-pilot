@@ -1410,22 +1410,27 @@ class QuestSupervisor:
             buttons = dialog.get("buttons")
             choices = dialog.get("choices")
             button_ids = {button.get("control_id") for button in buttons or [] if isinstance(button, dict)}
+            choice_identity = [
+                (choice.get("link_id"), str(choice.get("text", "")).strip())
+                for choice in choices or []
+                if isinstance(choice, dict)
+            ]
             if (
                 dialog.get("dialog_open") is not True
                 or dialog.get("focused_talk_dialog_open") is not True
-                or dialog.get("dialog_type") not in {0, None}
-                or button_ids != {8193}
-                or choices != [{"text": "新手法师的第一次修炼", "link_id": 2132}]
+                or dialog.get("dialog_type") != 4
+                or button_ids != {2, 8193}
+                or choice_identity != [(0, "一颗神秘的小蛋"), (1, "新手法师的第一次修炼")]
             ):
                 raise SupervisorError("汉斯基础任务代理页面与已验证身份不符，已停下。")
             self._write_fence(request, "processing", step=step + ":base-dialog-dispatch")
             try:
-                next_response = self._call(["dialog", "next", "--allow-choice-next"], 15)
+                select_response = self._call(["dialog", "select", "1"], 15)
             except SupervisorError as error:
                 raise SupervisorError(
                     "汉斯基础对话入口结果未知，未重放。", uncertain=True, retain_lease=True
                 ) from error
-            if next_response.get("ok") is not True:
+            if select_response.get("ok") is not True:
                 raise SupervisorError("汉斯基础对话入口结果未知，未重放。", uncertain=True, retain_lease=True)
             dialog = self._data(["dialog", "read"])
         if dialog.get("dialog_open") is not True or dialog.get("npc_id") != int(npc):
