@@ -34,6 +34,7 @@ HANS_ENTRY_PORTAL = "jobin00"
 HANS_ENTRY_X = 334
 HANS_ENTRY_Y = -3987
 HUNT_SECONDS = 240
+ADVANCEMENT_APPROACH_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -1611,17 +1612,29 @@ class QuestSupervisor:
         temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
         temporary.replace(path)
 
-    def _write_quest_target(self, plan: InteractionPlan) -> None:
+    def _write_quest_target(self, plan: InteractionPlan, *, timeout_seconds: int | None = None) -> None:
+        lines = [f"map_id={plan.map_id}", f"npc_id={plan.npc_id}"]
+        if timeout_seconds is not None:
+            lines.append(f"timeout_seconds={timeout_seconds}")
         path = self.bot_root / "quest_target.conf"
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(f"map_id={plan.map_id}\nnpc_id={plan.npc_id}\n", encoding="utf-8")
+        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
         temporary.replace(path)
 
     def _approach_advancement_npc(self, request: QuestRequest, map_id: int, npc: str, step: str) -> None:
         self._navigate(request, map_id, step + ":navigate")
-        self._write_quest_target(InteractionPlan(map_id=map_id, npc_id=int(npc), selectors=()))
-        _, failure = self._run_script(request, "bot/quest_approach.lua", 35, step + ":approach", budget_ms=750)
+        self._write_quest_target(
+            InteractionPlan(map_id=map_id, npc_id=int(npc), selectors=()),
+            timeout_seconds=ADVANCEMENT_APPROACH_SECONDS,
+        )
+        _, failure = self._run_script(
+            request,
+            "bot/quest_approach.lua",
+            ADVANCEMENT_APPROACH_SECONDS + 5,
+            step + ":approach",
+            budget_ms=750,
+        )
         if failure is not None:
             raise SupervisorError("转职 NPC 接近失败，已停下：" + failure)
 

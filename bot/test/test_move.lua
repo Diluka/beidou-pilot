@@ -537,8 +537,8 @@ step(mover,ctx,world)
 ctx.tick.time = 0.8
 world.character.x, world.character.y, world.character.on_ground = -90, 469, true
 status, reason = step(mover,ctx,world)
-assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
-    "landing on the source platform is rejected")
+assert(status=="running" and reason==nil and direction=="left" and mover.phase=="align",
+    "an incidental hop onto the source platform keeps aligning toward the exact drop edge")
 
 mover = move.new(drop_graph)
 begin(natural_drop)

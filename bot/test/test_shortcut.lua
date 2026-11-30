@@ -88,4 +88,88 @@ shortcut.attach(north,101010000,west)
 assert(#north.verified_jumps==0 and #north.verified_jumpups==0,
     "changed north-suburb portal metadata never receives the verified jump")
 
+local instructor = {
+    model = { stand_height = 70, min_platform_width = 20, jump_rise = 77, drop_min = 4, drop_max = 300, rope_grab = 80 },
+    platforms = {
+        { left = -513, right = -288, segments = { -513, -288, 977, 977 } },
+        { left = -736, right = -505, segments = { -736, -505, 914, 950 } },
+        { left = -932, right = -292, segments = { -932, -292, 851, 851 } },
+        { left = -967, right = 84, segments = { -967, 84, -1130, -1000 } },
+        { left = -878, right = -393, segments = { -878, -393, -1184, -1295 } },
+        { left = -404, right = -211, segments = { -404, -211, -1356, -1380 } },
+        { left = -915, right = -383, segments = { -915, -700, -1546.5, -1546.5, -500, -383, -1441, -1436 } },
+        { left = -803, right = -665, segments = { -803, -665, -1612, -1620 } },
+        { left = -36, right = 626, segments = { -36, 626, 239.11111111111, 239.11111111111 } },
+        { left = -937, right = -35, segments = { -937, -35, 261.64893617021, 261.64893617021 } },
+    },
+    walls = {},
+    ropes = {},
+    rope_nodes = {},
+    terrain_left = -967,
+    terrain_right = 626,
+    candidates = { walk = {}, step = {}, jumpup = { 1, 2, -300, -600, 18 },
+        drop = { 9, 10, 600, -900, 50, 9, 10, -28, -70.5, 19.648936170212778 }, rope = {} },
+}
+local east =
+    { { index = 28, name = "east00", x = 853, y = 2096, type = 2, target_map_id = 101010100, target_name = "west00" } }
+shortcut.attach(instructor, 101020000, east)
+local competing_jump = assert(terrain.plan(instructor, 1, 2, { max_jump_height = 77 }))
+assert(
+    competing_jump[1].x == -300 and competing_jump[1].verified_jump_id == nil,
+    "a competing native jump on the same platform pair must not inherit verified identity"
+)
+instructor.candidates.jumpup = {}
+shortcut.attach(instructor, 101020000, east)
+assert(
+    #instructor.verified_jumps == 6 and #instructor.verified_jumpups == 30,
+    string.format(
+        "the exact instructor-map geometry must expose all six verified jumps: ids=%d values=%d list=%s",
+        #instructor.verified_jumps,
+        #instructor.verified_jumpups,
+        table.concat(instructor.verified_jumps, ",")
+    )
+)
+local pairs = { { 1, 2 }, { 2, 3 }, { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 8 } }
+for index, pair in ipairs(pairs) do
+    local path = assert(terrain.plan(instructor, pair[1], pair[2], { max_jump_height = 77 }))
+    assert(
+        #path == 1 and path[1].kind == "jumpup" and path[1].verified_jump_id == instructor.verified_jumps[index],
+        "every instructor-map verified jump must remain bound to its exact edge"
+    )
+end
+assert(#instructor.verified_drops == 1 and instructor.verified_drops[1] == "v3:101020000:rope4-to-rope5:adjacent-drop")
+local rejected = {}
+local drop_path = assert(
+    terrain.plan(instructor, 9, 10, { max_jump_height = 77, drop_policy = "conservative", drop_rejections = rejected })
+)
+assert(
+    #drop_path == 1
+        and drop_path[1].kind == "drop"
+        and drop_path[1].x == -28
+        and drop_path[1].destination == -70.5
+        and drop_path[1].verified_drop_id == instructor.verified_drops[1]
+        and rejected.count == 1,
+    string.format(
+        "only the exact verified candidate may bypass conservative rejection: x=%s destination=%s id=%s rejected=%s",
+        tostring(drop_path[1].x), tostring(drop_path[1].destination), tostring(drop_path[1].verified_drop_id),
+        tostring(rejected.count)
+    )
+)
+east[2] = { index = 28, name = "other", x = 0, y = 0, type = 2, target_map_id = 0, target_name = "other" }
+shortcut.attach(instructor, 101020000, east)
+assert(#instructor.verified_jumps == 0 and #instructor.verified_drops == 0, "duplicate portal index must fail closed")
+east[2] = { index = 99, name = "east00", x = 0, y = 0, type = 2, target_map_id = 0, target_name = "other" }
+shortcut.attach(instructor, 101020000, east)
+assert(#instructor.verified_jumps == 0 and #instructor.verified_drops == 0, "duplicate portal name must fail closed")
+east[2] = nil
+east[1].y = 2095
+shortcut.attach(instructor, 101020000, east)
+assert(
+    #instructor.verified_jumps == 0
+        and #instructor.verified_jumpups == 0
+        and #instructor.verified_drops == 0
+        and next(instructor.verified_drop_edges) == nil,
+    "changed instructor-map portal metadata never receives verified movement edges"
+)
+
 print("shortcut catalog tests ok")

@@ -242,6 +242,87 @@ assert(status=="moving" and #shop_mover.edges==6, "safe shop NPC uses alternate 
 for _,edge in ipairs(shop_mover.edges) do
     assert(not (edge.kind=="drop" and edge.from==15 and edge.to==18), "known unsafe shop edge must not recur")
 end
+
+-- A failed edge that already landed on another platform must re-observe and replan instead of replaying stale failure.
+local move_module = require("lib.move")
+local saved_move_step = move_module.step
+move_module.step = function(mover)
+    mover.last_failure = { from = 1, to = 99, kind = "rope_grab", reason = "rope_grab_failed" }
+    return "failed", "rope_grab_failed"
+end
+npc_ctx.state.graph = assert(terrain_module.build(fixture.navigation))
+npc_ctx.state.bot = { target = "npc:商人" }
+npc_ctx.game.scene.npcs = { { object_id = 57, template_id = 800, name = "商人", x = 200, y = 120 } }
+local progress_world = {
+    map_id = fixture.map_id,
+    scene_generation = 1,
+    character = { x = 150, y = 80, platform = 2, on_ground = true },
+    now = 1,
+}
+local progress_nav =
+    { generation = 1, map_id = fixture.map_id, instance_id = "target-test", started = 0, moving = true, to = 3 }
+npc_ctx.state.mover = { edges = { { from = 1, to = 99, kind = "rope_grab" } }, index = 1 }
+status, reason = target_module.step(
+    npc_ctx,
+    progress_world,
+    progress_nav,
+    "npc",
+    "商人",
+    function() error("no mover") end
+)
+assert(
+    status == "wait"
+        and reason == "rope_grab_failed"
+        and npc_ctx.state.mover == nil
+        and progress_nav.moving == false
+        and progress_nav.to == nil,
+    "a progressed failed edge must discard the stale mover and replan from the observed platform"
+)
+
+local airborne_world =
+    { map_id = fixture.map_id, scene_generation = 1, character = { x = 120, y = 70, on_ground = false }, now = 1 }
+local airborne_nav =
+    { generation = 1, map_id = fixture.map_id, instance_id = "target-test", started = 0, moving = true, to = 3 }
+npc_ctx.state.mover = { edges = { { from = 1, to = 99, kind = "rope_grab" } }, index = 1 }
+status, reason = target_module.step(
+    npc_ctx,
+    airborne_world,
+    airborne_nav,
+    "npc",
+    "商人",
+    function() error("no mover") end
+)
+assert(
+    status == "wait"
+        and reason == "rope_grab_failed"
+        and npc_ctx.state.mover == nil
+        and airborne_nav.recovering == true
+        and airborne_nav.moving == false,
+    "a knockback failure must wait for a grounded observation before replanning"
+)
+
+-- A failure without platform progress remains bounded and stops after four exact-edge attempts.
+local stuck_world = {
+    map_id = fixture.map_id,
+    scene_generation = 1,
+    character = { x = 50, y = 100, platform = 1, on_ground = true },
+    now = 1,
+}
+local stuck_nav = { generation = 1, map_id = fixture.map_id, instance_id = "target-test", started = 0 }
+for attempt = 1, 4 do
+    stuck_nav.moving, stuck_nav.to = true, 3
+    npc_ctx.state.mover = { edges = { { from = 1, to = 99, kind = "rope_grab" } }, index = 1 }
+    status, reason = target_module.step(
+        npc_ctx,
+        stuck_world,
+        stuck_nav,
+        "npc",
+        "商人",
+        function() error("no mover") end
+    )
+    assert(status == (attempt == 4 and "failed" or "wait") and reason == "rope_grab_failed")
+end
+move_module.step = saved_move_step
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 io.open, game = saved_open, saved_game
 print("target navigation and hunt wait contracts ok")

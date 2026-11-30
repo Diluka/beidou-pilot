@@ -2,23 +2,33 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local saved = {
     move = package.loaded["lib.move"], target = package.loaded["lib.target"],
     terrain = package.loaded["lib.terrain"], world = package.loaded["lib.world"],
+    sustain = package.loaded["lib.sustain"],
     npc_approach = package.loaded["lib.npc_approach"], open = io.open,
 }
 local calls, target_status, platform_result, character_on_ground = {}, "moving", 1, true
+local sustain_handled, character_available, release_supported = false, true, true
+local moves, skills = {}, {}
 package.loaded["lib.npc_approach"] = nil
 package.loaded["lib.move"] = {new=function(graph) return {graph=graph} end}
 package.loaded["lib.terrain"] = {
-    build=function() return {model={stand_height=20},platforms={{left=-400,right=400}}} end,
+    build=function() return {model={stand_height=20},platforms={{left=-400,right=400, segments = { -400, 400, 20, 20 }}}} end,
     platform_at=function() return platform_result end,
 }
 package.loaded["lib.world"] = {observe=function(ctx)
     return {ready=true,map_id=100000101,scene_generation=3,now=ctx.tick.time,
-        character={x=10,y=20,on_ground=character_on_ground,movement={max_speed=100,max_jump_height=60}}}
+        character=character_available
+            and {x=10,y=20,on_ground=character_on_ground,movement={max_speed=100,max_jump_height=60}}
+            or nil}
 end}
+package.loaded["lib.sustain"] = { step = function() return sustain_handled end }
 package.loaded["lib.target"] = {step=function(ctx, world, nav, kind, name, ensure_mover)
     assert(ctx.state.bot and ctx.state.bot.target == "npc:1011000")
-    calls[#calls+1] = {kind=kind,name=name,policy=nav.drop_policy,mover=ensure_mover()}
+    calls[#calls+1] = {kind=kind,name=name,policy=nav.drop_policy,
+            point = nav.point,
+            stop_distance = nav.stop_distance,mover=ensure_mover()}
     if target_status == "wait" then world.character.x = 140 end
+        if target_status == "arrived" and nav.point then
+            world.character.x, world.character.y = nav.point.x, nav.point.y end
     return target_status, target_status == "wait" and "landing_mismatch" or "arrived"
 end}
 local script = assert(io.open("bot/shop_approach.lua")); local source = script:read("*a"); script:close()
@@ -35,15 +45,38 @@ io.open = function(path, mode)
 end
 local stops = 0
 local ctx = {state={},tick={time=0},scene={instance_id="scene-1",terrain={status="available",navigation={}}},
-    game={player={stop=function() stops=stops+1 end},scene={npcs={
+    game={player={stop=function() stops=stops+1 end,
+        move=function(value) moves[#moves+1]=value or "release"; return release_supported end,
+        skill=function(value) skills[#skills+1]=value or "release"; return release_supported end},scene={npcs={
         {object_id=1002,template_id=1011000,x=200,y=20},
     }}}}
-assert(tick(ctx) == nil)
-assert(calls[1].kind == "npc" and calls[1].name == "1011000" and calls[1].policy == "conservative")
+assert(tick(ctx) == nil and #calls == 0, "terrain build must be isolated to one bounded tick")
 target_status = "arrived"; ctx.tick.time = 1
 assert(tick(ctx) == "done" and stops == 1)
+assert(
+    calls[1].kind == "point"
+        and calls[1].point.x == 200
+        and calls[1].point.y == 20
+        and calls[1].policy == "conservative"
+        and calls[1].stop_distance == 40
+)
 target_status = "wait"; ctx.state = {}; ctx.tick.time = 0
+assert(tick(ctx) == nil and stops == 1)
+ctx.tick.time = 1
 assert(tick(ctx) == "done" and stops == 2, "same-platform safe distance must beat mover landing_mismatch")
+target_status = "arrived"
+ctx.state = {}; ctx.tick.time = 0; ctx.game.scene.npcs = {}
+local calls_before_missing_npc = #calls
+assert(tick(ctx) == nil and #calls == calls_before_missing_npc)
+ctx.tick.time = 1
+assert(tick(ctx) == nil and #calls == calls_before_missing_npc, "an initially missing NPC must wait within the bounded deadline")
+ctx.game.scene.npcs = { {object_id=1002,template_id=1011000,x=200,y=20} }
+ctx.tick.time = 2
+assert(tick(ctx) == "done", "NPC approach must continue when the target appears on a later observation")
+ctx.game.scene.npcs = nil; ctx.tick.time = 3
+assert(tick(ctx) == nil, "a bound NPC must survive a transient unavailable entity observation")
+ctx.game.scene.npcs = { {object_id=1002,template_id=1011000,x=200,y=20} }; ctx.tick.time = 4
+assert(tick(ctx) == "done", "a bound NPC must continue after entity observation recovers")
 target_status, platform_result, character_on_ground = "moving", nil, false
 ctx.state = {
     bot={target="npc:1011000"}, graph={model={stand_height=20}}, mover={},
@@ -65,7 +98,127 @@ assert(quest_source:find("%-%- @tick%.budget_ms 750", 1, false), "quest approach
 local quest_tick = assert(load(quest_source .. "\nreturn main"))()
 target_path = "/work/bot/quest_target.conf"
 ctx.state = {}; ctx.tick.time = 0
+assert(quest_tick(ctx) == nil)
+ctx.tick.time = 1
 assert(quest_tick(ctx) == "done", "quest approach must share the verified conservative NPC navigator")
+sustain_handled = true
+local move_count, skill_count = #moves, #skills
+ctx.state = { graph = {}, mover = {}, npc_navigation = {} }
+assert(
+    quest_tick(ctx) == nil
+        and ctx.state.graph == nil
+        and ctx.state.mover == nil
+        and ctx.state.npc_navigation == nil
+        and #moves == move_count + 1
+        and #skills == skill_count + 1,
+    "grounded sustain must release movement and held actions before replanning"
+)
+character_on_ground = false
+local graph, mover, navigation = {}, {}, {}
+move_count, skill_count = #moves, #skills
+ctx.state = { graph = graph, mover = mover, npc_navigation = navigation }
+assert(
+    quest_tick(ctx) == nil
+        and ctx.state.graph == graph
+        and ctx.state.mover == mover
+        and ctx.state.npc_navigation == navigation
+        and #moves == move_count
+        and #skills == skill_count + 1,
+    "airborne sustain must release held actions while retaining movement and the exact mover"
+)
+release_supported = false
+local stops_before_release_failure = stops
+ctx.state = { graph = {}, mover = {}, npc_navigation = {} }
+assert(
+    quest_tick(ctx) == nil
+        and stops == stops_before_release_failure + 1
+        and ctx.state.graph == nil
+        and ctx.state.mover == nil
+        and ctx.state.npc_navigation == nil,
+    "a rejected held-action release must stop all input and discard its stale owner"
+)
+release_supported = true
+character_available, character_on_ground = false, true
+move_count, skill_count = #moves, #skills
+ctx.state = { graph = {}, mover = {}, npc_navigation = {} }
+assert(
+    quest_tick(ctx) == nil
+        and ctx.state.graph == nil
+        and ctx.state.mover == nil
+        and ctx.state.npc_navigation == nil
+        and #moves == move_count + 1
+        and #skills == skill_count + 1,
+    "missing character observation must fail safe by releasing all dynamic input"
+)
+character_available, sustain_handled = true, false
+
+local alternate_graph = {
+    model = { stand_height = 20 },
+    platforms = {
+        { left = -300, right = -100, segments = { -300, -100, 96, 96 } },
+        { left = -50, right = -10, segments = { -50, -10, 96, 96 } },
+        { left = -20, right = 20, segments = { -20, 20, 0, 0 } },
+        { left = 10, right = 20, segments = { 10, 20, 97, 97 } },
+    },
+}
+local alternate_character = { x = -200, y = 96, on_ground = true, movement = { max_speed = 100, max_jump_height = 60 } }
+local planned_targets = {}
+package.loaded["lib.terrain"].build = function() return alternate_graph end
+package.loaded["lib.terrain"].platform_at = function(_, x, y)
+    if x <= -100 then return 1 end
+    if y > 50 then return 2 end
+    return 3
+end
+package.loaded["lib.terrain"].plan = function(_, from, to, options)
+    planned_targets[#planned_targets + 1] = { from = from, to = to, policy = options.drop_policy }
+    if to == 2 or to == 4 then return { { kind = "walk", from = 1, to = to } } end
+    return nil, "no_path"
+end
+package.loaded["lib.world"].observe = function(ctx)
+    return { ready = true, map_id = 100000101, scene_generation = 3, now = ctx.tick.time, character = alternate_character }
+end
+ctx.game.character = { movement = { max_speed = 100, max_jump_height = 60 } }
+ctx.game.scene.npcs = { { object_id = 1002, template_id = 1011000, x = 0, y = 0 } }
+ctx.state = {}
+ctx.tick.time = 0
+target_status = "moving"
+local calls_before_alternate = #calls
+assert(
+    quest_tick(ctx) == nil and #planned_targets == 0 and #calls == calls_before_alternate,
+    "alternate approach terrain build must be isolated to one bounded tick"
+)
+ctx.tick.time = 1
+assert(
+    quest_tick(ctx) == nil and #planned_targets == 1 and planned_targets[1].to == 3 and #calls == calls_before_alternate,
+    "the exact NPC platform must be rejected before dispatch when it has no conservative path"
+)
+ctx.tick.time = 2
+assert(
+    quest_tick(ctx) == nil
+        and #planned_targets == 2
+        and planned_targets[2].to == 2
+        and planned_targets[2].policy == "conservative"
+        and #calls == calls_before_alternate,
+    "one bounded conservative candidate plan must run per tick"
+)
+target_status = "failed"
+ctx.tick.time = 3
+assert(
+    quest_tick(ctx) == nil
+        and calls[#calls].kind == "point"
+        and calls[#calls].point.x == -10
+        and calls[#calls].point.y == 96
+        and calls[#calls].stop_distance < 3,
+    "a reachable foothold inside the verified interaction radius must replace an unreachable NPC foothold"
+)
+ctx.tick.time = 4
+assert(
+    quest_tick(ctx) == nil and planned_targets[#planned_targets].to == 4,
+    "a bounded runtime failure must advance to the next conservative foothold candidate"
+)
+target_status = "arrived"
+ctx.tick.time = 5
+assert(quest_tick(ctx) == "done", "the fallback foothold must still require observed NPC interaction range")
 target_path = "/work/bot/shop_target.conf"
 package.loaded["lib.world"].observe = function()
     return {ready=true,map_id=100000102,scene_generation=3,character={x=0,y=0}}
@@ -76,5 +229,5 @@ assert(status == "failed" and reason == "wrong_shop_map")
 io.open = saved.open
 package.loaded["lib.move"],package.loaded["lib.target"] = saved.move,saved.target
 package.loaded["lib.terrain"],package.loaded["lib.world"] = saved.terrain,saved.world
-package.loaded["lib.npc_approach"] = saved.npc_approach
+package.loaded["lib.sustain"], package.loaded["lib.npc_approach"] = saved.sustain, saved.npc_approach
 print("shop approach tests passed")

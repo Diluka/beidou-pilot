@@ -1234,11 +1234,20 @@ class AdvancementSupervisorContract(unittest.TestCase):
                     patch.object(supervisor, "_run_script", return_value=({}, None)) as run_script,
                 ):
                     supervisor._approach_advancement_npc(request, 101020000, "1072001", "advancement:test")
+                    target_content = (root / "bot/quest_target.conf").read_text(encoding="utf-8")
             finally:
                 supervisor.close()
         navigate.assert_called_once_with(request, 101020000, "advancement:test:navigate")
         run_script.assert_called_once_with(
-            request, "bot/quest_approach.lua", 35, "advancement:test:approach", budget_ms=750
+            request,
+            "bot/quest_approach.lua",
+            quest_supervisor.ADVANCEMENT_APPROACH_SECONDS + 5,
+            "advancement:test:approach",
+            budget_ms=750,
+        )
+        self.assertEqual(
+            "map_id=101020000\nnpc_id=1072001\ntimeout_seconds=300\n",
+            target_content,
         )
 
     def test_hans_proxy_override_rejects_unverified_choice_page_before_click(self) -> None:
@@ -1330,15 +1339,20 @@ class AdvancementSupervisorContract(unittest.TestCase):
                 "wrong-character", "5" * 32, 7, 200, 30, "hunt", None, 101000003, 1, "bishop", 230
             )
             wrong_character = {
-                "id": 8, "job": 200, "level": 30, "strength": 4, "dexterity": 4,
-                "intelligence": 129, "luck": 33, "ability_points": 0, "skill_points": 3,
+                "id": 8,
+                "job": 200,
+                "level": 30,
+                "strength": 4,
+                "dexterity": 4,
+                "intelligence": 129,
+                "luck": 33,
+                "ability_points": 0,
+                "skill_points": 3,
             }
             try:
                 with (
                     patch.object(supervisor, "_inventory_count", return_value=0),
-                    patch.object(
-                        supervisor, "_advancement_character", return_value=(101000003, wrong_character)
-                    ),
+                    patch.object(supervisor, "_advancement_character", return_value=(101000003, wrong_character)),
                     patch.object(supervisor, "_approach_advancement_npc") as approach,
                     self.assertRaises(quest_supervisor.SupervisorError),
                 ):

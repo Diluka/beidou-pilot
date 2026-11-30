@@ -801,8 +801,10 @@ local function step(mover, ctx, world)
             local movement = ctx.game.character and ctx.game.character.movement
             local speed = movement and movement.max_speed
             if type(speed) ~= "number" or speed <= 0 or speed ~= speed or speed == math.huge then speed = 100 end
-            local align_x = edge.kind == "drop" and edge.destination or edge.x
-            mover.edge_timeout = 10 + 2 * math.abs(align_x - character.x) / speed
+            mover.align_x = edge.x or character.x
+            local distance = math.abs(mover.align_x - character.x)
+            if edge.kind == "drop" then distance = math.max(distance, math.abs(edge.destination - character.x)) end
+            mover.edge_timeout = 10 + 2 * distance / speed
         end
         if not mover.started then
             if mover.retries == 0 then mover.edge_started = now; mover.airborne = nil end
@@ -980,10 +982,34 @@ local function step(mover, ctx, world)
             local vertical = (edge.kind == "jumpup" and edge.x == edge.destination) or edge.kind == "downjump"
             local physics = vertical and ctx.game.character and ctx.game.character.physics
             local align_x = (physics and physics.x) or character.x
-            if edge.kind ~= "drop" and math.abs(align_x - edge.x) > tolerance then
+            if edge.kind == "drop" and mover.align_airborne and character.on_ground == true then
+                local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
+                if platform == edge.to and math.abs(character.x - edge.destination) <= 20 then
+                    mover.phase = "complete"
+                elseif platform ~= edge.from then
+                    failure = "landing_mismatch"
+                else
+                    mover.align_airborne = nil
+                end
+            end
+            if mover.phase == "complete" then
+                -- The actor crossed directly onto the target while approaching the exact source edge.
+            elseif not failure and mover.phase == "align" and edge.kind == "drop" and character.on_ground == false then
+                mover.align_airborne = true
+                if not p.move(nil) then failure = "unsupported_edge" end
+            elseif not failure and mover.phase == "align" and math.abs(align_x - mover.align_x) > tolerance then
                 if edge.kind == "rope" then mover.rope_x, mover.rope_tick = nil, nil end
-                if not p.move(align_x < edge.x and "right" or "left") then failure = "unsupported_edge" end
-            elseif edge.kind == "jumpup" then
+                if not p.move(align_x < mover.align_x and "right" or "left") then
+                    failure = "unsupported_edge"
+                elseif edge.kind == "drop" and now - mover.progress_time >= 2 then
+                    if math.abs(character.x - mover.progress_x) < 5
+                        and math.abs(character.y - mover.progress_y) < 5 then
+                        failure = "no_progress"
+                    else
+                        mover.progress_time, mover.progress_x, mover.progress_y = now, character.x, character.y
+                    end
+                end
+            elseif not failure and mover.phase == "align" and edge.kind == "jumpup" then
                 local moved = p.move(nil)
                 if moved and vertical then
                     -- A neutral jump inherits the approach velocity until ground friction stops it.
