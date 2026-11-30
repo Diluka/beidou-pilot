@@ -1,4 +1,11 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local native_file = assert(io.open("beidou-ijl15/ezorsia/NativeShopLifecycleProtocol.h"))
+local native_source = native_file:read("*a"); native_file:close()
+local lua_file = assert(io.open("bot/lib/npc_approach.lua"))
+local lua_source = lua_file:read("*a"); lua_file:close()
+local native_radius = assert(native_source:match("NativeMaximumOpenDistance%s*=%s*(%d+)"))
+assert(native_radius == lua_source:match("NATIVE_INTERACTION_DISTANCE%s*=%s*(%d+)"),
+    "Lua NPC readiness radius must match native admission")
 local saved = {
     move = package.loaded["lib.move"], target = package.loaded["lib.target"],
     terrain = package.loaded["lib.terrain"], world = package.loaded["lib.world"],
@@ -25,9 +32,10 @@ local script = assert(io.open("bot/shop_approach.lua")); local source = script:r
 assert(source:find("%-%- @tick%.budget_ms 250", 1, false), "shop approach needs bounded terrain-build tick budget")
 local tick = assert(load(source .. "\nreturn main"))()
 local target_path = "/work/bot/shop_target.conf"
+local target_id = 1011000
 io.open = function(path, mode)
     if path ~= target_path then return saved.open(path, mode) end
-    local lines, index = {"map_id=100000101", "npc_id=1011000"}, 0
+    local lines, index = {"map_id=100000101", "npc_id=" .. target_id}, 0
     return {
         lines=function() return function() index=index+1; return lines[index] end end,
         close=function() end,
@@ -36,7 +44,7 @@ end
 local stops = 0
 local ctx = {state={},tick={time=0},scene={instance_id="scene-1",terrain={status="available",navigation={}}},
     game={player={stop=function() stops=stops+1 end},scene={npcs={
-        {object_id=1002,template_id=1011000,x=200,y=20},
+        {object_id=1002,template_id=1011000,x=230,y=20},
     }}}}
 assert(tick(ctx) == nil)
 assert(calls[1].kind == "npc" and calls[1].name == "1011000" and calls[1].policy == "conservative")
@@ -66,6 +74,35 @@ local quest_tick = assert(load(quest_source .. "\nreturn main"))()
 target_path = "/work/bot/quest_target.conf"
 ctx.state = {}; ctx.tick.time = 0
 assert(quest_tick(ctx) == "done", "quest approach must share the verified conservative NPC navigator")
+-- The Lua result is only readiness: the native interaction still validates identity and range.
+target_status = "moving"
+local npc = ctx.game.scene.npcs[1]
+for _, position in ipairs({{53,170},{-110,180},{210,20}}) do
+    npc.x,npc.y = position[1],position[2]
+    ctx.state={}; ctx.tick.time=0
+    local before_calls,before_stops = #calls,stops
+    assert(quest_tick(ctx) == "done", "grounded unique NPC inside native range must be ready")
+    assert(#calls == before_calls and stops == before_stops + 1, "readiness must stop without routing")
+end
+target_id=2001; npc.template_id=2001; npc.x,npc.y=53,170; ctx.state={}
+assert(quest_tick(ctx) == "done", "range rule must apply to another NPC template")
+target_id=1011000; npc.template_id=1011000
+npc.x,npc.y = 211,20
+ctx.state={}; local before_calls = #calls
+assert(quest_tick(ctx) == nil and #calls == before_calls + 1, "outside radius keeps existing routing")
+npc.x,npc.y = 53,170
+character_on_ground=false; ctx.state={}; before_calls = #calls
+assert(quest_tick(ctx) == nil and #calls == before_calls + 1, "airborne is never ready")
+character_on_ground=true
+ctx.state={}; ctx.game.scene.npcs[2] = {object_id=1003,template_id=1011000,x=53,y=170}
+local duplicate, duplicate_reason = quest_tick(ctx)
+assert(duplicate == "failed" and duplicate_reason == "npc_identity_not_unique", "duplicate identity must fail closed")
+ctx.game.scene.npcs[2] = nil
+ctx.state={npc_generation=3,npc_navigation={object_id=999}}
+local replaced, replaced_reason = quest_tick(ctx)
+assert(replaced == "failed" and replaced_reason == "npc_identity_changed", "changed object must fail closed")
+ctx.state={npc_generation=2}; local changed, changed_reason = quest_tick(ctx)
+assert(changed == "failed" and changed_reason == "scene_changed", "stale scene must fail closed")
 target_path = "/work/bot/shop_target.conf"
 package.loaded["lib.world"].observe = function()
     return {ready=true,map_id=100000102,scene_generation=3,character={x=0,y=0}}

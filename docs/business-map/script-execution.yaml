@@ -378,7 +378,7 @@ flows:
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
       - {id: navigate, kind: action, name: 导航到当前步骤目标地图, summary: 优先使用当前场景；否则从任务中的地图引用或原版地图生命索引选择可达 NPC/怪物地图，再按普通世界路线和已验证地图级特殊入口移动并复核实际地图。}
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
-      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定任务资料给出的 NPC 模板、实际地图、场景代次与唯一对象，有界进入 100 像素范围并放键。}
+      - {id: approach, kind: action, name: 接近唯一任务 NPC, summary: 接取或交付绑定任务资料给出的 NPC 模板、实际地图、场景代次与唯一对象，接地且进入原生 200 像素欧氏范围后放键；原生调用仍独立重验。}
       - {id: approach-result, kind: decision, name: NPC 接近是否确认, summary: 接近失败按已确认原因停下；结果未知写 fence。}
       - {id: interact, kind: action, name: 执行通用接取或交付, summary: 打开目标 NPC 对话；聚焦任务列表代理接受通用 9010000；精确选择任务名称或带可完成后缀的真实选项，只有拒绝选项可由原版 Say 数据唯一排除时才选择确认，随后以任务状态、窗口关闭和真实位移确认结果。}
       - {id: hunt, kind: action, name: 运行任务目标狩猎和拾取, summary: 将实际未完成的怪物和物品目标写入 quest.conf，使用角色当前已配置且可确认的 melee、ranged 或已学技能攻击并拾取；低补给另行尝试安全停点。}
