@@ -33,9 +33,9 @@ class QuickMoveTests(unittest.TestCase):
         self.assertTrue(result["request_id"])
 
     def test_map_route_and_cancelled_terminal(self):
-        observer = SimpleNamespace(observe=lambda domain: {"map_id": 100, "instance_id": "instance"},
-                                   route=lambda start, goal: {"status": "ok", "legs": [
-                                       {"from": 100, "portal": "east", "portal_at": [[42, 5]], "to": 200}]})
+        self.backend.read = lambda engine: {"map_id": 100, "map_checksum_valid": True, "instance_id": "instance"} if engine == "observe" else {}
+        observer = SimpleNamespace(route=lambda start, goal: {"status": "ok", "legs": [
+            {"from": 100, "portal": "east", "portal_at": [[42, 5]], "to": 200}]})
         def publish(queue, kind, request_id, *args, **kwargs):
             path = Path(kwargs["route_path"])
             self.assertEqual(request_id + ".json", path.name)

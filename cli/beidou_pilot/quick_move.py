@@ -29,15 +29,16 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
         if move_kind == "map":
-            observer = NativeObserver(backend.root, backend.name, backend.instance)
-            observed = observer.observe("character")
+            # Use the same normalized live character observation as `inspect character`.
+            observed = backend.read("observe")
             start = observed.get("map_id")
-            if type(start) is not int or start <= 0 or observed.get("instance_id") != instance_id:
+            if (type(start) is not int or start <= 0 or observed.get("instance_id") != instance_id
+                    or observed.get("map_checksum_valid") is not True):
                 raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
             goal = int(target)
             waypoints = []
             if start != goal:
-                route = observer.route(start, goal)
+                route = NativeObserver(backend.root, backend.name, backend.instance).route(start, goal)
                 legs = route.get("legs")
                 if route.get("status") != "ok" or not isinstance(legs, list) or not legs:
                     raise ClientError("no_route", "当前地图到目标没有可用普通门户路线。")
@@ -59,8 +60,11 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
         final_active = [script for script in final_state.get("scripts", []) if script["status"] == "running"]
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求移动。")
-        if move_kind == "map" and observer.observe("character").get("map_id") != start:
-            raise ClientError("map_changed", "当前地图已变化，未请求移动。")
+        if move_kind == "map":
+            latest = backend.read("observe")
+            if (latest.get("map_id") != start or latest.get("map_checksum_valid") is not True
+                    or latest.get("instance_id") != instance_id):
+                raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
         publish_quick_command(queue, "move", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id,
                               move_kind=move_kind, target=target, route_path=route_path)
     deadline = time.monotonic() + 600
