@@ -5,6 +5,49 @@ local move = require("lib.move")
 local io_module = require("lib.io")
 local M = {}
 
+local function close_visit(ctx, visit, reason, now)
+    if not visit then return end
+    local left_at = visit.departure_at or now
+    io_module.event(ctx, "hunt/platform_visit", {map_id = visit.map_id, scene_generation = visit.scene_generation,
+        platform = visit.platform, entered_at = visit.entered_at, left_at = left_at, dwell_s = left_at - visit.entered_at,
+        reason = reason, session_id = ctx.tick.script_id})
+end
+
+-- Observe only confirmed landings, independently of planned arrivals or the
+-- current hunt action. A transient hop or an ambiguous seam cannot split A→A.
+function M.observe_visit(ctx, world, platform, reason)
+    local memory, now = ctx.state, ctx.tick.time
+    local visit, candidate = memory.hunt_visit, memory.hunt_visit_candidate
+    local ready = world.ready and world.map_id ~= nil and world.scene_generation ~= nil
+    local changed = ready and visit
+        and (visit.map_id ~= world.map_id or visit.scene_generation ~= world.scene_generation)
+    if reason == "death" or not ready or changed or reason then
+        local exit = reason == "death" and reason or changed and "scene_changed" or reason or "observation_lost"
+        close_visit(ctx, visit, exit, now)
+        memory.hunt_visit, memory.hunt_visit_candidate = nil, nil
+        visit, candidate = nil, nil
+        if reason or not ready then return end
+    end
+    if visit and visit.platform == platform then
+        visit.departure_at = nil
+        memory.hunt_visit_candidate = nil
+        return
+    end
+    if visit and not visit.departure_at then visit.departure_at = now end
+    if not platform then
+        memory.hunt_visit_candidate = nil
+        return
+    end
+    if not candidate or candidate.platform ~= platform or candidate.map_id ~= world.map_id
+        or candidate.scene_generation ~= world.scene_generation then
+        memory.hunt_visit_candidate = {map_id = world.map_id, scene_generation = world.scene_generation,
+            platform = platform, entered_at = now}
+        return
+    end
+    close_visit(ctx, visit, "platform_changed", now)
+    memory.hunt_visit, memory.hunt_visit_candidate = candidate, nil
+end
+
 function M.step(ctx, world, graph, mover)
     local memory, character, now = ctx.state, world.character, ctx.tick.time
     local scope = tostring(world.map_id) .. ":" .. tostring(world.scene_generation)

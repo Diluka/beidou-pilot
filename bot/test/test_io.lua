@@ -355,7 +355,8 @@ local fake_modules = {
         calls[#calls + 1] = "sustain"
         return {module = resident_module, block_dynamic = sustain_handled}
     end},
-    ["lib.hunt"] = {step = function() calls[#calls + 1] = "patrol"; return "running" end},
+    ["lib.hunt"] = {step = function() calls[#calls + 1] = "patrol"; return "running" end,
+        observe_visit = function() end},
     ["lib.loot"] = {
         select = function() calls[#calls + 1] = "loot_select"; return selected_drop end,
         step = function(_, _, drop)
@@ -582,6 +583,34 @@ environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,poll,stop,event,event,sustain,follow,plan,set_path,move,publish")
 assert(bot_memory.bot.mode == "follow" and bot_memory.bot.target == "Other")
 assert(bot_memory.path_target.platform == 2 and not mover_stopped)
+
+-- A visit observes the actual standing platform even when resident work
+-- returns early. Terminal states still reach the observer before publication.
+local visit_sample
+fake_modules["lib.hunt"].observe_visit = function(_, world, platform, reason)
+    visit_sample = {world.map_id, platform, reason}
+end
+local observed_hp = 50
+fake_modules["lib.world"].observe = function()
+    return {ready = true, map_id = 100, scene_generation = 1,
+        character = {x = 1, y = 2, hp = observed_hp, on_ground = true}}
+end
+pipeline_context.state.bot.player = pipeline_context.game.player
+pipeline_context.state.bot.mode, sustain_handled = "hunt", true
+pipeline_context.state.hunt_visit = {}
+environment.__test_main(pipeline_context)
+assert(visit_sample[1] == 100 and visit_sample[2] == 1 and visit_sample[3] == nil)
+pipeline_context.state.supply_retreat = {reason = "low"}
+environment.__test_main(pipeline_context)
+assert(visit_sample[2] == nil and visit_sample[3] == "retreat")
+pipeline_context.state.supply_retreat = nil
+pending_commands = {{id = "leave-hunt", kind = "stay", _ok = true, source = "host"}}
+pipeline_context.state.last_poll = nil
+environment.__test_main(pipeline_context)
+assert(visit_sample[2] == nil and visit_sample[3] == "mode_changed")
+pipeline_context.state.bot.mode, observed_hp = "hunt", 0
+environment.__test_main(pipeline_context)
+assert(visit_sample[2] == nil and visit_sample[3] == "death")
 
 io.open = saved_open
 os.execute, os.rename, os.remove = saved_execute, saved_rename, saved_remove
