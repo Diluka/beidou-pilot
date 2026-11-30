@@ -14,6 +14,7 @@ services:
     environment:
       BEIDOU_REPOSITORY_ROOT: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
       BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
+      BEIDOU_WEB_SESSION_FILE: /var/lib/beidou-web/sessions.json
       GH_TOKEN_FILE: /run/secrets/beidou-github-token
     secrets:
       - beidou-web-token
@@ -21,6 +22,9 @@ services:
     ports:
       - "${BEIDOU_WEB_PORT:-3000}:3000"
     volumes:
+      - type: bind
+        source: "${BEIDOU_WEB_STATE_DIR:?设置 Web 持久状态目录}"
+        target: /var/lib/beidou-web
       - type: bind
         source: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
         target: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"

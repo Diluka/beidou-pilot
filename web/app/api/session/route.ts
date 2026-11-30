@@ -1,9 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authState, isSecureRequest, login, requireSameOrigin, revokeSession, sessionCookie } from "@/lib/auth";
+import {
+  authState,
+  isSecureRequest,
+  login,
+  requireSameOrigin,
+  revokeSession,
+  sessionCookie,
+  sessionCookieMaxAge,
+} from "@/lib/auth";
 import { errorResponse, noStoreHeaders, PayloadTooLargeError, readJsonBody } from "@/lib/http";
 
+function setSessionCookie(response: NextResponse, request: NextRequest, value: string): void {
+  response.cookies.set(sessionCookie, value, {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: isSecureRequest(request),
+    path: "/",
+    maxAge: sessionCookieMaxAge,
+  });
+}
+
 export async function GET(request: NextRequest) {
-  return NextResponse.json({ ok: true, ...authState(request) }, { headers: noStoreHeaders });
+  const state = authState(request);
+  const response = NextResponse.json({ ok: true, ...state }, { headers: noStoreHeaders });
+  const value = request.cookies.get(sessionCookie)?.value;
+  if (state.authenticated && value) setSessionCookie(response, request, value);
+  return response;
 }
 
 export async function POST(request: NextRequest) {
@@ -18,13 +40,7 @@ export async function POST(request: NextRequest) {
     if (!value) return errorResponse(new Error("控制台令牌无效或服务端尚未配置。"), 401);
 
     const response = NextResponse.json({ ok: true });
-    response.cookies.set(sessionCookie, value, {
-      httpOnly: true,
-      sameSite: "strict",
-      secure: isSecureRequest(request),
-      path: "/",
-      maxAge: 12 * 60 * 60,
-    });
+    setSessionCookie(response, request, value);
     return response;
   } catch (error) {
     return errorResponse(error, error instanceof PayloadTooLargeError ? 413 : 400);

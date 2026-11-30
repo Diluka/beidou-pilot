@@ -5,7 +5,7 @@
 ## 安全边界
 
 - 浏览器不接触 Docker socket、账号文件或角色目录；服务端只通过固定的宿主入口执行参数数组，不使用 shell 拼接。
-- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。会话、Web 作业和活动远程连接只保存在单个服务进程内，控制台重启后需重新登录，运行中的工作台状态仍以容器为准。
+- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。Docker 部署把会话记录持久化到仅宿主运行用户可读写的状态目录，因此控制台重启或重新部署后仍保持登录；主动退出或控制台令牌轮换会立即使对应会话失效。Web 作业和活动远程连接仍只保存在单个服务进程内。
 - Docker 部署默认不绑定宿主 IP，端口发布到所有宿主地址。对外暴露时必须在其前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口；代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - “快捷指令”是伴游机器人的文件邮箱 `follow/hunt/stay/status/stop`，不是游戏聊天发送接口。
@@ -20,7 +20,7 @@
 先创建至少 6 字符的控制台令牌，并准备只读 GitHub Actions 令牌。控制台可使用便于本地输入的短令牌，但监听非回环地址时应改用高强度随机值。GitHub 令牌用于指定提交没有本地桥工件时调用 `gh run list/download`，至少需要读取本仓库 Actions 工件：
 
 ```bash
-mkdir -p private/workbenches/web
+install -d -m 700 private/workbenches/web/state
 openssl rand -base64 32 > private/workbenches/web/token
 gh auth token > private/workbenches/web/github-token
 chmod 600 private/workbenches/web/token private/workbenches/web/github-token
@@ -34,6 +34,7 @@ export BEIDOU_GUI_CLIENT_ROOT=/absolute/path/to/original-client
 export BEIDOU_GAME_DATA_ROOT=/absolute/path/to/Data
 export BEIDOU_WEB_TOKEN_FILE="$BEIDOU_REPOSITORY_ROOT/private/workbenches/web/token"
 export BEIDOU_GITHUB_TOKEN_FILE="$BEIDOU_REPOSITORY_ROOT/private/workbenches/web/github-token"
+export BEIDOU_WEB_STATE_DIR="$BEIDOU_REPOSITORY_ROOT/private/workbenches/web/state"
 export BEIDOU_UID="$(id -u)"
 export BEIDOU_GID="$(id -g)"
 export DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
@@ -46,7 +47,7 @@ export BEIDOU_WEB_PORT=3000
 docker compose --file web/compose.yaml up --build -d
 ```
 
-打开 `http://127.0.0.1:3000`，输入令牌文件内容。查看状态和日志：
+打开 `http://127.0.0.1:3000`，输入令牌文件内容。随机会话不会设置服务端时限；浏览器 cookie 按浏览器允许的最长 400 天写入，并在每次重新打开控制台时续期，因此正常使用时会一直保持到主动退出或令牌轮换。浏览器超过 400 天未访问控制台时仍可能按自身策略清除 cookie。查看状态和日志：
 
 ```bash
 docker compose --file web/compose.yaml ps
@@ -62,10 +63,10 @@ docker compose --file web/compose.yaml down
 ### Docker 部署要求
 
 - 宿主已有 Docker Engine、Compose 插件、Git 工作树和 `/dev/dri/renderD128`。
-- `BEIDOU_UID:BEIDOU_GID` 能读写主检出的 `private/workbenches/` 与 `tmp/`。
+- `BEIDOU_UID:BEIDOU_GID` 能读写主检出的 `private/workbenches/`、`tmp/` 和权限为 `0700` 的 `BEIDOU_WEB_STATE_DIR`；持久会话文件固定写成 `0600`。
 - `DOCKER_GID` 对应 `/var/run/docker.sock` 的宿主组。
 - 原客户端和 Data 路径只读挂载；角色工作台和构建缓存仍位于主检出。
-- Web 控制台保持单容器、单 Node 进程运行，不使用 cluster 或多个副本；内存登录会话和 Web 作业历史依赖这一边界。
+- Web 控制台保持单容器、单 Node 进程运行，不使用 cluster 或多个副本；持久会话文件采用单写者原子替换，Web 作业历史仍依赖单进程边界。
 - 远程控制要求角色客户端镜像包含 `python3` 与 `x11vnc`。宿主 `remote` 入口会把当前检出的隧道实现注入本次进程，因此仅隧道逻辑更新时不要求重建已有实例；早于 noVNC 支持、尚未安装 x11vnc 的旧镜像仍需重建。
 - 指定分支或提交只解析本地 Git ref，不自动 fetch。需要远端新提交时先在宿主安全地获取；没有匹配的本地桥缓存时，控制台使用 GitHub 令牌只读下载该提交的成功 CI 工件。
 
