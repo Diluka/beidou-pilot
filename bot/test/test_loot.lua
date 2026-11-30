@@ -357,43 +357,66 @@ for _, case in ipairs({{kind = 1, item = 1000001}, {kind = 2, item = 2000000},
     assert(loot.select(world, {context = ctx}) == nil, "full category must be skipped")
     local e = events[#events]
     assert(e.kind == "loot/inventory_full" and e.data.inventory_type == case.kind and e.data.capacity == 2
-        and e.data.used == 2 and e.data.item_id == case.item and e.data.stack_max_supported == false)
+        and e.data.used == 2 and e.data.item_id == case.item and e.data.stack_max_supported == false
+        and e.data.abandoned_count == 1)
+    assert(ctx.state.loot_abandoned[d.object_id], "full category must abandon the blocked drop")
     loot.select(world, {context = ctx})
     assert(#events == before_events + 1, "full inventory event must be rate limited")
     ctx.tick.time = 110
     loot.select(world, {context = ctx})
-    assert(#events == before_events + 2, "persistent full inventory must be reported after the interval")
+    assert(#events == before_events + 2 and events[#events].data.abandoned_count == 0,
+        "persistent full inventory must be reported without abandoning the same drop twice")
     world.scene_generation = 2
     loot.select(world, {context = ctx})
-    assert(#events == before_events + 3, "new scene resets event rate limiting")
+    assert(#events == before_events + 3 and events[#events].data.abandoned_count == 1,
+        "new scene resets event rate limiting and abandonment")
     status, reason = loot.step(ctx, world, d, mover)
     assert(status == "failed" and reason == "inventory_full" and pickup_count == before_count)
     if case.kind ~= 1 then
-        world.inventory_info.items[1].stack_max = 100
-        assert(loot.select(world, {context = ctx}) == d, "proven stack space must allow pickup")
-        world.inventory_info.items[1].stack_max = nil
+        world.inventory_info.items[1].stack_max, world.inventory_info.items[1].quantity = 100, 100
+        assert(loot.select(world, {context = ctx}) == nil, "a proven full stack must remain blocked")
+        world.inventory_info.items[1].quantity = 99
+        assert(loot.select(world, {context = ctx}) == d and not ctx.state.loot_abandoned[d.object_id],
+            "proven stack space must restore pickup and clear capacity abandonment")
+        world.inventory_info.items[1].stack_max, world.inventory_info.items[1].quantity = nil, 1
     end
     world.inventory_info.items[2] = nil
-    assert(loot.select(world, {context = ctx}) == d, "freeing a slot must immediately restore pickup")
+    assert(loot.select(world, {context = ctx}) == d and not ctx.state.loot_abandoned[d.object_id],
+        "freeing a slot must immediately restore pickup and clear capacity abandonment")
 end
-local local_item, blocked_item = drop(320, 10), drop(321, 20)
+local local_item, blocked_item = drop(320, 10), drop(321, 20, 2)
 local_item.item_id, blocked_item.item_id = 2000000, 4000000
 world = world_with({local_item, blocked_item}); world.map_id, world.scene_generation = 400, 1
 world.inventory_info.capacities["4"] = 1
 world.inventory_info.items = {{inventory_type = 4, slot = 1, item_id = 4000001, quantity = 1}}
 ctx, mover = context(200), {status = "done"}; ctx.state = {}
 assert(loot.select(world, {context = ctx}) == nil, "a blocked nearby drop must block the whole untargeted cluster")
-blocked_item.platform = 2
-assert(loot.select(world, {context = ctx}) == nil, "nearby cross-platform items must not evade the global pickup check")
+assert(ctx.state.loot_abandoned[local_item.object_id] and ctx.state.loot_abandoned[blocked_item.object_id]
+    and events[#events].data.abandoned_count == 2,
+    "the local cluster and its adjacent-platform blocker must be abandoned together")
+local capacity_events = #events
+assert(loot.select(world, {context = ctx}) == nil and #events == capacity_events,
+    "the same blocked cluster must not be abandoned or reported again inside the rate limit")
+ctx.tick.time = 210
+assert(loot.select(world, {context = ctx}) == nil and #events == capacity_events + 1
+    and events[#events].data.abandoned_count == 0,
+    "persistent capacity diagnostics must not recreate existing abandonment")
 local before_pickup = pickup_count
 assert(select(2, loot.step(ctx, world, local_item, mover)) == "inventory_full" and pickup_count == before_pickup)
 world.inventory_info.items = {}
-assert(loot.select(world, {context = ctx}) == local_item, "cluster must recover after clearing a slot")
+assert(loot.select(world, {context = ctx}) == local_item
+    and not ctx.state.loot_abandoned[local_item.object_id]
+    and not ctx.state.loot_abandoned[blocked_item.object_id],
+    "cluster must recover after clearing a slot")
 assert(select(2, loot.step(ctx, world, local_item, mover)) == "sweeping")
 world.inventory_info.items = {{inventory_type = 4, slot = 1, item_id = 4000001, quantity = 1}}
 before_pickup = pickup_count
+local cleared_before_capacity_abort = cleared_actions
 assert(select(2, loot.step(ctx, world, local_item, mover)) == "inventory_full"
-    and pickup_count == before_pickup and mover.loot == nil, "mid-sweep capacity loss must release action")
+    and pickup_count == before_pickup and mover.loot == nil
+    and cleared_actions == cleared_before_capacity_abort + 1 and directions[#directions] == "stop"
+    and events[#events].kind == "loot/sweep" and events[#events].data.abandoned_count == 2,
+    "mid-sweep capacity loss must release both action channels and abandon the complete cluster once")
 -- A sweep that becomes capacity-blocked must mark its cluster, including the
 -- originally selected item, so changing platforms cannot restart the same loop.
 local cluster_ok, cluster_full = drop(330, 10), drop(331, 20)
@@ -412,13 +435,18 @@ assert(status == "failed" and reason == "inventory_full" and pickup_count == pic
     "capacity failure during sweep must abort without another pickup")
 assert(ctx.state.loot_abandoned and ctx.state.loot_abandoned[cluster_ok.object_id],
     "capacity failure must mark the selected sweep target")
-options.abandoned = ctx.state.loot_abandoned
+local externally_abandoned = drop(332, 250, 2)
+externally_abandoned.item_id = 4000000
+world.drops[#world.drops + 1] = externally_abandoned
+options.abandoned = {[externally_abandoned.object_id] = true}
 world.character.x, world.character.platform = 0, 2
-assert(loot.select(world, options) == nil, "switching platforms must not reselect the failed cluster")
+assert(loot.select(world, options) == nil,
+    "context and caller abandonment must be combined without sharing a table")
 assert(loot.select(world, options) == nil, "repeated selection must not restart the failed cluster")
 world.character.platform = 1
 world.inventory_info.items = {}
-assert(loot.select(world, options) == cluster_ok, "capacity recovery must make the cluster selectable immediately")
+assert(loot.select(world, options) == cluster_ok,
+    "capacity recovery must clear context marks while preserving caller abandonment")
 world.inventory_info.items = {{inventory_type = 4, slot = 1, item_id = 4000001, quantity = 1}}
 assert(select(2, loot.step(ctx, world, cluster_ok, {status = "done"})) == "inventory_full")
 assert(ctx.state.loot_abandoned[cluster_ok.object_id], "the second failure must recreate the mark")
@@ -428,9 +456,19 @@ options.abandoned = nil
 assert(loot.select(world, options) == cluster_ok and not ctx.state.loot_abandoned[cluster_ok.object_id],
     "a new scene must clear stale capacity failure marks")
 
+local unknown_a, unknown_b = drop(340, 10), drop(341, 20)
+world = world_with({unknown_a, unknown_b}); world.map_id, world.scene_generation = 402, 1
 world.inventory_info = nil
-assert(loot.select(world, {context = ctx}) == nil and events[#events].kind == "loot/inventory_unknown",
-    "missing inventory observations must fail closed")
+ctx = context(220); ctx.state = {}
+assert(loot.select(world, {context = ctx}) == nil and events[#events].kind == "loot/inventory_unknown"
+    and events[#events].data.abandoned_count == 2
+    and ctx.state.loot_abandoned[unknown_a.object_id] and ctx.state.loot_abandoned[unknown_b.object_id],
+    "missing inventory observations must fail closed and abandon the local cluster")
+world.inventory_info = world_with({}).inventory_info
+assert(loot.select(world, {context = ctx}) == unknown_a
+    and not ctx.state.loot_abandoned[unknown_a.object_id]
+    and not ctx.state.loot_abandoned[unknown_b.object_id],
+    "restored inventory observations must re-evaluate an unknown-capacity cluster")
 local world_view = require("lib.world").observe({tick = {time = 1}, state = {}, game = {
     character = {x = 0, y = 0}, world = {ready = true},
     scene = {drops = {{object_id = 10, money = 5, landed = true, x = 0, y = 0}}},
