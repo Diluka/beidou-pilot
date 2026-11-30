@@ -12,12 +12,20 @@
 namespace {
 
 using BeiDouBridge::LoginAction::AddressArgument;
+using BeiDouBridge::LoginAction::CharacterSelectionMatches;
+using BeiDouBridge::LoginAction::CharacterSelectionSnapshot;
 using BeiDouBridge::LoginAction::DecodeBase64;
+using BeiDouBridge::LoginAction::DispatchCurrentOnce;
+using BeiDouBridge::LoginAction::DispatchOnce;
+using BeiDouBridge::LoginAction::Expired;
 using BeiDouBridge::LoginAction::IntegerArgument;
+using BeiDouBridge::LoginAction::InvokeBeforeDeadline;
 using BeiDouBridge::LoginAction::ParseAddress;
 using BeiDouBridge::LoginAction::ParseInteger;
 using BeiDouBridge::LoginAction::ParseRequestLine;
 using BeiDouBridge::LoginAction::ProtocolRequest;
+using BeiDouBridge::LoginAction::RequestGuard;
+using BeiDouBridge::LoginAction::SameCharacterSelectionSnapshot;
 using BeiDouBridge::LoginAction::TextArgument;
 
 std::string Encode(const std::string& text) {
@@ -105,32 +113,136 @@ void TextArgumentDecodesCredentialsAndNames() {
     assert(!TextArgument("not-base64", text));
 }
 
-void RequestLineRequiresProtocolIdentityAndThreeArguments() {
+void RequestLineRequiresRunPidDeadlineAndThreeArguments() {
     ProtocolRequest request;
-    std::string instance;
-    assert(ParseRequestLine("1 test-instance-1 "
-                            "2a06d6274c314252b87a80dc50cd058a submit_login MHgxYjI5MGFkYw== "
+    assert(ParseRequestLine("2 test-instance-1 test-run-1 1234 "
+                            "2a06d6274c314252b87a80dc50cd058a 2000000000000 submit_login MHgxYjI5MGFkYw== "
                             "c2FtcGxldXNlcg== c2FtcGxlcGFzcw==",
-                            instance, request));
-    assert(instance == "test-instance-1");
+                            request));
+    assert(request.instance == "test-instance-1");
+    assert(request.run == "test-run-1");
+    assert(request.pid == 1234);
     assert(request.requestId == "2a06d6274c314252b87a80dc50cd058a");
+    assert(request.deadlineMs == 2000000000000ULL);
     assert(request.action == "submit_login");
     assert(request.arguments[0] == "MHgxYjI5MGFkYw==");
     assert(request.arguments[1] == "c2FtcGxldXNlcg==");
     assert(request.arguments[2] == "c2FtcGxlcGFzcw==");
+    assert(!Expired(request, 1999999999999ULL));
+    assert(Expired(request, 2000000000000ULL));
 
-    assert(
-        ParseRequestLine("1 i 00000000000000000000000000000000 accept_terms MHgxYjI5MGFkYw== - -", instance, request));
+    assert(ParseRequestLine("2 i r 1 00000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== - -", request));
     assert(request.arguments[1] == "-");
 
-    assert(
-        !ParseRequestLine("2 i 00000000000000000000000000000000 accept_terms MHgxYjI5MGFkYw== - -", instance, request));
-    assert(!ParseRequestLine("1 i 00000000000000000000000000000000", instance, request));
-    assert(
-        !ParseRequestLine("1 i 00000000000000000000000000000000 accept_terms MHgxYjI5MGFkYw== -", instance, request));
-    assert(!ParseRequestLine("1 i 00000000000000000000000000000000 accept_terms MHgxYjI5MGFkYw== - - extra", instance,
+    assert(!ParseRequestLine("1 i r 1 00000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== - -", request));
+    assert(!ParseRequestLine("2 i r 0 00000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== - -", request));
+    assert(!ParseRequestLine("2 i r 1 00000000000000000000000000000000 0 accept_terms MHgxYjI5MGFkYw== - -", request));
+    assert(!ParseRequestLine("2 i r 1 A0000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== - -", request));
+    assert(!ParseRequestLine("2 i r 1 00000000000000000000000000000000", request));
+    assert(!ParseRequestLine("2 i r 1 00000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== -", request));
+    assert(!ParseRequestLine("2 i r 1 00000000000000000000000000000000 1 accept_terms MHgxYjI5MGFkYw== - - extra",
                              request));
-    assert(!ParseRequestLine("", instance, request));
+    assert(!ParseRequestLine("", request));
+}
+
+void CharacterSelectionRequiresExactIndexAndUniqueCid() {
+    const std::vector<std::uint32_t> characters{6, 7, 8};
+    assert(CharacterSelectionMatches(1, 1, characters, 7));
+    assert(!CharacterSelectionMatches(0, 1, characters, 7));
+    assert(!CharacterSelectionMatches(1, 1, characters, 8));
+    assert(!CharacterSelectionMatches(1, 3, characters, 7));
+    assert(!CharacterSelectionMatches(1, 1, std::vector<std::uint32_t>{7, 7}, 7));
+}
+
+void CharacterSelectionRejectsEveryFinalObservationChange() {
+    const CharacterSelectionSnapshot observed{0x1000, 2,          0,      0, 0x2000,   0x00AF6D90,
+                                              0x1000, 0x00601667, 0x3000, 1, {6, 7, 8}};
+    assert(SameCharacterSelectionSnapshot(observed, observed));
+    const auto changed = [&](auto mutate) {
+        auto final = observed;
+        mutate(final);
+        assert(!SameCharacterSelectionSnapshot(observed, final));
+    };
+    changed([](auto& value) { value.step = 1; });
+    changed([](auto& value) { value.transition = 1; });
+    changed([](auto& value) { value.pending = 1; });
+    changed([](auto& value) { value.window = 0x2004; });
+    changed([](auto& value) { value.windowVtable = 0x00AF6D94; });
+    changed([](auto& value) { value.windowOwner = 0x1004; });
+    changed([](auto& value) { value.buttonHandler = 0x00601668; });
+    changed([](auto& value) { value.characterArray = 0x3004; });
+    changed([](auto& value) { value.selected = 2; });
+    changed([](auto& value) { value.characters[1] = 9; });
+}
+
+void FinalDeadlineAfterObservationsBlocksInvocation() {
+    ProtocolRequest request;
+    request.instance = "instance";
+    request.run = "run";
+    request.pid = 123;
+    request.requestId = "00000000000000000000000000000004";
+    request.deadlineMs = 1000;
+    RequestGuard guard;
+    int observations = 0;
+    int calls = 0;
+    bool invocationStarted = false;
+    const auto result = DispatchCurrentOnce(
+        guard, request, "instance", "run", 123, 999, [&](const ProtocolRequest& claimed, std::string& reason) {
+            observations += 2;
+            return InvokeBeforeDeadline(
+                claimed, [] { return std::uint64_t{1000}; }, invocationStarted, reason, [&] { ++calls; });
+        });
+    assert(observations == 2);
+    assert(!result.dispatched && result.reason == "login_action_expired");
+    assert(!invocationStarted && calls == 0);
+}
+
+void WrongRunPidAndExpiredRequestsNeverDispatch() {
+    int calls = 0;
+    const auto dispatch = [&](const ProtocolRequest&, std::string&) {
+        ++calls;
+        return true;
+    };
+    ProtocolRequest request;
+    request.instance = "instance";
+    request.run = "run";
+    request.pid = 123;
+    request.deadlineMs = 1000;
+
+    request.requestId = "00000000000000000000000000000001";
+    RequestGuard wrongRunGuard;
+    const auto wrongRun = DispatchCurrentOnce(wrongRunGuard, request, "instance", "other", 123, 999, dispatch);
+    assert(!wrongRun.dispatched && wrongRun.reason == "login_action_identity_changed");
+
+    request.requestId = "00000000000000000000000000000002";
+    RequestGuard wrongPidGuard;
+    const auto wrongPid = DispatchCurrentOnce(wrongPidGuard, request, "instance", "run", 124, 999, dispatch);
+    assert(!wrongPid.dispatched && wrongPid.reason == "login_action_identity_changed");
+
+    request.requestId = "00000000000000000000000000000003";
+    RequestGuard expiredGuard;
+    const auto expired = DispatchCurrentOnce(expiredGuard, request, "instance", "run", 123, 1000, dispatch);
+    assert(!expired.dispatched && expired.reason == "login_action_expired");
+    assert(calls == 0);
+}
+
+void RequestGuardConsumesEachRequestAtMostOnce() {
+    RequestGuard guard;
+    ProtocolRequest request;
+    request.requestId = "2a06d6274c314252b87a80dc50cd058a";
+    int calls = 0;
+    const auto first = DispatchOnce(guard, request, [&](const ProtocolRequest&, std::string& reason) {
+        ++calls;
+        reason = "sent";
+        return true;
+    });
+    const auto duplicate = DispatchOnce(guard, request, [&](const ProtocolRequest&, std::string&) {
+        ++calls;
+        return true;
+    });
+    assert(first.dispatched && first.reason == "sent");
+    assert(!duplicate.dispatched && duplicate.reason == "login_action_duplicate_or_full");
+    assert(calls == 1);
 }
 
 }
@@ -141,6 +253,11 @@ int main() {
     AddressParsingRejectsRawAndEncodedFormsDifferently();
     IntegerParsingIsBounded();
     TextArgumentDecodesCredentialsAndNames();
-    RequestLineRequiresProtocolIdentityAndThreeArguments();
+    RequestLineRequiresRunPidDeadlineAndThreeArguments();
+    CharacterSelectionRequiresExactIndexAndUniqueCid();
+    CharacterSelectionRejectsEveryFinalObservationChange();
+    FinalDeadlineAfterObservationsBlocksInvocation();
+    WrongRunPidAndExpiredRequestsNeverDispatch();
+    RequestGuardConsumesEachRequestAtMostOnce();
     return 0;
 }

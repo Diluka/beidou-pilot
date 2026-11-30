@@ -5,6 +5,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 import fcntl
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Iterator, Literal, NotRequired, TypedDict, cast
@@ -18,6 +19,14 @@ from .strategies import TickGear, parse_script_execution
 
 # 脚本可持续执行，原更新停止采样仍须有界发现并进入停止收尾。
 CONTINUOUS_STATE_MAX_AGE = 5.0
+
+
+def _fsync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 class BridgePhysicsVelocity(TypedDict):
@@ -239,38 +248,56 @@ class BridgeClient:
                               {"age_seconds": round(age, 4), "max_age_seconds": max_age})
         return state
 
-    def login_action(self, action: str, *arguments: str | bytes, timeout: float = 2.0) -> JsonObject:
-        """发布一次原版客户端登录/建角动作并等待同请求结果；不自动重试。"""
+    def login_action(
+        self, action: str, *arguments: str | bytes, timeout: float = 2.0,
+        request_id: str | None = None, deadline_ms: int | None = None,
+        expected_run_id: str | None = None, expected_pid: int | None = None,
+    ) -> JsonObject:
+        """发布一次绑定当前桥进程的登录/建角动作并等待同请求结果；不自动重试。"""
         if not math.isfinite(timeout) or timeout <= 0:
             raise ClientError("invalid_bridge_options", "原生登录动作等待时间须为正有限数。")
-        state = self.snapshot()
         if len(arguments) > 3 or any(not isinstance(argument, (str, bytes)) for argument in arguments):
             raise ClientError("invalid_bridge_request", "原生登录动作参数无效。")
+        state = self.snapshot()
+        if ((expected_run_id is not None and state["run_id"] != expected_run_id)
+                or (expected_pid is not None and state["pid"] != expected_pid)):
+            raise ClientError("bridge_identity_changed", "原生桥运行身份已变化，未发布登录动作。")
+        if request_id is None:
+            request_id = uuid.uuid4().hex
+        if len(request_id) != 32 or any(character not in "0123456789abcdef" for character in request_id):
+            raise ClientError("invalid_bridge_request", "原生登录动作 request ID 无效。")
+        now_ms = int(time.time() * 1000)
+        if deadline_ms is None:
+            deadline_ms = now_ms + max(1, math.ceil(timeout * 1000))
+        if type(deadline_ms) is not int or deadline_ms <= now_ms:
+            raise ClientError("invalid_bridge_request", "原生登录动作截止时间无效。")
         encoded = [
             base64.b64encode(argument if isinstance(argument, bytes) else argument.encode("cp936")).decode("ascii")
             for argument in arguments
         ]
         encoded += ["-"] * (3 - len(encoded))
-        request_id = uuid.uuid4().hex
-        line = " ".join((str(1), state["instance_id"], request_id, action, *encoded)) + "\n"
+        line = " ".join(("2", state["instance_id"], state["run_id"], str(state["pid"]), request_id,
+                         str(deadline_ms), action, *encoded)) + "\n"
         if len(line) >= 4096:
             raise ClientError("gui_native_action_too_large", "原生登录动作请求超出长度上限，未发布。")
-        result_path = self.directory / "login-action-result.json"
-        try:
-            result_path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            raise ClientError("login_action_publish_failed", "无法清理旧的原生登录动作结果，未发布。",
-                              {"reason": str(error)}) from error
         temporary = self.directory / ("login-action-" + request_id + ".tmp")
+        request_path = self.directory / "login-action.txt"
+        result_path = self.directory / ("login-action-result-" + request_id + ".json")
         try:
             with temporary.open("x", encoding="ascii") as handle:
                 handle.write(line)
-            temporary.replace(self.directory / "login-action.txt")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, request_path)
+            _fsync_directory(self.directory)
         except OSError as error:
             raise ClientError("login_action_publish_failed", "原生登录动作发布未确认，未自动重放。",
                               {"request_id": request_id, "reason": str(error)}) from error
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
         until = time.monotonic() + timeout
         while True:
             raw: object = None
@@ -279,13 +306,23 @@ class BridgeClient:
             except (OSError, ValueError):
                 raw = None
             if isinstance(raw, dict) and raw.get("request_id") == request_id:
-                if raw["status"] == "dispatched":
+                valid = (raw.get("protocol") == 2 and raw.get("instance_id") == state["instance_id"]
+                         and raw.get("run_id") == state["run_id"] and raw.get("pid") == state["pid"]
+                         and raw.get("deadline_ms") == deadline_ms and raw.get("action") == action
+                         and raw.get("status") in {"dispatched", "rejected", "unknown"})
+                if valid and raw["status"] == "dispatched":
                     return cast(JsonObject, raw)
-                raise ClientError("gui_native_action_rejected", "原生桥拒绝了登录动作，未重放。",
-                                  {"action": action, "reason": raw.get("reason"), "request_id": request_id})
+                if valid and raw["status"] == "unknown":
+                    raise ClientError("gui_native_action_unknown", "原生登录动作已跨过调用边界但结果未知，未重放。",
+                                      {"action": action, "reason": raw.get("reason"), "request_id": request_id})
+                if valid:
+                    raise ClientError("gui_native_action_rejected", "原生桥拒绝了登录动作，未重放。",
+                                      {"action": action, "reason": raw.get("reason"), "request_id": request_id})
             if time.monotonic() >= until:
                 raise ClientError("gui_native_action_timeout", "未在期限内确认原生登录动作结果。",
-                                  {"request_id": request_id, "action": action})
+                                  {"request_id": request_id, "action": action,
+                                   "instance_id": state["instance_id"], "run_id": state["run_id"],
+                                   "pid": state["pid"], "deadline_ms": deadline_ms})
             time.sleep(0.02)
 
     @contextmanager
