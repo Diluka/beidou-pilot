@@ -56,6 +56,8 @@ local function setup()
         scene_generation = 1,
         now = 0,
         character = { x = 0, y = 100, platform = 1, on_ground = true, hp = 100, max_hp = 100 },
+        monsters_known = true,
+        monsters_complete = true,
         mobs = { { object_id = 7, template_id = 100, x = 40, y = 100, platform = 1, active = true } },
     }
     local mover = { status = "done" }
@@ -281,6 +283,120 @@ assert(
     status == "waiting" and reason == "monster_observation_unavailable" and not find_called,
     "unknown monster observations must fail closed"
 )
+
+ctx, world, mover, ensure = setup()
+refuge.find = function() return nil, "no_refuge" end
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "waiting" and reason == "no_refuge" and #combat_calls == 0,
+    "refuge-only idle must report no_refuge without falling back to defensive combat"
+)
+
+ctx, world, mover, ensure = setup()
+ctx.state.idle_guard = {
+    scope = "1:1",
+    ignored = {},
+    failed = {},
+    next_scan = 0,
+    action = "combat",
+    target = 7,
+    combat_platform = 1,
+}
+refuge.find = function() return nil, "terrain_unavailable" end
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "waiting"
+        and reason == "terrain_unavailable"
+        and #combat_calls == 1
+        and combat_calls[1].mob == nil
+        and ctx.state.idle_guard.action == nil,
+    "refuge-only idle must withdraw an existing defense and preserve the refuge failure reason"
+)
+
+ctx, world, mover, ensure = setup()
+local target = {
+    kind = "platform",
+    platform = 2,
+    x = 100,
+    y = 50,
+    path = { { kind = "jumpup", from = 1, to = 2, x = 0, destination = 100, rise = -50 } },
+}
+refuge.find = function() return target end
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(status == "running" and reason == "seeking_refuge")
+local moved_with_incomplete_observation = false
+movement.step = function()
+    moved_with_incomplete_observation = true
+    return "running", "jumping"
+end
+world.monsters_complete = false
+world.now, ctx.tick.time = 1, 1
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "waiting"
+        and reason == "monster_observation_unavailable"
+        and stops == 1
+        and not moved_with_incomplete_observation
+        and ctx.state.idle_guard == nil,
+    "an incomplete monster observation must stop an active refuge route before movement"
+)
+
+ctx, world, mover, ensure = setup()
+refuge.find = function() return target end
+idle.step(ctx, world, {}, ensure, { refuge_only = true })
+world.mobs[1].x = nil
+world.now, ctx.tick.time = 1, 1
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "waiting" and reason == "monster_observation_unavailable" and stops == 1,
+    "an active monster without a position must stop refuge movement instead of looking clear"
+)
+
+ctx, world, mover, ensure = setup()
+refuge.find = function(_, _, _, options)
+    if options.preferred then assert(options.preferred.platform == 2) end
+    return target
+end
+movement.step = function() return "running", "jumping" end
+idle.step(ctx, world, {}, ensure, { refuge_only = true })
+world.now, ctx.tick.time = 0.5, 0.5
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "running" and reason == "seeking_refuge",
+    "refuge-only movement must expose its stable seeking_refuge reason"
+)
+
+ctx, world, mover, ensure = setup()
+refuge.find = function()
+    return { kind = "platform", platform = 1, x = 0, y = 100, path = {} }
+end
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(status == "waiting" and reason == "safe_platform", "an established refuge must report safe_platform")
+
+ctx, world, mover, ensure = setup()
+world.mobs = {}
+find_called = false
+refuge.find = function() find_called = true end
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(
+    status == "waiting" and reason == "clear" and not find_called,
+    "a complete empty monster observation must report clear without refuge planning"
+)
+
+ctx, world, mover, ensure = setup()
+ctx.state.mover = mover
+mover.on_rope, mover.rope_index = true, 9
+ctx.state.idle_guard = {
+    scope = "1:1",
+    ignored = {},
+    failed = {},
+    next_scan = 1,
+    refuge = { kind = "rope", rope = 9, x = 100, y = 60 },
+}
+world.character.x, world.character.y, world.character.platform, world.character.on_ground = 100, 60, nil, false
+world.mobs[1].x, world.mobs[1].y = 300, 100
+status, reason = idle.step(ctx, world, {}, ensure, { refuge_only = true })
+assert(status == "waiting" and reason == "safe_rope", "an established rope refuge must report safe_rope")
 
 refuge.find, combat.step = saved_find, saved_combat
 movement.set_path, movement.step, movement.stop = saved_set, saved_step, saved_stop

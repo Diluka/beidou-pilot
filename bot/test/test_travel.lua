@@ -935,7 +935,140 @@ assert(real_failure.data.edge_kind=="horizontal_jump"
     and real_failure.data.landing_x==85 and real_failure.data.landing_platform==15,
     "real mover failures must retain structured planner, launch, and landing provenance")
 
+-- Retreats may resume from a unique later leg, but reject routes whose saved
+-- order cannot establish one unambiguous next map.
+local retreat_legs = {
+    {map=1,portal="first",x=10,y=0},
+    {map=2,portal="middle",x=20,y=0},
+    {map=3,portal="last",x=30,y=0},
+}
+local first_retreat = assert(travel.retreat_start(retreat_legs,4,1,4))
+local middle_retreat = assert(travel.retreat_start(retreat_legs,4,2,4))
+assert(first_retreat.retreat==true and first_retreat.index==1 and middle_retreat.index==2,
+    "retreat state must preserve the saved leg order from either the first or a later unique source")
+local rejected, reject_reason = travel.retreat_start(retreat_legs,4,9,4)
+assert(not rejected and reject_reason=="current_map_unavailable")
+rejected, reject_reason = travel.retreat_start({retreat_legs[1],retreat_legs[2],retreat_legs[1]},4,1,4)
+assert(not rejected and reject_reason=="route_ambiguous")
+rejected, reject_reason = travel.retreat_start({{map=4,portal="loop",x=0,y=0}},4,4,4)
+assert(not rejected and reject_reason=="route_self_loop",
+    "a route leg must never depart from its own final goal")
+rejected, reject_reason = travel.retreat_start(retreat_legs,4,1,5)
+assert(not rejected and reject_reason=="goal_mismatch")
+
+-- Strict retreat-route loading keeps the established compact parser, while
+-- rejecting obvious file corruption that its ordinary callers historically tolerate.
+local original_open, route_text = io.open
+io.open = function()
+    return {read=function() return route_text end, close=function() end}
+end
+route_text = '{"from":1,"goal":4,"legs":[{"map":1,"portal":"first","x":10,"y":0}]}'
+local loaded_legs, loaded_goal = travel.load_route("ignored",true)
+assert(loaded_legs and loaded_goal==4 and loaded_legs[1].portal=="first")
+route_text = route_text .. " trailing-corruption"
+assert(not travel.load_route("ignored",true), "strict route loading must reject trailing non-JSON text")
+route_text = '{"from":1,"goal":4,"goal":5,"legs":[{"map":1,"portal":"first","x":10,"y":0}]}'
+assert(not travel.load_route("ignored",true), "strict route loading must reject duplicate envelope keys")
+io.open = original_open
+
+-- A retreat revalidates the live source portal before any directional input.
+-- The static route name alone is never enough to activate a similar, scripted,
+-- malformed, duplicated, displaced, or wrong-target portal.
+terrain.build = function() return graph end
+terrain.platform_at = function() return 1 end
+terrain.plan = function() error("portal validation must run before planning") end
+move.new = function() return {} end
+move.set_path = function() error("portal validation test must not need a path") end
+move.step = function() error("portal validation test must not move") end
+ctx.scene.terrain = {status="available",navigation={},portals={}}
+ctx.tick.time = 40
+world = {ready=true,map_id=2,scene_generation=8,character={x=20,y=0,on_ground=true}}
+local valid_middle = {index=2,name="middle",x=20,y=0,type=1,target_map_id=3,target_name="spawn"}
+local function retreat_attempt(portals, terrain_status)
+    commands = {}
+    ctx.scene.terrain.status = terrain_status or "available"
+    ctx.scene.terrain.portals = portals
+    local retreat = assert(travel.retreat_start(retreat_legs,4,2,4))
+    return retreat, travel.step(retreat,ctx,world)
+end
+local function issued_direction()
+    for _, command in ipairs(commands) do
+        if command=="up" or command=="down" or command=="left" or command=="right" or command=="jump" then
+            return true
+        end
+    end
+    return false
+end
+local retreat_state
+retreat_state,status,reason = retreat_attempt(nil)
+assert(status=="failed" and reason=="retreat_portal_unavailable" and not issued_direction(),
+    "missing live portal observation must fail without directional input")
+retreat_state,status,reason = retreat_attempt({{index=2,name="middle0",x=20,y=0,type=1,target_map_id=3}})
+assert(status=="failed" and reason=="retreat_portal_missing" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({valid_middle,valid_middle})
+assert(status=="failed" and reason=="retreat_portal_ambiguous" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({{index=2,name="middle",x=20,y=0,type=1,target_map_id=4}})
+assert(status=="failed" and reason=="retreat_portal_mismatch" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({{index=2,name="middle",x=21,y=0,type=1,target_map_id=3}})
+assert(status=="failed" and reason=="retreat_portal_mismatch" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({{index=2,name="middle",x=20,y=0,type=1,target_map_id=3,script="warp"}})
+assert(status=="failed" and reason=="retreat_portal_scripted" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({{index=2,name="middle",x=20,y=0,type=1,target_map_id=3,malformed=true}})
+assert(status=="failed" and reason=="retreat_portal_invalid" and not issued_direction())
+retreat_state,status,reason = retreat_attempt({valid_middle})
+assert(status=="running" and reason==nil and retreat_state.portal_wait==40 and commands[#commands]=="up",
+    "one exact ordinary static portal may be activated")
+world.map_id=4
+status,reason=travel.step(retreat_state,ctx,world)
+assert(status=="failed" and reason=="unexpected_map" and retreat_state.index==2,
+    "a wrong map after activation must not advance or complete the retreat")
+world.map_id=2
+retreat_state,status,reason = retreat_attempt({valid_middle})
+world.map_id=3
+status,reason=travel.step(retreat_state,ctx,world)
+assert(status=="failed" and retreat_state.index==2, "the same scene generation cannot confirm a retreat portal")
+world.map_id=2
+retreat_state,status,reason = retreat_attempt({valid_middle})
+world.map_id, world.scene_generation=3,9
+status,reason,event=travel.step(retreat_state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed" and retreat_state.index==3,
+    "only the declared next map advances the saved retreat leg order")
+
+-- A confirmed NPC dialog stops before planning or advancing an existing mover.
+ctx.game.dialog = {dialog_open=true,registered_talk_count=3}
+world.map_id, world.scene_generation = 1, 9
+local dialog_legs = {{map=1,portal="out",x=100,y=0},{map=2,portal="next",x=20,y=0}}
+local dialog_plans, dialog_steps, dialog_events = plans, steps, #captured_events
+for _, dialog_state in ipairs({
+    travel.new(dialog_legs,3),
+    {legs=dialog_legs,goal=3,path=true,mover={last_failure={kind="drop",from=1,to=2}}},
+}) do
+    commands, held.x, held.jump = {}, "right", true
+    status,reason,event = travel.step(dialog_state,ctx,world)
+    assert(status=="failed" and reason=="dialog_open" and event.edge==nil
+        and plans==dialog_plans and steps==dialog_steps and #captured_events==dialog_events
+        and #commands==1 and commands[1]=="stop" and held.x==nil and held.jump==false
+        and dialog_state.blocked==nil,
+        "dialog-open travel must release input without treating UI interruption as a failed edge")
+end
+-- An already issued portal only waits for the result; no more directional input.
+local pending_state = {legs=dialog_legs,goal=3,portal_wait=12,generation=9,index=1,started=0}
+ctx.tick.time, commands, held.y = 12.05, {}, "up"
+status,reason = travel.step(pending_state,ctx,world)
+assert(status=="running" and pending_state.index==1 and pending_state.portal_wait==12
+    and #commands==1 and commands[1]=="stop" and held.y==nil and reason==nil,
+    "dialog immediately releases Up without abandoning portal confirmation")
+world.map_id, world.scene_generation = 2, 10
+status,reason,event = travel.step(pending_state,ctx,world)
+assert(status=="running" and event.kind=="portal/confirmed" and pending_state.index==2,
+    "observed destination takes precedence over an open dialog")
+status,reason = travel.step(pending_state,ctx,world)
+assert(status=="failed" and reason=="dialog_open" and #commands==3,
+    "a confirmed leg must not start the next leg through a dialog")
+ctx.game.dialog = nil
+
 terrain.portal_stands = original_portal_stands
 move.new, move.set_path, move.step = original_new, original_set, original_step
+terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
 io_module.event = original_event
 print("travel tests ok")

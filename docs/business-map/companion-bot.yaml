@@ -9,7 +9,7 @@ nodes:
     name: 伴游机器人应用策略
     summary: 负责角色长期运行时的模式、避险、跟随、狩猎和恢复决策；它是 Lua 应用层，不改变客户端动作与效果确认契约。
     aliases: [伴游机器人, bot 应用层, 长期策略]
-    notes: 狩猎期间按实际接地的平台记录访问窗口；同一平台的短跳或单拍定位抖动不分窗。换平台、切图、死亡、撤退或离开狩猎时记录窗口和原因，不影响狩猎决策。
+    notes: 伴游 Bot 按同一场景中的怪物实例累计相邻有效 HP 样本的正下降。重复序号不计，升血不计，缺样或跳号不补计；结果不归因于自身、队友或他人，不参与战斗决策。狩猎期间按实际接地的平台记录访问窗口；同一平台的短跳或单拍定位抖动不分窗。换平台、切图、死亡、撤退或离开狩猎时记录窗口和原因，不影响狩猎决策。指标窗口要求怪物和掉落列表均完整；缺观察、切图或采样中断不参与击杀和经验速率。列表完整不证明击杀或经验归因，来源未验证时对应计数保持未知。
     anchors:
       - kind: document
         value: docs/COMPANION_BOT.md
@@ -110,6 +110,15 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
+  - id: companion-bot.supply-retreat
+    kind: scenario
+    name: 低补给时撤退或保持保护
+    summary: 从保存路线唯一匹配的路段接续，每图先核验普通门与下一地图；失败时不恢复狩猎或跟随，继续 sustain 并按完整现场选择同图避险，无法核验或明确停止时放键。
+    aliases: [补给撤退, 路线中段, 补给保护]
+    anchors:
+      - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
+      - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
+      - {kind: symbol, file: bot/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
   - id: companion-bot.travel
     kind: scenario
     name: 走普通传送门到目标地图
@@ -120,6 +129,8 @@ nodes:
 relations:
   - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
+  - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
+  - {from: companion-bot.supply-retreat, type: invokes, to: companion-bot.refuge, summary: 路线失败后只复用同图避险，不以避险替代安全地图到达。}
   - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: field-play.effect, summary: 以怪物血量或其他实际变化核对命中，不以动作受理代替。}
@@ -172,12 +183,12 @@ flows:
     scenario: companion-bot.travel
     startsAt: check
     steps:
-      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 复用普通移动规划；已确认落到其他平台时，从该落点重新判断。}
+      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，不规划或归因当前边；已发门仍只读等待明确结果。}
       - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 跳错平台时先放键，再按实际落点有限重算。, concept: companion-bot.travel-jump-recovery}
       - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
       - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入。}
-      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门。}
+      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。}
       - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
       - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
     transitions:

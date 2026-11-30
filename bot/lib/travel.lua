@@ -3,12 +3,31 @@ local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local io_module = require("lib.io")
 local M = {}
+local ENTRANCE_TYPES = {[1]=true, [2]=true, [3]=true, [6]=true, [10]=true}
 
-function M.load_route(path)
+function M.load_route(path, strict)
     local file = io.open(path, "r")
     if not file then return nil end
     local text = file:read("*a")
     file:close()
+    if strict then
+        -- The route generator writes this envelope and these four waypoint fields.
+        -- Reject malformed text before even considering a live portal.
+        local start, goal, entries = text:match('^%s*{%s*"from"%s*:%s*(%d+)%s*,%s*"goal"%s*:%s*(%d+)%s*,%s*"legs"%s*:%s*(%b[])%s*}%s*$')
+        if not entries then return nil end
+        local legs, rest = {}, entries:sub(2, -2)
+        while true do
+            local map, portal, x, y, next_pos = rest:match(
+                '^%s*{%s*"map"%s*:%s*(%d+)%s*,%s*"portal"%s*:%s*"([^"\\%c]+)"%s*,%s*"x"%s*:%s*(-?%d+%.?%d*)%s*,%s*"y"%s*:%s*(-?%d+%.?%d*)%s*}%s*()')
+            if not map or x:sub(-1) == "." or y:sub(-1) == "." then return nil end
+            legs[#legs + 1] = {map = tonumber(map), portal = portal, x = tonumber(x), y = tonumber(y)}
+            if next_pos > #rest then break end
+            if rest:sub(next_pos, next_pos) ~= "," then return nil end
+            rest = rest:sub(next_pos + 1)
+        end
+        if tonumber(start) ~= legs[1].map then return nil end
+        return legs, tonumber(goal)
+    end
     local goal = tonumber(text:match('"goal"%s*:%s*(%d+)'))
     local legs = {}
     for map, portal, x, y in text:gmatch('"map"%s*:%s*(%d+),%s*"portal"%s*:%s*"([^"]*)",%s*"x"%s*:%s*(-?%d+%.?%d*),%s*"y"%s*:%s*(-?%d+%.?%d*)') do
@@ -23,6 +42,40 @@ end
 
 function M.new(legs, goal)
     return {legs = legs, goal = goal, index = 1}
+end
+
+function M.retreat_start(legs, goal, current_map, safe_map)
+    local function map_id(value)
+        return type(value) == "number" and value >= 1 and value % 1 == 0
+    end
+    local function coordinate(value)
+        return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+    end
+    if type(legs) ~= "table" or #legs == 0 or not map_id(goal) or not map_id(current_map)
+        or not map_id(safe_map) then
+        return nil, "route_invalid"
+    end
+    if goal ~= safe_map then return nil, "goal_mismatch" end
+    local seen, current_count, index = {}, 0, nil
+    for i = 1, #legs do
+        local leg = legs[i]
+        if type(leg) ~= "table" or not map_id(leg.map) or type(leg.portal) ~= "string"
+            or not coordinate(leg.x) or not coordinate(leg.y) then
+            return nil, "route_invalid"
+        end
+        seen[leg.map] = (seen[leg.map] or 0) + 1
+        if leg.map == current_map then current_count, index = current_count + 1, i end
+    end
+    for i = 1, #legs do
+        local target = legs[i + 1] and legs[i + 1].map or goal
+        if legs[i].map == target then return nil, "route_self_loop" end
+    end
+    if current_count == 0 then return nil, "current_map_unavailable" end
+    if current_count ~= 1 or seen[goal] then return nil, "route_ambiguous" end
+    for _, count in pairs(seen) do
+        if count ~= 1 then return nil, "route_ambiguous" end
+    end
+    return {legs = legs, goal = goal, index = index, retreat = true}
 end
 
 -- The ordinary activation window also used by lib.target for portal approach.
@@ -99,7 +152,7 @@ function M.step(s, context, world)
     local p = context.game.player
     local function fail(reason)
         p.stop()
-        local edge = s.mover and s.mover.last_failure
+        local edge = reason ~= "dialog_open" and s.mover and s.mover.last_failure or nil
         context.game.log("travel failed: " .. reason .. (edge and string.format(
             " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s rope=%s top=%s bottom=%s target_y=%s target_bounds=(%s,%s) leave_x=%s top_exit=%s actual_platform=%s vx=%s vy=%s",
             tostring(edge.kind), tostring(edge.from), tostring(edge.to), tostring(edge.x),
@@ -161,7 +214,8 @@ function M.step(s, context, world)
     if world.map_id ~= leg.map then
         local next_index = leg.next_index or s.index + 1
         local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
-        if (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
+        local transitioned = not s.retreat or world.scene_generation ~= s.generation
+        if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
@@ -174,11 +228,41 @@ function M.step(s, context, world)
         end
         return fail("unexpected_map")
     end
+    local dialog_open = context.game.dialog and context.game.dialog.dialog_open == true
+    if dialog_open and not s.portal_wait and not s.rope_portal_armed then
+        return fail("dialog_open")
+    end
+    if s.retreat then
+        local expected = s.legs[s.index + 1] and s.legs[s.index + 1].map or s.goal
+        local observed = context.scene and context.scene.terrain
+        if not observed or observed.status ~= "available" or type(observed.portals) ~= "table" then
+            return fail("retreat_portal_unavailable")
+        end
+        local portal, matches = nil, 0
+        for _, candidate in ipairs(observed.portals) do
+            if type(candidate) == "table" and candidate.name == leg.portal then
+                portal, matches = candidate, matches + 1
+            end
+        end
+        if matches == 0 then return fail("retreat_portal_missing") end
+        if matches ~= 1 then return fail("retreat_portal_ambiguous") end
+        if portal.malformed ~= nil or type(portal.index) ~= "number" or type(portal.x) ~= "number"
+            or type(portal.y) ~= "number" or type(portal.type) ~= "number"
+            or type(portal.target_map_id) ~= "number"
+            or portal.script ~= nil and type(portal.script) ~= "string" then
+            return fail("retreat_portal_invalid")
+        end
+        if portal.script ~= nil and portal.script ~= "" then return fail("retreat_portal_scripted") end
+        if not ENTRANCE_TYPES[portal.type] then return fail("retreat_portal_invalid") end
+        if portal.target_map_id ~= expected or portal.x ~= leg.x or portal.y ~= leg.y then
+            return fail("retreat_portal_mismatch")
+        end
+    end
     local function try_other_exit(reason)
         -- Once a transition may have been issued, no different exit may be
         -- tried until the actual destination is known. A grounded observation
         -- is required before invalidating any untriggered exit.
-        if s.portal_wait or s.rope_portal_armed or world.character.on_ground ~= true then return fail(reason) end
+        if s.retreat or s.portal_wait or s.rope_portal_armed or world.character.on_ground ~= true then return fail(reason) end
         s.alternatives = s.alternatives or alternate_exits(s, context.scene.terrain.portals)
         local index = (s.alternate_index or 0) + 1
         local alternate = s.alternatives[index]
@@ -209,7 +293,7 @@ function M.step(s, context, world)
     end
     if s.portal_wait then
         if s.generation and s.generation ~= world.scene_generation then return fail("portal_result_unconfirmed") end
-        if now - s.portal_wait >= 0.2 then p.stop() end
+        if dialog_open or now - s.portal_wait >= 0.2 then p.stop() end
         if now - s.portal_wait >= 3 then
             return fail(s.rope_portal and "rope_portal_timeout" or "portal_timeout")
         end
@@ -218,6 +302,7 @@ function M.step(s, context, world)
     if s.rope_portal_armed then
         if not s.path then return fail("rope_portal_result_unconfirmed") end
         if now - s.started > 120 then return fail("rope_portal_timeout") end
+        if dialog_open then p.stop(); return "running" end
     end
     if now - s.started > 120 then return retry("timeout") end
     if s.generation and s.generation ~= world.scene_generation then

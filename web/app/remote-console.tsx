@@ -129,9 +129,8 @@ export default function RemoteConsole({ environment, name, running, autoConnect 
     <div className="remote-console">
       <div className="remote-toolbar">
         <div className="remote-status">
-          {detached && <h1>{environment}/{name}</h1>}
+          {detached ? <h1>{environment}/{name}</h1> : <h2>远程控制</h2>}
           <strong role="status">{status}</strong>
-          {!detached && <span>{connection === "connected" ? "点击画面后可直接使用键盘和鼠标。" : "同一工作台可以同时从多个窗口连接。"}</span>}
         </div>
         <div className="remote-actions">
           {!detached && <button className="ghost" disabled={!running} onClick={openDetached}>弹出</button>}
@@ -153,12 +152,11 @@ export default function RemoteConsole({ environment, name, running, autoConnect 
         {connection !== "connected" && (
           <div className="remote-placeholder">
             <strong>{running ? "远程画面尚未连接" : "工作台未运行"}</strong>
-            <span>{running ? "连接后将建立实时 RFB 画面，不再轮询 PNG。" : "先启动或重建工作台，再连接远程控制。"}</span>
+            {detached && <span>{running ? "连接后将建立实时 RFB 画面，不再轮询 PNG。" : "先启动或重建工作台，再连接远程控制。"}</span>}
           </div>
         )}
       </div>
       {error && <p className="remote-error">{error}</p>}
-      {!detached && <p className="hint">每个窗口独立发送输入；多个窗口或 CLI/Lua 同时输入时，事件按实际到达顺序作用于客户端。</p>}
     </div>
   );
 }
