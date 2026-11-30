@@ -362,6 +362,7 @@ public:
                     if (rejectReviveDispatch) {
                         input.ReleaseAction();
                         input.result.reason = "revive_dialog_unavailable";
+                        input.result.effect = "rejected";
                     } else {
                         input.TakeDispatch(frame);
                         ++reviveCalls;

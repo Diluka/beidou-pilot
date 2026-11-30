@@ -333,7 +333,6 @@ struct TickRuntime::Impl {
         Clock::duration period{};
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         bool actionFence = false;
-        bool reviveRequested = false;
         bool returnScrollRequested = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
@@ -595,12 +594,14 @@ struct TickRuntime::Impl {
         const bool itemIdRequired = kind == ActionKind::UseItem || kind == ActionKind::ReturnScroll;
         const bool idRequired = skillIdRequired || itemIdRequired;
         if (lua_gettop(lua) != (idRequired ? 1 : 0)) return luaL_error(lua, "invalid player action arguments");
+        auto& runtime = session.runtime;
         if (kind == ActionKind::Revive) {
-            if (session.reviveRequested) return Reply(lua, true, "already_requested");
-            const auto& state = session.runtime.adapter.Observe();
+            const auto& state = runtime.adapter.Observe();
             if (!state.ready || !state.characterKnown || !state.character.known[6])
                 return Reply(lua, false, "character_unavailable");
             if (state.character.values[6] != 0) return Reply(lua, false, "already_alive");
+            if (runtime.inputActive && runtime.input.kind == ActionKind::Revive && runtime.actionOwner == &session)
+                return Reply(lua, true, "already_requested");
             if (state.reviveRequestable == Fact::False) return Reply(lua, false, "revive_not_requestable");
         }
         if (skill && lua_isnil(lua, 1)) {
@@ -618,9 +619,8 @@ struct TickRuntime::Impl {
         }
         if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
             return Reply(lua, true, "already_requested");
-        auto& runtime = session.runtime;
         const bool exclusive = kind == ActionKind::AutoAp || kind == ActionKind::SkillUp || kind == ActionKind::Equip
-                               || kind == ActionKind::ReturnScroll;
+                               || kind == ActionKind::ReturnScroll || kind == ActionKind::Revive;
         if (exclusive
             && ((runtime.actionOwner != nullptr && runtime.actionOwner != &session)
                 || (runtime.draft.actionSet && runtime.draft.actionOwner != nullptr
@@ -1250,7 +1250,6 @@ struct TickRuntime::Impl {
         auto* previousOwner = actionOwner;
         std::string error;
         if (adapter.SetActionIntent(requested, error)) {
-            if (owner != nullptr && requested.kind == ActionKind::Revive) owner->reviveRequested = true;
             if (owner != nullptr && requested.kind == ActionKind::ReturnScroll) owner->returnScrollRequested = true;
             input = requested;
             inputActive = requested.kind != ActionKind::Stop;
@@ -1270,6 +1269,13 @@ struct TickRuntime::Impl {
 
     void Poll() {
         result = adapter.Result();
+        if (inputActive && input.kind == ActionKind::Revive && result.effect == "rejected") {
+            // The native adapter withdrew the intent without invoking the button.
+            if (actionOwner != nullptr) actionOwner->actionFence = !adapter.ActionIntentSettled();
+            input = {};
+            actionOwner = nullptr;
+            inputActive = false;
+        }
         if (adapter.HeldKeysSettled() && held == WantedKeys())
             for (auto& session : sessions) session->directionFence = false;
         if (adapter.ActionIntentSettled())
@@ -1486,6 +1492,9 @@ void TickRuntime::Tick(bool sceneChanged) {
     runtime.sampled = true;
     runtime.lastGeneration = runtime.observed.sceneGeneration;
     runtime.Poll();
+    const bool alive = runtime.observed.ready && runtime.observed.characterKnown && runtime.observed.character.known[6]
+                       && runtime.observed.character.values[6] > 0;
+    if (alive && runtime.inputActive && runtime.input.kind == ActionKind::Revive) runtime.SetInput({}, nullptr);
     const auto now = runtime.now();
     // A scene-transition frame still handles cancellation, deadlines and native
     // completion; only Lua invocation is deferred until the next stable frame.

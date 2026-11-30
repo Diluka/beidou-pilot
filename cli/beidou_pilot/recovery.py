@@ -48,7 +48,8 @@ local function main(context)
         if status.reason == "character_unavailable" or status.reason == "already_alive"
             or status.reason == "revive_not_requestable" or status.reason == "revive_ui_unavailable"
             or status.reason == "revive_dialog_ambiguous" or status.reason == "revive_dialog_unavailable"
-            or status.reason == "revive_layout_changed" then error(status.reason) end
+            or status.reason == "revive_layout_changed" or status.reason == "revive_already_dispatched"
+            or status.effect == "rejected" then error(status.reason or "revive_request_rejected") end
         if status.dispatched or status.reason == "native_input_cleared" then return "done" end
         if status.input_action ~= "revive" then error(status.reason or "revive_not_dispatched") end
         return

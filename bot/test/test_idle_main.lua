@@ -394,5 +394,66 @@ assert(
     "idle refuge search must resume on the tick after terrain reconstruction"
 )
 
+local revive_calls, revive_status = 0, {}
+player.revive = function()
+    revive_calls = revive_calls + 1
+    return true
+end
+player.status = function() return revive_status end
+ctx.game.character.id, ctx.game.character.hp = 7, 0
+ctx.state.bot.mode = "hunt"
+local function death_tick(at, ...)
+    commands = {...}
+    ctx.state.last_poll = nil
+    ctx.tick.time = at
+    ctx.tick.index = ctx.tick.index + 1
+    tick(ctx)
+end
+local function request(id, kind)
+    return {id = id, kind = kind, _ok = true}
+end
+local function receipt(id)
+    for _, command in ipairs(ctx.state.pending_receipts) do
+        if command.id == id then return command end
+    end
+end
+death_tick(22, request("status-on-death", "status"))
+assert(ctx.state.bot.mode == "dead" and revive_calls == 0 and receipt("status-on-death")._ok)
+assert(moves[#moves] == "player_stop", "death must release old inputs")
+death_tick(23, request("hunt-no-dialog", "hunt"))
+assert(revive_calls == 0 and receipt("hunt-no-dialog") == nil)
+death_tick(23.1)
+assert(revive_calls == 1)
+-- A previous action's sticky dispatched flag does not prove a revive click.
+revive_status = {reason = "revive_dialog_unavailable", dispatched = true}
+death_tick(26.1)
+assert(receipt("hunt-no-dialog")._reason == "revive_dialog_unavailable")
+assert(ctx.state.bot.mode == "dead")
+death_tick(27, request("supply-after-death", "supply"))
+death_tick(27.1)
+revive_status = {reason = "revive_request_dispatched", input_action = "revive", dispatched = true}
+death_tick(27.2)
+assert(revive_calls == 2 and receipt("supply-after-death") == nil)
+ctx.game.character.hp = 100
+death_tick(28)
+assert(ctx.state.bot.mode ~= "dead" and receipt("supply-after-death")._ok)
+assert(receipt("hunt-no-dialog")._ok == false, "old failed commands do not resume after revival")
+ctx.game.character.hp = 0
+death_tick(29, request("hunt-cancelled", "hunt"), request("stop-while-dead", "stop"))
+death_tick(29.1)
+assert(revive_calls == 2 and ctx.state.bot.mode == "dead")
+assert(receipt("hunt-cancelled")._reason == "revive_cancelled" and receipt("stop-while-dead")._ok)
+death_tick(30, request("hunt-second-death", "hunt"))
+death_tick(30.1)
+assert(revive_calls == 3, "a new command can request revive during a later death")
+death_tick(30.2, request("concurrent-supply", "supply"))
+assert(receipt("concurrent-supply")._reason == "revive_busy")
+death_tick(40.1)
+assert(revive_calls == 3 and receipt("hunt-second-death")._reason == "revive_not_confirmed",
+    "an observed dispatch must finish with an explicit timeout, not a replay")
+ctx.game.character.hp = 100
+death_tick(41)
+assert(receipt("hunt-second-death")._ok == false and ctx.state.bot.mode ~= "hunt")
+
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

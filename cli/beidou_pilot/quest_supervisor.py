@@ -1522,6 +1522,26 @@ class QuestSupervisor:
                 message = plan.message
             else:
                 with self._workflow_control(request):
+                    observation = self._data(["inspect", "character"])
+                    character = observation.get("character")
+                    hp = character.get("hp") if isinstance(character, dict) else None
+                    if observation.get("native_values_valid") is not True or type(hp) is not int or hp < 0:
+                        raise SupervisorError("角色 HP 无法确认，任务未执行。")
+                    if hp == 0:
+                        self._ensure_lua_released(request, "revive:preflight")
+                        self._write_fence(request, "processing", step="revive:request")
+                        try:
+                            reply = self._call(["revive"], 25)
+                        except SupervisorError as error:
+                            raise SupervisorError("复活结果无法确认，任务未执行。", uncertain=True,
+                                                  retain_lease=True) from error
+                        if reply.get("ok") is not True:
+                            self._ensure_lua_released(request, "revive:failed")
+                            raise SupervisorError("任务未执行：" + _error_text(reply))
+                        outcome = _dictionary(reply.get("data"))
+                        if outcome.get("status") not in {"revived", "already_alive"}:
+                            raise SupervisorError("复活结果无法确认，任务未执行。", uncertain=True,
+                                                  retain_lease=True)
                     message = self._run_quest(request, quest, self._inspect_quest(quest))
         except OSError:
             return "任务状态文件读写失败，结果未知，已停下；请人工核查。"

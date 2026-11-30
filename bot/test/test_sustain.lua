@@ -40,25 +40,10 @@ world.now = 40
 sustain.step(ctx, world)
 assert(#events == no_potion_events + 1, "no_potion event must reappear after interval")
 world.character.hp = 0
-handled, reason, action_owned = sustain.step(ctx, world)
-assert(handled and action_owned and reason == "reviving" and calls[#calls] == "revive")
-world.now = 60
-handled, reason = sustain.step(ctx, world)
-assert(handled and reason == "revive_unknown" and events[#events] == "revive_unknown")
 local count = #calls
-local event_count_before_idle = #events
-sustain.step(ctx, world)
-assert(#calls == count and #events == event_count_before_idle)
-ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
-world.now = 20
-sustain.step(ctx, world)
-world.character.hp, world.character.mp = 100, 100
-sustain.step(ctx, world)
-assert(events[#events] == "revived")
-world.character.hp = 0
-count = #calls
-sustain.step(ctx, world)
-assert(#calls == count, "revive must not be resent after recovery")
+handled, reason, action_owned = sustain.step(ctx, world)
+assert(handled and not action_owned and reason == "character_dead" and #calls == count,
+    "death alone does not revive")
 -- HP and MP retain their hysteresis independently when priority changes.
 ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
 world.inventory = {{item_id = 1, quantity = 1}, {item_id = 2, quantity = 1}}
@@ -79,14 +64,6 @@ ctx.state.sustain.config.hp_item = 2147483648
 world.inventory = {{item_id = 2147483648, quantity = 1}}
 handled, reason = sustain.step(ctx, world)
 assert(not handled and reason == nil)
-ctx.state.sustain = {revive_at = 0, revive_reported = true, config = {hp_item = 1, mp_item = 2}}
-world.character.hp = 100
-local event_count = #events
-sustain.step(ctx, world)
-assert(#events == event_count + 1 and events[#events] == "revived")
-sustain.step(ctx, world)
-assert(#events == event_count + 1)
-
 ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
 world.character.hp, world.character.mp = 50, 100
 world.inventory = {{item_id = 1, quantity = 1}}
@@ -97,21 +74,4 @@ end
 handled, reason, action_owned = sustain.step(ctx, world)
 assert(handled and not action_owned and reason == "use_item_rejected",
     "rejected potion requests must not claim a submitted action")
-ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
-world.character.hp = 0
-local revive_attempts = 0
-ctx.game.player.revive = function()
-    revive_attempts = revive_attempts + 1
-    calls[#calls + 1] = revive_attempts == 1 and "revive_rejected" or "revive"
-    if revive_attempts == 1 then return false, "revive_rejected" end
-    return true
-end
-handled, reason, action_owned = sustain.step(ctx, world)
-assert(handled and not action_owned and reason == "revive_rejected"
-    and ctx.state.sustain.revive_at == nil,
-    "rejected revive requests must not create a pending fence")
-world.now = world.now + 0.2
-handled, reason, action_owned = sustain.step(ctx, world)
-assert(handled and action_owned and reason == "reviving" and revive_attempts == 2,
-    "a later requestable revive must be submitted after a definite rejection")
 print("sustain tests passed")

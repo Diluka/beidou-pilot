@@ -230,6 +230,8 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 `tick/slow` 是状态发布间隔候选：两次成功发布的 `os.time()` 整数秒之差至少 3 时最多每 60 秒记录一次，包含 tick index、delta、动作类别和 `reason=unknown`。它使用系统墙钟且只有秒级精度，可能受调度、钟表调整或发布节流影响，不表示单次 tick 超时，也不区分 CPU 和 IO；Lua tick 上下文不暴露预算值，`budget_ms` 为 null。\n\n`state.json.session_id` 取自只读 `context.tick.script_id`，即当前 Runtime tick 会话 ID。
 
+角色 HP 归零后进入 `dead`、结束之前的动作并放键。`status`、`stop`、`stay` 和只读任务列表仍可用，不触发复活。收到新的狩猎、跟随、前往、补给或可执行任务指令时才尝试普通复活；确认同角色 HP 回正且地图和位置可用后再执行该指令。复活期间，Bot 文件邮箱只保留一条等待中的动作指令；停止、过期、未识别原版确认框或结果未确认时给出失败回执，旧指令不会在人工复活后补跑。可先用远程画面检查原版复活窗口，再发新指令。已调用过确认按钮但结果未确认时，同一运行实例不重发。
+
 ## 宿主运行手册
 
 前置条件：宿主具备 Python 3、`workbenches/workbench`，并已准备对应分区的工作台角色；`dev` 服已就绪。角色只能写成 `live/NAME` 或 `dev/NAME`。仓库根目录执行：
