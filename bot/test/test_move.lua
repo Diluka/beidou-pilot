@@ -1532,6 +1532,16 @@ rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, ri
 world.character.x = 85
 assert(step(mover, ctx, world) == "running" and direction == "right" and action == nil
     and mover.phase == "ground", "a rope reaching the platform is grabbed from the ground")
+-- #609: knocked airborne 21px short of the rope while still over the source platform.
+game.character.physics.velocity = { x = -139, y = -210 }
+status, reason = rope_tick(0.03, 79, 196, false)
+assert(status == "running" and reason == nil and direction == nil and action == nil,
+    "airborne approach over the source must brake and keep the planned rope edge")
+assert(rope_tick(0.06, 95, 192, false) == "running" and direction == nil and action == nil,
+    "approaching the axis in midair before pressing Up is not a ground attachment")
+game.character.physics.velocity = { x = 0, y = 0 }
+assert(rope_tick(0.09, 79, 200, true) == "running" and direction == "right" and action == nil,
+    "after landing on the source, resume the ground approach")
 assert(rope_tick(0.1, 100, 200, true) == "running" and direction == "up" and action == nil,
     "stand on the rope axis and press Up without jumping")
 assert(rope_tick(0.2, 100, 197, false) == "running" and mover.phase == "grab",
@@ -1555,6 +1565,13 @@ assert(rope_tick(0.5, 100, 160, false) == "running" and mover.on_rope == nil)
 assert(rope_tick(0.6, 100, 150, false) == "done" and mover.on_rope == true,
     "100ms ticks attach after three 10px climb steps")
 ctx.tick.delta = nil
+mover = move.new(ground_graph)
+rope_reset({{kind = "rope_grab", from = 1, to = 2, x = 80, destination = 100, rise = -1,
+    rope_index = 1, grab_y = -100}})
+assert(step(mover, ctx, world) == "running" and direction == "up")
+status, reason = rope_tick(0.1, 125, 196, false)
+assert(status == "failed" and reason == "rope_source_mismatch" and direction == nil and action == nil,
+    "leaving the source platform outside the grab range still fails and releases input")
 -- 没有附着就落回平台：按现有约定重试一次，第二次失败明确报 rope_grab_failed。
 mover = move.new(rope_graph)
 rope_reset({{kind = "rope_grab", from = 1, to = 3, x = 95, destination = 100, rise = -10,
