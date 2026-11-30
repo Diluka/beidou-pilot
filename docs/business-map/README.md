@@ -12,7 +12,7 @@
 | 外部资源与静态资料 | 维护者准备客户端输入，消费者查询已知名称、物品和地形 | 外部资源路径、共享 IMG 解析、原件只读、GUI 运行副本与静态资料缺失语义 | [game-resources.yaml](game-resources.yaml) |
 | 游戏事实观察 | 操作者和 AI 读取带来源、身份及时效的本端事实 | 原生领域请求、能力声明、快照及短引用；取样、不可用/不支持、过期与上下文变化 | [game-observation.yaml](game-observation.yaml) |
 | Lua 脚本执行 | 策略作者运行、观察和取消指定实例中的 tick 脚本 | 会话、档位调度与输入所有权；装载、等待、取消、终态及真实放键 | [script-execution.yaml](script-execution.yaml) |
-| 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、单动作槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
+| 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、独立输入槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
 | 世界交互与交易 | 操作者处理当前 NPC 正文和普通商店买卖 | 对话选择、当前窗口上下文、报价与交易结果核对；打开、推进、需决策时停下、买卖及关闭 | [world-interaction.yaml](world-interaction.yaml) |
 | 角色维护 | 操作者维护装备、复活、快捷键与补给，常驻机器人安全升级装备并分配 AP/SP | 装备实例比较、未来保护、安全换装、补给选择、比例交易、配置同步及各项变更的前提与结果确认 | [character-care.yaml](character-care.yaml) |
 | 伴游机器人应用策略 | 长期运行角色在无任务时避免站桩受击，并保持命令可抢占 | Lua 应用层模式、动态避险、击飞恢复和无路线时的有限反击；不改变客户端动作契约 | [companion-bot.yaml](companion-bot.yaml) |
@@ -36,7 +36,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | tick 文件或目录脚本包运行、会话状态查询与取消 | Lua 执行；[bridge.py](../../cli/beidou_pilot/bridge.py)、[cli.py](../../cli/beidou_pilot/cli.py)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 执行与取消流程；相对路径从所选角色的 `/work/scripts` 解析，按 script.id 定位会话 |
 | tick 目录脚本包按 require 装载模块 | Lua 执行；[cli.py](../../cli/beidou_pilot/cli.py)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp)、[LUA_TICK_API.md](../LUA_TICK_API.md) | 包根由 CLI 发布、模块按源路径直读；会话可查实际装载来源，错误归属模块与行号，单文件行为不变 |
 | 取消、期限到达、错误及输入释放 | Lua 执行；[TickRuntime.h](../../shared/lua-runtime/TickRuntime.h)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 所有权和效果边界；会话取消、容器关闭分别拥有生命周期 |
-| 方向与动作意图提交及运动观察 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[shared/scripts/examples](../../shared/scripts/examples/) | 共享 player 与单动作槽；派发、动画与游戏效果分别判断 |
+| 方向与动作意图提交及运动观察 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[shared/scripts/examples](../../shared/scripts/examples/) | 共享 player 与独立输入槽；派发、动画与游戏效果分别判断 |
 | 打开 NPC、推进对话、当前引用操作和窗口焦点 | 世界交互；[dialogs.py](../../cli/beidou_pilot/dialogs.py)、[ui.py](../../cli/beidou_pilot/ui.py) | 当前上下文与对话流程；任务、奖励与文本输入的选择由操作者确认 |
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
 | 人工换装、常驻装备升级、复活与快捷键绑定 | 角色维护；[equipment.lua](../../bot/lib/equipment.lua)、[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | 人工 GUI 操作与常驻窄化原生换装分别确认；未来可用或未知装备默认保护 |

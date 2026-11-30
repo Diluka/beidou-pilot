@@ -175,7 +175,9 @@ ctx.game.character = {x = 1, y = 100, on_ground = true, hp = 50, max_hp = 50, mp
     movement = {max_speed = 100, max_jump_height = 50}}
 ctx.game.world = {ready = true, map_id = 102000000, scene_generation = 1}
 ctx.game.inventory = {items = {}}
-ctx.game.player = {move = function(dir) if dir then inputs[#inputs + 1] = dir end; return true end,
+ctx.game.player = {status = function() return {slots = {item = {}}, held = {}} end,
+    move = function(dir) if dir then inputs[#inputs + 1] = dir end; return true end,
+    jump = function(held) assert(held == false); return true end,
     skill = function(id) assert(id == nil); return true end}
 game = ctx.game
 local main_file = assert(io.open("bot/main.lua"))
@@ -301,7 +303,7 @@ owner.x, owner.y = 275, 160
 local commands = {}
 ctx.game.player.move = function(dir) commands[#commands + 1] = dir or "release_move"; return true end
 ctx.game.player.skill = function(id) assert(id == nil); commands[#commands + 1] = "release_skill"; return true end
-ctx.game.player.jump = function() commands[#commands + 1] = "jump"; return true end
+ctx.game.player.jump = function(held) commands[#commands + 1] = held == false and "release_jump" or "jump"; return true end
 local function rope_case(x, y, physics, walls, platform)
     ctx.game.world.scene_generation = ctx.game.world.scene_generation + 1
     ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
@@ -334,7 +336,7 @@ assert(commands[#commands] == "right" and count_command("jump") == 0,
 at(301.3)
 assert(commands[#commands] == "jump", "jump after preholding the safe direction")
 at(301.61)
-assert(commands[#commands] == "release_skill", "release jump after flight begins")
+assert(commands[#commands] == "release_jump", "release jump after flight begins")
 ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 125, 115, true
 local planned_before_landing = #planned_blocked
 at(301.7)
@@ -398,7 +400,7 @@ rope_case(100, 100, {velocity = {}})
 at(600); at(600.2); at(601.3); at(601.4)
 at(606.1)
 assert(ctx.state.bot.last_error == "follow_ground_timeout" and commands[#commands - 1] == "release_move"
-    and commands[#commands] == "release_skill", "flight timeout must release all inputs")
+    and commands[#commands] == "release_jump", "flight timeout must release all inputs")
 local jumps = count_command("jump")
 at(607)
 assert(count_command("jump") == jumps, "timed out jump must not be repeated")
@@ -406,7 +408,7 @@ rope_case(100, 100, {velocity = {}})
 at(700); at(700.2)
 ctx.game.world.scene_generation = ctx.game.world.scene_generation + 1
 at(700.3)
-assert(count_command("release_move") >= 2 and count_command("release_skill") >= 1,
+assert(count_command("release_move") >= 2 and count_command("release_jump") >= 1,
     "scene change during rope recovery must release inputs")
 
 

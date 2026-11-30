@@ -91,7 +91,18 @@ class BotctlTests(unittest.TestCase):
             worktree = root / "worktree"
             source = worktree / "bot"
             source.mkdir(parents=True)
-            (source / "main.lua").write_text("new")
+            (source / "main.lua").write_text("-- beidou-bot-input-contract: slots-v1\nnew")
+            for entry in (
+                "quest_hunt.lua",
+                "travel.lua",
+                "quest_approach.lua",
+                "movement_probe.lua",
+                "quest_consumable.lua",
+                "safe_spot.lua",
+                "shop_approach.lua",
+                "supply_travel.lua",
+            ):
+                (source / entry).write_text("-- fixture\n")
             (root / "bot").mkdir()
             (root / "bot/main.lua").write_text("wrong source")
             role = root / "private/workbenches/dev/hero"
@@ -99,14 +110,69 @@ class BotctlTests(unittest.TestCase):
             (role / "scripts/bot/main.lua").write_text("old")
             (role / "bot").mkdir()
             (role / "bot/state.json").write_text("state")
-            with patch.object(botctl, "ROOT", root), patch.object(botctl, "WORKTREE", worktree):
+            stopped = Result(returncode=1, stdout=json.dumps({"ok": False, "error": {"code": "client_not_running"}}))
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", worktree),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+            ):
                 self.assertEqual(botctl.main(["install", "dev/hero"]), 0)
-            self.assertEqual((role / "scripts/bot/main.lua").read_text(), "new")
+            self.assertEqual((role / "scripts/bot/main.lua").read_text(), "-- beidou-bot-input-contract: slots-v1\nnew")
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", worktree),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+                patch.object(botctl.shutil, "copy2", side_effect=OSError("copy failed")),
+            ):
+                self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
+            self.assertNotIn("slots-v1", (role / "scripts/bot/main.lua").read_text())
             self.assertEqual((role / "bot/state.json").read_text(), "state")
             self.assertTrue((role / "bot/queue/done").is_dir())
             self.assertTrue((role / "bot/queue/rejected").is_dir())
             for status in ("ready", "pending", "done", "unknown"):
                 self.assertTrue((role / "bot/equipment-sales" / status).is_dir())
+
+    def test_install_failure_invalidates_previously_marked_main(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "worktree/bot"
+            source.mkdir(parents=True)
+            (source / "main.lua").write_text('-- beidou-bot-input-contract: slots-v1\nrequire("lib.missing")\n')
+            target = root / "private/workbenches/dev/hero/scripts/bot"
+            target.mkdir(parents=True)
+            (target / "main.lua").write_text("-- beidou-bot-input-contract: slots-v1\nold")
+            stopped = Result(returncode=1, stdout=json.dumps({"ok": False, "error": {"code": "client_not_running"}}))
+            with (
+                patch.object(botctl, "ROOT", root),
+                patch.object(botctl, "WORKTREE", root / "worktree"),
+                patch.object(botctl.subprocess, "run", return_value=stopped),
+            ):
+                self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
+            self.assertNotIn("slots-v1", (target / "main.lua").read_text())
+
+    def test_install_lock_conflict_never_touches_main(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "private/workbenches/dev/hero/scripts/bot"
+            target.mkdir(parents=True)
+            (target / "main.lua").write_text("original")
+            with (target.parent / ".bot-install.lock").open("a+") as lock:
+                botctl.fcntl.flock(lock, botctl.fcntl.LOCK_EX | botctl.fcntl.LOCK_NB)
+                with patch.object(botctl, "ROOT", root), patch.object(botctl.subprocess, "run") as run:
+                    self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
+                    run.assert_not_called()
+            self.assertEqual((target / "main.lua").read_text(), "original")
+
+    def test_install_rejects_active_or_unknown_client_before_touching_main(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "private/workbenches/dev/hero/scripts/bot"
+            target.mkdir(parents=True)
+            (target / "main.lua").write_text("original")
+            for result in (Result(stdout=response(native_status())), Result(returncode=1, stdout="")):
+                with patch.object(botctl, "ROOT", root), patch.object(botctl.subprocess, "run", return_value=result):
+                    self.assertEqual(botctl.main(["install", "dev/hero"]), 1)
+                self.assertEqual((target / "main.lua").read_text(), "original")
 
     def test_plan_generates_route_and_updates_plan(self):
         with tempfile.TemporaryDirectory() as temp:

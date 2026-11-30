@@ -53,7 +53,7 @@ Observation Terrain(std::uint32_t mapId, int x) {
         {}};
 }
 
-class NativeBoundary final : public TickAdapter {
+class NativeBoundary : public TickAdapter {
 public:
     NativeBoundary() {
         state.instanceId = "tick-contract";
@@ -131,7 +131,9 @@ public:
     bool rejectAutoAp = false;
     bool dialogOpen = false;
 
-    bool SetActionIntent(const Action& requested, std::string& error) override {
+    bool SetActionIntent(ActionSlot slot, const Action& requested, std::string& error) override {
+        if (requested.kind == ActionKind::Stop && slot != currentSlot) return true;
+        currentSlot = slot;
         ++intentCalls;
         if (rejectAutoAp && requested.kind == ActionKind::AutoAp) {
             error = "auto_ap_confirmation_pending";
@@ -141,6 +143,8 @@ public:
                              || desired.itemId != requested.itemId;
         desired = requested;
         if (!changed) return true;
+        result.dispatched = false;
+        slotResults[static_cast<std::size_t>(slot)] = {};
         armed = desired.kind != ActionKind::Stop;
         actionReleaseTicks = 2; // Native acknowledgement, not the animation timer.
         result.controlReleased = false;
@@ -156,11 +160,15 @@ public:
         return true;
     }
 
-    bool ActionIntentSettled() const override { return actionReleaseTicks == 0; }
+    bool ActionIntentSettled() const { return actionReleaseTicks == 0; }
+
+    bool ActionIntentSettled(ActionSlot) const override { return ActionIntentSettled(); }
 
     const Action* ActiveAction() const override { return actionActive ? &active : nullptr; }
 
     ActionResult Result() const override { return result; }
+
+    ActionResult Result(ActionSlot slot) const override { return slotResults[static_cast<std::size_t>(slot)]; }
 
     void Release() override {
         ReleaseAction();
@@ -172,7 +180,9 @@ public:
         }
     }
 
-    void ReleaseAction() override {
+    void ReleaseAction(ActionSlot) override { ReleaseAction(); }
+
+    void ReleaseAction() {
         ++releases;
         events.push_back("release_action");
         desired = {};
@@ -279,6 +289,7 @@ public:
             result.sessionId = active.sessionId;
             result.reason = "native_dispatched";
         }
+        if (result.dispatched) slotResults[static_cast<std::size_t>(currentSlot)] = result;
         if (directionTicks > 0) --directionTicks;
         if (actionReleaseTicks > 0 && --actionReleaseTicks == 0)
             result.controlReleased = desired.kind == ActionKind::Stop;
@@ -303,11 +314,40 @@ public:
     int actionReleaseTicks = 0, directionTicks = 0, releases = 0, intentCalls = 0;
     Action desired, active;
     ActionResult result;
+    ActionSlot currentSlot = ActionSlot::Attack;
+    std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> slotResults{};
     std::vector<Action> requests, delivered;
     std::vector<std::vector<std::string>> changes;
     std::vector<std::string> directions, events, logs;
     std::function<void()> onIntent, onRelease, onLogs;
     std::function<void(const std::string&)> onDomain;
+};
+
+class SlotBoundary final : public NativeBoundary {
+public:
+    bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) override {
+        const auto index = static_cast<std::size_t>(slot);
+        if (slot == ActionSlot::Item && rejectItem && action.kind != ActionKind::Stop) {
+            error = "item_rejected";
+            return false;
+        }
+        intents[index] = action;
+        feedback[index] = {};
+        feedback[index].sessionId = action.sessionId;
+        feedback[index].effect = "unknown";
+        feedback[index].reason = "accepted";
+        return true;
+    }
+
+    bool ActionIntentSettled(ActionSlot) const override { return true; }
+
+    ActionResult Result(ActionSlot slot) const override { return feedback[static_cast<std::size_t>(slot)]; }
+
+    void ReleaseAction(ActionSlot slot) override { intents[static_cast<std::size_t>(slot)] = {}; }
+
+    std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> intents{};
+    std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> feedback{};
+    bool rejectItem = false;
 };
 
 std::string Source(const std::string& body, TickGear gear = TickGear::Native) {
@@ -1064,6 +1104,83 @@ end)lua"));
     }
 }
 
+void IndependentSlots() {
+    SlotBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "slot-owner", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then
+        assert(p.jump()); assert(p.skill(1001004)); assert(p.use_item(2000000)); assert(p.pickup())
+        local s=p.status(); assert(s.input_action==nil)
+        assert(s.slots.jump.input_action=='jump' and s.slots.attack.input_skill_id==1001004)
+        assert(s.slots.item.input_item_id==2000000 and s.slots.pickup.input_action=='pickup')
+      elseif c.tick.index==2 then
+        assert(p.jump(false)); assert(p.use_item(nil))
+      end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.intents[0].skillId == 1001004 && native.intents[1].kind == ActionKind::Jump
+              && native.intents[2].itemId == 2000000 && native.intents[3].kind == ActionKind::Pickup,
+          "independent drafts must all commit");
+    auto status = runtime.CurrentStatus("slot-owner");
+    auto slots = Field(Field(status, "player"), "slots");
+    Check(Field(Field(slots, "attack"), "session_id").Text() == "slot-owner"
+              && Field(Field(slots, "item"), "effect").Text() == "unknown",
+          "external projection must preserve owner and unknown effect");
+    Step(native, runtime);
+    Check(native.intents[0].skillId == 1001004 && native.intents[1].kind == ActionKind::Stop
+              && native.intents[2].kind == ActionKind::Stop && native.intents[3].kind == ActionKind::Pickup,
+          "slot clear must not clear unrelated slots");
+    runtime.Cancel("slot-owner", "cleanup");
+    Check(Field(runtime.CurrentStatus("slot-owner"), "control_released").Boolean(),
+          "slot owner must release all slots");
+
+    SlotBoundary contested;
+    TickRuntime shared(contested);
+    Start(shared, "writer", Source("function main(c) if c.tick.index==1 then c.game.player.use_item(2000000) end end"));
+    Start(shared, "other", Source("function main(c) if c.tick.index==1 then c.game.player.use_item(nil) end end"));
+    Step(contested, shared);
+    Check(contested.intents[2].itemId == 2000000, "foreign same-tick clear lost owner's draft");
+    shared.Cancel("other", "cleanup");
+    Check(contested.intents[2].itemId == 2000000, "foreign cancellation cleared another owner");
+    shared.Cancel("writer", "cleanup");
+    Check(contested.intents[2].kind == ActionKind::Stop, "owner cancellation did not clear item");
+
+    SlotBoundary transaction;
+    TickRuntime exclusive(transaction);
+    Start(exclusive, "busy", Source(R"lua(function main(c)
+      if c.tick.index==1 then
+        assert(c.game.player.attack())
+        local ok, reason=c.game.player.auto_ap()
+        assert(not ok and reason=='input_busy')
+      end
+    end)lua"));
+    Step(transaction, exclusive);
+    Check(transaction.intents[0].kind == ActionKind::Attack && transaction.intents[4].kind == ActionKind::Stop,
+          "transaction must reject a same-frame competing draft without clearing it");
+    exclusive.Cancel("busy", "cleanup");
+
+    SlotBoundary rejecting;
+    rejecting.rejectItem = true;
+    rejecting.feedback[2].dispatched = true;
+    rejecting.feedback[2].effect = "old_effect";
+    rejecting.feedback[2].sessionId = "old-owner";
+    TickRuntime isolated(rejecting);
+    Start(
+        isolated, "isolated",
+        Source(
+            "function main(c) if c.tick.index==1 then c.game.player.attack(); c.game.player.use_item(2000000) end end"));
+    Step(rejecting, isolated);
+    const auto rejected = Field(Field(isolated.CurrentStatus("isolated"), "player"), "slots");
+    Check(rejecting.intents[0].kind == ActionKind::Attack && rejecting.intents[2].kind == ActionKind::Stop
+              && Field(Field(rejected, "item"), "reason").Text() == "item_rejected"
+              && Field(Field(rejected, "item"), "feedback_session_id").Text() == "isolated"
+              && !Field(Field(rejected, "item"), "dispatched").Boolean()
+              && Field(Field(rejected, "item"), "effect").Text() == "unknown",
+          "rejected item must not clear attack or attribute stale success to its owner");
+    isolated.Cancel("isolated", "cleanup");
+}
+
 void SceneListCompleteness() {
     NativeBoundary native;
     TickRuntime runtime(native);
@@ -1110,12 +1227,12 @@ function main(c)
   for key in pairs(public) do assert(key~='input_settled' and key~='control_released') end
   if c.tick.index==1 then
     p.move('left'); p.move('right'); p.move('left'); p.move('right')
-    assert(p.jump()); assert(p.status().input_action=='jump')
+    assert(p.attack()); assert(p.status().input_action=='attack')
     assert(p.skill(1001004))
     local s=p.status(); assert(s.input_action=='skill' and s.input_skill_id==1001004 and s.skill_id==nil)
-    assert(p.use_item(2000000))
-    s=p.status(); assert(s.input_action=='use_item' and s.input_item_id==2000000 and s.input_skill_id==nil)
-    assert(p.pickup()); assert(p.attack())
+    assert(p.skill(1001005))
+    s=p.status(); assert(s.input_action=='skill' and s.input_skill_id==1001005)
+    assert(p.attack())
     s=p.status(); assert(s.input_action=='attack' and s.action==nil and s.busy==false)
     assert(s.pending_action==nil and s.input_item_id==nil)
     c.game.log('draft complete')
@@ -1125,7 +1242,7 @@ function main(c)
     local s=p.status(); assert(s.input_action==nil and s.action=='attack' and s.moving=='right')
   elseif c.tick.index==4 then p.move(nil)
   elseif c.tick.index==5 then
-    p.move('left'); p.pickup(); assert(p.stop()); assert(p.status().input_action==nil)
+    p.move('left'); p.attack(); assert(p.stop()); assert(p.status().input_action==nil)
   elseif c.tick.index==6 then return 'done' end
 end
 )lua"));
@@ -1172,8 +1289,13 @@ void HeldIntents() {
               Source("function main(c) local p=c.game.player; if c.tick.index==1 then "
                      "p.move('right'); assert(p."
                      + std::string(input.command) + ") elseif c.tick.index==3 then assert(p." + input.command
-                     + ") elseif c.tick.index==8 then assert(p.skill(nil)) "
-                       "elseif c.tick.index==9 then assert(p.skill(nil)); return 'done' end end"));
+                     + ") elseif c.tick.index==8 then assert(p."
+                     + std::string(input.kind == ActionKind::Jump      ? "jump(false)"
+                                   : input.kind == ActionKind::Pickup  ? "pickup(false)"
+                                   : input.kind == ActionKind::UseItem ? "use_item(nil)"
+                                                                       : "skill(nil)")
+                     + ") "
+                       "elseif c.tick.index==9 then return 'done' end end"));
         Step(native, runtime);
         Check(native.requests.size() == 1 && native.desired.kind == input.kind
                   && native.desired.skillId == input.skillId && native.desired.itemId == input.itemId,
@@ -1250,22 +1372,22 @@ function main(c)
   local p=c.game.player; local i=c.tick.index
   if i==1 then p.move('right'); assert(p.skill(1001004))
   elseif i==2 then
-    assert(p.use_item(2000000))
+    assert(p.skill(2001004))
     local s=p.status()
-    assert(s.input_action=='use_item' and s.input_item_id==2000000 and s.input_skill_id==nil)
+    assert(s.input_action=='skill' and s.input_skill_id==2001004 and s.input_item_id==nil)
     assert(s.action=='skill' and s.skill_id==1001004 and s.item_id==nil and s.busy==true)
     assert(s.pending_action==nil)
   elseif i==3 then
     assert(c.game.character.action_idle==nil)
-    assert(p.use_item(2000000)); assert(p.skill(nil))
+    assert(p.skill(2001004)); assert(p.skill(nil))
     local s=p.status(); assert(s.input_action==nil and s.input_item_id==nil and s.action=='skill' and s.busy==true)
     assert(s.moving=='right')
-  elseif i==4 then assert(p.jump()); assert(p.pickup())
+  elseif i==4 then assert(p.skill(3001004)); assert(p.attack())
   elseif i==5 then
-    local s=p.status(); assert(s.action=='pickup' and s.input_action=='pickup' and s.skill_id==nil)
+    local s=p.status(); assert(s.action=='attack' and s.input_action=='attack' and s.skill_id==nil)
     assert(s.moving=='right')
   elseif i==6 then
-    assert(p.stop()); local s=p.status(); assert(s.input_action==nil and s.action=='pickup')
+    assert(p.stop()); local s=p.status(); assert(s.input_action==nil and s.action=='attack')
   elseif i==7 then return 'done' end
 end
 )lua"));
@@ -1273,19 +1395,19 @@ end
     Step(native, runtime);
     StatusIs(runtime, "actions", "running");
     Check(native.requests.size() == 2 && native.delivered.size() == 1 && native.ActiveAction()->skillId == 1001004
-              && native.desired.itemId == 2000000,
+              && native.desired.skillId == 2001004,
           "busy A must accept B as held input while keeping A's actual metadata");
     native.state.actionIdle = Fact::Unknown;
     Step(native, runtime);
     Check(native.actionActive && native.desired.kind == ActionKind::Stop,
           "clearing B must not interrupt A or leave deferred B armed");
     Step(native, runtime);
-    Check(native.requests.size() == 3 && native.desired.kind == ActionKind::Pickup
+    Check(native.requests.size() == 3 && native.desired.kind == ActionKind::Attack
               && native.ActiveAction()->skillId == 1001004,
           "the last draft C replaces B without replacing the native A animation");
     native.Complete();
     Step(native, runtime);
-    Check(native.delivered.size() == 2 && native.delivered.back().kind == ActionKind::Pickup
+    Check(native.delivered.size() == 2 && native.delivered.back().kind == ActionKind::Attack
               && native.directions == std::vector<std::string>{"right"} && native.changes.size() == 1,
           "after A finishes only current C may start; withdrawn B must never be replayed");
     Drain(native, runtime, "actions", "completed", "script_returned");
@@ -1297,7 +1419,7 @@ end
     Start(replacing, "replace", Source(R"lua(function main(c)
   local p=c.game.player
   if c.tick.index==1 then assert(p.attack())
-  elseif c.tick.index==2 then assert(p.use_item(2000000))
+  elseif c.tick.index==2 then assert(p.skill(2001004))
   elseif c.tick.index==3 then assert(p.skill(1001004)) end
 end)lua"));
     Step(replaced, replacing);
@@ -1320,7 +1442,7 @@ end)lua"));
   assert(p.attack())
   local ok,r=p.skill(1001004); assert(not ok and r=='unsupported')
   ok,r=p.use_item(2000000); assert(not ok and r=='unsupported')
-  ok,r=p.return_scroll(2030004); assert(not ok and r=='unsupported')
+  ok,r=p.return_scroll(2030004); assert(not ok and (r=='unsupported' or r=='input_busy'))
   assert(p.status().input_action=='attack')
   ok,r=p.skill(nil); assert(ok and r==nil and p.status().input_action==nil)
   return 'done'
@@ -1330,7 +1452,8 @@ end)lua"));
     Check(unsupported.requests.empty(), "unsupported inputs have no native side effects");
     for (const auto& bad :
          {"p.move('LEFT')", "p.move(1)", "p.skill()", "p.skill(nil, 1)", "p.skill(1, nil)", "p.skill(0)", "p.skill(-1)",
-          "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item(nil)",
+          "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item()",
+
           "p.use_item(2147483648)", "p.return_scroll(nil)", "p.return_scroll(2147483648)", "p.jump(1)", "p.revive(1)",
           "p.stop(1)"}) {
         const auto id = "invalid-" + std::to_string(other.Statuses().Elements().size());
@@ -1358,8 +1481,10 @@ function main(c)
   elseif c.tick.index==3 then
     local ok,r=p.revive(); assert(not ok and r=='already_alive')
   elseif c.tick.index==4 then
-    local ok,r=p.revive(); assert(ok and r==nil)
+    local ok,r=p.revive(); assert(not ok and r=='input_busy')
   elseif c.tick.index==5 then
+    local ok,r=p.revive(); assert(ok and r==nil)
+  elseif c.tick.index==6 then
     local ok,r=p.revive(); assert(ok and r=='already_requested')
     return 'done'
   end
@@ -1376,6 +1501,7 @@ end
     Step(native, runtime);
     native.state.character.values[6] = 0;
     native.state.dead = Fact::True;
+    Step(native, runtime);
     Step(native, runtime);
     Step(native, runtime);
     Drain(native, runtime, "revive", "completed");
@@ -1470,7 +1596,7 @@ void AutoApAction() {
     local ok, reason=p.auto_ap(); assert(ok and reason==nil)
     p.stop()
   else
-    local ok, reason=p.auto_ap(); assert(ok and reason==nil)
+    local ok, reason=p.auto_ap(); assert(ok or reason=='input_busy')
   end
 end)lua"));
     Step(native, runtime);
@@ -1484,7 +1610,9 @@ end)lua"));
     Step(native, runtime);
     Check(native.delivered.size() == 1 && native.requests.size() == 1, "same held request must not replay auto ap");
     Step(native, runtime);
-    Check(native.requests.size() == 2, "a cleared resident session may request auto ap again");
+    Check(native.requests.size() == 1, "auto ap must wait for the previous release fence");
+    Step(native, runtime);
+    Check(native.requests.size() == 2, "a released resident session may request auto ap again");
     runtime.Cancel("auto-ap", "explicit_cancel");
     Drain(native, runtime, "auto-ap", "cancelled");
     Check(native.delivered.size() == 1, "cancellation must not replay or retract dispatched auto ap");
@@ -1493,13 +1621,15 @@ end)lua"));
     rejected.rejectAutoAp = true;
     TickRuntime other(rejected);
     Start(other, "rejected", Source(R"lua(function main(c)
-  local ok, reason=c.game.player.auto_ap(); assert(ok and reason==nil)
+  local ok, reason=c.game.player.auto_ap(); assert(ok or reason=='input_busy')
 end)lua"));
     Step(rejected, other);
     Check(rejected.requests.empty(), "rejected auto ap must not be admitted");
     rejected.rejectAutoAp = false;
     Step(rejected, other);
-    Check(rejected.requests.size() == 1, "rejection must allow a later fresh request");
+    Check(rejected.requests.empty(), "rejected action must wait for its release fence");
+    Step(rejected, other);
+    Check(rejected.requests.size() == 1, "rejection must allow a fresh request after release");
     other.Cancel("rejected", "explicit_cancel");
     Drain(rejected, other, "rejected", "cancelled");
 }
@@ -2256,8 +2386,8 @@ void JumpAttackExample(const std::string& path, const std::string& direction) {
               "air attack must preserve uninterrupted movement");
         native.allowStart = false;
         for (int i = 0; i < 3; ++i) Step(native, runtime);
-        Check(native.desired.kind == ActionKind::Attack && native.delivered.size() == 1 && native.result.dispatched
-                  && native.directions == expected,
+        Check(native.desired.kind == ActionKind::Attack && native.delivered.size() == 1
+                  && !native.Result(ActionSlot::Attack).dispatched && native.directions == expected,
               "airborne facts and the previous jump dispatch cannot withdraw an unstarted attack");
         native.allowStart = true;
         Step(native, runtime);
@@ -2468,6 +2598,8 @@ int main(int argc, char** argv) {
         SceneListCompleteness();
     else if (scenario == "draft")
         Draft();
+    else if (scenario == "independent-slots")
+        IndependentSlots();
     else if (scenario == "actions")
         Actions();
     else if (scenario == "revive")

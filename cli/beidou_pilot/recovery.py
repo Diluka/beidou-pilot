@@ -44,14 +44,21 @@ def revive(backend: Backend) -> JsonObject:
     script = """local requested = false
 local function main(context)
     if requested then
-        local status = context.game.player.status()
-        if status.reason == "character_unavailable" or status.reason == "already_alive"
-            or status.reason == "revive_not_requestable" or status.reason == "revive_ui_unavailable"
-            or status.reason == "revive_dialog_ambiguous" or status.reason == "revive_dialog_unavailable"
-            or status.reason == "revive_layout_changed" or status.reason == "revive_already_dispatched"
-            or status.effect == "rejected" then error(status.reason or "revive_request_rejected") end
-        if status.dispatched or status.reason == "native_input_cleared" then return "done" end
-        if status.input_action ~= "revive" then error(status.reason or "revive_not_dispatched") end
+        local status = context.game.player.status().slots.transaction
+        if status.feedback_session_id == context.tick.script_id then
+            local reason = status.reason
+            if reason == "character_unavailable" or reason == "already_alive"
+                or reason == "revive_not_requestable" or reason == "revive_ui_unavailable"
+                or reason == "revive_dialog_ambiguous" or reason == "revive_dialog_unavailable"
+                or reason == "revive_layout_changed" or reason == "revive_already_dispatched"
+                or status.effect == "rejected" then error(reason or "revive_request_rejected") end
+            -- A cleared intent only advances to the read-only recovery check.
+            if status.dispatched or reason == "native_input_cleared" then return "done" end
+            if status.input_action ~= "revive" then error(reason or "revive_not_dispatched") end
+        end
+        if status.session_id ~= context.tick.script_id or status.input_action ~= "revive" then
+            error("revive_not_dispatched")
+        end
         return
     end
     local ok, reason = context.game.player.revive()

@@ -30,13 +30,15 @@ io_module.event = function(_, kind, data)
 end
 
 game = {player = {
+    status = function() return {slots = {item = {}}, held = {}} end,
     move = function(direction) directions[#directions + 1] = direction or "stop"; return true end,
-    skill = function(value)
-        assert(value == nil, "loot cleanup must clear the action slot")
-        cleared_actions = cleared_actions + 1
+    -- The main-loop fixture also exercises combat; this is not pickup release.
+    skill = function(value) assert(value == nil); return true end,
+    pickup = function(value)
+        if value == false then cleared_actions = cleared_actions + 1
+        else pickup_count = pickup_count + 1 end
         return true
     end,
-    pickup = function() pickup_count = pickup_count + 1; return true end,
 }}
 
 local function drop(object_id, x, platform, landed)
@@ -288,7 +290,8 @@ assert(directions[#directions] ~= "stop", "pickup pulses must preserve movement 
 
 local saved_pickup = game.player.pickup
 local attempts = 0
-game.player.pickup = function()
+game.player.pickup = function(value)
+    if value == false then return saved_pickup(false) end
     attempts = attempts + 1
     if attempts == 1 then return false, "cooldown" end
     return true
@@ -341,8 +344,8 @@ ctx, mover = context(62), {status = "done"}
 loot.step(ctx, world, world.drops[1], mover)
 local cleared_before = cleared_actions
 loot.step(ctx, world, {sweep_abort = true, preserve_action = true}, mover)
-assert(cleared_actions == cleared_before and not mover.loot and events[#events].data.reason == "interrupted",
-    "sustain preemption must not clear the newly installed action")
+assert(cleared_actions == cleared_before + 1 and not mover.loot and events[#events].data.reason == "interrupted",
+    "sustain preemption must withdraw pickup without clearing the newly installed action")
 
 -- Capacity uses observed occupied slots, never a guessed stack maximum.
 for _, case in ipairs({{kind = 1, item = 1000001}, {kind = 2, item = 2000000},

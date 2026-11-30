@@ -186,7 +186,7 @@ local function set_jump(state, player, pressed)
     if pressed then
         player.jump()
     else
-        player.skill(nil)
+        player.jump(false)
     end
     state.jump = pressed
 end

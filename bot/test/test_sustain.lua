@@ -6,13 +6,10 @@ local sustain = require("lib.sustain")
 local calls = {}
 local ctx = {state = {sustain = {config = {hp_item = 1, mp_item = 2}}}, game = {player = {
     use_item = function(id)
-        calls[#calls + 1] = id
+        calls[#calls + 1] = id or "clear"
         return true
     end,
-    skill = function()
-        calls[#calls + 1] = "clear"
-        return true
-    end,
+    stop = function() calls[#calls + 1] = "stop" end,
     revive = function()
         calls[#calls + 1] = "revive"
         return true
@@ -29,6 +26,11 @@ assert(not sustain.step(ctx, world) and calls[#calls] == "clear")
 world.character.mp = 20
 handled, reason, action_owned = sustain.step(ctx, world)
 assert(handled and action_owned and reason == "mp_potion" and calls[#calls] == 2)
+world.character.hp = nil
+handled, reason = sustain.step(ctx, world)
+assert(handled and reason == "observation_unavailable" and calls[#calls] == "clear",
+    "lost HP observation must withdraw only the sustained potion intent")
+world.character.hp = 66
 world.inventory = {{item_id = 2}, {item_id = 2, quantity = 0}}
 handled, reason = sustain.step(ctx, world)
 assert(not handled and reason == nil and calls[#calls] == "clear")

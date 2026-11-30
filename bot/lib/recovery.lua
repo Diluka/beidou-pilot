@@ -8,7 +8,8 @@ local waiting_for_window = {
     revive_not_requestable = true,
 }
 
-function M.step(player, world, pending)
+function M.step(context, world, pending)
+    local player = context.game.player
     local character = world.character
     if character and character.id ~= nil and character.id ~= pending.character_id then
         return false, "character_changed"
@@ -19,17 +20,18 @@ function M.step(player, world, pending)
     end
     local now = world.now
     if pending.submitted then
-        local status = player.status()
-        if status.effect ~= "rejected" and (status.reason == "revive_request_dispatched"
-            or (status.input_action == "revive" and status.dispatched)) then
-            pending.dispatched = true
-        elseif not pending.dispatched then
-            if waiting_for_window[status.reason] then
-                pending.reason = status.reason
-                if status.input_action ~= "revive" then pending.submitted = nil end
-            elseif status.effect == "rejected" or status.reason == "revive_dialog_ambiguous"
-                or status.reason == "revive_layout_changed" or status.reason == "revive_already_dispatched" then
-                return false, status.reason or "revive_request_rejected"
+        local status = player.status().slots.transaction
+        if status.feedback_session_id == context.tick.script_id then
+            if status.reason == "revive_request_dispatched"
+                or (status.input_action == "revive" and status.dispatched and status.effect ~= "rejected") then
+                pending.dispatched = true
+            elseif not pending.dispatched and status.effect == "rejected" then
+                if waiting_for_window[status.reason] then
+                    pending.reason = status.reason
+                    pending.submitted = nil
+                else
+                    return false, status.reason or "revive_request_rejected"
+                end
             end
         end
     end

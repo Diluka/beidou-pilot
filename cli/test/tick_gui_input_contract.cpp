@@ -13,8 +13,11 @@
 namespace {
 using BeiDouBridge::NativeKeyInput;
 using BeiDouBridge::NativeKeyUnion;
+using BeiDouBridge::NativeTickAction;
 using BeiDouBridge::NativeTickInput;
-constexpr unsigned Left = 37, Right = 39, Attack = 17;
+using MapleControl::ActionKind;
+using MapleControl::ActionSlot;
+constexpr unsigned Left = 37, Up = 38, Right = 39, Down = 40, Attack = 17, Jump = 18, Pickup = 90;
 constexpr std::uint32_t User = 7;
 
 void Check(bool condition, const char* message) {
@@ -33,7 +36,8 @@ NativeKeyInput::Mask Keys(std::initializer_list<unsigned> keys) {
 struct Boundary {
     NativeKeyInput peer;
     NativeTickInput tick;
-    NativeKeyUnion keys{&peer, &tick.movement, &tick.action};
+    NativeKeyUnion keys{&peer, &tick.movement, &tick[ActionSlot::Attack].action, &tick[ActionSlot::Jump].action,
+                        &tick[ActionSlot::Pickup].action};
     std::uint64_t updates = 0;
     std::vector<std::pair<unsigned, bool>> events;
     std::function<bool(unsigned, bool)> onSend;
@@ -56,16 +60,19 @@ struct Boundary {
 
     void FlushTick() {
         Flush(tick.movement);
-        Flush(tick.action);
         tick.MovementFlushed(User, updates, false);
-        if (tick.DispatchPending() && tick.action.Dispatched()) tick.TakeDispatch(updates);
-        tick.ActionFlushed(User, updates, false);
+        for (const auto slot : {ActionSlot::Attack, ActionSlot::Jump, ActionSlot::Pickup}) {
+            auto& lane = tick[slot];
+            Flush(lane.action);
+            if (lane.DispatchPending() && lane.action.Dispatched()) lane.TakeDispatch(updates);
+            lane.ActionFlushed(User, updates, false);
+        }
     }
 
-    void Update(bool characterStep = true) {
+    void Update(bool characterStep = true, bool dead = false) {
         if (characterStep) ++updates;
         peer.ConfirmRelease(User, updates, false);
-        tick.Observe(User, User, updates, false);
+        tick.Observe(User, User, updates, dead);
     }
 };
 
@@ -93,20 +100,20 @@ void IndependentProducers() {
         native.peer.Request(Keys({Left, Attack}), 60, User, 0);
         native.Flush(native.peer);
         native.Movement({Left});
-        native.tick.action.Request(Keys({Attack}), 60, User, 0);
+        native.tick[ActionSlot::Attack].action.Request(Keys({Attack}), 60, User, 0);
         native.FlushTick();
         Check(native.events.size() == 2, "shared key produced duplicate physical keydown");
         if (releasePeerFirst) {
             native.peer.Release();
             native.Flush(native.peer);
         } else {
-            native.tick.Release(User);
+            native.tick.ReleaseAll(User);
             native.FlushTick();
         }
         Check(native.keys.Held(Left) && native.keys.Held(Attack), "one producer released another producer's key");
         Check(native.events.size() == 2, "logical release emitted physical keyup while another engine held it");
         native.Update(false);
-        Check(releasePeerFirst ? !native.peer.Released() : !native.tick.Released(),
+        Check(releasePeerFirst ? !native.peer.Released() : !native.tick.AllReleased(),
               "logical release skipped native consumption acknowledgement");
         native.Update();
         if (releasePeerFirst)
@@ -114,10 +121,10 @@ void IndependentProducers() {
                   "peer cancellation disturbed tick input");
         else {
             native.Update(); // full tick Release also fences the replacement-safe movement producer
-            Check(native.tick.Released() && native.peer.Held()[Left], "tick cancellation disturbed peer input");
+            Check(native.tick.AllReleased() && native.peer.Held()[Left], "tick cancellation disturbed peer input");
         }
         if (releasePeerFirst) {
-            native.tick.Release(User);
+            native.tick.ReleaseAll(User);
             native.FlushTick();
         } else {
             native.peer.Release();
@@ -173,7 +180,7 @@ void ReentrantUpAndFailure() {
     native.Update();
     Check(native.peer.Released() && native.tick.movement.Held()[Left],
           "failed keyup retry did not converge independently");
-    native.tick.Release(User);
+    native.tick.ReleaseAll(User);
     native.FlushTick();
     Check(native.events.back() == std::make_pair(Left, false), "last reentrant producer lost physical release");
 }
@@ -186,23 +193,24 @@ void TickReleaseFence() {
     native.Update(false);
     Check(!native.tick.HeldKeysSettled(), "render-only frame acknowledged movement");
     native.Update();
-    Check(native.tick.HeldKeysSettled() && native.tick.Released(), "held movement incorrectly occupies action slot");
+    auto& lane = native.tick[ActionSlot::Attack];
+    Check(native.tick.HeldKeysSettled() && lane.Released(), "held movement incorrectly occupies action slot");
     MapleControl::Action attack;
-    attack.kind = MapleControl::ActionKind::Attack;
-    native.tick.SetIntent(attack, User);
-    native.tick.action.Request(Keys({Attack}), 0, User, 0);
+    attack.kind = ActionKind::Attack;
+    lane.SetIntent(attack, User);
+    lane.action.Request(Keys({Attack}), 0, User, 0);
     native.FlushTick();
-    Check(!native.tick.Released(), "active action was reported released");
-    native.tick.Release(User);
+    Check(!lane.Released(), "active action was reported released");
+    native.tick.ReleaseAll(User);
     native.Movement({Right}); // another tick session restores its own intent
     native.FlushTick();
     native.Update(false);
-    Check(!native.tick.Released() && !native.tick.HeldKeysSettled(), "replacement intent bypassed release fence");
+    Check(!lane.Released() && !native.tick.HeldKeysSettled(), "replacement intent bypassed release fence");
     native.Update();
     native.Update();
-    Check(native.tick.Released() && native.tick.HeldKeysSettled() && native.tick.movement.Held()[Right],
+    Check(lane.Released() && native.tick.HeldKeysSettled() && native.tick.movement.Held()[Right],
           "asynchronous Release cleared replacement movement or never acknowledged cleanup");
-    Check(native.tick.Result().effect == "unknown" && native.tick.Result().settled == MapleControl::Fact::Unknown,
+    Check(lane.Result().effect == "unknown" && lane.Result().settled == MapleControl::Fact::Unknown,
           "input release fabricated game effects or animation completion");
 
     native.Movement({});
@@ -222,32 +230,43 @@ void ItemAndSkillSlots() {
     BeiDouBridge::NativeItemUse oldItem;
     BeiDouBridge::NativeSkillUse oldSkill;
     const BeiDouBridge::NativeItemUse::Item item{User, 1, 0x1234, 2, 2000000};
+    auto& medicine = native.tick[ActionSlot::Item];
+    auto& attack = native.tick[ActionSlot::Attack];
+    MapleControl::Action medicineIntent, skillIntent;
+    medicineIntent.kind = ActionKind::UseItem;
+    medicineIntent.itemId = item.itemId;
+    medicine.SetIntent(medicineIntent, User);
     oldItem.Request(item);
-    native.tick.item.Request(item);
+    medicine.item.Request(item);
     BeiDouBridge::NativeSkillUse::Skill skill;
     skill.character = User;
     skill.user = User;
     skill.sceneGeneration = 1;
     skill.skillId = 1001004;
+    skillIntent.kind = ActionKind::Attack;
+    skillIntent.skillId = skill.skillId;
+    attack.SetIntent(skillIntent, User);
     oldSkill.Request(skill);
-    native.tick.skill.Request(skill);
-    native.tick.result.skillRequested = true;
-    native.tick.action.Release(); // a native skill has no ordinary action key
-    Check(!native.tick.ReleasePending(), "pulse keyup falsely suppressed full adapter cancellation");
-    native.tick.Release(User);
+    attack.skill.Request(skill);
+    attack.result.skillRequested = true;
+    attack.action.Release(); // a native skill has no ordinary action key
+    Check(!native.tick.AnyReleasePending(), "pulse keyup falsely suppressed full adapter cancellation");
+    native.tick.ReleaseAll(User);
     Check(oldItem.Pending() && oldSkill.Pending(), "tick release changed coroutine item/skill lifecycle");
-    Check(!native.tick.item.Pending() && !native.tick.skill.Pending(), "tick release retained its native request");
-    native.tick.item.Request(item);
+    Check(!medicine.item.Pending() && !attack.skill.Pending(), "tick release retained its native request");
+    medicine.SetIntent(medicineIntent, User);
+    medicine.item.Request(item);
     oldItem.Cancel();
     oldSkill.Cancel("old_cancelled");
-    Check(native.tick.item.Pending(), "coroutine cancellation changed the tick item slot");
+    Check(medicine.item.Pending(), "coroutine cancellation changed the tick item slot");
     bool invoked = false;
-    native.tick.item.Consume(User, 1, 0x1234, [&](const BeiDouBridge::NativeItemUse::Item& consumed) {
-        Check(consumed.itemId == 2000000 && consumed.slot == 2, "ordinary recovery request lost its real slot");
-        invoked = true;
-        native.tick.item.Request(item);
-    });
-    Check(invoked && native.tick.item.Pending(), "reentrant ordinary recovery entry lost its newer request");
+    medicine.ConsumeItem(
+        native.tick.itemThrottle, User, 1, 0x1234, 1, [&](const BeiDouBridge::NativeItemUse::Item& consumed) {
+            Check(consumed.itemId == 2000000 && consumed.slot == 2, "ordinary recovery request lost its real slot");
+            invoked = true;
+            medicine.item.Request(item);
+        });
+    Check(invoked && medicine.item.Pending(), "reentrant ordinary recovery entry lost its newer request");
 }
 
 const MapleControl::Value& Field(const MapleControl::Value& object, const std::string& name) {
@@ -270,6 +289,8 @@ public:
         state.character.values[6] = 100;
         state.character.known.fill(true);
         state.sceneGeneration = 1;
+        state.mapId = 100030000;
+        state.onGround = MapleControl::Fact::True;
         state.actionIdle = MapleControl::Fact::True;
     }
 
@@ -283,33 +304,59 @@ public:
 
     bool SupportsSkill() const override { return true; }
 
-    bool SetActionIntent(const MapleControl::Action& request, std::string& error) override {
-        if (request.kind == MapleControl::ActionKind::Revive && rejectReviveAdmission) {
+    bool SetActionIntent(ActionSlot slot, const MapleControl::Action& request, std::string& error) override {
+        auto& lane = input[slot];
+        if (request.kind == ActionKind::Stop) {
+            lane.ReleaseAction();
+            return true;
+        }
+        const auto& transaction = input[ActionSlot::Transaction];
+        if (slot == ActionSlot::Transaction) {
+            if (transaction.HasIntent() && transaction.Intent().sessionId == request.sessionId
+                && transaction.SameIntent(transaction.Intent(), request))
+                return true;
+            if (transaction.HasIntent() || input.ContinuousActive()) {
+                error = "transaction_input_busy";
+                return false;
+            }
+        } else if (transaction.HasIntent()) {
+            error = "transaction_input_busy";
+            return false;
+        }
+        if (request.kind == ActionKind::Revive && rejectReviveAdmission) {
             error = "revive_dialog_unavailable";
             return false;
         }
-        if (request.kind == MapleControl::ActionKind::Attack && BeiDouBridge::IsNativeKeyDownSkill(request.skillId)) {
-            input.ReleaseAction();
+        if (request.kind == ActionKind::Attack && BeiDouBridge::IsNativeKeyDownSkill(request.skillId)) {
             error = "unsupported: native_keydown_skill_release";
             return false;
         }
-        if (!input.SetIntent(request, User)) return true;
-        if (request.kind == MapleControl::ActionKind::Revive) return true;
-        const bool key = request.kind == MapleControl::ActionKind::Jump
-                         || request.kind == MapleControl::ActionKind::Pickup
-                         || (request.kind == MapleControl::ActionKind::Attack && request.skillId == 0);
-        input.action.Request(Keys(key ? std::initializer_list<unsigned>{Attack} : std::initializer_list<unsigned>{}), 0,
-                             User, frame);
+        if (request.kind == ActionKind::ReturnScroll) {
+            if (const auto* reason = NativeTickInput::ReturnScrollBlockReason(state, input.movement.Active())) {
+                error = reason;
+                return false;
+            }
+        }
+        if (!lane.SetIntent(request, User)) return true;
+        const auto key = KeyFor(slot);
+        if (key && (slot != ActionSlot::Attack || request.skillId == 0)) {
+            lane.action.Request(Keys({key}), 0, User, frame);
+        }
         return true;
     }
 
-    const MapleControl::Action* ActiveAction() const override { return input.ActiveAction(); }
+    const MapleControl::Action* ActiveAction() const override { return input[ActionSlot::Attack].ActiveAction(); }
 
-    bool ActionIntentSettled() const override { return input.ActionIntentSettled(); }
+    bool ActionIntentSettled(ActionSlot slot) const override { return input[slot].ActionIntentSettled(); }
 
-    bool SetHeldKeys(const std::vector<std::string>& names, std::string&) override {
+    bool SetHeldKeys(const std::vector<std::string>& names, std::string& error) override {
+        if (!names.empty() && input[ActionSlot::Transaction].HasIntent()) {
+            error = "transaction_input_busy";
+            return false;
+        }
         NativeKeyInput::Mask held{};
-        for (const auto& name : names) held[name == "left" ? Left : Right] = true;
+        for (const auto& name : names)
+            held[name == "left" ? Left : name == "right" ? Right : name == "up" ? Up : Down] = true;
         input.movement.Request(held, 0, User, frame);
         input.MovementChanged(User);
         return true;
@@ -317,122 +364,172 @@ public:
 
     bool HeldKeysSettled() const override { return input.HeldKeysSettled(); }
 
-    MapleControl::ActionResult Result() const override { return input.Result(); }
+    MapleControl::ActionResult Result() const override {
+        MapleControl::ActionResult result;
+        result.controlReleased = Released();
+        return result;
+    }
 
-    void Release() override { input.Release(User); }
+    MapleControl::ActionResult Result(ActionSlot slot) const override { return input[slot].Result(); }
 
-    void ReleaseAction() override { input.ReleaseAction(); }
+    void Release() override { input.ReleaseAll(User); }
 
-    bool Released() const override { return input.Released(); }
+    void ReleaseAction(ActionSlot slot) override { input[slot].ReleaseAction(); }
 
-    bool ReleasePending() const override { return input.ReleasePending(); }
+    bool Released() const override { return input.AllReleased(); }
+
+    bool ReleasePending() const override { return input.AnyReleasePending(); }
 
     bool Logs(const std::string&, const std::vector<std::string>&) override { return true; }
 
-    void Advance(MapleControl::TickRuntime& runtime, bool sceneChanged = false) {
+    void Advance(MapleControl::TickRuntime& runtime, bool sceneChanged = false, bool characterStep = true) {
         ++frame;
+        if (characterStep) ++updates;
         ++state.sequence;
         if (sceneChanged) ++state.sceneGeneration;
-        input.Observe(User, User, frame, false);
-        input.ObserveAction(nativeAction);
+        auto& attack = input[ActionSlot::Attack];
+        input.Observe(User, User, updates, state.dead == MapleControl::Fact::True);
+        attack.ObserveAction(nativeAction);
         state.actionIdle = nativeAction.idle;
         runtime.Tick(sceneChanged);
-        const auto beforeKeys = nativeAction;
-        for (auto* source : {&input.movement, &input.action})
-            source->Flush(
-                [&](unsigned key, bool down, std::uint64_t epoch) {
-                    return keys.Deliver(*source, key, down, epoch, [&](unsigned physicalKey, bool physicalDown) {
-                        edges.emplace_back(physicalKey, physicalDown);
-                        if (physicalDown) {
+        FlushKeys(input.movement);
+        input.MovementFlushed(User, updates, false);
+        for (const auto slot : {ActionSlot::Attack, ActionSlot::Jump, ActionSlot::Item, ActionSlot::Pickup}) {
+            auto& lane = input[slot];
+            const auto& intent = lane.Intent();
+            const auto beforeKeys = nativeAction;
+            const bool initial = !lane.Dispatched();
+            if (const auto key = KeyFor(slot)) {
+                FlushKeys(lane.action, &lane);
+                if (lane.HasIntent() && (slot != ActionSlot::Attack || intent.skillId == 0)) {
+                    if (slot == ActionSlot::Attack && initial && lane.Dispatched())
+                        lane.NativeStarted(intent, lane.IntentRevision(), beforeKeys, nativeAction, true);
+                    if (slot != ActionSlot::Jump) {
+                        lane.RepeatDue(frame, repeatSettings, true);
+                        if (lane.DispatchPending() && lane.Dispatched()
+                            && (slot != ActionSlot::Attack || nativeAction.idle == MapleControl::Fact::True)) {
+                            const auto before = nativeAction;
+                            const auto request = lane.TakeDispatch(frame);
+                            edges.emplace_back(key, true);
                             ++keyDowns;
-                            if (source == &input.action && input.Intent().kind == MapleControl::ActionKind::Attack
-                                && input.Intent().skillId == 0 && ordinaryAttackAllowed)
-                                nativeAction = {MapleControl::Fact::False, 17};
+                            if (slot == ActionSlot::Attack) {
+                                if (ordinaryAttackAllowed) nativeAction = {MapleControl::Fact::False, 17};
+                                lane.NativeStarted(request, lane.IntentRevision(), before, nativeAction, true);
+                            }
                         }
-                        return true;
-                    });
-                },
-                [&] { return frame; });
-        input.MovementFlushed(User, frame, false);
-        const auto& intent = input.Intent();
-        input.RepeatDue(frame, repeatSettings);
-        if (input.DispatchPending()) {
-            if (intent.kind == MapleControl::ActionKind::Revive) {
-                if (!input.action.TransitionsPending() && frame >= reviveDispatchFrame) {
-                    if (rejectReviveDispatch) {
-                        input.ReleaseAction();
-                        input.result.reason = "revive_dialog_unavailable";
-                        input.result.effect = "rejected";
-                    } else {
-                        input.TakeDispatch(frame);
-                        ++reviveCalls;
                     }
+                } else if (slot == ActionSlot::Attack && lane.HasIntent()) {
+                    DeliverSkill(lane);
                 }
-            } else if (intent.kind == MapleControl::ActionKind::UseItem
-                       || intent.kind == MapleControl::ActionKind::ReturnScroll) {
-                if (input.ItemDispatchAllowed(frame)) {
-                    const auto request = input.TakeDispatch(frame);
-                    input.item.Request({User, 1, 0x1234, 2, request.itemId});
+            } else if (slot == ActionSlot::Item) {
+                DeliverItem(lane);
+            }
+            lane.ActionFlushed(User, updates, false);
+        }
+        auto& transaction = input[ActionSlot::Transaction];
+        if (transaction.DispatchPending() && input.ContinuousReleased()) {
+            if (transaction.Intent().kind == ActionKind::ReturnScroll) {
+                DeliverItem(transaction);
+            } else if (transaction.Intent().kind == ActionKind::Revive && frame >= reviveDispatchFrame) {
+                transaction.TakeDispatch(frame);
+                if (rejectReviveDispatch) {
+                    transaction.result.reason = "revive_dialog_unavailable";
+                    transaction.result.effect = "rejected";
+                } else {
+                    ++reviveCalls;
                 }
-            } else if (intent.kind == MapleControl::ActionKind::Attack && intent.skillId != 0 && input.action.Released()
-                       && input.HeldKeysSettled()
-                       && (!input.Dispatched() || nativeAction.idle == MapleControl::Fact::True)) {
-                const auto request = input.TakeDispatch(frame);
-                BeiDouBridge::NativeSkillUse::Skill skill;
-                skill.skillId = request.skillId;
-                skill.character = skill.user = User;
-                skill.sceneGeneration = 1;
-                skill.inputEpoch = input.action.Epoch();
-                skill.deadline = 10000;
-                input.skill.Request(skill);
-                input.result.skillRequested = true;
-                input.result.skill = input.skill.Result();
-            } else if (input.action.Dispatched()
-                       && (!input.Dispatched() || intent.kind != MapleControl::ActionKind::Attack
-                           || nativeAction.idle == MapleControl::Fact::True)) {
-                const bool initial = !input.Dispatched();
-                const auto before = initial ? beforeKeys : nativeAction;
-                const auto request = input.TakeDispatch(frame);
-                if (!initial) {
-                    edges.emplace_back(Attack, true);
-                    ++keyDowns;
-                    if (ordinaryAttackAllowed) nativeAction = {MapleControl::Fact::False, 17};
-                }
-                input.NativeStarted(request, input.IntentRevision(), before, nativeAction, true);
             }
         }
-        input.ConsumeItem(User, 1, 0x1234, frame, [&](const BeiDouBridge::NativeItemUse::Item& item) {
-            ++itemCalls;
-            itemEntries.emplace_back(item.itemId, frame);
-        });
-        if (input.skill.Pending()) {
+    }
+
+    unsigned KeyFor(ActionSlot slot) const {
+        if (slot == ActionSlot::Attack) return Attack;
+        if (slot == ActionSlot::Jump) return Jump;
+        return slot == ActionSlot::Pickup ? pickupKey : 0;
+    }
+
+    void FlushKeys(NativeKeyInput& source, NativeTickAction* lane = nullptr) {
+        source.Flush(
+            [&](unsigned key, bool down, std::uint64_t epoch) {
+                if (down && lane && lane->DispatchPending() && !lane->Dispatched()) lane->TakeDispatch(frame);
+                return keys.Deliver(source, key, down, epoch, [&](unsigned physicalKey, bool physicalDown) {
+                    edges.emplace_back(physicalKey, physicalDown);
+                    if (physicalDown) {
+                        ++keyDowns;
+                        if (lane == &input[ActionSlot::Attack] && ordinaryAttackAllowed)
+                            nativeAction = {MapleControl::Fact::False, 17};
+                    }
+                    return true;
+                });
+            },
+            [&] { return updates; });
+    }
+
+    void DeliverItem(NativeTickAction& lane) {
+        const bool allowed = input.itemThrottle.Allowed(frame);
+        lane.RepeatDue(frame, {}, allowed);
+        if (lane.DispatchPending() && allowed) {
+            const auto request = lane.TakeDispatch(frame);
+            lane.item.Reset();
+            if (request.kind == ActionKind::ReturnScroll) {
+                if (const auto* reason = NativeTickInput::ReturnScrollBlockReason(state, input.movement.Active())) {
+                    lane.result.reason = reason;
+                    return;
+                }
+            }
+            lane.item.Request({User, state.sceneGeneration, 0x1234, 2, request.itemId});
+        }
+        lane.ConsumeItem(input.itemThrottle, User, state.sceneGeneration, 0x1234, frame,
+                         [&](const BeiDouBridge::NativeItemUse::Item& item) {
+                             ++itemCalls;
+                             itemEntries.emplace_back(item.itemId, frame);
+                         });
+    }
+
+    void DeliverSkill(NativeTickAction& lane) {
+        lane.RepeatDue(frame, repeatSettings, true);
+        if (lane.DispatchPending() && lane.action.Released() && input.HeldKeysSettled()
+            && (!lane.Dispatched() || nativeAction.idle == MapleControl::Fact::True)) {
+            const auto request = lane.TakeDispatch(frame);
+            BeiDouBridge::NativeSkillUse::Skill skill;
+            skill.skillId = request.skillId;
+            skill.character = skill.user = User;
+            skill.sceneGeneration = state.sceneGeneration;
+            skill.inputEpoch = lane.action.Epoch();
+            skill.deadline = 10000;
+            lane.skill.Request(skill);
+            lane.result.skillRequested = true;
+            lane.result.skill = lane.skill.Result();
+        }
+        if (lane.skill.Pending()) {
             BeiDouBridge::NativeSkillUse::Context context;
             context.character = context.user = User;
-            context.sceneGeneration = 1;
-            context.inputEpoch = input.action.Epoch();
+            context.sceneGeneration = state.sceneGeneration;
+            context.inputEpoch = lane.action.Epoch();
             context.now = frame;
-            const auto request = intent;
+            const auto request = lane.Intent();
             const auto before = nativeAction;
-            input.skill.Consume(context, [&](std::uint32_t id, int& nativeResult, std::string&) {
+            lane.skill.Consume(context, [&](std::uint32_t id, int& nativeResult, std::string&) {
                 ++skillCalls;
                 skillEntries.emplace_back(id, frame);
                 nativeResult = skillAllowed ? 1 : 0;
                 if (nativeResult != 0 && skillStartsAction) nativeAction = {MapleControl::Fact::False, 17};
                 return true;
             });
-            input.result.skill = input.skill.Result();
-            input.result.reason = input.result.skill.reason;
-            input.NativeStarted(request, input.IntentRevision(), before, nativeAction,
-                                input.result.skill.nativeResultKnown && input.result.skill.nativeResult != 0,
-                                input.result.skill.nativeResultKnown);
+            lane.result.skill = lane.skill.Result();
+            lane.result.reason = lane.result.skill.reason;
+            lane.NativeStarted(request, lane.IntentRevision(), before, nativeAction,
+                               lane.result.skill.nativeResultKnown && lane.result.skill.nativeResult != 0,
+                               lane.result.skill.nativeResultKnown);
         }
-        input.ActionFlushed(User, frame, false);
     }
 
     NativeTickInput input;
-    NativeKeyUnion keys{&input.movement, &input.action};
+    NativeKeyUnion keys{&input.movement, &input[ActionSlot::Attack].action, &input[ActionSlot::Jump].action,
+                        &input[ActionSlot::Pickup].action};
     MapleControl::State state;
-    std::uint64_t frame = 0;
+    std::uint64_t frame = 0, updates = 0;
+    unsigned pickupKey = Pickup;
     BeiDouBridge::NativeActionState nativeAction{MapleControl::Fact::True, -1};
     BeiDouBridge::NativeRepeatSettings repeatSettings;
     bool skillAllowed = true, skillStartsAction = false, ordinaryAttackAllowed = false;
@@ -456,7 +553,7 @@ void ActionOwnerCancellation() {
     Check(runtime.Start("mover", "-- @tick.gear 4\nfunction main(c) c.game.player.move('right') end", 1000, error),
           error.c_str());
     native.Advance(runtime);
-    Check(native.input.action.Held()[Attack] && native.input.movement.Held()[Right],
+    Check(native.input[ActionSlot::Attack].action.Held()[Attack] && native.input.movement.Held()[Right],
           "fixtures did not own action and movement");
     const auto edgeCount = native.edges.size();
     runtime.Cancel("attacker", "cancelled");
@@ -471,18 +568,154 @@ void ActionOwnerCancellation() {
     for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
 }
 
+void SharedNativeKeyOwnership() {
+    DeferredNativeAdapter native;
+    native.pickupKey = Jump; // two logical producers sharing one physical binding in this fixture
+    MapleControl::TickRuntime runtime(native);
+    std::string error;
+    Check(runtime.Start("jumper", R"lua(-- @tick.gear 4
+function main(c) if c.tick.index == 1 then assert(c.game.player.jump()) end end
+)lua",
+                        1000, error),
+          error.c_str());
+    Check(runtime.Start("collector", R"lua(-- @tick.gear 4
+function main(c)
+    local p = c.game.player
+    if c.tick.index == 1 then
+        assert(p.move('right')); assert(p.move('up')); assert(p.pickup()); assert(p.attack())
+    elseif c.tick.index == 3 then
+        assert(p.pickup(false)); assert(p.skill(nil)); assert(p.move(nil, 'x'))
+    end
+end
+)lua",
+                        1000, error),
+          error.c_str());
+    native.Advance(runtime);
+    const std::vector<std::pair<unsigned, bool>> initial{{Up, true}, {Right, true}, {Attack, true}, {Jump, true}};
+    Check(native.edges == initial && native.input[ActionSlot::Jump].action.Held()[Jump]
+              && native.input[ActionSlot::Pickup].action.Held()[Jump],
+          "overlapping action owners did not converge to a single physical keydown");
+    runtime.Cancel("jumper", "cancelled");
+    native.Advance(runtime, false, false);
+    Check(native.edges == initial && native.keys.Held(Jump), "old owner's release emitted a shared physical keyup");
+    Check(!Field(runtime.CurrentStatus("jumper"), "control_released").Boolean(),
+          "logical release skipped the character-step fence when another slot still held the key");
+    native.Advance(runtime);
+    Check(Field(runtime.CurrentStatus("jumper"), "control_released").Boolean(),
+          "old owner waited for another slot to release its own shared key");
+    auto expected = initial;
+    expected.insert(expected.end(), {{Right, false}, {Attack, false}, {Jump, false}});
+    Check(native.edges == expected && native.keys.Held(Up) && !native.keys.Held(Jump),
+          "last owner failed to release the shared key once without changing the other axis");
+    runtime.CancelAll("cleanup");
+    native.Advance(runtime);
+    native.Advance(runtime);
+    Check(native.input.AllReleased(), "remaining axis did not release after cancel-all");
+}
+
 void HeldIntentUpdates() {
+    for (bool existingOwner : {false, true}) {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        const auto* source =
+            existingOwner
+                ? "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==2 then c.game.player.move('right') end end"
+                : "-- @tick.gear 4\nfunction main(c) if not c.state.sent then c.game.player.move('right'); c.state.sent=true end end";
+        Check(runtime.Start("new-owner", source, 1000, error), error.c_str());
+        if (existingOwner) {
+            Check(
+                runtime.Start(
+                    "old-owner",
+                    "-- @tick.gear 4\nfunction main(c) c.state.n=(c.state.n or 0)+1; if c.state.n==1 then c.game.player.move('left') elseif c.state.n==2 then c.game.player.move(nil,'x') end end",
+                    1000, error),
+                error.c_str());
+            axes.Advance(runtime);
+        } else {
+            Check(runtime.Start("non-owner", "-- @tick.gear 4\nfunction main(c) c.game.player.move(nil,'x') end", 1000,
+                                error),
+                  error.c_str());
+        }
+        axes.Advance(runtime);
+        Check(axes.input.movement.Held()[Right], "another session's clear lost a same-tick write");
+        runtime.CancelAll("cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+    }
+    {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        Check(runtime.Start("x-owner", R"lua(-- @tick.gear 4
+function main(c)
+    c.state.n=(c.state.n or 0)+1
+    if c.state.n==1 then assert(c.game.player.move('right'))
+    elseif c.state.n==3 then assert(c.game.player.move(nil)) end
+end
+)lua",
+                            1000, error),
+              error.c_str());
+        Check(runtime.Start("y-owner", R"lua(-- @tick.gear 4
+function main(c) if not c.state.sent then assert(c.game.player.move('up')); c.state.sent=true end end
+)lua",
+                            1000, error),
+              error.c_str());
+        axes.Advance(runtime);
+        auto status = runtime.CurrentStatus("x-owner");
+        auto player = Field(status, "player");
+        Check(Field(player, "moving_x").Text() == "right" && Field(player, "moving_y").Text() == "up"
+                  && Field(player, "moving").Type() == MapleControl::Value::Kind::Null,
+              "two axes must be held without inventing one direction");
+        Check(axes.input.movement.Held()[Right] && axes.input.movement.Held()[Up], "both native keys must be held");
+        axes.Advance(runtime);
+        axes.Advance(runtime);
+        status = runtime.CurrentStatus("y-owner");
+        player = Field(status, "player");
+        Check(Field(player, "moving_x").Type() == MapleControl::Value::Kind::Null
+                  && Field(player, "moving_y").Text() == "up" && Field(player, "moving").Text() == "up",
+              "clearing own axes must not clear another session's axis");
+        runtime.Cancel("y-owner", "cleanup");
+        runtime.Cancel("x-owner", "cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Right] && !axes.input.movement.Held()[Up]
+                  && Field(runtime.CurrentStatus("y-owner"), "control_released").Boolean(),
+              "axis cancellation must release keys and acknowledge owner");
+    }
+    {
+        DeferredNativeAdapter axes;
+        MapleControl::TickRuntime runtime(axes);
+        std::string error;
+        Check(runtime.Start("axis-clear", R"lua(-- @tick.gear 4
+function main(c)
+    c.state.n=(c.state.n or 0)+1
+    if c.state.n==1 then c.game.player.move('left'); c.game.player.move('down')
+    elseif c.state.n==2 then c.game.player.move(nil, 'x')
+    elseif c.state.n==3 then c.game.player.stop() end
+end
+)lua",
+                            1000, error),
+              error.c_str());
+        axes.Advance(runtime);
+        Check(axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down], "same tick must commit both axes");
+        axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Left] && axes.input.movement.Held()[Down],
+              "axis clear changed the other axis");
+        axes.Advance(runtime);
+        Check(!axes.input.movement.Held()[Down], "stop did not clear both axes");
+        runtime.CancelAll("cleanup");
+        for (unsigned i = 0; i < 5; ++i) axes.Advance(runtime);
+    }
     DeferredNativeAdapter native;
     MapleControl::TickRuntime runtime(native);
     std::string error;
     Check(runtime.Start("held", "-- @tick.gear 4\nfunction main(c) c.game.player.skill(1001004) end", 1000, error),
           error.c_str());
     for (unsigned frame = 0; frame < 10; ++frame) native.Advance(runtime);
-    Check(native.skillCalls == 1 && native.input.HasIntent() && native.input.ActionIntentSettled(),
+    const auto& attack = native.input[ActionSlot::Attack];
+    Check(native.skillCalls == 1 && attack.HasIntent() && attack.ActionIntentSettled(),
           "same held skill was replayed or failed to settle after native consumption");
     runtime.CancelAll("cleanup");
     for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
-    Check(!native.input.HasIntent() && native.input.Released() && native.skillCalls == 1,
+    Check(!attack.HasIntent() && native.input.AllReleased() && native.skillCalls == 1,
           "cancel retained a historical held skill");
 
     DeferredNativeAdapter replaced;
@@ -498,7 +731,7 @@ end
                                    1000, error),
           error.c_str());
     for (unsigned frame = 0; frame < 10; ++frame) replaced.Advance(replacementRuntime);
-    Check(replaced.skillCalls == 0 && replaced.keyDowns == 1 && !replaced.input.HasIntent(),
+    Check(replaced.skillCalls == 0 && replaced.keyDowns == 1 && !replaced.input[ActionSlot::Attack].HasIntent(),
           "withdrawn B was replayed after the old ordinary action key release");
     Check(replaced.edges == std::vector<std::pair<unsigned, bool>>{{Attack, true}, {Attack, false}},
           "replacement/clear manufactured stale action down edges");
@@ -509,35 +742,40 @@ end
 void ReviveIntent() {
     Boundary native;
     auto& input = native.tick;
-    MapleControl::Action attack;
-    attack.kind = MapleControl::ActionKind::Attack;
-    input.SetIntent(attack, User);
-    input.action.Request(Keys({Attack}), 0, User, 0);
-    native.Flush(input.action);
-    Check(input.action.Held()[Attack], "preexisting action key was not held for the revive transition");
+    auto& attack = input[ActionSlot::Attack];
+    auto& transaction = input[ActionSlot::Transaction];
+    MapleControl::Action held;
+    held.kind = ActionKind::Attack;
+    attack.SetIntent(held, User);
+    attack.action.Request(Keys({Attack}), 0, User, 0);
+    native.FlushTick();
+    Check(attack.action.Held()[Attack], "preexisting action key was not held for the revive transition");
 
+    attack.ReleaseAction();
     MapleControl::Action request;
-    request.kind = MapleControl::ActionKind::Revive;
-    Check(input.SetIntent(request, User) && input.DispatchPending() && !input.ActionIntentSettled()
-              && input.action.TransitionsPending(),
-          "revive intent must remain pending until its one native request and prior keyup are handled");
-    native.Flush(input.action);
-    native.Update(false);
-    Check(input.action.Released() && !input.action.TransitionsPending(),
+    request.kind = ActionKind::Revive;
+    Check(transaction.SetIntent(request, User) && transaction.DispatchPending() && !transaction.ActionIntentSettled(),
+          "revive intent must remain pending until its one native request");
+    native.Update(false, true);
+    Check(!input.ContinuousReleased() && attack.action.TransitionsPending(),
+          "a dead character cannot skip physical keyup before revive");
+    native.FlushTick();
+    native.Update(false, true);
+    Check(input.ContinuousReleased() && native.events.back() == std::make_pair(Attack, false),
           "revive waits for physical keyup but not a dead character update");
-    const auto dispatched = input.TakeDispatch(100);
-    Check(dispatched.kind == MapleControl::ActionKind::Revive && input.Result().dispatched
-              && input.Result().effect == "unknown" && input.ActionIntentSettled(),
+    const auto dispatched = transaction.TakeDispatch(100);
+    Check(dispatched.kind == ActionKind::Revive && transaction.Result().dispatched
+              && transaction.Result().effect == "unknown" && transaction.ActionIntentSettled(),
           "revive dispatch settles on native submission without waiting for a character animation");
-    input.RepeatDue(10000, {true, 1, 1});
-    Check(!input.DispatchPending() && !input.SetIntent(request, User) && !input.DispatchPending(),
+    transaction.RepeatDue(10000, {true, 1, 1}, true);
+    Check(!transaction.DispatchPending() && !transaction.SetIntent(request, User) && !transaction.DispatchPending(),
           "repeated revive intent does not rearm the one-shot request");
-    input.ReleaseAction();
-    Check(input.ActionIntentSettled(),
+    transaction.ReleaseAction();
+    Check(transaction.ActionIntentSettled(),
           "clearing an already-dispatched revive request does not wait on character updates");
     native.FlushTick();
-    native.Update(false);
-    Check(input.Released(), "one-shot release requires only native empty-key cleanup, not a character update");
+    native.Update(false, true);
+    Check(input.AllReleased(), "one-shot release requires only native empty-key cleanup, not a character update");
 }
 
 void ReviveRuntimeLifecycle() {
@@ -546,13 +784,20 @@ void ReviveRuntimeLifecycle() {
 local requested = false
 local function main(context)
     if requested then
-        local status = context.game.player.status()
-        if status.reason == "character_unavailable" or status.reason == "already_alive"
-            or status.reason == "revive_not_requestable" or status.reason == "revive_ui_unavailable"
-            or status.reason == "revive_dialog_ambiguous" or status.reason == "revive_dialog_unavailable"
-            or status.reason == "revive_layout_changed" then error(status.reason) end
-        if status.dispatched or status.reason == "native_input_cleared" then return "done" end
-        if status.input_action ~= "revive" then error(status.reason or "revive_not_dispatched") end
+        local status = context.game.player.status().slots.transaction
+        if status.feedback_session_id == context.tick.script_id then
+            local reason = status.reason
+            if reason == "character_unavailable" or reason == "already_alive"
+                or reason == "revive_not_requestable" or reason == "revive_ui_unavailable"
+                or reason == "revive_dialog_ambiguous" or reason == "revive_dialog_unavailable"
+                or reason == "revive_layout_changed" then error(reason) end
+            -- A cleared intent only advances to the read-only recovery check.
+            if status.dispatched or reason == "native_input_cleared" then return "done" end
+            if status.input_action ~= "revive" then error(reason or "revive_not_dispatched") end
+        end
+        if status.session_id ~= context.tick.script_id or status.input_action ~= "revive" then
+            error("revive_not_dispatched")
+        end
         return
     end
     local ok, reason = context.game.player.revive()
@@ -561,40 +806,57 @@ local function main(context)
 end
 return {main=main,context={}}
 )lua";
-    for (int scenario = 0; scenario < 4; ++scenario) {
+    enum class Scenario { Delayed, AdmissionRejected, DeliveryRejected, SceneChanged };
+    for (const auto scenario :
+         {Scenario::Delayed, Scenario::AdmissionRejected, Scenario::DeliveryRejected, Scenario::SceneChanged}) {
         DeferredNativeAdapter native;
         native.state.character.values[6] = 0;
         native.state.dead = MapleControl::Fact::True;
-        // Model a native release that remains pending through two delivery opportunities.
-        native.reviveDispatchFrame = scenario == 0 ? 3 : 0;
-        native.rejectReviveAdmission = scenario == 1;
-        native.rejectReviveDispatch = scenario >= 2;
+        // Withhold delivery through two opportunities unless testing native rejection.
+        native.reviveDispatchFrame = scenario == Scenario::Delayed || scenario == Scenario::SceneChanged ? 3 : 0;
+        native.rejectReviveAdmission = scenario == Scenario::AdmissionRejected;
+        native.rejectReviveDispatch = scenario == Scenario::DeliveryRejected;
         MapleControl::TickRuntime runtime(native);
         std::string error;
         Check(runtime.Start("revive-runtime", script, 1000, error), error.c_str());
-        native.Advance(runtime);
+        native.Advance(runtime, false, false);
         Check(native.reviveCalls == 0, "revive dispatched while delayed or rejected");
-        native.Advance(runtime, scenario == 3);
-        if (scenario == 3) {
-            Check(Field(runtime.CurrentStatus("revive-runtime"), "status").Text() == "running",
-                  "scene transition must defer Lua observation");
-            native.Advance(runtime);
+        if (scenario == Scenario::AdmissionRejected) {
+            const auto status = runtime.CurrentStatus("revive-runtime");
+            const auto& slot = Field(Field(Field(status, "player"), "slots"), "transaction");
+            Check(Field(slot, "effect").Text() == "rejected" && !Field(slot, "dispatched").Boolean()
+                      && Field(slot, "feedback_session_id").Text() == "revive-runtime",
+                  "admission rejection must identify the owner and prove no dispatch");
         }
-        if (scenario == 0) {
+        native.Advance(runtime, scenario == Scenario::SceneChanged, false);
+        if (scenario == Scenario::SceneChanged) {
+            const auto status = runtime.CurrentStatus("revive-runtime");
+            const auto& slot = Field(Field(Field(status, "player"), "slots"), "transaction");
+            Check(Field(status, "status").Text() == "running", "scene transition must defer Lua observation");
+            Check(Field(slot, "reason").Text() == "native_input_cleared"
+                      && Field(slot, "feedback_session_id").Text() == "revive-runtime"
+                      && !Field(slot, "dispatched").Boolean(),
+                  "scene clear must identify the pending revive owner without claiming native dispatch");
+            native.Advance(runtime, false, false);
+            Check(Field(runtime.CurrentStatus("revive-runtime"), "status").Text() == "completed",
+                  "revive did not leave its wait loop after observing the owned scene clear");
+            native.Advance(runtime, false, false);
+            Check(native.reviveCalls == 0, "revive replayed an old scene's pending input");
+        } else if (scenario == Scenario::Delayed) {
             Check(Field(runtime.CurrentStatus("revive-runtime"), "status").Text() == "running",
                   "revive must wait across ticks for native dispatch");
-            native.Advance(runtime);
+            native.Advance(runtime, false, false);
             Check(native.reviveCalls == 1, "delayed revive did not dispatch");
-            native.Advance(runtime);
+            native.Advance(runtime, false, false);
             Check(Field(runtime.CurrentStatus("revive-runtime"), "status").Text() == "completed",
                   "revive did not complete after observing dispatch");
-            native.Advance(runtime);
+            native.Advance(runtime, false, false);
             Check(native.reviveCalls == 1, "completed revive dispatched again");
         } else {
             const auto status = runtime.CurrentStatus("revive-runtime");
             Check(Field(status, "status").Text() == "cancelled", "native rejection must fail the script");
             Check(Field(status, "error").Text().find("revive_dialog_unavailable") != std::string::npos,
-                  "native rejection reason was not visible to Lua");
+                  "native rejection reason was not visible to its owning Lua session");
             Check(native.reviveCalls == 0, "rejected revive must not dispatch");
         }
     }
@@ -691,7 +953,7 @@ void RejectedAttackRecovery() {
     for (unsigned frame = 0; frame < 10; ++frame) cleared.Advance(clearedRuntime);
     cleared.skillAllowed = true;
     for (unsigned frame = 0; frame < 600; ++frame) cleared.Advance(clearedRuntime);
-    Check(cleared.skillCalls == 1 && !cleared.input.HasIntent(),
+    Check(cleared.skillCalls == 1 && !cleared.input[ActionSlot::Attack].HasIntent(),
           "withdrawn B retried after its native condition recovered");
     clearedRuntime.CancelAll("cleanup");
     for (unsigned frame = 0; frame < 5; ++frame) cleared.Advance(clearedRuntime);
@@ -707,25 +969,135 @@ function main(c)
     local step = c.state.step
     if step == 1 or step == 103 or step == 105 then c.game.player.use_item(2000000)
     elseif step == 2 or step == 5 or step == 202 then c.game.player.use_item(2000001)
-    elseif step == 3 or step == 102 then c.game.player.skill(nil)
+    elseif step == 3 or step == 102 then c.game.player.use_item(nil)
     elseif step == 4 or step == 104 then c.game.player.attack() end
 end
 )lua",
                         1000, error),
           error.c_str());
-    for (unsigned frame = 0; frame < 202; ++frame) native.Advance(runtime);
+    for (unsigned frame = 0; frame < 102; ++frame) native.Advance(runtime);
+    Check(native.keys.Held(Attack) && !native.input[ActionSlot::Item].HasIntent(),
+          "clearing the medicine slot changed an independently held attack");
+    while (native.frame < 202) native.Advance(runtime);
     Check(native.itemEntries
               == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}, {2000001, 101}, {2000000, 201}},
           "Lua potion replacement/clear/ordinary action churn reset the actual native-use guard");
-    Check(native.input.Intent().itemId == 2000001 && native.input.DispatchPending(),
+    const auto& medicine = native.input[ActionSlot::Item];
+    Check(medicine.Intent().itemId == 2000001 && medicine.DispatchPending(),
           "protected replacement potion was not retained as the current replaceable input");
     runtime.Cancel("potions", "cancel_during_potion_protection");
     for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
-    Check(!runtime.Running() && native.input.Released() && native.itemCalls == 3
+    Check(!runtime.Running() && native.input.AllReleased() && native.itemCalls == 3
               && Field(runtime.CurrentStatus("potions"), "control_released").Boolean(),
           "potion protection delayed cancellation/release or replayed cancelled medicine");
     for (unsigned frame = 0; frame < 110; ++frame) native.Advance(runtime);
     Check(native.itemCalls == 3, "cancelled potion was delivered after protection elapsed");
+}
+
+void PotionOwnerHandoff() {
+    DeferredNativeAdapter native;
+    MapleControl::TickRuntime runtime(native);
+    std::string error;
+    Check(runtime.Start("first-dose", R"lua(-- @tick.gear 4
+function main(c) if c.tick.index == 1 then assert(c.game.player.use_item(2000000)) end end
+)lua",
+                        1000, error),
+          error.c_str());
+    native.Advance(runtime);
+    Check(runtime.Start("next-dose", R"lua(-- @tick.gear 4
+function main(c)
+    local p = c.game.player
+    if c.tick.index == 1 then
+        assert(p.use_item(2000000)); assert(p.attack()); assert(p.jump()); assert(p.pickup()); assert(p.move('left'))
+    elseif c.tick.index == 2 then
+        assert(p.skill(nil)); assert(p.jump(false)); assert(p.pickup(false))
+    elseif c.tick.index == 3 then
+        assert(p.skill(1001004))
+    end
+end
+)lua",
+                        1000, error),
+          error.c_str());
+    native.Advance(runtime);
+    const auto& item = native.input[ActionSlot::Item];
+    Check(native.keys.Held(Left) && native.keys.Held(Jump) && native.keys.Held(Pickup) && native.keys.Held(Attack),
+          "medicine prevented the other continuous inputs from dispatching");
+    Check(item.Intent().sessionId == "next-dose" && item.Result().sessionId == "first-dose" && item.Result().dispatched,
+          "same-value handoff claimed an old native receipt for the new medicine owner");
+    runtime.Cancel("first-dose", "cancelled");
+    native.Advance(runtime);
+    const auto status = runtime.CurrentStatus("next-dose");
+    const auto& projected = Field(Field(Field(status, "player"), "slots"), "item");
+    Check(Field(projected, "session_id").Text() == "next-dose"
+              && Field(projected, "feedback_session_id").Text() == "first-dose",
+          "the published desired and dispatched owners of a held dose were conflated");
+    Check(native.keys.Held(Left) && !native.keys.Held(Attack) && !native.keys.Held(Jump) && !native.keys.Held(Pickup),
+          "targeted continuous clears failed or interrupted movement during a protected dose");
+    while (native.frame < 100) native.Advance(runtime);
+    Check(native.skillCalls == 1 && native.skillEntries.front().first == 1001004,
+          "the shared medicine guard blocked or replayed an independent native skill request");
+    Check(native.itemEntries == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}}
+              && item.Result().sessionId == "first-dose",
+          "new medicine owner or unrelated slots reset the 100 ms native guard");
+    native.Advance(runtime);
+    Check(native.itemEntries == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}, {2000000, 101}}
+              && item.Result().sessionId == "next-dose" && item.Result().effect == "unknown" && native.keys.Held(Left),
+          "native medicine did not return feedback to its real owner at exactly 100 ms");
+    runtime.CancelAll("cleanup");
+    native.Advance(runtime);
+    native.Advance(runtime);
+    Check(native.input.AllReleased(), "medicine and direction were not released after cancellation");
+}
+
+void ReturnScrollReleaseGate() {
+    for (const unsigned renderFrames : {1u, 125u}) {
+        DeferredNativeAdapter native;
+        MapleControl::TickRuntime runtime(native);
+        std::string error;
+        MapleControl::Action medicine, jump, pickup, scroll;
+        medicine.kind = ActionKind::UseItem;
+        medicine.itemId = 2000000;
+        jump.kind = ActionKind::Jump;
+        pickup.kind = ActionKind::Pickup;
+        scroll.kind = ActionKind::ReturnScroll;
+        scroll.itemId = 2030004;
+        Check(native.SetActionIntent(ActionSlot::Item, medicine, error)
+                  && native.SetActionIntent(ActionSlot::Jump, jump, error)
+                  && native.SetActionIntent(ActionSlot::Pickup, pickup, error)
+                  && native.SetHeldKeys({"right", "up"}, error),
+              error.c_str());
+        native.Advance(runtime);
+        Check(native.itemCalls == 1 && native.keys.Held(Jump) && native.keys.Held(Pickup) && native.keys.Held(Right)
+                  && native.keys.Held(Up),
+              "return scroll gate fixture did not dispatch the dose and hold the continuous keys");
+        Check(!native.SetActionIntent(ActionSlot::Transaction, scroll, error) && error == "transaction_input_busy",
+              "a one-shot return scroll was admitted over live continuous input");
+        native.ReleaseAction(ActionSlot::Jump);
+        native.ReleaseAction(ActionSlot::Pickup);
+        Check(native.SetHeldKeys({}, error), error.c_str());
+        Check(!native.SetActionIntent(ActionSlot::Transaction, scroll, error)
+                  && native.input[ActionSlot::Item].HasIntent(),
+              "return scroll admitted over a held medicine or cleared its foreign slot");
+        native.ReleaseAction(ActionSlot::Item);
+        // Enter at the bridge boundary rather than through Lua, which also fences
+        // transaction admission. The adapter can accept a logically empty target
+        // before the physical key-ups and character consumption are acknowledged.
+        Check(native.SetActionIntent(ActionSlot::Transaction, scroll, error), error.c_str());
+        auto& transaction = native.input[ActionSlot::Transaction];
+        for (unsigned i = 0; i < renderFrames; ++i) native.Advance(runtime, false, false);
+        Check(transaction.DispatchPending() && !transaction.Result().dispatched && native.itemCalls == 1
+                  && !native.keys.Held(Jump) && !native.keys.Held(Pickup) && !native.keys.Held(Right)
+                  && !native.keys.Held(Up) && !native.input.ContinuousReleased(),
+              "return scroll bypassed the physical release consumption fence");
+        std::uint64_t expected = renderFrames == 1 ? 101 : 127;
+        while (native.frame + 1 < expected) native.Advance(runtime);
+        Check(native.itemCalls == 1, "return scroll bypassed the 100 ms guard shared with ordinary medicine");
+        native.Advance(runtime);
+        Check(native.itemEntries
+                      == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2000000, 1}, {2030004, expected}}
+                  && transaction.Result().dispatched && transaction.Result().effect == "unknown",
+              "return scroll did not dispatch exactly once after both native gates opened");
+    }
 }
 
 void ReturnScrollOnce() {
@@ -749,7 +1121,7 @@ end
     Check(native.itemCalls == beforeScene, "scene change replayed the return scroll request");
     runtime.Cancel("return-scroll", "cleanup");
     for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
-    Check(native.input.Released() && native.itemCalls == 1,
+    Check(native.input.AllReleased() && native.itemCalls == 1,
           "return scroll cancellation did not release control without replay");
 }
 
@@ -775,7 +1147,8 @@ void DeferredFinish(bool overrun) {
             const auto expected = 0u;
             Check(native.itemCalls + native.skillCalls + native.keyDowns == expected,
                   "terminal held intent was replayed after its owner had already stopped");
-            Check(native.input.Result().effect == "unknown", "deferred dispatch fabricated a game effect");
+            for (const auto slot : {ActionSlot::Attack, ActionSlot::Jump, ActionSlot::Item, ActionSlot::Pickup})
+                Check(native.input[slot].Result().effect == "unknown", "deferred dispatch fabricated a game effect");
         }
     }
 }
@@ -798,6 +1171,8 @@ int main(int argc, char** argv) {
         ItemAndSkillSlots();
     else if (test == "action-owner-cancel")
         ActionOwnerCancellation();
+    else if (test == "shared-key-owner")
+        SharedNativeKeyOwnership();
     else if (test == "held-updates")
         HeldIntentUpdates();
     else if (test == "revive") {
@@ -807,6 +1182,10 @@ int main(int argc, char** argv) {
         RejectedAttackRecovery();
     else if (test == "potion-churn")
         PotionIntentChurn();
+    else if (test == "potion-handoff")
+        PotionOwnerHandoff();
+    else if (test == "return-scroll-gate")
+        ReturnScrollReleaseGate();
     else if (test == "return-scroll")
         ReturnScrollOnce();
     else if (test == "deferred-done")

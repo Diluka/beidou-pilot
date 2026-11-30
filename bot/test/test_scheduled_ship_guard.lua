@@ -56,6 +56,7 @@ local guard = chunk()
 
 local function make_context()
     local moves = {}
+    local slots = {x = nil, y = nil, jump = false}
     return {
         options = {
             instance_id = "test-instance",
@@ -99,11 +100,25 @@ local function make_context()
             },
             scene = {monsters = {}},
             player = {
-                move = function(direction)
+                move = function(direction, axis)
                     moves[#moves + 1] = direction == nil and "neutral" or direction
+                    if direction == nil then
+                        if axis == nil or axis == "x" then slots.x = nil end
+                        if axis == nil or axis == "y" then slots.y = nil end
+                    elseif direction == "left" or direction == "right" then
+                        slots.x = direction
+                    else
+                        assert(direction == "up" or direction == "down")
+                        slots.y = direction
+                    end
+                    return true
+                end,
+                jump = function(pressed)
+                    slots.jump = pressed
                     return true
                 end,
                 stop = function()
+                    slots.x, slots.y, slots.jump = nil, nil, false
                     moves[#moves + 1] = "stop"
                     return true
                 end,
@@ -112,6 +127,7 @@ local function make_context()
         state = {},
         tick = {time = 1},
         moves = moves,
+        slots = slots,
     }
 end
 
@@ -135,6 +151,7 @@ start_fallback(context)
 context.tick.time = 2
 assert(guard(context) == nil)
 assert(context.moves[#context.moves] == "right")
+assert(context.slots.x == "right" and context.slots.y == nil and not context.slots.jump)
 context.game.character.x = 306
 context.game.character.y = -200
 context.game.character.on_ground = false
@@ -142,6 +159,7 @@ context.game.character.physics.on_ground = false
 context.tick.time = 3
 assert(guard(context) == nil)
 assert(context.moves[#context.moves] == "neutral")
+assert(context.slots.x == nil and context.slots.y == nil)
 context.game.character.y = 156
 context.game.character.on_ground = true
 context.game.character.physics.on_ground = true
@@ -163,6 +181,7 @@ context.game.character.x = 0
 context.tick.time = 6.1
 assert(guard(context) == nil)
 assert(context.moves[#context.moves] == "neutral")
+assert(context.slots.x == nil and context.slots.y == nil)
 context.game.character.physics.velocity.x = 0
 context.tick.time = 6.2
 assert(guard(context) == nil)
@@ -170,7 +189,15 @@ assert(context.moves[#context.moves] == "stop")
 context.tick.time = 6.5
 assert(guard(context) == nil)
 assert(context.moves[#context.moves] == "up")
+assert(context.slots.x == nil and context.slots.y == "up" and not context.slots.jump)
 assert(context.state.portal_phase == "release")
+context.tick.time = 6.55
+assert(guard(context) == nil)
+assert(context.slots.y == "up")
+context.tick.time = 6.7
+assert(guard(context) == nil)
+assert(context.state.portal_phase == "waiting")
+assert(context.slots.x == nil and context.slots.y == nil and not context.slots.jump)
 
 context = make_context()
 start_fallback(context)

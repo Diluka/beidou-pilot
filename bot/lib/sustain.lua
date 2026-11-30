@@ -3,18 +3,19 @@ local M = {}
 
 function M.step(ctx, world)
     local character = world.character
+    local player = ctx.game.player
     if not character or character.hp == nil then
+        player.use_item(nil)
         return true, "observation_unavailable"
     end
     if character.hp <= 0 then return true, "character_dead" end
     local state = ctx.state
     state.sustain = state.sustain or {}
     local memory = state.sustain
-    local player = ctx.game.player
 
     if character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
         or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then
-        local accepted = player.skill(nil)
+        local accepted = player.use_item(nil)
         return true, "observation_unavailable", accepted == true
     end
 
@@ -36,7 +37,7 @@ function M.step(ctx, world)
     if mp < 0.30 then memory.need_mp = true elseif mp > 0.35 then memory.need_mp = false end
     local kind = memory.need_hp and "hp" or memory.need_mp and "mp"
     if memory.potion and memory.potion ~= kind then
-        player.skill(nil)
+        player.use_item(nil)
         memory.potion = nil
     end
     if kind then
@@ -50,7 +51,7 @@ function M.step(ctx, world)
                     accepted == true
             end
         end
-        player.skill(nil)
+        player.use_item(nil)
         memory.potion = nil
         -- 无药不是“被接管”：返回 false 让 idle/hunt/travel/loot 继续；
         -- 事件按 30 秒限频，避免每 tick 刷屏。

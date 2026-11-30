@@ -12,6 +12,7 @@ game = {
     log = function() end,
     player = {
         move = function(direction) actions[#actions + 1] = direction and "move" or "move_nil" end,
+        jump = function(held) assert(held == false); actions[#actions + 1] = "jump_release" end,
         skill = function(skill_id) actions[#actions + 1] = skill_id and "skill" or "skill_nil" end,
     },
 }
@@ -45,8 +46,8 @@ local unavailable = context({safe_spot_mover = {status = "running"}, safe_spot_s
 unavailable.scene.terrain = nil
 local status, reason = main(unavailable)
 assert(status == "failed" and reason == "observation_unavailable")
-assert(actions[1] == "move_nil" and actions[2] == "skill_nil",
-    "observation loss must release movement and skill before failing")
+assert(actions[1] == "move_nil" and actions[2] == "jump_release",
+    "observation loss must release movement and jump before failing")
 
 refuge.find = function() return nil, "no_safe_platform" end
 status, reason = main(context())

@@ -66,6 +66,11 @@ public:
 
     template <typename SendKey, typename CharacterUpdates>
     FlushResult Flush(const SendKey& send, const CharacterUpdates& readCharacterUpdates) {
+        return Flush(send, readCharacterUpdates, [] { return true; });
+    }
+
+    template <typename SendKey, typename CharacterUpdates, typename CurrentFrame>
+    FlushResult Flush(const SendKey& send, const CharacterUpdates& readCharacterUpdates, const CurrentFrame& current) {
         const auto batchEpoch = epoch;
         FlushResult result;
         // Explicit releases and failed keyups must finish. Ordinary target
@@ -82,6 +87,7 @@ public:
                     requiredUp[key] = true;
                     result = {true, releaseEpoch};
                 }
+                if (!current()) return result;
             }
         if (releasing && !releaseReady && !Any(requiredUp) && !Any(upInFlight)) {
             releaseAtCharacterUpdate = readCharacterUpdates();
@@ -98,6 +104,7 @@ public:
                     held[key] = false;
                     return {true, batchEpoch};
                 }
+                if (!current()) return result;
             }
         return result;
     }

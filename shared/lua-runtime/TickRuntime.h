@@ -24,15 +24,17 @@ public:
     virtual bool HeldKeysSettled() const = 0;
     // Stop clears only the action input. Repeating the same input is idempotent;
     // replacing it never overwrites an already-started native action.
-    virtual bool SetActionIntent(const Action& action, std::string& error) = 0;
+    virtual bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) = 0;
     // Confirmation of the latest input transition, including the old key-up.
     // May be true while the new input is held and while an old animation runs.
-    virtual bool ActionIntentSettled() const = 0;
+    virtual bool ActionIntentSettled(ActionSlot slot) const = 0;
+    using Adapter::Result;
+    virtual ActionResult Result(ActionSlot slot) const = 0;
     // Native execution metadata, not the desired input. Null if none is known.
     // The pointed-to action remains valid until the adapter's next native update.
     virtual const Action* ActiveAction() const = 0;
     // Clear action input without touching direction or interrupting native animation.
-    virtual void ReleaseAction() = 0;
+    virtual void ReleaseAction(ActionSlot slot) = 0;
     // Full input release, including the direction currently owned.
     virtual void Release() = 0;
     virtual bool Released() const = 0;
