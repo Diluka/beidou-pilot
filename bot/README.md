@@ -232,6 +232,12 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 tools/botctl logs dev/NAME --lines 200 | jq -c 'select(.type == "hunt/platform_visit") | .data'
 ```
 
+常驻 Bot 的 `observation/mob_hp_drop` 在同一怪物实例的相邻 `server_mob_hp` 序号出现正下降时写一条。`hp_before` 和 `hp_percent` 是两次样本，`delta_hp` 是本次降幅（百分点），`damage_percent` 是本观察段累计降幅，`hit_count` 仅是观察到的下降次数。首次样本只建立基线；重复序号不计，升血只更新基线。缺样或跳号后重新建立基线，不补算中间下降；对象从列表消失、身份或场景变化后累计另起一段。可用 `session_id`、`map_id`、`scene_generation`、`object_id` 和 `first_observed_at` 区分观察段，`hp_sequence` 定位该段内的具体样本。未观察到的首击、尾击或 `0%` 不补算，回血后再下降可让累计超过 100。该事件不受 `metrics_enabled` 控制，不代表实际命中数、伤害归属或击杀，也不影响战斗决策。
+
+```bash
+tools/botctl logs dev/NAME --lines 200 | jq -c 'select(.type == "observation/mob_hp_drop") | .data'
+```
+
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
 拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。普通杂物和未被 resident 证明覆盖的装备仍用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 人工检查；自动出售只消费 resident 已确认换装后生成的单件证明，并在宿主领取、Python 现场内容核对和游戏线程 fingerprint 重验三层通过后执行。相同内容的多个普通装备不扩大证明数量，未知交易进入 `unknown` 且不重发。

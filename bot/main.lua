@@ -6,6 +6,7 @@
 local io_module = require("lib.io")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
+local mob_hp = require("lib.mob_hp")
 local terrain = require("lib.terrain")
 local shortcut = require("lib.shortcut")
 local move = require("lib.move")
@@ -51,6 +52,7 @@ local function main(context)
         mark("publish")
         local retreat = memory.supply_retreat
         if retreat and retreat.failed then bot.last_error = "supply_retreat_" .. retreat.failed end
+        mob_hp.observe(context, current_world)
         -- One observation after each decision, including ticks that return early
         -- for resident work, retreat or a mode change. Never use a route target.
         if bot.mode == "hunt" or memory.hunt_visit or memory.hunt_visit_candidate then
