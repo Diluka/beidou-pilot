@@ -58,18 +58,25 @@ def collect(backend: Backend, *, all_entities: bool = False, debug: bool = False
         refs[value] = target
         return value
 
-    entities: dict[str, list[JsonObject]] = {"npcs": [], "monsters": [], "drops": []}
     groups = [("npcs", "n"), ("monsters", "m"), ("drops", "d")]
     if isinstance(scene.get("players"), list):
-        entities["players"] = []
         groups.append(("players", "p"))
+    entities: dict[str, list[JsonObject] | None] = {}
+    complete = {group: scene.get(f"{group}_complete") for group in ("monsters", "drops")}
     for group, prefix in groups:
-        for original in cast(list[JsonObject], scene.get(group, [])):
+        originals = cast(list[JsonObject] | None, scene.get(group))
+        if originals is None and group in complete:
+            entities[group] = None
+            continue
+        rows: list[JsonObject] = []
+        for original in originals or []:
             x, y = cast(int | float, original["x"]), cast(int | float, original["y"])
             visible = None if viewport is None else (
                 cast(int, viewport["left"]) <= x < cast(int, viewport["right"])
                 and cast(int, viewport["top"]) <= y < cast(int, viewport["bottom"]))
             if not all_entities and visible is False:
+                if group in complete:
+                    complete[group] = False
                 continue
             entity: JsonObject = {k: v for k, v in original.items() if k != "address"}
             template = original.get("template_id")
@@ -91,8 +98,9 @@ def collect(backend: Backend, *, all_entities: bool = False, debug: bool = False
             if group == "players" and identity is None:
                 identity = original.get("reference") or original.get("name")
             entity["ref"] = reference(prefix, identity, {"kind": group, **entity})
-            entities[group].append(entity)
-        entities[group].sort(key=lambda item: abs(cast(int | float, item["dx"])) + abs(cast(int | float, item["dy"])))
+            rows.append(entity)
+        rows.sort(key=lambda item: abs(cast(int | float, item["dx"])) + abs(cast(int | float, item["dy"])))
+        entities[group] = rows
 
     offer: JsonObject = {"supported": dialog is not None, "open": None, "npc_id": None,
                          "type": None, "lines": [], "choices": [], "buttons": []}
@@ -119,6 +127,7 @@ def collect(backend: Backend, *, all_entities: bool = False, debug: bool = False
     result.update(observed_at=observation["observed_at"], map={"id": map_id, "name": catalog.map_name(map_id)},
                   character=character, position=player, facing=scene["player_facing"],
                   players_complete=scene.get("players_complete"),
+                  monsters_complete=complete["monsters"], drops_complete=complete["drops"],
                   advancement=advancement(character), viewport=viewport, **entities, inventory=items,
                   equipped=equipped, quests=quests["quests"],
                   quest_observation={key: quests[key] for key in ("data_source", "live_updates", "live_update_kinds", "not_covered") if key in quests},

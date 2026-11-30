@@ -58,6 +58,10 @@ private:
 // Unknown is kept separate from a known false value in both Lua and host results.
 enum class Fact { Unknown, False, True };
 
+inline Value FactValue(Fact fact) {
+    return fact == Fact::Unknown ? Value{} : Value(fact == Fact::True);
+}
+
 // Dynamic velocity and model-derived mobility remain distinct observations.
 // Coordinates are map pixels: right/down positive; velocity is pixels/second.
 struct MotionVector {

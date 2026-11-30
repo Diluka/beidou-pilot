@@ -540,19 +540,32 @@ Value Scene() {
     MapleControl::MovableObject local;
     local.SetPosition(coordinates[0], coordinates[1]);
     local.velocity = NativeMotion::CaptureVelocity(NativeMotion::EntityKind::LocalUser, user);
+    const auto mapId = SecureValue(field + 0x138);
     auto output = Value::Object({
-        {"source", "client-native-api"}, {"readonly", true}, {"map_id", SecureValue(field + 0x138)},
-        {"player", local.MotionDocument()},
-        {"monsters", Monsters()}, {"drops", Drops()}, {"npcs", NpcDocuments()},
+        {"source", "client-native-api"}, {"readonly", true}, {"map_id", mapId},
+        {"player", local.MotionDocument()}, {"npcs", NpcDocuments()},
         {"projectiles", Value{}}, {"projectiles_complete", Value{}},
         {"capabilities", Value::Object({{"projectiles", false}})},
         {"players", players}, {"players_complete", playersComplete},
         {"not_covered", Value::Array({"other_player_hp", "other_player_equipment", "other_player_party_relation",
                                        "monster_controlled"})},
         {"player_facing", flags & 1 ? "Left" : "Right"}, {"raw_flags", flags}, {"pending_dynamic", false},
-        {"unavailable", unavailable}
+        {"unavailable", std::move(unavailable)}
     });
-    if (Read<Address>(0x00BEDED4) != field || Read<Address>(0x00BEBF98) != user)
+    const auto collectList = [&output](const char* list, const char* complete, Value (*read)()) {
+        try {
+            output[list] = read();
+            output[complete] = true;
+        } catch (const ReadError& error) {
+            output[list] = {};
+            output[complete] = false;
+            output["unavailable"].Add(std::string(list) + ": " + error.what());
+        }
+    };
+    collectList("monsters", "monsters_complete", Monsters);
+    collectList("drops", "drops_complete", Drops);
+    if (Read<Address>(0x00BEDED4) != field || Read<Address>(0x00BEBF98) != user
+        || SecureValue(field + 0x138) != mapId)
         throw ReadError("The current scene changed during observation.");
     return output;
 }
