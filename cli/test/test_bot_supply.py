@@ -98,10 +98,14 @@ class BotSupplyContract(unittest.TestCase):
     def test_bound_workflow_rejects_a_different_wallet_character(self) -> None:
         with (
             patch.dict(os.environ, {bot_supply.WORKFLOW_CHARACTER_ENV: "7"}),
-            patch.object(bot_supply, "cli_json", side_effect=[
-                {"character": {"id": 7}, "map_id": 1},
-                {"character_id": 8, "mesos_checksum_valid": True, "mesos": 1000},
-            ]),
+            patch.object(
+                bot_supply,
+                "cli_json",
+                side_effect=[
+                    {"character": {"id": 7}, "map_id": 1},
+                    {"character_id": 8, "mesos_checksum_valid": True, "mesos": 1000},
+                ],
+            ),
         ):
             with self.assertRaisesRegex(SystemExit, "当前角色已变化"):
                 bot_supply.read_character("container")

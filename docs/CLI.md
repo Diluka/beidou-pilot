@@ -71,7 +71,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回运行和脚本身份。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回运行和脚本身份。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若本次启动的 Bot 已正常完成低补给撤退并放键，返回 `data.bot.status=completed`、`data.bot.handoff=supply`，可使用补给入口继续；不是启动失败。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 

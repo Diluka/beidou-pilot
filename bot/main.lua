@@ -923,7 +923,7 @@ local function main(context)
             bot.supply_inflight = nil
             memory.force_publish = true
             publish(world)
-            return "done"
+            return "done", "supply_handoff"
         end
         if not retreat.failed and not retreat.route then
             retreat.route = (memory.bot_root or "/work/bot") .. "/route.retreat.json"

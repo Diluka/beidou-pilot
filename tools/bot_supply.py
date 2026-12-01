@@ -280,7 +280,12 @@ def _command_id(path: Path) -> str | None:
 
 
 def send_local_bot_command(
-    workbench_name: str, kind: str, *, ttl_seconds: int = 2, session_id: str | None = None, character_id: str | None = None
+    workbench_name: str,
+    kind: str,
+    *,
+    ttl_seconds: int = 2,
+    session_id: str | None = None,
+    character_id: str | None = None,
 ) -> LocalBotCommand:
     queue = bot_directory(workbench_name) / "queue"
     created_ns = time.time_ns()
@@ -2440,7 +2445,10 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 time.sleep(0.2)
         if CLIENT_ROOT is not None:
             resume_command = send_local_bot_command(
-                workbench_name, "hunt", ttl_seconds=2, session_id=started_session,
+                workbench_name,
+                "hunt",
+                ttl_seconds=2,
+                session_id=started_session,
                 character_id=os.environ.get(WORKFLOW_CHARACTER_ENV),
             )
             report["resume_command_id"] = resume_command.command_id
