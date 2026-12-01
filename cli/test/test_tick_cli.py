@@ -121,15 +121,25 @@ class TickCliContract(unittest.TestCase):
         }
         self.files.state.update(script=fault, scripts=[protection, fault])
         self.files.publish()
-        with (patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-              patch("beidou_pilot.cli.launch_script", side_effect=[
-                  *[{"status": "running", "script_id": name} for name in ("equipment", "ap", "sp")],
-                  {"status": "running", "script_id": "c" * 32},
-              ]) as start):
+        with (
+            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
+            patch(
+                "beidou_pilot.cli.launch_script",
+                side_effect=[
+                    *[{"status": "running", "script_id": name} for name in ("equipment", "ap", "sp")],
+                    {"status": "running", "script_id": "c" * 32},
+                ],
+            ) as start,
+        ):
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual(["equipment_resident.lua", "ap_resident.lua", "sp_resident.lua", "main.lua"],
-                         [call.args[1].name for call in start.call_args_list])
-        self.assertEqual({"survival_session_id": survival_id, "growth_sessions": {name: name for name in ("equipment", "ap", "sp")}}, start.call_args.kwargs["extra_context"])
+        self.assertEqual(
+            ["equipment_resident.lua", "ap_resident.lua", "sp_resident.lua", "main.lua"],
+            [call.args[1].name for call in start.call_args_list],
+        )
+        self.assertEqual(
+            {"survival_session_id": survival_id, "growth_sessions": {name: name for name in ("equipment", "ap", "sp")}},
+            start.call_args.kwargs["extra_context"],
+        )
         self.assertEqual(survival_id, result["survival_session_id"])
         self.assertEqual("c" * 32, result["script_id"])
 
@@ -137,13 +147,18 @@ class TickCliContract(unittest.TestCase):
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
-        protection = {**tick_state("a" * 32), "module_root": r"Z:\opt\beidou-pilot\bot",
-                      "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
+        protection = {
+            **tick_state("a" * 32),
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
         self.files.state.update(scripts=[protection])
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-              patch("beidou_pilot.cli.launch_script", side_effect=RuntimeError("admission unknown")) as start):
+        with (
+            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
+            patch("beidou_pilot.cli.launch_script", side_effect=RuntimeError("admission unknown")) as start,
+        ):
             with self.assertRaises(RuntimeError):
                 start_default_bot(backend, self.client, TICK_SOURCE, {})
             start.side_effect = None
@@ -156,8 +171,11 @@ class TickCliContract(unittest.TestCase):
     def test_growth_marker_requires_bundled_root(self) -> None:
         from beidou_pilot.bot_package import is_growth_script
 
-        worker = {**tick_state("d" * 32), "module_root": r"Z:\opt\beidou-pilot\bot",
-                  "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}]}
+        worker = {
+            **tick_state("d" * 32),
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
+        }
         self.assertTrue(is_growth_script(worker))
         worker["module_root"] = "/work/scripts"
         self.assertFalse(is_growth_script(worker))
@@ -166,10 +184,16 @@ class TickCliContract(unittest.TestCase):
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
-        worker = {**tick_state("d" * 32), "module_root": r"Z:\opt\beidou-pilot\bot",
-                  "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}]}
-        protection = {**tick_state("a" * 32), "module_root": worker["module_root"],
-                      "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
+        worker = {
+            **tick_state("d" * 32),
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
+        }
+        protection = {
+            **tick_state("a" * 32),
+            "module_root": worker["module_root"],
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
         self.files.state.update(scripts=[protection, worker])
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
@@ -187,11 +211,19 @@ class TickCliContract(unittest.TestCase):
         (self.files.root / "bot-growth-start.attempt").touch()
         (self.files.root / "bot-growth-sessions.json").write_text(json.dumps(ids))
         root = r"Z:\opt\beidou-pilot\bot"
-        workers = [{**tick_state(value), "module_root": root,
-                    "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}]}
-                   for value in ids.values()]
-        protection = {**tick_state("guard"), "module_root": root,
-                      "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
+        workers = [
+            {
+                **tick_state(value),
+                "module_root": root,
+                "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
+            }
+            for value in ids.values()
+        ]
+        protection = {
+            **tick_state("guard"),
+            "module_root": root,
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
         self.files.state.update(scripts=[protection, *workers])
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
@@ -210,12 +242,22 @@ class TickCliContract(unittest.TestCase):
         mapping = self.files.root / "bot-growth-sessions.json"
         mapping.write_text(json.dumps(ids))
         root = r"Z:\opt\beidou-pilot\bot"
-        workers = [{**tick_state(value), "status": "completed", "module_root": root,
-                    "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
-                    "return_reason": "supply_handoff", "control_released": True}
-                   for value in ids.values()]
-        guard = {**tick_state("guard"), "module_root": root,
-                 "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
+        workers = [
+            {
+                **tick_state(value),
+                "status": "completed",
+                "module_root": root,
+                "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
+                "return_reason": "supply_handoff",
+                "control_released": True,
+            }
+            for value in ids.values()
+        ]
+        guard = {
+            **tick_state("guard"),
+            "module_root": root,
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
         workers[0]["control_released"] = False
         self.files.state.update(scripts=[guard, *workers])
         self.files.publish()
@@ -227,9 +269,13 @@ class TickCliContract(unittest.TestCase):
         workers[0]["control_released"] = True
         self.files.publish()
         fresh = {name: "fresh-" + name for name in ids}
-        with (patch("beidou_pilot.cli.read_strategy_entry", return_value=("function main() end", {})),
-              patch("beidou_pilot.cli.launch_script", side_effect=[
-                  {"status": "running", "script_id": value} for value in (*fresh.values(), "main")]) as start):
+        with (
+            patch("beidou_pilot.cli.read_strategy_entry", return_value=("function main() end", {})),
+            patch(
+                "beidou_pilot.cli.launch_script",
+                side_effect=[{"status": "running", "script_id": value} for value in (*fresh.values(), "main")],
+            ) as start,
+        ):
             self.assertEqual(fresh, start_default_bot(backend, self.client, TICK_SOURCE, {})["growth_sessions"])
         self.assertEqual(4, start.call_count)
         self.assertEqual(fresh, json.loads(mapping.read_text()))

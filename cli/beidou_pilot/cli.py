@@ -410,17 +410,26 @@ def start_default_bot(
         except (OSError, ValueError):
             saved = None
         launch_workers = False
-        if (isinstance(saved, dict) and set(saved) == {"equipment", "ap", "sp"}
-                and all(isinstance(value, str) and value for value in saved.values())
-                and len(set(saved.values())) == 3):
+        if (
+            isinstance(saved, dict)
+            and set(saved) == {"equipment", "ap", "sp"}
+            and all(isinstance(value, str) and value for value in saved.values())
+            and len(set(saved.values())) == 3
+        ):
             known = [script for script in observed_workers if script["id"] in saved.values()]
             if len(known) == 3 and all(script["status"] == "running" and script["error"] is None for script in known):
                 growth_sessions = saved
                 growth_status = "running"
-            elif len(known) == 3 and not running_workers and all(
-                script["status"] == "completed" and script.get("return_reason") == "supply_handoff"
-                and script.get("control_released") is True and script["error"] is None
-                for script in known
+            elif (
+                len(known) == 3
+                and not running_workers
+                and all(
+                    script["status"] == "completed"
+                    and script.get("return_reason") == "supply_handoff"
+                    and script.get("control_released") is True
+                    and script["error"] is None
+                    for script in known
+                )
             ):
                 # Each worker retires only after resolving its owned outcome. Consume the
                 # old mapping before attempting a replacement so partial starts cannot replay.
@@ -442,8 +451,9 @@ def start_default_bot(
         for name in ("equipment", "ap", "sp"):
             worker_entry = package_root / f"{name}_resident.lua"
             worker_source, _ = read_strategy_entry(worker_entry)
-            worker = launch_script(bridge, worker_entry, worker_source, {}, package_root=package_root,
-                                   seconds=None, wait_for_start=True)
+            worker = launch_script(
+                bridge, worker_entry, worker_source, {}, package_root=package_root, seconds=None, wait_for_start=True
+            )
             if worker["status"] != "running":
                 raise ClientError("bot_growth_unavailable", f"{name} 养成会话未进入运行状态。", worker)
             growth_sessions[name] = cast(str, worker["script_id"])
@@ -810,8 +820,11 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
                 "survival_session_id": bot["survival_session_id"],
-                **({"growth_status": bot["growth_status"], "growth_sessions": bot["growth_sessions"]}
-                   if "growth_status" in bot else {}),
+                **(
+                    {"growth_status": bot["growth_status"], "growth_sessions": bot["growth_sessions"]}
+                    if "growth_status" in bot
+                    else {}
+                ),
                 **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
             }
         return opened

@@ -148,7 +148,9 @@ class LuaStrategyContract(unittest.TestCase):
                     "run_script",
                     side_effect=[
                         {"status": "running", "script_id": session}
-                        for session in (("protection", "equipment", "ap", "sp", "dynamic") if bot == image_bot else ("standalone",))
+                        for session in (
+                            ("protection", "equipment", "ap", "sp", "dynamic") if bot == image_bot else ("standalone",)
+                        )
                     ],
                 ) as launch,
             ):

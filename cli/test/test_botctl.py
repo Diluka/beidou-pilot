@@ -534,8 +534,11 @@ class BotctlTests(unittest.TestCase):
         }
         code, calls = self.run_botctl(
             ["stop", "dev/hero"],
-            [Result(stdout=response(running)), *[Result(stdout=response({})) for _ in scripts],
-             Result(stdout=response(stopped))],
+            [
+                Result(stdout=response(running)),
+                *[Result(stdout=response({})) for _ in scripts],
+                Result(stdout=response(stopped)),
+            ],
             Path("/repo"),
         )
         self.assertEqual(0, code)
