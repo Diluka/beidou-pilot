@@ -55,9 +55,11 @@ local expected = {
     },
     ap_guard = {
         step = 3,
+        wants = 2,
     },
     skill_allocator = {
         step = 3,
+        wants = 2,
     },
     loot = {
         select = 2,

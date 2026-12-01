@@ -125,6 +125,83 @@ local function facts_key(world, template)
     return table.concat(parts, "|")
 end
 
+local function select_candidate(ctx, world, memory, update_template)
+    local character = world.character
+    if world.ready ~= true then return nil, disposition("idle", "world_unavailable") end
+    if not character or type(character.job) ~= "number" or type(character.level) ~= "number" then
+        return nil, disposition("idle", "character_unavailable")
+    end
+    if character.skills_complete ~= true or type(character.skills) ~= "table" then
+        return nil, disposition("idle", "skills_incomplete")
+    end
+    if type(character.sp) ~= "number" then return nil, disposition("idle", "sp_unavailable") end
+
+    local config = ctx.state.bot and ctx.state.bot.config or {}
+    local template, select_error = select_template(config.skill_template, character.job)
+    if not template then return nil, disposition("idle", select_error) end
+    local current_stage = job_stage(template, character.job)
+    if update_template and memory.template_id ~= template.id then
+        memory.template_id, memory.deferred = template.id, {}
+    end
+    local deferred = memory.template_id == template.id and (memory.deferred or {}) or {}
+    local skills = character.skills
+
+    local advance_level = ({30, 70, 120})[current_stage]
+    if advance_level and character.level >= advance_level then
+        return nil, disposition("idle", "awaiting_job_advancement")
+    end
+    if character.sp <= 0 then return nil, disposition("idle", "sp_empty") end
+
+    local invested = stage_invested(template, skills, current_stage)
+    local key = facts_key(world, template)
+    local route_budget_exhausted = false
+    for funding_stage = 1, current_stage do
+        local cap = stage_cap(template, funding_stage, character.level)
+        if invested[funding_stage] >= cap then
+            route_budget_exhausted = true
+        else
+            for _, goal in ipairs(template.stages[funding_stage].goals) do
+                local skill_id, target = goal[1], goal[2]
+                local level, master, present = skill_facts(skills, skill_id)
+                if level < target then
+                    if not present and funding_stage == 4 then
+                        -- 四转技能缺失表示尚未获取或任务未解锁；继续扫描后续目标。
+                    elseif funding_stage == 4 and (type(master) ~= "number" or master <= level) then
+                        -- 四转未学会或被当前 master/task 上限卡住：继续扫描后续目标。
+                    elseif funding_stage < 4 and type(master) == "number" and master <= level then
+                        return nil, disposition("fault", "skill_cap_mismatch:" .. tostring(skill_id))
+                    elseif deferred[skill_id] ~= key then
+                        local prior_target = current_target_before(template, funding_stage, skill_id)
+                        local stage_room = cap - invested[funding_stage]
+                        if level >= prior_target and stage_room > 0 then
+                            local skill_up = ctx.game.player and ctx.game.player.skill_up
+                            if type(skill_up) ~= "function" then
+                                return nil, disposition("idle", "skill_up_unsupported")
+                            end
+                            return {skill_id = skill_id, level = level, key = key, skill_up = skill_up}
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if route_budget_exhausted then return nil, disposition("idle", "route_budget_exhausted") end
+    return nil, disposition("idle", "skill_plan_complete_or_deferred")
+end
+
+function M.wants(ctx, world)
+    local memory = ctx.state.skill_allocator or {}
+    if memory.pending or memory.unknown then return false end
+    if ctx.state.bot and ctx.state.bot.config.resident_sp_enabled == 0 then return false end
+    local selected, failure = select_candidate(ctx, world, memory)
+    if not selected then return false, failure.reason end
+    if ctx.state.growth_receipt_path then
+        local pending, reason = receipt.load(ctx.state.growth_receipt_path)
+        if pending or reason then return false, reason or "growth_receipt_pending" end
+    end
+    return true
+end
+
 function M.step(ctx, world, observe_only)
     ctx.state.skill_allocator = ctx.state.skill_allocator or {}
     local memory = ctx.state.skill_allocator
@@ -192,95 +269,38 @@ function M.step(ctx, world, observe_only)
     end
 
     if observe_only then return disposition("idle", "admission_unavailable") end
-    if world.ready ~= true then return disposition("idle", "world_unavailable") end
-    if not character or type(character.job) ~= "number" or type(character.level) ~= "number" then
-        return disposition("idle", "character_unavailable")
-    end
-    if character.skills_complete ~= true or type(character.skills) ~= "table" then
-        return disposition("idle", "skills_incomplete")
-    end
-    if type(character.sp) ~= "number" then return disposition("idle", "sp_unavailable") end
-
-    local config = ctx.state.bot and ctx.state.bot.config or {}
-    local template, select_error = select_template(config.skill_template, character.job)
-    if not template then return disposition("idle", select_error) end
-    local current_stage = job_stage(template, character.job)
-    if memory.template_id ~= template.id then
-        memory.template_id = template.id
-        memory.deferred = {}
-    end
-    local skills = character.skills
-
-    local advance_level = ({30, 70, 120})[current_stage]
-    if advance_level and character.level >= advance_level then
-        return disposition("idle", "awaiting_job_advancement")
-    end
-    if character.sp <= 0 then return disposition("idle", "sp_empty") end
-
-    local invested = stage_invested(template, skills, current_stage)
-    local key = facts_key(world, template)
+    local selected, failure = select_candidate(ctx, world, memory, true)
+    if not selected then return failure end
     memory.deferred = memory.deferred or {}
-    local route_budget_exhausted = false
-    for funding_stage = 1, current_stage do
-        local cap = stage_cap(template, funding_stage, character.level)
-        if invested[funding_stage] >= cap then
-            route_budget_exhausted = true
-        else
-            for _, goal in ipairs(template.stages[funding_stage].goals) do
-                local skill_id, target = goal[1], goal[2]
-                local level, master, present = skill_facts(skills, skill_id)
-                if level < target then
-                    if not present and funding_stage == 4 then
-                        -- 四转技能缺失表示尚未获取或任务未解锁；继续扫描后续目标。
-                    elseif funding_stage == 4 and (type(master) ~= "number" or master <= level) then
-                        -- 四转未学会或被当前 master/task 上限卡住：继续扫描后续目标。
-                    elseif funding_stage < 4 and type(master) == "number" and master <= level then
-                        return disposition("fault", "skill_cap_mismatch:" .. tostring(skill_id))
-                    elseif memory.deferred[skill_id] ~= key then
-                        local prior_target = current_target_before(template, funding_stage, skill_id)
-                        local stage_room = cap - invested[funding_stage]
-                        if level >= prior_target and stage_room > 0 then
-                            local skill_up = ctx.game.player and ctx.game.player.skill_up
-                            if type(skill_up) ~= "function" then
-                                return disposition("idle", "skill_up_unsupported")
-                            end
-                            local pending = {
-                                skill_id = skill_id,
-                                level = level,
-                                sp = character.sp,
-                                character_level = character.level,
-                                job = character.job,
-                                character_id = character.id,
-                                scene_generation = world.scene_generation,
-                                requested_at = world.now or 0,
-                            }
-                            if path then
-                                local saved, reason = receipt.record(path, pending)
-                                if not saved then return disposition("fault", reason) end
-                            end
-                            ctx.game.player.stop("owned")
-                            local ok, reason = skill_up(skill_id)
-                            if ok then
-                                memory.pending = pending
-                                return disposition("claiming", reason or "skill_up_requested", true, true)
-                            end
-                            if path and (not receipt.rejected(reason) or not receipt.clear(path))
-                                or tostring(reason):find("unknown", 1, true)
-                                or tostring(reason):find("confirmation_pending", 1, true) then
-                                memory.unknown = pending
-                                return disposition("unknown", reason or "skill_up_unknown")
-                            end
-                            memory.deferred[skill_id] = key
-                            return disposition("fault", reason or "skill_up_rejected")
-                        end
-                    end
-                end
-            end
-        end
+    local skill_id, level, key, skill_up = selected.skill_id, selected.level, selected.key, selected.skill_up
+    local pending = {
+        skill_id = skill_id,
+        level = level,
+        sp = character.sp,
+        character_level = character.level,
+        job = character.job,
+        character_id = character.id,
+        scene_generation = world.scene_generation,
+        requested_at = world.now or 0,
+    }
+    if path then
+        local saved, reason = receipt.record(path, pending)
+        if not saved then return disposition("fault", reason) end
     end
-
-    if route_budget_exhausted then return disposition("idle", "route_budget_exhausted") end
-    return disposition("idle", "skill_plan_complete_or_deferred")
+    ctx.game.player.stop("owned")
+    local ok, reason = skill_up(skill_id)
+    if ok then
+        memory.pending = pending
+        return disposition("claiming", reason or "skill_up_requested", true, true)
+    end
+    if path and (not receipt.rejected(reason) or not receipt.clear(path))
+        or tostring(reason):find("unknown", 1, true)
+        or tostring(reason):find("confirmation_pending", 1, true) then
+        memory.unknown = pending
+        return disposition("unknown", reason or "skill_up_unknown")
+    end
+    memory.deferred[skill_id] = key
+    return disposition("fault", reason or "skill_up_rejected")
 end
 
 return M

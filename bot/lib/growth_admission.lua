@@ -55,7 +55,11 @@ function M.step(ctx, world)
         local name = workers[lane.cursor]
         local id = sessions[name]
         local worker = id and ctx.tick.session_status(id)
-        if state.bot.config[enabled[name]] ~= 0 and worker and worker.status == "running" then
+        local observed = ctx.shared.read("bot.growth." .. name)
+        local report = observed and observed.session_id == id and observed.value
+        if state.bot.config[enabled[name]] ~= 0 and worker and worker.status == "running"
+            and report and report.demand == true and report.character_id == goal.character_id
+            and report.scene_generation == ctx.tick.scene_generation then
             lane.sequence = lane.sequence + 1
             lane.grant = {worker = name, session_id = id, window = ctx.tick.script_id .. ":" .. lane.sequence,
                 generation = goal.generation, scene_generation = ctx.tick.scene_generation}

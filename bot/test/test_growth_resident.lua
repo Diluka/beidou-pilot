@@ -2,7 +2,9 @@ local runner = require("lib.growth_resident")
 local ap = require("lib.ap_guard")
 local sp = require("lib.skill_allocator")
 local calls = 0
-local old_ap, old_sp = ap.step, sp.step
+local old_ap, old_sp, old_wants = ap.step, sp.step, ap.wants
+local wants, probes = false, 0
+ap.wants = function() probes = probes + 1; return wants end
 ap.step = function() calls = calls + 1; return {status = "idle", reason = "checked"} end
 sp.step = function() error("worker failure") end
 local ctx = {state = {}, game = {player = {status = function()
@@ -47,7 +49,13 @@ local resident = {
         end,
     },
 }
-assert(runner.main(resident, "ap").reason == "admission_unavailable" and calls == 2)
+local quiet = runner.main(resident, "ap")
+assert(quiet.reason == "admission_unavailable" and quiet.demand == false and calls == 2 and probes == 1)
+wants = true
+assert(runner.main(resident, "ap").demand == false and probes == 1)
+world.now = 1.5
+local demand = runner.main(resident, "ap")
+assert(demand.demand == true and demand.character_id == 7 and demand.scene_generation == 5 and calls == 2)
 facts["bot.growth_admission"] = grant
 assert(runner.main(resident, "ap").reason == "controller_release_pending" and calls == 2)
 owner.control_released = true
@@ -61,13 +69,13 @@ primary.value.generation, primary.value.kind = 9, "supply"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
 primary.value.kind = "idle"
 local report = runner.main(resident, "ap")
-assert(report.window == "controller:30" and report.reason == "checked" and calls == 3)
+assert(report.window == "controller:30" and report.reason == "checked" and report.demand == nil and calls == 3)
 facts["bot.growth_admission"] = nil
-world.now = 2
+world.now = 2.5
 assert(runner.main(resident, "ap").reason == "admission_unavailable" and calls == 3)
 resident.state.ap_guard = {pending = {}}
 assert(runner.main(resident, "ap").reason == "checked" and calls == 4, "owned pending result can still be observed")
-ap.step, sp.step, world_module.observe = old_ap, old_sp, observe
+ap.step, sp.step, ap.wants, world_module.observe = old_ap, old_sp, old_wants, observe
 
 -- Model a client restart after the original callback has admitted a transaction,
 -- without trusting its old Lua memory or interpreting timeout as rejection.

@@ -26,28 +26,42 @@ engine.held = {}
 ctx.state.bot.supply_inflight = "supply"
 assert(not admission.step(ctx, world) and not facts["bot.growth_admission"])
 ctx.state.bot.supply_inflight = nil
+assert(not admission.step(ctx, world), "idle workers must not interrupt hunt")
+ctx.tick.time = 3
+local request = {demand = true, character_id = 7, scene_generation = 5}
+facts["bot.growth.ap"] = {session_id = "another-session", value = request}
+assert(not admission.step(ctx, world), "demand from a replaced worker must not interrupt hunt")
+facts["bot.growth.ap"].session_id = "side-ap"
+request.character_id = 8
+assert(not admission.step(ctx, world), "demand from another role must not interrupt hunt")
+request.character_id, request.scene_generation = 7, 4
+assert(not admission.step(ctx, world), "demand from a retired scene must not interrupt hunt")
+request.scene_generation = 5
 assert(admission.step(ctx, world))
 local grant = facts["bot.growth_admission"].value
 assert(grant.worker == "ap" and grant.session_id == "side-ap" and grant.generation == 4)
 facts["bot.growth.ap"] = {session_id = "another-session", value = {window = grant.window, blocking = false}}
-ctx.tick.time = 1.1
+ctx.tick.time = 3.1
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == grant)
 facts["bot.growth.ap"].session_id = "side-ap"
 ap.control_released = false
-ctx.tick.time = 1.2
+ctx.tick.time = 3.2
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == false)
-ctx.tick.time = 1.3
+ctx.tick.time = 3.3
 assert(admission.step(ctx, world), "release confirmation cannot be inferred from grant revocation")
 ap.control_released = true
-ctx.tick.time = 1.4
+ctx.tick.time = 3.4
 assert(not admission.step(ctx, world) and ctx.state.growth_lane.grant == nil)
-ctx.tick.time = 2.5
+ctx.tick.time = 4.5
+facts["bot.growth.sp"] = {session_id = "side-sp", value = {demand = false, character_id = 7, scene_generation = 5}}
+assert(not admission.step(ctx, world), "explicitly empty demand must allow long-running hunt")
+facts["bot.growth.sp"].value.demand = true
 assert(admission.step(ctx, world))
 assert(facts["bot.growth_admission"].value.worker == "sp")
 sp.status = "cancelled"
-ctx.tick.time = 2.6
+ctx.tick.time = 4.6
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == false)
-ctx.tick.time = 2.7
+ctx.tick.time = 4.7
 assert(not admission.step(ctx, world))
 assert(not admission.retire_for_supply(ctx))
 assert(facts["bot.growth_retire"].value.ap == "side-ap" and facts["bot.growth_retire"].value.sp == nil)

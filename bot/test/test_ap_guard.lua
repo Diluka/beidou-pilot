@@ -16,6 +16,24 @@ local function character(job, ap, strength, dexterity, intelligence, luck)
         intelligence = intelligence or 4, luck = luck or 4}
 end
 local world = {ready = true, now = 0, scene_generation = 1, character = character(100, 0)}
+assert(not guard.wants(ctx, world))
+world.character.ap = nil
+assert(not guard.wants(ctx, world))
+world.character.ap = 1
+assert(guard.wants(ctx, world) and ctx.state.ap_guard == nil and calls == 0 and stops == 0)
+ctx.state.ap_guard = {pending = {}}
+assert(not guard.wants(ctx, world))
+ctx.state.ap_guard = {unknown = {}}
+assert(not guard.wants(ctx, world))
+ctx.state.ap_guard = nil
+local receipt = require("lib.growth_receipt")
+local old_load = receipt.load
+ctx.state.growth_receipt_path = "ignored"
+receipt.load = function() return {} end
+assert(not guard.wants(ctx, world))
+receipt.load = old_load
+ctx.state.growth_receipt_path = nil
+world.character.ap = 0
 local result = guard.step(ctx, world)
 assert(not result.block_dynamic and calls == 0 and result.reason == "ap_empty")
 

@@ -29,6 +29,36 @@ local function allocation_observed(pending, character)
     return gain >= pending.ap and true or nil
 end
 
+local function select_candidate(ctx, world)
+    local character = world.character
+    if world.ready ~= true then return nil, idle("world_unavailable") end
+    if not character then return nil, idle("character_unavailable") end
+    local ap = character.ap
+    if type(ap) ~= "number" then return nil, idle("ap_unavailable") end
+    if ap <= 0 then return nil, idle("ap_empty") end
+    if not template_data.adventurer_jobs[character.job] then return nil, idle("job_unsupported") end
+    local stats = stat_snapshot(character)
+    if not stats then return nil, idle("attributes_unavailable") end
+
+    local auto_ap = ctx.game.player and ctx.game.player.auto_ap
+    if type(auto_ap) ~= "function" then return nil, idle("auto_ap_unsupported") end
+
+    return {ap = ap, stats = stats, auto_ap = auto_ap}
+end
+
+function M.wants(ctx, world)
+    local memory = ctx.state.ap_guard
+    if memory and (memory.pending or memory.unknown) then return false end
+    if ctx.state.bot and ctx.state.bot.config.resident_ap_enabled == 0 then return false end
+    local selected, failure = select_candidate(ctx, world)
+    if not selected then return false, failure.reason end
+    if ctx.state.growth_receipt_path then
+        local pending, reason = receipt.load(ctx.state.growth_receipt_path)
+        if pending or reason then return false, reason or "growth_receipt_pending" end
+    end
+    return true
+end
+
 function M.step(ctx, world, observe_only)
     local state = ctx.state
     state.ap_guard = state.ap_guard or {}
@@ -86,17 +116,9 @@ function M.step(ctx, world, observe_only)
     end
 
     if observe_only then return idle("admission_unavailable") end
-    if world.ready ~= true then return idle("world_unavailable") end
-    if not character then return idle("character_unavailable") end
-    local ap = character.ap
-    if type(ap) ~= "number" then return idle("ap_unavailable") end
-    if ap <= 0 then return idle("ap_empty") end
-    if not template_data.adventurer_jobs[character.job] then return idle("job_unsupported") end
-    local stats = stat_snapshot(character)
-    if not stats then return idle("attributes_unavailable") end
-
-    local auto_ap = ctx.game.player and ctx.game.player.auto_ap
-    if type(auto_ap) ~= "function" then return idle("auto_ap_unsupported") end
+    local selected, failure = select_candidate(ctx, world)
+    if not selected then return failure end
+    local ap, stats, auto_ap = selected.ap, selected.stats, selected.auto_ap
 
     local candidate = {
         ap = ap,

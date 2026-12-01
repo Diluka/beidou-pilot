@@ -13,13 +13,19 @@ local modules = {
 local M = {}
 local memory_keys = {equipment = "equipment_runtime", ap = "ap_guard", sp = "skill_allocator"}
 
+local function has_receipt(state, worker)
+    local memory = state[memory_keys[worker]]
+    local equipment = worker == "equipment" and state.store and state.store.equipment
+    return not not (memory and (memory.pending or memory.unknown)
+        or type(equipment) == "table" and equipment.fence ~= nil)
+end
+
 function M.step(ctx, world, worker, admission)
     local state = ctx.state
     state.growth_scheduler = state.growth_scheduler or scheduler.new()
-    local memory = state[memory_keys[worker]]
     -- Pending/unknown states must be observed even after admission is withdrawn;
     -- the original state machines never dispatch while resolving those states.
-    local resolving = memory and (memory.pending or memory.unknown)
+    local resolving = has_receipt(state, worker)
     if not resolving then
         if admission == nil then return "waiting", "admission_unavailable" end
         if admission ~= worker then return "waiting", "admission_denied" end
@@ -41,7 +47,7 @@ function M.step(ctx, world, worker, admission)
         end
     end
     local result, ran = scheduler.run(state.growth_scheduler, worker, world.now or 0, 1, 0.2, function()
-        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving ~= nil or admission ~= worker)
+        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving or admission ~= worker)
     end)
     return result.status, result.reason, result.block_dynamic == true, ran
 end
@@ -98,27 +104,45 @@ function M.main(ctx, worker)
     if retiring or state.bot.config[config_keys[worker]] == 0 then
         window, reason = nil, retiring and "supply_handoff" or "disabled"
     end
+    local enabled = not retiring and state.bot.config[config_keys[worker]] ~= 0
     if worker == "equipment" then
         local equipment = state.equipment_runtime
         if not window and equipment and equipment.mover then
             ctx.game.player.stop("owned")
             modules.equipment.interrupt(ctx)
         end
-        if window and not state.store then state.store = memory_store.load(state.store_path, world.now) end
+        if enabled and world.ready and not state.store then state.store = memory_store.load(state.store_path, world.now) end
     end
     local result, detail, blocking, ran = M.step(ctx, world, worker,
         window and window ~= state.finished_growth_window and worker or nil)
     if window and ran and not blocking then state.finished_growth_window = window end
     if detail == "admission_unavailable" then detail = reason or detail end
     if retiring then
-        local memory = state[memory_keys[worker]]
         local self = ctx.tick.session_status(ctx.tick.script_id)
-        if not (memory and (memory.pending or memory.unknown)) and self and self.control_released then
+        if not has_receipt(state, worker) and self and self.control_released then
             return "done", "supply_handoff"
         end
         detail = "supply_release_pending"
     end
-    local report = {worker = worker, status = result, reason = detail, window = window, blocking = blocking == true}
+    local character = world.character
+    local character_id = character and character.id
+    local scene_generation = ctx.tick.scene_generation
+    local demand
+    if enabled and not window and world.ready and character_id and character_id > 0
+        and character.hp and character.hp > 0 and world.inventory then
+        local cached = state.growth_demand
+        if not cached or cached.character_id ~= character_id or cached.scene_generation ~= scene_generation
+            or world.now >= cached.next_at then
+            local wanted, waiting = modules[worker].wants(ctx, world)
+            cached = {character_id = character_id, scene_generation = scene_generation, next_at = world.now + 0.5,
+                wanted = wanted == true, waiting = waiting}
+            state.growth_demand = cached
+        end
+        demand = cached.wanted
+        if not demand and not has_receipt(state, worker) then detail = cached.waiting or detail end
+    else state.growth_demand = nil end
+    local report = {worker = worker, status = result, reason = detail, window = window, blocking = blocking == true,
+        demand = demand, character_id = character_id, scene_generation = scene_generation}
     ctx.shared.publish("bot.growth." .. worker, report, 1500, "role")
     return report
 end
