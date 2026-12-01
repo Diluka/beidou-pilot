@@ -6,7 +6,8 @@ local M = {}
 
 local hooks = {
     leave = function(context, phase)
-        context.state.follow_handoff = crossmap.pause(phase)
+        local receipt = context.state.portal_receipt
+        context.state.follow_handoff = crossmap.pause(phase, receipt and receipt.character_id)
     end,
     before_terrain = function(frame, world, memory)
         local handoff = memory.follow_handoff

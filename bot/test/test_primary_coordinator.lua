@@ -156,6 +156,35 @@ change_expired({kind = "hunt"})
 coordinator(expired)
 expired.tick.time = 13
 assert(coordinator(expired).last_outcome == "portal_result_unconfirmed")
+for _, armed_only in ipairs({false,true}) do
+    local late, worker, change = portal_case()
+    worker.accepted_return_reason.rope_armed_only = armed_only or nil
+    change({kind = "hunt"})
+    assert(coordinator(late).status == "waiting_release")
+    late.game.world.map_id, late.game.world.scene_generation, late.tick.scene_generation = 200,5,5
+    late.tick.time = 13
+    local settled = coordinator(late)
+    if armed_only then
+        assert(settled.status == "transaction_unknown" and settled.last_outcome == "portal_result_unconfirmed")
+    else
+        assert(settled.status == "ready", "existing explicit portal confirmation is unchanged")
+    end
+end
+local final, final_worker, change_final = portal_case()
+local early = final_worker.accepted_return_reason
+local submitted = {}
+for key, value in pairs(early) do submitted[key] = value end
+early.rope_armed_only = true
+assert(coordinator(final).portal.deadline == 13)
+submitted.deadline = 15
+final_worker.accepted_return_reason = submitted
+final.tick.time = 12
+assert(coordinator(final).portal.deadline == 15, "the same leg's explicit Up keeps its original confirmation window")
+change_final({kind = "hunt"})
+final.game.world.map_id, final.game.world.scene_generation, final.tick.scene_generation = 200,5,5
+final.tick.time = 14
+assert(coordinator(final).status == "waiting_release" and final.state.portal == nil)
+assert(coordinator(final).status == "ready")
 local mismatched, mw, change_mismatched = portal_case()
 mw.accepted_return_reason.request_id = "earlier-request"
 change_mismatched({kind = "hunt"})

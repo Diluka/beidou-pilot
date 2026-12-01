@@ -34,7 +34,7 @@ end
 
 -- A generation may disappear while a portal is in flight. Keep only the
 -- submitted leg and its arrival evidence, not an old mover or a lookup token.
-function M.pause(memory)
+function M.pause(memory, character_id)
     local cross = memory.follow_crossmap
     invalidate(memory.bot_root or "/work/bot", cross)
     local handoff = {target = memory.bot.target, controller = memory.controller, request_id = memory.request_id,
@@ -43,6 +43,7 @@ function M.pause(memory)
     local route = cross.travel
     handoff.portal = portal.receipt(route)
     if handoff.portal then
+        handoff.portal.character_id = character_id
         cross.travel = {legs = route.legs, goal = route.goal, index = route.index, alternate = route.alternate,
             generation = route.generation, portal_wait = route.portal_wait, portal_origin = route.portal_origin,
             rope_portal_armed = route.rope_portal_armed}
@@ -62,7 +63,8 @@ function M.resume(memory, handoff, world, now)
         if world.scene_generation == receipt.scene_generation and world.map_id == receipt.source_map_id and now < receipt.deadline then
             return false
         end
-        if world.scene_generation == receipt.scene_generation or world.map_id ~= receipt.expected_map_id then
+        if not portal.matches(receipt, world, now) or receipt.rope_armed_only and
+            (not receipt.character_id or not world.character or receipt.character_id ~= world.character.id) then
             cross.travel, cross.failed = nil, "portal_result_unconfirmed"
         end
     end

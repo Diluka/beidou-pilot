@@ -1,5 +1,6 @@
 -- @tick.gear 1
 local goal = require("lib.primary_goal")
+local portal_receipt = require("lib.behavior_portal")
 
 local function main(context)
     local memory = context.state
@@ -30,8 +31,8 @@ local function main(context)
         local status = context.tick.session_status(id)
         return status and status.control_released == true
     end
-    local authority = memory.portal_authority
-    if authority and not memory.portal then
+    local authority, pending = memory.portal_authority, memory.portal
+    if authority and (not pending or pending.rope_armed_only) then
         local status = context.tick.session_status(authority.worker)
         local value = status and status.accepted_return_reason
         local function map_id(n) return type(n) == "number" and n >= 0 and n <= 0xFFFFFFFF and n % 1 == 0 end
@@ -41,6 +42,9 @@ local function main(context)
             and type(value.deadline) == "number" and value.deadline > 0 and value.deadline < math.huge
             and type(value.scene_generation) == "number" and value.scene_generation > 0
             and value.scene_generation == authority.scene_generation and value.source_map_id == authority.map_id
+            -- Only the final protected input of this same leg supersedes an early receipt.
+            and (not pending or not value.rope_armed_only and value.expected_map_id == pending.expected_map_id
+                and value.deadline >= pending.deadline)
             and (not memory.portal_consumed or value.deadline ~= memory.portal_consumed.deadline
                 or authority.worker ~= memory.portal_consumed.worker) then
             memory.portal = value
@@ -122,7 +126,7 @@ local function main(context)
             local fresh = world and world.ready and type(world.scene_generation) == "number"
                 and type(world.map_id) == "number" and actor and actor.id == portal.character_id
             if fresh and world.scene_generation ~= portal.scene_generation then
-                if world.map_id == portal.expected_map_id then
+                if portal_receipt.matches(portal, world, context.tick.time) then
                     memory.portal_consumed = {worker = authority.worker, deadline = portal.deadline}
                     memory.portal = nil
                 else

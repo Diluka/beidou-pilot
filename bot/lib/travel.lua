@@ -2,6 +2,7 @@ local terrain = require("lib.terrain")
 local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local io_module = require("lib.io")
+local portal = require("lib.behavior_portal")
 local M = {}
 local ENTRANCE_TYPES = {[1]=true, [2]=true, [3]=true, [6]=true, [10]=true}
 
@@ -231,9 +232,12 @@ function M.step(s, context, world)
         or expected~=s.reciprocal_entry.source_map) then
         s.reciprocal_entry,s.reciprocal_settling=nil,nil
     end
+    local armed_deadline = portal.armed_deadline(s)
     if world.map_id ~= leg.map then
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
-        if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
+        local armed_arrival = armed_deadline and now < armed_deadline and s.generation and world.scene_generation
+            and world.scene_generation > s.generation
+        if transitioned and (s.portal_wait or armed_arrival) and world.map_id == expected then
             p.stop("owned")
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
@@ -327,7 +331,7 @@ function M.step(s, context, world)
     end
     if s.rope_portal_armed then
         if not s.path then return fail("rope_portal_result_unconfirmed") end
-        if now - s.started > 120 then return fail("rope_portal_timeout") end
+        if (armed_deadline and now >= armed_deadline) or now - s.started > 120 then return fail("rope_portal_timeout") end
         if dialog_open then p.stop("owned"); return "running" end
     end
     if now - s.started > 120 then return retry("timeout") end
@@ -355,15 +359,17 @@ function M.step(s, context, world)
     if s.path then
         local edge = s.mover.edges[s.mover.index]
         local c = world.character
-        if s.rope_portal and s.mover.on_rope and edge and edge.kind == "rope_climb"
-            and edge.rope_index == s.rope_portal.index and math.abs(c.x - leg.x) <= 25
-            and c.y - leg.y >= -100 and c.y - leg.y <= 60 then
-            -- Climbing up through the hidden portal may transition before the
-            -- final rope edge completes; only the expected destination counts.
-            s.rope_portal_armed = true
-        end
+        local approaching_rope_portal = s.rope_portal and s.mover.on_rope and edge and edge.kind == "rope_climb"
+            and s.mover.rope_index == s.rope_portal.index and edge.rope_index == s.rope_portal.index
+            and c.on_ground == false and edge.target_y < c.y - 6 and math.abs(c.x - leg.x) <= 25
+            and c.y - leg.y >= -100 and c.y - leg.y <= 60
         local old_index = s.mover.index
         local status, reason = move.step(s.mover, context, world)
+        if approaching_rope_portal and status == "running" and s.mover.rope_climb_up then
+            -- This upward climb can trigger before the final Up submission.
+            -- Consecutive samples of the same crossing do not extend the window.
+            s.rope_portal_armed = s.rope_portal_armed or now
+        end
         if edge and edge.kind == "portal" and status ~= "failed"
             and (status == "done" or s.mover.index ~= old_index) then
             io_module.event(context, "travel/shortcut_confirmed", {map_id=world.map_id,

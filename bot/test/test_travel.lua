@@ -885,10 +885,10 @@ state=travel.new({{map=fixture.map_id,portal="in00",x=330,y=-120}},fixture.map_i
 travel.step(state,ctx,world)
 state.mover.index=#state.mover.edges;state.mover.on_rope=true;state.mover.rope_index=1
 world.character={x=330,y=-90,on_ground=false}
-move.step=function() return "running" end
+move.step=function(mover) mover.rope_climb_up = true; return "running" end
 travel.step(state,ctx,world)
-assert(state.rope_portal_armed and not state.portal_wait)
-world.map_id=fixture.map_id+1
+assert(state.rope_portal_armed==2 and not state.portal_wait)
+world.map_id,world.scene_generation=fixture.map_id+1,2
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="portal/confirmed")
 

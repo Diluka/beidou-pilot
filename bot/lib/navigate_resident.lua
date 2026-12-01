@@ -35,7 +35,8 @@ function M.main(context)
         if request and request.id ~= id then request = nil; s.navigate_request = nil end
         if not request then
             request = {id = id, kind = goal.move_kind, target = goal.target, route_path = goal.route_path,
-                scene = scene_generation, map = world.map_id}
+                scene = scene_generation, map = world.map_id, controller = goal.controller_session_id,
+                character_id = goal.character_id}
             s.navigate_request = request
             if request.kind == "map" or request.kind == "bound" then
                 local destination = tonumber(request.target)
@@ -69,7 +70,9 @@ function M.main(context)
         if request.kind ~= "bound" and goal.deadline and context.tick.time >= goal.deadline then finish("failed", "move_timeout"); return end
         if request.receipt then
             local receipt = request.receipt
-            if world.scene_generation == receipt.scene_generation or world.map_id ~= receipt.expected_map_id then
+            if not portal.matches(receipt, world, context.tick.time) or receipt.rope_armed_only and
+                (not request.controller or request.controller ~= goal.controller_session_id
+                    or request.character_id ~= goal.character_id) then
                 finish("failed", "portal_result_unconfirmed"); return
             end
             request.receipt = nil

@@ -194,7 +194,7 @@ flows:
       - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
       - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
       - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入；仅对已确认的原生普通无脚本门及其新场景中元数据双向匹配的相反门，在首次触发前中性等待0.90秒；证据不足则沿用原单次触发路径。}
-      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。}
+      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。, notes: 已选绳门的同绳上行在激活带内成功提交 Up 时，最早一次提交开启3秒只读确认窗口。若在最终门输入前换图，撤销旧执行代次后只凭原角色和控制请求核对更新代次的确切目标；超时、错图或普通上爬不接续，不重发旧动作。最终门输入仍按原 Y 槽保护和确认流程处理。}
       - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
       - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
     transitions:

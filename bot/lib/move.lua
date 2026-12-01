@@ -1074,10 +1074,13 @@ local function step(mover, ctx, world)
                     p.move(nil)
                     mover.phase = "complete"
                 else
-                    if not p.move("up") then failure = "unsupported_edge" end
+                    if p.move("up") then mover.rope_climb_up = true else failure = "unsupported_edge" end
                     if not failure and character.y == mover.rope_last_y then
                         mover.rope_step_streak = (mover.rope_step_streak or 0) + 1
-                        if mover.rope_step_streak >= 3 then p.move(nil); mover.phase = "complete" end
+                        if mover.rope_step_streak >= 3 then
+                            p.move(nil)
+                            mover.rope_climb_up, mover.phase = nil, "complete"
+                        end
                     else
                         mover.rope_step_streak = 0
                     end
@@ -1105,6 +1108,7 @@ local function step(mover, ctx, world)
                 else
                     mover.rope_step_streak = 0
                 end
+                mover.rope_climb_up = edge.kind == "rope_climb" and delta < 0 and not failure or nil
                 mover.rope_last_y = character.y
                 if not failure and now - mover.progress_time >= 2 then
                     if math.abs(character.y - mover.progress_y) < 5 then failure = "no_progress" end
@@ -1605,6 +1609,7 @@ local function step(mover, ctx, world)
 end
 
 function M.step(mover, ctx, world)
+    mover.rope_climb_up = nil -- evidence only for this step's accepted intent
     local status, reason = step(mover, ctx, world)
     if status == "failed" and not mover.last_failure then
         local edge = mover.edges and mover.edges[mover.index]
