@@ -1858,6 +1858,139 @@ end)lua"));
     Check(runtime.Statuses().Elements().size() == 4 && !runtime.Running(), "statuses retain all independent sessions");
 }
 
+void SharedContext() {
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    Start(runtime, "publisher", Source(R"lua(function main(context)
+      if context.tick.index ~= 1 then return end
+      context.state.private = true
+      local ok, reason = context.shared.publish("test.supply", { low = true, count = 8 }, 2000, "role")
+      assert(ok, reason)
+      assert(context.shared.publish("test.scene", "here", 2000, "scene"))
+    end)lua"));
+    Start(runtime, "reader",
+          Source(R"lua(function main(context)
+      assert(context.state.private == nil)
+      local n = context.tick.index
+      if n == 1 then return end
+      local fact = context.shared.read("test.supply")
+      if n == 4 then
+        assert(fact == nil, "cancelled publisher no longer owns a fact")
+        return "done"
+      end
+      assert(fact and fact.value.low and fact.value.count == 8 and fact.session_id == "publisher")
+      assert(fact.scope == "role")
+      if n == 2 then
+        assert(context.shared.read("test.scene").value == "here")
+        assert(not context.shared.publish("test.supply", false, 2000, "role"))
+        fact.value.count = 0
+        assert(context.shared.read("test.supply").value.count == 8)
+      else
+        assert(context.shared.read("test.scene") == nil, "scene fact must not cross maps")
+      end
+    end)lua",
+                 TickGear::TenHz));
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    ++native.state.sceneGeneration;
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime, true);
+    Step(native, runtime); // The transition frame itself does not invoke Lua.
+    StatusIs(runtime, "reader", "running");
+    runtime.Cancel("publisher", "explicit_cancel");
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime);
+    Drain(native, runtime, "reader", "completed");
+}
+
+void SharedContextBoundaries() {
+    NativeBoundary native, another;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    TickRuntime other(another, [&] { return now; });
+    Start(runtime, "publisher", Source(R"lua(function main(c)
+      local publish = c.shared.publish
+      if c.tick.index == 1 then
+        assert(not publish("a b", true, 20, "role"))
+        assert(not publish("test", { child = {} }, 20, "role"))
+        assert(not publish("test", { 1 }, 20, "role"))
+        assert(not publish("test", string.char(0xED, 0xA0, 0x80), 20, "role"))
+        assert(not publish("test", math.huge, 20, "role"))
+        assert(not publish("test", true, 0, "role"))
+        assert(not publish("test", true, 20, "unknown"))
+        assert(not publish("test", string.rep("x", 1023), 20, "role"))
+        for i = 1, 32 do assert(publish("test." .. i, {["键\0x"] = "值", exact = math.maxinteger}, 20, "role")) end
+        assert(not publish("test.33", true, 20, "role"))
+      elseif c.tick.index == 2 then
+        local fact = c.shared.read("test.1")
+        assert(fact.value["键\0x"] == "值" and fact.value.exact == math.maxinteger)
+        assert(c.shared.read("test.32") and not c.shared.read("test.33"))
+      elseif c.tick.index == 3 then
+        assert(c.shared.read("test.1") == nil)
+        assert(publish("test.33", true, 2000, "role"))
+      elseif c.tick.index == 4 then
+        assert(c.shared.read("test.33") == nil)
+        assert(not publish("test.33", true, 2000, "role"))
+      else
+        assert(publish("test.33", true, 2000, "role"))
+      end
+    end)lua"));
+    Start(other, "reader", Source(R"lua(function main(c)
+      assert(c.shared.read("test.1") == nil); return "done"
+    end)lua"));
+    Step(native, runtime);
+    Step(another, other);
+    Drain(another, other, "reader", "completed");
+    now += std::chrono::milliseconds(10);
+    Step(native, runtime);
+    now += std::chrono::milliseconds(10);
+    Step(native, runtime);
+    native.state.characterKnown = false;
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    native.state.characterKnown = true;
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    ++native.state.character.id;
+    Start(runtime, "rollback", Source(R"lua(function main(c)
+      assert(c.shared.publish("ghost.error", true, 2000, "role")); error("aborted publisher")
+    end)lua"));
+    Start(runtime, "overrun",
+          "-- @tick.gear 4\n-- @tick.overrun skip\n-- @tick.budget_ms 2\n"
+          R"lua(function main(c)
+      if c.tick.index == 1 then
+        assert(c.shared.publish("test.renew", "before", 2000, "role")); return
+      end
+      assert(c.shared.publish("test.renew", "after", 2000, "role"))
+      assert(c.shared.publish("ghost.overrun", true, 2000, "role")); while true do end
+    end)lua");
+    Start(runtime, "short-lived", Source(R"lua(function main(c)
+      if c.tick.index > 1 then return "done" end
+      assert(c.shared.publish("test.done", true, 2000, "role"))
+    end)lua"));
+    Start(runtime, "replacement", Source(R"lua(function main(c)
+      assert(c.shared.read("test.33") == nil)
+      assert(c.shared.read("ghost.error") == nil and c.shared.read("ghost.overrun") == nil)
+      if c.tick.index >= 2 then
+        assert(c.shared.read("test.renew").value == "before")
+      end
+      if c.tick.index == 3 then
+        assert(c.shared.read("test.done") == nil)
+        return "done"
+      end
+    end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "cancelled", "character_changed");
+    StatusIs(runtime, "rollback", "cancelled", "script_error");
+    StatusIs(runtime, "overrun", "running");
+    Drain(native, runtime, "replacement", "completed");
+    StatusIs(runtime, "short-lived", "completed");
+}
+
 void OwnedStopSessions() {
     SlotBoundary native;
     TickRuntime runtime(native);
@@ -3008,6 +3141,10 @@ int main(int argc, char** argv) {
         IdleFacts();
     else if (scenario == "sessions")
         Sessions();
+    else if (scenario == "shared-context")
+        SharedContext();
+    else if (scenario == "shared-context-boundaries")
+        SharedContextBoundaries();
     else if (scenario == "owned-stop-sessions")
         OwnedStopSessions();
     else if (scenario == "observer-sessions")
