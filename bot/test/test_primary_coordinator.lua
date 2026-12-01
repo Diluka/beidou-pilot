@@ -169,4 +169,23 @@ assert(coordinator(halt).status == "transaction_unknown")
 hc.status, hc.reason, hc.control_released = "cancelled", "stopped", true
 hw.control_released = true
 assert(coordinator(halt).status == "stopped", "explicit all-stop clears portal lock")
+local growing, old_worker, set_growth = portal_case()
+old_worker.control_released = false
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id,
+    growth_window = "window-1"})
+local draining = coordinator(growing)
+assert(draining.status == "waiting_release" and draining.kind == "follow" and draining.executor_session_id == executor)
+assert(draining.growth_window == "window-1" and draining.retiring_session_id == worker_id)
+growing.state, growing.previous_observation = {}, draining
+assert(coordinator(growing).status == "waiting_release", "coordinator restart must still wait for exact old worker")
+old_worker.control_released = true
+assert(coordinator(growing).status == "waiting_release", "release alone cannot confirm a portal before growth")
+growing.game.world.map_id, growing.game.world.scene_generation, growing.tick.scene_generation = 200, 5, 5
+local allowed = coordinator(growing)
+assert(allowed.status == "ready" and allowed.growth_window == "window-1" and allowed.executor_session_id == executor)
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id})
+assert(coordinator(growing).status == "waiting_release")
+local restored = coordinator(growing)
+assert(restored.status == "ready" and restored.executor_session_id == worker_id and not restored.growth_window
+    and restored.generation > allowed.generation)
 print("primary coordinator release gate: ok")

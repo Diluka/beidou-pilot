@@ -136,7 +136,7 @@ nodes:
   - id: character-care.survival
     kind: scenario
     name: 独立维持角色生命和法力
-    summary: 默认 Bot 先启动生存会话，再启动动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
+    summary: 默认 Bot 先启动生存会话，再受理独立养成和动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
     aliases: [生存保护, 用药, sustain]
     anchors:
       - kind: file
@@ -152,15 +152,19 @@ nodes:
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
-    summary: 生存会话持有物品槽时，装备、AP 和 SP 让行；空闲时依次处理装备安全事务、AP 和 SP。扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
+    summary: 装备、AP、SP 各自观察和确认，生存用药时让行。有合格候选才申请短时窗口；旧行为放键且已派门户结果明确后，主控才授予一个会话。
     aliases: [常驻加点, resident allocation]
+    notes: 会话与本角色、主目标代际和当前场景绑定；撤销窗口后只观察已提交的结果。AP/SP 在派发前保存角色收据，客户端重启后结果未知也不会重放。
     anchors:
       - kind: file
-        value: bot/lib/resident.lua
-        description: 常驻模块优先级和 scheduler 外层节流。
+        value: bot/lib/growth_admission.lua
+        description: 确认输入空闲、轮流授权和等待原生释放。
       - kind: file
-        value: bot/main.lua
-        description: 常驻层在动态跟随、狩猎和旅行之前运行并阻断动作覆盖。
+        value: bot/lib/growth_resident.lua
+        description: 独立会话的授权和结果观察。
+      - kind: file
+        value: bot/lib/growth_receipt.lua
+        description: 持久保存已尝试的 AP/SP 提交，重启后只以角色事实确认。
   - id: character-care.auto-ap
     kind: scenario
     name: 用原版规则自动分配 AP
@@ -233,7 +237,7 @@ relations:
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
   - {from: character-care.equip, type: part_of, to: character-care, summary: 人工装备更换归角色维护。}
-  - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 自动装备升级是生存保护后的最高优先级常驻维护事务。}
+  - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 换装在独立窗口内检查安全锚点和实际装备。}
   - {from: character-care.future-equipment, type: part_of, to: character-care.resident-equipment, summary: 暂不可穿和未知装备由自动换装模块负责保护。}
   - {from: character-care.equipment-sale-proof, type: part_of, to: character-care.resident-equipment, summary: 换下实例只有具备严格支配证明才生成单件出售授权。}
   - {from: character-care.equipment-commerce, type: part_of, to: character-care, summary: 自动装备买卖在安全维护停机窗口内执行，往返路径由原生世界地图规划。}
@@ -261,7 +265,7 @@ relations:
   - {from: character-care.auto-ap, type: reads, to: game-observation.facts, summary: 请求前后读取同角色 AP 与四项属性。}
   - {from: character-care.auto-sp, type: reads, to: game-observation.facts, summary: 读取职业、等级、SP、技能等级与 master level。}
   - {from: character-care.auto-ap, type: constrained_by, to: character-care.confirmation, summary: 四项属性非负增量须覆盖请求前全部 AP，不凭原生派发成功。}
-  - {from: character-care.auto-sp, type: constrained_by, to: character-care.confirmation, summary: 只以目标技能基础等级恰好加1确认。}
+  - {from: character-care.auto-sp, type: constrained_by, to: character-care.confirmation, summary: 目标技能基础等级须恰好加1，并核对实际消耗或同期升级。}
   - {from: character-care.auto-sp, type: constrained_by, to: character-care.skill-route, summary: 路线、职业分支和阶段累计容量共同决定目标。}
   - {from: character-care.equip, type: constrained_by, to: character-care.confirmation, summary: 指定物品须出现在已装备槽位。}
   - {from: character-care.bind, type: constrained_by, to: character-care.confirmation, summary: 绑定结果以重新读取的键位表为准。}
@@ -285,6 +289,28 @@ flows:
       - {from: outcome, to: play, when: 动态与生存均继续运行}
       - {from: outcome, to: protect, when: 战斗或寻路脚本异常}
       - {from: outcome, to: stop, when: 安全补给交接或停止保护}
+  - id: character-care.resident-allocation.flow
+    name: 分配单一养成窗口并确认放键
+    summary: 换装、AP、SP 独立观察，协调会话一次只放行一个；生存和补给继续遵循各自入口。
+    scenario: character-care.resident-allocation
+    startsAt: check
+    steps:
+      - {id: check, kind: decision, name: 当前角色是否有可执行养成候选, summary: 使用当前角色和场景的准确会话需求；没有候选不暂停行为。}
+      - {id: wait, kind: outcome, name: 等待下一次机会, summary: 生存用药、补给、在用事务或门户结果未知时不发养成事务。}
+      - {id: drain, kind: decision, name: 旧动作是否已放键且门户已确认, summary: 暂撤行为授权，独立生存不停止。}
+      - {id: grant, kind: action, name: 授予一个准确绑定的会话, summary: 候选仍有效时轮流发短期窗口，禁止窗口借用。}
+      - {id: outcome, kind: decision, name: 是否有已提交但未确认的事务, summary: 继续观察本会话的效果；未知不得重放，各模块保留自己的状态。}
+      - {id: observe, kind: action, name: 用同一角色的实际变化核对, summary: AP 或 SP 从持久收据恢复观察，过期或重启不能证明失败。}
+      - {id: release, kind: outcome, name: 确认原生放键后恢复主行为, summary: 窗口结束只撤自身输入，不停止独立生存会话。}
+    transitions:
+      - {from: check, to: wait, when: 没有可执行候选}
+      - {from: check, to: drain, when: 当前候选成立}
+      - {from: drain, to: wait, when: 尚不能确认或被新任务抢先}
+      - {from: drain, to: grant, when: 旧动作与门户均确认}
+      - {from: grant, to: outcome}
+      - {from: outcome, to: observe, when: 效果尚未确认}
+      - {from: outcome, to: release, when: 没有事务或效果明确}
+      - {from: observe, to: release}
   - id: character-care.resident-equipment.flow
     name: 发现并安全换上明确升级
     summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。

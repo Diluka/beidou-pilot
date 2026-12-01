@@ -18,6 +18,10 @@ def _bundled_marker(script: BridgeScript, name: str, root: Path) -> bool:
     )
 
 
+def is_growth_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
+    return _bundled_marker(script, "lib.growth_resident", package_root)
+
+
 def is_survival_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
     return _bundled_marker(script, "lib.survival", package_root)
 
@@ -32,4 +36,4 @@ def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -
 
 
 def is_bot_sidecar(script: BridgeScript) -> bool:
-    return is_survival_script(script) or behavior_worker(script) is not None
+    return is_survival_script(script) or is_growth_script(script) or behavior_worker(script) is not None
