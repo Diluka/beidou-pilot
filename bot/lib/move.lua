@@ -168,7 +168,9 @@ local function prefer_later_gap_launch(mover, actor, edge, native_x, relative, n
         local time = apex + math.sqrt(apex * apex - 2 * rise / gravity)
         return (lip - x) * sign <= speed * time
     end
-    if reaches_lip(native_x, physics.y) or not source.foothold_ids then return false end
+    -- Native navigation can omit unsafe IDs without dropping their geometry.
+    if not source.foothold_ids or #source.foothold_ids ~= #source.segments / 4
+        or reaches_lip(native_x, physics.y) then return false end
     for i,id in ipairs(source.foothold_ids) do
         if id == physics.support_foothold_id then
             local a,b,y1,y2 = table.unpack(source.segments, 4*i-3, 4*i)

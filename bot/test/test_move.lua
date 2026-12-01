@@ -1012,6 +1012,16 @@ do
         local result,cause=sample(127,-2880,-125,.09,false,nil)
         assert(result=="failed" and cause=="runup_unavailable" and launches==0 and direction==nil,
             "a missed observation must not widen the launch window or jump after leaving the support")
+
+        -- Native geometry retains both segments, but omits the first segment's
+        -- unsafe ID. The compact list must not be treated as a segment index.
+        source.segments=sign==1 and {129,142,-2879,-2878.884,142,349,-2878.884,-2877}
+            or {-349,-142,-2877,-2878.884,-142,-129,-2878.884,-2879}
+        source.foothold_ids={569}
+        start_runup()
+        assert(launch_sample(142)=="running" and launches==1,
+            "incomplete segment IDs retain the original launch timing")
+        move.stop(mover)
     end
     terrain.platform_at,game.player.jump,ctx.scene=saved_platform_at,saved_jump,saved_scene
     world.map_id,world.scene_generation,ctx.tick.delta=saved_map,saved_generation,saved_delta
