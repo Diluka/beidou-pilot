@@ -307,7 +307,7 @@ flows:
       - {from: grant, to: outcome}
       - {from: outcome, to: observe, when: 效果尚未确认}
       - {from: outcome, to: release, when: 没有事务或效果明确}
-      - {from: observe, to: release, when: 会话已释放而未知记录仍独立保存}
+      - {from: observe, to: release}
   - id: character-care.resident-equipment.flow
     name: 发现并安全换上明确升级
     summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。
