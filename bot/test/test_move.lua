@@ -1481,6 +1481,71 @@ assert(step(mover,ctx,world)=="running")
 ctx.tick.time=20
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="timeout" and mover.last_failure.velocity_y==210)
+-- Replay the rounded and native footpoints captured on the Perion weapon-shop
+-- leg. Fixture indices differ from the recorded run, but the two slopes agree.
+do
+    local graph = assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    local display_x, display_y = 734, 596
+    local native_x, native_y = 733.9762414001207, 595.692829859338
+    local wrong, overlap = terrain.platform_at(graph, display_x, display_y, 20, true)
+    local source = terrain.platform_at(graph, native_x, native_y, 20)
+    local target = terrain.platform_at(graph, 1716, 668.82417582418, 20)
+    assert(wrong == 108 and source == 75 and overlap.ambiguous)
+    local path = assert(terrain.plan(graph, source, target,
+        {speed=125,max_jump_height=77.00625,drop_policy="conservative"}))
+    assert(#path == 1 and path[1].kind == "horizontal_jump" and path[1].from == source)
+    local function prepare_sample()
+        mover = move.new(graph)
+        begin(path[1])
+        world.character = {x=display_x,y=display_y,on_ground=true,on_rope=false}
+        game.character = {x=display_x,y=display_y,on_ground=true,on_rope=false,native_updates=505,
+            physics={x=733.994998189499,y=595.6924176222088,on_ground=true,update_id=505,velocity={x=0,y=0}}}
+        direction, action = nil, nil
+    end
+    prepare_sample()
+    assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach"
+        and direction == nil and action == nil, "the native footpoint must confirm the planned jump source")
+    game.character.native_updates, game.character.physics.update_id = 512, 512
+    game.character.physics.x, game.character.physics.y = native_x, native_y
+    ctx.tick.time = 0.1
+    assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
+        "a later grounded approach sample must use the same source check")
+    game.character.native_updates = 513
+    ctx.tick.time = 0.2
+    status, reason = step(mover,ctx,world)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+        and direction == nil and action == nil, "the grounded approach cannot reuse a stale native footpoint")
+
+    for _, weaken in ipairs({
+        function(actor) actor.physics = nil end,
+        function(actor) actor.physics.update_id = 504 end,
+        function(actor) actor.physics.on_ground = false end,
+        function(actor) actor.on_ground = nil end,
+        function(actor) actor.x = display_x - 1 end,
+        function(actor) actor.on_rope = true end,
+        function(actor) actor.physics.y = 595.49 end,
+        function(actor) actor.physics.x, actor.physics.y = display_x, (595.69230769231 + 595.73626373626) / 2 end,
+        function(actor) actor.physics.x, actor.physics.y = display_x, 595.73626373626 end,
+    }) do
+        prepare_sample()
+        weaken(game.character)
+        status, reason = step(mover,ctx,world)
+        assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+            and direction == nil and action == nil, "weak evidence or genuine wrong ground must not launch")
+    end
+    prepare_sample()
+    -- The stronger footpoint must also disprove a displayed platform which
+    -- happens to match the requested edge, rather than favour that edge.
+    assert(move.set_path(mover, {{kind="horizontal_jump",from=wrong,to=target,x=1638,destination=1716}}))
+    status, reason = step(mover,ctx,world)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+        and direction == nil and action == nil, "the rounded winner is not evidence against native wrong ground")
+    prepare_sample()
+    world.character.on_ground = false
+    assert(step(mover,ctx,world) == "running" and mover.phase == "directional_prepare"
+        and direction == nil and action == nil, "native coordinates alone must not override observed airborne state")
+    move.stop(mover)
+end
 terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
