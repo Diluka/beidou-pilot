@@ -315,6 +315,7 @@ function M.step(s, context, world)
         return fail("rope_start_scene_changed")
     end
     if s.generation and s.generation ~= world.scene_generation then
+        if s.edge_recovery and s.edge_recovery.terminal then return fail("runup_landing_identity_changed") end
         if s.rope_portal_armed then return fail("rope_portal_result_unconfirmed") end
         s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
         s.graph, s.mover, s.path, s.blocked, s.portal_settling = nil, nil, nil, nil, nil
@@ -461,10 +462,13 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
-            if interrupted_runup and failure and failure.launch_source == nil and failure.jump_submitted ~= true
-                and edge and edge.kind == "horizontal_jump" and failure.phase == "directional_runup"
-                and (s.edge_retries or 0) >= 4 and not s.rope_portal and not s.rope_portal_armed
-                and s.generation == world.scene_generation then
+            if jump_edge and edge.kind == "horizontal_jump" and reason == "runup_unavailable"
+                and failure and failure.detail == "runup_airborne" and failure.phase == "directional_runup"
+                and c.on_ground == false and failure.launch_source == nil and failure.jump_submitted ~= true
+                and type(edge.from)=="number" and type(edge.to)=="number"
+                and s.graph.platforms and s.graph.platforms[edge.from] and s.graph.platforms[edge.to]
+                and (s.edge_retries or 0) >= 4 and not s.retreat and not s.rope_portal
+                and not s.rope_portal_armed and s.generation == world.scene_generation then
                 p.stop(); p.jump(false)
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {terminal=true, require_unique=true, expected=edge.to, from=edge.from,
@@ -522,21 +526,20 @@ function M.step(s, context, world)
             if recovery.generation ~= world.scene_generation or world.map_id ~= s.legs[s.index].map then
                 return fail("runup_landing_identity_changed")
             end
-            if landed then
-                if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
-                    recovery.x,recovery.y,recovery.stable_since=c.x,c.y,now
-                elseif now-recovery.stable_since>=0.3 then
-                    report("terminal_grounded",recovery.rope_index)
-                    if landed ~= recovery.expected then return fail("runup_interrupted_landed_source") end
-                    s.edge_retry_wait,s.edge_recovery,platform=nil,nil,landed
-                end
-            elseif now-recovery.started>=1 then
+            if now-recovery.started>=1 then
                 report("terminal_landing_unconfirmed",recovery.rope_index)
                 return fail("runup_landing_unconfirmed")
             end
-            if s.edge_retry_wait and now-recovery.started>=1 then
-                report("terminal_landing_unconfirmed",recovery.rope_index)
-                return fail("runup_landing_unconfirmed")
+            if landed then
+                if recovery.platform ~= landed or math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
+                    recovery.platform,recovery.x,recovery.y,recovery.stable_since=landed,c.x,c.y,now
+                elseif now-recovery.stable_since>=0.3 then
+                    report("terminal_grounded",recovery.rope_index)
+                    return fail(landed==recovery.from and "runup_interrupted_landed_source"
+                        or "runup_interrupted_landed_unexpected_platform")
+                end
+            else
+                recovery.platform,recovery.stable_since=nil,nil
             end
             if s.edge_retry_wait then return "running" end
         end

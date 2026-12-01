@@ -547,7 +547,8 @@ do
         return "failed","runup_unavailable"
     end
     local exhausted=travel.new({{map=106010100,portal="dun00",x=2300,y=-475}},102000003)
-    exhausted.graph=graph;exhausted.mover={edges={{kind="horizontal_jump",from=13,to=12}},index=1}
+    exhausted.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
+    exhausted.mover={edges={{kind="horizontal_jump",from=13,to=12}},index=1}
     exhausted.path=exhausted.mover.edges;exhausted.generation=7;exhausted.edge_retries=4
     world={ready=true,map_id=106010100,scene_generation=7,character={x=1696,y=-482,on_ground=false}}
     ctx.tick.time=40
