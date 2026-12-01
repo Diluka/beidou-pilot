@@ -92,6 +92,7 @@ class BridgePhysicsPose(TypedDict, total=False):
     y: float
     velocity: BridgePhysicsVelocity
     on_ground: bool | None
+    support_foothold_id: int | None
 
 
 class BridgeCharacter(TypedDict):

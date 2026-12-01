@@ -242,6 +242,7 @@ V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和
 | `x`、`y` | 当前未插值、未圆整的物理脚点，地图像素坐标。不是 `character.x/y` 的显示/插值缓存，两者不能混用参考点 |
 | `velocity` | 同一步末态的世界瞬时速度 `{x,y}`（px/s，右/下为正）。本端不能如实给出时为 `nil`，不用完整步位移均值或另一后端补齐 |
 | `on_ground` | 同一步末态的原生接地事实；不能靠重复坐标、显示位置或另一后端推断 |
+| `support_foothold_id` | 可选的正整数原生支撑 Foothold ID；仅在同拍接地且 `VecCtrl+0x110` 指向经核验最终 vtable `0x00B40378` 时读取 `CStaticFoothold+0x48`。未知、空中、错误类型或读失败均为 `nil`；不发布原生指针，不代表已验证与地图导航平台ID的映射，也不能直接用于导航控制 |
 
 整个记录未知时 `character.physics=nil`；记录存在但单个字段未知时为 `nil`，不填0。旧 `character.x/y`、`game.world.position/x/y` 与 `character.velocity` 语义保持不变：`character.velocity` 仍是本端原生速度或完整原生更新位移均值（`source="native_update_delta"` 且带 `interval_ms`），不能当作 `physics.velocity` 的替代。
 
