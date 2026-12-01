@@ -410,6 +410,101 @@ assert(horizontal_launch and horizontal_launch.mode=="horizontal_jump"
     and horizontal_launch.launch_x==32 and horizontal_launch.start_x==8
     and horizontal_launch.runup_distance==24 and horizontal_launch.available_distance==24,
     "derived horizontal edges must select their runup inside the same source corridor")
+
+-- Ellinia #730 reduced to the original end segments. The 73px uphill
+-- gap falls outside the ordinary reference, but is still a legal fallback.
+for _, sign in ipairs({1, -1}) do
+    local function strip(index,x1,x2,y1,y2)
+        if sign < 0 then x1,x2,y1,y2=-x2,-x1,y2,y1 end
+        return {index=index,left=x1,right=x2,open_left=true,open_right=true,segments={x1,x2,y1,y2}}
+    end
+    local function portal(from,to,x,destination,source_y,target_y)
+        return {kind="portal",shortcut_id="reference_detour",from=from,to=to,x=x*sign,y=source_y,
+            destination=destination*sign,target_y=target_y,map_id=1,name="source",target_name="target",
+            activation="up",trigger_cost=30}
+    end
+    local nav=navigation_with_platforms({strip(1,-475,-439,7,-6),strip(2,-660,-548,-52,-53),
+        strip(3,-200,-100,110,110)})
+    local graph=assert(terrain.build(nav))
+    graph.shortcuts={portal(1,2,-463,-560,2.66666666667,-52.892857142857),
+        portal(2,1,-560,-463,-52.892857142857,2.66666666667)}
+    local options={speed=125,max_jump_height=77.00625,drop_policy="conservative"}
+    local uphill=assert(terrain.plan(graph,1,2,options))
+    assert(#uphill==1 and uphill[1].kind=="portal", "prefer avoiding the uphill gap over its lower old cost")
+    local downhill=assert(terrain.plan(graph,2,1,options))
+    assert(#downhill==1 and downhill[1].provenance=="derived_horizontal" and downhill[1].rise<0,
+        "a downhill jump across the same gap keeps its old cost preference")
+    options.blocked={["1:2:portal"]=true}
+    local fallback=assert(terrain.plan(graph,1,2,options))
+    assert(#fallback==1 and fallback[1].provenance=="derived_horizontal"
+        and fallback[1].x==-467*sign and fallback[1].destination==-556*sign,
+        "fall back to the unchanged edge when no reference-preferred path exists")
+    options.blocked["1:2:horizontal_jump"]=true
+    local blocked,reason=terrain.plan(graph,1,2,options)
+    assert(blocked==nil and reason=="no_path", "fallback cannot resurrect a blocked edge")
+    options.blocked["1:2:horizontal_jump"]=nil
+    graph.walls={-510*sign,-150,120}
+    local walled,wall_reason=terrain.plan(graph,1,2,options)
+    assert(walled==nil and wall_reason=="no_path", "fallback still respects geometric clearance")
+    graph.walls={}
+
+    graph.shortcuts={portal(1,3,-463,-150,2.66666666667,110)}
+    options.start_x=-463*sign
+    options.goal_x={[2]=-556*sign,[3]=-150*sign}
+    options.target_platforms={[2]=1,[3]=2}
+    local ranked,_,target=terrain.plan(graph,1,nil,options)
+    assert(ranked and target==2 and ranked[1].provenance=="derived_horizontal",
+        "reference preference cannot replace a better-ranked reachable target")
+    options.target_platforms[3]=1
+    local tied,_,same_rank=terrain.plan(graph,1,nil,options)
+    assert(tied and same_rank==3 and tied[1].kind=="portal",
+        "avoid the gap when another target of the same rank is reachable")
+
+    local source=strip(1,-475,-375,100,160)
+    source.segments=sign>0 and {-475,-455,100,100,-455,-435,100,160,-435,-375,160,160}
+        or {375,435,160,160,435,455,160,100,455,475,100,100}
+    local boosted_graph=assert(terrain.build(navigation_with_platforms({source,strip(2,-660,-548,45,45)})))
+    boosted_graph.shortcuts={portal(1,2,-463,-560,100,45)}
+    local boosted=assert(terrain.plan(boosted_graph,1,2,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative"}))
+    assert(#boosted==1 and boosted[1].provenance=="derived_horizontal",
+        "keep the old cost preference when an earlier runup slope could increase flight speed")
+end
+
+-- For a lower goal, a rope-free route keeps priority even when its uphill
+-- hop exceeds the ordinary reference. Descending on a rope is still a fallback.
+do
+    local nav=navigation_with_platforms({
+        {index=1,left=0,right=80,open_left=true,open_right=true,segments={0,80,100,100}},
+        {index=2,left=156,right=240,open_left=true,open_right=true,segments={156,240,45,45}},
+        {index=3,left=0,right=80,open_left=true,open_right=true,segments={0,80,160,160}},
+    })
+    nav.ropes={{index=1,x=40,y1=100,y2=160,platforms={1,100,3,160}}}
+    nav.candidates.rope={1,3,40,40,60,1}
+    local graph=assert(terrain.build(nav))
+    graph.ropes={} -- isolate the native rope edge from derived climb chains
+    graph.shortcuts={{kind="portal",shortcut_id="lower_goal",from=2,to=3,x=180,y=45,
+        destination=40,target_y=160,map_id=1,name="source",target_name="target",activation="up",trigger_cost=30}}
+    local options={speed=125,max_jump_height=77,drop_policy="conservative",blocked={["1:3:downjump"]=true}}
+    local preferred=assert(terrain.plan(graph,1,3,options))
+    assert(#preferred==2 and preferred[1].provenance=="derived_horizontal" and preferred[1].to==2
+        and preferred[2].kind=="portal", "jump reference cannot outrank the original preference against descending rope")
+    options.blocked["1:2:horizontal_jump"]=true
+    local fallback=assert(terrain.plan(graph,1,3,options))
+    assert(#fallback==1 and fallback[1].kind=="rope" and fallback[1].rise>0,
+        "use the descending rope when there is no other path")
+end
+
+do
+    local perion=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    local terrace=assert(terrain.platform_at(perion,1716,668.82417582418,20))
+    for _, pair in ipairs({{123,114},{27,17},{75,terrace}}) do
+        local path=assert(terrain.plan(perion,pair[1],pair[2],{speed=125,max_jump_height=77.00625,
+            drop_policy="conservative"}))
+        assert(#path==1 and path[1].provenance=="derived_horizontal",
+            "keep the Perion #724 and #721 direct jumps using captured terrain")
+    end
+end
 local narrow_navigation=navigation_with_platforms({
     {index=1,left=0,right=24,open_left=true,open_right=true,segments={0,24,100,100}},
     {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
