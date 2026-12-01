@@ -1210,7 +1210,7 @@ local function step(mover, ctx, world)
                 mover.phase,mover.phase_time,mover.start_y,mover.jump_held="launch",now,character.y,true
                 mover.airborne = nil
                 local physics = ctx.game.character and ctx.game.character.physics
-                if physics and physics.on_ground == true and finite_number(physics.update_id)
+                if edge.from ~= edge.to and physics and physics.on_ground == true and finite_number(physics.update_id)
                     and world.map_id ~= nil and world.scene_generation ~= nil then
                     mover.jump_launch_observation = {update_id=physics.update_id, map_id=world.map_id,
                         scene_generation=world.scene_generation}

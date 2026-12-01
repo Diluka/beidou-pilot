@@ -1548,12 +1548,16 @@ do
             {index=1,left=3368,right=3548,open_left=true,open_right=true,segments={3368,3548,634,634}},
             {index=2,left=938,right=3368,open_left=true,open_right=true,segments={938,3368,574,574}},
         },candidates={walk={},step={},jumpup={1,2,3374,3358,60},drop={},rope={}}}
-    local function launch(with_baseline, ambiguous)
+    local function launch(with_baseline, ambiguous, same_platform)
         geometry.platforms[3] = ambiguous and
             {index=3,left=3300,right=3360,open_left=true,open_right=true,segments={3300,3360,583,583}} or nil
         local graph = assert(terrain.build(geometry))
         local edge = assert(terrain.plan(graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
         assert(edge.kind=="jumpup" and edge.from==1 and edge.to==2)
+        if same_platform then
+            edge.to, edge.destination = 1, 3372
+            edge.directional_launch.target = {platform=1,node=1,x=3372,y=634,left=3368,right=3548}
+        end
         mover = move.new(graph)
         begin(edge)
         action,direction=nil,nil
@@ -1602,8 +1606,9 @@ do
         {name="different scene",id=318,ground=true,other_scene=true},
         {name="different map",id=318,ground=true,other_map=true},
         {name="missing map identity",id=318,ground=true,missing_map=true},
+        {name="fresh same-platform contact",id=318,ground=true,x=3374.5,y=634,same_platform=true},
     }) do
-        launch(not case.missing_baseline,case.ambiguous)
+        launch(not case.missing_baseline,case.ambiguous,case.same_platform)
         ctx.tick.time=1.69
         if case.other_scene then world.scene_generation=3 end
         if case.other_map then world.map_id=100000000 end
