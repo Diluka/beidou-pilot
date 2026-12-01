@@ -1,9 +1,11 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import TOKEN_ENV
 from beidou_pilot.errors import ClientError, JsonObject
 from beidou_pilot.quest_supervisor import QuestRequest, QuestSupervisor, SupervisorError
@@ -82,6 +84,37 @@ class WorkflowWindowTest(TestCase):
             with patch.dict(os.environ, {INTERACTION_ENV: TOKEN}):
                 self.assertEqual(f"2 a b {TOKEN}\n", interaction_line(1, "a b"))
                 self.assertEqual(f"4 a b {TOKEN}\n", interaction_line(3, "a b"))
+
+    def test_cli_admits_only_matching_scoped_command_with_resident_survival(self) -> None:
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {TOKEN_ENV: TOKEN}, clear=True):
+            root = Path(tmp)
+            backend = SimpleNamespace(root=root, name="beidou", instance="default")
+            raw = {**report(token=TOKEN, interaction=True), "scene_generation": 17}
+            goal = raw["observers"][0]["return_value"]
+            goal["kind"] = "supply"
+            window = WorkflowWindow.from_status(root, "supply", TOKEN, raw)
+            assert window is not None
+            (root / "state.json").touch()
+            bridge = SimpleNamespace(directory=root, snapshot=lambda: raw)
+            cmd = parser().parse_args(["shop", "open", "--npc-object-id", "81", "--npc-template-id", "9000040"])
+            with (
+                patch("beidou_pilot.bridge.BridgeClient", return_value=bridge),
+                patch("beidou_pilot.shop.open_shop", return_value={"opened": True}) as opened,
+            ):
+                with self.assertRaisesRegex(ClientError, "Lua仍在控制"):
+                    dispatch(backend, cmd)
+                with window.interaction():
+                    self.assertEqual({"opened": True}, dispatch(backend, cmd))
+                    raw["scene_generation"] = 18
+                    with self.assertRaisesRegex(ClientError, "没有可核对的交接"):
+                        dispatch(backend, cmd)
+                    raw["scene_generation"] = 17
+                    with self.assertRaisesRegex(ClientError, "Lua仍在控制"):
+                        dispatch(backend, parser().parse_args(["click", "31", "42"]))
+                    goal["kind"] = "quest"
+                    with self.assertRaisesRegex(ClientError, "没有可核对的交接"):
+                        dispatch(backend, cmd)
+                opened.assert_called_once_with(backend, 81, 9000040)
 
     def test_supervisor_retains_unknown_hold_without_cancel_or_second_lease(self) -> None:
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
