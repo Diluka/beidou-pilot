@@ -83,17 +83,25 @@ class GuiAccountContainerTest(unittest.TestCase):
         self.assertNotIn('NOT_FOR_GUI', observed)
 
     def test_gui_user_prepares_observer_directory_without_bot_install(self):
-        source = (Path(__file__).resolve().parents[2] / 'docker/gui/bootstrap.sh').read_text()
-        # Run only the directory preparation before the GUI/client setup.
-        prepare = source.split('\nrm -rf ', 1)[0]
+        repo = Path(__file__).resolve().parents[2]
+        source = (repo / 'docker/gui/bootstrap.sh').read_text()
+        lua = (repo / 'bot/map_heat_observer.lua').read_text()
+        output = '/work/bot/maps'
+        self.assertIn(f'"{output}"', lua)
+        self.assertIn(f'mkdir -p -- {output}', source)
+        # Model the role volume separately from the per-run CLIENT_ROOT, and
+        # execute only the real pre-GUI directory preparation.
+        prepare = source.split('\nrm -rf ', 1)[0].replace(output, '"$ROLE_VOLUME/bot/maps"')
         for blocked in (False, True):
             with self.subTest(blocked=blocked), TemporaryDirectory() as directory:
                 root = Path(directory)
+                client = root / 'runtime/default/fixture'
                 if blocked:
                     root.joinpath('bot').touch()
-                env = {**os.environ, 'CLIENT_ROOT': directory, 'RUN_ID': 'fixture'}
+                env = {**os.environ, 'CLIENT_ROOT': str(client), 'ROLE_VOLUME': directory, 'RUN_ID': 'fixture'}
                 result = subprocess.run(['bash', '-c', prepare], env=env, text=True, capture_output=True, check=True)
-                self.assertTrue(root.joinpath('runtime/runs/fixture').is_dir())
+                self.assertTrue(client.joinpath('runtime/runs/fixture').is_dir())
+                self.assertFalse(client.joinpath('bot/maps').exists())
                 if blocked:
                     self.assertIn('"event":"observer_directory_unavailable"', result.stderr)
                 else:
