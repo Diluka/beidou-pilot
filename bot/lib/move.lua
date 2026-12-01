@@ -112,19 +112,18 @@ local function directional_source_platform(terrain, graph, ctx, character, edge)
         or actor.on_rope == true or character.on_rope == true or actor.x ~= x or actor.y ~= y
         or physics.update_id == nil or physics.update_id ~= actor.native_updates
         or not finite_number(physics.x) or not finite_number(physics.y)
-        or x % 1 ~= 0 or y % 1 ~= 0 or (physics.x == x and physics.y == y)
-        or math.abs(physics.x - x) > 0.500001 or math.abs(physics.y - y) > 0.500001 then
+        or x % 1 ~= 0 or y % 1 ~= 0 or (physics.x == x and physics.y == y) then
         return terrain.platform_at(graph, x, y, 20)
     end
 
-    -- Rounded display coordinates can rank close, overlapping slopes in the
-    -- wrong order. Change that ranking only with the same update's footpoint.
+    -- The display cache need not be the rounded native footpoint. Let the same
+    -- update's grounded footpoint resolve overlapping platform candidates.
     local display, match = terrain.platform_at(graph, x, y, 20, true)
     if match and match.ambiguous then
         local native, detail = terrain.platform_at(graph, physics.x, physics.y, 20, true)
         if native and native ~= display and detail.distance <= 0.5 and unique_projection(detail) then
             for _, candidate in ipairs(match.candidates) do
-                if candidate.index == native then return native end
+                if candidate.index == native then return native, physics.x end
             end
         end
     end
@@ -137,7 +136,7 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
             if not player.move(nil) then return nil, "unsupported_edge" end
             return nil
         end
-        local actual = directional_source_platform(terrain, mover.graph, ctx, character, edge)
+        local actual, native_x = directional_source_platform(terrain, mover.graph, ctx, character, edge)
         local source = mover.graph.platforms and mover.graph.platforms[edge.from]
         if actual ~= edge.from or not source then
             mover.runup_failure_detail = "source_mismatch"
@@ -161,6 +160,11 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
             mover.runup_failure_detail=contract.unavailable
             return nil,"runup_unavailable"
         end
+        if native_x and (native_x < contract.corridor_left or native_x > contract.corridor_right
+            or character.x < contract.corridor_left or character.x > contract.corridor_right) then
+            mover.runup_failure_detail = "runup_outside_source"
+            return nil, "runup_unavailable"
+        end
         mover.runup_timeout=2+2*math.abs(character.x-contract.start_x)/contract.model_speed
         mover.runup_duration=2+2*math.abs(contract.launch_x-contract.start_x)/contract.model_speed
         mover.phase, mover.phase_time = "directional_approach", now
@@ -177,8 +181,11 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
             return nil
         end
     end
-    local actual = character.on_ground == true
-        and directional_source_platform(terrain, mover.graph, ctx, character, edge) or nil
+    local actual, native_x
+    if character.on_ground == true then
+        actual, native_x = directional_source_platform(terrain, mover.graph, ctx, character, edge)
+        in_corridor = in_corridor and (not native_x or native_x >= mover.runup_left and native_x <= mover.runup_right)
+    end
     if character.on_ground ~= true or actual ~= edge.from or not in_corridor then
         mover.runup_failure_detail = character.on_ground ~= true and "runup_airborne"
             or actual ~= edge.from and "source_mismatch" or "runup_outside_source"

@@ -1505,12 +1505,19 @@ do
     prepare_sample()
     assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach"
         and direction == nil and action == nil, "the native footpoint must confirm the planned jump source")
-    game.character.native_updates, game.character.physics.update_id = 512, 512
-    game.character.physics.x, game.character.physics.y = native_x, native_y
+    game.character.native_updates, game.character.physics.update_id = 528, 528
+    game.character.physics.x, game.character.physics.y = 733.985007, 595.692637
     ctx.tick.time = 0.1
     assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
         "a later grounded approach sample must use the same source check")
-    game.character.native_updates = 513
+    -- V17 still displays (734,596) on update 531 although the native x is
+    -- already past 734.5. Both observation records name the same update.
+    game.character.native_updates, game.character.physics.update_id = 531, 531
+    game.character.physics.x, game.character.physics.y = 734.61455105085, 595.67880107581
+    ctx.tick.time = 0.19
+    assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
+        "same-update display lag must not interrupt a grounded approach")
+    game.character.native_updates = 532
     ctx.tick.time = 0.2
     status, reason = step(mover,ctx,world)
     assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
@@ -1523,7 +1530,7 @@ do
         function(actor) actor.on_ground = nil end,
         function(actor) actor.x = display_x - 1 end,
         function(actor) actor.on_rope = true end,
-        function(actor) actor.physics.y = 595.49 end,
+        function(actor) actor.physics.y = 595.1 end,
         function(actor) actor.physics.x, actor.physics.y = display_x, (595.69230769231 + 595.73626373626) / 2 end,
         function(actor) actor.physics.x, actor.physics.y = display_x, 595.73626373626 end,
     }) do
@@ -1545,6 +1552,19 @@ do
     assert(step(mover,ctx,world) == "running" and mover.phase == "directional_prepare"
         and direction == nil and action == nil, "native coordinates alone must not override observed airborne state")
     move.stop(mover)
+
+    -- Model a narrower approach corridor (e.g. limited by a wall), keeping the
+    -- actual platform geometry. The native footpoint is on the same slope but
+    -- outside that corridor, even while the display point remains inside.
+    path[1].directional_launch.corridor_left = 730
+    for _, established in ipairs({false, true}) do
+        prepare_sample()
+        if established then assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach") end
+        game.character.physics.x, game.character.physics.y = 729, 595.802197802197838
+        status, reason = step(mover,ctx,world)
+        assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "runup_outside_source"
+            and direction == nil and action == nil, "a native point outside the planned corridor must not permit movement")
+    end
 end
 terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
