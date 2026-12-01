@@ -1446,10 +1446,12 @@ local function step(mover, ctx, world)
                 mover.airborne = true
             end
             if character.on_ground == true and mover.airborne then
-                local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
-                if platform ~= edge.to or (edge.kind == "drop" and math.abs(character.x - edge.destination) > 20) then
+                local platform, match = terrain.platform_at(mover.graph, character.x, character.y, 20,
+                    edge.kind == "drop")
+                if platform ~= edge.to or (edge.kind == "drop" and (platform == edge.from
+                    or not unique_projection(match) or math.abs(character.x - edge.destination) > 20)) then
                     failure = "landing_mismatch"
-                elseif edge.kind == "jumpup" or character.y - mover.start_y >= 10 then
+                elseif edge.kind == "drop" or edge.kind == "jumpup" or character.y - mover.start_y >= 10 then
                     mover.phase = "complete"
                 end
             end

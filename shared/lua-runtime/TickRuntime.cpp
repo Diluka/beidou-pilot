@@ -422,6 +422,7 @@ struct TickRuntime::Impl {
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
         bool returnScrollRequested = false;
+        bool waitingItem = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
@@ -449,7 +450,7 @@ struct TickRuntime::Impl {
         }
 
         bool Due(Clock::time_point now) const {
-            return Active() && (!invoked || config.gear == TickGear::Native || now >= nextDue);
+            return Active() && !waitingItem && (!invoked || config.gear == TickGear::Native || now >= nextDue);
         }
     };
 
@@ -461,6 +462,7 @@ struct TickRuntime::Impl {
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionSet{};
         std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> action;
         std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
+        std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionProtected{};
         bool forceActionClear = false;
     };
 
@@ -500,6 +502,9 @@ struct TickRuntime::Impl {
     Session* current = nullptr;
     std::array<Session*, 2> movementOwner{};
     std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
+    std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> protectionOwner{};
+    std::array<Clock::time_point, static_cast<std::size_t>(ActionSlot::Count)> protectionDeadline{};
+    std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> protectionReleasing{};
     std::array<std::string, static_cast<std::size_t>(ActionSlot::Count)> inputError;
     std::array<std::string, static_cast<std::size_t>(ActionSlot::Count)> inputErrorOwner;
     std::vector<std::pair<std::string, std::string>> cancellations;
@@ -909,9 +914,15 @@ struct TickRuntime::Impl {
         const bool idRequired = skillIdRequired || itemIdRequired;
         const auto slot = SlotIndex(kind);
         const bool toggle = kind == ActionKind::Jump || kind == ActionKind::Pickup;
-        if (toggle ? lua_gettop(lua) > 1 : lua_gettop(lua) != (idRequired ? 1 : 0))
+        const bool protect = kind == ActionKind::UseItem && lua_gettop(lua) == 2;
+        if (protect
+            && (lua_type(lua, 2) != LUA_TSTRING || lua_rawlen(lua, 2) != 9
+                || std::memcmp(lua_tostring(lua, 2), "protected", 9) != 0))
+            return luaL_error(lua, "invalid item protection mode");
+        if (!protect && (toggle ? lua_gettop(lua) > 1 : lua_gettop(lua) != (idRequired ? 1 : 0)))
             return luaL_error(lua, "invalid player action arguments");
         bool clear = (skill || kind == ActionKind::UseItem) && lua_isnil(lua, 1);
+        if (protect && clear) return luaL_error(lua, "cannot protect a clear action");
         if (toggle && lua_gettop(lua) == 1) {
             if (!lua_isboolean(lua, 1)) return luaL_error(lua, "action toggle must be boolean");
             clear = !lua_toboolean(lua, 1);
@@ -926,10 +937,16 @@ struct TickRuntime::Impl {
                 runtime.draft.actionSet[slot] = true;
                 runtime.draft.action[slot] = {};
                 runtime.draft.actionOwner[slot] = &session;
+                runtime.draft.actionProtected[slot] = false;
             }
             return Reply(lua, true);
         }
         auto& runtime = session.runtime;
+        if ((runtime.draft.actionSet[slot] && runtime.draft.actionProtected[slot]
+             && runtime.draft.actionOwner[slot] != &session)
+            || (runtime.protectionOwner[slot] && runtime.protectionOwner[slot] != &session)
+            || runtime.protectionReleasing[slot])
+            return Reply(lua, false, "input_slot_protected");
         if (kind == ActionKind::Revive) {
             const auto& state = runtime.adapter.Observe();
             if (!state.ready || !state.characterKnown || !state.character.known[6])
@@ -979,6 +996,7 @@ struct TickRuntime::Impl {
         runtime.draft.actionSet[slot] = true;
         runtime.draft.action[slot] = requested;
         runtime.draft.actionOwner[slot] = &session;
+        runtime.draft.actionProtected[slot] = protect;
         return Reply(lua, true);
     }
 
@@ -987,6 +1005,23 @@ struct TickRuntime::Impl {
     static int Attack(lua_State* lua) { return Submit(lua, ActionKind::Attack); }
 
     static int Skill(lua_State* lua) { return Submit(lua, ActionKind::Attack, true); }
+
+    static int AwaitSlot(lua_State* lua) {
+        if (lua_gettop(lua) != 1 || lua_type(lua, 1) != LUA_TSTRING || lua_rawlen(lua, 1) != 4
+            || std::memcmp(lua_tostring(lua, 1), "item", 4) != 0)
+            return luaL_error(lua, "await_slot accepts item");
+        auto& session = Invocation(lua);
+        if (session.observer) return luaL_error(lua, "await_slot is only available to action sessions");
+        auto& runtime = session.runtime;
+        const auto slot = static_cast<std::size_t>(ActionSlot::Item);
+        const bool blocked = runtime.protectionReleasing[slot]
+                             || (runtime.protectionOwner[slot] && runtime.protectionOwner[slot] != &session)
+                             || (runtime.draft.actionSet[slot] && runtime.draft.actionProtected[slot]
+                                 && runtime.draft.actionOwner[slot] != &session);
+        session.waitingItem = blocked;
+        lua_pushboolean(lua, !blocked);
+        return 1;
+    }
 
     static int UseItem(lua_State* lua) { return Submit(lua, ActionKind::UseItem); }
 
@@ -1052,6 +1087,7 @@ struct TickRuntime::Impl {
                 target.actionSet[i] = true;
                 target.action[i] = {};
                 target.actionOwner[i] = &session;
+                target.actionProtected[i] = false;
             }
             return Reply(lua, true);
         }
@@ -1062,6 +1098,7 @@ struct TickRuntime::Impl {
         target.actionSet.fill(true);
         target.action = {};
         target.actionOwner.fill(&session);
+        target.actionProtected.fill(false);
         target.forceActionClear = true;
         return Reply(lua, true);
     }
@@ -1091,6 +1128,11 @@ struct TickRuntime::Impl {
                                 ? result[i].effect
                                 : (i == static_cast<std::size_t>(ActionSlot::Transaction) ? "rejected" : "unknown")},
                  {"dispatched", inputError[i].empty() ? Value(result[i].dispatched) : Value(false)}});
+            if (i == static_cast<std::size_t>(ActionSlot::Item)) {
+                const bool staged = current && draft.actionSet[i] && draft.actionProtected[i];
+                entry["protected"] = intent && (staged || protectionOwner[i] != nullptr);
+                entry["protection_releasing"] = protectionReleasing[i];
+            }
             if (intent && intent->skillId) entry["input_skill_id"] = intent->skillId;
             if (intent && intent->itemId) entry["input_item_id"] = intent->itemId;
             slots[names[i]] = entry;
@@ -1651,12 +1693,19 @@ struct TickRuntime::Impl {
         }
     }
 
-    void SetInput(std::size_t index, const Action& requested, Session* owner) {
+    void SetInput(std::size_t index, const Action& requested, Session* owner, bool protect = false) {
         const auto slot = static_cast<ActionSlot>(index);
-        if (inputActive[index] == (requested.kind != ActionKind::Stop) && SameAction(input[index], requested)
-            && actionOwner[index] == owner)
-            return;
         auto* previousOwner = actionOwner[index];
+        const bool active = requested.kind != ActionKind::Stop;
+        if (protect && !protectionOwner[index]) {
+            protectionOwner[index] = owner;
+            protectionDeadline[index] = now() + std::chrono::seconds(1);
+        }
+        if (inputActive[index] == active && SameAction(input[index], requested) && previousOwner == owner) return;
+        if (protectionOwner[index] && (!active || owner != protectionOwner[index])) {
+            protectionOwner[index] = nullptr;
+            protectionReleasing[index] = true;
+        }
         std::string error;
         if (adapter.SetActionIntent(slot, requested, error)) {
             if (owner != nullptr && requested.kind == ActionKind::ReturnScroll) owner->returnScrollRequested = true;
@@ -1667,6 +1716,11 @@ struct TickRuntime::Impl {
             inputErrorOwner[index].clear();
         } else {
             adapter.ReleaseAction(slot);
+            if (auto* protectedOwner = protectionOwner[index]) {
+                protectionOwner[index] = nullptr;
+                protectionReleasing[index] = true;
+                protectedOwner->actionFence[index] = !adapter.ActionIntentSettled(slot);
+            }
             input[index] = {};
             inputActive[index] = false;
             actionOwner[index] = nullptr;
@@ -1688,8 +1742,11 @@ struct TickRuntime::Impl {
                 actionOwner[i] = nullptr;
                 inputActive[i] = false;
             }
-            if (adapter.ActionIntentSettled(slot))
+            if (protectionOwner[i] && now() >= protectionDeadline[i]) SetInput(i, {}, nullptr);
+            if (adapter.ActionIntentSettled(slot)) {
+                protectionReleasing[i] = false;
                 for (auto& session : sessions) session->actionFence[i] = false;
+            }
         }
         if (adapter.HeldKeysSettled() && held == WantedKeys())
             for (auto& session : sessions) session->directionFence = false;
@@ -1721,7 +1778,7 @@ struct TickRuntime::Impl {
             if (draft.action[i].kind == ActionKind::Stop && !draft.forceActionClear
                 && actionOwner[i] != draft.actionOwner[i])
                 continue;
-            SetInput(i, draft.action[i], draft.actionOwner[i]);
+            SetInput(i, draft.action[i], draft.actionOwner[i], draft.actionProtected[i]);
         }
         SyncHeld();
         draft = {};
@@ -1773,6 +1830,7 @@ struct TickRuntime::Impl {
                            {"last_resume_us", session.lastUs},
                            {"max_resume_us", session.maxUs},
                            {"control_released", !owned},
+                           {"waiting_slot", session.Active() && session.waitingItem ? Value("item") : Value{}},
                            {"tick", Value::Object({{"index", session.index},
                                                    {"gear", static_cast<int>(session.config.gear)},
                                                    {"time", session.time},
@@ -1994,6 +2052,9 @@ void TickRuntime::Tick(bool sceneChanged) {
         runtime.heatHint.owner = nullptr;
     std::vector<Ending> endings;
     if (!transition && runtime.observed.inGame) {
+        const auto itemSlot = static_cast<std::size_t>(ActionSlot::Item);
+        if (!runtime.protectionOwner[itemSlot] && !runtime.protectionReleasing[itemSlot])
+            for (auto& session : runtime.sessions) session->waitingItem = false;
         const bool hasDue = std::any_of(runtime.sessions.begin(), runtime.sessions.end(),
                                         [now](const auto& session) { return session->Due(now); });
         if (hasDue) {
@@ -2032,12 +2093,15 @@ void TickRuntime::Tick(bool sceneChanged) {
             }
             lua_pushcfunction(lua, Impl::ProfileMark);
             lua_setfield(lua, -2, "profile_mark");
+            lua_pushcfunction(lua, Impl::AwaitSlot);
+            lua_setfield(lua, -2, "await_slot");
             Protect(lua);
             lua_setfield(lua, backing, "tick");
             const int msgh = runtime.PushErrorHandler(session);
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.main);
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.publicContext);
             const auto before = runtime.draft;
+            const bool waitingBefore = session.waitingItem;
             runtime.current = &session;
             session.overran = false;
             session.overrunPhase.clear();
@@ -2097,7 +2161,18 @@ void TickRuntime::Tick(bool sceneChanged) {
             if (!logsWritten) endings.push_back({&session, "cancelled", "script_log_write_failed"});
             session.logs.clear();
             session.logBytes = 0;
-            if (called == LUA_OK && !session.overran && !returnedFailure && !done && logsWritten) {
+            const bool accepted = called == LUA_OK && !session.overran && !returnedFailure && !done && logsWritten;
+            if (!accepted) {
+                session.waitingItem = waitingBefore;
+                const auto item = static_cast<std::size_t>(ActionSlot::Item);
+                if (runtime.draft.actionProtected[item] && runtime.draft.actionOwner[item] == &session) {
+                    runtime.draft.actionSet[item] = before.actionSet[item];
+                    runtime.draft.action[item] = before.action[item];
+                    runtime.draft.actionOwner[item] = before.actionOwner[item];
+                    runtime.draft.actionProtected[item] = before.actionProtected[item];
+                }
+            }
+            if (accepted) {
                 for (auto& pending : runtime.sharedDraft) {
                     const auto existing =
                         std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),
