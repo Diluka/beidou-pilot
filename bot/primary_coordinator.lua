@@ -193,10 +193,15 @@ local function main(context)
                 end
             end
         end
-        if permit or memory.workflow_input then
-            local accepted = context.shared.publish("bot.workflow_input", permit or false, 500, "scene")
-            if accepted then memory.workflow_input = permit ~= nil end
-            if accepted and permit then projection.workflow_token = token end
+        local allow_input = permit and claim.allow_input == true
+        if allow_input or memory.workflow_input then
+            local accepted = context.shared.publish("bot.workflow_input", allow_input and permit or false, 500, "scene")
+            if accepted then memory.workflow_input = allow_input == true end
+            if accepted and allow_input then projection.workflow_token = token end
+        end
+        if permit then
+            permit.token = nil
+            projection.workflow_members = permit
         end
         -- The worker fact stays flat. Managed observer recovery stores the
         -- private structured receipt in its accepted return value instead.

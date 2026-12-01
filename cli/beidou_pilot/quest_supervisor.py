@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 import fcntl
 import hashlib
@@ -24,6 +24,7 @@ from .catalog import Catalog
 from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
 from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
+from .workflow_window import WorkflowWindow
 
 
 SLOTS = range(1, 9)
@@ -202,6 +203,7 @@ class QuestSupervisor:
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.identity_check = identity_check
+        self._window: WorkflowWindow | None = None
         if read_only or direct:
             return
         self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
@@ -295,6 +297,8 @@ class QuestSupervisor:
                 fcntl.flock(bridge_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise SupervisorError("另一个命令正在控制客户端；本次任务未执行。") from error
+            if (self.bot_root / "workflow-input.conf").exists():
+                raise SupervisorError("上一编排仍保留交接；请先核对结果，未重放。", uncertain=True, retain_lease=True)
             if self.control_lease_path.exists():
                 try:
                     existing_lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
@@ -367,14 +371,16 @@ class QuestSupervisor:
                 + "\n",
             )
         previous_token = os.environ.get(TOKEN_ENV)
-        release_lease = True
+        release_lease = False
         os.environ[TOKEN_ENV] = token
         try:
             yield
+            release_lease = True
         except SupervisorError as error:
-            release_lease = not error.retain_lease
+            release_lease = not error.retain_lease and not (self._window is not None and error.uncertain)
             raise
         finally:
+            window, self._window = self._window, None
             if previous_token is None:
                 os.environ.pop(TOKEN_ENV, None)
             else:
@@ -384,6 +390,8 @@ class QuestSupervisor:
             except (OSError, ValueError):
                 lease = None
             if release_lease and isinstance(lease, dict) and lease.get("token") == token:
+                if window is not None:
+                    window.release()
                 durable_unlink(self.control_lease_path)
 
     def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
@@ -795,13 +803,38 @@ class QuestSupervisor:
                     return False
         return isinstance(held_keys, list) and not held_keys and cls._script_released(report)
 
-    def _ensure_lua_released(self, request: QuestRequest, step: str) -> None:
+    def _phase_released(self, report: JsonObject) -> bool:
+        if self._window is None:
+            return self._released(report)
+        try:
+            return self._window.ready(report)
+        except ClientError as error:
+            raise SupervisorError(error.message, uncertain=True, retain_lease=True) from error
+
+    def _ensure_lua_released(self, request: QuestRequest, step: str, *, interaction: bool = False) -> None:
         try:
             report = self._script_status()
         except SupervisorError as error:
             raise SupervisorError(
                 "Lua 会话状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
             ) from error
+        if self._window is None and (token := os.environ.get(TOKEN_ENV)):
+            self._window = WorkflowWindow.from_status(self.bot_root, "quest", token, report)
+            if self._window is not None and self._window.run != request.run_id:
+                raise SupervisorError("任务记录与当前客户端运行不匹配。", uncertain=True, retain_lease=True)
+        if self._window is not None:
+            try:
+                self._window.project(report, seconds=25 if interaction else 0)
+                deadline = time.monotonic() + 5.0
+                for _ in range(25):
+                    if self._window.ready(self._script_status(), interaction=interaction):
+                        return
+                    if time.monotonic() >= deadline:
+                        break
+                    self.sleep(0.2)
+            except (ClientError, OSError) as error:
+                raise SupervisorError(str(error), uncertain=True, retain_lease=True) from error
+            raise SupervisorError("任务输入释放未确认，保留交接，不停止无关会话。", uncertain=True, retain_lease=True)
         scripts = report.get("scripts")
         sessions_to_cancel: dict[str, bool] = {}
         if isinstance(scripts, list):
@@ -875,9 +908,16 @@ class QuestSupervisor:
             script_report = report.get("script")
             return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
             failure = return_reason if isinstance(return_reason, str) and return_reason else _error_text(response)
-        if not self._released(report):
+        settled = (
+            self._released(report)
+            if self._window is None
+            else isinstance(report.get("script"), dict) and self._script_released(report)
+        )
+        if not settled:
             self._ensure_lua_released(request, step + ":release-unknown")
             raise SupervisorError("Lua 运行结果未确认放键，已停下。", uncertain=True)
+        if self._window is not None:
+            self._ensure_lua_released(request, step + ":released")
         return report, failure
 
     def _run_hunt(
@@ -969,7 +1009,7 @@ class QuestSupervisor:
                                 for script in scripts
                             )
                         if not running:
-                            if not self._released(report):
+                            if not self._phase_released(report):
                                 break
                             release_confirmed = True
                             return
@@ -988,7 +1028,7 @@ class QuestSupervisor:
                         retain_lease=True,
                     )
                 try:
-                    released = self._released(self._script_status())
+                    released = self._phase_released(self._script_status())
                 except SupervisorError as error:
                     raise SupervisorError(
                         "狩猎脚本终止后的放键状态未知，已保留控制租约。",
@@ -1032,7 +1072,7 @@ class QuestSupervisor:
                 if not isinstance(script_report, dict):
                     raise SupervisorError("狩猎脚本状态无法确认，未重放。", uncertain=True)
                 if script_report.get("status") != "running":
-                    if not self._released(report):
+                    if script_report.get("control_released") is not True or not self._phase_released(report):
                         raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
                     return_reason = script_report.get("return_reason")
                     failure = return_reason if isinstance(return_reason, str) and return_reason else None
@@ -1123,10 +1163,11 @@ class QuestSupervisor:
             and dialog.get("choices") == []
         ):
             return False
-        self._ensure_lua_released(request, step + ":preflight")
+        self._ensure_lua_released(request, step + ":preflight", interaction=True)
         self._write_fence(request, "processing", step=step + ":dispatch")
-        if self._call(["dialog", "advance", "--seconds", "5"], 10).get("ok") is not True:
-            raise SupervisorError("任务引导窗口关闭结果未知，未重放。", uncertain=True)
+        with self._window.interaction() if self._window is not None else nullcontext():
+            if self._call(["dialog", "advance", "--seconds", "5"], 10).get("ok") is not True:
+                raise SupervisorError("任务引导窗口关闭结果未知，未重放。", uncertain=True)
         if not self._dialog_closed(self._data(["dialog", "read"])):
             raise SupervisorError("任务引导窗口关闭无法确认，未重放。", uncertain=True)
         return True
@@ -1245,10 +1286,12 @@ class QuestSupervisor:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
 
         def dispatch(arguments: list[str], name: str, timeout: float = 15) -> None:
-            self._ensure_lua_released(request, phase + ":" + name + ":preflight")
-            self._write_fence(request, "processing", step=phase + ":" + name + ":dispatch")
-            if self._call(arguments, timeout).get("ok") is not True:
-                raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
+            step = phase + ":" + name
+            self._ensure_lua_released(request, step + ":preflight", interaction=True)
+            self._write_fence(request, "processing", step=step + ":dispatch")
+            with self._window.interaction() if self._window is not None else nullcontext():
+                if self._call(arguments, timeout).get("ok") is not True:
+                    raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
 
         dispatch(["talk", str(plan.npc_id)], "talk")
         dialog = self._data(["dialog", "read"])
@@ -1304,7 +1347,7 @@ class QuestSupervisor:
             raise SupervisorError("NPC 操作后的任务状态无法确认，未重放。", uncertain=True)
         dialog = self._data(["dialog", "read"])
         if dialog.get("dialog_open") is True:
-            self._data(["dialog", "end"])
+            dispatch(["dialog", "end"], "end")
             dialog = self._data(["dialog", "read"])
         if not self._dialog_closed(dialog):
             raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)

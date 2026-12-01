@@ -3303,7 +3303,11 @@ void Tick() {
                         reason = "shop_action_expired";
                         return false;
                     }
-                    if (tickRuntime.Controlling() || !tickAdapter.Released() || request.scene != sceneGeneration) {
+                    const bool inputBusy =
+                        request.workflowToken.empty()
+                            ? tickRuntime.Controlling()
+                            : !tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene);
+                    if (inputBusy || !tickAdapter.Released() || request.scene != sceneGeneration) {
                         reason = "shop_action_busy_or_scene_changed";
                         return false;
                     }
@@ -3319,9 +3323,13 @@ void Tick() {
                     }
                     NativeContext native;
                     const auto state = CaptureState(native);
+                    const bool inputChanged =
+                        request.workflowToken.empty()
+                            ? tickRuntime.Controlling() || !tickAdapter.Released()
+                            : !NativeShopLifecycleInputIdle(
+                                  state, request.workflowToken, request.character, request.scene);
                     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
-                        || state.character.id != request.character || request.scene != sceneGeneration
-                        || tickRuntime.Controlling() || !tickAdapter.Released()) {
+                        || state.character.id != request.character || request.scene != sceneGeneration || inputChanged) {
                         reason = "shop_action_state_changed";
                         return false;
                     }

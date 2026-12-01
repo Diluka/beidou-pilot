@@ -174,7 +174,7 @@ local other_read, other_status = workflow.shared.read, workflow.tick.session_sta
 local token = string.rep("a", 32)
 local survival = {status = "running", control_released = true}
 local request = {session_id = executor, value = {token = token, kind = "quest", request_id = "quest-r",
-    character_id = 7, scene_generation = 4, survival = "survival", follow = worker_id}}
+    character_id = 7, scene_generation = 4, survival = "survival", follow = worker_id, allow_input = true}}
 local permit
 workflow.tick.control_release_pending = false
 workflow.tick.session_status = function(id)
@@ -209,6 +209,12 @@ assert(not coordinator(workflow).workflow_token, "an active item action delays i
 survival.control_released = true
 assert(coordinator(workflow).workflow_token == token and permit.controller == executor and permit.survival == "survival"
     and permit.follow == worker_id, "an idle but running survival session is allowed")
+request.value.allow_input = false
+local hold = coordinator(workflow)
+assert(not hold.workflow_token and permit == false and hold.workflow_members.survival == "survival",
+    "an expired interaction still keeps a locally released hold")
+request.value.allow_input = true
+assert(coordinator(workflow).workflow_token == token)
 request.value.request_id = "old-request"
 assert(not coordinator(workflow).workflow_token and permit == false, "revocation overwrites the cached permit")
 print("primary coordinator release and workflow gate: ok")

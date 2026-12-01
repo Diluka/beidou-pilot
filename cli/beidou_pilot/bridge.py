@@ -15,6 +15,7 @@ from .control_lease import require_control_lease_owner, require_workflow_charact
 from .errors import ClientError, JsonObject, JsonValue
 from .runtime import load_runtime
 from .strategies import TickGear, parse_script_execution
+from .workflow_window import interaction_line
 
 
 # 脚本可持续执行，原更新停止采样仍须有界发现并进入停止收尾。
@@ -424,9 +425,11 @@ class BridgeClient:
         request_id = uuid.uuid4().hex
         request_now_ms = int(time.time() * 1000)
         deadline_ms = request_now_ms + max(1, math.ceil(timeout * 1000))
-        line = (
-            f"1 {state['instance_id']} {state['run_id']} {state['pid']} {request_id} {deadline_ms} "
-            f"{state['scene_generation']} {character['id']} {npc_object_id} {npc_template_id} {npc_x} {npc_y}\n"
+        require_workflow_character(character["id"])
+        line = interaction_line(
+            1,
+            f"{state['instance_id']} {state['run_id']} {state['pid']} {request_id} {deadline_ms} "
+            f"{state['scene_generation']} {character['id']} {npc_object_id} {npc_template_id} {npc_x} {npc_y}",
         )
         temporary = self.directory / ("npc-talk-action-" + request_id + ".tmp")
         request_path = self.directory / "npc-talk-action.txt"

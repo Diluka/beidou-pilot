@@ -13,6 +13,7 @@ from .control_lease import require_workflow_character
 from .engines.character import CharacterSnapshot
 from .engines.shop import ShopSnapshot
 from .items import read_inventory
+from .workflow_window import interaction_line
 
 
 _OPEN_REQUEST_MAXIMUM_DISTANCE = 100
@@ -229,10 +230,11 @@ def _native_lifecycle_request(
     temporary = directory / ("shop-lifecycle-action-" + request_id + ".tmp")
     request = directory / "shop-lifecycle-action.txt"
     result = directory / ("shop-lifecycle-result-" + request_id + ".json")
-    line = (
-        f"1 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
+    line = interaction_line(
+        1,
+        f"{state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
         f"{character['id']} {0 if action == 'open' else 1} {npc_object_id} {npc_template_id} "
-        f"{window} {window_token_a} {window_token_b} {shop_npc} {deadline_ms}\n"
+        f"{window} {window_token_a} {window_token_b} {shop_npc} {deadline_ms}",
     )
     try:
         with temporary.open("x", encoding="ascii") as handle:
@@ -423,11 +425,12 @@ def _native_trade_request(
     temporary = directory / ("shop-action-" + request_id + ".tmp")
     request = directory / "shop-action.txt"
     result = directory / ("shop-action-result-" + request_id + ".json")
-    line = (
-        f"3 {state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
+    line = interaction_line(
+        3,
+        f"{state['instance_id']} {state['run_id']} {request_id} {state['scene_generation']} "
         f"{character['id']} {window_address} {window_identity[1]} {window_identity[2]} {npc_id} "
         f"{0 if direction == 'buy' else 1} {item_id} {target} {count} {raw_price} {buy_tab} "
-        f"{subject_fingerprint or '-'} {dominator_slot or 0} {dominator_fingerprint or '-'} {deadline_ms}\n"
+        f"{subject_fingerprint or '-'} {dominator_slot or 0} {dominator_fingerprint or '-'} {deadline_ms}",
     )
     try:
         with temporary.open("x", encoding="ascii") as handle:

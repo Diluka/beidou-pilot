@@ -29,6 +29,7 @@ local memory_module = require("lib.memory")
 local metrics_module = require("lib.metrics")
 local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
+local workflow_window = require("lib.workflow_window")
 
 local function main(context)
     local memory = context.state
@@ -118,6 +119,7 @@ local function main(context)
     end
     local metric_call, metrics_sampled
     local heat_projected, heat_target_id
+    local workflow_hold
     local function publish(current_world)
         mark("publish")
         local retreat = memory.supply_retreat
@@ -157,7 +159,7 @@ local function main(context)
             local request = memory.primary_idle_request
             local quick = memory.quick_move
             local trip = quick or binding_authorized and memory.binding_nav
-            local kind = request and "idle" or quick and "navigate"
+            local kind = workflow_hold and workflow_hold.kind or request and "idle" or quick and "navigate"
                 or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
                 or (trip or bot.mode == "travel") and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
@@ -170,8 +172,8 @@ local function main(context)
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
                 delegate_session_id = idle_delegate or nav_delegate or field_delegate,
-                target = trip and trip.target or bot.target,
-                request_id = request and request.id or trip and trip.id
+                target = not workflow_hold and (trip and trip.target or bot.target) or nil,
+                request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
                     or field_delegate and kind == "follow" and memory.follow_request_id or nil,
                 move_kind = nav_delegate and trip.kind or nil,
                 deadline = nav_delegate and trip.deadline or nil,
@@ -654,6 +656,44 @@ local function main(context)
     if bot.mode == "dead" then
         publish(world)
         return
+    end
+
+    if context.shared and context.survival_session_id and not quick_move and not memory.travel
+        and not memory.supply_retreat and not bot.supply_requested then
+        local marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
+            context.tick.script_id, character.id)
+        if marker then
+            if memory.workflow_token ~= marker.token then
+                cancel_combat()
+                abort_sweep()
+                if memory.mover then move.stop(memory.mover) end
+                memory.mover, memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil, nil
+                memory.workflow_token = marker.token
+            end
+            workflow_hold = marker
+            if memory.binding_nav then
+                local binding = memory.binding_nav
+                binding.delegate_revoked = true
+                if delegate_released(binding.delegate_session_id) then memory.binding_nav = nil end
+            end
+            context.game.player.stop("owned")
+            if not memory.binding_nav and character.hp and character.hp > 0 then
+                local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
+                    character_id = character.id, scene_generation = world.scene_generation,
+                    survival = context.survival_session_id,
+                    allow_input = marker.scene_generation == world.scene_generation and marker.expires_at > os.time()}
+                for name, id in pairs(behavior_sessions) do claim[name] = id end
+                for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
+                context.shared.publish("bot.workflow_yield", claim, 600, "scene")
+            else
+                context.shared.publish("bot.workflow_yield", false, 600, "scene")
+            end
+            return publish(world)
+        end
+    end
+    if memory.workflow_token then
+        memory.workflow_token = nil
+        context.shared.publish("bot.workflow_yield", false, 600, "scene")
     end
 
     local function report_retreat_failure(retreat, reason)
