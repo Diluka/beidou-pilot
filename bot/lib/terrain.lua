@@ -1,5 +1,9 @@
 local M = {}
 
+-- Ordinary native motion; see docs/V17_MOTION_RULES.md (§4.3–4.5).
+local NORMAL_GRAVITY, NORMAL_STEP_SECONDS = 2000, 0.03
+local RUNUP_EDGE_INSET, RUNUP_WINDOW_BEFORE, RUNUP_MAX_DISTANCE = 8, 8, 100
+
 local function finite_number(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
@@ -438,17 +442,17 @@ local function directional_launch(source, target, from, to, x, destination, rise
         end
     end
 
-    local safe_left, safe_right = left + 8, right - 8
+    local safe_left, safe_right = left + RUNUP_EDGE_INSET, right - RUNUP_EDGE_INSET
     if safe_left > safe_right then contract.unavailable="insufficient_space"; return contract end
     launch_x = math.max(safe_left, math.min(safe_right, launch_x))
     local available = sign > 0 and launch_x - safe_left or safe_right - launch_x
     contract.launch_x, contract.corridor_left, contract.corridor_right = launch_x, left, right
     contract.available_distance = available
     if available < 12 then contract.unavailable="insufficient_space"; return contract end
-    contract.runup_distance = math.min(100, available)
+    contract.runup_distance = math.min(RUNUP_MAX_DISTANCE, available)
     contract.start_x = launch_x - sign * contract.runup_distance
     contract.min_speed = finite_number(speed) and speed > 0 and 0.8 * speed or 40
-    contract.window_before, contract.window_after = 8, 4
+    contract.window_before, contract.window_after = RUNUP_WINDOW_BEFORE, 4
     return contract
 end
 
@@ -482,7 +486,7 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
     return source_y-target_y
 end
 
-local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise)
+local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed)
     local rightward = source.right < target.left
     local leftward = target.right < source.left
     if not rightward and not leftward then return nil end
@@ -505,6 +509,41 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
     if not source_y or not target_y then return nil end
     local rise = source_y - target_y
     if rise > max_rise or rise < -(model.drop_max + max_rise) then return nil end
+
+    local gap = math.abs(target_edge - source_edge)
+    if rise > 0 and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
+        -- Best case: start at the source lip with the highest possible launch
+        -- in the existing command window.
+        local behind = rightward and -1 or 1
+        local back = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_WINDOW_BEFORE)
+        local launch_left, launch_right = math.min(back, source_edge), math.max(back, source_edge)
+        local best_y = height_range(source, launch_left, launch_right)
+        local _, lowest_target = height_range(target, target.left, target.right)
+        -- Native detachment floors y - 1. Give it the full 2px gain, and
+        -- only reject when even the target's lowest foothold is too high.
+        local best_rise = best_y - 2 - lowest_target
+        if best_rise > 0 then
+            -- Keep speed carried from any slope along the final runup, not
+            -- just the foothold at the lip.
+            local runup_start = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_MAX_DISTANCE)
+            local runup_left, runup_right = math.min(runup_start, source_edge), math.max(runup_start, source_edge)
+            local max_slope_boost = 0
+            for i = 1, #source.segments, 4 do
+                local a, b, y1, y2 = source.segments[i], source.segments[i+1],
+                    source.segments[i+2], source.segments[i+3]
+                if a < b and a <= runup_right and b >= runup_left then
+                    local dx, dy = b-a, y2-y1
+                    max_slope_boost = math.max(max_slope_boost, dy*dy/(dx*dx+dy*dy))
+                end
+            end
+            local descent_time = apex_time + math.sqrt(math.max(0, apex_time * apex_time
+                - 2 * best_rise / NORMAL_GRAVITY))
+            -- Give the jump a whole extra native step and keep the optimistic
+            -- horizontal speed throughout. Require contact with the lip, not
+            -- the steering destination beyond it.
+            if gap > speed * (1 + max_slope_boost) * (descent_time + NORMAL_STEP_SECONDS) then return nil end
+        end
+    end
 
     local apex_y = source_y - max_rise
     local left, right = math.min(launch, destination), math.max(launch, destination)
@@ -787,15 +826,17 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
 
-    -- Derive horizontal jumps from supported platform strips; reject ceilings and walls.
+    -- Derive horizontal jumps from supported platform strips; reject unreachable gaps, ceilings and walls.
+    local max_rise = math.min(model.jump_rise, max_jump_height)
+    local apex_time = math.sqrt(2 * math.max(0, max_jump_height) / NORMAL_GRAVITY)
     for from, source in ipairs(platforms) do
         for to, target in ipairs(platforms) do
             if from ~= to and not edge_blocked(from, to) then
                 local x, destination, rise = horizontal_launch(source, target, from, to, platforms, walls,
-                    model, math.min(model.jump_rise, max_jump_height))
+                    model, max_rise, apex_time, speed)
                 if x then
                     local launch = directional_launch(source, target, from, to, x, destination, rise,
-                        walls, speed, math.min(model.jump_rise,max_jump_height), "horizontal_jump")
+                        walls, speed, max_rise, "horizontal_jump")
                     if not launch.unavailable then
                         local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
                             rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
@@ -988,7 +1029,7 @@ function M.plan(graph, from_index, to_index, options)
     end
 
     -- Jumping off a rope: the actor moves at 162.5px/s while rising 19px at most.
-    local hop_speed, hop_gravity, hop_up = 162.5, 2000, 277.5
+    local hop_speed, hop_gravity, hop_up = 162.5, NORMAL_GRAVITY, 277.5
     for _, from_rope in ipairs(ropes) do
         for _, to_rope in ipairs(ropes) do
             local entries = rope_entries[from_rope.index]

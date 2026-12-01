@@ -410,6 +410,42 @@ assert(horizontal_launch and horizontal_launch.mode=="horizontal_jump"
     and horizontal_launch.launch_x==32 and horizontal_launch.start_x==8
     and horizontal_launch.runup_distance==24 and horizontal_launch.available_distance==24,
     "derived horizontal edges must select their runup inside the same source corridor")
+
+-- Ellinia #730 reduced to the original end segments. The 73px lip gap
+-- is too wide at this rise, though a descent across the same gap remains valid.
+for _, sign in ipairs({1, -1}) do
+    local function strip(index,x1,x2,y1,y2)
+        if sign < 0 then x1,x2,y1,y2=-x2,-x1,y2,y1 end
+        return {index=index,left=x1,right=x2,open_left=true,open_right=true,segments={x1,x2,y1,y2}}
+    end
+    local nav=navigation_with_platforms({strip(1,-475,-439,7,-6),strip(2,-660,-548,-52,-53)})
+    local graph=assert(terrain.build(nav))
+    local options={speed=125,max_jump_height=77.00625,drop_policy="conservative"}
+    local uphill,reason=terrain.plan(graph,1,2,options)
+    assert(uphill==nil and reason=="no_path", "Ellinia uphill flight cannot reach the first target lip")
+    local downhill=assert(terrain.plan(graph,2,1,options))
+    assert(#downhill==1 and downhill[1].provenance=="derived_horizontal" and downhill[1].rise<0,
+        "the old downhill edge must remain available across the same gap")
+
+    local source=strip(1,-475,-375,100,160)
+    source.segments=sign>0 and {-475,-455,100,100,-455,-435,100,160,-435,-375,160,160}
+        or {375,435,160,160,435,455,160,100,455,475,100,100}
+    local boosted=assert(terrain.plan(assert(terrain.build(navigation_with_platforms({source,
+        strip(2,-660,-548,45,45)}))),1,2,options))
+    assert(#boosted==1 and boosted[1].provenance=="derived_horizontal",
+        "keep uncertain uphill gaps when an earlier runup slope could increase flight speed")
+end
+
+do
+    local perion=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    local terrace=assert(terrain.platform_at(perion,1716,668.82417582418,20))
+    for _, pair in ipairs({{123,114},{27,17},{75,terrace}}) do
+        local path=assert(terrain.plan(perion,pair[1],pair[2],{speed=125,max_jump_height=77.00625,
+            drop_policy="conservative"}))
+        assert(#path==1 and path[1].provenance=="derived_horizontal",
+            "keep the Perion #724 and #721 direct jumps using captured terrain")
+    end
+end
 local narrow_navigation=navigation_with_platforms({
     {index=1,left=0,right=24,open_left=true,open_right=true,segments={0,24,100,100}},
     {index=2,left=48,right=88,open_left=true,open_right=true,segments={48,88,100,100}},
