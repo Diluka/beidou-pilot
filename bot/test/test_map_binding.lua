@@ -64,6 +64,9 @@ ctx.tick.session_status = function(id) assert(id == "nav"); return worker end
 ctx.shared = {read = function(topic)
     if topic == "bot.primary_goal" then return projection end
     if topic == "bot.navigate_result" then return result end
+    if topic == "bot.supply_status" then return {session_id="resident-supply", value={
+        status="not_configured", reason="not_configured", character_id=7,
+        map_id=ctx.game.world.map_id, scene_generation=ctx.game.world.scene_generation}} end
 end, publish = function(topic, value) if topic == "bot.primary_executor" then published = value end; return true end}
 ctx.state.bot.config = {resident_equipment_enabled = 0, resident_ap_enabled = 0, resident_sp_enabled = 0}
 ctx.game.character.id = 7

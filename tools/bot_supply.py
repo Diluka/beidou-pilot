@@ -48,7 +48,6 @@ SCOPED_SUPPLY_HANDOFF_ENV = "BEIDOU_SCOPED_SUPPLY_HANDOFF_ID"
 _SCOPED_SUPPLY_WINDOW: ContextVar[WorkflowWindow | None] = ContextVar("scoped_supply_window", default=None)
 
 SUPPLY_STACKS = 4
-LOW_STACKS = 1
 RETURN_SCROLL_ITEM = 2030000
 RETURN_SCROLL_TARGET = 10
 DEFAULT_CONSUME_STACK = 100
@@ -387,7 +386,9 @@ def _cancel_local_session(workbench_name: str, session_id: str, survival_id: str
         return False
 
 
-def _local_bot_resumed(workbench_name: str, session_id: str, timeout: float = 5) -> bool:
+def _local_bot_resumed(
+    workbench_name: str, session_id: str, timeout: float = 5, *, expected_mode: str = "hunt"
+) -> bool:
     deadline = time.monotonic() + timeout
     state_path = bot_directory(workbench_name) / "state.json"
     while True:
@@ -403,7 +404,7 @@ def _local_bot_resumed(workbench_name: str, session_id: str, timeout: float = 5)
             and script.get("status") == "running"
             and isinstance(state, dict)
             and state.get("session_id") == session_id
-            and state.get("mode") == "hunt"
+            and state.get("mode") == expected_mode
         ):
             return True
         if time.monotonic() >= deadline:
@@ -589,30 +590,42 @@ def item_facts(workbench_name: str, item_id: int) -> dict[str, object]:
     }
 
 
-def ammo_requirement(equipped: list[dict[str, object]]) -> str | None:
+def weapon_category(equipped: list[dict[str, object]]) -> int:
     weapons = [item for item in equipped if item.get("slot") == -11]
     if len(weapons) > 1:
         raise SystemExit("武器槽观察不唯一，无法选择弹药")
     if not weapons:
-        return None
+        return 0
     weapon_id = weapons[0].get("item_id")
     if type(weapon_id) is not int or weapon_id <= 0:
         raise SystemExit("武器未知，无法选择弹药")
-    return AMMO_BY_WEAPON_TYPE.get(weapon_id // 10000)
+    return weapon_id // 10000
+
+
+def ammo_requirement(equipped: list[dict[str, object]]) -> str | None:
+    return AMMO_BY_WEAPON_TYPE.get(weapon_category(equipped))
 
 
 def supply_plan(
-    workbench_name: str, shop_maps: set[int] | None = None, *, prefer_general: bool = False
+    workbench_name: str,
+    shop_maps: set[int] | None = None,
+    *,
+    prefer_general: bool = False,
+    planning_map: int | None = None,
 ) -> dict[str, object]:
     character = read_character(workbench_name)
     max_hp, max_mp, level = character.get("max_hp"), character.get("max_mp"), character.get("level")
     if type(max_hp) is not int or max_hp < 1 or type(max_mp) is not int or max_mp < 1 or type(level) is not int:
         raise SystemExit("角色最大 HP/MP 或等级未知，无法选择补给")
     inventory = read_inventory(workbench_name)
-    shop_map, shop = nearest_potion_shop(workbench_name, character, inventory, shop_maps, prefer_general=prefer_general)
+    shop_origin = character if planning_map is None else {**character, "map_id": planning_map}
+    shop_map, shop = nearest_potion_shop(
+        workbench_name, shop_origin, inventory, shop_maps, prefer_general=prefer_general
+    )
     selected = shop["selected"]
     unfulfilled_ammo = shop.get("unfulfilled_ammo")
     items = inventory["items"]
+    category = weapon_category(cast(list[dict[str, object]], inventory["equipped"]))
     aggregate: dict[int, dict[str, object]] = {}
     roles: dict[str, dict[str, object]] = {}
     for role, facts in selected.items():
@@ -622,19 +635,24 @@ def supply_plan(
             item_id,
             {"item_id": item_id, "name": facts.get("name"), "stack_max": stack_max, "target": 0, "low": 0},
         )
-        entry["target"] = int(entry["target"]) + stack_max * SUPPLY_STACKS
-        entry["low"] = int(entry["low"]) + stack_max * LOW_STACKS
+        target = stack_max * SUPPLY_STACKS
+        low = (target + 19) // 20
+        entry["target"] = int(entry["target"]) + target
+        entry["low"] = int(entry["low"]) + low
         roles[role] = {
             **facts,
-            "target": stack_max * SUPPLY_STACKS,
-            "low": stack_max * LOW_STACKS,
+            "target": target,
+            "low": low,
             "have": counted(items, item_id),
         }
     for entry in aggregate.values():
         item_id = int(entry["item_id"])
         entry["have"] = counted(items, item_id)
         entry["gap"] = max(0, int(entry["target"]) - int(entry["have"]))
-        entry["safe"] = int(entry["have"]) >= int(entry["low"])
+    for role in roles.values():
+        role["safe"] = int(role["have"]) >= int(role["low"])
+    for entry in aggregate.values():
+        entry["safe"] = all(role["safe"] for role in roles.values() if role["item_id"] == entry["item_id"])
     scroll_have = counted(items, RETURN_SCROLL_ITEM)
     return_scroll = {
         "item_id": RETURN_SCROLL_ITEM,
@@ -646,6 +664,7 @@ def supply_plan(
     if isinstance(shop.get("return_scroll"), dict):
         return_scroll.update(cast(dict[str, object], shop["return_scroll"]))
     return {
+        "character_id": character.get("id"),
         "level": character["level"],
         "job": character["job"],
         "hp": character["hp"],
@@ -662,8 +681,9 @@ def supply_plan(
         "gaps": {str(item_id): int(entry["gap"]) for item_id, entry in aggregate.items()},
         "return_scroll": return_scroll,
         "unfulfilled_ammo": unfulfilled_ammo,
+        "weapon_category": category,
         "complete": unfulfilled_ammo is None and all(int(entry["gap"]) == 0 for entry in aggregate.values()),
-        "safe_to_resume": unfulfilled_ammo is None and all(bool(entry["safe"]) for entry in aggregate.values()),
+        "safe_to_resume": unfulfilled_ammo is None and all(bool(role["safe"]) for role in roles.values()),
     }
 
 
@@ -1845,14 +1865,114 @@ def proportional_counts(
     return planned, scale_limit
 
 
-def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
-    if WORKFLOW_CHARACTER_ENV in os.environ:
-        read_character(workbench_name)
+def publishable_plan_identity(workbench_name: str) -> tuple[int, int, str] | None:
+    plan_path = bot_directory(workbench_name) / "plan.conf"
+    plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
+
+    def field(name: str) -> str | None:
+        lines = [line for line in plan_text.splitlines() if line.partition("=")[0].strip() == name]
+        if not lines:
+            return None
+        if len(lines) != 1 or (match := re.fullmatch(rf"\s*{name}\s*=\s*(\d+)\s*", lines[0])) is None:
+            raise SystemExit(f"角色计划 {name} 非法或不唯一；补给未配置")
+        return match.group(1)
+
+    hunt_map, safe_map = field("hunt_map"), field("safe_map")
+    if hunt_map is None or safe_map is None:
+        return None
+    revision = field("plan_revision")
+    return int(hunt_map), int(safe_map), revision if revision is not None else "0"
+
+
+def plan_identity(workbench_name: str) -> tuple[int, int, str]:
+    plan_path = bot_directory(workbench_name) / "plan.conf"
+    plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
+    hunts = re.findall(r"^\s*hunt_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
+    safes = re.findall(r"^\s*safe_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
+    revisions = re.findall(r"^\s*plan_revision\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
+    if len(hunts) != 1:
+        raise SystemExit("角色计划缺少唯一 hunt_map；未配置")
+    if len(safes) != 1:
+        raise SystemExit("角色计划缺少唯一 safe_map；未配置")
+    if len(revisions) > 1:
+        raise SystemExit("角色计划存在重复 plan_revision；未配置")
+    return int(hunts[0]), int(safes[0]), revisions[0] if revisions else "0"
+
+
+def supply_config_text(plan: dict[str, object], *, hunt_map: int, safe_map: int, plan_revision: str | int) -> str:
+    roles = plan.get("roles")
+    character_id = plan.get("character_id")
+    max_hp, max_mp = plan.get("max_hp"), plan.get("max_mp")
+    weapon_category = plan.get("weapon_category")
+    if (
+        not isinstance(roles, dict)
+        or not isinstance(roles.get("hp"), dict)
+        or not isinstance(roles.get("mp"), dict)
+        or type(character_id) is not int
+        or character_id <= 0
+        or type(max_hp) is not int
+        or max_hp <= 0
+        or type(max_mp) is not int
+        or max_mp <= 0
+        or type(hunt_map) is not int
+        or hunt_map < 0
+        or type(safe_map) is not int
+        or safe_map < 0
+        or type(weapon_category) is not int
+        or weapon_category < 0
+    ):
+        raise SystemExit("补给计划身份或角色属性不完整，未发布")
+    revision = str(plan_revision)
+    if not re.fullmatch(r"\d+", revision):
+        raise SystemExit("补给计划 revision 无效，未发布")
+    hp = cast(dict[str, object], roles["hp"])
+    mp = cast(dict[str, object], roles["mp"])
+    values = {
+        "version": 2,
+        "character_id": character_id,
+        "max_hp": max_hp,
+        "max_mp": max_mp,
+        "hunt_map": hunt_map,
+        "safe_map": safe_map,
+        "plan_revision": revision,
+        "weapon_category": weapon_category,
+        "red_item": hp.get("item_id"),
+        "red_target": hp.get("target"),
+        "blue_item": mp.get("item_id"),
+        "blue_target": mp.get("target"),
+    }
+    if any(type(value) is not int or value <= 0 for key, value in values.items() if key.endswith(("_item", "_target"))):
+        raise SystemExit("补给计划药品或目标数量无效，未发布")
+    ammo = roles.get("ammo")
+    if weapon_category in (145, 146) and isinstance(ammo, dict):
+        arrow_item, arrow_target = ammo.get("item_id"), ammo.get("target")
+        if type(arrow_item) is not int or arrow_item <= 0 or type(arrow_target) is not int or arrow_target <= 0:
+            raise SystemExit("补给计划箭矢或目标数量无效，未发布")
+        values["arrow_item"], values["arrow_target"] = arrow_item, arrow_target
+    return "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def publish_supply_plan(workbench_name: str, plan: dict[str, object]) -> None:
     bot_dir = bot_directory(workbench_name)
     if not bot_dir.is_dir():
         raise SystemExit("机器人目录不存在，未同步补给配置")
+    identity = publishable_plan_identity(workbench_name)
+    character = read_character(workbench_name)
+    inventory = read_inventory(workbench_name)
+    category = weapon_category(cast(list[dict[str, object]], inventory["equipped"]))
+    if (
+        character.get("id") != plan.get("character_id")
+        or character.get("max_hp") != plan.get("max_hp")
+        or character.get("max_mp") != plan.get("max_mp")
+        or category != plan.get("weapon_category")
+    ):
+        raise SystemExit("补给规划后的角色、属性或武器身份已变化，未同步配置")
     roles = cast(dict[str, dict[str, object]], plan["roles"])
-    aggregate = cast(dict[int, dict[str, object]], plan["items"])
+    supply_content = (
+        supply_config_text(plan, hunt_map=identity[0], safe_map=identity[1], plan_revision=identity[2])
+        if identity is not None
+        else None
+    )
     config_updates = {
         "hp_item": int(roles["hp"]["item_id"]),
         "mp_item": int(roles["mp"]["item_id"]),
@@ -1873,28 +1993,23 @@ def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
             continue
         output.append(line)
     output.extend(f"{key}={value}" for key, value in config_updates.items() if key not in written)
-    config_temp = config_path.with_name(f".{config_path.name}.{os.getpid()}.tmp")
-    config_temp.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
-    os.replace(config_temp, config_path)
-
-    supply_lines = ["# 由 tools/bot_supply.py 维护；低水位为每类一组。"]
-    for role, prefix in (("hp", "red"), ("mp", "blue"), ("ammo", "arrow")):
-        if role not in roles:
-            continue
-        item_id = int(roles[role]["item_id"])
-        low = int(aggregate[item_id]["low"])
-        supply_lines.extend((f"{prefix}_item={item_id}", f"{prefix}_low={low}"))
+    config_content = "\n".join(output).rstrip() + "\n"
     supply_path = bot_dir / "supply.conf"
-    if plan.get("unfulfilled_ammo") and supply_path.is_file():
-        # An HP/MP-only transaction did not establish a replacement ammo policy.
-        supply_lines.extend(
-            line
-            for line in supply_path.read_text(encoding="utf-8").splitlines()
-            if line.partition("=")[0].strip() in {"arrow_item", "arrow_low"}
-        )
+    config_temp = config_path.with_name(f".{config_path.name}.{os.getpid()}.tmp")
     supply_temp = supply_path.with_name(f".{supply_path.name}.{os.getpid()}.tmp")
-    supply_temp.write_text("\n".join(supply_lines) + "\n", encoding="utf-8")
-    os.replace(supply_temp, supply_path)
+    try:
+        config_temp.write_text(config_content, encoding="utf-8")
+        if supply_content is not None:
+            supply_temp.write_text(supply_content, encoding="utf-8")
+            os.replace(supply_temp, supply_path)
+        os.replace(config_temp, config_path)
+    finally:
+        config_temp.unlink(missing_ok=True)
+        supply_temp.unlink(missing_ok=True)
+
+
+def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
+    publish_supply_plan(workbench_name, plan)
 
 
 def restock(
@@ -2168,16 +2283,9 @@ def planned_route(workbench_name: str, start: int, goal: int) -> dict[str, objec
 
 
 def plan_binding(workbench_name: str) -> tuple[int, int]:
-    """Read the only supply facts a role must decide: hunt_map and safe_map."""
-    plan_path = bot_directory(workbench_name) / "plan.conf"
-    plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
-    hunts = re.findall(r"^\s*hunt_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
-    safes = re.findall(r"^\s*safe_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
-    if len(hunts) != 1:
-        raise SystemExit("角色计划缺少唯一 hunt_map；未移动、未购买")
-    if len(safes) != 1:
-        raise SystemExit("角色计划缺少唯一 safe_map；未移动、未购买")
-    return int(hunts[0]), int(safes[0])
+    """Read the only supply destinations a role must decide."""
+    hunt_map, safe_map, _revision = plan_identity(workbench_name)
+    return hunt_map, safe_map
 
 
 SUPPLY_OVERRIDE_FIELDS = frozenset(
@@ -2369,7 +2477,11 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if scoped:
         assert isinstance(handoff_id, str)
         workflow_window = _scoped_supply_window(workbench_name, session_id, handoff_id, arrived)
-    else:
+    automatic = scoped and arrived.get("version") == 2 and arrived.get("automatic") is True
+    resume_kind = arrived.get("resume_kind") if automatic else "hunt"
+    if resume_kind not in {"idle", "hunt", "follow"}:
+        raise CycleError("自动补给缺少可恢复的原目标，保留交接", retain_lease=True)
+    if not scoped:
         while True:
             status = cli_json(workbench_name, "script", "status", "--session", session_id)
             script = status.get("script")
@@ -2429,10 +2541,10 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if receipt.exists():
         raise SystemExit("此会话已有补给记录；请核对现场，勿重放")
     outbound = planned_route(workbench_name, town, shop_map) if town != shop_map else None
-    if not plan.get("unfulfilled_ammo") and shop_map != hunt_map:
+    if resume_kind == "hunt" and not plan.get("unfulfilled_ammo") and shop_map != hunt_map:
         planned_route(workbench_name, shop_map, hunt_map)
     equipment_stop: dict[str, object] | None = None
-    if equipment_enabled and not plan.get("unfulfilled_ammo"):
+    if resume_kind == "hunt" and equipment_enabled and not plan.get("unfulfilled_ammo"):
         choices: list[tuple[int, int, dict[str, object], dict[str, object] | None]] = []
         for shop in cast(list[dict[str, object]], equipment_shops):
             equipment_map = int(shop["map_id"])
@@ -2465,6 +2577,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         "town": town,
         "shop_map": shop_map,
         "hunt_map": hunt_map,
+        "resume_kind": resume_kind,
         "dry_run": not apply,
         "max_cost": max_cost,
         "max_count": max_count,
@@ -2549,43 +2662,6 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                             raise
                 finally:
                     close_shop(workbench_name)
-        resume_map = read_character(workbench_name).get("map_id")
-        if type(resume_map) is not int:
-            raise SystemExit("装备交易后地图未知；停止回图")
-        command = [sys.executable, str(WORKTREE / "tools/botctl")]
-        if CLIENT_ROOT is not None:
-            route = route_payload(workbench_name, resume_map, hunt_map)
-            route_temporary = bot_dir / ".route.resume.tmp"
-            route_temporary.write_text(json.dumps(route, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            route_temporary.replace(bot_dir / "route.json")
-        else:
-            result = subprocess.run(
-                [*command, "plan", workbench_name, "--hunt-map", str(hunt_map)], text=True, capture_output=True
-            )
-            if result.returncode:
-                raise SystemExit(f"补货后生成回图路线失败，保持停手：{result.stdout} {result.stderr}")
-            route = json.loads((bot_dir / "route.json").read_text(encoding="utf-8"))
-        legs = route.get("legs")
-        if route.get("from") != resume_map or route.get("goal") != hunt_map or not isinstance(legs, list):
-            raise SystemExit("回图路线身份不匹配，保持停手")
-        if (resume_map != hunt_map and not legs) or (
-            legs and (not isinstance(legs[0], dict) or legs[0].get("map") != resume_map)
-        ):
-            raise SystemExit("回图路线为空或起点不匹配，保持停手")
-        if any(not isinstance(leg, dict) for leg in legs):
-            raise SystemExit("回图路线无效，保持停手")
-        if CLIENT_ROOT is not None and workflow_window is None:
-            started = cli_json(workbench_name, "script", "start")
-            started_session = _started_session(started)
-            survival_id = started.get("survival_session_id")
-            if isinstance(survival_id, str):
-                started_survival = survival_id
-            if started_session is None:
-                raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
-        elif CLIENT_ROOT is None:
-            result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
-            if result.returncode:
-                raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
         if purchased_instance is not None:
             if purchased_fence is None:
                 raise SystemExit("购买 fence 缺失；保持停手")
@@ -2655,6 +2731,15 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                         }
                     )
                     _atomic_json(fence_path, fence)
+                    try:
+                        post_equipment_plan = supply_plan(workbench_name, set(towns))
+                        publish_supply_plan(workbench_name, post_equipment_plan)
+                    except (SystemExit, OSError, ValueError) as error:
+                        raise CycleError(f"换装后补给计划未确认：{error}", retain_lease=True) from error
+                    safe_after_equipment = post_equipment_plan.get("safe_to_resume")
+                    if type(safe_after_equipment) is not bool:
+                        raise CycleError("换装后补给安全水位未知；保留补给交接", retain_lease=True)
+                    report["post_equipment_plan"] = post_equipment_plan
                     if workflow_window is not None:
                         workflow_window.project(
                             cli_json(workbench_name, "script", "status", "--session", session_id),
@@ -2665,11 +2750,56 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                             if time.monotonic() >= settle_by:
                                 raise CycleError("换装已确认但尚未放键；保留补给交接", retain_lease=True)
                             time.sleep(0.2)
+                    if not safe_after_equipment:
+                        report["status"] = "partial_stopped"
+                        report["deficits"] = post_equipment_plan.get("gaps")
+                        receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        return report
                     break
                 if time.monotonic() >= equip_deadline:
                     _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_unconfirmed")
                     raise SystemExit("resident 未确认精确购买实例已装备；已冻结 fence，保持停手并禁止继续购买")
                 time.sleep(0.2)
+        command = [sys.executable, str(WORKTREE / "tools/botctl")]
+        if resume_kind == "hunt":
+            resume_map = read_character(workbench_name).get("map_id")
+            if type(resume_map) is not int:
+                raise SystemExit("装备交易后地图未知；停止回图")
+            if CLIENT_ROOT is not None:
+                route = route_payload(workbench_name, resume_map, hunt_map)
+                route_temporary = bot_dir / ".route.resume.tmp"
+                route_temporary.write_text(json.dumps(route, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                route_temporary.replace(bot_dir / "route.json")
+            else:
+                result = subprocess.run(
+                    [*command, "plan", workbench_name, "--hunt-map", str(hunt_map)],
+                    text=True,
+                    capture_output=True,
+                )
+                if result.returncode:
+                    raise SystemExit(f"补货后生成回图路线失败，保持停手：{result.stdout} {result.stderr}")
+                route = json.loads((bot_dir / "route.json").read_text(encoding="utf-8"))
+            legs = route.get("legs")
+            if route.get("from") != resume_map or route.get("goal") != hunt_map or not isinstance(legs, list):
+                raise SystemExit("回图路线身份不匹配，保持停手")
+            if (resume_map != hunt_map and not legs) or (
+                legs and (not isinstance(legs[0], dict) or legs[0].get("map") != resume_map)
+            ):
+                raise SystemExit("回图路线为空或起点不匹配，保持停手")
+            if any(not isinstance(leg, dict) for leg in legs):
+                raise SystemExit("回图路线无效，保持停手")
+        if CLIENT_ROOT is not None and workflow_window is None:
+            started = cli_json(workbench_name, "script", "start")
+            started_session = _started_session(started)
+            survival_id = started.get("survival_session_id")
+            if isinstance(survival_id, str):
+                started_survival = survival_id
+            if started_session is None:
+                raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
+        elif CLIENT_ROOT is None:
+            result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
+            if result.returncode:
+                raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
         if CLIENT_ROOT is not None:
             resume_session = session_id if workflow_window is not None else started_session
             if resume_session is None:
@@ -2683,8 +2813,8 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             )
             report["resume_command_id"] = resume_command.command_id
             report["resume_command_slot"] = resume_command.slot
-            if not _local_bot_resumed(workbench_name, resume_session):
-                raise CycleError("补货后未确认当前主控和 hunt 状态已恢复", retain_lease=True)
+            if not _local_bot_resumed(workbench_name, resume_session, expected_mode=cast(str, resume_kind)):
+                raise CycleError(f"补货后未确认当前主控和 {resume_kind} 状态已恢复", retain_lease=True)
         else:
             result = subprocess.run(
                 [*command, "send", workbench_name, "--kind", "hunt"], text=True, capture_output=True
@@ -2717,7 +2847,9 @@ def supervise(workbench_name: str, apply: bool) -> None:
     if CLIENT_ROOT is not None and workbench_name != "container":
         raise SystemExit("容器补给入口无效")
     bot_dir = bot_directory(workbench_name)
-    handled = set()
+    handled_legacy: set[str] = set()
+    observed_handoffs: set[str] = set()
+    final_handoffs: set[str] = set()
     while True:
         state_path = bot_dir / "state.json"
         if state_path.is_file():
@@ -2727,7 +2859,7 @@ def supervise(workbench_name: str, apply: bool) -> None:
                 time.sleep(1)
                 continue
             session_id = state.get("session_id") if isinstance(state, dict) else None
-            if isinstance(session_id, str) and session_id not in handled:
+            if isinstance(session_id, str):
                 for path in (bot_dir / "events.1.jsonl", bot_dir / "events.jsonl"):
                     if not path.is_file():
                         continue
@@ -2736,17 +2868,53 @@ def supervise(workbench_name: str, apply: bool) -> None:
                             event = json.loads(line)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(event, dict) or not isinstance(data := event.get("data"), dict):
+                            continue
+                        if data.get("session_id") != session_id:
+                            continue
                         if (
-                            isinstance(event, dict)
-                            and event.get("type") == "supply/low"
-                            and isinstance(event.get("data"), dict)
-                            and event["data"].get("session_id") == session_id
+                            event.get("type") == "supply/retreat"
+                            and data.get("version") == 2
+                            and data.get("automatic") is True
+                            and data.get("reason") == "low"
+                            and data.get("result") == "arrived"
+                            and data.get("handoff_mode") == "scoped"
+                            and isinstance(data.get("handoff_id"), str)
+                        ):
+                            handoff_id = cast(str, data["handoff_id"])
+                            if handoff_id not in observed_handoffs:
+                                print(
+                                    json.dumps(
+                                        {"status": "scoped_arrived", "handoff_id": handoff_id, "event": data},
+                                        ensure_ascii=False,
+                                    ),
+                                    flush=True,
+                                )
+                                observed_handoffs.add(handoff_id)
+                            receipt = bot_dir / f"supply-cycle-{handoff_id}.json"
+                            if handoff_id not in final_handoffs and receipt.is_file():
+                                try:
+                                    final = json.loads(receipt.read_text(encoding="utf-8"))
+                                except (OSError, ValueError):
+                                    final = None
+                                if (
+                                    isinstance(final, dict)
+                                    and isinstance(final.get("status"), str)
+                                    and final.get("status") not in {"running", "started"}
+                                ):
+                                    print(json.dumps(final, ensure_ascii=False), flush=True)
+                                    final_handoffs.add(handoff_id)
+                            continue
+                        if (
+                            event.get("type") == "supply/low"
+                            and data.get("version") != 2
+                            and session_id not in handled_legacy
                         ):
                             report = supply_cycle(workbench_name, session_id, apply, 3600)
                             print(json.dumps(report, ensure_ascii=False), flush=True)
-                            handled.add(session_id)
+                            handled_legacy.add(session_id)
                             break
-                    if session_id in handled:
+                    if session_id in handled_legacy:
                         break
         time.sleep(1)
 
@@ -2856,6 +3024,11 @@ def parser() -> argparse.ArgumentParser:
     sub = root.add_subparsers(dest="command", required=True)
     status = sub.add_parser("status", help="计算补给缺口")
     status.add_argument("workbench")
+    render = sub.add_parser("render-plan", help=argparse.SUPPRESS)
+    render.add_argument("workbench")
+    render.add_argument("--hunt-map", type=int, required=True)
+    render.add_argument("--safe-map", type=int, required=True)
+    render.add_argument("--plan-revision", required=True)
     restock_parser = sub.add_parser("restock", help="就近买补给")
     restock_parser.add_argument("workbench")
     restock_parser.add_argument("--dry-run", action="store_true", help="只预览，不交易")
@@ -2897,6 +3070,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "status":
             print(json.dumps(supply_plan(args.workbench), ensure_ascii=False, indent=2))
+        elif args.command == "render-plan":
+            print(
+                supply_config_text(
+                    supply_plan(args.workbench, planning_map=args.safe_map),
+                    hunt_map=args.hunt_map,
+                    safe_map=args.safe_map,
+                    plan_revision=args.plan_revision,
+                ),
+                end="",
+            )
         elif args.command == "restock":
             print(
                 json.dumps(

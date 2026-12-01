@@ -269,10 +269,7 @@ local function main(context)
     end
 
     local function check_supply()
-        local inventory = context.game.inventory
-        local items = inventory and inventory.status == "ok" and type(inventory.items) == "table"
-            and world.inventory or nil
-        return supply.check(memory.bot_root or "/work/bot", items)
+        return supply.current(context, world)
     end
 
     local function begin_retreat(reason, request_id, source)
@@ -287,13 +284,14 @@ local function main(context)
         memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
         memory.path_target, memory.navigation = nil, nil
+        local previous, target = bot.mode, bot.target
         bot.target, bot.path = nil, nil
-        local previous = bot.mode
         state_module.transition(bot, "retreat", reason)
         io_module.event(context, "mode", {from = previous, mode = "retreat", reason = reason})
         local handoff = scoped_supply and (context.tick.script_id .. string.format("-%.0f", context.tick.index)) or nil
         memory.supply_retreat = {reason = reason, request_id = request_id, source = source, status = "withdrawing",
-            handoff_id = handoff}
+            handoff_id = handoff, resume_kind = source == "resident_supply" and handoff and previous or nil,
+            resume_target = previous == "follow" and target or nil, resume_suspended = memory.travel_suspended}
         memory.force_publish = true
         return memory.supply_retreat
     end
@@ -529,6 +527,15 @@ local function main(context)
                     end
                 elseif leave_supply_hold then
                     memory.supply_retreat, memory.travel_suspended, memory.idle_rope_exit = nil, nil, nil
+                    if retreat.resume_kind and not retreat.failed then
+                        state_module.transition(bot, retreat.resume_kind, "supply_completed")
+                        if retreat.resume_kind == "follow" then
+                            bot.target = retreat.resume_target
+                            memory.follow_crossmap_defer, memory.follow_request_id = true, command.id
+                        elseif retreat.resume_kind == "idle" then
+                            memory.travel_suspended = retreat.resume_suspended
+                        end
+                    end
                 elseif command.kind == "hunt" then
                     memory.travel_suspended = nil
                 end
@@ -1055,16 +1062,23 @@ local function main(context)
     end
 
     mark("supply")
-    if bot.mode == "hunt" and world.ready and not memory.supply_retreat then
+    if (bot.mode == "hunt" or bot.mode == "follow" or bot.mode == "idle" and scoped_supply) and retreat_observed
+        and not memory.supply_retreat and not memory.travel and not memory.binding_nav and not quick_move then
         local low = check_supply()
-        if low.status == "low" or low.status == "error" then
+        if low.status == "low" then
             metric_call("observe", context, {ready = false})
             metric_call("target", nil)
-            local retreat = begin_retreat(low.reason)
+            local retreat = begin_retreat("low", nil, "resident_supply")
             low.session_id, low.map_id, low.handoff_id = context.tick.script_id, world.map_id, retreat.handoff_id
-            io_module.event(context, low.status == "low" and "supply/low" or "supply/error", low)
-            if low.status == "error" then report_retreat_failure(retreat, low.reason) end
-        end
+            if retreat.resume_kind then low.version, low.automatic = 2, true end
+            io_module.event(context, "supply/low", low)
+        elseif bot.mode ~= "idle" and (low.status == "error" or low.reason == "supply_plan_required") then
+            if memory.supply_observation_error ~= low.reason then
+                low.session_id, low.map_id = context.tick.script_id, world.map_id
+                io_module.event(context, "supply/error", low)
+            end
+            memory.supply_observation_error = low.reason
+        else memory.supply_observation_error = nil end
     end
 
     mark("terrain")
@@ -1166,12 +1180,12 @@ local function main(context)
         end
         if hunt_map or safe_map then
             local supply_guard = check_supply()
-            if supply_guard.status == "low" or supply_guard.status == "error" then
+            if supply_guard.status == "low" or supply_guard.status == "error" or supply_guard.reason == "supply_plan_required" then
                 context.game.player.stop("owned")
                 local reason = supply_guard.reason
                 local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
                     or (safe_map ~= nil and world.map_id ~= safe_map)
-                local retreat_required = reason == "low" and dangerous_map
+                local retreat_required = not scoped_supply and reason == "low" and dangerous_map
                 local retreat = retreat_required and begin_retreat(reason, nil, "map_binding") or nil
                 if retreat or memory.supply_guard_reason ~= reason or not memory.supply_guard_at
                     or now - memory.supply_guard_at >= 10 then
@@ -1253,7 +1267,9 @@ local function main(context)
                 io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                     reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
                     survival_session_id = context.survival_session_id, handoff_mode = "scoped", handoff_id = retreat.handoff_id,
-                    character_id = character.id, scene_generation = world.scene_generation, request_id = retreat.request_id})
+                    character_id = character.id, scene_generation = world.scene_generation, request_id = retreat.request_id,
+                    version = retreat.resume_kind and 2 or nil, automatic = retreat.resume_kind and true or nil,
+                    resume_kind = retreat.resume_kind})
                 bot.supply_inflight = nil
                 memory.force_publish = true
                 return publish(world)

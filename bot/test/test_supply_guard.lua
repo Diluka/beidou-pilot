@@ -1,7 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local io_module, supply, travel, sustain = require("lib.io"), require("lib.supply"), require("lib.travel"), require("lib.sustain")
 local old_open, old_poll, old_publish, old_event = io.open, io_module.poll, io_module.publish, io_module.event
-local old_check, old_load, old_new, old_step, old_sustain = supply.check, travel.load_route, travel.new, travel.step, sustain.step
+local old_check, old_load, old_new, old_step, old_sustain = supply.current, travel.load_route, travel.new, travel.step, sustain.step
 local events, stops, check_result, checks, sustains = {}, 0, nil, 0, 0
 local plan = "hunt_map=2\nsafe_map=1\n"
 io.open = function(path, mode)
@@ -11,7 +11,8 @@ end
 io_module.poll = function() return {} end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events+1] = {kind=kind,data=data}; return true end
-supply.check = function(_, inventory)
+supply.current = function(ctx)
+    local inventory = ctx.game.inventory and ctx.game.inventory.status == "ok" and ctx.game.inventory.items or nil
     checks = checks + 1
     if inventory == nil then return {status="error",reason="inventory_unavailable"} end
     return check_result
@@ -100,5 +101,5 @@ assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retrea
 assert(events[#events].kind == "supply/error" and events[#events].data.reason == "inventory_unavailable",
     "safe_map-only unknown inventory must block without fabricating a retreat")
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
-supply.check, travel.load_route, travel.new, travel.step, sustain.step = old_check, old_load, old_new, old_step, old_sustain
+supply.current, travel.load_route, travel.new, travel.step, sustain.step = old_check, old_load, old_new, old_step, old_sustain
 print("travel supply guard tests passed")

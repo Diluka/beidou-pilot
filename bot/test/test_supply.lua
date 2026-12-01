@@ -1,30 +1,61 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local supply, state = require("lib.supply"), require("lib.state")
 local real_open = io.open
-local config
+local config, binding
 io.open = function(path, mode)
-    if path == "/supply-test/supply.conf" then
-        if not config then return nil end
-        local lines = {}
-        for line in config:gmatch("[^\n]+") do lines[#lines + 1] = line end
-        local index = 0
-        return {lines = function() return function() index = index + 1; return lines[index] end end,
-            close = function() end}
+    if path == "/work/bot/supply.conf" or path == "/work/bot/plan.conf" then
+        local text = path:match("/supply.conf$") and config or binding
+        if not text then return nil end
+        return {lines = function() return text:gmatch("[^\n]+") end, close = function() end}
     end
     return real_open(path, mode)
 end
-local missing = supply.check("/supply-test", {})
-assert(missing.status == "not_configured" and missing.reason == "not_configured")
-config = "red_item=2000000\nred_low=5\narrow_item=2060000\narrow_low=50\n"
-local low = supply.check("/supply-test", {{item_id=2000000, quantity=5}, {item_id=2060000, quantity=49}})
-assert(low.status == "low" and low.reason == "low" and #low.items == 1 and low.items[1].kind == "arrow")
-local full = supply.check("/supply-test", {{item_id=2000000, quantity=5}, {item_id=2060000, quantity=50}})
-assert(full.status == "full" and full.reason == "full")
-local unavailable = supply.check("/supply-test", nil)
-assert(unavailable.status == "error" and unavailable.reason == "inventory_unavailable")
-config = "red_item=2000000\nred_low=oops\n"
-local invalid = supply.check("/supply-test", {})
-assert(invalid.status == "error" and invalid.reason == "invalid_config")
+local character = {id=7, max_hp=100, max_mp=100}
+local function check(inventory) return supply.observe("/work/bot", character, inventory) end
+assert(check().reason == "not_configured")
+binding = "hunt_map=2\nsafe_map=1\nroute=/work/bot/route.json\nplan_revision=1700000000000000001\n"
+config = "red_item=2000000\nred_low=5\n"
+assert(check().reason == "supply_plan_required", "legacy amounts are not new planned targets")
+config = [[version=2
+character_id=7
+max_hp=100
+max_mp=100
+hunt_map=2
+safe_map=1
+plan_revision=1700000000000000001
+weapon_category=145
+red_item=2000000
+red_target=100
+blue_item=2000001
+blue_target=100
+arrow_item=2060000
+arrow_target=1000
+]]
+local item = {item_id=2060000, quantity=49, inventory_type=2}
+local inventory = {status="ok", checksums_valid=true, equipped={{slot=-11, item_id=1452000}},
+    items={{item_id=2000000, quantity=5, inventory_type=2}, {item_id=2000001, quantity=5, inventory_type=2}, item}}
+assert(check(inventory).items[1].kind == "arrow")
+assert(check().reason == "inventory_unavailable")
+local file = assert(real_open("bot/supply_observer.lua"))
+local observer = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
+local scene = {ready=true, map_id=2, scene_generation=3, character=character}
+local entry, publishes
+local ctx = {state={}, tick={time=0}, game={world=scene, character=character, inventory=inventory},
+    shared={publish=function(topic, value, ttl, scope)
+        assert(topic=="bot.supply_status" and ttl==1500 and scope=="scene")
+        for _, v in pairs(value) do assert(type(v)~="table", "shared facts must remain flat") end
+        entry = {session_id="resident-supply", value=value}; publishes = (publishes or 0) + 1
+    end, read=function() return entry end}}
+assert(observer(ctx).status == "low" and supply.current(ctx, scene).items[1].quantity == 49)
+item.quantity, ctx.tick.time = 50, 0.2
+assert(observer(ctx).status == "low" and publishes == 1, "observer owns its cadence")
+scene.scene_generation = 4
+assert(supply.current(ctx, scene).reason == "supply_observation_unavailable")
+assert(observer(ctx).status == "full" and publishes == 2, "new scene requires a fresh observation")
+entry.session_id = "other"
+assert(supply.current(ctx, scene).status == "error", "a strategy cannot replace the trusted observer")
+config = config .. "red_item=2000002\n"
+assert(check(inventory).reason == "invalid_supply_plan")
 local bot = {}
 assert(state.apply(bot, {id="supply-a", kind="supply"}) == true and bot.supply_requested == "supply-a")
 local accepted, reason = state.apply(bot, {id="supply-b", kind="supply"})
