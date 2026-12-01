@@ -79,10 +79,18 @@ class TickCliContract(unittest.TestCase):
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         for reason, released in ((None, True), ("supply_handoff", False), ("supply_handoff", True)):
-            with self.subTest(reason=reason, released=released), patch(
-                "beidou_pilot.cli.launch_script", return_value={"status": "completed", "script": {
-                    "return_reason": reason, "control_released": released,
-                }},
+            with (
+                self.subTest(reason=reason, released=released),
+                patch(
+                    "beidou_pilot.cli.launch_script",
+                    return_value={
+                        "status": "completed",
+                        "script": {
+                            "return_reason": reason,
+                            "control_released": released,
+                        },
+                    },
+                ),
             ):
                 (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
                 if reason == "supply_handoff" and released:

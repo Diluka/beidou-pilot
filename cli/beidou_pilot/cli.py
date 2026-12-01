@@ -370,8 +370,12 @@ def start_default_bot(
     )
     if automatic and report["status"] != "running":
         completed = report.get("script")
-        if not (report["status"] == "completed" and isinstance(completed, dict)
-                and completed.get("return_reason") == "supply_handoff" and completed.get("control_released") is True):
+        if not (
+            report["status"] == "completed"
+            and isinstance(completed, dict)
+            and completed.get("return_reason") == "supply_handoff"
+            and completed.get("control_released") is True
+        ):
             raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
         report["handoff"] = "supply"
     return report
