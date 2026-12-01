@@ -529,29 +529,37 @@ world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
 travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
--- An exhausted, unsubmitted horizontal runup waits for a unique stable landing;
--- the real 106010100 incident landed at x=1687 on source, not target [1716,1884].
+-- An exhausted, unsubmitted directional runup waits for a unique stable landing.
+-- Replay source landings from the horizontal jump (#645) and the later jumpup (#680).
 do
     local prior_plan,prior_at,prior_step=terrain.plan,terrain.platform_at,move.step
     local run_plans,run_steps=0,0
-    terrain.platform_at=function(_,x,_,_,details)
-        local index=x>=1716 and 12 or 13
+    terrain.platform_at=function(_,x,y,_,details)
+        local index = y > 0 and (x >= 2526 and 20 or 24) or (x >= 1716 and 12 or 13)
         local match={index=index,ambiguous=false,candidates={{index=index,distance=0}}}
-        return details and index or index,details and match or nil
+        return index,details and match or nil
     end
     terrain.plan=function() run_plans=run_plans+1;return {{kind="horizontal_jump",from=13,to=12}} end
     move.step=function(mover)
         run_steps=run_steps+1
-        mover.last_failure={kind="horizontal_jump",from=13,to=12,phase="directional_runup",
-            detail="runup_airborne",launch_source=nil,jump_submitted=false}
+        local edge=mover.edges[1]
+        mover.last_failure={kind=edge.kind,from=edge.from,to=edge.to,phase=mover.test_phase or "directional_runup",
+            detail="runup_airborne",launch_source=mover.test_launch_source,jump_submitted=mover.test_submitted or false}
         return "failed","runup_unavailable"
     end
-    local function exhaust_at(t)
+    local function exhausted_route(jumpup)
         local route=travel.new({{map=106010100,portal="dun00",x=3109,y=128}},105040000)
-        route.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
-        route.mover={edges={{kind="horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
+        route.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884},
+            [24]={left=2346,right=2526},[20]={left=2526,right=3414}}}
+        route.mover={edges={jumpup and {kind="jumpup",from=24,to=20,x=2520,destination=2536}
+            or {kind="horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
         route.path=route.mover.edges;route.generation=7;route.edge_retries=4
-        world={ready=true,map_id=106010100,scene_generation=7,character={x=1606,y=-482,on_ground=false}}
+        world={ready=true,map_id=106010100,scene_generation=7,
+            character=jumpup and {x=2423,y=181,on_ground=false} or {x=1606,y=-482,on_ground=false}}
+        return route
+    end
+    local function exhaust_at(t,jumpup)
+        local route=exhausted_route(jumpup)
         ctx.tick.time=t
         assert(travel.step(route,ctx,world)=="running" and route.edge_recovery.terminal and held.x==nil,
             "exhaustion should release and observe rather than fail on an airborne frame")
@@ -589,6 +597,21 @@ do
     ctx.tick.time=70.2;world.scene_generation=8
     status,reason=travel.step(wrong_scene,ctx,world)
     assert(status=="failed" and reason=="runup_landing_identity_changed" and run_steps==4 and run_plans==0)
+
+    local jumpup=exhaust_at(80,true)
+    world.character={x=2507,y=185,on_ground=true};ctx.tick.time=80.2
+    assert(travel.step(jumpup,ctx,world)=="running" and run_plans==0)
+    ctx.tick.time=80.6;status,reason=travel.step(jumpup,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_steps==5 and run_plans==0
+        and held.x==nil and not held.jump, "an upward jump uses the same released landing observation")
+
+    for _,different in ipairs({{test_phase="flight"}, {test_submitted=true}, {test_launch_source="jump_command"}}) do
+        local route=exhausted_route(true)
+        for key,value in pairs(different) do route.mover[key]=value end
+        status,reason=travel.step(route,ctx,world)
+        assert(status=="failed" and reason=="runup_unavailable" and not route.edge_recovery,
+            "post-launch or unrelated failures must not enter pre-launch landing observation")
+    end
     terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
     world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
     ctx.tick.time=4

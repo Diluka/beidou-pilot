@@ -421,7 +421,7 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason, edge=failure}
             end
             local jump_edge = edge and (edge.kind == "jumpup" or edge.kind == "horizontal_jump")
-            local interrupted_runup = jump_edge and c.on_ground == false and reason == "runup_unavailable"
+            local airborne_runup = jump_edge and c.on_ground == false and reason == "runup_unavailable"
                 and failure and failure.detail == "runup_airborne"
             local unsubmitted_source_mismatch = jump_edge and reason == "runup_unavailable" and failure
                 and failure.detail == "source_mismatch"
@@ -431,7 +431,6 @@ function M.step(s, context, world)
                 local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
                 unsubmitted_source_mismatch = actual ~= nil and actual ~= edge.from and match and not match.ambiguous
             end
-            interrupted_runup = interrupted_runup or unsubmitted_source_mismatch
             -- A wrong landing plus HP loss after submitting this jump is not a
             -- clean test of the edge, even though HP alone cannot identify the cause.
             local interrupted_jump = jump_edge and reason == "landing_mismatch" and failure
@@ -448,7 +447,8 @@ function M.step(s, context, world)
                 and (reason == "rope_source_mismatch" or reason == "rope_grab_failed")
             local interrupted_grab = failed_rope_grab
                 and (reason == "rope_source_mismatch" or not (failure and failure.grab_attempted))
-            local interrupted = interrupted_runup or interrupted_jump or interrupted_drop or detached_rope or interrupted_grab
+            local interrupted = airborne_runup or unsubmitted_source_mismatch or interrupted_jump or interrupted_drop
+                or detached_rope or interrupted_grab
             if edge and not s.rope_portal_armed
                 and (failed_rope_grab or not s.rope_portal and (interrupted
                     or (reason == "landing_mismatch" or reason == "no_progress"
@@ -483,9 +483,8 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
-            if jump_edge and edge.kind == "horizontal_jump" and reason == "runup_unavailable"
-                and failure and failure.detail == "runup_airborne" and failure.phase == "directional_runup"
-                and c.on_ground == false and failure.launch_source == nil and failure.jump_submitted ~= true
+            if airborne_runup and failure.phase == "directional_runup"
+                and failure.launch_source == nil and failure.jump_submitted ~= true
                 and type(edge.from)=="number" and type(edge.to)=="number"
                 and s.graph.platforms and s.graph.platforms[edge.from] and s.graph.platforms[edge.to]
                 and (s.edge_retries or 0) >= 4 and not s.retreat and not s.rope_portal
