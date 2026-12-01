@@ -5,7 +5,6 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bridge import BridgeClient, require_input_idle
 from .bot_package import is_survival_script
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
@@ -25,9 +24,7 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
 
         active = [script for script in state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
         if not active:
-            bridge = BridgeClient(backend.root, backend.name, backend.instance)
-            require_input_idle(bridge, instance_id, state["run_id"])
-            result = revive(backend)
+            result = revive(backend, expected_run=(instance_id, state["run_id"]))
             if result["status"] != "revived":
                 raise ClientError("character_alive", "角色在提交前已恢复，未尝试复活。")
             return {"status": "revived", "message": "已确认当前角色复活。"}

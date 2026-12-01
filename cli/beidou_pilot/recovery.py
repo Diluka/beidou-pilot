@@ -4,11 +4,12 @@ import time
 from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_package import is_survival_script
 from .bridge import BridgeClient
 from .ui import read_ui
 
 
-def revive(backend: Backend) -> JsonObject:
+def revive(backend: Backend, *, expected_run: tuple[str, str] | None = None) -> JsonObject:
     """提交一次普通复活动作，并核对同一角色恢复。"""
     before = backend.read("observe")
     character = cast(JsonObject | None, before["character"])
@@ -35,9 +36,26 @@ def revive(backend: Backend) -> JsonObject:
 
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
     snapshot = bridge.snapshot()
-    running = next((script for script in snapshot.get("scripts", []) if script["status"] == "running"), None)
-    if running is not None:
-        raise ClientError("input_busy", "已有Lua脚本正在控制角色，未发送复活请求。", {"script_id": running["id"]})
+    if expected_run is not None and (snapshot["instance_id"], snapshot["run_id"]) != expected_run:
+        raise ClientError("bridge_identity_changed", "原生桥实例身份已变化，未发送复活请求。")
+    scripts = snapshot.get("scripts", [])
+    running = [script for script in scripts if script["status"] == "running"]
+    # Only the bundled potion-only session can coexist with a dead-character
+    # revive. Its own item input still has to be released before admission.
+    guard = None
+    if len(running) == 1 and running[0]["error"] is None and is_survival_script(running[0]):
+        guard = running[0]["id"]
+    terminal = {"completed", "cancelled", "failed", "rejected"}
+    command = snapshot["command"]
+    if (
+        any(
+            script["id"] != guard and (script["status"] not in terminal or script["control_released"] is not True)
+            for script in scripts
+        )
+        or (command["status"] not in terminal | {"idle"} and (guard is None or command.get("script_id") != guard))
+        or snapshot["held_keys"]
+    ):
+        raise ClientError("input_busy", "原生脚本或输入尚未释放，未发送复活请求。")
     scene = scene_context(snapshot)
     if scene["character_id"] != character["id"]:
         raise ClientError("character_changed", "提交期间角色已变化，停止操作。")
@@ -62,7 +80,10 @@ local function main(context)
         return
     end
     local ok, reason = context.game.player.revive()
-    if not ok then error(reason or "revive_request_rejected") end
+    if not ok then
+        if reason == "input_busy" and context.tick.time < 2 then return end
+        error(reason or "revive_request_rejected")
+    end
     requested = true
 end
 """

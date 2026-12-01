@@ -1162,6 +1162,26 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn(["script", "cancel", "--session", "d" * 32], fake.calls)
         self.assertFalse(lease_exists)
 
+    def test_handoff_cancels_and_checks_dynamic_before_ending_survival(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeCli())
+            dynamic = {"id": "dynamic", "status": "running", "control_released": False}
+            guard = {**dynamic, "id": "survival", "module_root": r"Z:\opt\beidou-pilot\bot",
+                     "modules": [{"name": "lib.survival"}]}
+            before = {"script": dynamic, "scripts": [guard, dynamic], "held_keys": ["left", "use_item"]}
+            ends = [{**script, "status": "cancelled", "control_released": True} for script in (dynamic, guard)]
+            after = {"script": ends[-1], "scripts": ends, "held_keys": []}
+            request = quest_supervisor.QuestRequest("survival-handoff", "玩家", "2132")
+            with (
+                patch.object(supervisor, "_script_status", side_effect=[before, after]),
+                patch.object(supervisor, "_write_fence"),
+                patch.object(supervisor, "_call", side_effect=[
+                    {"ok": True, "data": {"script": script}} for script in ends
+                ]) as call,
+            ):
+                supervisor._ensure_lua_released(request, "handoff")
+            self.assertEqual(["dynamic", "survival"], [invocation.args[0][-1] for invocation in call.call_args_list])
+
     def test_released_rejects_terminal_session_without_release_confirmation(self) -> None:
         report = {
             "script": {"id": "x", "status": "completed", "control_released": True},
