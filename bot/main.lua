@@ -83,8 +83,8 @@ local function main(context)
             metric_call("observe", context, {ready = false})
             memory.metrics_visit = nil
         end
-        local selected, hp_drop = mob_hp.observe(context, current_world, heat_target_id)
-        local character, platform, ended = current_world.character
+        mob_hp.observe(context, current_world)
+        local character, platform = current_world.character
         local previous_visit = memory.hunt_visit
         -- One observation after each decision, including ticks that return early
         -- for resident work, retreat or a mode change. Never use a route target.
@@ -103,26 +103,11 @@ local function main(context)
                 end
             end
             hunt.observe_visit(context, current_world, platform, reason)
-            ended = previous_visit ~= nil and previous_visit ~= memory.hunt_visit
         end
         local config = bot.config or defaults
-        if config.map_heat_enabled ~= 0 and (memory.map_heat or heat_projected and platform) then
-            memory.map_heat = memory.map_heat or map_heat.new((memory.bot_root or "/work/bot") .. "/maps")
-            local visit = memory.hunt_visit
-            local active = heat_projected and platform ~= nil
-            local observed = context.game.character
-            local usable_target = selected and selected.platform ~= nil and selected.template_id ~= nil
-            local ok, reason = map_heat.observe(memory.map_heat, {time = now, wall = os.time(),
-                overrun = context.tick.overrun, map_id = current_world.map_id, scene = current_world.scene_generation,
-                active = active, platform = platform, ended = ended,
-                visit = visit and visit.platform == platform and visit or nil,
-                key = active and map_heat.context(context, config, memory.graph) or nil,
-                level = observed and observed.level, exp = observed and observed.experience,
-                target = usable_target and selected or nil, hp_drop = hp_drop})
-            if not ok and (not memory.heat_error_at or now - memory.heat_error_at >= 10) then
-                memory.heat_error_at = now
-                io_module.event(context, "map_heat/error", {map_id = current_world.map_id, reason = reason})
-            end
+        if config.map_heat_enabled ~= 0 and heat_projected and platform and context.game.heat_sample then
+            local key = map_heat.context(context, config, memory.graph)
+            if key then context.game.heat_sample(key, heat_target_id) end
         end
         return io_module.publish(context, current_world, now)
     end

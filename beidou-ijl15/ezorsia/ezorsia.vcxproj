@@ -209,6 +209,7 @@
     <ClInclude Include="HpMpAlert.h" />
     <ClInclude Include="NativeChatBroadcast.h" />
     <ClInclude Include="NativeBuffs.h" />
+    <ClInclude Include="NativeCombatRewards.h" />
     <ClInclude Include="NativeChatQueue.h" />
     <ClInclude Include="NativeChatReply.h" />
     <ClInclude Include="Client.h" />

@@ -2,7 +2,7 @@
 local defaults = require("defaults")
 local storage = require("lib.map_heat_storage")
 local M = {}
-local PROFILE_VERSION, FLUSH_S, MIN_EXP_S = 1, 10, 60
+local PROFILE_VERSION, FLUSH_S, MIN_EXP_S = 2, 10, 60 -- v2 samples awarded combat EXP only
 local geometry = setmetatable({}, {__mode = "k"})
 
 function M.context(ctx, config, graph)
@@ -22,7 +22,7 @@ function M.context(ctx, config, graph)
     end
     config = config or defaults
     local mode = config.attack_mode or defaults.attack_mode
-    if mode ~= "melee" and mode ~= "ranged" and mode ~= "skill" then return nil end
+    if mode ~= "melee" and mode ~= "ranged" and mode ~= "skill" and mode ~= "unclassified" then return nil end
     local skill = mode == "skill" and math.tointeger(config.attack_skill_id or defaults.attack_skill_id) or 0
     if mode == "skill" and skill <= 0 then return nil end
     local skills = character.skills

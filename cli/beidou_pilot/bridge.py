@@ -258,6 +258,8 @@ class BridgeSnapshot(TypedDict):
     input_events: int
     script: NotRequired[BridgeScript | None]
     scripts: NotRequired[list[BridgeScript]]
+    # Managed observers have a startup diagnostic row before a Lua state exists.
+    observers: NotRequired[list[JsonObject]]
     skill_up_records: NotRequired[list[SkillUpRecord]]
     monsters: NotRequired[list[BridgeMonster] | None]
     monsters_complete: NotRequired[bool | None]
