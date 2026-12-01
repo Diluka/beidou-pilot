@@ -214,6 +214,13 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                             why = "frame_at_or_after_deadline"
                         elif seq == last_frame_seq:
                             why = "duplicate_bridge_sample"
+                        if why == "frame_before_baseline" and slot == 0:
+                            # The baseline response can arrive before the next scheduled state publication.
+                            remaining = min(started + period, next_attack, deadline) - time.monotonic()
+                            if remaining > 0:
+                                next_slot = 0
+                                time.sleep(min(0.01, remaining))
+                                continue
                         if why is not None:
                             gap("frame", why, first_slot=slot, last_slot=slot, seq=seq)
                         else:
@@ -280,7 +287,7 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
             ) from error
 
         try:
-            if (failure is not None or status == "cancelled") and attack_observed_at_ms < ends_before_ms:
+            if attack_observed_at_ms < ends_before_ms:
                 gap(
                     "remote_attack",
                     "recording_ended_before_drain",

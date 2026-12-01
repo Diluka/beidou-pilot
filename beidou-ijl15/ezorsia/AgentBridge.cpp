@@ -3372,16 +3372,10 @@ bool PacketSceneMatches() {
 }
 } // namespace
 
-void BeiDouBridge::NativeRemoteAttacks::OnPacket(const unsigned char* data, std::size_t size,
-                                                 std::uint16_t declaredLength) {
+void BeiDouBridge::NativeRemoteAttacks::OnPacket(const unsigned char* data, std::size_t size) {
     if (size < 2 || data[1] != 0 || data[0] < 0xBA || data[0] > 0xBC || !remoteAttacks.Ready() || !PacketSceneMatches())
         return;
     auto attack = Parse(data, size);
-    if (!attack.parsed) {
-        attack.diagnosticWireSize = static_cast<std::uint32_t>(size);
-        attack.diagnosticDataLength = declaredLength;
-        attack.diagnosticPrefix.assign(data, data + std::min<std::size_t>(size, 64));
-    }
     if (attack.character != previousState.character.id) remoteAttacks.Record(std::move(attack), UnixMilliseconds());
 }
 
@@ -3419,12 +3413,6 @@ MapleControl::Observation BeiDouBridge::NativeRemoteAttacks::Observe(std::uint64
                 targets.Add(Value::Object({{"object_id", target.object}, {"hits_raw", std::move(hits)}}));
             }
             event["targets"] = std::move(targets);
-        } else {
-            auto bytes = Value::Array();
-            for (const auto byte : attack.diagnosticPrefix) bytes.Add(byte);
-            event["diagnostic_wire_size"] = attack.diagnosticWireSize;
-            event["diagnostic_data_length"] = attack.diagnosticDataLength;
-            event["diagnostic_prefix"] = std::move(bytes);
         }
         events.Add(std::move(event));
     }

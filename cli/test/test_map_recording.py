@@ -117,7 +117,11 @@ class RecordingTests(unittest.TestCase):
         self.bridge.snapshot.side_effect = [frame(7), frame(8), frame(12), missed_player_pool, missing_target]
 
         def remote_attacks(after, **_options):
-            return baseline(after) if after == 0 else {2: batch(1, 4, *received), 4: batch(1, 4)}[after]
+            return (
+                baseline(after)
+                if after == 0
+                else {2: batch(1, 4, *received), 4: batch(1, 4, observed_at_ms=EPOCH_MS + 132)}[after]
+            )
 
         self.observer.remote_attacks.side_effect = remote_attacks
         result = self.run_recording()
@@ -155,7 +159,11 @@ class RecordingTests(unittest.TestCase):
 
     def test_empty_initial_ring_and_retention_overrun_are_distinct_from_no_activity(self):
         self.bridge.snapshot.side_effect = [frame(8), frame(9), frame(10), frame(10), frame(25)]
-        self.observer.remote_attacks.side_effect = [batch(1, 0), batch(3, 4, attack(3), attack(4)), batch(3, 4)]
+        self.observer.remote_attacks.side_effect = [
+            batch(1, 0),
+            batch(3, 4, attack(3), attack(4)),
+            batch(3, 4, observed_at_ms=EPOCH_MS + 130),
+        ]
         result = self.run_recording()
         gaps = [r for r in self.rows() if r["kind"] == "gap"]
         self.assertEqual(["duplicate_bridge_sample", "native_retention_overrun"], [r["reason"] for r in gaps])
@@ -167,7 +175,7 @@ class RecordingTests(unittest.TestCase):
         def remote_attacks(after, **_options):
             if self.observer.remote_attacks.call_count == 2:
                 self.now += 0.11
-            return batch(1, 0)
+            return batch(1, 0, observed_at_ms=EPOCH_MS + round(self.now * 1000))
 
         self.bridge.snapshot.side_effect = [frame(1), frame(2), frame(12), frame(15), frame(20), frame(24)]
         self.observer.remote_attacks.side_effect = remote_attacks
@@ -184,7 +192,6 @@ class RecordingTests(unittest.TestCase):
         ]
         self.observer.remote_attacks.side_effect = [
             batch(1, 0, observed_at_ms=EPOCH_MS + 100),
-            batch(1, 0, observed_at_ms=EPOCH_MS + 151),
             batch(
                 1,
                 3,
@@ -194,19 +201,21 @@ class RecordingTests(unittest.TestCase):
                 observed_at_ms=EPOCH_MS + 225,
             ),
         ]
-        result = self.run_recording(seconds=0.1)
-        header, _, frame_gap, sample, first, last, _ = self.rows()
-        self.assertEqual(EPOCH_MS + 200, header["ends_before_ms"])
-        self.assertEqual("frame_before_baseline", frame_gap["reason"])
-        self.assertEqual(EPOCH_MS + 150, sample["observed_at_ms"])
-        self.assertEqual([1, 2], [first["data"]["seq"], last["data"]["seq"]])
+        result = self.run_recording(seconds=0.1, interval_ms=1000)
+        rows = self.rows()
+        self.assertEqual("completed", result["status"])
+        self.assertEqual(EPOCH_MS + 200, rows[0]["ends_before_ms"])
+        self.assertEqual([EPOCH_MS + 150], [row["observed_at_ms"] for row in rows if row["kind"] == "frame"])
+        self.assertEqual([1, 2], [row["data"]["seq"] for row in rows if row["kind"] == "remote_attack"])
         self.assertEqual((1, 2, 3), (result["frames"], result["remote_attacks"], result["attack_last_seq"]))
 
     def test_time_exactly_on_default_frame_boundary_does_not_add_a_slot(self):
         self.bridge.snapshot.side_effect = lambda: frame(
             10 + self.bridge.snapshot.call_count, observed_at_ms=EPOCH_MS + round(self.now * 1000)
         )
-        self.observer.remote_attacks.return_value = batch(1, 0)
+        self.observer.remote_attacks.side_effect = lambda *_, **__: batch(
+            1, 0, observed_at_ms=EPOCH_MS + round(self.now * 1000)
+        )
         result = self.run_recording(seconds=8.05)
         slots = [row["slot"] for row in self.rows() if row["kind"] == "frame"]
         self.assertEqual(list(range(161)), slots)
@@ -249,7 +258,8 @@ class RecordingTests(unittest.TestCase):
         rows = self.rows()
         self.assertEqual([0, 4, 4], [call.args[0] for call in self.observer.remote_attacks.call_args_list])
         self.assertEqual(
-            [("observation_deferred", 4)], [(r["reason"], r["after_seq"]) for r in rows if r["kind"] == "gap"]
+            [("observation_deferred", 4), ("recording_ended_before_drain", 5)],
+            [(r["reason"], r["after_seq"]) for r in rows if r["kind"] == "gap"],
         )
         self.assertEqual(1, result["remote_attacks"])
 
