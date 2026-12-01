@@ -14,7 +14,7 @@ end}
 package.loaded["lib.travel"] = {load_route = function() return {{map = 1, portal = "p"}}, 2 end,
     new = function(legs, goal) return {legs = legs, goal = goal, index = 1} end,
     step = function(s, _, w)
-        if w.map_id == 1 then dispatch = dispatch + 1; s.portal_wait = 1; s.generation = 1; return "running" end
+        if w.map_id == 1 then dispatch = dispatch + 1; s.portal_wait = 1; s.generation = w.scene_generation; return "running" end
         assert(s.portal_wait and s.path == nil); s.portal_wait = nil; s.index = 2; return "done"
     end}
 local resident = dofile("bot/lib/navigate_resident.lua")
@@ -42,5 +42,29 @@ ctx.game.world = world
 goal.scene_generation = 2; goal.generation = 4
 local _, confirmation = resident.main(ctx)
 assert(dispatch == 1 and published.status == "arrived" and confirmation == nil)
+-- Bound uses the prevalidated role plan, ignores quick deadlines, and retains
+-- the same accepted portal receipt across the scene handoff.
+world = {ready = true, scene_generation = 3, map_id = 1, character = {x = 1, y = 1}}
+ctx.game.world = world
+goal.scene_generation, goal.generation, goal.request_id = 3, 5, "bound-a"
+goal.move_kind, goal.target, goal.route_path, goal.deadline = "bound", "2", "/work/bot/route.json", 0
+resident.main(ctx); resident.main(ctx)
+assert(dispatch == 2)
+world = nil; resident.main(ctx)
+world = {ready = true, scene_generation = 4, map_id = 2, character = {x = 1, y = 1}}
+ctx.game.world = world
+goal.scene_generation, goal.generation = 4, 6
+resident.main(ctx)
+assert(published.request_id == "bound-a" and published.status == "arrived" and dispatch == 2)
+resident.main(ctx); assert(dispatch == 2)
+-- Invalid bound paths and quick map paths fail without route dispatch.
+goal.generation, goal.request_id, goal.target = 7, "bound-b", "3"
+goal.route_path = "/work/bot/../outside.json"
+resident.main(ctx); resident.main(ctx)
+assert(published.request_id == "bound-b" and published.reason == "route_unavailable")
+goal.generation, goal.request_id, goal.move_kind = 8, "quick", "map"
+goal.route_path, goal.deadline = "/work/bot/route.json", nil
+resident.main(ctx); resident.main(ctx)
+assert(published.request_id == "quick" and published.reason == "route_unavailable" and dispatch == 2)
 for _, name in ipairs(imports) do package.loaded[name] = saved[name] end
 print("navigate resident contract ok")

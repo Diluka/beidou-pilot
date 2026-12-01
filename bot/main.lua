@@ -47,7 +47,7 @@ local function main(context)
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local field_authorized
-    local idle_authorized = false
+    local idle_authorized, binding_authorized = false, false
     local resident_config = bot.config or defaults
     local can_delegate = resident_config.resident_equipment_enabled == 0
         and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0
@@ -69,6 +69,24 @@ local function main(context)
         local goal = current_primary()
         return worker and worker.control_released == true and goal and goal.status == "ready"
             and goal.executor_session_id ~= id
+    end
+    local function navigation_result(trip)
+        local goal = current_primary()
+        local fact = context.shared.read("bot.navigate_result")
+        local result = fact and fact.session_id == trip.delegate_session_id and fact.value
+        if goal and goal.status == "ready" and goal.executor_session_id == trip.delegate_session_id
+            and goal.request_id == trip.id and result and result.request_id == trip.id
+            and result.generation == goal.generation and (result.status == "arrived" or result.status == "failed") then
+            return result
+        end
+    end
+    local function release_binding()
+        local trip = memory.binding_nav
+        if not trip then return true end
+        trip.delegate_revoked = true
+        if not delegate_released(trip.delegate_session_id) then return false end
+        memory.binding_nav = nil
+        return true
     end
     local function mark(phase)
         current_phase = phase
@@ -119,7 +137,7 @@ local function main(context)
             if bot.mode == "dead" then reason = "death"
             elseif memory.supply_retreat then reason = "retreat"
             elseif bot.mode ~= "hunt" then reason = "mode_changed"
-            elseif memory.travel then reason = "travel" end
+            elseif memory.travel or memory.binding_nav then reason = "travel" end
             if not reason and current_world.ready and character and character.on_ground == true
                 and memory.graph and memory.graph_generation == current_world.scene_generation then
                 platform = character.platform
@@ -137,26 +155,27 @@ local function main(context)
         end
         if context.shared and current_world.ready then
             local request = memory.primary_idle_request
-            local kind = request and "idle" or memory.quick_move and "navigate"
-                or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
-                or bot.mode == "travel" and "navigate"
-                or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
             local quick = memory.quick_move
+            local trip = quick or binding_authorized and memory.binding_nav
+            local kind = request and "idle" or quick and "navigate"
+                or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
+                or (trip or bot.mode == "travel") and "navigate"
+                or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
             local idle_delegate = idle_authorized and kind == "idle" and idle_session or nil
-            local nav_delegate = kind == "navigate" and quick and not quick.delegate_revoked and quick.delegate_session_id or nil
+            local nav_delegate = kind == "navigate" and trip and not trip.delegate_revoked and trip.delegate_session_id or nil
             local field_delegate = field_authorized == kind and behavior_sessions[kind] or nil
             if field_delegate then memory.field_delegate = {kind = kind, id = field_delegate, target = bot.target} end
             if idle_delegate then memory.had_idle_delegate = true end
-            if nav_delegate then memory.nav_delegate_to_release = nav_delegate end
+            if nav_delegate and quick then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
                 delegate_session_id = idle_delegate or nav_delegate or field_delegate,
-                target = quick and quick.target or bot.target,
-                request_id = request and request.id or quick and quick.id
+                target = trip and trip.target or bot.target,
+                request_id = request and request.id or trip and trip.id
                     or field_delegate and kind == "follow" and memory.follow_request_id or nil,
-                move_kind = nav_delegate and quick.kind or nil,
-                deadline = nav_delegate and quick.deadline or nil,
-                route_path = nav_delegate and quick.path or nil,
+                move_kind = nav_delegate and trip.kind or nil,
+                deadline = nav_delegate and trip.deadline or nil,
+                route_path = nav_delegate and trip.path or nil,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
             }, 3000, "role")
         end
@@ -512,7 +531,9 @@ local function main(context)
                         generation = world.scene_generation, map_id = world.map_id}
                     local candidate = can_delegate and behavior_sessions.navigate
                     local worker = candidate and context.tick.session_status(candidate)
-                    if worker and worker.status == "running" then memory.quick_move.delegate_session_id = candidate end
+                    if worker and worker.status == "running" and not memory.binding_nav then
+                        memory.quick_move.delegate_session_id = candidate
+                    end
                     memory.travel_suspended = true
                     if context.shared then memory.primary_move_handoff = command.id end
                 end
@@ -573,6 +594,10 @@ local function main(context)
         else context.game.player.stop("owned") end
         return publish(world)
     end
+    if memory.binding_nav and (memory.binding_nav.delegate_revoked or memory.quick_move or memory.supply_retreat
+        or bot.supply_requested or memory.travel_suspended or (bot.mode ~= "hunt" and bot.mode ~= "idle")) then
+        if not release_binding() then return publish(world) end
+    end
     if memory.primary_move_handoff then
         if now >= memory.quick_move.deadline then
             if memory.quick_move.delegate_session_id then
@@ -593,15 +618,11 @@ local function main(context)
         if delegate then
             if not quick_move.delegate_revoked then
                 local worker = context.tick.session_status(delegate)
-                local goal = current_primary()
-                local fact = context.shared.read("bot.navigate_result")
-                local result = fact and fact.session_id == delegate and fact.value
+                local result = navigation_result(quick_move)
                 if reason or worker and worker.status ~= "running" then
                     quick_move.delegate_revoked = true
                     quick_move.delegate_result = reason or "navigate_session_ended"
-                elseif goal and goal.status == "ready" and goal.executor_session_id == delegate
-                    and goal.request_id == quick_move.id and result and result.request_id == quick_move.id
-                    and result.generation == goal.generation and (result.status == "arrived" or result.status == "failed") then
+                elseif result then
                     quick_move.delegate_revoked = true
                     quick_move.delegate_result = result.status == "failed" and (result.reason or "target_unavailable") or nil
                 end
@@ -1058,7 +1079,7 @@ local function main(context)
             memory.metrics_visit = nil
         end
         if bot.mode ~= "hunt" or not world.ready or not memory.graph or memory.graph_generation ~= generation
-            or memory.travel then metric_call("target", nil) end
+            or memory.travel or memory.binding_nav then metric_call("target", nil) end
     end
 
     if memory.travel and not memory.supply_retreat and (not world.ready or not world.map_id) then
@@ -1069,8 +1090,8 @@ local function main(context)
     end
     mark("supply")
     local supply_blocked
-    if bot.mode == "idle" and not memory.supply_retreat and not memory.travel and not memory.travel_suspended
-        and world.ready and world.map_id then
+    if bot.mode == "idle" and not memory.supply_retreat and not memory.travel and not memory.binding_nav
+        and not memory.travel_suspended and world.ready and world.map_id then
         local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
         local plan = file and file:read("*a") or ""
         if file then file:close() end
@@ -1140,7 +1161,7 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        if not idle_released() or not field_released() then return publish(world) end
+        if not idle_released() or not field_released() or not release_binding() then return publish(world) end
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
@@ -1361,13 +1382,14 @@ local function main(context)
     end
     route_path = route_path or (memory.bot_root or "/work/bot") .. "/route.json"
     if memory.travel_plan ~= plan_text then
+        if not release_binding() then return publish(world) end
         if memory.travel then travel.stop(memory.travel, context) end
         memory.travel, memory.travel_failed, memory.travel_plan = nil, nil, plan_text
     end
     if (bot.mode ~= "hunt" and bot.mode ~= "idle") or not hunt_map or memory.travel_suspended then
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
-    elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel) then
+    elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel or memory.binding_nav) then
         if not idle_released() or not field_released() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
@@ -1383,6 +1405,23 @@ local function main(context)
             publish(world)
             return
         end
+        local binding = memory.binding_nav
+        local nav_id = can_delegate and behavior_sessions.navigate
+        local nav_worker = nav_id and context.tick.session_status(nav_id)
+        if binding then
+            local result = navigation_result(binding)
+            local reason = result and result.status == "failed" and (result.reason or "travel_failed")
+                or nav_worker and nav_worker.status ~= "running" and "navigate_session_ended" or nil
+            if reason or result then
+                if reason then
+                    bot.last_error, memory.travel_failed = reason, true
+                elseif world.map_id ~= hunt_map then
+                    bot.last_error, memory.travel_failed = "destination_unconfirmed", true
+                end
+                release_binding()
+            else binding_authorized = true end
+            return publish(world)
+        end
         if not memory.travel and not memory.travel_failed and not terrain_ready then
             context.game.player.stop("owned")
             publish(world)
@@ -1395,7 +1434,12 @@ local function main(context)
                 if memory.mover then move.stop(memory.mover); memory.mover = nil end
                 context.game.player.stop("owned")
                 memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
-                memory.travel = travel.new(legs, goal)
+                if nav_worker and nav_worker.status == "running" and not nav_worker.error then
+                    memory.binding_counter = (memory.binding_counter or 0) + 1
+                    memory.binding_nav = {id = context.tick.script_id .. "-bound-" .. memory.binding_counter,
+                        kind = "bound", target = tostring(goal), path = route_path, delegate_session_id = nav_id}
+                    binding_authorized = true
+                else memory.travel = travel.new(legs, goal) end
                 io_module.event(context, "travel/start", {map_id = world.map_id, goal = goal})
             else
                 abort_sweep()

@@ -34,13 +34,23 @@ function M.main(context)
         local request = s.navigate_request
         if request and request.id ~= id then request = nil; s.navigate_request = nil end
         if not request then
-            request = {id = id, kind = goal.move_kind, target = goal.target, scene = scene_generation, map = world.map_id}
+            request = {id = id, kind = goal.move_kind, target = goal.target, route_path = goal.route_path,
+                scene = scene_generation, map = world.map_id}
             s.navigate_request = request
-            if request.kind == "map" then
+            if request.kind == "map" or request.kind == "bound" then
                 local destination = tonumber(request.target)
                 if world.map_id == destination then finish("arrived"); return end
-                local path = "/work/bot/routes/" .. id .. ".json"
-                if not id:match("^[%w_-]+$") or goal.route_path ~= path then finish("failed", "route_unavailable"); return end
+                local path = goal.route_path
+                if request.kind == "map" then
+                    if type(id) ~= "string" or not id:match("^[%w_-]+$")
+                        or path ~= "/work/bot/routes/" .. id .. ".json" then
+                        finish("failed", "route_unavailable"); return
+                    end
+                elseif type(path) ~= "string" or not path:match("^/work/bot/[%w_./-]+$")
+                    or path:find("//", 1, true) or ("/" .. path .. "/"):find("/../", 1, true)
+                    or ("/" .. path .. "/"):find("/./", 1, true) then
+                    finish("failed", "route_unavailable"); return
+                end
                 local legs, route_goal = travel.load_route(path)
                 if not legs or route_goal ~= destination or not legs[1] or legs[1].map ~= world.map_id then
                     finish("failed", "route_unavailable"); return
@@ -54,8 +64,9 @@ function M.main(context)
             else finish("failed", "invalid_move_kind"); return end
         end
         if request.interrupted then finish("failed", "navigation_interrupted"); return end
-        if request.kind ~= goal.move_kind or request.target ~= goal.target then finish("failed", "request_changed"); return end
-        if goal.deadline and context.tick.time >= goal.deadline then finish("failed", "move_timeout"); return end
+        if request.kind ~= goal.move_kind or request.target ~= goal.target
+            or request.route_path ~= goal.route_path then finish("failed", "request_changed"); return end
+        if request.kind ~= "bound" and goal.deadline and context.tick.time >= goal.deadline then finish("failed", "move_timeout"); return end
         if request.receipt then
             local receipt = request.receipt
             if world.scene_generation == receipt.scene_generation or world.map_id ~= receipt.expected_map_id then
