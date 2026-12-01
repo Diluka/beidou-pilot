@@ -711,7 +711,9 @@ def nearest_potion_shop(
             if shop.get("return_scroll_item") == RETURN_SCROLL_ITEM
             else None
         )
-        candidate = dict(shop, selected=selected, return_scroll=return_scroll, legs=legs, unfulfilled_ammo=unfulfilled_ammo)
+        candidate = dict(
+            shop, selected=selected, return_scroll=return_scroll, legs=legs, unfulfilled_ammo=unfulfilled_ammo
+        )
         rank = (prefer_general and shop_map not in GENERAL_STORE_MAPS, len(legs))
         if best_rank is None or rank < best_rank:
             best_rank, best = rank, (shop_map, candidate)
@@ -1791,7 +1793,8 @@ def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
     if plan.get("unfulfilled_ammo") and supply_path.is_file():
         # An HP/MP-only transaction did not establish a replacement ammo policy.
         supply_lines.extend(
-            line for line in supply_path.read_text(encoding="utf-8").splitlines()
+            line
+            for line in supply_path.read_text(encoding="utf-8").splitlines()
             if line.partition("=")[0].strip() in {"arrow_item", "arrow_low"}
         )
     supply_temp = supply_path.with_name(f".{supply_path.name}.{os.getpid()}.tmp")
@@ -2280,9 +2283,16 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         raise SystemExit("角色不在配置的安全城镇；未移动、未购买")
     if manual:
         character_id, hp = character.get("id"), character.get("hp")
-        if (type(character_id) is not int or character_id <= 0 or arrived.get("character_id") != character_id
-                or type(hp) is not int or hp <= 0 or town != settings["safe_map"]
-                or arrived.get("map_id") != town or arrived.get("goal") != town):
+        if (
+            type(character_id) is not int
+            or character_id <= 0
+            or arrived.get("character_id") != character_id
+            or type(hp) is not int
+            or hp <= 0
+            or town != settings["safe_map"]
+            or arrived.get("map_id") != town
+            or arrived.get("goal") != town
+        ):
             raise SystemExit("手动补给未确认同一存活角色仍在交接安全地图；未移动、未购买")
     plan = (
         supply_plan(workbench_name, set(towns), prefer_general=True)
