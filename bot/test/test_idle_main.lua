@@ -539,5 +539,46 @@ ctx.game.character.hp = 100
 death_tick(49)
 assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
 
+-- Quick idle must not dispatch idle actions or acknowledge the mailbox while
+-- the native release is unresolved, even when reading a previous ready fact.
+local coordinator, report
+ctx.shared = {
+    read = function(topic)
+        if topic == "bot.primary_goal" then return coordinator end
+    end,
+    publish = function(topic, value)
+        if topic == "bot.primary_executor" then report = value end
+        return true
+    end,
+}
+local quick_idle = request("quick-idle-release", "stop")
+quick_idle.session_id, quick_idle.character_id, quick_idle.source = ctx.tick.script_id, "7", "cli"
+quick_idle.created_ms, quick_idle.ttl = os.time() * 1000, 16
+revive_status = {}
+local idle_before_request = idle_calls
+coordinator = {session_id = "resident-primary-goal", value = {kind = "idle", status = "ready",
+    executor_session_id = ctx.tick.script_id, request_id = "old"}}
+death_tick(50, quick_idle)
+assert(receipt(quick_idle.id) == nil and report.kind == "idle" and report.request_id == quick_idle.id)
+assert(idle_calls == idle_before_request)
+coordinator.value.request_id, coordinator.value.status = quick_idle.id, "waiting_release"
+death_tick(50.1)
+assert(receipt(quick_idle.id) == nil and idle_calls == idle_before_request)
+coordinator.value.status = "ready"
+death_tick(50.2)
+assert(receipt(quick_idle.id)._ok and idle_calls == idle_before_request)
+
+local unknown = request("quick-idle-unresolved-transaction", "stop")
+unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
+unknown.created_ms, unknown.ttl = os.time() * 1000, 16
+revive_status = {dispatched = true, effect = "unknown", feedback_session_id = ctx.tick.script_id}
+death_tick(51, unknown)
+assert(receipt(unknown.id) == nil and report.status == "transaction_unknown")
+unknown.created_ms = 0
+coordinator.value.request_id = unknown.id
+death_tick(51.1)
+assert(receipt(unknown.id)._reason == "transaction_unknown" and idle_calls == idle_before_request)
+assert(ctx.state.primary_idle_request == unknown, "receipt timeout cannot grant action authority")
+
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

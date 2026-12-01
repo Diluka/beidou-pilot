@@ -2475,6 +2475,87 @@ end
     Drain(native, runtime, "deadline", "cancelled", "time_limit");
 }
 
+void SessionStatusObservation() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    Start(runtime, id, Source("function main(c) c.game.player.move('right') end"));
+    Start(runtime, "reader", Source(R"lua(function main(c)
+      local id = '0123456789abcdef0123456789abcdef'
+      assert(not pcall(c.tick.session_status, 'bad'))
+      assert(c.tick.session_status('ffffffffffffffffffffffffffffffff') == nil)
+      if c.tick.index == 1 then
+        local initial = c.tick.session_status(id)
+        assert(initial and initial.status == 'running' and initial.control_released,
+               'uncommitted movement draft must not be treated as native ownership')
+        return
+      end
+      local s = c.tick.session_status(id)
+      assert(s and s.status == 'running' and not s.control_released)
+      s.status = 'forged'
+      assert(c.tick.session_status(id).status == 'running')
+    end)lua"));
+    Step(native, runtime);
+    native.Advance();
+    native.rejectClear = true;
+    runtime.Cancel(id, "explicit_cancel");
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    native.rejectClear = false;
+    runtime.Cancel("reader", "explicit_cancel");
+    Drain(native, runtime, id, "cancelled", "explicit_cancel");
+    ++native.state.sceneGeneration;
+    Step(native, runtime, true);
+    Start(runtime, "verify", Source(R"lua(function main(c)
+      local s = c.tick.session_status('0123456789abcdef0123456789abcdef')
+      assert(s and s.status == 'cancelled' and s.control_released)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "verify", "completed");
+    native.state.character.id = 2;
+    Step(native, runtime, true);
+    Start(runtime, "other-role", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "other-role", "completed");
+
+    native.state.character.id = 1;
+    native.state.instanceId = "another-instance";
+    Step(native, runtime, true);
+    Start(runtime, "other-instance", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "other-instance", "completed");
+
+    native.state.instanceId = "tick-contract";
+    Step(native, runtime, true);
+    native.state.characterKnown = false;
+    Start(runtime, "unknown-role", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "unknown-role", "completed");
+
+    native.state.characterKnown = true;
+    const std::string failedId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    Start(runtime, failedId, Source("function main(c) return 'failed', 'sample reason' end"));
+    Step(native, runtime);
+    StatusIs(runtime, failedId, "failed", "script_failed");
+    Start(runtime, "reason-reader", Source(R"lua(function main(c)
+      local s = c.tick.session_status('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+      assert(s and s.status == 'failed' and s.control_released and s.return_reason == 'sample reason')
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "reason-reader", "completed");
+}
+
 void Lifecycle() {
     NativeBoundary native;
     TickRuntime runtime(native);
@@ -3267,6 +3348,8 @@ int main(int argc, char** argv) {
         ObserverHeatHints();
     else if (scenario == "budgets")
         Budgets();
+    else if (scenario == "session-status")
+        SessionStatusObservation();
     else if (scenario == "lifecycle")
         Lifecycle();
     else if (scenario == "reentrancy")

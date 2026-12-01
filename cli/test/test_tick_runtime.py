@@ -182,6 +182,9 @@ end
     def test_overrun_abort_commit_skip_and_initialization_budget(self) -> None:
         self.run_contract("budgets")
 
+    def test_session_status_observation(self) -> None:
+        self.run_contract("session-status")
+
     def test_lifecycle_and_direction_release_require_native_confirmation(self) -> None:
         self.run_contract("lifecycle")
 
