@@ -958,6 +958,10 @@ export MAPLE_LOGIN_MODE=character
 if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
 export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
+server_ref=$(jq -r '.Config.Image // empty' <<<"$server_info")
+if [[ "$server_ref" =~ ^ghcr\.io/beidoums/beidou-server-all:v([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+    export BEIDOU_SHOP_SERVER_VERSION="beidou-server-${BASH_REMATCH[1]}"
+fi
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')

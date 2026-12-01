@@ -153,7 +153,7 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 | `start`、`goal` | 本次查询的地图号 |
 | `model` | `logic_version`、`source_fingerprint`、`maps`（场景数）、`edges`（合并后有向边数） |
 | `cache` | `hit`（命中缓存）、`built`（本次派生并写入）或 `memory`（未写文件，仅内存模型） |
-| `legs` | 有序路线段；每段含 `from`、`portal`、`to` 与门户坐标 `portal_at`（二维整数数组，每个元素为 `[x, y]` 门户点） |
+| `legs` | 有序路线段；每段含 `from`、`portal`、`to`、源门户坐标 `portal_at` 和目标入口 `receiver_at`。坐标格式为 `[[x,y],…]`；目标入口不唯一或未知时为 `[]`，不是实测落点。 |
 
 `status=ok` 时 `legs` 为按顺序的腿序列，起点与终点相同时为空数组；起点或终点地图号不在模型内时返回 `map_unknown`（`error` 区分 `source_map_unknown` 与 `target_map_unknown`），有向门户不可达返回 `no_route`，超过 24 段返回 `route_too_long`；`no_route`、`map_unknown` 与 `route_too_long` 的 `legs` 为空，且都按正常 JSON 返回（退出码 0）。该查询复用只读观察请求通道（domain `world-route`，请求额外携带 start 与 goal 两个地图号），但不是普通观察领域：不出现在 `capabilities.observation_domains`，也不能用 `inspect` 或领域观察读取。腿序列如何交给 tick 脚本见 [Tick Lua API](LUA_TICK_API.md#当前静态场景与跨图)；付费交通不在路线模型内。
 

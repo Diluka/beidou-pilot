@@ -7,7 +7,10 @@
 维护者按当前服务版本更新资料。下例使用本仓库支持的隔离开发服导出器；不会查询常驻服：
 
 ```bash
-python3 tools/export_dev_shop_catalog.py --output tmp/shop-index/shops.json
+git clone --depth 1 --branch 1.12 https://github.com/BeiDouMS/BeiDou-Server.git tmp/shop-index/server-source
+python3 tools/export_dev_shop_catalog.py --output tmp/shop-index/shops.json \
+  --server-source-root tmp/shop-index/server-source --server-source-ref 1.12 \
+  --server-source-commit 75a86268738ca8845e06ea9d59ec36d15b22c91b
 python3 tools/export_shop_placements.py --client-root /path/to/original-client \
   --shops tmp/shop-index/shops.json --output tmp/shop-index/placements.json
 python3 tools/shop_index.py build --shops tmp/shop-index/shops.json \

@@ -14,6 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from tempfile import NamedTemporaryFile
 from typing import Mapping
 
 
@@ -344,6 +345,10 @@ def write_index(
 ) -> dict:
     """Build an index from JSON files and write stable, newline-terminated JSON."""
 
+    output = Path(output_path)
+    sources = {Path(path).resolve() for path in (shop_path, placements_path) if path is not None}
+    if output.resolve() in sources:
+        raise ShopIndexError("index output cannot overwrite a source file")
     shop_bytes = Path(shop_path).read_bytes()
     shop_source = json.loads(shop_bytes.decode("utf-8"))
     placements_bytes = Path(placements_path).read_bytes() if placements_path is not None else None
@@ -354,10 +359,17 @@ def write_index(
         shop_source_sha256=_sha256(shop_bytes),
         placements_source_sha256=_sha256(placements_bytes) if placements_bytes is not None else None,
     )
-    Path(output_path).write_text(
-        json.dumps(index, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    with NamedTemporaryFile(
+        dir=output.parent, prefix=f".{output.name}.", mode="w", encoding="utf-8", delete=False
+    ) as file:
+        staged = Path(file.name)
+        try:
+            json.dump(index, file, ensure_ascii=False, indent=2, sort_keys=True)
+            file.write("\n")
+            file.close()
+            staged.replace(output)
+        finally:
+            staged.unlink(missing_ok=True)
     return index
 
 

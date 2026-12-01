@@ -832,6 +832,24 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(kerning_in02.map_id, shop_map)
         self.assertEqual(1, shop["route_evidence"]["outbound_portals"])
 
+    def test_near_shop_need_only_sell_actual_gaps(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        mana = {"inventory_type": 2, "item_id": 2000006, "quantity": 400}
+        inventory = {"items": [mana], "equipped": [], "capacities": {"2": 24}}
+        health_only = shop_fixture(2, items=(2000002,))
+        full = shop_fixture(3, items=(2000002, 2000006))
+        with (
+            indexed_shops(health_only, full),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] * (goal - 1)),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
+            self.assertEqual(2, shop_map)
+            self.assertEqual(2000006, shop["selected"]["mp"]["item_id"])
+            mana["quantity"] = 399
+            self.assertEqual(3, bot_supply.nearest_potion_shop("dev/test", character, inventory)[0])
+
     def test_nearest_shop_uses_scene_geometry_as_same_portal_count_lower_bound(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}

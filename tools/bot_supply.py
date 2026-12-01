@@ -566,7 +566,7 @@ def indexed_shops(workbench_name: str) -> list[Shop]:
         raise SystemExit(f"店铺索引不可用：{path}（{error}）；未移动、未交易") from error
     expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
     actual = index["source_versions"]["shops"]
-    if expected is not None and actual != expected:
+    if expected and actual != expected:
         raise SystemExit(f"店铺索引来源版本 {actual} 与当前服务器版本 {expected} 不符；未移动、未交易")
     placements = index["source_metadata"].get("placements") or {}
     maps = (placements.get("coverage") or {}).get("maps_without_static_mobs")
@@ -645,6 +645,12 @@ def nearest_potion_shop(
     ammo_kind = ammo_requirement(equipped)
     unfulfilled_ammo = UNSUPPORTED_RECHARGE_AMMO.get(ammo_kind) if ammo_kind is not None else None
     facts_cache: dict[int, dict[str, object] | None] = {}
+    stacks = cast(list[dict[str, object]], inventory.get("items", []))
+    stocked = {
+        item["item_id"]
+        for item in stacks
+        if item.get("inventory_type") == 2 and type(item.get("item_id")) is int and 2000000 <= item["item_id"] < 3000000
+    }
     best: tuple[int, dict[str, object]] | None = None
     best_rank: tuple[int, bool, bool, float, int, int] | None = None
     reasons: list[str] = []
@@ -676,8 +682,8 @@ def nearest_potion_shop(
             ("hp", max_hp, "hp", "hpR"),
             ("mp", max_mp, "mp", "mpR"),
         ):
-            candidates: list[tuple[tuple[float, int], dict[str, object]]] = []
-            for item_id in sorted(item_id for item_id in shop_items if 2000000 <= item_id < 3000000):
+            candidates: list[tuple[tuple[bool, float, int], dict[str, object]]] = []
+            for item_id in sorted(item_id for item_id in shop_items | stocked if 2000000 <= item_id < 3000000):
                 if item_id not in facts_cache:
                     try:
                         facts_cache[item_id] = item_facts(workbench_name, item_id)
@@ -692,32 +698,40 @@ def nearest_potion_shop(
                 amount = float(recovery[fixed_key]) + maximum * float(recovery[percent_key]) / 100
                 if amount * 2 < maximum:
                     continue
-                candidates.append(((amount, item_id), facts))
+                in_stock = counted(stacks, item_id) >= int(facts["stack_max"]) * SUPPLY_STACKS
+                if item_id in shop_items or in_stock:
+                    candidates.append(((item_id not in shop_items, amount, item_id), facts))
             if not candidates:
                 missing.append(role)
                 continue
-            _, facts = min(candidates, key=lambda candidate: candidate[0])
-            recovery = facts["recovery"]
-            selected[role] = {
-                **facts,
-                "recovery_value": float(recovery[fixed_key]) + maximum * float(recovery[percent_key]) / 100,
-            }
+            (_, amount, _), facts = min(candidates, key=lambda candidate: candidate[0])
+            selected[role] = {**facts, "recovery_value": amount}
         if ammo_kind is not None and ammo_kind in AMMO_ITEMS:
             ammo_candidates = []
-            for item_id in sorted(shop_items & AMMO_ITEMS[ammo_kind]):
+            for item_id in sorted((shop_items | stocked) & AMMO_ITEMS[ammo_kind]):
                 facts = facts_cache.get(item_id)
                 if facts is None:
                     facts = item_facts(workbench_name, item_id)
                     facts_cache[item_id] = facts
+                if item_id not in shop_items and counted(stacks, item_id) < int(facts["stack_max"]) * SUPPLY_STACKS:
+                    continue
                 if facts.get("stack_max_explicit") is not True:
                     raise SystemExit(f"弹药最大堆叠未显式提供：{item_id}")
                 info = facts["info"]
                 attack = info.get("incPAD", 0) if isinstance(info, dict) else 0
-                ammo_candidates.append((int(attack) if type(attack) is int else 0, item_id, facts))
+                ammo_candidates.append(
+                    (item_id in shop_items, int(attack) if type(attack) is int else 0, item_id, facts)
+                )
             if not ammo_candidates:
                 missing.append("ammo")
             else:
-                _, _, selected["ammo"] = max(ammo_candidates, key=lambda candidate: (candidate[0], candidate[1]))
+                _, _, _, selected["ammo"] = max(ammo_candidates, key=lambda candidate: candidate[:3])
+        uncovered = {}
+        for facts in selected.values():
+            item_id = int(facts["item_id"])
+            if item_id not in shop_items:
+                uncovered[item_id] = uncovered.get(item_id, 0) + int(facts["stack_max"]) * SUPPLY_STACKS
+        missing.extend(str(item) for item, target in uncovered.items() if counted(stacks, item) < target)
         if missing:
             reasons.append(f"{shop_map}:{','.join(missing)}")
             if len(legs) <= 1 and any(
@@ -761,6 +775,8 @@ def nearest_potion_shop(
             best_rank, best = rank, (shop_map, candidate)
     if nearby_unknown and (best is None or len(cast(list, best[1]["legs"])) > 1):
         raise SystemExit(f"附近店铺资料不完整：{sorted(set(nearby_unknown))}；不会改走远店，未移动、未交易")
+    if best is not None and len(cast(list, best[1]["legs"])) > 1 and start is None:
+        raise SystemExit("当前站位未确认，不会为了补给前往远店；未移动、未交易")
     if best is None:
         detail = "; ".join(reasons) if reasons else "全部不可达"
         raise SystemExit(f"没有可达且能完整供应本轮物品的商店：{detail}")
