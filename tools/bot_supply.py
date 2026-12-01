@@ -28,6 +28,13 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from beidou_pilot.workflow_window import WorkflowWindow
 
+if __package__:
+    from .shop_index import load_index
+    from .shop_selection import Shop, route_evidence, shops_at
+else:
+    from shop_index import load_index
+    from shop_selection import Shop, route_evidence, shops_at
+
 WORKTREE = Path(__file__).resolve().parents[1]
 CLIENT_ROOT = Path(os.environ["BOT_SUPPLY_CLIENT_ROOT"]).resolve() if "BOT_SUPPLY_CLIENT_ROOT" in os.environ else None
 REPO_ROOT = (
@@ -121,110 +128,6 @@ def _retain_resume_lease(error: BaseException, cancelled: bool) -> bool:
     return (isinstance(error, CycleError) and error.retain_lease) or not cancelled
 
 
-# 已按北斗当前商店资料核对的补给候选。运行时仍须读取实际商店报价和商品。
-POTION_SHOPS: dict[int, dict[str, object]] = {
-    1000003: {"npc": "露茜", "npc_id": 11100, "items": {2000000, 2000001, 2000002}},
-    100000102: {
-        "npc": "卢娜",
-        "npc_id": 1011100,
-        "items": {2000000, 2000001, 2000002, 2000003, 2000006, 2060000, 2061000, 2070000, 2330000},
-        "return_scroll_item": RETURN_SCROLL_ITEM,
-    },
-    200000002: {
-        "npc": "妖精 易多",
-        "npc_id": 2012005,
-        "items": {
-            2000000,
-            2000001,
-            2000002,
-            2000003,
-            2000006,
-            2001000,
-            2001001,
-            2001002,
-            2022000,
-            2022003,
-            2060000,
-            2061000,
-            2070000,
-            2330000,
-        },
-        "return_scroll_item": RETURN_SCROLL_ITEM,
-    },
-    211000102: {
-        "npc": "哈娜",
-        "npc_id": 2022001,
-        "items": {
-            2000000,
-            2000001,
-            2000002,
-            2000003,
-            2000006,
-            2001000,
-            2001001,
-            2001002,
-            2020012,
-            2020013,
-            2020014,
-            2020015,
-            2022000,
-            2022003,
-            2060000,
-            2061000,
-            2070000,
-            2330000,
-        },
-        "return_scroll_item": RETURN_SCROLL_ITEM,
-    },
-    220000002: {
-        "npc": "米舍凯",
-        "npc_id": 2041006,
-        "items": {
-            2000000,
-            2000001,
-            2000002,
-            2000003,
-            2000006,
-            2001001,
-            2001002,
-            2060000,
-            2060001,
-            2061000,
-            2061001,
-            2070000,
-            2330000,
-        },
-        "return_scroll_item": RETURN_SCROLL_ITEM,
-    },
-    240000002: {
-        "npc": "史莱",
-        "npc_id": 2080001,
-        "items": {
-            2000000,
-            2000001,
-            2000002,
-            2000003,
-            2000006,
-            2001000,
-            2001001,
-            2001002,
-            2020012,
-            2020013,
-            2020014,
-            2020015,
-            2060000,
-            2060001,
-            2061000,
-            2061001,
-            2070000,
-            2330000,
-        },
-        "return_scroll_item": RETURN_SCROLL_ITEM,
-    },
-}
-
-GENERAL_STORE_MAPS = {1000003, 100000102, 200000002, 211000102}
-
 AMMO_ITEMS = {
     "bow": {2060000, 2060001},
     "crossbow": {2061000, 2061001},
@@ -237,10 +140,6 @@ PROTECTED_ETC = {4000003, 4000004, 4000008, 4000010, 4000016, 4030000, 4161001}
 
 # 任务/收藏装备不卖（可扩展）；已装备的由 equipped 动态排除
 PROTECTED_EQUIPMENT: set[int] = set()
-
-VERIFIED_EQUIPMENT_SHOPS: dict[tuple[int, int], frozenset[int]] = {
-    (100000101, 1011000): frozenset({1302007, 1322007}),
-}
 
 GEAR_TABLE: dict[int, list[tuple[int, str, str]]] = {
     3: [
@@ -612,6 +511,7 @@ def supply_plan(
     *,
     prefer_general: bool = False,
     planning_map: int | None = None,
+    resume_map: int | None = None,
 ) -> dict[str, object]:
     character = read_character(workbench_name)
     max_hp, max_mp, level = character.get("max_hp"), character.get("max_mp"), character.get("level")
@@ -620,7 +520,7 @@ def supply_plan(
     inventory = read_inventory(workbench_name)
     shop_origin = character if planning_map is None else {**character, "map_id": planning_map}
     shop_map, shop = nearest_potion_shop(
-        workbench_name, shop_origin, inventory, shop_maps, prefer_general=prefer_general
+        workbench_name, shop_origin, inventory, shop_maps, prefer_general=prefer_general, resume_map=resume_map
     )
     selected = shop["selected"]
     unfulfilled_ammo = shop.get("unfulfilled_ammo")
@@ -676,6 +576,9 @@ def supply_plan(
         "shop_map": shop_map,
         "shop": shop.get("npc"),
         "shop_npc_id": shop.get("npc_id"),
+        "shop_id": shop.get("shop_id"),
+        "route_evidence": shop.get("route_evidence"),
+        "accepted_inventory_types": shop.get("accepted_inventory_types", []),
         "roles": roles,
         "items": aggregate,
         "gaps": {str(item_id): int(entry["gap"]) for item_id, entry in aggregate.items()},
@@ -727,12 +630,103 @@ def gear_advice(workbench_name: str) -> dict[str, object]:
     return {"level": level, "job": job, "suggestions": suggestions}
 
 
+class WorldRouteUnavailable(SystemExit):
+    def __init__(self, start: int, goal: int, reason: object):
+        super().__init__(f"world-map 无路线：{start} -> {goal}（{reason}）")
+        self.reason = reason
+
+
 def route_legs(workbench_name: str, start: int, goal: int) -> list[dict[str, object]]:
     data = cli_json(workbench_name, "world-map", "route", str(start), str(goal))
-    if data.get("status") != "ok":
-        raise SystemExit(f"world-map 无路线：{start} -> {goal}（{data.get('error')}）")
     legs = data.get("legs")
-    return legs if isinstance(legs, list) else []
+    if data.get("status") != "ok" or not isinstance(legs, list) or (start != goal and not legs):
+        raise WorldRouteUnavailable(start, goal, data.get("error") or "route_evidence_missing")
+    return legs
+
+
+def indexed_route(workbench_name: str, start: int, goal: int) -> list[dict[str, object]] | None:
+    if start == goal:
+        return []
+    try:
+        return route_legs(workbench_name, start, goal)
+    except WorldRouteUnavailable as error:
+        if error.reason in ("no_route", "route_too_long", "target_map_unknown"):
+            return None
+        raise
+
+
+def indexed_shops(workbench_name: str) -> list[Shop]:
+    configured = os.environ.get("BEIDOU_SHOP_INDEX")
+    if configured is not None:
+        path = Path(configured)
+    else:
+        partition, _, _name = workbench_name.partition("/")
+        if partition not in {"dev", "live"} or CLIENT_ROOT is not None:
+            raise SystemExit("未指定当前分区的店铺索引；未移动、未交易")
+        path = REPO_ROOT / "private/workbenches/config/chat" / f"shop-index-{partition}.json"
+    try:
+        index = load_index(path)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"店铺索引不可用：{path}（{error}）；未移动、未交易") from error
+    expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
+    actual = index["source_versions"]["shops"]
+    if expected and actual != expected:
+        raise SystemExit(f"店铺索引来源版本 {actual} 与当前服务器版本 {expected} 不符；未移动、未交易")
+    placements = index["source_metadata"].get("placements") or {}
+    maps = (placements.get("coverage") or {}).get("maps_without_static_mobs")
+    if not isinstance(maps, list):
+        raise SystemExit("店铺地图安全覆盖未知；请重新生成索引，未移动、未交易")
+    return [shop for shop in shops_at(index) if shop.map_id in maps]
+
+
+def current_shop_origin(workbench_name: str, map_id: int) -> tuple[int, int] | None:
+    scene = cli_json(workbench_name, "inspect", "scene")
+    player = scene.get("player")
+    if (
+        scene.get("map_id") == map_id
+        and scene.get("unavailable") in (None, [])
+        and type(scene.get("scene_generation")) is int
+        and isinstance(player, dict)
+        and type(player.get("x")) is int
+        and type(player.get("y")) is int
+    ):
+        return player["x"], player["y"]
+    return None
+
+
+def sale_shop(workbench_name: str, inventory_types: set[int]) -> tuple[Shop, list[dict]]:
+    current = read_character(workbench_name).get("map_id")
+    if type(current) is not int:
+        raise SystemExit("出售时当前地图未知，未移动、未出售")
+    candidates = []
+    unknown_near = []
+    routes: dict[int, list[dict] | None] = {current: []}
+    start = current_shop_origin(workbench_name, current)
+    for shop in indexed_shops(workbench_name):
+        accepts = shop.accepts(inventory_types)
+        unconfirmed = shop.entry != "ordinary" or shop.buys["status"] == "unknown"
+        if not accepts and not unconfirmed:
+            continue
+        if shop.map_id not in routes:
+            routes[shop.map_id] = indexed_route(workbench_name, current, shop.map_id)
+        legs = routes[shop.map_id]
+        if legs is None:
+            continue
+        if accepts:
+            count, geometry = route_evidence(legs, start=start, end=shop.point)
+            candidates.append(
+                (count, geometry is None, geometry or 0, shop.map_id, shop.npc_id, shop.shop_id, shop, legs)
+            )
+        elif len(legs) <= 1:
+            unknown_near.append(shop.shop_id)
+    result = min(candidates, default=None, key=lambda row: row[:-2])
+    if unknown_near and (result is None or result[0] > 1):
+        raise SystemExit(f"附近店铺收购条件未知：{sorted(set(unknown_near))}；未移动、未出售")
+    if result is not None and result[0] > 1 and start is None:
+        raise SystemExit("当前站位未确认，不会为了出售前往远店；未移动、未出售")
+    if result is None:
+        raise SystemExit("没有可达且已知收购这些库存类别的普通商店；未移动、未出售")
+    return result[-2], result[-1]
 
 
 def nearest_potion_shop(
@@ -742,6 +736,7 @@ def nearest_potion_shop(
     shop_maps: set[int] | None = None,
     *,
     prefer_general: bool = False,
+    resume_map: int | None = None,
 ) -> tuple[int, dict[str, object]]:
     character = character or read_character(workbench_name)
     inventory = inventory or read_inventory(workbench_name)
@@ -753,81 +748,139 @@ def nearest_potion_shop(
         raise SystemExit("装备观察无效")
     ammo_kind = ammo_requirement(equipped)
     unfulfilled_ammo = UNSUPPORTED_RECHARGE_AMMO.get(ammo_kind) if ammo_kind is not None else None
-    facts_cache: dict[int, dict[str, object]] = {}
+    facts_cache: dict[int, dict[str, object] | None] = {}
+    stacks = cast(list[dict[str, object]], inventory.get("items", []))
+    stocked = {
+        item["item_id"]
+        for item in stacks
+        if item.get("inventory_type") == 2 and type(item.get("item_id")) is int and 2000000 <= item["item_id"] < 3000000
+    }
     best: tuple[int, dict[str, object]] | None = None
-    best_rank: tuple[bool, int] | None = None
+    best_rank: tuple[int, bool, bool, float, int, int] | None = None
     reasons: list[str] = []
-    for shop_map, shop in sorted(POTION_SHOPS.items()):
+    nearby_unknown: list[int] = []
+    routes: dict[tuple[int, int], list[dict] | None] = {}
+    start = current_shop_origin(workbench_name, current)
+
+    def route(source: int, destination: int) -> list[dict] | None:
+        key = source, destination
+        if key not in routes:
+            routes[key] = indexed_route(workbench_name, source, destination)
+        return routes[key]
+
+    for shop in indexed_shops(workbench_name):
+        shop_map = shop.map_id
         if shop_maps is not None and shop_map not in shop_maps:
             continue
-        shop_items = shop.get("items")
-        if not isinstance(shop_items, set):
+        legs = route(current, shop_map)
+        if legs is None:
             continue
+        if shop.entry != "ordinary" or shop.items is None:
+            if len(legs) <= 1:
+                nearby_unknown.append(shop.shop_id)
+            continue
+        shop_items = shop.items
         selected: dict[str, dict[str, object]] = {}
         missing: list[str] = []
         for role, maximum, fixed_key, percent_key in (
             ("hp", max_hp, "hp", "hpR"),
             ("mp", max_mp, "mp", "mpR"),
         ):
-            candidates: list[tuple[tuple[float, int], dict[str, object]]] = []
-            for item_id in sorted(shop_items):
-                facts = facts_cache.get(item_id)
+            candidates: list[tuple[tuple[bool, float, int], dict[str, object]]] = []
+            for item_id in sorted(item_id for item_id in shop_items | stocked if 2000000 <= item_id < 3000000):
+                if item_id not in facts_cache:
+                    try:
+                        facts_cache[item_id] = item_facts(workbench_name, item_id)
+                    except SystemExit:
+                        facts_cache[item_id] = None
+                facts = facts_cache[item_id]
                 if facts is None:
-                    facts = item_facts(workbench_name, item_id)
-                    facts_cache[item_id] = facts
+                    continue
                 recovery = facts["recovery"]
                 if not isinstance(recovery, dict):
                     continue
                 amount = float(recovery[fixed_key]) + maximum * float(recovery[percent_key]) / 100
                 if amount * 2 < maximum:
                     continue
-                candidates.append(((amount, item_id), facts))
+                in_stock = counted(stacks, item_id) >= int(facts["stack_max"]) * SUPPLY_STACKS
+                if item_id in shop_items or in_stock:
+                    candidates.append(((item_id not in shop_items, amount, item_id), facts))
             if not candidates:
                 missing.append(role)
                 continue
-            _, facts = min(candidates, key=lambda candidate: candidate[0])
-            recovery = facts["recovery"]
-            selected[role] = {
-                **facts,
-                "recovery_value": float(recovery[fixed_key]) + maximum * float(recovery[percent_key]) / 100,
-            }
+            (_, amount, _), facts = min(candidates, key=lambda candidate: candidate[0])
+            selected[role] = {**facts, "recovery_value": amount}
         if ammo_kind is not None and ammo_kind in AMMO_ITEMS:
             ammo_candidates = []
-            for item_id in sorted(shop_items & AMMO_ITEMS[ammo_kind]):
+            for item_id in sorted((shop_items | stocked) & AMMO_ITEMS[ammo_kind]):
                 facts = facts_cache.get(item_id)
                 if facts is None:
                     facts = item_facts(workbench_name, item_id)
                     facts_cache[item_id] = facts
+                if item_id not in shop_items and counted(stacks, item_id) < int(facts["stack_max"]) * SUPPLY_STACKS:
+                    continue
                 if facts.get("stack_max_explicit") is not True:
                     raise SystemExit(f"弹药最大堆叠未显式提供：{item_id}")
                 info = facts["info"]
                 attack = info.get("incPAD", 0) if isinstance(info, dict) else 0
-                ammo_candidates.append((int(attack) if type(attack) is int else 0, item_id, facts))
+                ammo_candidates.append(
+                    (item_id in shop_items, int(attack) if type(attack) is int else 0, item_id, facts)
+                )
             if not ammo_candidates:
                 missing.append("ammo")
             else:
-                _, _, selected["ammo"] = max(ammo_candidates, key=lambda candidate: (candidate[0], candidate[1]))
+                _, _, _, selected["ammo"] = max(ammo_candidates, key=lambda candidate: candidate[:3])
+        uncovered = {}
+        for facts in selected.values():
+            item_id = int(facts["item_id"])
+            if item_id not in shop_items:
+                uncovered[item_id] = uncovered.get(item_id, 0) + int(facts["stack_max"]) * SUPPLY_STACKS
+        missing.extend(str(item) for item, target in uncovered.items() if counted(stacks, item) < target)
         if missing:
             reasons.append(f"{shop_map}:{','.join(missing)}")
+            if len(legs) <= 1 and any(
+                item_id in facts_cache and facts_cache[item_id] is None for item_id in shop_items
+            ):
+                nearby_unknown.append(shop.shop_id)
             continue
-        if shop_map == current:
-            legs: list[dict[str, object]] = []
-        else:
-            try:
-                legs = route_legs(workbench_name, current, shop_map)
-            except SystemExit:
-                continue
+        return_legs = [] if resume_map is None or unfulfilled_ammo else route(shop_map, resume_map)
+        if return_legs is None:
+            continue
+        portal_count, lower_bound = route_evidence(legs, start=start, end=shop.point)
         return_scroll = (
             {"item_id": RETURN_SCROLL_ITEM, "name": "回城卷轴", "stack_max": DEFAULT_CONSUME_STACK}
-            if shop.get("return_scroll_item") == RETURN_SCROLL_ITEM
+            if RETURN_SCROLL_ITEM in shop_items
             else None
         )
-        candidate = dict(
-            shop, selected=selected, return_scroll=return_scroll, legs=legs, unfulfilled_ammo=unfulfilled_ammo
+        candidate = {
+            "shop_id": shop.shop_id,
+            "npc": shop.name,
+            "npc_id": shop.npc_id,
+            "selected": selected,
+            "return_scroll": return_scroll,
+            "legs": legs,
+            "unfulfilled_ammo": unfulfilled_ammo,
+            "accepted_inventory_types": shop.buys["inventory_types"] if shop.buys["status"] == "yes" else [],
+            "route_evidence": {
+                "outbound_portals": portal_count,
+                "onward_portals": len(return_legs),
+                "outbound_straight_line_lower_bound": lower_bound,
+            },
+        }
+        rank = (
+            portal_count + len(return_legs),
+            prefer_general and not shop.accepts({4}),
+            lower_bound is None,
+            lower_bound or 0,
+            shop_map,
+            shop.npc_id,
         )
-        rank = (prefer_general and shop_map not in GENERAL_STORE_MAPS, len(legs))
         if best_rank is None or rank < best_rank:
             best_rank, best = rank, (shop_map, candidate)
+    if nearby_unknown and (best is None or len(cast(list, best[1]["legs"])) > 1):
+        raise SystemExit(f"附近店铺资料不完整：{sorted(set(nearby_unknown))}；不会改走远店，未移动、未交易")
+    if best is not None and len(cast(list, best[1]["legs"])) > 1 and start is None:
+        raise SystemExit("当前站位未确认，不会为了补给前往远店；未移动、未交易")
     if best is None:
         detail = "; ".join(reasons) if reasons else "全部不可达"
         raise SystemExit(f"没有可达且能完整供应本轮物品的商店：{detail}")
@@ -1367,7 +1420,12 @@ def _strict_equipment_upgrade(candidate: dict[str, object], current: dict[str, o
 
 
 def cleanup_inventory(
-    workbench_name: str, policy: CleanupPolicy, dry_run: bool, *, expected_npc: int | None = None
+    workbench_name: str,
+    policy: CleanupPolicy,
+    dry_run: bool,
+    *,
+    expected_npc: int | None = None,
+    accepted_types: set[int] | None = None,
 ) -> dict[str, object]:
     """Plan and optionally sell whole slots selected by the automatic protection policy."""
     bot_dir = bot_directory(workbench_name)
@@ -1400,6 +1458,9 @@ def cleanup_inventory(
         if type(item_id) is not int or (policy.item_ids and item_id not in policy.item_ids):
             continue
         kind = item_id // 1_000_000
+        if accepted_types is not None and kind not in accepted_types:
+            kept.append({"item_id": item_id, "slot": slot, "reason": "shop_acceptance_unconfirmed"})
+            continue
         if (
             raw.get("inventory_type") != kind
             or type(slot) is not int
@@ -2156,7 +2217,11 @@ def restock(
             if cleanup is not None:
                 try:
                     cleanup_result = cleanup_inventory(
-                        workbench_name, cleanup, False, expected_npc=cast(int, plan["shop_npc_id"])
+                        workbench_name,
+                        cleanup,
+                        False,
+                        expected_npc=cast(int, plan["shop_npc_id"]),
+                        accepted_types=set(cast(list[int], plan.get("accepted_inventory_types") or [])),
                     )
                 except CleanupUnconfirmed as error:
                     report["cleanup_pending"] = CLEANUP_PENDING
@@ -2309,7 +2374,8 @@ def supply_config(workbench_name: str) -> dict[str, object]:
     kept as a second whitelist that can drift from ``plan.conf``.
     """
     hunt_map, safe_map = plan_binding(workbench_name)
-    towns = sorted({safe_map, *POTION_SHOPS.keys(), *(map_id for map_id, _npc_id in VERIFIED_EQUIPMENT_SHOPS)})
+    directory = indexed_shops(workbench_name)
+    towns = sorted({safe_map, *(shop.map_id for shop in directory)})
     path = bot_directory(workbench_name) / "supply_host.json"
     raw: dict[str, object] = {}
     if path.is_file():
@@ -2354,12 +2420,20 @@ def supply_config(workbench_name: str) -> dict[str, object]:
             or not shop["items"]
             or any(type(item_id) is not int or item_id <= 0 for item_id in shop["items"])
             or len(set(shop["items"])) != len(shop["items"])
-            or (shop.get("map_id"), shop.get("npc_id")) not in VERIFIED_EQUIPMENT_SHOPS
-            or not set(shop["items"]).issubset(
-                VERIFIED_EQUIPMENT_SHOPS[(cast(int, shop.get("map_id")), cast(int, shop.get("npc_id")))]
-            )
+            or any(not 1000000 <= item < 2000000 for item in shop["items"])
         ):
-            raise SystemExit("装备商店或商品不在代码内真机核验注册表；未移动、未购买")
+            raise SystemExit("装备商店授权须指定普通 NPC、地图与装备商品；未移动、未购买")
+        matches = [
+            candidate
+            for candidate in directory
+            if candidate.map_id == shop["map_id"]
+            and candidate.npc_id == shop["npc_id"]
+            and candidate.entry == "ordinary"
+            and candidate.items is not None
+            and set(shop["items"]).issubset(candidate.items)
+        ]
+        if len(matches) != 1:
+            raise SystemExit("装备商店或所需商品缺少唯一有效索引；未移动、未购买")
         equipment_shops.append(cast(dict[str, object], shop))
     if equipment_enabled and not equipment_shops:
         raise SystemExit("已启用装备购买但没有已核验商店；未移动、未购买")
@@ -2520,12 +2594,6 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             or arrived.get("goal") != town
         ):
             raise SystemExit("手动补给未确认同一存活角色仍在交接安全地图；未移动、未购买")
-    plan = (
-        supply_plan(workbench_name, set(towns), prefer_general=True)
-        if cleanup is not None
-        else supply_plan(workbench_name, set(towns))
-    )
-    shop_map = int(plan["shop_map"])
     plan_path = bot_dir / "plan.conf"
     plan_text = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
     matches = re.findall(r"^\s*hunt_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
@@ -2540,6 +2608,13 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     receipt = bot_dir / ("supply-cycle-" + cycle_id + ".json")
     if receipt.exists():
         raise SystemExit("此会话已有补给记录；请核对现场，勿重放")
+    plan = supply_plan(
+        workbench_name,
+        set(towns),
+        prefer_general=cleanup is not None,
+        resume_map=hunt_map if resume_kind == "hunt" else None,
+    )
+    shop_map = int(plan["shop_map"])
     outbound = planned_route(workbench_name, town, shop_map) if town != shop_map else None
     if resume_kind == "hunt" and not plan.get("unfulfilled_ammo") and shop_map != hunt_map:
         planned_route(workbench_name, shop_map, hunt_map)
@@ -2554,13 +2629,13 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 to_equipment = (
                     planned_route(workbench_name, shop_map, equipment_map) if shop_map != equipment_map else None
                 )
-                if equipment_map != hunt_map:
-                    planned_route(workbench_name, equipment_map, hunt_map)
+                onward = planned_route(workbench_name, equipment_map, hunt_map) if equipment_map != hunt_map else None
             except RoutePlanningError:
                 continue
             choices.append(
                 (
-                    len(cast(list[object], to_equipment["legs"])) if to_equipment else 0,
+                    (len(cast(list[object], to_equipment["legs"])) if to_equipment else 0)
+                    + (len(cast(list[object], onward["legs"])) if onward else 0),
                     equipment_map,
                     shop,
                     to_equipment,
@@ -2926,14 +3001,46 @@ def do_junk(
     equipment_slots: tuple[int, ...] = (),
     sell_etc: tuple[int, ...] = (),
     max_count: int = 1000,
+    *,
+    find_shop: bool = False,
 ) -> dict[str, object]:
     if not dry_run and (bot_directory(workbench_name) / CLEANUP_PENDING).exists():
         raise SystemExit(f"清包上次结果未核对，禁止继续交易：{bot_directory(workbench_name) / CLEANUP_PENDING}")
     if max_count < 1 or any(slot < 1 for slot in equipment_slots) or len(set(equipment_slots)) != len(equipment_slots):
         raise SystemExit("数量上限和装备槽位须为正，且槽位不能重复")
+    if find_shop:
+        if equipment_slots or sell_etc or include_equipment:
+            raise SystemExit("自动找店仅用于按保护策略清包；指定槽位仍须先人工开店")
+        policy = CleanupPolicy(frozenset(), min(max_count, CLEANUP_MAX_COUNT), CLEANUP_MAX_PROCEEDS)
+        preview = cleanup_inventory(workbench_name, policy, True)
+        candidates = cast(list[dict], preview["candidates"])
+        if not candidates:
+            return {**preview, "dry_run": dry_run, "status": "nothing_to_sell"}
+        categories = {cast(int, candidate["item_id"]) // 1_000_000 for candidate in candidates}
+        shop, legs = sale_shop(workbench_name, categories)
+        destination = {"shop_id": shop.shop_id, "map_id": shop.map_id, "npc_id": shop.npc_id, "legs": legs}
+        if dry_run:
+            return {**preview, "destination": destination}
+        status = cli_json(workbench_name, "script", "status")
+        scripts = status.get("scripts")
+        if (
+            status.get("held_keys") != []
+            or not isinstance(scripts, list)
+            or any(not isinstance(script, dict) or script.get("status") == "running" for script in scripts)
+        ):
+            raise SystemExit("仍有活动动作或输入未确认释放；未移动、未出售")
+        if read_shop(workbench_name).get("open") is not False:
+            raise SystemExit("当前商店未确认关闭；不会换店或出售")
+        if legs:
+            travel(workbench_name, shop.map_id, 240)
+        open_shop(workbench_name, shop.npc_id, shop.map_id)
+        # Existing cleanup checks the actual window, full slot and guarded proceeds.
+        # If a dispatched sale is unknown, leave the original window for reconciliation.
+        result = cleanup_inventory(workbench_name, policy, False, expected_npc=shop.npc_id, accepted_types=categories)
+        close_shop(workbench_name)
+        return {**result, "destination": destination}
     if not equipment_slots and not sell_etc and not (include_equipment and dry_run):
-        # No explicit target list: cleanup runs from the protection policy alone. Unknown or
-        # future equipment still stays untouched because only strictly dominated slots qualify.
+        # Unknown or future equipment stays untouched; only dominated slots qualify.
         return cleanup_inventory(
             workbench_name,
             CleanupPolicy(frozenset(), CLEANUP_MAX_COUNT, CLEANUP_MAX_PROCEEDS),
@@ -3048,6 +3155,7 @@ def parser() -> argparse.ArgumentParser:
     junk_parser = sub.add_parser("junk", help="按保护规则清理普通杂物")
     junk_parser.add_argument("workbench")
     junk_parser.add_argument("--dry-run", action="store_true", help="只预览，不交易")
+    junk_parser.add_argument("--find-shop", action="store_true", help="用索引查找并前往可收购店铺，仅策略清包")
     junk_parser.add_argument(
         "--include-equipment",
         action="store_true",
@@ -3112,6 +3220,7 @@ def main(argv: list[str] | None = None) -> int:
                 tuple(args.equipment_slot),
                 tuple(args.sell_etc),
                 args.max_count,
+                find_shop=args.find_shop,
             )
             print(json.dumps(report, ensure_ascii=False, indent=2))
         elif args.command == "gear":

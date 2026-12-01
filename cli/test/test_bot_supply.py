@@ -101,6 +101,49 @@ def equipment_ref(slot, fingerprint, pointer="abc"):
     return f"eq1|instance-1|run-1|123|7|1|{slot}|{fingerprint}|{pointer}"
 
 
+def shop_fixture(
+    map_id,
+    *,
+    shop_id=None,
+    npc_id=None,
+    name="shop",
+    point=(0, 0),
+    items=(2000002, 2000006),
+    entry="ordinary",
+    buy_status="yes",
+    buy_types=(1, 2, 3, 4, 5),
+):
+    return bot_supply.Shop(
+        map_id if shop_id is None else shop_id,
+        map_id if npc_id is None else npc_id,
+        name,
+        map_id,
+        point,
+        None if items is None else frozenset(items),
+        entry,
+        {
+            "status": buy_status,
+            "inventory_types": None if buy_types is None else frozenset(buy_types),
+        },
+    )
+
+
+def indexed_shops(*shops):
+    return patch.object(bot_supply, "indexed_shops", return_value=list(shops))
+
+
+def observed_scene(map_id, x=0, y=0):
+    return {"scene_generation": 7, "map_id": map_id, "player": {"x": x, "y": y}, "unavailable": []}
+
+
+def potion_facts(_workbench, item_id):
+    recovery = {
+        2000002: {"hp": 300, "mp": 0, "hpR": 0, "mpR": 0},
+        2000006: {"hp": 0, "mp": 300, "hpR": 0, "mpR": 0},
+    }
+    return {"item_id": item_id, "name": str(item_id), "stack_max": 100, "info": {}, "recovery": recovery[item_id]}
+
+
 def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
     return {
         "id": item_id,
@@ -132,6 +175,19 @@ def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
 
 
 class BotSupplyContract(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = [
+            shop_fixture(1, npc_id=1, items=(1302007, 1322007, 2000002, 2000006)),
+            shop_fixture(2, npc_id=2),
+            shop_fixture(10, npc_id=100, items=(1302007, 2000002, 2000006)),
+            shop_fixture(11, npc_id=101, items=(1302007, 2000002, 2000006)),
+            shop_fixture(100000101, npc_id=1011000, items=(1302007, 1322007, 2000002, 2000006)),
+            shop_fixture(100000102, npc_id=1011100),
+        ]
+        patcher = patch.object(bot_supply, "indexed_shops", return_value=directory)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_bound_workflow_rejects_a_different_wallet_character(self) -> None:
         with (
             patch.dict(os.environ, {bot_supply.WORKFLOW_CHARACTER_ENV: "7"}),
@@ -343,7 +399,7 @@ class BotSupplyContract(unittest.TestCase):
             "items": [],
             "capacities": {"2": 24},
         }
-        shops = {1: {"npc": "shop", "npc_id": 11, "items": {2000002, 2000006, 2070000}}}
+        shops = [shop_fixture(1, npc_id=11, items=(2000002, 2000006, 2070000))]
 
         def facts(_workbench: str, item_id: int) -> dict[str, object]:
             return {
@@ -360,7 +416,8 @@ class BotSupplyContract(unittest.TestCase):
             }
 
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "read_character", return_value=character),
             patch.object(bot_supply, "read_inventory", return_value=inventory),
             patch.object(bot_supply, "item_facts", side_effect=facts),
@@ -432,6 +489,123 @@ class BotSupplyContract(unittest.TestCase):
             self.assertEqual(frozenset(), policy.item_ids)
             self.assertEqual(bot_supply.CLEANUP_MAX_COUNT, policy.max_count)
             self.assertEqual(bot_supply.CLEANUP_MAX_PROCEEDS, policy.max_proceeds)
+
+    def test_junk_find_shop_dry_run_previews_policy_and_index_without_client_actions(self) -> None:
+        preview = {"candidates": [{"item_id": 4000999, "slot": 1}], "kept": []}
+        buyer = shop_fixture(2, shop_id=20, npc_id=200, items=(2000002,), buy_types=(4,))
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            indexed_shops(buyer),
+            patch.object(bot_supply, "bot_directory", return_value=Path(directory)),
+            patch.object(bot_supply, "cleanup_inventory", return_value=preview) as cleanup,
+            patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+            patch.object(bot_supply, "route_legs", return_value=[{}]),
+            patch.object(bot_supply, "cli_json") as status,
+            patch.object(bot_supply, "read_shop") as window,
+            patch.object(bot_supply, "travel") as travel,
+            patch.object(bot_supply, "open_shop") as opened,
+            patch.object(bot_supply, "close_shop") as closed,
+        ):
+            report = bot_supply.do_junk("dev/test", True, False, find_shop=True)
+        policy = cleanup.call_args.args[1]
+        self.assertEqual(frozenset(), policy.item_ids)
+        self.assertEqual(bot_supply.CLEANUP_MAX_COUNT, policy.max_count)
+        self.assertEqual(
+            {"shop_id": 20, "map_id": 2, "npc_id": 200, "legs": [{}]},
+            report["destination"],
+        )
+        status.assert_called_once_with("dev/test", "inspect", "scene")
+        window.assert_not_called()
+        travel.assert_not_called()
+        opened.assert_not_called()
+        closed.assert_not_called()
+
+    def test_junk_find_shop_apply_checks_idle_window_and_keeps_unknown_sale_open(self) -> None:
+        preview = {
+            "candidates": [{"item_id": 1302007, "slot": 1}, {"item_id": 4000999, "slot": 2}],
+            "kept": [],
+        }
+        categories = {1, 4}
+        for destination in (1, 2):
+            with self.subTest(destination=destination), tempfile.TemporaryDirectory() as directory:
+                buyer = shop_fixture(
+                    destination,
+                    shop_id=20,
+                    npc_id=200,
+                    items=(2000002,),
+                    buy_types=(1, 4),
+                )
+                steps = []
+
+                def cleanup(_workbench, _policy, dry_run, **kwargs):
+                    if dry_run:
+                        return preview
+                    self.assertEqual(200, kwargs["expected_npc"])
+                    self.assertEqual(categories, kwargs["accepted_types"])
+                    steps.append("cleanup")
+                    return {"candidates": preview["candidates"], "results": [{"completed": True}]}
+
+                with (
+                    indexed_shops(buyer),
+                    patch.object(bot_supply, "bot_directory", return_value=Path(directory)),
+                    patch.object(bot_supply, "cleanup_inventory", side_effect=cleanup),
+                    patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                    patch.object(bot_supply, "route_legs", return_value=[{}] if destination != 1 else []) as route,
+                    patch.object(bot_supply, "cli_json", return_value={"scripts": [], "held_keys": []}) as status,
+                    patch.object(bot_supply, "read_shop", return_value={"open": False}) as window,
+                    patch.object(bot_supply, "travel", side_effect=lambda *_: steps.append("travel")) as travel,
+                    patch.object(bot_supply, "open_shop", side_effect=lambda *_: steps.append("open")) as opened,
+                    patch.object(bot_supply, "close_shop", side_effect=lambda *_: steps.append("close")) as closed,
+                ):
+                    report = bot_supply.do_junk("dev/test", False, False, find_shop=True)
+                self.assertEqual(
+                    {1: ["open", "cleanup", "close"], 2: ["travel", "open", "cleanup", "close"]}[destination], steps
+                )
+                self.assertEqual(
+                    [("dev/test", "inspect", "scene"), ("dev/test", "script", "status")],
+                    [call.args for call in status.call_args_list],
+                )
+                window.assert_called_once_with("dev/test")
+                opened.assert_called_once_with("dev/test", 200, destination)
+                closed.assert_called_once_with("dev/test")
+                if destination == 1:
+                    route.assert_not_called()
+                    travel.assert_not_called()
+                else:
+                    route.assert_called_once_with("dev/test", 1, 2)
+                    travel.assert_called_once_with("dev/test", 2, 240)
+
+        with tempfile.TemporaryDirectory() as directory:
+            selected = shop_fixture(2, shop_id=20, npc_id=200, buy_types=(1, 4))
+            fallback = shop_fixture(3, shop_id=30, npc_id=300, buy_types=(1, 4))
+            steps = []
+
+            def unknown_cleanup(_workbench, _policy, dry_run, **kwargs):
+                if dry_run:
+                    return preview
+                self.assertEqual(200, kwargs["expected_npc"])
+                self.assertEqual(categories, kwargs["accepted_types"])
+                steps.append("cleanup_unknown")
+                raise bot_supply.CleanupUnconfirmed("待核对")
+
+            with (
+                indexed_shops(selected, fallback),
+                patch.object(bot_supply, "bot_directory", return_value=Path(directory)),
+                patch.object(bot_supply, "cleanup_inventory", side_effect=unknown_cleanup),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] if goal == 2 else [{}, {}]),
+                patch.object(bot_supply, "cli_json", return_value={"scripts": [], "held_keys": []}),
+                patch.object(bot_supply, "read_shop", return_value={"open": False}),
+                patch.object(bot_supply, "travel", side_effect=lambda *_: steps.append("travel")) as travel,
+                patch.object(bot_supply, "open_shop", side_effect=lambda *_: steps.append("open")) as opened,
+                patch.object(bot_supply, "close_shop") as closed,
+            ):
+                with self.assertRaisesRegex(bot_supply.CleanupUnconfirmed, "待核对"):
+                    bot_supply.do_junk("dev/test", False, False, find_shop=True)
+            self.assertEqual(["travel", "open", "cleanup_unknown"], steps)
+            travel.assert_called_once_with("dev/test", 2, 240)
+            opened.assert_called_once_with("dev/test", 200, 2)
+            closed.assert_not_called()
 
     def test_confirmed_slots_are_sold_in_current_shop(self) -> None:
         items = [
@@ -509,14 +683,10 @@ class BotSupplyContract(unittest.TestCase):
     def test_nearest_shop_skips_incomplete_nearer_shop(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 300}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1452000}], "capacities": {"2": 24}}
-        shops = {
-            2: {"npc": "near", "items": {2000002, 2060000}},
-            3: {
-                "npc": "complete",
-                "items": {2000002, 2000006, 2060000},
-                "return_scroll_item": 2030000,
-            },
-        }
+        shops = [
+            shop_fixture(2, name="near", items=(2000002, 2060000)),
+            shop_fixture(3, name="complete", items=(2000002, 2000006, 2060000, 2030000)),
+        ]
         facts = {
             2000002: {
                 "item_id": 2000002,
@@ -540,11 +710,19 @@ class BotSupplyContract(unittest.TestCase):
                 "info": {},
                 "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
             },
+            2030000: {
+                "item_id": 2030000,
+                "name": "return scroll",
+                "stack_max": 100,
+                "info": {},
+                "recovery": {"hp": 0, "mp": 0, "hpR": 0, "mpR": 0},
+            },
         }
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
-            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [1] if goal == 2 else [1, 2]),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] if goal == 2 else [{}, {}]),
         ):
             shop_map, shop = bot_supply.nearest_potion_shop("live/hero", character, inventory)
         self.assertEqual(3, shop_map)
@@ -555,10 +733,10 @@ class BotSupplyContract(unittest.TestCase):
     def test_nearest_shop_selects_only_configured_safe_destinations(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
-        shops = {
-            2: {"npc": "near-unsafe", "items": {2000002, 2000006}},
-            3: {"npc": "far-safe", "items": {2000002, 2000006}},
-        }
+        shops = [
+            shop_fixture(2, name="near-unsafe"),
+            shop_fixture(3, name="far-safe"),
+        ]
         facts = {
             2000002: {
                 "item_id": 2000002,
@@ -576,9 +754,10 @@ class BotSupplyContract(unittest.TestCase):
             },
         }
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
-            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [1] if goal == 2 else [1, 2]),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] if goal == 2 else [{}, {}]),
         ):
             shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory, {3})
         self.assertEqual(3, shop_map)
@@ -587,7 +766,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_crossbow_shop_prefers_stronger_compatible_bolts(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 322}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1462000}], "capacities": {"2": 24}}
-        shops = {1: {"npc": "shop", "items": {2000002, 2000006, 2060000, 2061000, 2061001}}}
+        shops = [shop_fixture(1, items=(2000002, 2000006, 2060000, 2061000, 2061001))]
         facts = {
             2000002: {
                 "item_id": 2000002,
@@ -629,7 +808,8 @@ class BotSupplyContract(unittest.TestCase):
             },
         }
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             _, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
@@ -638,7 +818,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_ammo_selection_rejects_implicit_stack_fallback(self) -> None:
         character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 312}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1452000}], "capacities": {"2": 24}}
-        shops = {1: {"npc": "shop", "items": {2000002, 2000006, 2060000}}}
+        shops = [shop_fixture(1, items=(2000002, 2000006, 2060000))]
         facts = {
             2000002: {
                 "item_id": 2000002,
@@ -664,7 +844,8 @@ class BotSupplyContract(unittest.TestCase):
             },
         }
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             with self.assertRaisesRegex(SystemExit, "显式提供"):
@@ -673,24 +854,24 @@ class BotSupplyContract(unittest.TestCase):
     def test_potion_selection_accepts_exact_half_and_rejects_less(self) -> None:
         character = {"map_id": 1, "max_hp": 501, "max_mp": 300, "job": 100}
         inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
-        shops = {1: {"npc": "shop", "items": {1, 2, 3}}}
+        shops = [shop_fixture(1, items=(2000001, 2000002, 2000003))]
         facts = {
-            1: {
-                "item_id": 1,
+            2000001: {
+                "item_id": 2000001,
                 "name": "low",
                 "stack_max": 100,
                 "info": {},
                 "recovery": {"hp": 250, "mp": 0, "hpR": 0, "mpR": 0},
             },
-            2: {
-                "item_id": 2,
+            2000002: {
+                "item_id": 2000002,
                 "name": "exact",
                 "stack_max": 100,
                 "info": {},
                 "recovery": {"hp": 0, "mp": 0, "hpR": 50, "mpR": 0},
             },
-            3: {
-                "item_id": 3,
+            2000003: {
+                "item_id": 2000003,
                 "name": "mp",
                 "stack_max": 100,
                 "info": {},
@@ -698,12 +879,166 @@ class BotSupplyContract(unittest.TestCase):
             },
         }
         with (
-            patch.object(bot_supply, "POTION_SHOPS", shops),
+            indexed_shops(*shops),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
             patch.object(bot_supply, "item_facts", side_effect=lambda _, item_id: facts[item_id]),
         ):
             _, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
-        self.assertEqual(2, shop["selected"]["hp"]["item_id"])
+        self.assertEqual(2000002, shop["selected"]["hp"]["item_id"])
         self.assertEqual(250.5, shop["selected"]["hp"]["recovery_value"])
+
+    def test_nearest_shop_prefers_one_portal_kerning_in02_over_twelve_portals(self) -> None:
+        current = 103000000
+        character = {"map_id": current, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        kerning_in02 = shop_fixture(
+            103000002,
+            shop_id=42,
+            npc_id=1051002,
+            name="废弃都市 in02",
+            point=(-297, -79),
+        )
+        long_route = shop_fixture(100000102, shop_id=43, npc_id=1011100, name="长路线")
+
+        def route(_workbench, source, goal):
+            self.assertEqual(current, source)
+            return [
+                {"portal_at": [[index * 10, 0]], "receiver_at": [[index * 10, 0]]}
+                for index in range(1 if goal == kerning_in02.map_id else 12)
+            ]
+
+        with (
+            indexed_shops(long_route, kerning_in02),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(current, -500, -79)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=route),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
+        self.assertEqual(kerning_in02.map_id, shop_map)
+        self.assertEqual(1, shop["route_evidence"]["outbound_portals"])
+
+    def test_near_shop_need_only_sell_actual_gaps(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        mana = {"inventory_type": 2, "item_id": 2000006, "quantity": 400}
+        inventory = {"items": [mana], "equipped": [], "capacities": {"2": 24}}
+        health_only = shop_fixture(2, items=(2000002,))
+        full = shop_fixture(3, items=(2000002, 2000006))
+        with (
+            indexed_shops(health_only, full),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] * (goal - 1)),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
+            self.assertEqual(2, shop_map)
+            self.assertEqual(2000006, shop["selected"]["mp"]["item_id"])
+            mana["quantity"] = 399
+            self.assertEqual(3, bot_supply.nearest_potion_shop("dev/test", character, inventory)[0])
+
+    def test_nearest_shop_uses_scene_geometry_as_same_portal_count_lower_bound(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        farther = shop_fixture(2, name="farther", point=(100, 0))
+        nearer = shop_fixture(3, name="nearer", point=(10, 0))
+        routes = {
+            2: [{"portal_at": [[100, 0]], "receiver_at": [[0, 0]]}],
+            3: [{"portal_at": [[10, 0]], "receiver_at": [[0, 0]]}],
+        }
+        with (
+            indexed_shops(farther, nearer),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1, 0, 0)) as scene,
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: routes[goal]),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory)
+        self.assertEqual(3, shop_map)
+        self.assertEqual(20.0, shop["route_evidence"]["outbound_straight_line_lower_bound"])
+        scene.assert_called_once_with("dev/test", "inspect", "scene")
+
+    def test_nearest_shop_counts_distinct_outbound_and_return_routes(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        outbound_near = shop_fixture(2, name="outbound-near")
+        round_trip_near = shop_fixture(3, name="round-trip-near")
+        routes = {
+            (1, 2): [{}],
+            (2, 9): [{}, {}, {}, {}, {}],
+            (1, 3): [{}, {}],
+            (3, 9): [{}],
+        }
+        with (
+            indexed_shops(outbound_near, round_trip_near),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, source, goal: routes[source, goal]),
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory, resume_map=9)
+        self.assertEqual(3, shop_map)
+        self.assertEqual(
+            {"outbound_portals": 2, "onward_portals": 1, "outbound_straight_line_lower_bound": None},
+            shop["route_evidence"],
+        )
+
+    def test_nearby_unknown_shop_blocks_the_only_alternative_beyond_one_portal(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        unknown = shop_fixture(2, shop_id=20, name="unknown", items=None)
+        known = shop_fixture(3, shop_id=30, name="known")
+        with (
+            indexed_shops(unknown, known),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] if goal == 2 else [{}, {}]),
+        ):
+            with self.assertRaisesRegex(SystemExit, r"附近店铺资料不完整.*20"):
+                bot_supply.nearest_potion_shop("dev/test", character, inventory)
+
+    def test_indexed_shop_can_mix_equipment_goods_and_etc_purchase_category(self) -> None:
+        character = {"map_id": 1, "max_hp": 500, "max_mp": 300, "job": 100}
+        inventory = {"items": [], "equipped": [{"slot": -11, "item_id": 1302000}], "capacities": {"2": 24}}
+        consumables_only = shop_fixture(1, shop_id=10, npc_id=10, name="consumables", buy_types=(1, 2))
+        general = shop_fixture(
+            1,
+            shop_id=11,
+            npc_id=11,
+            name="general",
+            items=(1302007, 2000002, 2000006),
+            buy_types=(4,),
+        )
+        with (
+            indexed_shops(consumables_only, general),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "item_facts", side_effect=potion_facts) as facts,
+        ):
+            shop_map, shop = bot_supply.nearest_potion_shop("dev/test", character, inventory, prefer_general=True)
+        self.assertEqual(1, shop_map)
+        self.assertEqual(11, shop["shop_id"])
+        self.assertEqual([2000002, 2000006], [call.args[1] for call in facts.call_args_list])
+
+    def test_sale_shop_uses_purchase_categories_not_the_goods_list(self) -> None:
+        buyer = shop_fixture(2, shop_id=20, items=(2000002,), buy_types=(1, 4))
+        with (
+            indexed_shops(buyer),
+            patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "route_legs", return_value=[{}]),
+        ):
+            selected, legs = bot_supply.sale_shop("dev/test", {4})
+        self.assertEqual(buyer, selected)
+        self.assertEqual([{}], legs)
+        self.assertNotIn(4000999, buyer.items)
+
+    def test_sale_shop_stops_for_nearby_unknown_when_only_known_buyer_is_over_one_portal(self) -> None:
+        unknown = shop_fixture(2, shop_id=20, buy_status="unknown", buy_types=None)
+        known = shop_fixture(3, shop_id=30, buy_types=(4,))
+        with (
+            indexed_shops(unknown, known),
+            patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+            patch.object(bot_supply, "cli_json", return_value=observed_scene(1)),
+            patch.object(bot_supply, "route_legs", side_effect=lambda _, __, goal: [{}] if goal == 2 else [{}, {}]),
+        ):
+            with self.assertRaisesRegex(SystemExit, r"附近店铺收购条件未知.*20"):
+                bot_supply.sale_shop("dev/test", {4})
 
     def test_restock_dry_run_does_not_touch_client(self) -> None:
         plan = {
@@ -1565,8 +1900,11 @@ class BotSupplyContract(unittest.TestCase):
                     }
                 )
             )
-            with patch.object(bot_supply, "REPO_ROOT", root):
-                with self.assertRaisesRegex(SystemExit, "代码内真机核验注册表"):
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                indexed_shops(shop_fixture(1, npc_id=100, items=(1302007,))),
+            ):
+                with self.assertRaisesRegex(SystemExit, "缺少唯一有效索引"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
@@ -1849,13 +2187,13 @@ class BotSupplyContract(unittest.TestCase):
                     raise bot_supply.RoutePlanningError("world-map 无路线")
                 return {"from": start, "goal": goal, "legs": [{"map": start, "portal": f"to-{goal}"}]}
 
-            registry = {
-                (10, 100): frozenset({1302007}),
-                (11, 101): frozenset({1302007}),
-            }
             with (
                 patch.object(bot_supply, "REPO_ROOT", root),
-                patch.object(bot_supply, "VERIFIED_EQUIPMENT_SHOPS", registry),
+                indexed_shops(
+                    shop_fixture(1),
+                    shop_fixture(10, npc_id=100, items=(1302007,)),
+                    shop_fixture(11, npc_id=101, items=(1302007,)),
+                ),
                 patch.object(bot_supply, "cli_json", return_value=status),
                 patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
                 patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
@@ -2238,11 +2576,13 @@ class BotSupplyContract(unittest.TestCase):
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
             (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
-            with patch.object(bot_supply, "REPO_ROOT", root):
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                indexed_shops(shop_fixture(3), shop_fixture(4)),
+            ):
                 config = bot_supply.supply_config("dev/test")
             self.assertEqual((2, 1), (config["hunt_map"], config["safe_map"]))
-            self.assertIn(1, config["towns"])
-            self.assertIn(100000102, config["towns"])
+            self.assertEqual([1, 3, 4], config["towns"])
             self.assertIsNone(config["cleanup"])
             self.assertFalse(config["equipment_enabled"])
             self.assertEqual(("max_cost", 5_000_000), ("max_cost", config["max_cost"]))
@@ -2255,11 +2595,59 @@ class BotSupplyContract(unittest.TestCase):
             bot_dir.mkdir(parents=True)
             (bot_dir / "plan.conf").write_text("safe_map=1\nhunt_map=2\n")
             (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [123], "max_cost": 42}))
-            with patch.object(bot_supply, "REPO_ROOT", root):
+            with patch.object(bot_supply, "REPO_ROOT", root), indexed_shops(shop_fixture(3)):
                 config = bot_supply.supply_config("dev/test")
             self.assertEqual(42, config["max_cost"])
-            self.assertIn(1, config["towns"])
+            self.assertEqual([1, 3], config["towns"])
             self.assertNotIn(123, config["towns"])
+
+    def test_supply_config_authorizes_equipment_subset_from_unique_ordinary_index_shop(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("safe_map=1\nhunt_map=2\n")
+            authorized = {"map_id": 3, "npc_id": 30, "items": [1302007]}
+            (bot_dir / "supply_host.json").write_text(
+                json.dumps({"equipment_enabled": True, "equipment_shops": [authorized]})
+            )
+            directory_shop = shop_fixture(
+                3,
+                shop_id=300,
+                npc_id=30,
+                items=(1302007, 1322007, 2000002, 2000006),
+            )
+            with patch.object(bot_supply, "REPO_ROOT", root), indexed_shops(directory_shop):
+                config = bot_supply.supply_config("dev/test")
+        self.assertEqual([authorized], config["equipment_shops"])
+        self.assertTrue(config["equipment_enabled"])
+
+    def test_supply_config_rejects_nonunique_nonordinary_or_missing_equipment_index_match(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("safe_map=1\nhunt_map=2\n")
+            (bot_dir / "supply_host.json").write_text(
+                json.dumps(
+                    {
+                        "equipment_enabled": True,
+                        "equipment_shops": [{"map_id": 3, "npc_id": 30, "items": [1302007]}],
+                    }
+                )
+            )
+            invalid_directories = (
+                [
+                    shop_fixture(3, shop_id=300, npc_id=30, items=(1302007,)),
+                    shop_fixture(3, shop_id=301, npc_id=30, items=(1302007,)),
+                ],
+                [shop_fixture(3, shop_id=300, npc_id=30, items=(1302007,), entry="script")],
+                [shop_fixture(3, shop_id=300, npc_id=30, items=(1322007,))],
+            )
+            for shops in invalid_directories:
+                with self.subTest(shops=shops), patch.object(bot_supply, "REPO_ROOT", root), indexed_shops(*shops):
+                    with self.assertRaisesRegex(SystemExit, "缺少唯一有效索引"):
+                        bot_supply.supply_config("dev/test")
 
     def test_supply_config_requires_plan_maps(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2454,6 +2842,7 @@ class BotSupplyContract(unittest.TestCase):
             "shop_map": 1,
             "shop": "杂货店",
             "shop_npc_id": 2,
+            "accepted_inventory_types": [4],
             "gaps": {"2000000": 1},
             "items": {2000000: {"stack_max": 100}},
             "complete": True,
@@ -2468,6 +2857,7 @@ class BotSupplyContract(unittest.TestCase):
                 def cleanup(_name, _policy, dry_run, **kwargs):
                     if not dry_run:
                         self.assertEqual(2, kwargs["expected_npc"])
+                        self.assertEqual({4}, kwargs["accepted_types"])
                         steps.append("cleanup")
                         if uncertain:
                             (root / "cleanup-pending.json").write_text("{}")

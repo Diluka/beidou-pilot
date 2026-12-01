@@ -54,6 +54,7 @@ struct WorldRouteLeg {
     std::string portal;
     std::int64_t to = 0;
     std::vector<std::pair<std::int64_t, std::int64_t>> portalAt;
+    std::vector<std::pair<std::int64_t, std::int64_t>> receiverAt;
 };
 
 struct WorldRoute {
@@ -135,16 +136,8 @@ inline void BuildWorldMapEdges(WorldMapModel& model) {
             auto& edge = entry.second;
             const auto target = model.scenes.find(edge.target);
             if (target != model.scenes.end() && !edge.targetName.empty()) {
-                const auto named =
-                    std::count_if(target->second.begin(), target->second.end(),
-                                  [&](const WorldPortal& portal) { return portal.name == edge.targetName; });
-                if (named > 0) {
-                    for (const auto& portal : target->second)
-                        if (portal.name == edge.targetName) {
-                            edge.receivers.emplace_back(portal.x, portal.y);
-                            break;
-                        }
-                }
+                for (const auto& portal : target->second)
+                    if (portal.name == edge.targetName) edge.receivers.emplace_back(portal.x, portal.y);
             }
             edges.push_back(std::move(edge));
         }
@@ -200,7 +193,9 @@ inline WorldRoute FindWorldRoute(const WorldMapModel& model, std::int64_t start,
     }
     for (auto node = goal; node != start;) {
         const auto& step = previous.at(node);
-        route.legs.push_back({step.first, step.second.name, node, step.second.sources});
+        std::vector<std::pair<std::int64_t, std::int64_t>> receiverAt;
+        if (step.second.receivers.size() == 1) receiverAt.push_back(step.second.receivers.front());
+        route.legs.push_back({step.first, step.second.name, node, step.second.sources, std::move(receiverAt)});
         node = step.first;
     }
     std::reverse(route.legs.begin(), route.legs.end());

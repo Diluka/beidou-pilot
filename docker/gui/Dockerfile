@@ -78,6 +78,7 @@ COPY third_party/lua/lua.h /usr/share/licenses/beidou-pilot/lua.LICENSE.h
 COPY cli/beidou-pilot cli/runtime-ui.py /opt/beidou-pilot/cli/
 COPY cli/beidou_pilot/ /opt/beidou-pilot/cli/beidou_pilot/
 COPY --chmod=755 tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py
+COPY tools/shop_index.py tools/shop_selection.py /opt/beidou-pilot/tools/
 COPY bot/*.lua /opt/beidou-pilot/bot/
 COPY bot/lib/ /opt/beidou-pilot/bot/lib/
 COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/

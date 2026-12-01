@@ -34,6 +34,8 @@ services:
       BEIDOU_BOT_ROOT: /work/bot
       BEIDOU_QUEST_ROOT: /work/bot/quest
       BEIDOU_SUPPLY_ROOT: /work/bot/supply
+      BEIDOU_SHOP_INDEX: /config/shop-index-${BEIDOU_WORKBENCH_ENV:?需要已选定工作台分区}.json
+      BEIDOU_SHOP_SERVER_VERSION: ${BEIDOU_SHOP_SERVER_VERSION:-}
       MAPLE_RESOURCES_CONFIG: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}/config/resources.json
       WINEPREFIX: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}/runtime/prefix
       WINEDEBUG: ${WINEDEBUG:--all}
