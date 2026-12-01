@@ -126,14 +126,18 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
     else
         context.game.player.stop()
     end
-    s.graph, s.mover, s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil, nil, nil
+    local preserve_terminal_landing = preserve_portal_confirmation and s.edge_recovery and s.edge_recovery.terminal
+    if not preserve_terminal_landing then s.graph, s.mover = nil, nil end
+    s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil
     if not preserve_portal_confirmation then
         s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
     end
     -- The one-shot marker survives suspension so the same request cannot
     -- submit another Down after its active handoff is discarded.
-    s.edge_retries, s.edge_retry_wait, s.edge_recovery, s.rope_start = nil, nil, nil, nil
+    s.rope_start = nil
+    -- Suspending a terminal landing check must not reopen the exhausted action.
+    if not preserve_terminal_landing then s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil end
 end
 
 function M.stop(s, context)
@@ -211,9 +215,9 @@ function M.step(s, context, world)
         if s.started then s.started = s.started + paused end
         if s.portal_wait then s.portal_wait = s.portal_wait + paused end
         if s.edge_recovery and s.edge_recovery.terminal then
-            s.edge_recovery.started=s.edge_recovery.started+paused
-            s.edge_recovery.stable_since=s.edge_recovery.stable_since+paused
-            s.edge_retry_wait=s.edge_retry_wait+paused
+            s.edge_recovery.started = s.edge_recovery.started + paused
+            -- Observations across a suspension are not a continuous grounded sample.
+            s.edge_recovery.platform, s.edge_recovery.stable_since = nil, nil
         end
         s.suspended_at = nil
     end
@@ -468,7 +472,8 @@ function M.step(s, context, world)
                 and type(edge.from)=="number" and type(edge.to)=="number"
                 and s.graph.platforms and s.graph.platforms[edge.from] and s.graph.platforms[edge.to]
                 and (s.edge_retries or 0) >= 4 and not s.retreat and not s.rope_portal
-                and not s.rope_portal_armed and s.generation == world.scene_generation then
+                and not s.rope_portal_armed and type(world.scene_generation) == "number"
+                and s.generation == world.scene_generation then
                 p.stop(); p.jump(false)
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {terminal=true, require_unique=true, expected=edge.to, from=edge.from,
@@ -535,13 +540,13 @@ function M.step(s, context, world)
                     recovery.platform,recovery.x,recovery.y,recovery.stable_since=landed,c.x,c.y,now
                 elseif now-recovery.stable_since>=0.3 then
                     report("terminal_grounded",recovery.rope_index)
-                    return fail(landed==recovery.from and "runup_interrupted_landed_source"
-                        or "runup_interrupted_landed_unexpected_platform")
+                    return fail(landed == recovery.from and "runup_interrupted_landed_source"
+                        or "runup_recovery_exhausted")
                 end
             else
                 recovery.platform,recovery.stable_since=nil,nil
             end
-            if s.edge_retry_wait then return "running" end
+            return "running"
         end
         if landed then
             p.stop(); p.jump(false); report("grounded",recovery.rope_index)
