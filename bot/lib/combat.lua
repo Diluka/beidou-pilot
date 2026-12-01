@@ -520,6 +520,10 @@ function M.step(ctx, world, mob, mover, options)
             or combat.skill_id ~= (can_skill and skill_id or nil) or facing ~= direction) then
             clear_attack()
         end
+        if range_status == "settling" then
+            player.move(nil)
+            return "running", range_reason
+        end
         -- Movement in an already-started transition may finish; the spacing check reruns on landing.
         if (range_status == "unknown" or range_status == "blocked") and character.on_ground == true then
             emit_low(ctx, "combat/attack_range_unverified", {reason = range_reason, object_id = mob.object_id,

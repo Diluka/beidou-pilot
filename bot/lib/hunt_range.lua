@@ -187,6 +187,8 @@ function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threat
     if g.melee_guard then
         local clear, why = physical_candidates_clear(attack, stance, mob, direction, scene, threats)
         if not clear then return clear == false and "variable" or "unknown", why end
+        if not stance.attack_profile then return "unknown", "projectile_stance_unknown" end
+        if stance.attack_profile.move_action ~= 2 then return "settling", "projectile_stance_settling" end
     end
     if obstruction == "directed_terrain" then
         local terrain_clear
@@ -214,6 +216,7 @@ function M.aim(attack, stance, mob, facing, terrain_query, scene, threats)
     if a == "inside" then return a, nil, first end
     local b, br = M.evaluate(attack, stance, mob, other, terrain_query, scene, threats)
     if b == "inside" then return b, nil, other end
+    if b == "settling" then return b, br end
     if a ~= "outside" then return a, ar end
     if b ~= "outside" then return b, br end
     if ar == "out_of_range_y" or br == "out_of_range_y" then return "outside", "out_of_range_y" end

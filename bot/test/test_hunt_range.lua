@@ -112,6 +112,9 @@ local function clear_bow(skill, object, direction, far)
     rays = rays + 1
     return true
 end
+ch.attack_profile.move_action = 0
+assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "settling")
+ch.attack_profile.move_action = 2
 assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "inside")
 assert(range.approach(bow, ch, mob(7, 640, 153, 644, 204), {segments={0,700,200,200}}, complete))
 local edge = mob(11, 191, 193, 192, 194)

@@ -217,7 +217,7 @@ public:
     const MapleControl::State& Observe() const override { return previousState; }
 
     MapleControl::Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft,
-                                     std::int32_t far) const override;
+                                     std::int32_t farDistance) const override;
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
@@ -1088,15 +1088,14 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters, bool retainTr
 }
 
 MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft,
-                                                    std::int32_t far) const {
+                                                    std::int32_t farDistance) const {
     using MapleControl::Fact;
     using namespace BeiDouBridge::NativeHuntTrajectory;
     if (!trajectoryGameThread || !trajectoryPool || !previousState.ready) return Fact::Unknown;
-    const bool magic = skill == 2001004 && far == 0;
+    const bool magic = skill == 2001004 && farDistance == 0;
     const auto& profile = previousState.character.attackProfile;
-    const bool physical = far > 0 && (skill == 3001004 || skill == 3001005 || skill == 4001344) && profile.known
-                          && previousState.onGround == Fact::True
-                          && (profile.moveAction == 0 || profile.moveAction == 2);
+    const bool physical = farDistance > 0 && (skill == 3001004 || skill == 3001005 || skill == 4001344) && profile.known
+                          && previousState.onGround == Fact::True && profile.moveAction == 2;
     if (!magic && !physical) return Fact::Unknown;
     const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
                                      [object](const auto& row) { return row.id == object; });
@@ -1113,8 +1112,8 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
                                                     direction, read, ReadCurrentMobRect, InvokeOriginal)
                                     .status
                               : EvaluatePhysicalProjectile(context, currentNative.user, target->address,
-                                                           target->position, profile.weaponId, skill, far, direction,
-                                                           read, ReadCurrentMobRect, InvokeOriginal)
+                                                           target->position, profile.weaponId, skill, farDistance,
+                                                           direction, read, ReadCurrentMobRect, InvokeOriginal)
                                     .status;
     if (status == Status::Clear) return Fact::True;
     if (status == Status::Blocked) return Fact::False;
