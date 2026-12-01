@@ -752,28 +752,39 @@ local function step(mover, ctx, world)
             end
         end
         local failure
-        local rope_portal_path=edge.rope_portal==true
-        if edge.kind=="rope_grab" and not rope_portal_path then
-            for index=mover.index+1,#mover.edges do
-                local candidate=mover.edges[index]
-                if candidate.kind~="rope_climb" or candidate.rope_index~=edge.rope_index then break end
-                if candidate.rope_portal then rope_portal_path=true;break end
-            end
-        end
         if edge.kind=="rope_grab" and mover.phase=="align" and mover.rope_drop_preheld==true
-            and not rope_portal_path and character.on_ground==false and character.on_rope==true
+            and character.on_ground==false and character.on_rope==true
             and type(edge.grab_y)=="number" and world.ready==true
             and type(world.map_id)=="number" and world.map_id==mover.rope_drop_map
             and type(world.scene_generation)=="number"
             and world.scene_generation==mover.rope_drop_generation then
-            local attached_rope,ambiguous
-            for _,rope in ipairs(mover.graph.ropes or {}) do
-                local top,bottom=math.min(rope.y1,rope.y2),math.max(rope.y1,rope.y2)
-                if math.abs(character.x-rope.x)<=10 and character.y>=top and character.y<=bottom then
-                    if attached_rope then ambiguous=true else attached_rope=rope end
+            local rope_portal_path=edge.rope_portal==true
+            if not rope_portal_path then
+                for index=mover.index+1,#mover.edges do
+                    local candidate=mover.edges[index]
+                    if candidate.kind~="rope_climb" or candidate.rope_index~=edge.rope_index then break end
+                    if candidate.rope_portal then rope_portal_path=true;break end
                 end
             end
+            local attached_rope,ambiguous
+            if not rope_portal_path then
+                for _,rope in ipairs(mover.graph.ropes or {}) do
+                    local top,bottom=math.min(rope.y1,rope.y2),math.max(rope.y1,rope.y2)
+                    if math.abs(character.x-rope.x)<=10 and character.y>=top and character.y<=bottom then
+                        if attached_rope then ambiguous=true else attached_rope=rope end
+                    end
+                end
+            end
+            local target_node
             if attached_rope and not ambiguous and attached_rope.index==edge.rope_index then
+                for _,node in ipairs(mover.graph.rope_nodes or {}) do
+                    if node.node==edge.to and node.rope==edge.rope_index then target_node=node;break end
+                end
+            end
+            local top=attached_rope and math.min(attached_rope.y1,attached_rope.y2)
+            local bottom=attached_rope and math.max(attached_rope.y1,attached_rope.y2)
+            if target_node and target_node.y==edge.grab_y
+                and edge.grab_y>=top and edge.grab_y<=bottom then
                 mover.on_rope,mover.rope_index,mover.rope_node=true,edge.rope_index,nil
                 mover.rope_preattached=true
                 mover.phase,mover.phase_time="climb",now
@@ -781,11 +792,21 @@ local function step(mover, ctx, world)
                 mover.rope_last_y,mover.rope_step_streak=character.y,0
             end
         end
-        if mover.rope_preattached and mover.phase=="climb"
-            and (character.on_rope~=true or world.ready~=true
-                or world.map_id~=mover.rope_drop_map
-                or world.scene_generation~=mover.rope_drop_generation) then
-            failure="rope_mismatch"
+        if mover.rope_preattached and mover.phase=="climb" then
+            local attached_rope,ambiguous
+            if character.on_ground==false and character.on_rope==true
+                and world.ready==true and world.map_id==mover.rope_drop_map
+                and world.scene_generation==mover.rope_drop_generation then
+                for _,rope in ipairs(mover.graph.ropes or {}) do
+                    local top,bottom=math.min(rope.y1,rope.y2),math.max(rope.y1,rope.y2)
+                    if math.abs(character.x-rope.x)<=10 and character.y>=top and character.y<=bottom then
+                        if attached_rope then ambiguous=true else attached_rope=rope end
+                    end
+                end
+            end
+            if not attached_rope or ambiguous or attached_rope.index~=edge.rope_index then
+                failure="rope_mismatch"
+            end
         end
         local attached_candidate = mover.phase == "ground" and mover.ground_up_started
             and character.on_ground == false and math.abs(character.x - edge.destination) <= 8

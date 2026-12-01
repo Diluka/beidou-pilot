@@ -2725,6 +2725,10 @@ do
     prehold(wrong)
     rejects_preattach("a different planned rope is not accepted",true)
 
+    local wrong_node=copy_edge(edge);wrong_node.to=edge.to+1
+    prehold(wrong_node)
+    rejects_preattach("grab_y must identify the planned node on the target rope",true)
+
     local portal_tail={kind="rope_climb",from=edge.to,to=edge.to+1,x=edge.destination,
         target_y=edge.grab_y-40,rope_index=edge.rope_index,rope_portal=true}
     prehold(edge,nil,portal_tail)
@@ -2733,6 +2737,22 @@ do
     prehold(edge)
     graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
     rejects_preattach("ambiguous rope geometry is not accepted",true)
+    graph.ropes[#graph.ropes]=nil
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    status,reason=rope_tick(.2,492,315,true,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "ground contact cannot complete a preattached climb at the planned height")
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
+    status,reason=rope_tick(.2,492,295,false,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "the target rope must remain unique until the planned node is reached")
     graph.ropes[#graph.ropes]=nil
 end
 -- Direction slots persist independently, and releasing jump must not clear skills.
