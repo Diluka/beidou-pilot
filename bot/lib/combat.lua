@@ -447,6 +447,7 @@ function M.step(ctx, world, mob, mover, options)
             local retryable = reason == "retreat_blocked" or reason == "timeout" or reason == "no_progress"
                 or reason == "landing_mismatch" or reason == "target_platform_unreachable" or reason == "range_blocked"
                 or reason == "attack_range_unverified" or reason == "attack_stance_unavailable"
+                or reason == "quest_target_overlap"
             abandoned[key] = (options.effective_range or state.bot and state.bot.mode == "hunt")
                 and retryable and now + 10 or true
         end
@@ -880,6 +881,20 @@ function M.step(ctx, world, mob, mover, options)
             if observed_turn and combat.action then clear_attack() end
             player.move(direction)
             return "running", "facing"
+        end
+    end
+    if shot and options.target_templates then
+        -- Until native ordering is exposed, only submit if every potentially
+        -- selected monster in this direction is a task template.
+        if world.monsters_complete ~= true then
+            return finish("failed", "attack_range_unverified", true)
+        end
+        for _, other in ipairs(options.threats) do
+            if other.active and not options.target_templates[other.template_id]
+                and hunt_range.evaluate(shot, character, other, direction) ~= "outside" then
+                emit_low(ctx, "combat/quest_target_overlap", {object_id = mob.object_id, conflicting_id = other.object_id})
+                return finish("failed", "quest_target_overlap", true)
+            end
         end
     end
     player.move(nil)

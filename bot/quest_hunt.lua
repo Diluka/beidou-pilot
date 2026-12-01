@@ -267,7 +267,7 @@ local function main(context)
     end
     if target then
         local status, reason = combat.step(context, quest_world, target, state.mover,
-            {perch = perch, threats = world.mobs, effective_range = true})
+            {perch = perch, threats = world.mobs, effective_range = true, target_templates = state.quest.mob_ids})
         if status == "done" then
             state.target = nil
             return nil

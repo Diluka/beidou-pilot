@@ -270,6 +270,7 @@ ctx = context()
 combat.select, combat.step = saved.combat_select, saved.combat_step
 ctx.game.world, ctx.game.character = {facing = "Left"}, {action_idle = true}
 current_world.character.skills, current_world.character.magic_origin_is_caster = {["2001005"] = {level = 20}}, true
+current_world.monsters_complete = true
 target.x, current_world.character.on_ground = 45, true
 target.attack_rect = {left = 35, right = 55, top = -40, bottom = 2}
 other.attack_rect = {left = -70, right = -51, top = -40, bottom = 2}
@@ -283,6 +284,16 @@ current_world.mobs = {other}
 ctx.tick.time = 1.08
 assert(tick(ctx) == nil and not ctx.state.combat and calls[#calls - 1] == "skill_nil" and calls[#calls] == "hunt_step",
     "quest target loss must clear the held skill without targeting a different template")
+ctx = context()
+ctx.game.world, ctx.game.character = {facing = "Right"}, {action_idle = true}
+current_world.scene_generation, current_world.monsters_complete = 2, true
+current_world.character.skills, current_world.character.magic_origin_is_caster = {["2001005"] = {level = 20}}, true
+current_world.character.on_ground = true
+other.attack_rect = {left = 35, right = 61, top = -40, bottom = 2}
+assert(tick(ctx) == nil and ctx.state.target == nil and ctx.state.combat == nil,
+    "the native selector can hit an overlapping non-quest template, so the quest must not cast")
+for _, call in ipairs(calls) do assert(call ~= "skill") end
+
 target.x, target.attack_rect, other.attack_rect = 20, nil, nil
 hunt.step = saved.hunt_step
 loot.select, loot.step = saved.loot_select, saved.loot_step

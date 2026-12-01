@@ -298,7 +298,7 @@ flows:
     scenario: companion-bot.ranged-hunt
     startsAt: observe
     steps:
-      - {id: observe, kind: action, name: 读取静态刷怪点与当前怪物, summary: 任务狩猎只攻击任务怪，但用所有可见活动怪评估站位。}
+      - {id: observe, kind: action, name: 读取静态刷怪点与当前怪物, summary: 任务狩猎排除非任务怪；若非任务怪也可能被原版选中，先停手。}
       - {id: range, kind: decision, name: 当前攻击能否可靠判断范围, summary: 缺蓝时改查普攻。魔法双击不受墙阻挡；魔法弹按当前站位的原版有向弹道复核。}
       - {id: choose, kind: decision, name: 是否有可达的跨平台站位, summary: 以实际攻击范围筛选，再核对落脚余量和安全档位。}
       - {id: stay, kind: action, name: 留在站位跨平台攻击, summary: 不追到怪物平台；持续复查，失去站位或射程时停手。}
