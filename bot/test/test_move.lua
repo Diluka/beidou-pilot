@@ -920,6 +920,103 @@ do
     ctx.tick.delta=.03
 end
 
+-- R58: keep the ordinary launch window, but skip the early samples that
+-- miss the near lip when a later sample on the same foothold is viable.
+do
+    local saved_platform_at,saved_jump,saved_scene=terrain.platform_at,game.player.jump,ctx.scene
+    local saved_map,saved_generation,saved_delta=world.map_id,world.scene_generation,ctx.tick.delta
+    terrain.platform_at=platform_at
+    for _,sign in ipairs({1,-1}) do
+        local function strip(index,id,a,b,y1,y2)
+            if sign<0 then a,b,y1,y2=-b,-a,y2,y1 end
+            return {index=index,left=a,right=b,segments={a,b,y1,y2},foothold_ids={id},
+                open_left=true,open_right=true}
+        end
+        local navigation={model={stand_height=70,wall_margin=12,min_platform_width=16,jump_rise=75,
+            drop_min=4,drop_max=65,rope_grab=76},terrain_left=-1300,terrain_right=1300,
+            walls={},ropes={},candidates={walk={},step={},jumpup={},drop={},rope={}},platforms={
+                strip(1,569,129,349,-2879,-2877.035714285714),strip(2,518,35,73,-2908,-2901),
+                strip(3,503,14,46,-2587,-2582),
+            }}
+        -- Keep the original first support's slope and its right-hand neighbour.
+        local source=navigation.platforms[1]
+        source.segments=sign==1 and {129,241,-2879,-2878,241,349,-2878,-2877}
+            or {-349,-241,-2877,-2878,-241,-129,-2878,-2879}
+        source.foothold_ids=sign==1 and {569,570} or {570,569}
+        local graph=assert(terrain.build(navigation))
+        local edge=assert(terrain.plan(graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
+        assert(edge.kind=="horizontal_jump" and edge.x==137*sign and edge.destination==65*sign)
+        local launches,update=0,2000
+        game.player.jump=function(value)
+            if value==false then action=nil;return true end
+            launches=launches+1;action="jump";return true
+        end
+        local function sample(x,y,vel,dt,ground,fh,omit)
+            ctx.tick.time,ctx.tick.delta=ctx.tick.time+dt,dt
+            update=update+1
+            local display_x,display_y=math.floor(x+.5)*sign,math.floor(y+.5)
+            world.character={x=display_x,y=display_y,on_ground=ground,on_rope=false}
+            game.character={x=display_x,y=display_y,on_ground=ground,on_rope=false,native_updates=update,
+                movement={model="v17_normal_continuous_v1",max_speed=125,max_jump_height=77.00625},
+                physics={x=x*sign,y=y,on_ground=ground,step_ms=30,update_id=update,
+                    support_foothold_id=not omit and fh or nil,velocity={x=vel*sign,y=0}}}
+            return step(mover,ctx,world)
+        end
+        local function start_runup()
+            mover=move.new(graph);begin(edge);launches,direction,action=0,nil,nil
+            world.map_id,world.scene_generation=101000000,5
+            ctx.scene={map_id=101000000,scene_generation=5,terrain={navigation=navigation}}
+            local x=edge.directional_launch.start_x*sign
+            local y=-2879+(x-129)/112
+            assert(sample(x,y,0,.03,true,569)=="running")
+            assert(sample(x,y,0,.03,true,569)=="running" and mover.phase=="directional_settle")
+            assert(sample(x,y,0,.03,true,569)=="running" and mover.phase=="directional_runup")
+            assert(sample(145.5002,-2878.8527,-124.99501783614,.03,true,569)=="running" and launches==0)
+        end
+        local function launch_sample(x,omit,dt)
+            return sample(x,-2879+(x-129)/112,-124.99501783614,dt or .03,true,569,omit)
+        end
+        start_runup()
+        local approach=sign==1 and "left" or "right"
+        assert(launch_sample(141.75038920633)=="running" and launches==0 and direction==approach,
+            "first R58 sample misses the target lip; keep the direction but do not jump")
+        assert(launch_sample(138.00053867125)=="running" and launches==0 and direction==approach,
+            "one more native step is still short; keep the same direction")
+        assert(launch_sample(134.25068813616)=="running" and launches==1 and mover.phase=="flight")
+        assert(sample(72,-2904,-125,.03,false,nil)=="running")
+        assert(sample(69.83,-2901.584,-120,.03,true,518)=="done" and launches==1 and direction==nil and action==nil)
+
+        start_runup()
+        assert(launch_sample(141.75038920633)=="running" and launches==0)
+        assert(launch_sample(134.25068813616,false,.06)=="running" and launches==1,
+            "missing one observation still launches at the next admissible near-lip sample")
+        assert(sample(30,-2584.5,-120,.03,false,nil)=="running")
+        local failure,reason=sample(28.423,-2584.746,23.50,.03,true,503)
+        assert(failure=="failed" and reason=="landing_mismatch" and launches==1 and direction==nil and action==nil,
+            "a later command does not relax actual landing or add a retry")
+
+        start_runup()
+        assert(launch_sample(136.5,false,.06)=="running" and launches==1,
+            "the first observed frame already within reference reach jumps without waiting")
+        move.stop(mover)
+        start_runup()
+        assert(launch_sample(141.75038920633,true)=="running" and launches==1,
+            "unknown native support retains original jump timing")
+        move.stop(mover)
+        start_runup()
+        assert(launch_sample(141.75038920633,false,.08)=="running" and launches==1,
+            "an already slow callback must not wait for a narrow late window")
+        move.stop(mover)
+        start_runup()
+        assert(launch_sample(141.75038920633)=="running" and launches==0)
+        local result,cause=sample(127,-2880,-125,.09,false,nil)
+        assert(result=="failed" and cause=="runup_unavailable" and launches==0 and direction==nil,
+            "a missed observation must not widen the launch window or jump after leaving the support")
+    end
+    terrain.platform_at,game.player.jump,ctx.scene=saved_platform_at,saved_jump,saved_scene
+    world.map_id,world.scene_generation,ctx.tick.delta=saved_map,saved_generation,saved_delta
+end
+
 -- The captured 103020000 bridge is a modeled directional jump, not a widened drop.
 local forest_graph=assert(terrain.build(dofile("bot/test/fixtures/map_103020000.lua").navigation))
 local forest_path=assert(terrain.plan(forest_graph,3,5,{speed=125,max_jump_height=77.00625,

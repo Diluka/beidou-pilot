@@ -133,6 +133,60 @@ local function directional_source_platform(terrain, graph, ctx, world, character
     return terrain.platform_at(graph, x, y, 20)
 end
 
+local function prefer_later_gap_launch(mover, actor, edge, native_x, relative, native_relative, speed, interval, window_after)
+    if not native_x or edge.kind ~= "horizontal_jump" or edge.provenance ~= "derived_horizontal"
+        or not finite_number(edge.rise) or edge.rise <= 0 or not finite_number(speed) then return false end
+    local physics, movement = actor.physics, actor.movement
+    if not finite_number(physics.y) or not physics.velocity or not finite_number(physics.velocity.x)
+        or not finite_number(physics.step_ms) or physics.step_ms <= 0
+        or not movement or movement.model ~= "v17_normal_continuous_v1"
+        or not finite_number(movement.max_jump_height) or movement.max_jump_height <= 0 then return false end
+
+    local step = physics.step_ms / 1000
+    -- At 30Hz a consumer can miss one 30ms native update. Keep both projected
+    -- positions on this foothold and within the already admitted window.
+    if interval <= 0 or interval > 2 * step then return false end
+    local stride = speed * step
+    local reserve = 2 * math.max(speed, mover.runup_model_speed) * step
+    if math.max(relative, native_relative) + reserve > window_after then return false end
+    local sign = mover.runup_sign
+    local future_x = native_x + sign * reserve
+    local source, target = mover.graph.platforms[edge.from], mover.graph.platforms[edge.to]
+    if future_x < mover.runup_left or future_x > mover.runup_right then return false end
+    local lip = sign > 0 and target.left or target.right
+    if (lip - (sign > 0 and source.right or source.left)) * sign <= 0 then return false end
+    local lip_y = platform_height(target, lip)
+    if not lip_y or math.floor(physics.y - 1) <= lip_y then return false end
+
+    -- Ordinary-flight reference, not a reachability gate. Compare to first
+    -- contact at the lip; the planned destination is only a steering point.
+    local gravity = 2000 -- native ordinary reference, V17 motion rules §4.3–4.5
+    local apex = math.sqrt(2 * movement.max_jump_height / gravity)
+    local function reaches_lip(x,y)
+        local rise = math.floor(y - 1) - lip_y
+        if rise <= 0 or rise > movement.max_jump_height then return false end
+        local time = apex + math.sqrt(apex * apex - 2 * rise / gravity)
+        return (lip - x) * sign <= speed * time
+    end
+    if reaches_lip(native_x, physics.y) or not source.foothold_ids then return false end
+    for i,id in ipairs(source.foothold_ids) do
+        if id == physics.support_foothold_id then
+            local a,b,y1,y2 = table.unpack(source.segments, 4*i-3, 4*i)
+            if a >= b or math.min(native_x, future_x) < a or math.max(native_x, future_x) > b then return false end
+            local slope = (y2-y1)/(b-a)
+            for steps = 1, 2 do
+                local advance = steps * stride
+                if math.max(relative, native_relative) + advance <= mover.runup_window_after
+                    and reaches_lip(native_x + sign * advance, physics.y + sign * advance * slope) then
+                    return true
+                end
+            end
+            break
+        end
+    end
+    return false
+end
+
 local function directional_launch_step(mover, ctx, world, character, edge, now, player, terrain)
     if mover.phase == "directional_prepare" then
         if character.on_ground ~= true then
@@ -334,7 +388,9 @@ local function directional_launch_step(mover, ctx, world, character, edge, now, 
             return nil, "runup_unavailable"
         elseif not player.move(mover.runup_direction) then
             return nil, "unsupported_edge"
-        elseif math.min(relative,native_relative) >= -mover.runup_window_before and speed >= mover.runup_min_speed then
+        elseif math.min(relative,native_relative) >= -mover.runup_window_before and speed >= mover.runup_min_speed
+            and not prefer_later_gap_launch(mover, ctx.game.character, edge, native_x, relative, native_relative,
+                speed, interval, window_after) then
             if not player.jump() then return nil, "unsupported_edge" end
             record_launch(mover,ctx,character,speed)
             mover.runup_launch_speed,mover.runup_launch_at=speed,character.x
