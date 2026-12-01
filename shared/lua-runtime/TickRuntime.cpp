@@ -140,6 +140,93 @@ void PushValue(lua_State* lua, const Value& value) {
     }
 }
 
+constexpr std::size_t kSharedFactCount = 32;
+constexpr std::size_t kSharedFactBytes = 1024;
+
+bool ReadSharedText(lua_State* lua, int index, std::string& text) {
+    if (lua_type(lua, index) != LUA_TSTRING) return false;
+    std::size_t length = 0;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(lua_tolstring(lua, index, &length));
+    if (length > kSharedFactBytes) return false;
+    for (std::size_t i = 0; i < length;) {
+        const auto first = bytes[i++];
+        if (first < 0x80) continue;
+        if (first < 0xC2 || first > 0xF4) return false;
+        const std::size_t extra = first < 0xE0 ? 1 : first < 0xF0 ? 2 : 3;
+        if (length - i < extra) return false;
+        const auto second = bytes[i];
+        if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0) || (first == 0xF0 && second < 0x90)
+            || (first == 0xF4 && second >= 0x90))
+            return false;
+        for (std::size_t j = 0; j < extra; ++j)
+            if ((bytes[i++] & 0xC0) != 0x80) return false;
+    }
+    text.assign(reinterpret_cast<const char*>(bytes), length);
+    return true;
+}
+
+struct SharedScalar {
+    Value value;
+    lua_Integer integer = 0;
+    bool integral = false;
+
+    void Push(lua_State* lua) const {
+        if (integral)
+            lua_pushinteger(lua, integer);
+        else
+            PushValue(lua, value);
+    }
+
+    std::size_t EncodedBytes() const { return integral ? std::to_string(integer).size() : value.Dump().size(); }
+};
+
+struct SharedValue {
+    SharedScalar scalar;
+    std::vector<std::pair<std::string, SharedScalar>> fields;
+    bool object = false;
+
+    void Push(lua_State* lua) const {
+        if (!object) {
+            scalar.Push(lua);
+            return;
+        }
+        lua_createtable(lua, 0, static_cast<int>(fields.size()));
+        for (const auto& field : fields) {
+            lua_pushlstring(lua, field.first.data(), field.first.size());
+            field.second.Push(lua);
+            lua_rawset(lua, -3);
+        }
+    }
+};
+
+bool ReadSharedScalar(lua_State* lua, int index, SharedScalar& scalar) {
+    switch (lua_type(lua, index)) {
+    case LUA_TBOOLEAN:
+        scalar.value = Value(lua_toboolean(lua, index) != 0);
+        return true;
+    case LUA_TNUMBER: {
+        // Lua integers may exceed what the native observation Value's double can preserve.
+        if (lua_isinteger(lua, index)) {
+            scalar.integral = true;
+            scalar.integer = lua_tointeger(lua, index);
+            return true;
+        }
+        const auto number = lua_tonumber(lua, index);
+        if (!std::isfinite(number)) return false;
+        scalar.value = Value(number);
+        return true;
+    }
+    case LUA_TSTRING: {
+        std::string text;
+        if (!ReadSharedText(lua, index, text)) return false;
+        scalar.value = Value(text);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 int ReadOnly(lua_State* lua) {
     return luaL_error(lua, "runtime observation is read-only");
 }
@@ -388,6 +475,15 @@ struct TickRuntime::Impl {
         Clock::time_point expires;
     };
 
+    struct SharedFact {
+        std::string topic;
+        SharedValue value;
+        const Session* owner;
+        Clock::time_point expires;
+        bool roleScope;
+        std::uint64_t generation;
+    };
+
     Impl(TickAdapter& native, Now scheduleNow) : adapter(native), now(std::move(scheduleNow)) {}
 
     TickAdapter& adapter;
@@ -417,6 +513,7 @@ struct TickRuntime::Impl {
     Draft draft;
     HeatSample heatSample; // Empty key means no uncommitted annotation.
     HeatHint heatHint;     // Null owner means no committed annotation.
+    std::vector<SharedFact> sharedFacts, sharedDraft;
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
 
@@ -622,6 +719,118 @@ struct TickRuntime::Impl {
         else
             lua_pushnil(lua);
         return 2;
+    }
+
+    bool SameSharedRole(const Session& session) const {
+        return session.actorKnown && session.actorId != 0 && observed.characterKnown
+               && observed.character.id == session.actorId && observed.instanceId == session.instanceId;
+    }
+
+    void PruneSharedFacts(Clock::time_point at, bool changedScene = false) {
+        sharedFacts.erase(
+            std::remove_if(sharedFacts.begin(), sharedFacts.end(),
+                           [&](const SharedFact& fact) {
+                               return at >= fact.expires || !fact.owner->Active() || !SameSharedRole(*fact.owner)
+                                      || (!fact.roleScope
+                                          && (changedScene || fact.generation != observed.sceneGeneration));
+                           }),
+            sharedFacts.end());
+    }
+
+    static std::string SharedTopic(lua_State* lua) {
+        if (lua_type(lua, 1) != LUA_TSTRING) return {};
+        std::size_t length = 0;
+        const auto* topic = lua_tolstring(lua, 1, &length);
+        if (length == 0 || length > 64 || !std::all_of(topic, topic + length, [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
+                       || c == '_' || c == '-';
+            }))
+            return {};
+        return std::string(topic, length);
+    }
+
+    static int PublishSharedFact(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session || !runtime.SameSharedRole(session))
+            return Reply(lua, false, "shared_role_unavailable");
+        const auto topic = SharedTopic(lua);
+        if (topic.empty()) return Reply(lua, false, "invalid_shared_topic");
+        std::size_t scopeLength = 0;
+        const auto* scope = lua_type(lua, 4) == LUA_TSTRING ? lua_tolstring(lua, 4, &scopeLength) : nullptr;
+        const bool role = scopeLength == 4 && std::memcmp(scope, "role", 4) == 0;
+        const bool scene = scopeLength == 5 && std::memcmp(scope, "scene", 5) == 0;
+        if (lua_gettop(lua) != 4 || !lua_isinteger(lua, 3) || lua_tointeger(lua, 3) <= 0
+            || static_cast<std::uint64_t>(lua_tointeger(lua, 3)) > UINT32_MAX || (!role && !scene))
+            return Reply(lua, false, "invalid_shared_options");
+        if (scene && runtime.observed.sceneGeneration == 0) return Reply(lua, false, "shared_scene_unavailable");
+        const auto at = runtime.now();
+        runtime.PruneSharedFacts(at);
+        auto& facts = runtime.sharedFacts;
+        auto& draft = runtime.sharedDraft;
+        const auto hasTopic = [&](const SharedFact& fact) { return fact.topic == topic; };
+        const auto existing = std::find_if(facts.begin(), facts.end(), hasTopic);
+        if (existing != facts.end() && existing->owner != &session) return Reply(lua, false, "shared_topic_owned");
+        const auto pending = std::find_if(draft.begin(), draft.end(), hasTopic);
+        if (existing == facts.end() && pending == draft.end()
+            && facts.size() + std::count_if(draft.begin(), draft.end(), [&](const SharedFact& fact) {
+                   return std::none_of(facts.begin(), facts.end(),
+                                       [&](const SharedFact& committed) { return committed.topic == fact.topic; });
+               }) >= kSharedFactCount)
+            return Reply(lua, false, "shared_capacity");
+        SharedValue value;
+        value.object = lua_istable(lua, 2);
+        if (value.object) {
+            std::size_t bytes = 2; // Braces, followed by each encoded key, colon, value, and separator.
+            lua_pushnil(lua);
+            while (lua_next(lua, 2) != 0) {
+                std::string key;
+                SharedScalar scalar;
+                if (!ReadSharedText(lua, -2, key) || !ReadSharedScalar(lua, -1, scalar))
+                    return Reply(lua, false, "invalid_shared_value");
+                bytes += Value(key).Dump().size() + 1 + scalar.EncodedBytes() + !value.fields.empty();
+                if (bytes > kSharedFactBytes) return Reply(lua, false, "shared_value_too_large");
+                value.fields.emplace_back(std::move(key), std::move(scalar));
+                lua_pop(lua, 1);
+            }
+        } else {
+            if (!ReadSharedScalar(lua, 2, value.scalar)) return Reply(lua, false, "invalid_shared_value");
+            if (value.scalar.EncodedBytes() > kSharedFactBytes) return Reply(lua, false, "shared_value_too_large");
+        }
+        SharedFact fact{topic,    std::move(value),
+                        &session, at + std::chrono::milliseconds(lua_tointeger(lua, 3)),
+                        role,     runtime.observed.sceneGeneration};
+        if (pending == draft.end())
+            draft.push_back(std::move(fact));
+        else
+            *pending = std::move(fact);
+        return Reply(lua, true);
+    }
+
+    static int ReadSharedFact(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session || !runtime.SameSharedRole(session)) {
+            lua_pushnil(lua);
+            return 1;
+        }
+        const auto topic = SharedTopic(lua);
+        const auto at = runtime.now();
+        const auto found =
+            std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),
+                         [&](const SharedFact& fact) { return fact.topic == topic && at < fact.expires; });
+        if (found == runtime.sharedFacts.end()) {
+            lua_pushnil(lua);
+        } else {
+            lua_createtable(lua, 0, 3);
+            found->value.Push(lua);
+            lua_setfield(lua, -2, "value");
+            lua_pushlstring(lua, found->owner->id.data(), found->owner->id.size());
+            lua_setfield(lua, -2, "session_id");
+            lua_pushstring(lua, found->roleScope ? "role" : "scene");
+            lua_setfield(lua, -2, "scope");
+        }
+        return 1;
     }
 
     static int Move(lua_State* lua) {
@@ -1366,8 +1575,15 @@ struct TickRuntime::Impl {
         lua_setfield(lua, context, "state");
         lua_rawgeti(lua, LUA_REGISTRYINDEX, session.game);
         lua_setfield(lua, context, "game");
-        // Keep runtime-owned game/tick/scene slots behind a context proxy too. Script
-        // state and caller-supplied payload remain writable across ticks.
+        lua_newtable(lua);
+        lua_pushcfunction(lua, PublishSharedFact);
+        lua_setfield(lua, -2, "publish");
+        lua_pushcfunction(lua, ReadSharedFact);
+        lua_setfield(lua, -2, "read");
+        Protect(lua);
+        lua_setfield(lua, context, "shared");
+        // Keep runtime-owned slots behind a context proxy. Script state and
+        // caller-supplied payload remain writable across ticks.
         lua_newtable(lua);
         lua_newtable(lua);
         lua_pushvalue(lua, context);
@@ -1378,7 +1594,7 @@ struct TickRuntime::Impl {
             [](lua_State* state) -> int {
                 if (lua_type(state, 2) == LUA_TSTRING) {
                     const std::string key = lua_tostring(state, 2);
-                    if (key == "game" || key == "tick" || key == "scene")
+                    if (key == "game" || key == "tick" || key == "scene" || key == "shared")
                         return luaL_error(state, "runtime context slot is read-only");
                 }
                 lua_pushvalue(state, 2);
@@ -1514,6 +1730,9 @@ struct TickRuntime::Impl {
     void Finish(Session& session, const std::string& status, const std::string& reason) {
         if (session.status != "running" || !session.finalStatus.empty()) return;
         session.reason = reason;
+        sharedFacts.erase(std::remove_if(sharedFacts.begin(), sharedFacts.end(),
+                                         [&](const SharedFact& fact) { return fact.owner == &session; }),
+                          sharedFacts.end());
         if (session.observer) {
             session.status = status;
             session.Close();
@@ -1729,6 +1948,7 @@ void TickRuntime::Tick(bool sceneChanged) {
     if (alive && runtime.inputActive[transaction] && runtime.input[transaction].kind == ActionKind::Revive)
         runtime.SetInput(transaction, {}, nullptr);
     const auto now = runtime.now();
+    if (!runtime.sharedFacts.empty()) runtime.PruneSharedFacts(now, transition);
     // A scene-transition frame still handles cancellation, deadlines and native
     // completion; only Lua invocation is deferred until the next stable frame.
     for (auto& session : runtime.sessions) {
@@ -1877,6 +2097,18 @@ void TickRuntime::Tick(bool sceneChanged) {
             if (!logsWritten) endings.push_back({&session, "cancelled", "script_log_write_failed"});
             session.logs.clear();
             session.logBytes = 0;
+            if (called == LUA_OK && !session.overran && !returnedFailure && !done && logsWritten) {
+                for (auto& pending : runtime.sharedDraft) {
+                    const auto existing =
+                        std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),
+                                     [&](const Impl::SharedFact& fact) { return fact.topic == pending.topic; });
+                    if (existing == runtime.sharedFacts.end())
+                        runtime.sharedFacts.push_back(std::move(pending));
+                    else
+                        *existing = std::move(pending);
+                }
+            }
+            runtime.sharedDraft.clear();
             if (cadenceDue && session.config.gear != TickGear::Native) {
                 // Preserve the absolute phase; discard missed intervals, including
                 // time spent inside this main, rather than bursting to catch up.

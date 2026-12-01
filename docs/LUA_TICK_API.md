@@ -41,6 +41,24 @@ end
 
 策略文件仍采用唯一顶层 `main(context)` 和既有 `@option` 参数规则。CLI 注入 `options` 和初始 `scene` 身份锚点；原生 tick 引擎随后维护当前只读 `scene`，调用方已有的 `route` 等额外上下文按原规则保留。编译结果返回 `{main=main, context=__beidou_context}`，不在装载阶段执行 `main`；初始 `scene` 身份由原生 tick 引擎核对。
 
+### 同一角色的会话间共享事实
+
+`context.state` 始终是本会话私有表。动作与受管观察会话可通过 `context.shared` 交换少量事实，不共享 Lua 对象、不授予任何动作权限。两个函数仅在同一运行实例中、可核验为会话绑定角色的 `main(context)` 调用期间可用。
+
+```lua
+-- 发布会话：同一角色的补给观察，2 秒有效。
+local ok, reason = context.shared.publish("test.supply", { low = true, count = 8 }, 2000, "role")
+assert(ok, reason)
+-- 另一个会话按自己的 tick 档位读取。
+local fact = context.shared.read("test.supply")
+if fact then assert(fact.value.low and fact.value.count == 8 and fact.session_id) end
+```
+
+- `publish(topic, value, ttl_ms, scope)` 成功返回 `true`，拒绝返回 `false, reason`。主题名使用 1–64 字节 ASCII 字母、数字、`.`、`_` 或 `-`；有效期用正整数毫秒（`uint32`），按单调时钟从提交请求时算起。`scope` 必须是 `role` 或 `scene`。
+- 值限布尔、有限数字、UTF-8 字符串，或只含上述标量的浅层字符串键对象；Lua 整数不会转换成浮点数。每值 JSON 编码不超过 1024 字节，每客户端至多 32 条记录。不抢占其他会话的同名有效事实，也不以新事实挤出已有记录。发布会话可续订自己的主题。
+- 只有成功且未丢弃的回调变更才可见；会话结束、取消或失败时由运行时撤掉其事实。`scene` 事实不跨场景，`role` 事实只在角色身份连续可确认时保留。离开所绑定的角色或身份不可确认时不交换旧数据。
+- `read(topic)` 返回独立快照 `{value=..., session_id=..., scope=...}` 或 `nil`。修改快照不影响别人；在新事实尚未提交、过期、场景或角色不匹配时不能读到该事实。共享事实不落盘，也不作为动作执行或结果确认。
+
 ### 目录脚本包与模块装载
 
 tick 入口也可以是一个目录脚本包：`script run/start/describe DIR`，目录内固定以 `main.lua` 为入口，其他 `.lua` 文件按包内相对路径作为模块，由入口用 Lua 原生 `require` 装载。装载器只把包目录交给本会话做模块搜索，不复制或改写模块文件；包内脚本与镜像内置脚本、其他工作台脚本各自独立。
