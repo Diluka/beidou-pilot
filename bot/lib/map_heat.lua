@@ -134,14 +134,14 @@ function M.observe(s, sample)
             d.unknown_exp_samples = d.unknown_exp_samples + 1
         end
         local target, before = sample.target, prev.target
-        if target and before and target.object_id == before.object_id and target.template_id == before.template_id
-            and target.platform == before.platform then
+        if target then
             local target_key, template = ("%d"):format(target.platform), ("%d"):format(target.template_id)
             local t = d.targets[target_key]
             if not t then t = {samples = 0, mob_templates = {}}; d.targets[target_key] = t end
             t.samples = t.samples + 1
             t.mob_templates[template] = (t.mob_templates[template] or 0) + 1
-            if sample.hp_drop then
+            if sample.hp_drop and before and target.object_id == before.object_id and target.template_id == before.template_id
+                and target.platform == before.platform then
                 t.hp_drop_percent = (t.hp_drop_percent or 0) + sample.hp_drop
                 t.hp_drop_samples = (t.hp_drop_samples or 0) + 1
             end

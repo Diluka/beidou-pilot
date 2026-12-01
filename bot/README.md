@@ -393,7 +393,7 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 
 - **站位**使用角色实际接地的平台。仅连续两拍同图、同场景、同站位、同打法，间隔不超过 2 秒且无 tick 超限时，才累计 `dwell_s`。`visits` 每个确认访问在该条件档计一次；短跳或失败观察会断开采样基线，不会靠写盘补计时间或新增访问。
 - **经验**是角色总经验的非负变化，可能包括非狩猎来源。相邻两拍经验可读、等级未变且经验未倒退时，才将同一间隔加入 `exp_s` 和 `exp_delta_observed`；否则计入 `unknown_exp_samples`，不按零处理。`exp_coverage = exp_s / dwell_s`，`exp_per_minute = exp_delta_observed × 60 / exp_s`，有效经验时长达到 60 秒才返回估计率。有效零经验与未知不同。
-- **交战观察**位于 `targets[目标平台号]`。角色站 A、连续选择位于 B 的同一个目标时，记录 A→B 的样本、怪种以及适用的 `hp_drop_percent`（累计下降百分点）和 `hp_drop_samples`。目标位置是交战时的怪物位置；下降不等于命中或击杀，缺样不补算。目标平台没有经验字段，即使只有一个目标也不把角色的经验增量分配给它。
+- **交战观察**位于 `targets[目标平台号]`。角色站 A、选中位于 B 的目标时记录 A→B 的样本和怪种，目标只出现一拍也可以计入。只有前后两拍仍选择同一对象、目标平台也未变化，才累计 `hp_drop_percent`（下降百分点之和）和 `hp_drop_samples`。目标位置是交战时的怪物位置；下降不等于命中或击杀，缺样不补算。目标平台没有经验字段，即使只有一个目标也不把角色的经验增量分配给它。
 
 Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配置，`graph` 是按同一场景的导航数据构建的 `lib.terrain` 图。
 
