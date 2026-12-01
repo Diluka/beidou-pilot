@@ -535,11 +535,12 @@ world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
 travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
--- An exhausted, unsubmitted horizontal runup waits for a unique stable landing;
+-- An exhausted, unsubmitted directional runup waits for a unique stable landing;
 -- the real 106010100 incident landed at x=1687 on source, not target [1716,1884].
 do
     local prior_plan,prior_at,prior_step=terrain.plan,terrain.platform_at,move.step
     local run_plans,run_steps=0,0
+    local failure_phase, launch_source="directional_runup",nil
     terrain.platform_at=function(_,x,_,_,details)
         local index=x>=1716 and 12 or 13
         local match={index=index,ambiguous=false,candidates={{index=index,distance=0}}}
@@ -548,17 +549,21 @@ do
     terrain.plan=function() run_plans=run_plans+1;return {{kind="horizontal_jump",from=13,to=12}} end
     move.step=function(mover)
         run_steps=run_steps+1
-        mover.last_failure={kind="horizontal_jump",from=13,to=12,phase="directional_runup",
-            detail="runup_airborne",launch_source=nil,jump_submitted=false}
+        mover.last_failure={kind=mover.edges[1].kind,from=13,to=12,phase=failure_phase,
+            detail="runup_airborne",launch_source=launch_source}
         return "failed","runup_unavailable"
     end
-    local function exhaust_at(t)
+    local function exhausted_route(t,kind)
         local route=travel.new({{map=106010100,portal="dun00",x=3109,y=128}},105040000)
         route.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
-        route.mover={edges={{kind="horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
+        route.mover={edges={{kind=kind or "horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
         route.path=route.mover.edges;route.generation=7;route.edge_retries=4
         world={ready=true,map_id=106010100,scene_generation=7,character={x=1606,y=-482,on_ground=false}}
         ctx.tick.time=t
+        return route
+    end
+    local function exhaust_at(t,kind)
+        local route=exhausted_route(t,kind)
         assert(travel.step(route,ctx,world)=="running" and route.edge_recovery.terminal and held.x==nil,
             "exhaustion should release and observe rather than fail on an airborne frame")
         return route
@@ -595,6 +600,24 @@ do
     ctx.tick.time=70.2;world.scene_generation=8
     status,reason=travel.step(wrong_scene,ctx,world)
     assert(status=="failed" and reason=="runup_landing_identity_changed" and run_steps==4 and run_plans==0)
+
+    local upward=exhaust_at(80,"jumpup")
+    world.character={x=1687,y=-475,on_ground=true};ctx.tick.time=80.1
+    assert(travel.step(upward,ctx,world)=="running")
+    ctx.tick.time=80.5;status,reason=travel.step(upward,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_steps==5 and run_plans==0
+        and upward.edge_retries==4 and not upward.blocked and held.x==nil and not held.jump,
+        "an interrupted up-jump ends at the observed landing without another jump, block or replan")
+
+    launch_source="jump_command"
+    local submitted=exhausted_route(90,"jumpup")
+    status,reason=travel.step(submitted,ctx,world)
+    assert(status=="failed" and reason=="runup_unavailable" and not submitted.edge_recovery)
+    launch_source,failure_phase=nil,"directional_prepare"
+    local preparing=exhausted_route(100,"jumpup")
+    status,reason=travel.step(preparing,ctx,world)
+    assert(status=="failed" and reason=="runup_unavailable" and not preparing.edge_recovery
+        and run_steps==7 and run_plans==0, "a submitted jump or different phase does not enter terminal observation")
     terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
     world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
     ctx.tick.time=4
@@ -712,6 +735,57 @@ assert(captured_events[#captured_events].kind=="drop_rejected_unproven"
     and captured_events[#captured_events].data.first.from==1, "rejected drop event identifies an example")
 terrain.build, terrain.platform_at, terrain.plan = original_build, original_at, original_plan
 move.new, move.set_path, move.step = original_new, original_set, original_step
+
+do
+    local prior_build, prior_at, prior_stands, prior_plan, prior_set =
+        terrain.build, terrain.platform_at, terrain.portal_stands, terrain.plan, move.set_path
+    local prior_terrain, prior_scene_map, prior_scene_generation = ctx.scene.terrain, ctx.scene.map_id, ctx.scene.scene_generation
+    local prior_actor, prior_world, prior_state, prior_time = ctx.game.character, world, state, ctx.tick.time
+    local event_count = #captured_events
+    local navigation = {
+        model={stand_height=20,wall_margin=5,min_platform_width=10,jump_rise=77,drop_min=20,drop_max=300,rope_grab=80},
+        terrain_left=0,terrain_right=100,
+        platforms={
+            {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,0,0},foothold_ids={101}},
+            {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,0,0},foothold_ids={202}},
+        },
+        walls={},ropes={},candidates={walk={},step={},jumpup={},drop={},rope={}},
+    }
+    local graph = assert(original_build(navigation))
+    local planned_from
+    terrain.build=function() return graph end
+    terrain.platform_at=function() return 1 end -- displayed projection intentionally chooses the other floor
+    terrain.plan=function(_,from,to,options)
+        assert(options.drop_policy=="conservative")
+        planned_from=from
+        return {{kind="walk",from=from,to=to,x=100,destination=100,rise=0}}
+    end
+    move.set_path=function(mover,edges) mover.edges,mover.index=edges,1;return true end
+    local target_index
+    terrain.portal_stands=function() return {{index=target_index,x=100}} end
+    ctx.scene.terrain={status="available",navigation=navigation,portals={}}
+    ctx.scene.map_id,ctx.scene.scene_generation=1,12
+    local function planned_start(support_id, update_id, expected)
+        target_index=expected==1 and 2 or 1
+        ctx.game.character={x=20,y=0,on_ground=true,on_rope=false,native_updates=5,
+            physics={x=20,y=0,on_ground=true,on_rope=false,support_foothold_id=support_id,update_id=update_id}}
+        world={ready=true,map_id=1,scene_generation=12,character={x=20,y=0,on_ground=true,on_rope=false}}
+        ctx.tick.time=0
+        planned_from=nil
+        local request=travel.new({{map=1,portal="out",x=100,y=0}},2)
+        local result=travel.step(request,ctx,world)
+        assert(result=="running" and planned_from==expected,
+            "initial portal path starts from the trusted native platform or the geometry fallback")
+    end
+    planned_start(202,5,2)
+    planned_start(202,4,1) -- an old native sample cannot override display projection
+    planned_start(nil,5,1) -- missing IDs use the existing fallback
+    terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan,move.set_path=
+        prior_build,prior_at,prior_stands,prior_plan,prior_set
+    ctx.scene.terrain,ctx.scene.map_id,ctx.scene.scene_generation=prior_terrain,prior_scene_map,prior_scene_generation
+    ctx.game.character,world,state,ctx.tick.time=prior_actor,prior_world,prior_state,prior_time
+    for i=#captured_events,event_count+1,-1 do captured_events[i]=nil end
+end
 
 -- Directed itinerary 1 -> 2 -> 3. The original exit and another door to 2
 -- stand on a separate island. The only usable alternative rejoins at 3.

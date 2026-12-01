@@ -483,7 +483,7 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
-            if jump_edge and edge.kind == "horizontal_jump" and reason == "runup_unavailable"
+            if jump_edge and reason == "runup_unavailable"
                 and failure and failure.detail == "runup_airborne" and failure.phase == "directional_runup"
                 and c.on_ground == false and failure.launch_source == nil and failure.jump_submitted ~= true
                 and type(edge.from)=="number" and type(edge.to)=="number"
@@ -648,9 +648,13 @@ function M.step(s, context, world)
             return "running"
         end
     end
+    local stands = terrain.portal_stands(s.graph, leg.x, leg.y)
+    if not platform and #stands > 0 and not s.retreat and not s.rope_start
+        and not s.rope_portal and c.on_ground == true then
+        platform = move.native_platform(s.graph, context, world, c)
+    end
     platform = platform or terrain.platform_at(s.graph, c.x, c.y, 20)
     local target, stand_x, other_platforms
-    local stands = terrain.portal_stands(s.graph, leg.x, leg.y)
     local goal_x = s.graph.shortcuts and #s.graph.shortcuts > 0 and {} or nil
     for _, point in ipairs(stands) do
         if goal_x then goal_x[point.index] = point.x end

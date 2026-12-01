@@ -111,24 +111,31 @@ local function unique_projection(match)
     return not candidates or not candidates[2] or math.abs(candidates[1].distance - candidates[2].distance) >= 0.001
 end
 
-local function directional_source_platform(terrain, graph, ctx, world, character, edge)
-    local x, y = character.x, character.y
+function M.native_platform(graph, ctx, world, character)
     local scene = ctx.scene
     -- Foothold IDs are map-local. Only trust the ownership table built from
-    -- the current scene's navigation snapshot, not a previous graph or copy.
-    if edge.kind ~= "rope_grab" and graph.foothold_platform and graph.navigation and scene and scene.terrain
+    -- this scene's navigation snapshot and the same-tick grounded observation.
+    if graph.foothold_platform and graph.navigation and scene and scene.terrain
         and scene.terrain.navigation == graph.navigation and world.map_id ~= nil and scene.map_id == world.map_id
         and world.scene_generation ~= nil and scene.scene_generation == world.scene_generation then
         local actor = ctx.game.character
         local physics = actor and actor.physics
         local id = physics and physics.support_foothold_id
         if finite_number(id) and id > 0 and id % 1 == 0 and actor.on_ground == true and physics.on_ground == true
-            and actor.on_rope ~= true and character.on_rope ~= true and actor.x == x and actor.y == y
+            and actor.on_rope ~= true and character.on_rope ~= true and actor.x == character.x and actor.y == character.y
             and physics.update_id ~= nil and physics.update_id == actor.native_updates then
             local platform = graph.foothold_platform[id]
-            if platform and platform ~= edge.from then return platform end
-            if platform and finite_number(physics.x) then return platform, physics.x end
+            if platform then return platform, physics.x end
         end
+    end
+end
+
+local function directional_source_platform(terrain, graph, ctx, world, character, edge)
+    local x, y = character.x, character.y
+    if edge.kind ~= "rope_grab" then
+        local platform, native_x = M.native_platform(graph, ctx, world, character)
+        if platform and platform ~= edge.from then return platform end
+        if platform and finite_number(native_x) then return platform, native_x end
     end
     return terrain.platform_at(graph, x, y, 20)
 end

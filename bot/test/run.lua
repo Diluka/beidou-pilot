@@ -10,6 +10,7 @@ local expected = {
     },
     move = {
         await_vertical = 1,
+        native_platform = 4,
         new = 1,
         set_path = 2,
         step = 3,
