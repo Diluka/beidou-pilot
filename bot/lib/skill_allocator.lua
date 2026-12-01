@@ -124,7 +124,7 @@ local function facts_key(world, template)
     return table.concat(parts, "|")
 end
 
-function M.step(ctx, world)
+function M.step(ctx, world, observe_only)
     ctx.state.skill_allocator = ctx.state.skill_allocator or {}
     local memory = ctx.state.skill_allocator
     local character = world.character
@@ -176,6 +176,7 @@ function M.step(ctx, world)
         end
     end
 
+    if observe_only then return disposition("idle", "admission_unavailable") end
     if world.ready ~= true then return disposition("idle", "world_unavailable") end
     if not character or type(character.job) ~= "number" or type(character.level) ~= "number" then
         return disposition("idle", "character_unavailable")

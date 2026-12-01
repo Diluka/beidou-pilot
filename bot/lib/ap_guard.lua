@@ -27,7 +27,7 @@ local function allocation_observed(pending, character)
     return gain >= pending.ap and true or nil
 end
 
-function M.step(ctx, world)
+function M.step(ctx, world, observe_only)
     local state = ctx.state
     state.ap_guard = state.ap_guard or {}
     local memory = state.ap_guard
@@ -71,6 +71,7 @@ function M.step(ctx, world)
         end
     end
 
+    if observe_only then return idle("admission_unavailable") end
     if world.ready ~= true then return idle("world_unavailable") end
     if not character then return idle("character_unavailable") end
     local ap = character.ap

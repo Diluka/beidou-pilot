@@ -15,6 +15,7 @@ local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
+local growth_admission = require("lib.growth_admission")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply = require("lib.supply")
@@ -202,6 +203,8 @@ local function main(context)
         publish({character = {}})
         return
     end
+
+    if growth_admission.step(context, world) then return publish(world) end
 
     local function abort_sweep(preserve_action)
         if memory.mover and memory.mover.loot and memory.mover.loot.sweep then

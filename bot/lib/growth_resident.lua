@@ -1,0 +1,100 @@
+-- The coordinator must supply a fresh, worker-specific admission decision.
+-- Absence is not permission. This runner never clears another session's input.
+local scheduler = require("lib.scheduler")
+local character_state = require("lib.state")
+local memory_store = require("lib.memory")
+local world_module = require("lib.world")
+local modules = {
+    equipment = require("lib.equipment"),
+    ap = require("lib.ap_guard"),
+    sp = require("lib.skill_allocator"),
+}
+local M = {}
+
+function M.step(ctx, world, worker, admission)
+    local state = ctx.state
+    state.growth_scheduler = state.growth_scheduler or scheduler.new()
+    local memory = worker == "equipment" and state.equipment_runtime
+        or worker == "ap" and state.ap_guard or worker == "sp" and state.skill_allocator
+    -- Pending/unknown states must be observed even after admission is withdrawn;
+    -- the original state machines never dispatch while resolving those states.
+    local resolving = memory and (memory.pending or memory.unknown)
+    if not resolving then
+        if admission == nil then return "waiting", "admission_unavailable" end
+        if admission ~= worker then return "waiting", "admission_denied" end
+        local character = world.character
+        if world.ready ~= true or not character or character.hp == nil or character.hp <= 0
+            or character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
+            or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then
+            return "waiting", "observation_unavailable"
+        end
+        local status = ctx.game.player.status()
+        if not status or not status.slots or not status.slots.item or type(status.held) ~= "table" then
+            return "waiting", "item_slot_unknown"
+        end
+        if status.slots.item.input_action ~= nil or status.slots.item.protection_releasing then
+            return "waiting", "item_slot_busy"
+        end
+        for _, key in ipairs(status.held) do
+            if key == "use_item" then return "waiting", "item_slot_busy" end
+        end
+    end
+    local result, ran = scheduler.run(state.growth_scheduler, worker, world.now or 0, 1, 0.2, function()
+        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving ~= nil or admission ~= worker)
+    end)
+    return result.status, result.reason, result.block_dynamic == true, ran
+end
+
+local active_primary = {idle = true, hunt = true, follow = true, navigate = true}
+
+local function admission(ctx, world, worker)
+    local fact = ctx.shared.read("bot.growth_admission")
+    local primary = ctx.shared.read("bot.primary_goal")
+    if not fact or not primary then return nil, "admission_unavailable" end
+    local goal, grant = primary.value, fact.value
+    if type(goal) ~= "table" or type(grant) ~= "table" or primary.session_id ~= "resident-primary-goal"
+        or goal.status ~= "ready" or not active_primary[goal.kind] or goal.executor_session_id ~= fact.session_id
+        or not world.character or world.character.id ~= goal.character_id
+        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id
+        or grant.scene_generation ~= ctx.tick.scene_generation or grant.generation ~= goal.generation
+        or type(grant.window) ~= "string" then
+        return nil, "admission_denied"
+    end
+    local controller = ctx.tick.session_status(fact.session_id)
+    if not controller or controller.status ~= "running" or controller.control_released ~= true then
+        return nil, "controller_release_pending"
+    end
+    return grant.window
+end
+
+local config_keys = {equipment = "resident_equipment_enabled", ap = "resident_ap_enabled", sp = "resident_sp_enabled"}
+
+function M.main(ctx, worker)
+    local state = ctx.state
+    if not state.bot then
+        local root = state.bot_root or "/work/bot"
+        character_state.bot_root = root
+        state.bot = character_state.new()
+        if worker == "equipment" then state.store_path = root .. "/memory.lua" end
+    end
+    local world = world_module.observe(ctx)
+    local window, reason = admission(ctx, world, worker)
+    if state.bot.config[config_keys[worker]] == 0 then window, reason = nil, "disabled" end
+    if worker == "equipment" then
+        local equipment = state.equipment_runtime
+        if not window and equipment and equipment.mover then
+            ctx.game.player.stop("owned")
+            modules.equipment.interrupt(ctx)
+        end
+        if window and not state.store then state.store = memory_store.load(state.store_path, world.now) end
+    end
+    local result, detail, blocking, ran = M.step(ctx, world, worker,
+        window and window ~= state.finished_growth_window and worker or nil)
+    if window and ran and not blocking then state.finished_growth_window = window end
+    if detail == "admission_unavailable" then detail = reason or detail end
+    local report = {worker = worker, status = result, reason = detail, window = window, blocking = blocking == true}
+    ctx.shared.publish("bot.growth." .. worker, report, 1500, "role")
+    return report
+end
+
+return M
