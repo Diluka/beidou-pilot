@@ -20,6 +20,8 @@
 !bot/lib/**/*.lua
 !tools/
 !tools/bot_supply.py
+!tools/shop_index.py
+!tools/shop_selection.py
 !LICENSE
 !NOTICE
 !shared/img/

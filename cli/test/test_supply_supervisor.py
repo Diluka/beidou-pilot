@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 import tempfile
 import time
@@ -35,6 +36,10 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn("tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py", dockerfile)
         self.assertIn("!tools/", dockerignore)
         self.assertIn("!tools/bot_supply.py", dockerignore)
+        for name in ("shop_index.py", "shop_selection.py"):
+            self.assertIn(f"!tools/{name}", dockerignore)
+            self.assertIn(f"tools/{name}", dockerfile)
+        self.assertNotIn("!private/", dockerignore)
         self.assertIn("BEIDOU_SUPPLY_ROOT=/work/bot/supply", dockerfile)
         self.assertIn('BEIDOU_SUPPLY_ROOT="$BEIDOU_SUPPLY_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
@@ -44,8 +49,12 @@ class SupplySupervisorContract(unittest.TestCase):
         repo = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as temporary:
             client_root = Path(temporary)
-            with patch.dict(os.environ, {"BOT_SUPPLY_CLIENT_ROOT": str(client_root)}):
-                module = runpy.run_path(str(repo / "tools/bot_supply.py"))
+            script_dir = repo / "tools"
+            with (
+                patch.dict(os.environ, {"BOT_SUPPLY_CLIENT_ROOT": str(client_root)}),
+                patch.object(sys, "path", [str(script_dir), *sys.path]),
+            ):
+                module = runpy.run_path(str(script_dir / "bot_supply.py"))
             with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="{}", stderr="")) as run:
                 module["workbench"]("container", "inspect", "character")
             self.assertEqual(module["bot_directory"]("container"), client_root / "bot")
