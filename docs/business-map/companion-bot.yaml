@@ -128,7 +128,7 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
-      - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的浮点脚点复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
+      - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
   - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
