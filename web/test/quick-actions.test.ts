@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseActionRequest, parseRole } from "../lib/contracts.ts";
-import { filterQuests, parseQuestChoices, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
+import { filterQuests, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
 import { actionSteps } from "../lib/workbenches.ts";
 
 const identity = { instanceId: "20-abc-42", characterId: 22 };
@@ -40,7 +40,35 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   assert.throws(() => parseActionRequest({ action: "move", kind: "player", target: "夏", ...identity }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop", ...identity }), /有效/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0", ...identity }), /任务 ID/);
+  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   ", ...identity }), /任务名称或 ID/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123, ...identity }), /未知字段/);
+});
+
+test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱仍需就绪", () => {
+  const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
+    submitting: false, jobActive: false, moveAccepted: false };
+  const available = quickActionAvailability(state);
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, idle: false, supply: true, revive: false, quest: true });
+  const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
+  assert.equal(beforeEntry.supply, false);
+  assert.equal(beforeEntry.quest, false);
+  assert.equal(beforeEntry.move, false);
+  const ready = quickActionAvailability({ ...state, botReady: true });
+  assert.equal(ready.botCommands, true);
+  assert.equal(ready.move, true);
+  assert.equal(ready.idle, true);
+  assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp: 0 } }).revive, true);
+});
+
+test("从提交到作业结束都保持互斥，只有待命可打断已受理的移动", () => {
+  const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
+    submitting: false, jobActive: false, moveAccepted: false };
+  const allBusy = { busy: true, botCommands: false, move: false, idle: false, supply: false, revive: false, quest: false };
+  assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), allBusy);
+  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
+  const moving = { ...state, jobActive: true, moveAccepted: true };
+  assert.deepEqual(quickActionAvailability(moving), { ...allBusy, idle: true });
+  assert.deepEqual(quickActionAvailability({ ...moving, submitting: true }), allBusy);
 });
 
 test("死亡须由当前入图角色及有效读数确认", () => {

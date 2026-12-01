@@ -44,13 +44,13 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 `skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
-可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排的 `--apply` 后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
+可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 
 机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。公共 Bot 随镜像更新，已有客户端必须重建到目标提交才能切换；不再重装或覆盖工作台副本。手动运行自行维护的旧 Lua 时，须确保停跳、停药和停止拾取已迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
-常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。`lib.metrics` 已合入但主流程未接线，安装后不会自动产生指标。
+常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。被动观测见[刷怪指标](#刷怪指标采集合同)和[动态热力图](#动态狩猎热力图)。
 
 ## 明确任务狩猎
 
@@ -100,7 +100,7 @@ arrow_low=2000
 ```
 
 只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。自动路线补给工具会按当前最大 HP/MP 和武器选择实际物品，把 HP、MP 和弹药各四组作为核心补足目标，并在应用补货方案时同步 `config.conf` 的 `hp_item/mp_item/ammo_item_id` 与本文件的监控 ID；每类一组作为安全低水位。所选补给商店同时出售通用回城卷轴 `2030000` 时，核心补给成交后还会用剩余预算、数量与消费栏空间尽量补到 10 个；不会为此另行绕路，回城卷不足也不阻止安全恢复。该通用储备与后文按精确源图、目标城镇白名单使用的定向回城卷是两套规则。普通药品在北斗当前规则下省略 `slotMax` 时按 100 一组，箭矢使用资源中的显式堆叠上限。弓箭手未装备弓/弩、飞镖或子弹等当前不支持情况会在移动或购买前停止。狩猎或显式补给指令确认低于阈值时发布 `supply/low`，停止原动作、继续 sustain，并按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。库存不可读或配置无效不视为低水位，不启动撤退路线。回城卷白名单还必须证明相对普通门户路线至少节省1次跨图。当前精确记录 `源图100030000 + 射手村回城卷2030004 → safe_map 100000000` 的源图没有直达目标门户，普通门户路线至少需要2次跨图，因此会在停手、接地、动作空闲、未攻击且消费栏数量完整可知时优先提交一次 `player.return_scroll`；请求后以新场景和目标地图确认，库存差只作支持证据，不自动重试。未匹配、尚未派发的前置拒绝或库存无卷轴时保留普通门户路线；已派发、待派发超时、目标错误或结果未知则原地停手，不盲目切换路线。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。保存路线允许从唯一匹配的中间地图接续；每段只走场景中唯一同名、坐标和目标地图均匹配的无脚本普通门。路线无效、当前地图不在路线、门不匹配或旅行失败时发布 `supply/retreat` 失败事件，不恢复原来的狩猎或跟随。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易。预算、总数量或背包不足时核心缺口按同一比例减量购买，已确认部分交易保留；只有所有核心类别至少达到一组才通过原有 plan/route 重新启动狩猎，否则留在安全地图。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
-低水位停手和撤退由 Bot 执行，自动购买和回图由显式启动的 `tools/bot_supply.py supervise ... --apply` 接管。也可以通过游戏内 `#补给` 或 Web 提交一次补给请求；GUI 容器的请求编排器不会在未收到请求时自行购买。具体配置、交易限制和交接条件见 [补给工具说明](../tools/BOT_SUPPLY.md)。不要与活动脚本并行操作商店，也不要同时为同一角色启动两种补给编排。
+低水位停手和撤退由 Bot 执行，自动购买和回图由 `tools/bot_supply.py supervise`（默认执行，`--dry-run` 预览）或容器内固定槽编排器接管。补给工具只需要 `plan.conf` 的 `hunt_map`/`safe_map` 与 `supply.conf` 低水位；角色 `supply_host.json` 是可选的预算/清包/装备覆盖，缺失不影响自动补给，旧 `safe_towns` 字段不再读取。也可以通过游戏内 `#补给` 或 Web 提交一次补给请求；GUI 容器的请求编排器不会在未收到请求时自行购买。具体配置、交易限制和交接条件见 [补给工具说明](../tools/BOT_SUPPLY.md)。不要与活动脚本并行操作商店，也不要同时为同一角色启动两种补给编排。
 
 `plan.conf` 只要配置了 `hunt_map` 或 `safe_map`，idle 地图绑定层就会检查 `supply.conf`。在 `safe_map` 或尚不能证明危险的非狩猎地图发现低水位时，主循环继续运行 sustain、保持放键并限频发布 `supply/low` 与 `travel/wait reason=supply_low`，补给恢复后下一次 tick 自然重试回图。在 `hunt_map`，或已配置 `safe_map` 但当前不在该安全图时，复活后的 recover→idle 也执行同一门禁：确认低水位后先发布上述审计事件，再把控制交给既有 `supply_retreat`，不会直接进入 idle 避险或结束脚本留在危险图；到达安全图后仍按既有 supervisor 补货 handoff 结束会话。库存不可用或配置非法只发布 `supply/error` 并阻止出发，不伪造成低水位或自动撤退；不配置 `supply.conf` 时不增加限制。
 
@@ -184,6 +184,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
+| `map_heat_enabled` | `1` |
 | `resident_equipment_enabled` | `1` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
@@ -240,7 +241,7 @@ tools/botctl logs dev/NAME --lines 200 | jq -c 'select(.type == "observation/mob
 
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
-拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。补货可选启用[策略清包](../tools/BOT_SUPPLY.md#策略清包)：任意普通 NPC 商店可卖出获准物品，维护时优先选可补齐需求的杂货店。只按角色授权清单处理普通杂物、非补给消耗和被当前同槽实例明确支配的装备；更好、等价、未来可用、任务、收藏和未知物品保留。策略清包不扩大 resident 的单件证明数量。可先用 `python3 tools/bot_supply.py junk dev/NAME --cleanup-item 1302000` 预览。
+拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。补货可选启用[策略清包](../tools/BOT_SUPPLY.md#策略清包)：任意普通 NPC 商店可卖出按源码保护规则筛选出的物品，维护时优先选可补齐需求的杂货店。普通杂物和非补给消耗按保护规则自动筛选，被当前同槽实例明确支配的装备才可出售；更好、等价、未来可用、任务、收藏和未知物品保留。策略清包不扩大 resident 的单件证明数量，也不再要求逐物品授权或显式确认清单。可先用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 预览。
 
 补给达到安全低水位后，宿主可在同一维护周期依据原生世界地图自动规划路线，访问源码真机注册且配置取其子集的装备商店：Lua 只保守接近精确 NPC，宿主立即重新读取 object/template，普通商店开关与买卖均走串行的游戏线程原版语义函数，不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。只有当前槽已占用、实际报价与资料完整、当前可穿、同槽同类别、剩余升级槽/期限/武器速度不退步、全部比较属性不降且至少一项更优、背包无等价或更优实例、候选唯一、容量与金币保留均满足时才买一件。Python 先落盘 purchase fence 并确认新增的实际 object/fingerprint；它不强制换装，resident 必须把该实例装入计划负槽，宿主再以 item、槽位、fingerprint、同一现场对象指针和源正槽消失确认不是同内容副本后，才允许恢复 hunt。`pending`、`unknown` 或尚未 resident 确认的 `done` 阻断后续自动购买。完整配置见[补给与清包](../tools/BOT_SUPPLY.md)。
 
@@ -385,6 +386,32 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 调用方在 `observe` 之后、下一采样之前可用 `metrics.visit(samples, {arrival_reason=..., exit_reason=..., collection_policy=..., policy_seed=...})` 显式登记新的一次平台访问；默认会截断此前目标和采样基线；主流程在新平台观察后传入 `preserve_observation=true`，只附加访问元数据并保留新平台基线；上次访问的 `exit_reason` 写入关闭窗口，新的进入原因、规则 ID、种子、`visit_start` 写入新窗口。`entries` 为已知访问中该怪种的首次记录次数，缺少访问事件为 null；它不等于全图访问次数。漏采或切图按不完整窗口截断；未知离开原因不可当正常巡逻。建议使用中性、可复现轮转或随机采样并覆盖可达平台，不要依据当前效率选择，采样不足不能用于推断平台优劣；本模块不实现调度或声称采样公平。`kill_time_sum` 允许目标跨窗口，完整时长归入结束窗口，跨缺口或场景变更不计。
 
 每约 20 秒将已关闭窗口写入 `/work/bot/metrics.json`，先写临时文件再 rename；Windows 覆盖回退有短暂无文件窗口。单文件上限 256 KiB，最多保留当前及 `metrics.1.json` 两代，继续滚动会丢弃最旧一代并发布 `metrics/rotate`；宿主必须定期复制以保存更长历史。采集异常应由接线方旁路处理，不得阻塞机器人动作。宿主可选使用 `python3 tools/farm_stats.py dev/NAME --json` 或给出文件路径做离线汇总；工具不操作游戏，不做目标策略，未确认完整的窗口不进入速率计算。长时研究须定期自行复制数据。
+
+## 动态狩猎热力图
+
+客户端入图后默认运行独立的 `resident-map-heat` 只读会话；无须启动 Bot，动作脚本切换、停止或接管输入不停止它。每角色只有该会话写 `/work/bot/maps/<map_id>.json`。可在角色配置设 `map_heat_enabled=0`，下次登录不采集。用 `workbenches/workbench dev/NAME script status` 查看 `observers`：运行中等待有效奖励时为 `return_reason=awaiting_three_kills`，有效采样为 `return_value=collecting`。
+
+进入新场景先等待，不写该图。在北斗 v1.12 中，采集器只计收到正怪物经验且伴随本人伤害贡献的奖励；**过去 30 秒内至少三份单怪击杀奖励**才打开采样，怪物模板不限。掉血、离开视野、路过及任务/GM 直接发的经验都不计，纯蹭队友经验的提示也不计。奖励包不含怪物对象号或最后一击者；共同击杀中符合本人贡献的奖励可以计入，无法确认的低贡献奖励不计。门槛不足时暂停，换图后重新等三次。达到门槛前的时间和经验不写入记录。
+
+- **站位**使用角色实际接地的平台。仅连续两拍同图、同场景、同站位、同打法，间隔不超过 2 秒且无 tick 超限时，才累计 `dwell_s`。`visits` 每个确认访问在该条件档计一次；短跳或失败观察会断开采样基线，不会靠写盘补计时间或新增访问。
+- **经验**使用符合上述条件的怪物奖励，不使用角色总经验差。相邻两拍的奖励累计可读、等级未变且计数未重置时，才将同一间隔加入 `exp_s` 和 `exp_delta_observed`；否则计入 `unknown_exp_samples`，不按零处理。`exp_coverage = exp_s / dwell_s`，`exp_per_minute = exp_delta_observed × 60 / exp_s`，有效经验时长达到 60 秒才返回估计率。有效零经验与未知不同。
+- **交战观察**位于 `targets[目标平台号]`。角色站 A、选中位于 B 的目标时记录 A→B 的样本和怪种，目标只出现一拍也可以计入。只有前后两拍仍选择同一对象、目标平台也未变化，才累计 `hp_drop_percent`（下降百分点之和）和 `hp_drop_samples`。目标位置是交战时的怪物位置；下降不等于命中或击杀，缺样不补算。目标平台没有经验字段，即使只有一个目标也不把角色的经验增量分配给它。
+
+Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配置，`graph` 是按同一场景的导航数据构建的 `lib.terrain` 图。
+
+```lua
+local map_heat = require('lib.map_heat')
+local key = map_heat.context(context, config, graph)
+-- 可选：仅在动作脚本拥有确定的狩猎打法时发布注记。
+if key and context.game.heat_sample then context.game.heat_sample(key, selected_object_id) end
+local platforms = assert(map_heat.read('/work/bot/maps', map_id, key))
+local observed = platforms[('%d'):format(platform_index)]
+local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足为 nil
+```
+
+常驻观察器不猜测打法。Bot 在普通狩猎时提供短时有效的打法与目标平台注记；没有注记（例如手动或独立任务狩猎）则进入独立的 `unclassified` 条件档，读取时同样传入 `{attack_mode='unclassified'}` 作为 `config`。条件键隔离角色、十级等级档、具体职业、已观察到的武器模板和主攻技能等级、攻击配置、平台几何及采集版本；旧版角色总经验数据不会混入新版怪物奖励档。条件不足时不采样；读不到匹配条件时返回空表，不回退到其他角色或打法。`last_sample_day` 是最近样本的 UTC 日序号（Unix 秒除以 86400 向下取整）；样本来自当前采集策略，在比较前仍应考虑覆盖、位置暴露和采样偏差。
+
+文件 `schema=1`，形状为 `contexts[条件键].platforms[站位平台号].days[UTC 日序号]`，桶内为经验和 `targets` 聚合。约每 10 秒发布快照，离开访问也尝试结算，外部取消或退出无最后一拍时可丢失未落盘区段。仅保留当前 UTC 日与前 13 日，读端也过滤过期；一次重访不会复活旧样本。每图最多 3 个条件档，每个站位→目标日桶最多保留 8 个怪种，单文件不超过 256 KiB。写入失败限频发布 `map_heat/error`；格式损坏报告后从空快照继续。快照先完整写临时文件再替换，Windows 回退替换期间可能短暂读不到文件，但不会读到半份 JSON。遇 `recovery_required` 先保留并核对对应 `.bak`，再恢复有效快照。
 
 ## 运行时预算
 

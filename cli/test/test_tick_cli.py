@@ -73,6 +73,34 @@ class TickCliContract(unittest.TestCase):
             code = main(["--json", "--root", str(self.files.root), *arguments])
         return code, json.loads(output.getvalue())
 
+    def test_autostart_distinguishes_verified_supply_handoff_from_script_exit(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import start_default_bot
+
+        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        for reason, released in ((None, True), ("supply_handoff", False), ("supply_handoff", True)):
+            with (
+                self.subTest(reason=reason, released=released),
+                patch(
+                    "beidou_pilot.cli.launch_script",
+                    return_value={
+                        "status": "completed",
+                        "script": {
+                            "return_reason": reason,
+                            "control_released": released,
+                        },
+                    },
+                ),
+            ):
+                (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
+                if reason == "supply_handoff" and released:
+                    result = start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
+                    self.assertEqual(result["handoff"], "supply")
+                else:
+                    with self.assertRaises(ClientError) as raised:
+                        start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
+                    self.assertEqual(raised.exception.code, "bot_autostart_not_running")
+
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):
             with (

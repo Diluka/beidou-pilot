@@ -126,14 +126,19 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
     else
         context.game.player.stop()
     end
-    s.graph, s.mover, s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil, nil, nil
+    local preserve_terminal_landing = preserve_portal_confirmation and s.edge_recovery and s.edge_recovery.terminal
+    if not preserve_terminal_landing then s.graph, s.mover = nil, nil end
+    s.path, s.platform_wait, s.blocked, s.portal_settling, s.reciprocal_settling = nil, nil, nil, nil, nil
     if not preserve_portal_confirmation then
+        s.portal_origin,s.reciprocal_entry=nil,nil
         s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
     end
     -- The one-shot marker survives suspension so the same request cannot
     -- submit another Down after its active handoff is discarded.
-    s.edge_retries, s.edge_retry_wait, s.edge_recovery, s.rope_start = nil, nil, nil, nil
+    s.rope_start = nil
+    -- Suspending a terminal landing check must not reopen the exhausted action.
+    if not preserve_terminal_landing then s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil end
 end
 
 function M.stop(s, context)
@@ -210,17 +215,37 @@ function M.step(s, context, world)
         local paused = math.max(0, now - s.suspended_at)
         if s.started then s.started = s.started + paused end
         if s.portal_wait then s.portal_wait = s.portal_wait + paused end
+        if s.reciprocal_entry then s.reciprocal_settling=now end
+        if s.edge_recovery and s.edge_recovery.terminal then
+            s.edge_recovery.started = s.edge_recovery.started + paused
+            -- Observations across a suspension are not a continuous grounded sample.
+            s.edge_recovery.platform, s.edge_recovery.stable_since = nil, nil
+        end
         s.suspended_at = nil
     end
     s.started = s.started or now
     local next_index = leg.next_index or s.index + 1
     local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
+    if s.reciprocal_entry and (s.reciprocal_entry.map~=world.map_id
+        or s.reciprocal_entry.generation~=world.scene_generation
+        or expected~=s.reciprocal_entry.source_map) then
+        s.reciprocal_entry,s.reciprocal_settling=nil,nil
+    end
     if world.map_id ~= leg.map then
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
         if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
+            if s.portal_origin and s.portal_origin.target_map == world.map_id
+                and type(s.portal_origin.generation)=="number" and type(world.scene_generation)=="number"
+                and s.portal_origin.generation ~= world.scene_generation then
+                s.reciprocal_entry = {source_map=s.portal_origin.map,source_name=s.portal_origin.name,
+                    target_name=s.portal_origin.target_name,map=world.map_id,generation=world.scene_generation}
+            else
+                s.reciprocal_entry=nil
+            end
+            s.portal_origin,s.reciprocal_settling=nil,nil
             s.index, s.retries, s.started = next_index, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
@@ -310,11 +335,13 @@ function M.step(s, context, world)
         return fail("rope_start_scene_changed")
     end
     if s.generation and s.generation ~= world.scene_generation then
+        if s.edge_recovery and s.edge_recovery.terminal then return fail("runup_landing_identity_changed") end
         if s.rope_portal_armed then return fail("rope_portal_result_unconfirmed") end
         s.edge_retries, s.edge_retry_wait, s.edge_recovery = nil, nil, nil
         s.graph, s.mover, s.path, s.blocked, s.portal_settling = nil, nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
+        s.portal_origin,s.reciprocal_entry,s.reciprocal_settling=nil,nil,nil
         leg = original
     end
     if not s.graph then
@@ -456,6 +483,22 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
+            if jump_edge and edge.kind == "horizontal_jump" and reason == "runup_unavailable"
+                and failure and failure.detail == "runup_airborne" and failure.phase == "directional_runup"
+                and c.on_ground == false and failure.launch_source == nil and failure.jump_submitted ~= true
+                and type(edge.from)=="number" and type(edge.to)=="number"
+                and s.graph.platforms and s.graph.platforms[edge.from] and s.graph.platforms[edge.to]
+                and (s.edge_retries or 0) >= 4 and not s.retreat and not s.rope_portal
+                and not s.rope_portal_armed and type(world.scene_generation) == "number"
+                and s.generation == world.scene_generation then
+                p.stop(); p.jump(false)
+                s.path, s.edge_retry_wait = nil, now
+                s.edge_recovery = {terminal=true, require_unique=true, expected=edge.to, from=edge.from,
+                    kind=edge.kind, generation=world.scene_generation, started=now,
+                    x=c.x, y=c.y, stable_since=now}
+                context.game.log("travel waiting for a unique grounded landing after exhausted interrupted runup")
+                return "running", nil, {kind="edge/landing_wait", index=s.index, reason=reason}
+            end
             if interrupted_jump and (s.edge_retries or 0) >= 4 then
                 reason = "jump_recovery_exhausted"
             end
@@ -499,6 +542,28 @@ function M.step(s, context, world)
                 phase=phase,actual_platform=actual,expected_platform=recovery.expected,
                 on_ground=c.on_ground,on_rope=recovery.on_rope or false,rope=rope,
                 x=c.x,y=c.y,velocity_x=velocity.x,velocity_y=velocity.y})
+        end
+        if recovery.terminal then
+            p.stop(); p.jump(false)
+            if recovery.generation ~= world.scene_generation or world.map_id ~= s.legs[s.index].map then
+                return fail("runup_landing_identity_changed")
+            end
+            if now-recovery.started>=1 then
+                report("terminal_landing_unconfirmed",recovery.rope_index)
+                return fail("runup_landing_unconfirmed")
+            end
+            if landed then
+                if recovery.platform ~= landed or math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
+                    recovery.platform,recovery.x,recovery.y,recovery.stable_since=landed,c.x,c.y,now
+                elseif now-recovery.stable_since>=0.3 then
+                    report("terminal_grounded",recovery.rope_index)
+                    return fail(landed == recovery.from and "runup_interrupted_landed_source"
+                        or "runup_recovery_exhausted")
+                end
+            else
+                recovery.platform,recovery.stable_since=nil,nil
+            end
+            return "running"
         end
         if landed then
             p.stop(); p.jump(false); report("grounded",recovery.rope_index)
@@ -741,7 +806,7 @@ function M.step(s, context, world)
     end
     if not platform or c.on_ground ~= true then
         p.stop()
-        s.portal_settling = nil
+        s.portal_settling,s.reciprocal_settling = nil,nil
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
             s.platform_wait = nil
@@ -756,19 +821,23 @@ function M.step(s, context, world)
     -- the same activation window instead of immediately reversing direction.
     if platform == target and in_portal_range(c.x, c.y, leg)
         and math.abs(dx) <= (s.portal_settling and 16 or 6) then
-        local matched = false
+        local matched
         for _, portal in ipairs(context.scene.terrain.portals or {}) do
             if portal.type ~= 0 and portal.x and portal.y and in_portal_range(c.x, c.y, portal) then
                 if matched or portal.name ~= leg.portal or portal.x ~= leg.x or portal.y ~= leg.y then
+                    s.reciprocal_settling=nil
                     return try_other_exit("portal_activation_ambiguous")
                 end
-                matched = true
+                matched = portal
             end
         end
         p.stop()
         local actor = context.game.character
         local velocity = actor.physics and actor.physics.velocity or actor.velocity
         local vx = velocity and velocity.x
+        if s.reciprocal_settling and (type(vx)~="number" or math.abs(vx)>=1) then
+            s.reciprocal_settling=nil
+        end
         if (vx == nil or math.abs(vx) >= 1) and not s.portal_settling then
             s.portal_settling = now
             return "running"
@@ -776,11 +845,41 @@ function M.step(s, context, world)
         if s.portal_settling and (now - s.portal_settling < 0.15 or vx and math.abs(vx) >= 1) then
             return "running"
         end
+        local entry=s.reciprocal_entry
+        local reciprocal=entry and not s.retreat and not s.alternate and not s.rope_portal
+            and not s.rope_portal_armed and entry.map==world.map_id and expected==entry.source_map
+            and type(entry.generation)=="number" and type(world.scene_generation)=="number"
+            and entry.generation==world.scene_generation and matched and matched.type==2
+            and matched.malformed==nil and (matched.script==nil or matched.script=="") and matched.name==entry.target_name
+            and matched.target_map_id==entry.source_map and matched.target_name==entry.source_name
+        if reciprocal then
+            if c.on_ground~=true or type(vx)~="number" or math.abs(vx)>=1 then
+                s.reciprocal_settling=nil
+                return "running"
+            end
+            if not s.reciprocal_settling then s.reciprocal_settling=now;return "running" end
+            if now-s.reciprocal_settling<0.9 then return "running" end
+            io_module.event(context,"travel/reciprocal_portal_settled",{source_map=entry.source_map,
+                source_name=entry.source_name,target_name=entry.target_name,map=world.map_id,
+                generation=world.scene_generation,delay=now-s.reciprocal_settling,portal=matched.name})
+            s.reciprocal_entry,s.reciprocal_settling=nil,nil
+        elseif s.reciprocal_settling then
+            s.reciprocal_settling=nil
+        end
         if not p.move("up") then return fail("portal_input_failed") end
+        if matched and matched.malformed==nil and matched.type==2 and (matched.script==nil or matched.script=="")
+            and matched.target_map_id==expected and type(matched.target_name)=="string"
+            and matched.target_name~="" and expected~=world.map_id and not s.retreat
+            and not s.alternate and not s.rope_portal and not s.rope_portal_armed then
+            s.portal_origin={map=world.map_id,generation=world.scene_generation,name=matched.name,
+                target_map=matched.target_map_id,target_name=matched.target_name}
+        else
+            s.portal_origin=nil
+        end
         s.portal_wait, s.portal_settling = now, nil
         return "running"
     end
-    s.portal_settling = nil
+    s.portal_settling,s.reciprocal_settling = nil,nil
     if platform == target then
         if math.abs(dx) < 0.5 then return try_other_exit("portal_outside_range") end
         s.path = nil
@@ -800,6 +899,29 @@ function M.step(s, context, world)
         local single_target = not other_platforms and target or nil
         local edges, reason, selected = terrain.plan(s.graph, platform, single_target, options)
         if other_platforms and selected then target = selected end
+        if world.map_id == 106010100 and not s.retreat and not s.rope_portal and not s.rope_portal_armed
+            and leg.portal == "dun00" and leg.x == 3109 and leg.y == 128 and expected == 105040000 and edges then
+            for _, candidate in ipairs(edges) do
+                local launch = candidate.directional_launch
+                local source, landing = launch and launch.source, launch and launch.target
+                if launch and source and landing and candidate.kind == "horizontal_jump" and candidate.provenance == "derived_horizontal"
+                    and source.platform == candidate.from and landing.platform == candidate.to
+                    and candidate.from ~= candidate.to and candidate.x == 1696
+                    and candidate.destination == 1724 and candidate.rise == 0
+                    and launch.mode == "horizontal_jump" and launch.sign == 1
+                    and source.left == 1536 and source.right == 1704
+                    and source.y == -475 and landing.left == 1716 and landing.right == 1884 and landing.y == -475
+                    and launch.start_x == 1596 and launch.launch_x == 1696
+                    and launch.model_speed == 125 and launch.min_speed == 100
+                    and launch.runup_distance == 100 and launch.window_before == 8
+                    and launch.window_after == 4 then
+                    launch.start_x, launch.runup_distance = 1654, 42
+                    io_module.event(context, "travel/trap_runup_adjusted", {map_id=world.map_id,
+                        generation=world.scene_generation,from=candidate.from,to=candidate.to,old_start_x=1596,new_start_x=1654,
+                        launch_x=1696,runup_distance=42,trap_left=1614,trap_right=1620})
+                end
+            end
+        end
         if rejections.count then
             io_module.event(context, "drop_rejected_unproven", {map_id = world.map_id,
                 from = platform, to = target, count = rejections.count, first = rejections.first})

@@ -635,6 +635,70 @@ world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
 travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
+-- An exhausted, unsubmitted horizontal runup waits for a unique stable landing;
+-- the real 106010100 incident landed at x=1687 on source, not target [1716,1884].
+do
+    local prior_plan,prior_at,prior_step=terrain.plan,terrain.platform_at,move.step
+    local run_plans,run_steps=0,0
+    terrain.platform_at=function(_,x,_,_,details)
+        local index=x>=1716 and 12 or 13
+        local match={index=index,ambiguous=false,candidates={{index=index,distance=0}}}
+        return details and index or index,details and match or nil
+    end
+    terrain.plan=function() run_plans=run_plans+1;return {{kind="horizontal_jump",from=13,to=12}} end
+    move.step=function(mover)
+        run_steps=run_steps+1
+        mover.last_failure={kind="horizontal_jump",from=13,to=12,phase="directional_runup",
+            detail="runup_airborne",launch_source=nil,jump_submitted=false}
+        return "failed","runup_unavailable"
+    end
+    local function exhaust_at(t)
+        local route=travel.new({{map=106010100,portal="dun00",x=3109,y=128}},105040000)
+        route.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
+        route.mover={edges={{kind="horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
+        route.path=route.mover.edges;route.generation=7;route.edge_retries=4
+        world={ready=true,map_id=106010100,scene_generation=7,character={x=1606,y=-482,on_ground=false}}
+        ctx.tick.time=t
+        assert(travel.step(route,ctx,world)=="running" and route.edge_recovery.terminal and held.x==nil,
+            "exhaustion should release and observe rather than fail on an airborne frame")
+        return route
+    end
+    local exhausted=exhaust_at(40)
+    world.character={x=1687,y=-475,on_ground=true};ctx.tick.time=40.1
+    assert(travel.step(exhausted,ctx,world)=="running" and run_plans==0)
+    ctx.tick.time=40.5;status,reason=travel.step(exhausted,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_plans==0
+        and run_steps==1 and held.x==nil and not held.jump,
+        "stable source landing must fail safely without resubmitting the jump")
+
+    local interrupted=exhaust_at(50)
+    ctx.tick.time=50.1
+    assert(travel.step(interrupted,ctx,world)=="running" and not interrupted.edge_recovery.stable_since)
+    travel.suspend(interrupted,ctx,true)
+    world.character={x=1687,y=-475,on_ground=true};ctx.tick.time=52.1
+    assert(travel.step(interrupted,ctx,world)=="running", "suspended airborne observations cannot establish stability")
+    ctx.tick.time=52.2;world.character.on_ground=false
+    assert(travel.step(interrupted,ctx,world)=="running")
+    ctx.tick.time=52.3;world.character.on_ground=true
+    assert(travel.step(interrupted,ctx,world)=="running")
+    ctx.tick.time=52.5
+    assert(travel.step(interrupted,ctx,world)=="running", "a later airborne update restarts ground stability")
+    ctx.tick.time=52.7;status,reason=travel.step(interrupted,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_steps==2 and run_plans==0)
+
+    local deadline=exhaust_at(60)
+    ctx.tick.time=61;world.character={x=1724,y=-475,on_ground=true}
+    status,reason=travel.step(deadline,ctx,world)
+    assert(status=="failed" and reason=="runup_landing_unconfirmed" and run_steps==3 and run_plans==0)
+
+    local wrong_scene=exhaust_at(70)
+    ctx.tick.time=70.2;world.scene_generation=8
+    status,reason=travel.step(wrong_scene,ctx,world)
+    assert(status=="failed" and reason=="runup_landing_identity_changed" and run_steps==4 and run_plans==0)
+    terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
+    world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
+    ctx.tick.time=4
+end
 -- A suspended airborne retry must stop after the bounded observation window.
 retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
 retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
@@ -1257,6 +1321,106 @@ do
     assert(#captured_events==before_events+1 and landed.kind=="travel/shortcut_confirmed"
         and landed.data.shortcut_id=="verified" and landed.data.generation==1 and landed.data.x==82,
         "only a completed shortcut edge publishes its observed same-map landing")
+end
+
+-- The trapped maze approach adjusts only the fully identified public travel edge.
+do
+    local prior_world,prior_map=world,ctx.scene.terrain
+    local prior_at,prior_stands,prior_plan=terrain.platform_at,terrain.portal_stands,terrain.plan
+    local prior_build,prior_set=terrain.build,move.set_path
+    local contract={mode="horizontal_jump",sign=1,start_x=1596,launch_x=1696,model_speed=125,
+        min_speed=100,runup_distance=100,window_before=8,window_after=4,
+        source={platform=13,left=1536,right=1704,y=-475},
+        target={platform=12,left=1716,right=1884,y=-475}}
+    local function exercise(map_id,mutate,expect,source_index,target_index)
+        source_index,target_index=source_index or 13,target_index or 12
+        local candidate={kind="horizontal_jump",provenance="derived_horizontal",from=source_index,to=target_index,
+            x=1696,destination=1724,rise=0,directional_launch={
+                mode=contract.mode,sign=contract.sign,start_x=contract.start_x,launch_x=contract.launch_x,
+                model_speed=contract.model_speed,min_speed=contract.min_speed,runup_distance=contract.runup_distance,
+                window_before=contract.window_before,window_after=contract.window_after,
+                source={platform=source_index,left=1536,right=1704,y=-475},
+                target={platform=target_index,left=1716,right=1884,y=-475}}}
+        mutate(candidate)
+        local original_min_speed=candidate.directional_launch.min_speed
+        local g={model={stand_height=20},platforms={[source_index]={left=1536,right=1704},[target_index]={left=1716,right=1884}}}
+        terrain.build=function() return g end
+        terrain.platform_at=function() return 13 end
+        terrain.portal_stands=function() return {{index=target_index,x=3109}} end
+        terrain.plan=function() return {candidate} end
+        move.set_path=function(mover,edges) mover.edges,mover.index=edges,1;return true end
+        world={ready=true,map_id=map_id,scene_generation=9,character={x=1696,y=-475,on_ground=true}}
+        ctx.scene.terrain.status="available";ctx.scene.terrain.navigation={};ctx.scene.terrain.portals={}
+        local state=travel.new({{map=map_id,portal="dun00",x=3109,y=128}},105040000)
+        local before=#captured_events
+        local status,_,event=travel.step(state,ctx,world)
+        assert(status=="running" and event and event.kind=="plan",tostring(status)..":"..tostring(event and event.reason))
+        local got=state.mover.edges[1].directional_launch
+        assert((got.start_x==1654)==expect and (got.runup_distance==42)==expect)
+        assert(got.launch_x==1696 and got.min_speed==original_min_speed and got.window_before==8 and got.window_after==4)
+        assert((#captured_events==before+1 and captured_events[#captured_events].kind=="travel/trap_runup_adjusted")==expect)
+    end
+    exercise(106010100,function() end,true)
+    exercise(106010100,function() end,true,8,3)
+    exercise(106010100,function(edge) edge.destination=1725 end,false)
+    exercise(106010100,function(edge) edge.directional_launch.min_speed=99 end,false)
+    exercise(106010000,function() end,false)
+    terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan,move.set_path=
+        prior_build,prior_at,prior_stands,prior_plan,prior_set
+    world,ctx.scene.terrain=prior_world,prior_map
+end
+
+-- Reciprocal native gates settle neutrally after confirmed arrival, before one Up.
+do
+    local prior_build,prior_at,prior_stands,prior_plan=terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan
+    local prior_world,prior_terrain,prior_character=world,ctx.scene.terrain,ctx.game.character
+    local graph={platforms={{left=-200,right=3000,segments={-200,3000,0,0}}},model={stand_height=20}}
+    terrain.build=function() return graph end
+    terrain.platform_at=function() return 1 end
+    terrain.portal_stands=function(_,x) return {{index=1,x=x}} end
+    terrain.plan=function() error("settling test should not need a route") end
+    ctx.game.character={movement={},physics={velocity={x=0,y=0}}}
+    ctx.scene.terrain.status="available";ctx.scene.terrain.navigation={}
+    local function reciprocal_case(reverse,wrong_expected)
+        world={ready=true,map_id=100,scene_generation=1,character={x=-109,y=0,on_ground=true}}
+        ctx.scene.terrain.portals={{name="west00",type=2,x=-109,y=0,target_map_id=200,target_name="east00",script=""}}
+        local state=travel.new({{map=100,portal="west00",x=-109,y=0},{map=200,portal="east00",x=2828,y=275},
+            {map=wrong_expected and 999 or 100,portal="dun00",x=3109,y=128}},300)
+        ctx.tick.time=50
+        assert(travel.step(state,ctx,world)=="running" and state.portal_wait==50 and commands[#commands]=="up")
+        world={ready=true,map_id=200,scene_generation=2,character={x=2828,y=275,on_ground=true}}
+        ctx.scene.terrain.portals={{name="east00",type=2,x=2828,y=275,target_map_id=reverse and 999 or 100,
+            target_name=reverse and "other" or "west00",script=""}}
+        ctx.tick.time=50.1
+        local _,_,confirmed=travel.step(state,ctx,world)
+        assert(confirmed.kind=="portal/confirmed" and state.reciprocal_entry~=nil)
+        ctx.tick.time=50.2
+        travel.step(state,ctx,world)
+        if reverse or wrong_expected then
+            assert(commands[#commands]=="up", "non-reciprocal or unexpected-route exits retain immediate activation")
+        else
+            assert(commands[#commands]~="up" and state.reciprocal_settling==50.2
+                and held.x==nil and held.y==nil and not held.jump)
+            ctx.tick.time=50.6;world.character.on_ground=false;travel.step(state,ctx,world)
+            assert(state.reciprocal_settling==nil and commands[#commands]~="up",
+                "losing ground resets the neutral interval")
+            ctx.tick.time=50.7;world.character.on_ground=true;travel.step(state,ctx,world)
+            assert(state.reciprocal_settling==50.7)
+            ctx.tick.time=51.59;travel.step(state,ctx,world)
+            assert(commands[#commands]~="up", "reciprocal gate waits a fresh full neutral interval")
+            ctx.tick.time=51.61;travel.step(state,ctx,world)
+            assert(commands[#commands]=="up" and state.portal_wait==51.61,
+                "reciprocal gate submits exactly one Up after grounded stationary settling")
+            local settled=captured_events[#captured_events]
+            assert(settled.kind=="travel/reciprocal_portal_settled" and settled.data.delay>=0.9
+                and settled.data.source_name=="west00" and settled.data.portal=="east00")
+        end
+    end
+    reciprocal_case(false)
+    reciprocal_case(true)
+    reciprocal_case(false,true)
+    terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan=prior_build,prior_at,prior_stands,prior_plan
+    world,ctx.scene.terrain,ctx.game.character=prior_world,prior_terrain,prior_character
 end
 
 -- #652: a new ordinary-ground-portal request may take over one uniquely

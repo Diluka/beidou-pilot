@@ -11,7 +11,7 @@ import time
 from typing import Iterator, Literal, NotRequired, TypedDict, cast
 import uuid
 
-from .control_lease import require_control_lease_owner
+from .control_lease import require_control_lease_owner, require_workflow_character
 from .errors import ClientError, JsonObject, JsonValue
 from .runtime import load_runtime
 from .strategies import TickGear, parse_script_execution
@@ -258,6 +258,8 @@ class BridgeSnapshot(TypedDict):
     input_events: int
     script: NotRequired[BridgeScript | None]
     scripts: NotRequired[list[BridgeScript]]
+    # Managed observers have a startup diagnostic row before a Lua state exists.
+    observers: NotRequired[list[JsonObject]]
     skill_up_records: NotRequired[list[SkillUpRecord]]
     monsters: NotRequired[list[BridgeMonster] | None]
     monsters_complete: NotRequired[bool | None]
@@ -615,6 +617,8 @@ class BridgeClient:
             wait_seconds = 3 if wait_for_start else seconds + 2 if seconds is not None else None
         with admission_control or nullcontext(), self._control():
             before = self._ready_state()
+            character = before["character"]
+            require_workflow_character(character["id"] if character is not None else None)
             script_id = uuid.uuid4().hex
             try:
                 scripts = self.directory / "scripts"
