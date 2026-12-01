@@ -134,6 +134,9 @@ end
     def test_independent_action_slots_and_selective_clear(self) -> None:
         self.run_contract("independent-slots")
 
+    def test_item_protection_waits_for_native_release_and_rolls_back_discarded_intents(self) -> None:
+        self.run_contract("protected-item-lifecycle")
+
     def test_scene_lists_preserve_true_false_and_unknown_independently(self) -> None:
         self.run_contract("scene-list-completeness")
 
