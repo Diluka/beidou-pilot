@@ -161,6 +161,12 @@ end
     def test_multiple_states_share_one_machine_and_cancel_only_owned_input(self) -> None:
         self.run_contract("sessions")
 
+    def test_resident_observer_has_separate_lifecycle_and_never_owns_input(self) -> None:
+        self.run_contract("observer-sessions")
+
+    def test_observer_gets_same_frame_targets_and_only_current_heat_annotations(self) -> None:
+        self.run_contract("observer-heat-hints")
+
     def test_overrun_abort_commit_skip_and_initialization_budget(self) -> None:
         self.run_contract("budgets")
 

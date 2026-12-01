@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "TickRuntime.h"
 
@@ -117,6 +118,7 @@ public:
             return {"ok",
                     Value::Object({{"items", Value::Array({Value::Object({{"item_id", 2000000}, {"quantity", 2}})})}}),
                     {}};
+        if (domain == "combat_rewards") return {"ok", {}, {}};
         if (domain == "quests") return {"unavailable", {}, "quest_sample_missing"};
         return {"unsupported", {}, "unsupported_observation_domain"};
     }
@@ -200,6 +202,7 @@ public:
     bool ReleasePending() const override { return !ActionIntentSettled(); }
 
     bool SetHeldKeys(const std::vector<std::string>& keys, std::string& error) override {
+        ++heldCalls;
         if (rejectClear && keys.empty()) {
             error = "keyup_not_accepted";
             return false;
@@ -312,7 +315,7 @@ public:
     int calibrationAirTicks = 0;
     bool actionActive = false, advanceCharacter = true, armed = false, allowStart = true;
     bool startsAnimation = true;
-    int actionReleaseTicks = 0, directionTicks = 0, releases = 0, intentCalls = 0;
+    int actionReleaseTicks = 0, directionTicks = 0, releases = 0, intentCalls = 0, heldCalls = 0;
     Action desired, active;
     ActionResult result;
     ActionSlot currentSlot = ActionSlot::Attack;
@@ -1838,6 +1841,212 @@ end)lua"));
     Check(runtime.Statuses().Elements().size() == 4 && !runtime.Running(), "statuses retain all independent sessions");
 }
 
+void ObserverSessions() {
+    using BeiDouBridge::NativeCombatRewards::Parse;
+    // v1.12 server's outgoing status packet, starting at the opcode.
+    // 10 base EXP + 2 party + 1 equipment, not an object-disappearance event.
+    unsigned char reward[36]{0x27, 0, 3, 1, 10};
+    reward[20] = 2;
+    reward[24] = 1;
+    Check(Parse(reward, sizeof(reward)) == 13, "positive contributor EXP must count once");
+    Check(Parse(reward, sizeof(reward) - 1) == 0, "truncated packets must not count");
+    reward[8] = 1;
+    Check(Parse(reward, sizeof(reward)) == 0, "quest or GM EXP must not count");
+    reward[8] = 0;
+    reward[3] = 0;
+    Check(Parse(reward, sizeof(reward)) == 0, "unknown personal contribution must not count");
+    reward[3] = 1;
+    reward[4] = 0;
+    Check(Parse(reward, sizeof(reward)) == 0, "a zero base reward must not count");
+    reward[4] = 10;
+    reward[7] = 0x80;
+    Check(Parse(reward, sizeof(reward)) == 0, "negative EXP must not count");
+    reward[7] = 0;
+    reward[0] = 0xed;
+    Check(Parse(reward, sizeof(reward)) == 0, "monster removal is not a reward");
+
+    using namespace std::chrono_literals;
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    const std::string observer = "resident-map-heat";
+    const auto source = Source(R"lua(
+assert(game.player==nil and game.heat_sample==nil)
+function main(c)
+  assert(c.game.player==nil and c.game.heat_sample==nil)
+  local world=c.game.world
+  assert(not pcall(function() world.map_id=0 end))
+  return {map=world.map_id, scene=c.tick.scene_generation, index=c.tick.index}
+end)lua");
+    std::string error;
+    Check(!runtime.StartObserverPackage(std::string(32, 'a'), source, ".", error),
+          "a managed observer id must stay outside the public script namespace");
+    Check(runtime.StartObserverPackage(observer, source, ".", error), "observer admission failed");
+    Check(!runtime.StartObserverPackage(observer, source, ".", error) && error == "script_session_exists",
+          "an active observer must not be silently replaced");
+    Check(runtime.Running() && !runtime.Controlling() && runtime.Statuses().Elements().empty()
+              && runtime.ObserverStatuses().Elements().size() == 1,
+          "an observer owns no native input gate or action-status row");
+    Step(native, runtime);
+    now += 1h;
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+    Check(Field(runtime.CurrentStatus(observer), "resumes").Number() == 2,
+          "an observer does not inherit an action deadline");
+
+    Start(runtime, "action", Source("function main(c) c.game.player.move('right'); c.game.player.attack() end"));
+    Step(native, runtime);
+    Check(runtime.Controlling() && runtime.Statuses().Elements().size() == 1
+              && runtime.ObserverStatuses().Elements().size() == 1 && native.intentCalls == 1
+              && native.directions == std::vector<std::string>{"right"},
+          "an independent control can send native input while the observer runs");
+    runtime.Cancel(observer, "observer_restart");
+    StatusIs(runtime, observer, "cancelled", "observer_restart");
+    Check(runtime.Controlling() && native.intentCalls == 1 && native.heldCalls == 1,
+          "observer cancellation leaves another session's held input untouched");
+    Check(runtime.StartObserverPackage(observer, source, ".", error),
+          "terminal observer must restart under the same id");
+    Check(runtime.ObserverStatuses().Elements().size() == 1
+              && Field(runtime.CurrentStatus(observer), "resumes").Number() == 0,
+          "observer restart replaces its history with a new VM");
+
+    runtime.CancelControls("operator_stop");
+    Check(runtime.Controlling() && runtime.Running(), "native release drain must keep the action input gate closed");
+    Drain(native, runtime, "action", "cancelled", "operator_stop");
+    Check(runtime.Running() && !runtime.Controlling()
+              && Field(runtime.CurrentStatus(observer), "resumes").Number() == 2,
+          "control cancellation and native drain do not interrupt the resident observer");
+    Check(!runtime.StartObserverPackage("action", source, ".", error) && error == "script_session_exists",
+          "the observer cannot replace same-id action history");
+
+    const auto heldCalls = native.heldCalls;
+    const auto intentCalls = native.intentCalls;
+    native.state.inGame = native.state.ready = false;
+    native.state.sceneGeneration = 2;
+    Step(native, runtime, true);
+    StatusIs(runtime, observer, "running");
+    Check(Field(runtime.CurrentStatus(observer), "resumes").Number() == 2,
+          "transiently leaving the active scene pauses rather than ending observation");
+    native.state.inGame = native.state.ready = true;
+    native.state.mapId = 50001;
+    Step(native, runtime);
+    const auto result = Field(runtime.CurrentStatus(observer), "return_value");
+    Check(Field(result, "map").Number() == 50001 && Field(result, "scene").Number() == 2,
+          "the same observer continues on the first stable frame of the new map");
+    Check(native.heldCalls == heldCalls && native.intentCalls == intentCalls,
+          "observer-only frames, including transition, never touch native input setters");
+
+    Start(runtime, "next-action", Source("function main() end"));
+    runtime.CancelAll("publish_failed");
+    StatusIs(runtime, observer, "cancelled", "publish_failed");
+    StatusIs(runtime, "next-action", "cancelled", "publish_failed");
+    Check(!runtime.Running() && !runtime.Controlling(), "fatal cancellation ends both kinds");
+}
+
+void ObserverHeatHints() {
+    using namespace std::chrono_literals;
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    std::string error;
+    const std::string observer = "resident-map-heat";
+    const std::string key = "1:7:2:200:skill:1322005:2001005:20:130:0:3000002:0:15:20:2060000:82b69cb7";
+    const auto source = Source(R"lua(
+function main(c)
+  assert(c.game.inventory.status=='ok' and c.game.combat_rewards.status=='ok')
+  local hint=c.tick.heat_hint
+  if hint then
+    assert(not pcall(function() hint.key='overwritten' end))
+    if hint.object_id then assert(hint.object_id==c.game.scene.monsters[1].object_id) end
+  end
+  return {seen=hint and hint.key or 'none', object_id=hint and hint.object_id, generation=c.tick.scene_generation}
+end)lua",
+                               TickGear::TenHz);
+    Check(runtime.StartObserverPackage(observer, source, ".", error), "heat observer admission failed");
+    const auto result = [&] { return Field(runtime.CurrentStatus(observer), "return_value"); };
+    const auto resumes = [&] { return Field(runtime.CurrentStatus(observer), "resumes").Number(); };
+    const auto stepAt = [&](std::chrono::milliseconds time, bool changed = false) {
+        now = std::chrono::steady_clock::time_point{} + time;
+        Step(native, runtime, changed);
+        StatusIs(runtime, observer, "running");
+    };
+    stepAt(0ms);
+    Start(runtime, "hunt",
+          Source("local key='" + key + R"lua('
+function main(c)
+  assert(c.tick.heat_hint==nil and c.game.combat_rewards==nil and c.game.inventory.status=='ok')
+  if c.tick.index==1 then
+    game.heat_sample(key, nil)
+  elseif c.tick.index==2 or c.game.world.x==42 then
+    game.heat_sample(key, c.game.scene.monsters[1].object_id)
+  elseif c.game.world.x==99 then
+    game.heat_sample(key, 4294967295)
+    for _,invalid in ipairs({0, -1, 7.5, '7', 4294967296}) do
+      assert(not pcall(game.heat_sample, key, invalid))
+    end
+    for _,invalid in ipairs({'', 'space key', 'line\nbreak', 'x\0y', string.rep('a',257)}) do
+      assert(not pcall(game.heat_sample, invalid, 7))
+    end
+  end
+end)lua",
+                 TickGear::TwentyHz));
+    stepAt(10ms);
+    Check(resumes() == 1, "a key-only annotation does not force a non-due observer");
+
+    native.queries.clear();
+    stepAt(60ms);
+    Check(resumes() == 2 && Field(result(), "seen").Text() == key && Field(result(), "object_id").Number() == 7,
+          "a target annotation reaches an earlier-admitted observer on the exact non-due host frame");
+    for (const auto* domain : {"character", "world", "scene", "inventory"})
+        Check(native.queries[domain] == 1, std::string("both mains must share the frame sample for ") + domain);
+    Check(native.heldCalls == 0 && native.intentCalls == 0, "heat annotations do not produce native input");
+    stepAt(100ms);
+    Check(resumes() == 3 && Field(result(), "object_id").Number() == 7,
+          "the early target sample keeps the periodic phase and remains valid until the producer actually runs again");
+    stepAt(110ms);
+    stepAt(200ms);
+    Check(Field(result(), "seen").Text() == "none", "a producer invocation without a hint clears its prior hint");
+
+    native.state.x = 42;
+    stepAt(280ms);
+    Check(Field(result(), "object_id").Number() == 7, "the target is visible before reentering the same map");
+    native.state.x = 0;
+    native.state.sceneGeneration = 2;
+    const auto beforeTransition = resumes();
+    stepAt(290ms, true);
+    Check(resumes() == beforeTransition, "neither main executes in the transition frame");
+    stepAt(300ms);
+    Check(Field(result(), "seen").Text() == "none" && Field(result(), "generation").Number() == 2,
+          "same-map reentry drops the old hint even before the producer runs again");
+
+    native.state.x = 99;
+    const auto beforeInvalid = resumes();
+    stepAt(310ms);
+    Check(resumes() == beforeInvalid,
+          "a malformed annotation cannot wake the observer or leave an earlier valid target");
+    native.state.x = 0;
+    stepAt(400ms);
+    StatusIs(runtime, "hunt", "running");
+    Check(Field(result(), "seen").Text() == "none", "invalid annotation is not retained");
+
+    runtime.Cancel("hunt", "replace_hunt");
+    Start(runtime, "slow-clock",
+          Source(R"lua(
+function main(c)
+  game.heat_sample('slow', c.game.scene.monsters[1].object_id)
+  game.log('advance scheduler clock')
+end)lua",
+                 TickGear::TwentyHz));
+    native.onLogs = [&] { now += 300ms; };
+    stepAt(410ms);
+    native.onLogs = {};
+    Check(Field(result(), "seen").Text() == "slow", "same-frame evidence is never lost to a scheduling delay");
+    stepAt(710ms);
+    Check(Field(runtime.CurrentStatus("slow-clock"), "resumes").Number() == 1
+              && Field(result(), "seen").Text() == "none",
+          "a retained hint expires even when its still-running publisher has not called main again");
+}
+
 void Budgets() {
     for (const bool commit : {true, false}) {
         NativeBoundary native;
@@ -2673,6 +2882,10 @@ int main(int argc, char** argv) {
         IdleFacts();
     else if (scenario == "sessions")
         Sessions();
+    else if (scenario == "observer-sessions")
+        ObserverSessions();
+    else if (scenario == "observer-heat-hints")
+        ObserverHeatHints();
     else if (scenario == "budgets")
         Budgets();
     else if (scenario == "lifecycle")

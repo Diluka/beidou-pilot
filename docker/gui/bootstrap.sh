@@ -8,6 +8,10 @@ export BEIDOU_SUPPLY_ROOT="${BEIDOU_SUPPLY_ROOT:-$CLIENT_ROOT/bot/supply}"
 export WINEDLLOVERRIDES='ijl15=n,b;mscoree,mshtml='
 run_dir="$CLIENT_ROOT/runtime/runs/$RUN_ID"
 mkdir -p -- "$run_dir" "$WINEPREFIX" "$CLIENT_ROOT/runtime/bridge"
+# This runs as the GUI user after dropping privileges, including for roles without a Bot install.
+if ! mkdir -p -- "$CLIENT_ROOT/bot/maps"; then
+  echo '{"event":"observer_directory_unavailable","id":"resident-map-heat"}' >&2
+fi
 rm -rf -- "$CLIENT_ROOT/client"
 /opt/beidou/prepare-client.sh /client "$CLIENT_ROOT/client" /opt/beidou-pilot/native/ijl15.dll
 

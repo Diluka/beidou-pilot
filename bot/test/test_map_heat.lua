@@ -37,12 +37,12 @@ local function copy(t)
     return result
 end
 storage.load = function(root, map)
-    assert(root == "/maps")
+    assert(root == "/maps" or root == "/work/bot/maps")
     if corrupt then return {schema = 1, map_id = map, contexts = {}}, "invalid_snapshot" end
     return disk[map] and copy(disk[map]) or {schema = 1, map_id = map, contexts = {}}
 end
 storage.save = function(root, doc, day, preferred)
-    assert(root == "/maps" and doc.contexts[preferred] ~= nil)
+    assert((root == "/maps" or root == "/work/bot/maps") and doc.contexts[preferred] ~= nil)
     if fail_write then return false, "test_write_failed" end
     storage.expire(doc, day)
     writes[#writes + 1] = doc.map_id
@@ -134,8 +134,8 @@ assert(tick(1876, 4, {map = 10, wall = base + 14 * 86400 + 2, inactive = true, e
 row = assert(read(10, key, base + 14 * 86400)["1"])
 assert(row.dwell_s == 1 and row.exp_delta_observed == 3 and row.exp_per_minute == nil)
 
--- Exercise the main's real terrain projection, visit observer and HP samples.
--- Only the combat choice/action and the file boundary are replaced.
+-- Exercise action hints and the independently loaded resident observer using
+-- the actual terrain projection and HP sampling.
 local io_module, combat = require("lib.io"), require("lib.combat")
 local old_poll, old_event, old_publish = io_module.poll, io_module.event, io_module.publish
 local old_select, old_step = combat.select, combat.step
@@ -161,18 +161,56 @@ local wire = {state = {bot_root = "", bot = {mode = "hunt", config = wire_config
     scene = {terrain = {status = "available", navigation = nav}}, tick = {time = 0}, game = {
         world = {ready = true, map_id = 39.0, scene_generation = 1}, character = wire_char, player = player,
         inventory = inventory, scene = {monsters = {monster}, drops = {}}}}
+local hint
+wire.game.heat_sample = function(key, target_id) hint = {key = key, object_id = target_id} end
 main(wire)
-wire.tick.time, wire_char.experience = 1, 120
+assert(hint and hint.object_id == 17 and not disk[39], "the action session provides a hint but never saves heat")
+
+local observe_tick = assert(loadfile("bot/map_heat_observer.lua"))().main
+local observer = {state = {}, scene = wire.scene, tick = {}, game = {
+    world = wire.game.world, character = wire_char, inventory = inventory, scene = wire.game.scene,
+    log = function() error("unexpected observation error") end,
+}}
+local rewards = {status = "ok", source = "beidou_1_12_contributor_kill_reward", map_id = 39,
+    scene_generation = 1, total_experience = 0, kills = {}}
+local function observation(t, expected, reason, combat_hint)
+    observer.tick.time, observer.tick.heat_hint = t, combat_hint
+    local status, detail = observe_tick(observer)
+    assert(status == expected and detail == reason, tostring(status) .. ":" .. tostring(detail))
+end
+local function reward(sequence, age, exp)
+    return {sequence = sequence, age_ms = age, experience = exp}
+end
+observation(1, "waiting", "kill_rewards_unavailable")
+observer.game.combat_rewards = rewards
+wire_char.experience = 900 -- a task reward, not a kill notification
+observation(2, "waiting", "awaiting_three_kills")
+rewards.kills = {reward(1, 1000, 10), reward(2, 0, 0), reward(1, 0, 10)}
+rewards.total_experience = 10
+observation(3, "waiting", "awaiting_three_kills", hint)
+rewards.kills = {reward(1, 30001, 10), reward(2, 1000, 10), reward(3, 0, 5)}
+rewards.total_experience = 25
+observation(4, "waiting", "awaiting_three_kills", hint)
+assert(not disk[39], "transit, one reward and an expired reward cannot create files")
+rewards.kills = {reward(1, 30000, 10), reward(2, 1000, 10), reward(3, 0, 5)}
+observation(5, "collecting", nil, hint)
 monster.hp_sequence, monster.hp_percent = 2, 70
-main(wire)
-wire.tick.time = 2
-wire.state.bot.mode = "idle"
-main(wire)
-local exact_context = assert(heat.context(wire, wire_config, wire.state.graph))
-local sampled = assert(heat.read("/maps", 39, exact_context))["1"]
+rewards.total_experience = 45
+observation(6, "collecting", nil, hint)
+-- The next action script (or no script) does not own the observer. It can
+-- continue under an unclassified context without changing the hunt context.
+rewards.kills = {reward(2, 1000, 10), reward(3, 500, 5), reward(4, 0, 20)}
+observation(7, "collecting")
+observation(8, "collecting")
+wire.game.world.map_id, wire.game.world.scene_generation = 40, 2
+observation(9, "waiting", "kill_rewards_unavailable")
+local sampled = assert(heat.read("/work/bot/maps", 39, hint.key))["1"]
 assert(sampled and sampled.visits == 1 and sampled.exp_delta_observed == 20 and sampled.dwell_s == 1)
 assert(sampled.targets["2"].hp_drop_percent == 30 and sampled.targets["2"].mob_templates["100100"] == 1)
 assert(sampled.targets["2"].exp_delta_observed == nil)
+local unknown_key = assert(heat.context(observer, {attack_mode = "unclassified"}, wire.state.graph))
+assert(unknown_key ~= hint.key and assert(heat.read("/work/bot/maps", 39, unknown_key))["1"].exp_delta_observed == 0)
+assert(not disk[40], "new scenes return to waiting, even when the last scene earned EXP")
 
 io_module.poll, io_module.event, io_module.publish = old_poll, old_event, old_publish
 combat.select, combat.step = old_select, old_step

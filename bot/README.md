@@ -389,10 +389,12 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 
 ## 动态狩猎热力图
 
-常驻 Bot 在 `hunt` 模式默认旁路采样，可在角色配置设 `map_heat_enabled=0` 独立关闭。用 `tools/botctl install dev/NAME`（或对应分区/角色）准备工作台；已有工作台升级后可重跑安装，创建热力图目录并保留现有数据。每图快照写到 `/work/bot/maps/<map_id>.json`。该目录只由该角色的一个常驻 Bot 写入；独立任务狩猎不写入。采集不改变狩猎、巡逻和移动。
+客户端入图后默认运行独立的 `resident-map-heat` 只读会话；无须启动 Bot，动作脚本切换、停止或接管输入不停止它。每角色只有该会话写 `/work/bot/maps/<map_id>.json`。可在角色配置设 `map_heat_enabled=0`，下次登录不采集。用 `workbenches/workbench dev/NAME script status` 查看 `observers`：运行中等待有效奖励时为 `return_reason=awaiting_three_kills`，有效采样为 `return_value=collecting`。
+
+进入新场景先等待，不写该图。在北斗 v1.12 中，采集器只计收到正怪物经验且伴随本人伤害贡献的奖励；**过去 30 秒内至少三份单怪击杀奖励**才打开采样，怪物模板不限。掉血、离开视野、路过及任务/GM 直接发的经验都不计，纯蹭队友经验的提示也不计。奖励包不含怪物对象号或最后一击者；共同击杀中符合本人贡献的奖励可以计入，无法确认的低贡献奖励不计。门槛不足时暂停，换图后重新等三次。达到门槛前的时间和经验不写入记录。
 
 - **站位**使用角色实际接地的平台。仅连续两拍同图、同场景、同站位、同打法，间隔不超过 2 秒且无 tick 超限时，才累计 `dwell_s`。`visits` 每个确认访问在该条件档计一次；短跳或失败观察会断开采样基线，不会靠写盘补计时间或新增访问。
-- **经验**是角色总经验的非负变化，可能包括非狩猎来源。相邻两拍经验可读、等级未变且经验未倒退时，才将同一间隔加入 `exp_s` 和 `exp_delta_observed`；否则计入 `unknown_exp_samples`，不按零处理。`exp_coverage = exp_s / dwell_s`，`exp_per_minute = exp_delta_observed × 60 / exp_s`，有效经验时长达到 60 秒才返回估计率。有效零经验与未知不同。
+- **经验**使用符合上述条件的怪物奖励，不使用角色总经验差。相邻两拍的奖励累计可读、等级未变且计数未重置时，才将同一间隔加入 `exp_s` 和 `exp_delta_observed`；否则计入 `unknown_exp_samples`，不按零处理。`exp_coverage = exp_s / dwell_s`，`exp_per_minute = exp_delta_observed × 60 / exp_s`，有效经验时长达到 60 秒才返回估计率。有效零经验与未知不同。
 - **交战观察**位于 `targets[目标平台号]`。角色站 A、选中位于 B 的目标时记录 A→B 的样本和怪种，目标只出现一拍也可以计入。只有前后两拍仍选择同一对象、目标平台也未变化，才累计 `hp_drop_percent`（下降百分点之和）和 `hp_drop_samples`。目标位置是交战时的怪物位置；下降不等于命中或击杀，缺样不补算。目标平台没有经验字段，即使只有一个目标也不把角色的经验增量分配给它。
 
 Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配置，`graph` 是按同一场景的导航数据构建的 `lib.terrain` 图。
@@ -405,7 +407,7 @@ local observed = platforms[('%d'):format(platform_index)]
 local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足为 nil
 ```
 
-条件键隔离角色、十级等级档、具体职业、已观察到的武器模板和主攻技能等级、攻击配置、平台几何及采集版本。条件不足时不采样；读不到匹配条件时返回空表，不回退到其他角色或打法。`last_sample_day` 是最近样本的 UTC 日序号（Unix 秒除以 86400 向下取整）；样本来自当前采集策略，在比较前仍应考虑覆盖、位置暴露和采样偏差。
+常驻观察器不猜测打法。Bot 在普通狩猎时提供短时有效的打法与目标平台注记；没有注记（例如手动或独立任务狩猎）则进入独立的 `unclassified` 条件档，读取时同样传入 `{attack_mode='unclassified'}` 作为 `config`。条件键隔离角色、十级等级档、具体职业、已观察到的武器模板和主攻技能等级、攻击配置、平台几何及采集版本；旧版角色总经验数据不会混入新版怪物奖励档。条件不足时不采样；读不到匹配条件时返回空表，不回退到其他角色或打法。`last_sample_day` 是最近样本的 UTC 日序号（Unix 秒除以 86400 向下取整）；样本来自当前采集策略，在比较前仍应考虑覆盖、位置暴露和采样偏差。
 
 文件 `schema=1`，形状为 `contexts[条件键].platforms[站位平台号].days[UTC 日序号]`，桶内为经验和 `targets` 聚合。约每 10 秒发布快照，离开访问也尝试结算，外部取消或退出无最后一拍时可丢失未落盘区段。仅保留当前 UTC 日与前 13 日，读端也过滤过期；一次重访不会复活旧样本。每图最多 3 个条件档，每个站位→目标日桶最多保留 8 个怪种，单文件不超过 256 KiB。写入失败限频发布 `map_heat/error`；格式损坏报告后从空快照继续。快照先完整写临时文件再替换，Windows 回退替换期间可能短暂读不到文件，但不会读到半份 JSON。遇 `recovery_required` 先保留并核对对应 `.bak`，再恢复有效快照。
 

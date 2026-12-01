@@ -68,7 +68,7 @@ local expected = {
         observe = 1,
     },
     mob_hp = {
-        observe = 3,
+        observe = 4,
     },
     map_heat = {
         context = 3,

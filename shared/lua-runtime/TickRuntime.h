@@ -56,8 +56,8 @@ struct TickConfig {
 // Invalid declarations and duplicates are rejected.
 bool ParseTickConfig(const std::string& source, TickConfig& config, std::string& error);
 
-// Exactly one instance per client; multiple independent Lua states share this
-// instance's movement and action input intents.
+// Exactly one instance per client; independent Lua states share observations.
+// Only action sessions share this instance's movement and action input intents.
 class TickRuntime {
 public:
     // Scheduling time only. Execution budgets and profiling always use real time.
@@ -77,19 +77,27 @@ public:
     // Package sessions keep Lua tracebacks so module/require errors retain lines.
     bool StartPackage(const std::string& scriptId, const std::string& source, std::uint32_t limitMs,
                       const std::string& packageRoot, std::string& error);
+    // Managed observer: no deadline or player input API. The id is outside the
+    // public command namespace; a terminal observer with the same id is replaced.
+    bool StartObserverPackage(const std::string& id, const std::string& source, const std::string& packageRoot,
+                              std::string& error);
     // Call every host update after native state/action-completion facts advance.
     // Cadence gates main/core reads only, never lifecycle, input release or drain.
     void Tick(bool sceneChanged = false);
     void Cancel(const std::string& scriptId, const std::string& reason);
+    void CancelControls(const std::string& reason);
     void CancelAll(const std::string& reason);
+    // Both include native release drain; only Running also counts observers.
+    bool Controlling() const;
     bool Running() const;
 
     // Null for an unknown id; otherwise the tick session status. Each tick
     // status includes runtime-lifetime profile plus the session's fixed-phase
     // steady-clock profile populated by context.tick.profile_mark(name).
-    // Statuses returns an admission-order array.
+    // Action and observer status arrays are kept separate, in admission order.
     Value CurrentStatus(const std::string& scriptId) const;
     Value Statuses() const;
+    Value ObserverStatuses() const;
 
     // Fixed-size, runtime-lifetime aggregates, also exposed as tick.profile in
     // each session status (shared, not per-session). Available with no scripts.
@@ -103,6 +111,10 @@ public:
     Value Profile() const;
 
 private:
+    bool StartSession(const std::string& id, const std::string& source, std::uint32_t limitMs,
+                      const std::string& packageRoot, bool observer, std::string& error);
+    void CancelSessions(const std::string& reason, bool includeObservers);
+
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

@@ -100,6 +100,8 @@ def main() -> None:
         pending.replace(path)
     os.environ["MAPLE_BRIDGE_DIR"] = "Z:" + str(paths.bridge).replace("/", "\\")
     os.environ["MAPLE_DATA_ROOT"] = "Z:" + resources["game_data"].replace("/", "\\")
+    # The resident observer loads only the image-owned package, not /work/scripts.
+    os.environ["MAPLE_OBSERVER_PACKAGE_ROOT"] = r"Z:\opt\beidou-pilot\bot"
     os.execv("/opt/beidou/entrypoint.sh", ["/opt/beidou/entrypoint.sh"])
 
 

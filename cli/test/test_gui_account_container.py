@@ -34,6 +34,7 @@ class GuiAccountContainerTest(unittest.TestCase):
             entrypoint.main()
             execute.assert_called_once_with('/opt/beidou/entrypoint.sh', ['/opt/beidou/entrypoint.sh'])
             self.assertEqual('Z:\\data', os.environ['MAPLE_DATA_ROOT'])
+            self.assertEqual(r'Z:\opt\beidou-pilot\bot', os.environ['MAPLE_OBSERVER_PACKAGE_ROOT'])
             self.assertEqual('/data', json.loads(root.joinpath('config/resources.json').read_text())['game_data'])
 
     def test_account_without_character_starts_gui(self):
@@ -66,18 +67,37 @@ class GuiAccountContainerTest(unittest.TestCase):
         configured = dict(CLIENT_ROOT='/work', RUN_ID='fixture', MAPLE_INSTANCE='default',
                           CLIENT_IMAGE_ID='image', MAPLE_RESOURCES_CONFIG='/work/config/resources.json',
                           MAPLE_BRIDGE_DIR=r'Z:\work\runtime\bridge', MAPLE_DATA_ROOT=r'Z:\data',
+                          MAPLE_OBSERVER_PACKAGE_ROOT=r'Z:\opt\beidou-pilot\bot',
                           BEIDOU_CACHE_DIR='/cache', BEIDOU_QUEST_ROOT='/work/bot/quest',
-                           BEIDOU_SUPPLY_ROOT='/work/bot/supply',
+                          BEIDOU_SUPPLY_ROOT='/work/bot/supply',
                           NOT_FOR_GUI='must-be-cleared')
         result = subprocess.run(['bash', '-eu', '-c', 'setpriv --reset-env env ' + forwarded + ' /usr/bin/env'],
                                 env={**os.environ, **configured}, text=True, capture_output=True, check=True)
         observed = dict(line.split('=', 1) for line in result.stdout.splitlines())
         self.assertEqual(configured['MAPLE_DATA_ROOT'], observed.get('MAPLE_DATA_ROOT'))
         self.assertEqual(configured['MAPLE_BRIDGE_DIR'], observed.get('MAPLE_BRIDGE_DIR'))
+        self.assertEqual(configured['MAPLE_OBSERVER_PACKAGE_ROOT'], observed.get('MAPLE_OBSERVER_PACKAGE_ROOT'))
         self.assertEqual(configured['BEIDOU_CACHE_DIR'], observed.get('BEIDOU_CACHE_DIR'))
         self.assertEqual(configured['BEIDOU_QUEST_ROOT'], observed.get('BEIDOU_QUEST_ROOT'))
         self.assertEqual(configured['BEIDOU_SUPPLY_ROOT'], observed.get('BEIDOU_SUPPLY_ROOT'))
         self.assertNotIn('NOT_FOR_GUI', observed)
+
+    def test_gui_user_prepares_observer_directory_without_bot_install(self):
+        source = (Path(__file__).resolve().parents[2] / 'docker/gui/bootstrap.sh').read_text()
+        # Run only the directory preparation before the GUI/client setup.
+        prepare = source.split('\nrm -rf ', 1)[0]
+        for blocked in (False, True):
+            with self.subTest(blocked=blocked), TemporaryDirectory() as directory:
+                root = Path(directory)
+                if blocked:
+                    root.joinpath('bot').touch()
+                env = {**os.environ, 'CLIENT_ROOT': directory, 'RUN_ID': 'fixture'}
+                result = subprocess.run(['bash', '-c', prepare], env=env, text=True, capture_output=True, check=True)
+                self.assertTrue(root.joinpath('runtime/runs/fixture').is_dir())
+                if blocked:
+                    self.assertIn('"event":"observer_directory_unavailable"', result.stderr)
+                else:
+                    self.assertEqual(0o700, root.joinpath('bot/maps').stat().st_mode & 0o777)
 
     def test_compose_passes_explicit_mode_and_allows_missing_label(self):
         compose = (Path(__file__).resolve().parents[2] / 'docker/compose.yaml').read_text()

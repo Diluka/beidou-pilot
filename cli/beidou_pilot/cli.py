@@ -586,6 +586,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             }
             if "scripts" in state:
                 report["scripts"] = cast(list[JsonObject], state["scripts"])
+            if "observers" in state:
+                report["observers"] = state["observers"]
             return report
         if args.file is None:
             raise ClientError("usage", "script run/start需要UTF-8 Lua文件或含main.lua的目录脚本包。")

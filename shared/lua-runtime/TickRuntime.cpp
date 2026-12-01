@@ -11,6 +11,7 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -304,13 +305,14 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
 
 struct TickRuntime::Impl {
     struct Session {
-        explicit Session(Impl& owner) : runtime(owner) {}
+        Session(Impl& owner, bool readOnly) : runtime(owner), observer(readOnly) {}
 
         ~Session() {
             if (lua != nullptr) lua_close(lua);
         }
 
         Impl& runtime;
+        const bool observer;
         lua_State* lua = nullptr;
         int main = LUA_NOREF;
         int context = LUA_NOREF;
@@ -351,6 +353,15 @@ struct TickRuntime::Impl {
 
         bool PackageMode() const { return !packageRoot.empty(); }
 
+        void Close() {
+            if (lua != nullptr) {
+                lua_close(lua);
+                lua = nullptr;
+            }
+            domains.clear();
+            main = context = publicContext = game = LUA_NOREF;
+        }
+
         bool Due(Clock::time_point now) const {
             return Active() && (!invoked || config.gear == TickGear::Native || now >= nextDue);
         }
@@ -365,6 +376,17 @@ struct TickRuntime::Impl {
         std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> action;
         std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
         bool forceActionClear = false;
+    };
+
+    struct HeatSample {
+        std::string key;
+        std::uint32_t objectId;
+    };
+
+    struct HeatHint {
+        HeatSample sample;
+        const Session* owner;
+        Clock::time_point expires;
     };
 
     Impl(TickAdapter& native, Now scheduleNow) : adapter(native), now(std::move(scheduleNow)) {}
@@ -394,6 +416,8 @@ struct TickRuntime::Impl {
     std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> result;
     std::string movementError;
     Draft draft;
+    std::optional<HeatSample> heatSample; // Uncommitted annotation of the current main.
+    std::optional<HeatHint> heatHint;     // Last successful annotation for this scene.
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
 
@@ -544,6 +568,33 @@ struct TickRuntime::Impl {
         if (session.runtime.current != &session || !session.Active())
             luaL_error(lua, "player input is only available inside main(context)");
         return session;
+    }
+
+    static int RecordHeatSample(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session || session.observer)
+            return luaL_error(lua, "heat_sample is only available inside action main(context)");
+        runtime.heatSample.reset();
+        if (lua_gettop(lua) < 1 || lua_gettop(lua) > 2 || lua_type(lua, 1) != LUA_TSTRING)
+            return luaL_error(lua, "heat_sample expects a context key and an optional object id");
+        std::size_t length = 0;
+        const auto* key = lua_tolstring(lua, 1, &length);
+        if (length == 0 || length > 256 || !std::all_of(key, key + length, [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+                       || c == ':' || c == '-' || c == '.';
+            }))
+            return luaL_error(lua, "invalid heat_sample context key");
+        std::uint32_t objectId = 0;
+        if (!lua_isnoneornil(lua, 2)) {
+            int integral = 0;
+            const auto id = lua_tointegerx(lua, 2, &integral);
+            if (lua_type(lua, 2) != LUA_TNUMBER || !integral || id <= 0 || static_cast<std::uint64_t>(id) > UINT32_MAX)
+                return luaL_error(lua, "heat_sample object id must be a positive uint32");
+            objectId = static_cast<std::uint32_t>(id);
+        }
+        runtime.heatSample = HeatSample{std::string(key, length), objectId};
+        return 0;
     }
 
     static int ProfileMark(lua_State* lua) {
@@ -1098,8 +1149,10 @@ struct TickRuntime::Impl {
         const auto* key = lua_tostring(lua, 2);
         static const char* domains[]{"character", "world", "scene", "inventory", "quests",      "chat",
                                      "dialog",    "shop",  "ui",    "hotkeys",   "interaction", "notifications"};
-        if (std::none_of(std::begin(domains), std::end(domains),
-                         [key](const char* name) { return std::string(name) == key; })) {
+        const bool observerRewards = session.observer && std::strcmp(key, "combat_rewards") == 0;
+        if (!observerRewards && std::none_of(std::begin(domains), std::end(domains), [key](const char* name) {
+                return std::string(name) == key;
+            })) {
             lua_pushnil(lua);
             return 1;
         }
@@ -1141,9 +1194,13 @@ struct TickRuntime::Impl {
                                        {"skill_up", SkillUp},    {"equip", Equip},      {"stop", Stop},
                                        {"status", PlayerStatus}, {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
-        luaL_newlib(lua, player);
-        Protect(lua);
-        lua_setfield(lua, -2, "player");
+        if (!session.observer) {
+            luaL_newlib(lua, player);
+            Protect(lua);
+            lua_setfield(lua, -2, "player");
+            lua_pushcfunction(lua, RecordHeatSample);
+            lua_setfield(lua, -2, "heat_sample");
+        }
         lua_pushcfunction(lua, Log);
         lua_setfield(lua, -2, "log");
         lua_newtable(lua);
@@ -1183,6 +1240,7 @@ struct TickRuntime::Impl {
     }
 
     void RefreshScene(bool readTerrain) {
+        if (!readTerrain) heatHint.reset();
         Value terrain = Value::Object({{"status", "unavailable"}, {"error", "scene_transition"}});
         scenePending = !readTerrain;
         if (readTerrain) {
@@ -1404,12 +1462,7 @@ struct TickRuntime::Impl {
                 continue;
             session->status = session->finalStatus;
             session->finalStatus.clear();
-            if (session->lua != nullptr) {
-                lua_close(session->lua);
-                session->lua = nullptr;
-            }
-            session->domains.clear();
-            session->main = session->context = session->publicContext = session->game = LUA_NOREF;
+            session->Close();
         }
     }
 
@@ -1437,6 +1490,12 @@ struct TickRuntime::Impl {
     void Finish(Session& session, const std::string& status, const std::string& reason) {
         if (session.status != "running" || !session.finalStatus.empty()) return;
         session.reason = reason;
+        if (session.observer) {
+            session.status = status;
+            session.Close();
+            return;
+        }
+        if (heatHint && heatHint->owner == &session) heatHint.reset();
         session.finalStatus = status;
         for (std::size_t i = 0; i < movement.size(); ++i)
             if (movementOwner[i] == &session) {
@@ -1483,7 +1542,7 @@ struct TickRuntime::Impl {
                                                    {"abort_commit", session.config.abortCommit},
                                                    {"profile", ProfileValue()},
                                                    {"session_profile", SessionProfileValue(session)}})},
-                           {"player", Player()}});
+                           {"player", session.observer ? Value{} : Player()}});
         if (session.PackageMode()) {
             // Only directory sessions expose package origin; single-file loading
             // keeps its existing status shape.
@@ -1510,6 +1569,16 @@ bool TickRuntime::Start(const std::string& scriptId, const std::string& source, 
 
 bool TickRuntime::StartPackage(const std::string& scriptId, const std::string& source, std::uint32_t limitMs,
                                const std::string& packageRoot, std::string& error) {
+    return StartSession(scriptId, source, limitMs, packageRoot, false, error);
+}
+
+bool TickRuntime::StartObserverPackage(const std::string& id, const std::string& source, const std::string& packageRoot,
+                                       std::string& error) {
+    return StartSession(id, source, 0, packageRoot, true, error);
+}
+
+bool TickRuntime::StartSession(const std::string& scriptId, const std::string& source, std::uint32_t limitMs,
+                               const std::string& packageRoot, bool observer, std::string& error) {
     auto& runtime = *impl;
     error.clear();
     if (runtime.updating) {
@@ -1521,12 +1590,21 @@ bool TickRuntime::StartPackage(const std::string& scriptId, const std::string& s
         error = "script_id_required";
         return false;
     }
-    for (const auto& session : runtime.sessions)
-        if (session->id == scriptId) {
+    if (observer && scriptId.size() == 32
+        && scriptId.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+        error = "observer_id_uses_public_namespace";
+        return false;
+    }
+    const auto existing = std::find_if(runtime.sessions.begin(), runtime.sessions.end(),
+                                       [&](const auto& session) { return session->id == scriptId; });
+    if (existing != runtime.sessions.end()) {
+        if (!observer || !(*existing)->observer || (*existing)->status == "running") {
             error = "script_session_exists";
             return false;
         }
-    auto created = std::unique_ptr<Impl::Session>(new Impl::Session(runtime));
+        runtime.sessions.erase(existing);
+    }
+    auto created = std::make_unique<Impl::Session>(runtime, observer);
     auto& session = *created;
     session.id = scriptId;
     session.packageRoot = packageRoot;
@@ -1534,10 +1612,7 @@ bool TickRuntime::StartPackage(const std::string& scriptId, const std::string& s
     auto reject = [&](const std::string& reason) {
         session.reason = reason;
         session.error = error;
-        if (session.lua != nullptr) {
-            lua_close(session.lua);
-            session.lua = nullptr;
-        }
+        session.Close();
         return false;
     };
     if (!ParseTickConfig(source, session.config, error)) return reject("script_load_error");
@@ -1622,7 +1697,8 @@ void TickRuntime::Tick(bool sceneChanged) {
                             || (runtime.sampled && runtime.lastGeneration != runtime.observed.sceneGeneration);
     runtime.sampled = true;
     runtime.lastGeneration = runtime.observed.sceneGeneration;
-    runtime.Poll();
+    const bool controlling = Controlling();
+    if (controlling) runtime.Poll();
     const bool alive = runtime.observed.ready && runtime.observed.characterKnown && runtime.observed.character.known[6]
                        && runtime.observed.character.values[6] > 0;
     const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
@@ -1638,7 +1714,9 @@ void TickRuntime::Tick(bool sceneChanged) {
         else if (session->actorKnown && runtime.observed.characterKnown
                  && runtime.observed.character.id != session->actorId)
             runtime.Finish(*session, "cancelled", "character_changed");
-        else if (!runtime.observed.inGame)
+        // An observer pauses during transitions, including transient !inGame.
+        // The managed host cancels it on a confirmed logout.
+        else if (!runtime.observed.inGame && !session->observer)
             runtime.Finish(*session, "cancelled", "left_game");
         else if (session->limited && now >= session->deadline)
             runtime.Finish(*session, "cancelled", "time_limit");
@@ -1646,17 +1724,19 @@ void TickRuntime::Tick(bool sceneChanged) {
     if (transition) {
         // Never replay an old scene's intent after the host has independently
         // released its input. A stable subsequent main call must choose again.
-        for (std::size_t i = 0; i < runtime.movement.size(); ++i) {
-            if (runtime.movementOwner[i] != nullptr) runtime.movementOwner[i]->directionFence = true;
-            runtime.movement[i].clear();
-            runtime.movementOwner[i] = nullptr;
+        if (controlling) {
+            for (std::size_t i = 0; i < runtime.movement.size(); ++i) {
+                if (runtime.movementOwner[i] != nullptr) runtime.movementOwner[i]->directionFence = true;
+                runtime.movement[i].clear();
+                runtime.movementOwner[i] = nullptr;
+            }
+            for (std::size_t i = 0; i < runtime.input.size(); ++i) runtime.SetInput(i, {}, nullptr);
+            std::string error;
+            if (runtime.adapter.SetHeldKeys({}, error))
+                runtime.held.clear();
+            else
+                runtime.movementError = error;
         }
-        for (std::size_t i = 0; i < runtime.input.size(); ++i) runtime.SetInput(i, {}, nullptr);
-        std::string error;
-        if (runtime.adapter.SetHeldKeys({}, error))
-            runtime.held.clear();
-        else
-            runtime.movementError = error;
         runtime.RefreshScene(false);
     }
     runtime.draft = {};
@@ -1666,8 +1746,10 @@ void TickRuntime::Tick(bool sceneChanged) {
         std::string status, reason;
     };
 
+    if (runtime.heatHint && (now >= runtime.heatHint->expires || !runtime.observed.inGame || !runtime.SameScene()))
+        runtime.heatHint.reset();
     std::vector<Ending> endings;
-    if (!transition) {
+    if (!transition && runtime.observed.inGame) {
         const bool hasDue = std::any_of(runtime.sessions.begin(), runtime.sessions.end(),
                                         [now](const auto& session) { return session->Due(now); });
         if (hasDue) {
@@ -1675,12 +1757,12 @@ void TickRuntime::Tick(bool sceneChanged) {
             if (runtime.scenePending || !runtime.SameScene()) runtime.RefreshScene(true);
             runtime.RefreshCore();
         }
-        for (auto& owned : runtime.sessions) {
-            auto& session = *owned;
-            // Keep the due set fixed at frame start, even if another main is slow.
-            if (!session.Due(now)) continue;
+        const auto runSession = [&](Impl::Session& session, const Impl::HeatSample* frameTarget, bool cadenceDue) {
             runtime.ClearDomains(session);
             const auto callAt = runtime.now();
+            const auto* hint = frameTarget;
+            if (session.observer && hint == nullptr && runtime.heatHint && callAt < runtime.heatHint->expires)
+                hint = &runtime.heatHint->sample;
             if (!session.invoked) session.nextDue = callAt;
             session.delta = session.invoked ? std::chrono::duration<double>(callAt - session.previous).count() : 0;
             session.previous = callAt;
@@ -1698,6 +1780,12 @@ void TickRuntime::Tick(bool sceneChanged) {
                                           {"delta", session.delta},
                                           {"scene_generation", session.generation},
                                           {"overrun", session.previousOverrun}}));
+            if (hint != nullptr) {
+                auto value = Value::Object({{"key", hint->key}});
+                if (hint->objectId != 0) value["object_id"] = hint->objectId;
+                PushValue(lua, value);
+                lua_setfield(lua, -2, "heat_hint");
+            }
             lua_pushcfunction(lua, Impl::ProfileMark);
             lua_setfield(lua, -2, "profile_mark");
             Protect(lua);
@@ -1761,22 +1849,48 @@ void TickRuntime::Tick(bool sceneChanged) {
                 endings.push_back({&session, "completed", "script_returned"});
             session.previousOverrun = session.overran;
             lua_settop(lua, 0);
-            if (!session.logs.empty() && !runtime.adapter.Logs(session.id, session.logs))
-                endings.push_back({&session, "cancelled", "script_log_write_failed"});
+            const bool logsWritten = session.logs.empty() || runtime.adapter.Logs(session.id, session.logs);
+            if (!logsWritten) endings.push_back({&session, "cancelled", "script_log_write_failed"});
             session.logs.clear();
             session.logBytes = 0;
-            if (session.config.gear != TickGear::Native) {
+            if (cadenceDue && session.config.gear != TickGear::Native) {
                 // Preserve the absolute phase; discard missed intervals, including
                 // time spent inside this main, rather than bursting to catch up.
                 const auto after = runtime.now();
                 session.nextDue += session.period * ((after - session.nextDue) / session.period + 1);
             }
+            return called == LUA_OK && !session.overran && !returnedFailure && logsWritten;
+        };
+
+        // Action mains produce annotations first, on the same core/lazy samples
+        // the observers read. A newly published target is visible this frame even
+        // if neither the observer's cadence nor a later key-only sample would wake it.
+        std::optional<Impl::HeatSample> frameTarget;
+        for (auto& session : runtime.sessions) {
+            if (session->observer || !session->Due(now)) continue;
+            if (runtime.heatHint && runtime.heatHint->owner == session.get()) runtime.heatHint.reset();
+            runtime.heatSample.reset();
+            if (runSession(*session, nullptr, true) && runtime.heatSample && runtime.observed.mapKnown
+                && runtime.observed.sceneGeneration != 0) {
+                if (runtime.heatSample->objectId != 0) frameTarget = runtime.heatSample;
+                runtime.heatHint = Impl::HeatHint{std::move(*runtime.heatSample), session.get(),
+                                                  session->previous + std::chrono::milliseconds(250)};
+            }
+            runtime.heatSample.reset();
+        }
+        for (auto& session : runtime.sessions) {
+            if (!session->observer) continue;
+            // The periodic due set stays fixed at frame start; a forced call
+            // before its time does not shift the next periodic deadline.
+            const bool due = session->Due(now);
+            if (due || (frameTarget && session->Active()))
+                runSession(*session, frameTarget ? &*frameTarget : nullptr, due);
         }
     }
-    runtime.Commit();
+    if (controlling) runtime.Commit();
     runtime.DrainCancellations();
     for (const auto& ending : endings) runtime.Finish(*ending.session, ending.status, ending.reason);
-    runtime.Poll();
+    if (controlling) runtime.Poll();
 }
 
 void TickRuntime::Cancel(const std::string& scriptId, const std::string& reason) {
@@ -1786,12 +1900,26 @@ void TickRuntime::Cancel(const std::string& scriptId, const std::string& reason)
     }
 }
 
+void TickRuntime::CancelControls(const std::string& reason) {
+    CancelSessions(reason, false);
+}
+
 void TickRuntime::CancelAll(const std::string& reason) {
+    CancelSessions(reason, true);
+}
+
+void TickRuntime::CancelSessions(const std::string& reason, bool includeObservers) {
     for (const auto& session : impl->sessions)
-        if (session->status == "running") impl->cancellations.emplace_back(session->id, reason);
+        if (session->status == "running" && (includeObservers || !session->observer))
+            impl->cancellations.emplace_back(session->id, reason);
     if (!impl->updating) {
         Impl::UpdateScope scope(*impl);
     }
+}
+
+bool TickRuntime::Controlling() const {
+    return std::any_of(impl->sessions.begin(), impl->sessions.end(),
+                       [](const auto& session) { return !session->observer && session->status == "running"; });
 }
 
 bool TickRuntime::Running() const {
@@ -1807,7 +1935,15 @@ Value TickRuntime::CurrentStatus(const std::string& scriptId) const {
 
 Value TickRuntime::Statuses() const {
     auto values = Value::Array();
-    for (const auto& session : impl->sessions) values.Add(impl->StatusValue(*session));
+    for (const auto& session : impl->sessions)
+        if (!session->observer) values.Add(impl->StatusValue(*session));
+    return values;
+}
+
+Value TickRuntime::ObserverStatuses() const {
+    auto values = Value::Array();
+    for (const auto& session : impl->sessions)
+        if (session->observer) values.Add(impl->StatusValue(*session));
     return values;
 }
 

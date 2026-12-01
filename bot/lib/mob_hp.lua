@@ -2,7 +2,7 @@ local io_module = require("lib.io")
 local M = {}
 
 -- Optionally return the requested target from this snapshot and its fresh HP drop.
-function M.observe(ctx, world, selected_id)
+function M.observe(ctx, world, selected_id, silent)
     local scene = ctx.state.mob_hp
     local selected, selected_drop
     if not world.ready or world.map_id == nil or world.scene_generation == nil or type(world.mobs) ~= "table" then
@@ -40,11 +40,13 @@ function M.observe(ctx, world, selected_id)
                         local delta = row.hp - hp
                         if mob == selected then selected_drop = delta end
                         row.damage, row.hits = row.damage + delta, row.hits + 1
-                        io_module.event(ctx, "observation/mob_hp_drop", {map_id = world.map_id,
-                            scene_generation = world.scene_generation, object_id = id, template_id = mob.template_id,
-                            session_id = ctx.tick.script_id, first_observed_at = row.started_at, hp_sequence = seq,
-                            hp_before = row.hp, hp_percent = hp, delta_hp = delta,
-                            damage_percent = row.damage, hit_count = row.hits})
+                        if not silent then
+                            io_module.event(ctx, "observation/mob_hp_drop", {map_id = world.map_id,
+                                scene_generation = world.scene_generation, object_id = id, template_id = mob.template_id,
+                                session_id = ctx.tick.script_id, first_observed_at = row.started_at, hp_sequence = seq,
+                                hp_before = row.hp, hp_percent = hp, delta_hp = delta,
+                                damage_percent = row.damage, hit_count = row.hits})
+                        end
                     end
                     row.hp, row.sequence = hp, seq
                 end

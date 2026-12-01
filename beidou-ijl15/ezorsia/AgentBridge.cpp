@@ -20,6 +20,7 @@
 #include "NativeObservation.h"
 #include "NativeMotion.h"
 #include "NativeMobHp.h"
+#include "NativeCombatRewards.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeChatBroadcast.h"
@@ -192,12 +193,42 @@ MapleControl::Value TickCharacterView(const MapleControl::Value& character) {
     return result;
 }
 
+// Per-game-thread reward history. Only the three most recent credited kills
+// can affect the gate; cumulative EXP remains available after they expire.
+struct CombatRewardWindow {
+    struct Reward {
+        std::uint64_t at = 0;
+        std::uint64_t experience = 0;
+        std::uint64_t sequence = 0;
+    };
+
+    std::array<Reward, 3> rewards{};
+    std::uint64_t sequence = 0, total = 0;
+    bool ready = false;
+};
+
+thread_local CombatRewardWindow combatRewards;
+
 class BeiDouTickAdapter final : public MapleControl::TickAdapter {
 public:
     const MapleControl::State& Observe() const override { return previousState; }
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
+        if (domain == "combat_rewards" && combatRewards.ready) {
+            auto kills = MapleControl::Value::Array();
+            const auto now = GetTickCount64();
+            for (const auto& reward : combatRewards.rewards)
+                if (reward.sequence != 0 && now - reward.at <= 30000)
+                    kills.Add(MapleControl::Value::Object({{"sequence", reward.sequence},
+                                                           {"experience", reward.experience},
+                                                           {"age_ms", static_cast<std::uint64_t>(now - reward.at)}}));
+            return {"ok", MapleControl::Value::Object({{"source", "beidou_1_12_contributor_kill_reward"},
+                                                       {"map_id", previousState.mapId},
+                                                       {"scene_generation", previousState.sceneGeneration},
+                                                       {"total_experience", combatRewards.total},
+                                                       {"kills", std::move(kills)}})};
+        }
         auto observation = NativeObservation::Collect(domain);
         if (domain == "ui") observation.data = TickUiView(observation.data);
         if (domain == "character") {
@@ -271,6 +302,20 @@ public:
 BeiDouTickAdapter tickAdapter;
 MapleControl::TickRuntime tickRuntime(tickAdapter);
 std::unique_ptr<MapleControl::EventTransport> eventTransport;
+
+constexpr char kMapHeatObserverId[] = "resident-map-heat";
+
+struct ResidentMapHeat {
+    std::string packageRoot;
+    std::uint32_t character = 0;
+    std::uint64_t scene = 0;
+    std::uint64_t firstUpdate = 0;
+    unsigned int attempts = 0;
+    ULONGLONG checkAt = 0;
+    bool sourceUnavailable = false;
+};
+
+ResidentMapHeat residentMapHeat;
 
 template <typename T> bool ReadAt(std::uintptr_t address, T& value) {
     SIZE_T count = 0;
@@ -1298,7 +1343,8 @@ struct NativeShopLifecycleAdmission {
 };
 
 bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
-    if (tickRuntime.Running() || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True) return false;
+    if (tickRuntime.Controlling() || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True)
+        return false;
     for (unsigned int key = 0; key < 256; ++key)
         if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
     return true;
@@ -2214,6 +2260,17 @@ bool Publish(const MapleControl::State& state) {
             << ",\"status\":\"rejected\",\"reason\":" << Quote(rejectedReason) << '}';
     out << ",\"script\":" << (latestScriptId.empty() ? "null" : tickRuntime.CurrentStatus(latestScriptId).Dump());
     out << ",\"scripts\":" << tickRuntime.Statuses().Dump();
+    auto observers = tickRuntime.ObserverStatuses();
+    if (!residentMapHeat.packageRoot.empty() && (residentMapHeat.sourceUnavailable || observers.Elements().empty())) {
+        // No Lua session is available to describe the host-side admission yet.
+        if (residentMapHeat.sourceUnavailable) observers = MapleControl::Value::Array();
+        observers.Add(MapleControl::Value::Object(
+            {{"id", kMapHeatObserverId},
+             {"status", residentMapHeat.sourceUnavailable ? "failed" : "waiting"},
+             {"reason", residentMapHeat.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
+             {"control_released", true}}));
+    }
+    out << ",\"observers\":" << observers.Dump();
     out << ",\"tick_profile\":" << tickRuntime.Profile().Dump();
     out << ",\"input_events\":" << inputEvents << "}\n";
     const std::string bytes = out.str();
@@ -2228,6 +2285,17 @@ bool Publish(const MapleControl::State& state) {
     return complete && closed
            && MoveFileExA(temporary.c_str(), (directory + "\\state.json").c_str(),
                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+bool ReadScriptSource(const std::string& path, std::string& source) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    file.seekg(0, std::ios::end);
+    const auto length = file.tellg();
+    if (length < 0 || length > 1024 * 1024) return false;
+    source.resize(static_cast<std::size_t>(length));
+    file.seekg(0);
+    return static_cast<bool>(file.read(&source[0], static_cast<std::streamsize>(source.size())));
 }
 
 void ReadCommand() {
@@ -2271,7 +2339,7 @@ void ReadCommand() {
     if (!valid) {
         rejectedId = id;
         rejectedReason = "invalid_or_stale_command";
-        if (!tickRuntime.Running() && tickAdapter.Released()) {
+        if (!tickRuntime.Controlling() && tickAdapter.Released()) {
             commandId = id;
             commandStatus = "rejected";
             commandReason = rejectedReason;
@@ -2282,7 +2350,7 @@ void ReadCommand() {
         commandId = id;
         commandStatus = "running";
         commandReason.clear();
-        tickRuntime.CancelAll("stopped");
+        tickRuntime.CancelControls("stopped");
         tickAdapter.Release();
         scriptCommand = false;
         stopCommand = true;
@@ -2303,24 +2371,13 @@ void ReadCommand() {
         tickRuntime.Cancel(scriptId, "cancelled");
         return;
     }
-    if (!tickRuntime.Running() && !tickAdapter.Released()) {
+    if (!tickRuntime.Controlling() && !tickAdapter.Released()) {
         rejectedId = id;
         rejectedReason = "busy";
         return;
     }
-    std::ifstream sourceFile(directory + "\\scripts\\" + scriptId + ".lua", std::ios::binary);
     std::string source;
-    bool sourceValid = false;
-    if (sourceFile) {
-        sourceFile.seekg(0, std::ios::end);
-        const auto length = sourceFile.tellg();
-        if (length >= 0 && length <= 1024 * 1024) {
-            source.resize(static_cast<std::size_t>(length));
-            sourceFile.seekg(0);
-            sourceFile.read(&source[0], static_cast<std::streamsize>(source.size()));
-            sourceValid = static_cast<bool>(sourceFile);
-        }
-    }
+    const bool sourceValid = ReadScriptSource(directory + "\\scripts\\" + scriptId + ".lua", source);
     // Optional directory package: the CLI publishes the require() root next to
     // the entry source. Wine maps the container root to Z:, so the workspace
     // path from the CLI is converted to this client process's own form.
@@ -2749,8 +2806,8 @@ bool DeliverTickInput() {
 }
 
 bool SkillUpChannelAvailable(bool resident) {
-    if (!resident) return !tickRuntime.Running() && tickAdapter.Released();
-    return tickRuntime.Running() && transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp
+    if (!resident) return !tickRuntime.Controlling() && tickAdapter.Released();
+    return tickRuntime.Controlling() && transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp
            && tickInput.ContinuousReleased();
 }
 
@@ -3003,6 +3060,44 @@ void ReconcileResidentSkillUp(bool identityChanged) {
     }
 }
 
+void TickResidentMapHeat(ULONGLONG now) {
+    auto& observer = residentMapHeat;
+    if (observer.packageRoot.empty()) return;
+    const auto& state = previousState;
+    const auto character = state.ready ? state.character.id : 0;
+    if (observer.character != 0 && (currentNative.loginStage || (character != 0 && observer.character != character))) {
+        tickRuntime.Cancel(kMapHeatObserverId, currentNative.loginStage ? "left_game" : "character_changed");
+        observer.character = 0;
+        observer.scene = 0;
+        observer.attempts = 0;
+        observer.checkAt = 0;
+        observer.sourceUnavailable = false;
+    }
+    // Unready/map transition frames only defer admission; transient loss of
+    // the native user while zoning does not end a running observer.
+    if (character == 0 || currentNative.loginStage || !state.characterUpdatesKnown) {
+        observer.scene = 0;
+        return;
+    }
+    if (observer.scene != sceneGeneration) {
+        observer.scene = sceneGeneration;
+        observer.firstUpdate = state.characterUpdates;
+        return;
+    }
+    if (state.characterUpdates - observer.firstUpdate < 2 || now < observer.checkAt || observer.attempts >= 3) return;
+    observer.checkAt = now + 5000;
+    const auto status = Member(tickRuntime.CurrentStatus(kMapHeatObserverId), "status").Text();
+    if (status == "running" || (status == "completed" && observer.attempts != 0)) return;
+
+    observer.character = character;
+    ++observer.attempts;
+    std::string source;
+    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\map_heat_observer.lua", source);
+    if (observer.sourceUnavailable) return;
+    std::string error;
+    tickRuntime.StartObserverPackage(kMapHeatObserverId, source, observer.packageRoot, error);
+}
+
 void Tick() {
     const ULONGLONG now = GetTickCount64();
     NativeContext native;
@@ -3026,6 +3121,8 @@ void Tick() {
                                             sceneGeneration, sceneDataRoot);
 
     const bool ready = previousState.ready;
+    if (changed || !ready || !previousState.characterKnown) combatRewards = {};
+    combatRewards.ready = ready && previousState.characterKnown;
     if (ready && previousState.characterKnown && previousState.character.known[6]
         && previousState.character.id == reviveDispatchedCharacter && previousState.character.values[6] > 0)
         reviveDispatchedCharacter = 0;
@@ -3052,6 +3149,7 @@ void Tick() {
         tickAdapter.Release();
 
     ReadCommand();
+    TickResidentMapHeat(now);
     tickRuntime.Tick(changed);
     if (scriptCommand) {
         const auto script = tickRuntime.CurrentStatus(commandScriptId);
@@ -3061,7 +3159,7 @@ void Tick() {
             scriptCommand = false;
         }
     }
-    if (stopCommand && !tickRuntime.Running() && tickAdapter.Released()) {
+    if (stopCommand && !tickRuntime.Controlling() && tickAdapter.Released()) {
         commandStatus = "completed";
         commandReason = "stopped";
         stopCommand = false;
@@ -3080,7 +3178,7 @@ void Tick() {
                         reason = "shop_action_expired";
                         return false;
                     }
-                    if (tickRuntime.Running() || !tickAdapter.Released() || request.scene != sceneGeneration) {
+                    if (tickRuntime.Controlling() || !tickAdapter.Released() || request.scene != sceneGeneration) {
                         reason = "shop_action_busy_or_scene_changed";
                         return false;
                     }
@@ -3098,7 +3196,7 @@ void Tick() {
                     const auto state = CaptureState(native);
                     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
                         || state.character.id != request.character || request.scene != sceneGeneration
-                        || tickRuntime.Running() || !tickAdapter.Released()) {
+                        || tickRuntime.Controlling() || !tickAdapter.Released()) {
                         reason = "shop_action_state_changed";
                         return false;
                     }
@@ -3122,7 +3220,7 @@ void Tick() {
             auto& pending = nativeSkillUpPending;
             reason = "skill_up_confirmation_pending";
             if (BeiDouBridge::NativeSkillUp::Expired(request, UnixMilliseconds()) || request.scene != sceneGeneration
-                || tickRuntime.Running() || !tickAdapter.Released())
+                || tickRuntime.Controlling() || !tickAdapter.Released())
                 return false;
             try {
                 auto bytes = [](std::uintptr_t address, std::size_t size) {
@@ -3151,7 +3249,7 @@ void Tick() {
                 NativeContext verifyNative;
                 const auto verify = CaptureState(verifyNative);
                 Facts::JobSp verifyJob{};
-                if (!verify.ready || request.scene != sceneGeneration || tickRuntime.Running()
+                if (!verify.ready || request.scene != sceneGeneration || tickRuntime.Controlling()
                     || !tickAdapter.Released() || !Facts::CaptureJobSp(verify, request, verifyJob)
                     || verifyJob.job != job.job || verifyNative.stats != native.stats
                     || verifyNative.field != native.field || verifyNative.user != native.user)
@@ -3169,7 +3267,7 @@ void Tick() {
                 const auto verifyLevels = Facts::SkillLevels(bytes, verifyNative.stats, pending.skill);
                 std::uint32_t context = 0, character = 0;
                 if (sp != verifySp || levels.base != verifyLevels.base || levels.delta != verifyLevels.delta
-                    || request.scene != sceneGeneration || tickRuntime.Running() || !tickAdapter.Released()
+                    || request.scene != sceneGeneration || tickRuntime.Controlling() || !tickAdapter.Released()
                     || !ReadAt(0x00BE7918, context) || !context || !ReadAt(context + 0x20b8, character)
                     || character != native.stats || BeiDouBridge::NativeSkillUp::Expired(request, UnixMilliseconds()))
                     return false;
@@ -3260,6 +3358,21 @@ void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
 }
 }
 
+void BeiDouBridge::NativeCombatRewards::Record(std::uint64_t experience) {
+    if (!combatRewards.ready) return;
+    // World packets between two host updates must not leak into the previous
+    // scene. Read only identity here; the ordinary handler still owns the packet.
+    std::uint32_t field = 0, user = 0, context = 0, stats = 0, map = 0, actor = 0;
+    if (!ReadAt(0x00BEDED4, field) || field != currentNative.field || !ReadAt(0x00BEBF98, user)
+        || user != currentNative.user || !ReadAt(0x00BE7918, context) || context == 0
+        || !ReadAt(context + 0x20B8, stats) || stats != currentNative.stats || !ReadAt(stats, actor)
+        || actor != previousState.character.id || !SecureValue(field + 0x138, map) || map != previousState.mapId)
+        return;
+    const auto sequence = combatRewards.sequence++;
+    combatRewards.rewards[sequence % combatRewards.rewards.size()] = {GetTickCount64(), experience, sequence + 1};
+    combatRewards.total += experience;
+}
+
 bool AgentBridge::Install() {
     std::array<char, MAX_PATH> path{};
     const DWORD length = GetEnvironmentVariableA("MAPLE_BRIDGE_DIR", path.data(), static_cast<DWORD>(path.size()));
@@ -3269,6 +3382,10 @@ bool AgentBridge::Install() {
     std::array<char, MAX_PATH> data{};
     const DWORD dataLength = GetEnvironmentVariableA("MAPLE_DATA_ROOT", data.data(), static_cast<DWORD>(data.size()));
     if (dataLength > 0 && dataLength < data.size()) sceneDataRoot.assign(data.data(), dataLength);
+    const DWORD observerLength =
+        GetEnvironmentVariableA("MAPLE_OBSERVER_PACKAGE_ROOT", path.data(), static_cast<DWORD>(path.size()));
+    if (observerLength > 0 && observerLength < path.size())
+        residentMapHeat.packageRoot.assign(path.data(), observerLength);
     if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     std::array<char, 128> run{};
     const DWORD runLength = GetEnvironmentVariableA("RUN_ID", run.data(), static_cast<DWORD>(run.size()));
