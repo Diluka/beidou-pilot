@@ -75,6 +75,7 @@ local function main(context)
         reason = reason or (not released and (release_reason or "player_stop_failed") or nil)
         memory.travel, memory.navigation = nil, nil
         state_module.transition(bot, "idle", reason or "arrived")
+        if context.shared then memory.primary_idle_release = true end
         bot.target, bot.path, bot.last_error = nil, nil, reason
         memory.force_publish = true
         io_module.event(context, "mode", {from = previous, mode = "idle", reason = reason or "arrived"})
@@ -556,6 +557,15 @@ local function main(context)
             finish_quick_move(reason)
             publish(world)
             return
+        end
+    end
+    if memory.primary_idle_release then
+        if bot.mode ~= "idle" then
+            memory.primary_idle_release = nil
+        else
+            if primary_ready("idle", nil) then memory.primary_idle_release = nil
+            else context.game.player.stop("owned") end
+            return publish(world)
         end
     end
     if bot.mode == "dead" then

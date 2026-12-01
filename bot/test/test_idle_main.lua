@@ -579,7 +579,7 @@ move_handoff.session_id, move_handoff.character_id = ctx.tick.script_id, "7"
 move_handoff.move_kind, move_handoff.target = "map", tostring(ctx.game.world.map_id)
 local original_move_result = io_module.move_result
 io_module.move_result = function(_, id, reason)
-    assert(id == move_handoff.id and reason == "cancelled")
+    assert(id == move_handoff.id and reason == "move_timeout")
     return true
 end
 death_tick(50.3, move_handoff)
@@ -591,7 +591,15 @@ assert(ctx.state.primary_move_handoff == move_handoff.id, "move cannot enter its
 coordinator.value.status = "ready"
 death_tick(50.5)
 assert(ctx.state.primary_move_handoff == nil and ctx.state.quick_move.id == move_handoff.id)
-coordinator.value.kind = "idle"
+ctx.state.quick_move.deadline = 50.55
+death_tick(50.6)
+assert(not ctx.state.quick_move and ctx.state.primary_idle_release)
+coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "idle", nil, "waiting_release"
+death_tick(50.7)
+assert(ctx.state.primary_idle_release and idle_calls == idle_before_request, "a navigation terminal cannot bypass the idle release gate")
+coordinator.value.status = "ready"
+death_tick(50.8)
+assert(not ctx.state.primary_idle_release and idle_calls == idle_before_request)
 
 local unknown = request("quick-idle-unresolved-transaction", "stop")
 unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
