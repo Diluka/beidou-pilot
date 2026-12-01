@@ -17,7 +17,7 @@ local function reset_edge_diagnostics(mover)
     mover.rope_grab_start_phase, mover.rope_retry_platform, mover.rope_ground_up_attempted = nil, nil, nil
     mover.launch_x, mover.launch_y, mover.launch_speed, mover.launch_source = nil, nil, nil, nil
     mover.launch_velocity_x, mover.launch_velocity_y = nil, nil
-    mover.jump_previous_hp, mover.jump_hp_loss = nil, nil
+    mover.jump_previous_hp, mover.jump_hp_loss, mover.jump_launch_observation = nil, nil, nil
 end
 
 local function record_launch(mover, ctx, character, speed, source)
@@ -1209,6 +1209,12 @@ local function step(mover, ctx, world)
             if launched then
                 mover.phase,mover.phase_time,mover.start_y,mover.jump_held="launch",now,character.y,true
                 mover.airborne = nil
+                local physics = ctx.game.character and ctx.game.character.physics
+                if edge.from ~= edge.to and physics and physics.on_ground == true and finite_number(physics.update_id)
+                    and world.map_id ~= nil and world.scene_generation ~= nil then
+                    mover.jump_launch_observation = {update_id=physics.update_id, map_id=world.map_id,
+                        scene_generation=world.scene_generation}
+                end
             end
         elseif not failure and mover.phase == "align" then
             local tolerance = edge.kind == "rope" and 6 or 8
@@ -1298,6 +1304,33 @@ local function step(mover, ctx, world)
             elseif mover.jump_held and now - mover.phase_time >= 0.3 then
                 p.jump(false); mover.jump_held = nil
             end
+        elseif not failure and edge.kind == "jumpup" and mover.runup_direction
+            and (mover.phase == "launch" or mover.phase == "wait") then
+            local landed
+            if character.on_ground == true and mover.airborne then
+                landed = terrain.platform_at(mover.graph, character.x, character.y, 20) == edge.to
+                if not landed then failure = "landing_mismatch" end
+            elseif not mover.airborne and mover.launch_source == "jump_command" then
+                -- A whole jump can occur between Lua ticks. Only a fresh physical
+                -- contact on the unique intended platform can replace the airborne sample.
+                local launch = mover.jump_launch_observation
+                local physics = ctx.game.character and ctx.game.character.physics
+                if launch and launch.map_id == world.map_id and launch.scene_generation == world.scene_generation
+                    and physics and physics.on_ground == true and finite_number(physics.update_id)
+                    and physics.update_id > launch.update_id then
+                    local x, target = physics.x, edge.directional_launch.target
+                    if x and x >= target.left and x <= target.right then
+                        local platform, match = terrain.platform_at(mover.graph, x, physics.y, 20, true)
+                        landed = platform == edge.to and match and not match.ambiguous
+                    end
+                end
+            end
+            if not failure and (landed or (mover.phase == "launch" and now - mover.phase_time >= 0.3)) then
+                if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
+                mover.phase = landed and "complete" or "wait"
+            elseif not failure and mover.phase == "wait" and character.on_ground == false then
+                if not p.move(mover.runup_direction) then failure = "unsupported_edge" end
+            end
         elseif not failure and mover.phase == "launch" then
             if edge.kind == "drop" then
                 if character.on_ground == false or character.y - mover.start_y >= 10 then
@@ -1318,28 +1351,11 @@ local function step(mover, ctx, world)
                         end
                     end
                 end
-            elseif (edge.kind == "jumpup" and mover.runup_direction)
-                or now - mover.phase_time >= 0.3
+            elseif now - mover.phase_time >= 0.3
                 or (edge.kind == "jumpup" and character.y < mover.start_y - 10) then
-                if edge.kind == "jumpup" and mover.runup_direction then
-                    -- 水平 jumpup：越过平台高度差前持续按住落点方向；0.3s 后释放跳跃键但方向保持到落地。
-                    if character.on_ground == true and mover.airborne then
-                        if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
-                        local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
-                        if platform ~= edge.to then
-                            failure = "landing_mismatch"
-                        else
-                            mover.phase = "complete"
-                        end
-                    elseif now - mover.phase_time >= 0.3 then
-                        if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
-                        mover.phase = "wait"
-                    end
-                else
-                    p.move(nil)
-                    if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
-                    mover.phase = "wait"
-                end
+                p.move(nil)
+                if mover.jump_held then p.jump(false); mover.jump_held = nil; mover.release_tick = ctx.tick.index end
+                mover.phase = "wait"
             end
         elseif not failure and mover.phase == "climb" then
             -- 爬升中持续按住方向；只有落到目标平台才完成，落到别的平台报 landing_mismatch。
@@ -1372,9 +1388,6 @@ local function step(mover, ctx, world)
                     record_launch(mover, ctx, character, nil, "airborne_observation")
                 end
                 mover.airborne = true
-            end
-            if not failure and character.on_ground == false and edge.kind == "jumpup" and mover.runup_direction then
-                if not p.move(mover.runup_direction) then failure = "unsupported_edge" end
             end
             if character.on_ground == true and mover.airborne then
                 local platform = terrain.platform_at(mover.graph, character.x, character.y, 20)
