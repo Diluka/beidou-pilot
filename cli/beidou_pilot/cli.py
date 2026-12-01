@@ -628,11 +628,16 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             state = bridge.snapshot()
             script = next((item for item in state.get("scripts", []) if item["status"] == "running"), None)
             if script is not None:
-                raise ClientError(
-                    "input_busy",
-                    "Lua仍在控制客户端；先显式取消对应脚本再操作窗口。",
-                    {"script_id": script["id"]},
-                )
+                from .workflow_window import INTERACTION_ENV, require_interaction_window
+
+                if os.environ.get(INTERACTION_ENV) and cmd in {"shop", "talk", "dialog"}:
+                    require_interaction_window(state, "supply" if cmd == "shop" else "quest")
+                else:
+                    raise ClientError(
+                        "input_busy",
+                        "Lua仍在控制客户端；先显式取消对应脚本再操作窗口。",
+                        {"script_id": script["id"]},
+                    )
     if cmd == "cashshop":
         from . import cashshop
 
