@@ -2,6 +2,7 @@ local move = require("lib.move")
 local terrain = require("lib.terrain")
 local refuge = require("lib.refuge")
 local io_module = require("lib.io")
+local hunt_range = require("lib.hunt_range")
 local M = {}
 local abandoned, selection_scope = {}, nil
 local low_events = {}
@@ -150,14 +151,29 @@ local function selectable(mob, exclude)
         and not (mob.hp_percent ~= nil and mob.hp_percent <= 0) and not (mob.hp ~= nil and mob.hp <= 0)
 end
 
-local function select_perch(world, options)
+local function select_perch(world, options, shot)
     local ctx, graph, config = options.context, options.graph, options.config
     local character = world.character
     if character.on_ground ~= true or world.monsters_complete ~= true or not graph.walls then return end
     local scene = ctx.scene and ctx.scene.terrain
     local risk = refuge.ranged_risk(graph, scene and scene.monster_spawns, options.threats or world.mobs)
     if not risk then return end
-    local minimum, maximum = attack_limits(config, ctx.game.character, claw_equipped(ctx.game.inventory))
+    local minimum, maximum
+    if shot then
+        local effect = shot.effects and shot.effects[1]
+        if not effect or effect.obstruction ~= "ignore_terrain" or effect.origin ~= "caster" then return end
+        local geometry = effect.geometry
+        minimum = 0 -- only a tactical search envelope, never passed as a native near boundary
+        maximum = geometry.far_x or geometry.kind == "rectangle" and math.max(-geometry.min_x, geometry.max_x)
+        if not maximum then return end
+    else
+        minimum, maximum = attack_limits(config, ctx.game.character, claw_equipped(ctx.game.inventory))
+    end
+    local function reaches(anchor, mob)
+        if not shot then return not cross_range(anchor, mob, graph, minimum, maximum) end
+        local stance = {x = anchor.x, y = anchor.y, magic_origin_is_caster = character.magic_origin_is_caster}
+        return hunt_range.aim(shot, stance, mob) == "inside"
+    end
     -- A perch is a local tactical adjustment, not a chase across the map.
     local max_detour = math.max(160, 2 * maximum)
     local combat = ctx.state.combat
@@ -171,7 +187,7 @@ local function select_perch(world, options)
                 local anchor = combat.moving == "perch" and previous.spot or character
                 if risk[index] and index ~= mob.platform and anchor.platform == index
                     and (not options.platform_only or index == character.platform)
-                    and not cross_range(anchor, mob, graph, minimum, maximum) then
+                    and reaches(anchor, mob) then
                     previous.risk = risk[index]
                     if previous.risk == 1 then return previous, mob end
                     incumbent, locked = previous, mob
@@ -195,8 +211,14 @@ local function select_perch(world, options)
                 and (not options.platform_only or index == character.platform)
                 and source.left <= math.min(mob.x + maximum, character.x + max_detour)
                 and source.right >= math.max(mob.x - maximum, character.x - max_detour) then
-                if index == character.platform and not cross_range(character, mob, graph, minimum, maximum) then
+                if index == character.platform and reaches(character, mob) then
                     consider(mob, character, rank, 0)
+                elseif shot then
+                    local point = hunt_range.approach(shot, character, mob, source)
+                    if point then
+                        point.platform, point.on_ground = index, true
+                        consider(mob, point, rank, math.abs(point.x - character.x))
+                    end
                 else
                     local segments = source.segments
                     for i = 1, #segments, 4 do
@@ -279,8 +301,10 @@ function M.select(world, options)
         end
     end
 
+    local shot = options.effective_range and options.context and options.context.game
+        and hunt_range.resolve(options.config or {}, character, options.context.game.inventory)
     if options.hunt and options.config and options.graph and options.context and options.context.game then
-        local perch, mob = select_perch(world, options)
+        local perch, mob = select_perch(world, options, shot)
         if perch then
             if active_target ~= nil and active_target ~= target_key(mob) then release_active() end
             emit_low(options.context, "combat/perch", {object_id = mob.object_id,
@@ -288,7 +312,7 @@ function M.select(world, options)
             return mob, perch
         end
     end
-    if options.hunt and options.config and ((options.config.attack_mode or "melee") ~= "melee"
+    if not shot and options.hunt and options.config and ((options.config.attack_mode or "melee") ~= "melee"
         or options.context and claw_equipped(options.context.game.inventory)) then
         -- Without a safe shot, retain the existing ranged same-platform fallback.
         options = {hunt = true, platform_only = true, exclude = options.exclude}
@@ -326,11 +350,13 @@ function M.select(world, options)
         if selectable(mob, options.exclude) and (not options.platform_only or mob.platform == character.platform) then
             local range = distance(origin, mob)
             if range <= limit then
-                candidates[#candidates + 1] = {mob = mob, distance = range}
+                local inside = shot and character.on_ground == true and hunt_range.aim(shot, character, mob) == "inside"
+                candidates[#candidates + 1] = {mob = mob, distance = range, inside = inside == true}
             end
         end
     end
     table.sort(candidates, function(left, right)
+        if left.inside ~= right.inside then return left.inside end
         if left.distance ~= right.distance then return left.distance < right.distance end
         local left_id, right_id = left.mob.object_id, right.mob.object_id
         if type(left_id) == "number" and type(right_id) == "number" then return left_id < right_id end
@@ -405,7 +431,9 @@ function M.step(ctx, world, mob, mover, options)
         if remember_abandoned then
             local retryable = reason == "retreat_blocked" or reason == "timeout" or reason == "no_progress"
                 or reason == "landing_mismatch" or reason == "target_platform_unreachable" or reason == "range_blocked"
-            abandoned[key] = state.bot and state.bot.mode == "hunt" and retryable and now + 10 or true
+                or reason == "attack_range_unverified" or reason == "attack_stance_unavailable"
+            abandoned[key] = (options.effective_range or state.bot and state.bot.mode == "hunt")
+                and retryable and now + 10 or true
         end
         state.combat = nil
         return status, reason
@@ -420,11 +448,18 @@ function M.step(ctx, world, mob, mover, options)
     local config = world.config or state.bot and state.bot.config or {}
     local attack_mode = config.attack_mode or "melee"
     local observed = ctx.game.character or {}
-    local claw = not defensive and claw_equipped(ctx.game.inventory)
-    local min_range, attack_range = attack_limits(config, observed, claw)
-    local skill_id = tonumber(config.attack_skill_id) or 0
+    local shot = options.effective_range and not defensive and hunt_range.resolve(config, character, ctx.game.inventory)
+    local claw = not shot and not defensive and claw_equipped(ctx.game.inventory)
+    local min_range, attack_range
+    if not shot then min_range, attack_range = attack_limits(config, observed, claw) end
+    local skill_id = shot and shot.skill_id or tonumber(config.attack_skill_id) or 0
     local mp_cost = tonumber(config.skill_mp_cost) or 10
-    local can_skill = attack_mode == "skill" and skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
+    local can_skill
+    if shot then
+        can_skill = shot.action == "skill"
+    else
+        can_skill = attack_mode == "skill" and skill_id > 0 and character.mp ~= nil and character.mp >= mp_cost
+    end
     local dx = mob.x - character.x
     local horizontal_distance = math.abs(dx)
     local observed_facing = ctx.game.world and ctx.game.world.facing
@@ -452,6 +487,28 @@ function M.step(ctx, world, mob, mover, options)
         clear_attack()
     end
     local graph = state.graph or mover and mover.graph
+    local range_status, range_reason
+    if shot then
+        local requested_action = can_skill and "skill" or "attack"
+        if character.on_ground == true and observed.on_rope ~= true then
+            local aim
+            range_status, range_reason, aim = hunt_range.aim(shot, character, mob, facing)
+            direction = aim or direction
+        else
+            range_status, range_reason = "unknown", "attack_stance_unknown"
+        end
+        if combat.action and (range_status ~= "inside" or combat.action ~= requested_action
+            or combat.skill_id ~= (can_skill and skill_id or nil) or facing ~= direction) then
+            clear_attack()
+        end
+        -- Movement in an already-started transition may finish; the spacing check reruns on landing.
+        if (range_status == "unknown" or range_status == "blocked") and character.on_ground == true then
+            emit_low(ctx, "combat/attack_range_unverified", {reason = range_reason, object_id = mob.object_id,
+                action = shot.action, skill_id = shot.skill_id})
+            return finish("failed", "attack_range_unverified", true)
+        end
+        if range_status ~= "inside" then combat.progress_at = now end
+    end
     local jump = combat.star_jump
     if jump then
         if not claw or world.map_id ~= jump.map_id or world.scene_generation ~= jump.scene_generation
@@ -521,7 +578,7 @@ function M.step(ctx, world, mob, mover, options)
         return finish("failed", "target_platform_unreachable", true)
     end
     local perch = not defensive and options.perch
-    local cross_shot = perch and mob.platform ~= character.platform
+    local cross_shot = mob.platform ~= character.platform and (perch or shot and range_status == "inside")
     if perch then
         local spot = perch.spot
         local changed = combat.perch ~= perch
@@ -537,7 +594,12 @@ function M.step(ctx, world, mob, mover, options)
             if status == "failed" then return finish(status, reason or "move_failed", true) end
             return "running", "moving_to_perch"
         end
-        local reason = cross_range(character, mob, graph, min_range, attack_range)
+        local reason
+        if shot then
+            if range_status ~= "inside" then reason = range_reason end
+        else
+            reason = cross_range(character, mob, graph, min_range, attack_range)
+        end
         if character.platform ~= spot.platform or reason then
             if not mover then return finish("failed", "mover_unavailable", false) end
             if observed.attacking or not observed.action_idle then
@@ -564,13 +626,13 @@ function M.step(ctx, world, mob, mover, options)
         if changed or combat.moving == "perch" then
             combat.moving, combat.progress_at = nil, now
         end
-    elseif attack_mode ~= "melee" and state.bot and state.bot.mode == "hunt" and mob.platform ~= character.platform then
+    elseif not shot and attack_mode ~= "melee" and state.bot and state.bot.mode == "hunt" and mob.platform ~= character.platform then
         return finish("failed", defensive and "defense_out_of_range" or "range_blocked", false)
     end
     local platform = graph and graph.platforms and graph.platforms[mob.platform]
     local close_claw = claw and mob.platform == character.platform and horizontal_distance < min_range
         and not (combat.moving == "cross_platform" and mover and mover.status == "running")
-    if attack_mode ~= "melee" and not claw and state.bot and state.bot.mode == "hunt" and platform
+    if not shot and attack_mode ~= "melee" and not claw and state.bot and state.bot.mode == "hunt" and platform
         and mob.platform == character.platform and platform.right - platform.left < min_range + 60 then
         return finish("failed", "narrow_platform", true)
     end
@@ -583,7 +645,7 @@ function M.step(ctx, world, mob, mover, options)
             return "running", "jump_wait_ground"
         end
     end
-    if (close_claw and not jump_shot) or (attack_mode ~= "melee" and not claw
+    if (close_claw and not jump_shot) or (not shot and attack_mode ~= "melee" and not claw
         and mob.platform == character.platform and distance(character, mob) < min_range
         and not (combat.moving == "cross_platform" and mover and mover.status == "running")) then
         if not claw then player.skill(nil) end
@@ -690,7 +752,7 @@ function M.step(ctx, world, mob, mover, options)
     end
     if now - combat.progress_at >= 3 then
         if defensive then return finish("failed", "defense_no_progress", false) end
-        if not combat.repositioned and not cross_shot then
+        if not shot and not combat.repositioned and not cross_shot then
             if not mover or type(mover) ~= "table" then
                 return finish("failed", "mover_unavailable", true)
             end
@@ -712,15 +774,28 @@ function M.step(ctx, world, mob, mover, options)
     end
 
     local approach_range = attack_mode == "melee" and not claw and 60 or attack_range
-    if not jump_shot and target_distance > approach_range then
+    if shot and range_status == "unknown" then
+        player.move(nil)
+        return "running", range_reason
+    end
+    if shot and range_status ~= "inside" or not shot and not jump_shot and target_distance > approach_range then
         if claw and combat.action then clear_attack() end
         if defensive then return finish("failed", "defense_out_of_range", false) end
         if not mover or type(mover) ~= "table" then return finish("failed", "mover_unavailable", true) end
         local move_target = mob.object_id
         if combat.moving ~= "approach" or combat.move_target ~= move_target or mover.status ~= "running" then
+            local destination = mob.x
+            if shot then
+                local point = hunt_range.approach(shot, character, mob, platform)
+                if not point then
+                    emit_low(ctx, "combat/attack_stance_unavailable", {reason = range_reason, object_id = mob.object_id})
+                    return finish("failed", "attack_stance_unavailable", true)
+                end
+                destination = point.x
+            end
             local set, set_error = move.set_path(mover, {{
                 kind = "walk", from = character.platform, to = character.platform,
-                x = character.x, destination = mob.x, rise = 0,
+                x = character.x, destination = destination, rise = 0,
             }})
             if not set then return finish("failed", set_error or "no_path", true) end
             combat.moving, combat.move_target = "approach", move_target
@@ -774,7 +849,17 @@ function M.step(ctx, world, mob, mover, options)
     end
     if defensive and facing ~= direction then return finish("failed", "defense_wrong_facing", false) end
     local observed_turn = claw or cross_shot
-    if (observed_turn and facing ~= nil and facing ~= direction) or combat.facing_direction ~= direction then
+    if shot and shot.effects[1].facing ~= "independent" then
+        if facing ~= "left" and facing ~= "right" then
+            player.move(nil)
+            return "running", "facing_unknown"
+        end
+        if facing ~= direction then
+            player.move(direction)
+            return "running", "facing"
+        end
+    elseif not shot and ((observed_turn and facing ~= nil and facing ~= direction)
+        or combat.facing_direction ~= direction) then
         combat.facing_direction = direction
         if not defensive and not (observed_turn and facing == direction) then
             if observed_turn and combat.action then clear_attack() end

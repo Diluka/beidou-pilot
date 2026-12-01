@@ -268,24 +268,22 @@ assert(tick(ctx) == nil and calls[1] == "hunt_step",
 
 ctx = context()
 combat.select, combat.step = saved.combat_select, saved.combat_step
-ctx.state.bot.config.attack_skill_id, ctx.state.bot.config.skill_mp_cost = 4001344, 8
-ctx.game.inventory = {status = "ok", equipped = {{slot = -11, item_id = 1472000}}}
-ctx.game.world, ctx.game.character = {facing = "Right"}, {action_idle = true}
-ctx.game.player.jump = function(held) calls[#calls + 1] = held == false and "jump_off" or "jump_on"; return true end
+ctx.game.world, ctx.game.character = {facing = "Left"}, {action_idle = true}
+current_world.character.skills, current_world.character.magic_origin_is_caster = {["2001005"] = {level = 20}}, true
 target.x, current_world.character.on_ground = 45, true
-assert(tick(ctx) == nil and calls[#calls] == "jump_on")
-local saved_platform_at = terrain.platform_at
-terrain.platform_at = function(_, _, y) return y >= 0 and 1 or nil end
-current_world.character.y, current_world.character.on_ground = -22, false
+target.attack_rect = {left = 35, right = 55, top = -40, bottom = 2}
+other.attack_rect = {left = -70, right = -51, top = -40, bottom = 2}
+assert(tick(ctx) == nil and calls[#calls] == "move" and ctx.state.combat.target_key == 10,
+    "quest hunt retains its filtered target rather than using a non-quest monster in the current facing")
+ctx.game.world.facing = "Right"
 ctx.tick.time = 1.04
-assert(tick(ctx) == nil and calls[#calls - 1] == "jump_on" and calls[#calls] == "skill",
-    "quest hunt must throw on the rising update even without an observed foot platform")
+assert(tick(ctx) == nil and calls[#calls] == "skill",
+    "quest hunt shares the resident range check and waits for confirmed facing")
 current_world.mobs = {other}
 ctx.tick.time = 1.08
-assert(tick(ctx) == nil and not ctx.state.combat and calls[#calls - 1] == "skill_nil" and calls[#calls] == "jump_off",
-    "quest target loss must clear both slots before the character lands")
-assert(tick(ctx) == nil, "an airborne character without a target must wait for landing, not fail the quest")
-terrain.platform_at, target.x = saved_platform_at, 20
+assert(tick(ctx) == nil and not ctx.state.combat and calls[#calls - 1] == "skill_nil" and calls[#calls] == "hunt_step",
+    "quest target loss must clear the held skill without targeting a different template")
+target.x, target.attack_rect, other.attack_rect = 20, nil, nil
 hunt.step = saved.hunt_step
 loot.select, loot.step = saved.loot_select, saved.loot_step
 move.new, move.stop = saved.move_new, saved.move_stop

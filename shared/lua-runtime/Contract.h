@@ -24,6 +24,9 @@ struct Character : MovableObject {
     // Same-step native physics end state, independent of the display x/y in the
     // shared MovableObject snapshot and of the interval-mean MotionVector.
     PhysicsPose physics;
+    // Whether ordinary magic attacks originate from the caster. The native GUI
+    // adapter leaves this unknown unless the verified V17 redirect field is readable.
+    Fact magicOriginIsCaster = Fact::Unknown;
 };
 
 struct Monster : MovableObject {
@@ -37,6 +40,16 @@ struct Monster : MovableObject {
     Fact controlled = Fact::Unknown;
     int hpPercent = 0;
     std::uint64_t hpSequence = 0; // Zero means no server HP observation for this native object.
+    bool attackRectKnown = false;
+    // Absolute map coordinates from the same V17 body rectangle used by the
+    // original client's target selector.
+    std::array<std::int32_t, 4> attackRect{};
+
+    void AddAttackRect(Value& document) const {
+        if (!attackRectKnown) return;
+        document["attack_rect"] = Value::Object(
+            {{"left", attackRect[0]}, {"top", attackRect[1]}, {"right", attackRect[2]}, {"bottom", attackRect[3]}});
+    }
 
     void AddHpFacts(Value& document) const {
         if (hpSequence == 0) return;

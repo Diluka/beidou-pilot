@@ -322,6 +322,11 @@ template <typename T> bool ReadAt(std::uintptr_t address, T& value) {
            && count == sizeof(value);
 }
 
+template <std::size_t Size> bool MatchesCode(std::uintptr_t address, const std::array<unsigned char, Size>& expected) {
+    std::array<unsigned char, Size> actual{};
+    return ReadAt(address, actual) && actual == expected;
+}
+
 template <typename T> bool WriteAt(std::uintptr_t address, const T& value) {
     SIZE_T count = 0;
     return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(address), &value, sizeof(value), &count)
@@ -966,6 +971,27 @@ auto originalMobHpUpdate = reinterpret_cast<MobHpUpdate>(0x0066D639);
 thread_local BeiDouBridge::NativeMobHp mobHp;
 thread_local std::uint64_t mobListSample = 0;
 
+// Read the same V17 facts as CMob::GetBodyRect(RECT*, TRUE) at 0x00664559,
+// without calling into the client for each mob in every scene capture.
+bool CaptureMobAttackRect(std::uint32_t object, std::uint32_t entry, MapleControl::Monster& monster) {
+    std::int32_t useFirst = 0;
+    std::uint32_t action = 0;
+    std::array<RECT, 2> local{};
+    std::array<POINT, 2> positions{};
+    if (!entry || !ReadAt(entry + 0x1A0, useFirst) || (!useFirst && !SecureInteger(object + 0x3B4, action))
+        || !ReadAt(object + 0x40C, local) || IsRectEmpty(&local[0]) || !ReadAt(object + 0x510, positions))
+        return false;
+    // 0x00663FE2 returns true on the template override or the low bit of the secure action value.
+    const auto& rect = local[useFirst || (action & 1) ? 0 : 1];
+    if (IsRectEmpty(&rect)) return false;
+    RECT current = rect, next = rect, total{};
+    OffsetRect(&current, positions[0].x, positions[0].y);
+    OffsetRect(&next, positions[1].x, positions[1].y);
+    if (!UnionRect(&total, &current, &next)) return false;
+    monster.attackRect = {total.left, total.top, total.right, total.bottom};
+    return true;
+}
+
 void __fastcall MobHpUpdateHook(void* object, void*, void* packet) {
     originalMobHpUpdate(object, packet);
     const auto address = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(object));
@@ -986,6 +1012,9 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
         return false;
     auto position = membership[1];
     const auto sample = ++mobListSample;
+    const auto attackRectAvailable =
+        MatchesCode(0x00664559, std::array<unsigned char, 16>{0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14, 0x53, 0x56, 0x8B,
+                                                              0xD9, 0x8D, 0xB3, 0x0C, 0x04, 0x00, 0x00});
     while (position != 0 && monsters.size() < membership[0]) {
         std::uint32_t object = 0;
         std::array<std::uint32_t, 3> vtables{};
@@ -1001,6 +1030,8 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
         monster.SetPosition(coordinates[0], coordinates[1]);
         monster.velocity = NativeMotion::CaptureVelocity(NativeMotion::EntityKind::Mob, object);
         monster.active = activeValue != 0;
+        if (monster.active && attackRectAvailable)
+            monster.attackRectKnown = CaptureMobAttackRect(object, entry, monster);
         if (entry != 0) {
             if (!SecureInteger(entry + 0x0C, monster.templateId)) return false;
             monster.templateKnown = true;
@@ -1204,6 +1235,13 @@ MapleControl::State CaptureState(NativeContext& native) {
             std::uint32_t facing = 0;
             state.facingKnown = ReadAt(native.user + 0x570, facing);
             state.facingLeft = (facing & 1) != 0;
+            const auto magicOriginFieldVerified =
+                MatchesCode(0x00955CC3, std::array<unsigned char, 11>{0x8B, 0x87, 0x30, 0x1F, 0x00, 0x00, 0x83, 0xEE,
+                                                                      0x1C, 0x85, 0xC0});
+            std::uint32_t magicOrigin = 0;
+            if (magicOriginFieldVerified && ReadAt(native.user + 0x1F30, magicOrigin))
+                state.character.magicOriginIsCaster =
+                    magicOrigin == 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
         }
     }
     if (state.characterKnown) {

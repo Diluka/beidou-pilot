@@ -1317,6 +1317,7 @@ struct TickRuntime::Impl {
             value["physics"] = observed.character.physics.Document();
             value["movement"] = observed.character.movement.Document();
             if (observed.characterUpdatesKnown) value["native_updates"] = observed.characterUpdates;
+            SetFact(value, "magic_origin_is_caster", observed.character.magicOriginIsCaster);
             SetFact(value, "on_ground", observed.onGround);
             SetFact(value, "attacking", observed.attacking);
             SetFact(value, "action_idle", observed.actionIdle);
@@ -1357,6 +1358,7 @@ struct TickRuntime::Impl {
                     SetFact(item, "controlled", monster.controlled);
                     if (monster.templateKnown) item["template_id"] = monster.templateId;
                     if (!monster.name.empty()) item["name"] = monster.name;
+                    monster.AddAttackRect(item);
                     monster.AddHpFacts(item);
                     value["monsters"].Add(item);
                 }

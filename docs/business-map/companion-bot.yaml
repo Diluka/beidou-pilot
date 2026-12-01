@@ -294,17 +294,20 @@ flows:
       - {from: wait, to: observe}
   - id: companion-bot.ranged-hunt.flow
     name: 选安全站位跨平台打怪
-    summary: 按当前攻击的射程、地形和怪物可达性选位；当前站位仍处在最优可达档位时继续使用。
+    summary: 按实际要用的技能或普攻核对怪物受击框；和站位的可达性分别判断，优先沿用最安全的可打位置。
     scenario: companion-bot.ranged-hunt
     startsAt: observe
     steps:
       - {id: observe, kind: action, name: 读取静态刷怪点与当前怪物, summary: 任务狩猎只攻击任务怪，但用所有可见活动怪评估站位。}
-      - {id: choose, kind: decision, name: 是否有可达的跨平台站位, summary: 按攻击距离、墙、落脚余量与安全档位筛选。}
+      - {id: range, kind: decision, name: 当前攻击能否可靠判断范围, summary: 缺蓝时改查普攻。按出手方向、受击框和适用遮挡复核。}
+      - {id: choose, kind: decision, name: 是否有可达的跨平台站位, summary: 以实际攻击范围筛选，再核对落脚余量和安全档位。}
       - {id: stay, kind: action, name: 留在站位跨平台攻击, summary: 不追到怪物平台；持续复查，失去站位或射程时停手。}
       - {id: move, kind: action, name: 前往附近更安全的攻击站位, summary: 使用有界地形路径；落地复核后才攻击。}
-      - {id: fallback, kind: action, name: 回退到普通狩猎, summary: 缺少完整观察或没有合适位置时，继续原本的战斗、拾取或巡逻。}
+      - {id: fallback, kind: action, name: 重新选择目标或继续巡逻, summary: 缺攻击证据先放键，不采用默认射程继续出手。}
     transitions:
-      - {from: observe, to: choose}
+      - {from: observe, to: range}
+      - {from: range, to: choose, when: 已取得适用的攻击范围与目标观察}
+      - {from: range, to: fallback, when: 必要的攻击事实仍未知}
       - {from: choose, to: stay, when: 当前站位可攻击且没有更安全的可达候选}
       - {from: choose, to: move, when: 有可用站位但尚未到达}
       - {from: choose, to: fallback, when: 未能确认任何安全站位}

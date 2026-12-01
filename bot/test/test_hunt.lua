@@ -78,30 +78,28 @@ local stalled = false
 for _, e in ipairs(events) do if e.kind == "hunt/stalled" and e.data.platform == 2 then stalled = true end end
 assert(stalled and not ctx.state.hunt_patrol.fallback_until, "idle watchdog must clear stale fallback")
 combat.select, combat.step = saved_select, saved_combat_step
--- The hunt loop normally pauses when the character leaves ground. Its own combat jump must still reach combat.
+-- Exercise the real resident wiring rather than counting raw native dispatch as a hit.
 ctx.state.hunt_action, ctx.state.hunt_patrol, ctx.state.hunt_idle, ctx.state.hunt_last_platform = nil, nil, nil, nil
 ctx.state.mover = assert(require("lib.move").new(ctx.state.graph))
-ctx.state.bot.config = {attack_mode = "skill", attack_skill_id = 4001344, skill_mp_cost = 8}
+ctx.state.bot.config = {attack_mode = "skill", attack_skill_id = 2001005, skill_mp_cost = 20}
 ctx.game.world.facing = "Right"
-ctx.game.inventory = {status = "ok", items = {}, equipped = {{slot = -11, item_id = 1472000}}}
-ctx.game.scene.monsters = {{object_id = 999, template_id = 1000, x = 95, y = 100, active = true}}
-local jump_inputs, attack_inputs = {}, {}
-ctx.game.player.jump = function(held) jump_inputs[#jump_inputs + 1] = held == false and "off" or "on"; return true end
+ctx.game.inventory = {status = "ok", checksums_valid = true, items = {}, equipped = {{slot = -11, item_id = 1372005}}}
+ctx.game.scene.monsters = {{object_id = 999, template_id = 1000, x = 95, y = 100, active = true,
+    attack_rect = {left = 85, top = 60, right = 115, bottom = 101}}}
+local attack_inputs = {}
 ctx.game.player.skill = function(id) attack_inputs[#attack_inputs + 1] = id or "off"; return true end
-ctx.game.character.x, ctx.game.character.y = 50, 100
+ctx.game.character.x, ctx.game.character.y, ctx.game.character.mp = 50, 100, 100
+ctx.game.character.magic_origin_is_caster = true
+ctx.game.character.skills = {["2001005"] = {level = 20}}
 ctx.tick.time = 15
-assert(tick(ctx) == nil and jump_inputs[#jump_inputs] == "on" and attack_inputs[#attack_inputs] == "off")
-ctx.game.character.y, ctx.game.character.on_ground = 0, false
-ctx.tick.time = 15.04
+assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == 2001005,
+    "a near monster's real box overlaps Magic Claw; no 60px retreat")
+ctx.game.character.mp = 19
+ctx.game.player.attack = function() error("unobserved melee fallback must not fire") end
+ctx.tick.time = 15.1
 tick(ctx)
-assert(jump_inputs[#jump_inputs] == "on" and attack_inputs[#attack_inputs] == 4001344,
-    "the hunt loop must execute the airborne combat tick even with no current foot platform")
-combat.step(ctx, {character = ctx.game.character, mobs = {}}, nil, ctx.state.mover)
-ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 10, 100, true
-ctx.tick.time = 15.7
-tick(ctx)
-assert(ctx.state.combat and not ctx.state.combat.star_jump and attack_inputs[#attack_inputs] == 4001344,
-    "a clear distant target must still use its normal held ground attack")
+assert(attack_inputs[#attack_inputs] == "off" and not ctx.state.combat,
+    "MP fallback must release the old held skill and re-evaluate physical attack geometry")
 ctx.scene.terrain.status = "unavailable"
 ctx.tick.time = 16
 tick(ctx)
