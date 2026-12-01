@@ -12,7 +12,7 @@ local function reset_edge_diagnostics(mover)
     mover.runup_sign, mover.runup_direction, mover.runup_launch_x = nil, nil, nil
     mover.runup_left, mover.runup_right = nil, nil
     mover.runup_window_before,mover.runup_window_after,mover.runup_window_after_effective=nil,nil,nil
-    mover.runup_contract_source, mover.runup_available_distance = nil, nil
+    mover.runup_contract_source, mover.runup_available_distance, mover.runup_native_settle = nil, nil, nil
     mover.runup_model_speed, mover.runup_model_jump_height = nil, nil
     mover.rope_grab_start_phase, mover.rope_retry_platform, mover.rope_ground_up_attempted = nil, nil, nil
     mover.rope_drop_map, mover.rope_drop_generation, mover.rope_preattached = nil, nil, nil
@@ -188,6 +188,10 @@ local function directional_launch_step(mover, ctx, world, character, edge, now, 
             or actual ~= edge.from and "source_mismatch" or "runup_outside_source"
         return nil, "runup_unavailable"
     end
+    if mover.runup_native_settle and not native_x then
+        mover.runup_failure_detail = "source_mismatch"
+        return nil, "runup_unavailable"
+    end
     if mover.phase == "directional_approach" then
         if now-mover.phase_time >= mover.runup_timeout then
             mover.runup_failure_detail = "approach_timeout"
@@ -201,22 +205,29 @@ local function directional_launch_step(mover, ctx, world, character, edge, now, 
             local edge_start = mover.runup_sign > 0 and mover.runup_left + 8 or mover.runup_right - 8
             local planned_distance = math.abs(mover.runup_launch_x - mover.runup_target)
             local offset = (character.x - mover.runup_target) * mover.runup_sign
+            local native_offset = native_x and (native_x - mover.runup_target) * mover.runup_sign
             -- Shallow gap jumps can need the same reversal; do not opt deep
             -- falls (also represented as horizontal_jump) into this brake.
             local drop_max = mover.graph.model and mover.graph.model.drop_max
-            local shallow_horizontal = edge.kind == "horizontal_jump" and edge.provenance == "derived_horizontal"
-                and finite_number(edge.rise) and finite_number(drop_max) and edge.rise <= 0 and -edge.rise <= drop_max
+            local derived_horizontal = edge.kind == "horizontal_jump" and edge.provenance == "derived_horizontal"
+            local shallow_horizontal = derived_horizontal and finite_number(edge.rise)
+                and finite_number(drop_max) and edge.rise <= 0 and -edge.rise <= drop_max
+            local native_horizontal = derived_horizontal and finite_number(edge.rise)
+                and (edge.rise >= 0 or finite_number(drop_max) and -edge.rise <= drop_max)
             local raised_jump = edge.kind == "jumpup" and finite_number(edge.rise) and edge.rise >= 40
-            local early_candidate = (raised_jump or shallow_horizontal)
-                and mover.runup_right - mover.runup_left <= 90.001
+            local common_candidate = mover.runup_right - mover.runup_left <= 90.001
                 and math.abs(mover.runup_target - edge_start) <= 0.001
                 and planned_distance - early_window >= 30
                 and finite_number(mover.runup_model_speed) and mover.runup_model_speed <= 125
-                and finite_number(velocity) and math.abs(velocity) <= mover.runup_model_speed + 0.001
-                and velocity * mover.runup_sign < -1
+                and finite_number(velocity) and velocity * mover.runup_sign < -1
                 and offset > 4 and offset <= early_window
-            local flat_brake_segment = false
-            if early_candidate then
+            local early_candidate = (raised_jump or shallow_horizontal) and common_candidate
+                and math.abs(velocity) <= mover.runup_model_speed + 0.001
+            local native_candidate = (edge.kind == "jumpup" or native_horizontal) and common_candidate
+                and native_offset and native_offset > 4 and native_offset <= early_window
+                and directional_contract_valid(mover,edge,edge.directional_launch,true)
+            local flat_brake_segment, connected_brake_segment = false, false
+            if early_candidate or native_candidate then
                 local source = mover.graph.platforms and mover.graph.platforms[edge.from]
                 local contract_y = edge.directional_launch.source.y
                 local brake_left = mover.runup_sign > 0 and mover.runup_left
@@ -224,28 +235,37 @@ local function directional_launch_step(mover, ctx, world, character, edge, now, 
                 local brake_right = mover.runup_sign > 0 and mover.runup_target + early_window
                     or mover.runup_right
                 local covered = brake_left
-                local open_outer_lip = mover.runup_sign > 0 and mover.runup_left == source.left and source.open_left
-                    or mover.runup_sign < 0 and mover.runup_right == source.right and source.open_right
+                local open_outer_lip = source and (mover.runup_sign > 0
+                    and mover.runup_left == source.left and source.open_left
+                    or mover.runup_sign < 0 and mover.runup_right == source.right and source.open_right)
                 flat_brake_segment = not shallow_horizontal or open_outer_lip == true
+                connected_brake_segment = open_outer_lip == true
                 for index=1,#(source and source.segments or {}),4 do
                     local left,right,y1,y2=source.segments[index],source.segments[index+1],
                         source.segments[index+2],source.segments[index+3]
                     if right>brake_left and left<brake_right then
-                        if left>covered+0.001 or math.abs(y1-contract_y)>0.001
-                            or math.abs(y2-contract_y)>0.001 then
-                            flat_brake_segment=false
+                        if left>covered+0.001 then
+                            flat_brake_segment,connected_brake_segment=false,false
                             break
+                        end
+                        if math.abs(y1-contract_y)>0.001 or math.abs(y2-contract_y)>0.001 then
+                            flat_brake_segment=false
                         end
                         covered=math.max(covered,math.min(right,brake_right))
                     end
                 end
                 flat_brake_segment=flat_brake_segment and covered>=brake_right-0.001
+                connected_brake_segment=connected_brake_segment and covered>=brake_right-0.001
             end
-            local early_settle = early_candidate and flat_brake_segment
+            local legacy_settle = early_candidate and flat_brake_segment
+            local native_settle = native_candidate and connected_brake_segment
+                and (not flat_brake_segment or math.abs(velocity) <= mover.runup_model_speed + 0.001)
+            local early_settle = legacy_settle or native_settle
             if math.abs(character.x-mover.runup_target) <= 4 or early_settle then
                 if not player.move(nil) then return nil, "unsupported_edge" end
                 mover.phase, mover.phase_time = "directional_settle", now
                 mover.runup_x, mover.runup_time = character.x, now
+                mover.runup_native_settle = native_settle and not legacy_settle or nil
             elseif not player.move(character.x < mover.runup_target and "right" or "left") then
                 return nil, "unsupported_edge"
             end
@@ -255,15 +275,24 @@ local function directional_launch_step(mover, ctx, world, character, edge, now, 
     if mover.phase == "directional_settle" then
         local physics = ctx.game.character and ctx.game.character.physics
         local velocity = physics and physics.velocity and physics.velocity.x
-        local stable = type(velocity) == "number" and math.abs(velocity) < 1
-            or type(velocity) ~= "number" and now > mover.runup_time and character.x == mover.runup_x
+        local stable = finite_number(velocity) and math.abs(velocity) < 1
+            or not mover.runup_native_settle and type(velocity) ~= "number"
+                and now > mover.runup_time and character.x == mover.runup_x
         if now-mover.phase_time >= 0.5 then
             mover.runup_failure_detail = "settle_timeout"
             return nil, "runup_unavailable"
         elseif not player.move(nil) then
             return nil, "unsupported_edge"
         elseif stable then
-            mover.phase, mover.phase_time = "directional_runup", now
+            if mover.runup_native_settle then
+                local display_runway=(mover.runup_launch_x-character.x)*mover.runup_sign
+                local native_runway=(mover.runup_launch_x-native_x)*mover.runup_sign
+                if math.min(display_runway,native_runway)<30 then
+                    mover.runup_failure_detail="runup_too_short"
+                    return nil,"runup_unavailable"
+                end
+            end
+            mover.phase, mover.phase_time, mover.runup_native_settle = "directional_runup", now, nil
             mover.runup_x, mover.runup_time = character.x, now
         else
             mover.runup_x, mover.runup_time = character.x, now
