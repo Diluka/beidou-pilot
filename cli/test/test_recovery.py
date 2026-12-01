@@ -93,15 +93,19 @@ class RecoveryContract(unittest.TestCase):
         lua.lua_tolstring.restype = ctypes.c_char_p
         lua.lua_close.argtypes = [ctypes.c_void_p]
 
-        for reason, owner, recovered in (
-            ("native_input_cleared", "self", True),
-            ("native_input_cleared", "self", False),
-            ("revive_dialog_unavailable", "self", False),
-            ("native_input_cleared_extra", "self", False),
-            ("native_input_cleared", "other", False),
+        for reason, owner, recovered, first_busy, retry_delay in (
+            ("native_input_cleared", "self", True, False, 0),
+            ("native_input_cleared", "self", False, False, 0),
+            ("revive_dialog_unavailable", "self", False, False, 0),
+            ("native_input_cleared_extra", "self", False, False, 0),
+            ("native_input_cleared", "other", False, False, 0),
+            ("native_input_cleared", "self", True, True, 0.2),
+            ("input_busy", "self", False, True, 2),
         ):
             cleared = reason == "native_input_cleared" and owner == "self"
-            with self.subTest(reason=reason, owner=owner, recovered=recovered):
+            with self.subTest(
+                reason=reason, owner=owner, recovered=recovered, first_busy=first_busy, retry_delay=retry_delay
+            ):
                 self.run_script.reset_mock()
 
                 def execute(*, code, **_kwargs):
@@ -113,17 +117,26 @@ class RecoveryContract(unittest.TestCase):
                             code
                             + f'''
 local calls = 0
-local context = {{tick={{script_id="self"}},game={{player={{
-  revive=function() calls=calls+1; return true end,
+local context = {{tick={{script_id="self",time=1000}},game={{player={{
+  revive=function()
+    calls=calls+1
+    if {str(first_busy).lower()} and calls == 1 then return false,"input_busy" end
+    return true
+  end,
   status=function()
     return {{slots={{transaction={{dispatched=false, reason="{reason}", feedback_session_id="{owner}"}}}}}}
   end
 }}}}}}
 assert(main(context) == nil)
-local ok, result = pcall(main, context)
-assert(calls == 1)
+context.tick.time = 1000 + {retry_delay}
 '''
                         )
+                        if retry_delay == 2:
+                            source += "local ok, result = pcall(main, context); assert(not ok and calls == 1)\n"
+                        else:
+                            if first_busy:
+                                source += "assert(main(context) == nil)\n"
+                            source += f"local ok, result = pcall(main, context); assert(calls == {1 + first_busy})\n"
                         if cleared:
                             source += 'assert(ok and result == "done")\n'
                         else:

@@ -60,6 +60,7 @@ def revive(backend: Backend, *, expected_run: tuple[str, str] | None = None) -> 
     if scene["character_id"] != character["id"]:
         raise ClientError("character_changed", "提交期间角色已变化，停止操作。")
     script = """local requested = false
+local retry_until
 local function main(context)
     if requested then
         local status = context.game.player.status().slots.transaction
@@ -79,9 +80,13 @@ local function main(context)
         end
         return
     end
+    if retry_until and context.tick.time >= retry_until then error("input_busy") end
     local ok, reason = context.game.player.revive()
     if not ok then
-        if reason == "input_busy" and context.tick.time < 2 then return end
+        if reason == "input_busy" then
+            retry_until = retry_until or context.tick.time + 2
+            return
+        end
         error(reason or "revive_request_rejected")
     end
     requested = true
