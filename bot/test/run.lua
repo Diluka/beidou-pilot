@@ -9,6 +9,7 @@ local expected = {
         plan = 4,
     },
     move = {
+        await_vertical = 1,
         new = 1,
         set_path = 2,
         step = 3,
