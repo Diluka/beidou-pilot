@@ -1,8 +1,10 @@
 local io_module = require("lib.io")
 local M = {}
 
-function M.observe(ctx, world)
+-- Optionally return the requested target from this snapshot and its fresh HP drop.
+function M.observe(ctx, world, selected_id)
     local scene = ctx.state.mob_hp
+    local selected, selected_drop
     if not world.ready or world.map_id == nil or world.scene_generation == nil or type(world.mobs) ~= "table" then
         ctx.state.mob_hp = nil
         return
@@ -13,6 +15,7 @@ function M.observe(ctx, world)
 
     for _, mob in ipairs(world.mobs) do
         local id, seq, hp = mob.object_id, mob.hp_sequence, mob.hp_percent
+        if selected_id and id == selected_id then selected = mob end
         local sample = mob.hp_source == "server_mob_hp" and type(seq) == "number" and seq > 0 and seq % 1 == 0
             and type(hp) == "number" and hp >= 1 and hp <= 100 and hp % 1 == 0
         if id and (scene or sample) then
@@ -35,6 +38,7 @@ function M.observe(ctx, world)
                     -- published). Start a new baseline instead of bridging it.
                     if seq == row.sequence + 1 and row.hp and hp < row.hp then
                         local delta = row.hp - hp
+                        if mob == selected then selected_drop = delta end
                         row.damage, row.hits = row.damage + delta, row.hits + 1
                         io_module.event(ctx, "observation/mob_hp_drop", {map_id = world.map_id,
                             scene_generation = world.scene_generation, object_id = id, template_id = mob.template_id,
@@ -50,11 +54,13 @@ function M.observe(ctx, world)
             end
         end
     end
-    if not scene then return end
-    for id, row in pairs(scene.objects) do
-        if row.present then row.present = nil
-        else scene.objects[id] = nil end -- Stop the observation window; absence does not establish death.
+    if scene then
+        for id, row in pairs(scene.objects) do
+            if row.present then row.present = nil
+            else scene.objects[id] = nil end -- Absence does not establish death.
+        end
     end
+    return selected, selected_drop
 end
 
 return M

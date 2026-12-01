@@ -26,6 +26,7 @@ local travel = require("lib.travel")
 local defaults = require("defaults")
 local memory_module = require("lib.memory")
 local metrics_module = require("lib.metrics")
+local map_heat = require("lib.map_heat")
 
 local function main(context)
     local memory = context.state
@@ -72,6 +73,7 @@ local function main(context)
         report_quick_move(reason)
     end
     local metric_call, metrics_sampled
+    local heat_projected, heat_target_id
     local function publish(current_world)
         mark("publish")
         local retreat = memory.supply_retreat
@@ -81,17 +83,17 @@ local function main(context)
             metric_call("observe", context, {ready = false})
             memory.metrics_visit = nil
         end
-        mob_hp.observe(context, current_world)
+        local selected, hp_drop = mob_hp.observe(context, current_world, heat_target_id)
+        local character, platform, ended = current_world.character
+        local previous_visit = memory.hunt_visit
         -- One observation after each decision, including ticks that return early
         -- for resident work, retreat or a mode change. Never use a route target.
-        if bot.mode == "hunt" or memory.hunt_visit or memory.hunt_visit_candidate then
-            local character = current_world.character
+        if bot.mode == "hunt" or previous_visit or memory.hunt_visit_candidate then
             local reason
             if bot.mode == "dead" then reason = "death"
             elseif memory.supply_retreat then reason = "retreat"
             elseif bot.mode ~= "hunt" then reason = "mode_changed"
             elseif memory.travel then reason = "travel" end
-            local platform
             if not reason and current_world.ready and character and character.on_ground == true
                 and memory.graph and memory.graph_generation == current_world.scene_generation then
                 platform = character.platform
@@ -101,6 +103,26 @@ local function main(context)
                 end
             end
             hunt.observe_visit(context, current_world, platform, reason)
+            ended = previous_visit ~= nil and previous_visit ~= memory.hunt_visit
+        end
+        local config = bot.config or defaults
+        if config.map_heat_enabled ~= 0 and (memory.map_heat or heat_projected and platform) then
+            memory.map_heat = memory.map_heat or map_heat.new((memory.bot_root or "/work/bot") .. "/maps")
+            local visit = memory.hunt_visit
+            local active = heat_projected and platform ~= nil
+            local observed = context.game.character
+            local usable_target = selected and selected.platform ~= nil and selected.template_id ~= nil
+            local ok, reason = map_heat.observe(memory.map_heat, {time = now, wall = os.time(),
+                overrun = context.tick.overrun, map_id = current_world.map_id, scene = current_world.scene_generation,
+                active = active, platform = platform, ended = ended,
+                visit = visit and visit.platform == platform and visit or nil,
+                key = active and map_heat.context(context, config, memory.graph) or nil,
+                level = observed and observed.level, exp = observed and observed.experience,
+                target = usable_target and selected or nil, hp_drop = hp_drop})
+            if not ok and (not memory.heat_error_at or now - memory.heat_error_at >= 10) then
+                memory.heat_error_at = now
+                io_module.event(context, "map_heat/error", {map_id = current_world.map_id, reason = reason})
+            end
         end
         return io_module.publish(context, current_world, now)
     end
@@ -806,6 +828,7 @@ local function main(context)
 
     -- Terrain projection alone can also match an airborne character.
     if character.on_ground ~= true then world.metrics_complete = false end
+    heat_projected = memory.graph_generation == generation and memory.graph ~= nil
     metric_call("observe", context, world)
     if memory.metrics then
         local platform = world.character and world.character.platform
@@ -1321,6 +1344,7 @@ local function main(context)
             local status, reason
             if action == "combat" then
                 status, reason = combat.step(context, world, mob, mover, {perch = perch})
+                if status ~= "failed" then heat_target_id = mob.object_id end
             elseif action == "loot" then
                 memory.hunt_drop = drop
                 status, reason = loot_step(drop, mover)
