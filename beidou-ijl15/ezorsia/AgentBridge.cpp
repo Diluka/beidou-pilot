@@ -22,6 +22,7 @@
 #include "NativeMobHp.h"
 #include "NativeHuntTrajectory.h"
 #include "NativeCombatRewards.h"
+#include "NativeRemoteAttacks.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeChatBroadcast.h"
@@ -93,6 +94,7 @@ struct CombatRewardWindow {
 };
 
 thread_local CombatRewardWindow combatRewards;
+thread_local BeiDouBridge::NativeRemoteAttacks::Window remoteAttacks;
 std::string directory;
 std::string sceneDataRoot;
 std::string instanceId;
@@ -306,8 +308,9 @@ MapleControl::TickRuntime tickRuntime(tickAdapter);
 std::unique_ptr<MapleControl::EventTransport> eventTransport;
 
 constexpr char kMapHeatObserverId[] = "resident-map-heat";
+constexpr char kPrimaryGoalObserverId[] = "resident-primary-goal";
 
-struct ResidentMapHeat {
+struct ResidentObserver {
     std::string packageRoot;
     std::uint32_t character = 0;
     std::uint64_t scene = 0;
@@ -317,7 +320,8 @@ struct ResidentMapHeat {
     bool sourceUnavailable = false;
 };
 
-ResidentMapHeat residentMapHeat;
+ResidentObserver residentMapHeat;
+ResidentObserver residentPrimaryGoal;
 
 template <typename T> bool ReadAt(std::uintptr_t address, T& value) {
     SIZE_T count = 0;
@@ -2336,16 +2340,29 @@ bool Publish(const MapleControl::State& state) {
             << ",\"status\":\"rejected\",\"reason\":" << Quote(rejectedReason) << '}';
     out << ",\"script\":" << (latestScriptId.empty() ? "null" : tickRuntime.CurrentStatus(latestScriptId).Dump());
     out << ",\"scripts\":" << tickRuntime.Statuses().Dump();
-    auto observers = tickRuntime.ObserverStatuses();
-    if (!residentMapHeat.packageRoot.empty() && (residentMapHeat.sourceUnavailable || observers.Elements().empty())) {
-        // No Lua session is available to describe the host-side admission yet.
-        if (residentMapHeat.sourceUnavailable) observers = MapleControl::Value::Array();
-        observers.Add(MapleControl::Value::Object(
-            {{"id", kMapHeatObserverId},
-             {"status", residentMapHeat.sourceUnavailable ? "failed" : "waiting"},
-             {"reason", residentMapHeat.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
-             {"control_released", true}}));
+    const auto runtimeObservers = tickRuntime.ObserverStatuses();
+    auto observers = MapleControl::Value::Array();
+    for (const auto& status : runtimeObservers.Elements()) {
+        const auto id = Member(status, "id").Text();
+        if ((id == kMapHeatObserverId && residentMapHeat.sourceUnavailable)
+            || (id == kPrimaryGoalObserverId && residentPrimaryGoal.sourceUnavailable))
+            continue;
+        observers.Add(status);
     }
+    const auto projectObserver = [&](const ResidentObserver& observer, const char* id) {
+        if (observer.packageRoot.empty()) return;
+        bool found = false;
+        for (const auto& status : observers.Elements())
+            if (Member(status, "id").Text() == id) found = true;
+        if (found) return;
+        observers.Add(MapleControl::Value::Object(
+            {{"id", id},
+             {"status", observer.sourceUnavailable ? "failed" : "waiting"},
+             {"reason", observer.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
+             {"control_released", true}}));
+    };
+    projectObserver(residentMapHeat, kMapHeatObserverId);
+    projectObserver(residentPrimaryGoal, kPrimaryGoalObserverId);
     out << ",\"observers\":" << observers.Dump();
     out << ",\"tick_profile\":" << tickRuntime.Profile().Dump();
     out << ",\"input_events\":" << inputEvents << "}\n";
@@ -3136,13 +3153,13 @@ void ReconcileResidentSkillUp(bool identityChanged) {
     }
 }
 
-void TickResidentMapHeat(ULONGLONG now) {
-    auto& observer = residentMapHeat;
+void TickResidentObserver(ResidentObserver& observer, const char* id, const char* script, ULONGLONG now,
+                          bool receivesHeatHints = true) {
     if (observer.packageRoot.empty()) return;
     const auto& state = previousState;
     const auto character = state.ready ? state.character.id : 0;
     if (observer.character != 0 && (currentNative.loginStage || (character != 0 && observer.character != character))) {
-        tickRuntime.Cancel(kMapHeatObserverId, currentNative.loginStage ? "left_game" : "character_changed");
+        tickRuntime.Cancel(id, currentNative.loginStage ? "left_game" : "character_changed");
         observer.character = 0;
         observer.scene = 0;
         observer.attempts = 0;
@@ -3162,16 +3179,16 @@ void TickResidentMapHeat(ULONGLONG now) {
     }
     if (state.characterUpdates - observer.firstUpdate < 2 || now < observer.checkAt || observer.attempts >= 3) return;
     observer.checkAt = now + 5000;
-    const auto status = Member(tickRuntime.CurrentStatus(kMapHeatObserverId), "status").Text();
+    const auto status = Member(tickRuntime.CurrentStatus(id), "status").Text();
     if (status == "running" || (status == "completed" && observer.attempts != 0)) return;
 
     observer.character = character;
     ++observer.attempts;
     std::string source;
-    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\map_heat_observer.lua", source);
+    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\" + script, source);
     if (observer.sourceUnavailable) return;
     std::string error;
-    tickRuntime.StartObserverPackage(kMapHeatObserverId, source, observer.packageRoot, error);
+    tickRuntime.StartObserverPackage(id, source, observer.packageRoot, error, receivesHeatHints);
 }
 
 void Tick() {
@@ -3201,6 +3218,7 @@ void Tick() {
     const bool ready = previousState.ready;
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};
     combatRewards.ready = ready && previousState.characterKnown;
+    remoteAttacks.Bind(ready && previousState.characterKnown && previousState.mapKnown ? sceneGeneration : 0);
     if (ready && previousState.characterKnown && previousState.character.known[6]
         && previousState.character.id == reviveDispatchedCharacter && previousState.character.values[6] > 0)
         reviveDispatchedCharacter = 0;
@@ -3227,7 +3245,8 @@ void Tick() {
         tickAdapter.Release();
 
     ReadCommand();
-    TickResidentMapHeat(now);
+    TickResidentObserver(residentMapHeat, kMapHeatObserverId, "map_heat_observer.lua", now);
+    TickResidentObserver(residentPrimaryGoal, kPrimaryGoalObserverId, "primary_coordinator.lua", now, false);
     trajectoryGameThread = true;
     tickRuntime.Tick(changed);
     trajectoryGameThread = false;
@@ -3438,16 +3457,73 @@ void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
 }
 }
 
-void BeiDouBridge::NativeCombatRewards::Record(std::uint64_t experience) {
-    if (!combatRewards.ready) return;
+namespace {
+bool PacketSceneMatches() {
     // World packets between two host updates must not leak into the previous
     // scene. Read only identity here; the ordinary handler still owns the packet.
     std::uint32_t field = 0, user = 0, context = 0, stats = 0, map = 0, actor = 0;
-    if (!ReadAt(0x00BEDED4, field) || field != currentNative.field || !ReadAt(0x00BEBF98, user)
-        || user != currentNative.user || !ReadAt(0x00BE7918, context) || context == 0
-        || !ReadAt(context + 0x20B8, stats) || stats != currentNative.stats || !ReadAt(stats, actor)
-        || actor != previousState.character.id || !SecureValue(field + 0x138, map) || map != previousState.mapId)
+    return ReadAt(0x00BEDED4, field) && field == currentNative.field && ReadAt(0x00BEBF98, user)
+           && user == currentNative.user && ReadAt(0x00BE7918, context) && context != 0
+           && ReadAt(context + 0x20B8, stats) && stats == currentNative.stats && ReadAt(stats, actor)
+           && actor == previousState.character.id && SecureValue(field + 0x138, map) && map == previousState.mapId;
+}
+} // namespace
+
+void BeiDouBridge::NativeRemoteAttacks::OnPacket(const unsigned char* data, std::size_t size) {
+    if (size < 2 || data[1] != 0 || data[0] < 0xBA || data[0] > 0xBC || !remoteAttacks.Ready() || !PacketSceneMatches())
         return;
+    auto attack = Parse(data, size);
+    if (attack.character != previousState.character.id) remoteAttacks.Record(std::move(attack), UnixMilliseconds());
+}
+
+MapleControl::Observation BeiDouBridge::NativeRemoteAttacks::Observe(std::uint64_t after) {
+    using MapleControl::Value;
+    if (!ReceiveHookInstalled()) return {"unsupported", {}, "remote_attack_receive_hook_unavailable"};
+    if (!remoteAttacks.Ready()) return {"unavailable", {}, "remote_attack_scene_unavailable"};
+    if (after > remoteAttacks.Last()) return {"unavailable", {}, "remote_attack_cursor_ahead"};
+    auto events = Value::Array();
+    for (const auto& row : remoteAttacks.Entries()) {
+        if (row.sequence <= after) continue;
+        const auto& attack = row.attack;
+        const char* kind = attack.kind == Kind::Melee ? "melee" : attack.kind == Kind::Ranged ? "ranged" : "magic";
+        auto event = Value::Object({{"seq", row.sequence},
+                                    {"observed_at_ms", row.observedAtMs},
+                                    {"map_id", previousState.mapId},
+                                    {"scene_generation", previousState.sceneGeneration},
+                                    {"opcode", static_cast<std::uint16_t>(attack.kind)},
+                                    {"character_id", attack.character != 0 ? Value(attack.character) : Value{}},
+                                    {"kind", kind},
+                                    {"parsed", attack.parsed}});
+        if (attack.parsed) {
+            event["skill_id"] = attack.skill;
+            event["skill_level"] = attack.level;
+            event["display"] = attack.display;
+            event["direction"] = attack.direction;
+            event["stance"] = attack.stance;
+            event["speed"] = attack.speed;
+            event["projectile_id"] = attack.projectile;
+            event["charge_raw"] = attack.hasCharge ? Value(attack.charge) : Value{};
+            auto targets = Value::Array();
+            for (const auto& target : attack.targets) {
+                auto hits = Value::Array();
+                for (const auto hit : target.hits) hits.Add(hit);
+                targets.Add(Value::Object({{"object_id", target.object}, {"hits_raw", std::move(hits)}}));
+            }
+            event["targets"] = std::move(targets);
+        }
+        events.Add(std::move(event));
+    }
+    return {"ok",
+            Value::Object({{"source", "beidou_v17_remote_attack_broadcast"},
+                           {"map_id", previousState.mapId},
+                           {"first_seq", remoteAttacks.First()},
+                           {"last_seq", remoteAttacks.Last()},
+                           {"events", std::move(events)}}),
+            {}};
+}
+
+void BeiDouBridge::NativeCombatRewards::Record(std::uint64_t experience) {
+    if (!combatRewards.ready || !PacketSceneMatches()) return;
     const auto sequence = combatRewards.sequence++;
     combatRewards.rewards[sequence % combatRewards.rewards.size()] = {GetTickCount64(), experience, sequence + 1};
     combatRewards.total += experience;
@@ -3464,8 +3540,10 @@ bool AgentBridge::Install() {
     if (dataLength > 0 && dataLength < data.size()) sceneDataRoot.assign(data.data(), dataLength);
     const DWORD observerLength =
         GetEnvironmentVariableA("MAPLE_OBSERVER_PACKAGE_ROOT", path.data(), static_cast<DWORD>(path.size()));
-    if (observerLength > 0 && observerLength < path.size())
+    if (observerLength > 0 && observerLength < path.size()) {
         residentMapHeat.packageRoot.assign(path.data(), observerLength);
+        residentPrimaryGoal.packageRoot = residentMapHeat.packageRoot;
+    }
     if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     std::array<char, 128> run{};
     const DWORD runLength = GetEnvironmentVariableA("RUN_ID", run.data(), static_cast<DWORD>(run.size()));
