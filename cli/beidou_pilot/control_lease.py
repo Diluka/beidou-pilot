@@ -12,6 +12,14 @@ from .errors import ClientError
 
 
 TOKEN_ENV = "BEIDOU_CONTROL_LEASE_TOKEN"
+CHARACTER_ENV = "BEIDOU_CONTROL_LEASE_CHARACTER_ID"
+
+
+def require_workflow_character(character_id: int | None) -> None:
+    """Keep a child command bound to the character that owns its workflow."""
+    expected = os.environ.get(CHARACTER_ENV)
+    if expected is not None and str(character_id) != expected:
+        raise ClientError("character_changed", "当前角色已变化，未发布编排动作。")
 
 
 def _fsync_directory(path: Path) -> None:

@@ -161,12 +161,63 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         if now-mover.phase_time >= mover.runup_timeout then
             mover.runup_failure_detail = "approach_timeout"
             return nil, "runup_unavailable"
-        elseif math.abs(character.x-mover.runup_target) <= 4 then
-            if not player.move(nil) then return nil, "unsupported_edge" end
-            mover.phase, mover.phase_time = "directional_settle", now
-            mover.runup_x, mover.runup_time = character.x, now
-        elseif not player.move(character.x < mover.runup_target and "right" or "left") then
-            return nil, "unsupported_edge"
+        else
+            local physics = ctx.game.character and ctx.game.character.physics
+            local velocity = physics and physics.velocity and physics.velocity.x
+            -- At 125 speed the trace stopped only 0.02/1.14px from the lip; 14px covers
+            -- one 3.75px frame plus 9.825px neutral braking while retaining 30px of runway.
+            local early_window = 14
+            local edge_start = mover.runup_sign > 0 and mover.runup_left + 8 or mover.runup_right - 8
+            local planned_distance = math.abs(mover.runup_launch_x - mover.runup_target)
+            local offset = (character.x - mover.runup_target) * mover.runup_sign
+            -- Shallow gap jumps can need the same reversal; do not opt deep
+            -- falls (also represented as horizontal_jump) into this brake.
+            local drop_max = mover.graph.model and mover.graph.model.drop_max
+            local shallow_horizontal = edge.kind == "horizontal_jump" and edge.provenance == "derived_horizontal"
+                and finite_number(edge.rise) and finite_number(drop_max) and edge.rise <= 0 and -edge.rise <= drop_max
+            local raised_jump = edge.kind == "jumpup" and finite_number(edge.rise) and edge.rise >= 40
+            local early_candidate = (raised_jump or shallow_horizontal)
+                and mover.runup_right - mover.runup_left <= 90.001
+                and math.abs(mover.runup_target - edge_start) <= 0.001
+                and planned_distance - early_window >= 30
+                and finite_number(mover.runup_model_speed) and mover.runup_model_speed <= 125
+                and finite_number(velocity) and math.abs(velocity) <= mover.runup_model_speed + 0.001
+                and velocity * mover.runup_sign < -1
+                and offset > 4 and offset <= early_window
+            local flat_brake_segment = false
+            if early_candidate then
+                local source = mover.graph.platforms and mover.graph.platforms[edge.from]
+                local contract_y = edge.directional_launch.source.y
+                local brake_left = mover.runup_sign > 0 and mover.runup_left
+                    or mover.runup_target - early_window
+                local brake_right = mover.runup_sign > 0 and mover.runup_target + early_window
+                    or mover.runup_right
+                local covered = brake_left
+                local open_outer_lip = mover.runup_sign > 0 and mover.runup_left == source.left and source.open_left
+                    or mover.runup_sign < 0 and mover.runup_right == source.right and source.open_right
+                flat_brake_segment = not shallow_horizontal or open_outer_lip == true
+                for index=1,#(source and source.segments or {}),4 do
+                    local left,right,y1,y2=source.segments[index],source.segments[index+1],
+                        source.segments[index+2],source.segments[index+3]
+                    if right>brake_left and left<brake_right then
+                        if left>covered+0.001 or math.abs(y1-contract_y)>0.001
+                            or math.abs(y2-contract_y)>0.001 then
+                            flat_brake_segment=false
+                            break
+                        end
+                        covered=math.max(covered,math.min(right,brake_right))
+                    end
+                end
+                flat_brake_segment=flat_brake_segment and covered>=brake_right-0.001
+            end
+            local early_settle = early_candidate and flat_brake_segment
+            if math.abs(character.x-mover.runup_target) <= 4 or early_settle then
+                if not player.move(nil) then return nil, "unsupported_edge" end
+                mover.phase, mover.phase_time = "directional_settle", now
+                mover.runup_x, mover.runup_time = character.x, now
+            elseif not player.move(character.x < mover.runup_target and "right" or "left") then
+                return nil, "unsupported_edge"
+            end
         end
         return nil
     end
@@ -408,6 +459,12 @@ local function step(mover, ctx, world)
             mover.active_edges, mover.active_index, mover.edge_started = mover.edges, mover.index, now
             mover.portal_phase, mover.portal_generation, mover.portal_started = "align", world.scene_generation, nil
             mover.progress_time, mover.progress_x = now, character.x
+            mover.edge_timeout = 10
+            local movement = ctx.game.character and ctx.game.character.movement
+            local speed = movement and movement.max_speed
+            if finite_number(speed) and speed > 0 then
+                mover.edge_timeout = math.min(120, 10 + 2 * math.abs(edge.x - character.x) / speed)
+            end
         end
         if world.scene_generation ~= mover.portal_generation then return fail("scene_changed") end
         local platform = character.on_ground == true
@@ -419,7 +476,7 @@ local function step(mover, ctx, world)
                 mover.portal_phase, mover.portal_started = "settle", now
                 return "running"
             end
-            if now - mover.edge_started >= 10 then return fail("timeout") end
+            if now - mover.edge_started >= mover.edge_timeout then return fail("timeout") end
             if now - mover.progress_time >= 2 then
                 if math.abs(character.x - mover.progress_x) < 5 then return fail("no_progress") end
                 mover.progress_time, mover.progress_x = now, character.x

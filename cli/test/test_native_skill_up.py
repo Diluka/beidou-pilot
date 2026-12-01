@@ -41,8 +41,8 @@ class NativeSkillUpTests(unittest.TestCase):
         self.assertIn('result.dispatched = result.dispatched && nativeSkillUpActionInvoked;', bridge)
         self.assertIn('nativeSkillUpActionPending.ConfirmResident(', bridge)
         channel = bridge.split('bool SkillUpChannelAvailable(bool resident) {', 1)[1].split('\n}', 1)[0]
-        self.assertIn('if (!resident) return !tickRuntime.Running() && tickAdapter.Released();', channel)
-        self.assertIn('transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp', channel)
+        self.assertIn('if (!resident) return !tickRuntime.Controlling() && tickAdapter.Released();', channel)
+        self.assertIn('return tickRuntime.Controlling() && transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp', channel)
         self.assertIn('&& tickInput.ContinuousReleased()', channel)
 
     def test_reconcile_does_not_invoke_skill_event(self):

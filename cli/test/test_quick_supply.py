@@ -47,3 +47,46 @@ class QuickSupplyTest(unittest.TestCase):
                 self.assertEqual(quick_supply(backend, "instance", 7), {"status": "already_full", "message": "已满"})
                 with self.assertRaises(ClientError):
                     quick_supply(backend, "wrong", 7)
+
+    def test_can_continue_same_run_automatic_retreat_without_mailbox_consumer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bot").mkdir()
+            (root / "runtime/bridge").mkdir(parents=True)
+            (root / "runtime/bridge/state.json").write_text(json.dumps({"run_id": "run", "instance_id": "instance"}))
+            (root / "bot/state.json").write_text(json.dumps({"session_id": "retreated"}))
+            event = {"type": "supply/retreat", "data": {
+                "session_id": "retreated", "reason": "low", "result": "arrived", "map_id": 1, "goal": 1,
+                "character_id": 7,
+            }}
+            events_path = root / "bot/events.jsonl"
+            events_path.write_text(json.dumps(event) + "\n")
+            script = {"id": "retreated", "status": "completed", "control_released": True,
+                      "modules": [{"name": "lib.idle"}]}
+            state = {"run_id": "run", "instance_id": "instance", "scripts": [script], "held_keys": []}
+            backend = SimpleNamespace(root=root)
+
+            def cycle(session_id, *, apply):
+                self.assertEqual(session_id, "retreated")
+                self.assertFalse((root / "bot/queue").exists(), "never post a command to a stopped Bot")
+                self.assertEqual((root / "state/maple-input.lease").exists(), apply)
+                self.assertEqual(os.environ.get("BEIDOU_CONTROL_LEASE_CHARACTER_ID"), "7" if apply else None)
+                return {"status": "resume_requested"} if apply else {"dry_run": True}
+
+            with (
+                patch.dict(os.environ, {"RUN_ID": "run"}),
+                patch("beidou_pilot.cli.control", return_value=nullcontext()),
+                patch("beidou_pilot.quick_supply.quick_observe", return_value=(state, {"id": 7})),
+                patch("beidou_pilot.supply_supervisor.SupplySupervisor._data", return_value={**state, "script": script}),
+                patch("beidou_pilot.supply_supervisor._run_supply_tool", side_effect=cycle) as run,
+            ):
+                self.assertEqual(quick_supply(backend, "instance", 7)["status"], "completed")
+                self.assertEqual(run.call_count, 2)
+                for update in ({"character_id": 8}, {"character_id": None}, {"request_id": "existing-explicit-request"}):
+                    events_path.write_text(json.dumps({**event, "data": {**event["data"], **update}}) + "\n")
+                    with self.assertRaisesRegex(ClientError, "没有当前角色可接续的自动低补给撤退"):
+                        quick_supply(backend, "instance", 7)
+                state["scripts"] = []
+                with self.assertRaisesRegex(ClientError, "没有可确认的撤退交接"):
+                    quick_supply(backend, "instance", 7)
+                self.assertEqual(run.call_count, 2)

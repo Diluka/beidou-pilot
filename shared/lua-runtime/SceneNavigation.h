@@ -399,19 +399,82 @@ inline void Connect(const std::vector<NavigationWall>& walls, double terrainLeft
             const double overlapLeft = std::max(a.left, b.left);
             const double overlapRight = std::min(a.right, b.right);
             if (overlapRight - overlapLeft < 10) continue;
-            const double probe = (overlapLeft + overlapRight) / 2;
-            const double rise = height(a, probe) - height(b, probe);
-            if (rise <= 6 || rise > kJumpRise) continue;
-            bool blocked = false;
-            for (const auto& wall : walls)
-                if (((!a.openLeft && wall.x == a.left) || (!a.openRight && wall.x == a.right)
-                     || (!b.openLeft && wall.x == b.left) || (!b.openRight && wall.x == b.right))
-                    && wall.x > probe - kWallMargin && wall.x < probe + kWallMargin && wall.top <= height(b, probe)
-                    && wall.bottom >= height(a, probe) - kBodyHeight) {
-                    blocked = true;
-                    break;
+            const double midpoint = (overlapLeft + overlapRight) / 2;
+            const double middleSource = height(a, midpoint);
+            const double middleTarget = height(b, midpoint);
+            const double middleRise = middleSource - middleTarget;
+            if (middleRise > 6 && middleRise <= kJumpRise) {
+                const bool blocked = std::any_of(walls.begin(), walls.end(), [&](const NavigationWall& wall) {
+                    return ((!a.openLeft && wall.x == a.left) || (!a.openRight && wall.x == a.right)
+                            || (!b.openLeft && wall.x == b.left) || (!b.openRight && wall.x == b.right))
+                           && std::abs(wall.x - midpoint) < kWallMargin && wall.top <= middleTarget
+                           && wall.bottom >= middleSource - kBodyHeight;
+                });
+                if (!blocked) {
+                    add(navigation.jumpup, i + 1, j + 1, inside(a, midpoint), inside(b, midpoint), middleRise);
+                    continue;
                 }
-            if (!blocked) add(navigation.jumpup, i + 1, j + 1, inside(a, probe), inside(b, probe), rise);
+            }
+
+            // The Lua mover aligns within ±8 px. For two straight segments,
+            // the maximum rise across the entire strip equals the center rise
+            // plus the allowance for the two slopes.
+            constexpr double kAlignment = 8;
+            double bestX = 0;
+            double bestWidth = -1;
+            std::size_t sourceIndex = 0, targetIndex = 0;
+            while (sourceIndex < a.segments.size() && targetIndex < b.segments.size()) {
+                const auto& source = a.segments[sourceIndex];
+                const auto& target = b.segments[targetIndex];
+                double left = std::max(source.left, target.left) + kAlignment;
+                double right = std::min(source.right, target.right) - kAlignment;
+                if (source.right <= target.right) ++sourceIndex;
+                if (target.right <= source.right) ++targetIndex;
+                if (left > right) continue;
+                const double sourceSlope = (source.y2 - source.y1) / (source.right - source.left);
+                const double targetSlope = (target.y2 - target.y1) / (target.right - target.left);
+                const double margin = kAlignment * (std::abs(sourceSlope) + std::abs(targetSlope));
+                const double minRise = std::max(6.0, margin) + 1e-6;
+                const double maxRise = kJumpRise - margin;
+                if (minRise > maxRise) continue;
+                const double difference = sourceSlope - targetSlope;
+                const double rise = SegmentHeight(source, left) - SegmentHeight(target, left);
+                if (difference == 0) {
+                    if (rise < minRise || rise > maxRise) continue;
+                } else {
+                    const double lo = left + (minRise - rise) / difference;
+                    const double hi = left + (maxRise - rise) / difference;
+                    left = std::max(left, std::min(lo, hi));
+                    right = std::min(right, std::max(lo, hi));
+                }
+                if (left > right) continue;
+
+                // Subtract walls that intersect the alignment and jump envelope.
+                const double bottom =
+                    std::max(SegmentHeight(source, left - kAlignment), SegmentHeight(source, right + kAlignment));
+                const double top =
+                    std::min(SegmentHeight(source, left - kAlignment), SegmentHeight(source, right + kAlignment))
+                    - kJumpRise - kBodyHeight;
+                const double keepout = kAlignment + kWallMargin;
+                std::vector<double> obstacles;
+                for (const auto& wall : walls)
+                    if (wall.x + keepout >= left && wall.x - keepout <= right && wall.top <= bottom
+                        && wall.bottom >= top)
+                        obstacles.push_back(wall.x);
+                std::sort(obstacles.begin(), obstacles.end());
+                const auto retain = [&](double from, double to) {
+                    if (from <= to && to - from > bestWidth) {
+                        bestWidth = to - from;
+                        bestX = (from + to) / 2;
+                    }
+                };
+                for (double x : obstacles) {
+                    retain(left, x - keepout - 1e-6);
+                    left = std::max(left, x + keepout + 1e-6);
+                }
+                retain(left, right);
+            }
+            if (bestWidth >= 0) add(navigation.jumpup, i + 1, j + 1, bestX, bestX, height(a, bestX) - height(b, bestX));
         }
     }
     for (auto& rope : navigation.ropes) {
