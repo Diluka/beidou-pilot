@@ -31,7 +31,7 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
         state, _ = quick_observe(backend, expected_instance_id, expected_character_id)
         active = [script for script in state.get("scripts", []) if script["status"] == "running"]
         created_ms = time.time_ns() // 1_000_000
-        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], expected_instance_id)
+        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], expected_instance_id, expected_character_id)
         supervisor = SupplySupervisor(
             backend.root, consume_slots=False, progress=progress, character_check=check_character
         )

@@ -139,7 +139,8 @@ local function parse_command(path)
             return fields, "unexpected_route"
         end
     elseif fields.move_kind or fields.route_path or ((fields.session_id or fields.character_id)
-        and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay") then
+        and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay"
+        and fields.kind ~= "hunt") then
         return fields, "unknown_field"
     end
     local ttl = fields.ttl and tonumber(fields.ttl)

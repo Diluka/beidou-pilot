@@ -919,7 +919,7 @@ local function main(context)
             retreat.status, retreat.protection_reason = "arrived", nil
             io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                 reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
-                request_id = retreat.request_id})
+                character_id = world.character and world.character.id, request_id = retreat.request_id})
             bot.supply_inflight = nil
             memory.force_publish = true
             publish(world)

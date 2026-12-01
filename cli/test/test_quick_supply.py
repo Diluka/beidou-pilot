@@ -57,6 +57,7 @@ class QuickSupplyTest(unittest.TestCase):
             (root / "bot/state.json").write_text(json.dumps({"session_id": "retreated"}))
             event = {"type": "supply/retreat", "data": {
                 "session_id": "retreated", "reason": "low", "result": "arrived", "map_id": 1, "goal": 1,
+                "character_id": 7,
             }}
             events_path = root / "bot/events.jsonl"
             events_path.write_text(json.dumps(event) + "\n")
@@ -69,6 +70,7 @@ class QuickSupplyTest(unittest.TestCase):
                 self.assertEqual(session_id, "retreated")
                 self.assertFalse((root / "bot/queue").exists(), "never post a command to a stopped Bot")
                 self.assertEqual((root / "state/maple-input.lease").exists(), apply)
+                self.assertEqual(os.environ.get("BEIDOU_CONTROL_LEASE_CHARACTER_ID"), "7" if apply else None)
                 return {"status": "resume_requested"} if apply else {"dry_run": True}
 
             with (
@@ -80,10 +82,10 @@ class QuickSupplyTest(unittest.TestCase):
             ):
                 self.assertEqual(quick_supply(backend, "instance", 7)["status"], "completed")
                 self.assertEqual(run.call_count, 2)
-                event["data"]["request_id"] = "existing-explicit-request"
-                events_path.write_text(json.dumps(event) + "\n")
-                with self.assertRaisesRegex(ClientError, "没有可接续的自动低补给撤退"):
-                    quick_supply(backend, "instance", 7)
+                for update in ({"character_id": 8}, {"character_id": None}, {"request_id": "existing-explicit-request"}):
+                    events_path.write_text(json.dumps({**event, "data": {**event["data"], **update}}) + "\n")
+                    with self.assertRaisesRegex(ClientError, "没有当前角色可接续的自动低补给撤退"):
+                        quick_supply(backend, "instance", 7)
                 state["scripts"] = []
                 with self.assertRaisesRegex(ClientError, "没有可确认的撤退交接"):
                     quick_supply(backend, "instance", 7)

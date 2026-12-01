@@ -9,6 +9,7 @@ import uuid
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient
 from .catalog import Catalog
+from .control_lease import require_workflow_character
 from .engines.character import CharacterSnapshot
 from .engines.shop import ShopSnapshot
 from .items import read_inventory
@@ -213,6 +214,7 @@ def _native_lifecycle_request(
     character = state["character"]
     if not state["ready"] or character is None or character["id"] <= 0:
         raise ClientError("character_unavailable", "角色状态不可用于提交商店生命周期请求。")
+    require_workflow_character(character["id"])
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 1500
     request_identity: JsonObject = {
@@ -342,6 +344,7 @@ def _native_trade_request(
     npc_id = snapshot["npc_id"]
     if not state["ready"] or character is None or character["id"] <= 0:
         raise ClientError("character_unavailable", "角色状态不可用于提交商店交易。")
+    require_workflow_character(character["id"])
     if window is None or not isinstance(npc_id, int) or npc_id <= 0:
         raise ClientError("shop_unavailable", "当前商店身份不可用于提交交易。")
     try:

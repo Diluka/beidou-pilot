@@ -18,7 +18,7 @@ import time
 from typing import cast
 import uuid
 
-from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
+from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 
 
@@ -36,6 +36,7 @@ class SupplyRequest:
     created_ms: int
     run_id: str
     instance_id: str
+    character_id: int | None = None
 
 
 class SupplySupervisorError(Exception):
@@ -430,18 +431,22 @@ class SupplySupervisor:
                     )
                     + "\n",
                 )
-            previous_token = os.environ.get(TOKEN_ENV)
-            os.environ[TOKEN_ENV] = token
+            environment = {TOKEN_ENV: token}
+            if request.character_id is not None:
+                environment[CHARACTER_ENV] = str(request.character_id)
+            previous = {key: os.environ.get(key) for key in environment}
+            os.environ.update(environment)
             try:
                 yield
             except SupplySupervisorError as error:
                 release_lease = not error.retain_lease
                 raise
             finally:
-                if previous_token is None:
-                    os.environ.pop(TOKEN_ENV, None)
-                else:
-                    os.environ[TOKEN_ENV] = previous_token
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
         finally:
             if release_lease:
                 try:
@@ -473,8 +478,10 @@ class SupplySupervisor:
                     if event.get("type") == "supply/retreat" and isinstance(data := event.get("data"), dict)
                     and data.get("session_id") == arrived_session), None)
                 if (latest_retreat is None or latest_retreat.get("reason") != "low"
-                        or latest_retreat.get("result") != "arrived" or latest_retreat.get("request_id") is not None):
-                    raise SupplySupervisorError("没有可接续的自动低补给撤退；未执行补给。")
+                        or latest_retreat.get("result") != "arrived" or latest_retreat.get("request_id") is not None
+                        or type(latest_retreat.get("character_id")) is not int
+                        or latest_retreat["character_id"] != request.character_id):
+                    raise SupplySupervisorError("没有当前角色可接续的自动低补给撤退；未执行补给。")
                 if not self._released(self._data(["script", "status", "--session", arrived_session]), arrived_session):
                     raise SupplySupervisorError("撤退脚本尚未确认正常结束并放键，未执行补给。")
                 # The existing cycle preflight independently verifies the low event,
