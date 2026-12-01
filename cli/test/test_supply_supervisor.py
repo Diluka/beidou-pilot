@@ -113,6 +113,8 @@ class SupplySupervisorContract(unittest.TestCase):
 
     def runner(self, arguments: list[str], _timeout: float) -> dict[str, object]:
         self.cli_calls.append(arguments)
+        if arguments == ["inspect", "character"]:
+            return response({"map_id": 1, "character": {"id": 7, "name": "Owner"}})
         if arguments == ["script", "status"] and self.active:
             self.active = False
             return response(
@@ -164,6 +166,8 @@ class SupplySupervisorContract(unittest.TestCase):
                         "request_id": request_id,
                         "session_id": "session-1",
                         "result": "arrived",
+                        "reason": "low",
+                        "character_id": 7,
                         "map_id": 1,
                         "goal": 1,
                     },
@@ -439,7 +443,8 @@ class SupplySupervisorContract(unittest.TestCase):
 
     def test_arrived_session_path_preflights_without_decision_then_cycles(self) -> None:
         request_id = "supply_arrived_1"
-        request = SupplyRequest(request_id, "cli", int(time.time() * 1000), "run-1", "native-1")
+        request = SupplyRequest(request_id, "cli", int(time.time() * 1000), "run-1", "native-1", 7)
+        self.write_events(request_id)
         self.active = False
         with patch.dict(os.environ, {"RUN_ID": "run-1"}):
             self.supervisor()._process(None, None, request, arrived_session="session-1")
@@ -462,6 +467,7 @@ class SupplySupervisorContract(unittest.TestCase):
                         "session_id": "session-1",
                         "result": "arrived",
                         "reason": "low",
+                        "character_id": 7,
                         "map_id": 1,
                         "goal": 1,
                     },

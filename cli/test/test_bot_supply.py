@@ -2846,7 +2846,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_container_resume_sequence_confirms_session_and_cancels_on_post_start_failure(self) -> None:
         source = Path(bot_supply.__file__).read_text(encoding="utf-8")
         start = source.index('cli_json(workbench_name, "script", "start")')
-        hunt = source.index("resume_command = send_local_bot_command(", start)
+        hunt = source.index("command = send_local_bot_command(", start)
         confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
         self.assertIn("session_id=started_session", source[hunt:confirm])
         self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])

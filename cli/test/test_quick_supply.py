@@ -181,7 +181,7 @@ class QuickSupplyTest(unittest.TestCase):
                     with self.assertRaisesRegex(ClientError, "没有当前角色可接续的自动低补给撤退"):
                         quick_supply(backend, "instance", 7)
                 rejected = sorted((root / "bot/queue/rejected").iterdir())
-                self.assertEqual(2, len(rejected), "stale explicit commands must be poisoned")
+                self.assertEqual(3, len(rejected), "stale explicit commands must be poisoned")
                 state["scripts"] = []
                 with self.assertRaisesRegex(ClientError, "没有可确认的撤退交接"):
                     quick_supply(backend, "instance", 7)
