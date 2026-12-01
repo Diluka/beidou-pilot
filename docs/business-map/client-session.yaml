@@ -178,11 +178,11 @@ flows:
       - {id: validate, kind: action, name: 核验新会话前置条件, summary: 核对目标、角色配置、资源、镜像和其他实例的角色占用。, concept: client-session.open}
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
       - {id: launch, kind: action, name: 启动容器并等待入图, summary: 登记新运行身份，按同一最终选角防重放规则登录已有角色并读取原生就绪状态。, concept: client-session.open}
-      - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 判断角色和场景是否在期限内就绪；入图后仍核对目标CID与频道，不隐式切换已入图角色。}
+      - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 暂态观察失败只在期限内继续观察，不重发输入；确认目标角色后才启动 Bot。}
       - {id: bot-installed, kind: decision, name: 角色是否已启用机器人邮箱, summary: 工作台脚本不启用自动启动；仅有完整邮箱回执目录的角色启动公共 Bot。}
       - {id: bot-start, kind: decision, name: 公共机器人会话是否已受理, summary: 入口和模块使用所属镜像的同一版本，每次运行只自动提交一次。没有公共包时不回退工作台脚本。}
       - {id: bot-unavailable, kind: outcome, name: 角色已入图但机器人未就绪, summary: 保留客户端，报告失败原因；没有当前机器人心跳时不可投递邮箱。}
-      - {id: opened, kind: outcome, name: 返回所选角色与运行状态, summary: 返回入图信息和机器人受理结果。脚本进入 idle 后持续读取邮箱，受理不代表已发布状态。}
+      - {id: opened, kind: outcome, name: 返回所选角色与运行状态, summary: 区分 Bot 正在运行与已正常撤退交接；后者可以接续补给。}
       - {id: interrupted, kind: outcome, name: 未确认入图并保留事实, summary: 报告退出、超时或提交结果未知并保留现场；未知提交在同一运行只观察，不再次发送。}
       - {id: refused, kind: outcome, name: 拒绝启动或切换, summary: 返回核验或角色占用问题，保留已有客户端。}
     transitions:
@@ -199,7 +199,7 @@ flows:
       - {from: ready, to: bot-installed, when: 原生状态确认入图}
       - {from: bot-installed, to: opened, when: 未启用机器人}
       - {from: bot-installed, to: bot-start, when: 已启用机器人}
-      - {from: bot-start, to: opened, when: 机器人会话已受理或仍运行}
+      - {from: bot-start, to: opened, when: 机器人在运行或已正常完成低补给交接}
       - {from: bot-start, to: bot-unavailable, when: 脚本不可用或未确认受理}
       - {from: ready, to: refused, when: 入图后角色或频道不匹配}
       - {from: ready, to: interrupted, when: 退出或等待期限结束}

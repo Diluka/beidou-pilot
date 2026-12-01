@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import call, patch
 
@@ -204,6 +205,115 @@ class LoginProfileContract(unittest.TestCase):
             self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
             launch.assert_called_once()
 
+    def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
+        bot = self.root / "image" / "bot"
+        bot.mkdir(parents=True)
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        bot_state = self.root / "workbench" / "bot"
+        (bot_state / "queue/done").mkdir(parents=True)
+        (bot_state / "queue/rejected").mkdir()
+        (self.root / "state/agent-bridge-build.json").write_text("{}")
+        state = self.files.state
+        run = state["run_id"]
+        run_dir = Path(self.files.runtime["run_dir"])
+        attempt = run_dir / "open-character-attempt.json"
+        attempt.write_text(json.dumps({"protocol": 1, "operation": "select_character", "run_id": run,
+                                       "character_id": 7, "request_id": "prior-selection"}))
+        state["ready"] = False
+        requests: list[str] = []
+        stop = threading.Event()
+
+        def peer() -> None:
+            directory = self.files.directory
+            request = directory / "observation-request.txt"
+            while not stop.wait(.01):
+                self.files.publish()
+                try:
+                    _, _, request_id, domain = request.read_text().split()
+                except FileNotFoundError:
+                    continue
+                if request_id in requests:
+                    continue
+                requests.append(request_id)
+                if len(requests) == 1:
+                    continue  # 原生进程仍运行，阶段响应漏掉一次。
+                stage = "CHARACTER_SELECT" if len(requests) == 2 else "IN_GAME"
+                if stage == "IN_GAME":
+                    state["character"] = {**state["character"], "id": 7}
+                    state["ready"] = True
+                    self.files.publish()
+                temporary = directory / "stage-response.tmp"
+                temporary.write_text(json.dumps({**state, "request_id": request_id, "domain": domain, "status": "ok",
+                                                 "data": {"stage": stage, "unavailable": []}}))
+                temporary.replace(directory / "observation.json")
+
+        output = io.StringIO()
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch.object(Backend, "desktop") as desktop,
+            patch.object(BridgeClient, "login_action") as select,
+            patch.object(BridgeClient, "run_script", return_value={"status": "running", "script_id": "bot-session",
+                                                                  "instance_id": state["instance_id"], "run_id": run}) as launch,
+            redirect_stdout(output),
+        ):
+            thread = threading.Thread(target=peer)
+            thread.start()
+            try:
+                self.assertEqual(0, main(["--root", str(self.root), "--json", "--debug", "open", "--account",
+                                          str(self.account), "--timeout", "8"]), output.getvalue())
+            finally:
+                stop.set()
+                thread.join()
+        result = json.loads(output.getvalue())["data"]
+        self.assertEqual(3, len(requests))
+        self.assertEqual([], result["actions"])
+        self.assertEqual(7, result["character"]["id"])
+        self.assertEqual(run, result["state"]["client"]["run_id"])
+        self.assertEqual("bot-session", result["bot"]["script_id"])
+        self.assertEqual("prior-selection", json.loads(attempt.read_text())["request_id"])
+        self.assertTrue((run_dir / "bot-autostart.attempt").is_file())
+        desktop.assert_not_called()
+        select.assert_not_called()
+        launch.assert_called_once()
+
+    def test_open_with_only_transient_stage_reports_stops_at_deadline(self) -> None:
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        run_dir = Path(self.files.runtime["run_dir"])
+        report = {"stage": "STARTING", "observation_error": {"code": "native_observation_timeout"}}
+        attempt = run_dir / "open-character-attempt.json"
+        for with_attempt in (False, True):
+            if with_attempt:
+                attempt.write_text(json.dumps({"protocol": 1, "operation": "select_character",
+                                               "run_id": self.files.runtime["run_id"],
+                                               "character_id": 7, "request_id": "prior-selection"}))
+            now = 100.0
+
+            def sleep(seconds: float) -> None:
+                nonlocal now
+                now += seconds
+
+            with (
+                self.subTest(with_attempt=with_attempt),
+                patch("beidou_pilot.session.time.monotonic", side_effect=lambda: now),
+                patch("beidou_pilot.session.time.sleep", side_effect=sleep),
+                patch.object(backend, "read", return_value=report) as read,
+                patch.object(backend, "desktop") as desktop,
+                patch.object(BridgeClient, "login_action") as select,
+                self.assertRaises(ClientError) as failed,
+            ):
+                open_game(backend, profile=profile, timeout=5)
+            self.assertEqual(105, now)
+            self.assertEqual("open_character_result_unknown" if with_attempt else "open_timeout", failed.exception.code)
+            self.assertEqual({("stage", "--open-deadline", "105.0")}, {request.args for request in read.call_args_list})
+            self.assertGreater(read.call_count, 1)
+            self.assertLess(read.call_count, 100)
+            diagnostic = json.loads(Path(failed.exception.details["diagnostic"]).read_text())
+            self.assertEqual(report, diagnostic["stage"])
+            desktop.assert_not_called()
+            select.assert_not_called()
+
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
@@ -255,6 +365,7 @@ class LoginProfileContract(unittest.TestCase):
                             },
                         },
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0}},
+                        {**running, "stage": "STARTING", "observation_error": {"code": "native_observation_busy"}},
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 1}},
                         {**running, "stage": "CHARACTER_SELECT",
                          "login": {**roster, "selected_index": 1},

@@ -36,6 +36,8 @@ REPO_ROOT = (
     ).parent
 )
 
+WORKFLOW_CHARACTER_ENV = "BEIDOU_CONTROL_LEASE_CHARACTER_ID"
+
 SUPPLY_STACKS = 4
 LOW_STACKS = 1
 RETURN_SCROLL_ITEM = 2030000
@@ -277,14 +279,22 @@ def _command_id(path: Path) -> str | None:
     return None
 
 
-def send_local_bot_command(workbench_name: str, kind: str, *, ttl_seconds: int = 2) -> LocalBotCommand:
+def send_local_bot_command(
+    workbench_name: str,
+    kind: str,
+    *,
+    ttl_seconds: int = 2,
+    session_id: str | None = None,
+    character_id: str | None = None,
+) -> LocalBotCommand:
     queue = bot_directory(workbench_name) / "queue"
     created_ns = time.time_ns()
     created_ms = created_ns // 1_000_000
     command_id = f"supply_{created_ns}_{os.getpid()}"
     temporary = queue / (command_id + ".tmp")
+    identity = f"session_id={session_id}\ncharacter_id={character_id}\n" if character_id is not None else ""
     temporary.write_text(
-        f"id={command_id}\nkind={kind}\nttl={ttl_seconds}\nsource=host\ncreated_ms={created_ms}\n",
+        f"id={command_id}\nkind={kind}\nttl={ttl_seconds}\nsource=host\ncreated_ms={created_ms}\n{identity}",
         encoding="utf-8",
     )
     command: LocalBotCommand | None = None
@@ -409,6 +419,9 @@ def read_character(workbench_name: str) -> dict[str, int | str | None]:
     data = cli_json(workbench_name, "inspect", "character")
     character = data.get("character") if isinstance(data.get("character"), dict) else {}
     wallet = cli_json(workbench_name, "inspect", "skills")
+    expected = os.environ.get(WORKFLOW_CHARACTER_ENV)
+    if expected is not None and (str(character.get("id")) != expected or str(wallet.get("character_id")) != expected):
+        raise SystemExit("当前角色已变化，停止补给编排。")
     return {
         "level": character.get("level"),
         "job": character.get("job"),
@@ -1743,6 +1756,8 @@ def proportional_counts(
 
 
 def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
+    if WORKFLOW_CHARACTER_ENV in os.environ:
+        read_character(workbench_name)
     bot_dir = bot_directory(workbench_name)
     if not bot_dir.is_dir():
         raise SystemExit("机器人目录不存在，未同步补给配置")
@@ -2429,7 +2444,13 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     raise SystemExit("resident 未确认精确购买实例已装备；已冻结 fence，保持停手并禁止继续购买")
                 time.sleep(0.2)
         if CLIENT_ROOT is not None:
-            resume_command = send_local_bot_command(workbench_name, "hunt", ttl_seconds=2)
+            resume_command = send_local_bot_command(
+                workbench_name,
+                "hunt",
+                ttl_seconds=2,
+                session_id=started_session,
+                character_id=os.environ.get(WORKFLOW_CHARACTER_ENV),
+            )
             report["resume_command_id"] = resume_command.command_id
             report["resume_command_slot"] = resume_command.slot
             if started_session is None or not _local_bot_resumed(workbench_name, started_session):
