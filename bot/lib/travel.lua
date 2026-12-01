@@ -813,6 +813,29 @@ function M.step(s, context, world)
         local single_target = not other_platforms and target or nil
         local edges, reason, selected = terrain.plan(s.graph, platform, single_target, options)
         if other_platforms and selected then target = selected end
+        if world.map_id == 106010100 and not s.retreat and not s.rope_portal and not s.rope_portal_armed
+            and leg.portal == "dun00" and leg.x == 3109 and leg.y == 128 and expected == 105040000 and edges then
+            for _, candidate in ipairs(edges) do
+                local launch = candidate.directional_launch
+                local source, landing = launch and launch.source, launch and launch.target
+                if launch and source and landing and candidate.kind == "horizontal_jump" and candidate.provenance == "derived_horizontal"
+                    and source.platform == candidate.from and landing.platform == candidate.to
+                    and candidate.from ~= candidate.to and candidate.x == 1696
+                    and candidate.destination == 1724 and candidate.rise == 0
+                    and launch.mode == "horizontal_jump" and launch.sign == 1
+                    and source.left == 1536 and source.right == 1704
+                    and source.y == -475 and landing.left == 1716 and landing.right == 1884 and landing.y == -475
+                    and launch.start_x == 1596 and launch.launch_x == 1696
+                    and launch.model_speed == 125 and launch.min_speed == 100
+                    and launch.runup_distance == 100 and launch.window_before == 8
+                    and launch.window_after == 4 then
+                    launch.start_x, launch.runup_distance = 1654, 42
+                    io_module.event(context, "travel/trap_runup_adjusted", {map_id=world.map_id,
+                        generation=world.scene_generation,from=candidate.from,to=candidate.to,old_start_x=1596,new_start_x=1654,
+                        launch_x=1696,runup_distance=42,trap_left=1614,trap_right=1620})
+                end
+            end
+        end
         if rejections.count then
             io_module.event(context, "drop_rejected_unproven", {map_id = world.map_id,
                 from = platform, to = target, count = rejections.count, first = rejections.first})

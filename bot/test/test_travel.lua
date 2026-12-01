@@ -1217,6 +1217,53 @@ do
         "only a completed shortcut edge publishes its observed same-map landing")
 end
 
+-- The trapped maze approach adjusts only the fully identified public travel edge.
+do
+    local prior_world,prior_map=world,ctx.scene.terrain
+    local prior_at,prior_stands,prior_plan=terrain.platform_at,terrain.portal_stands,terrain.plan
+    local prior_build,prior_set=terrain.build,move.set_path
+    local contract={mode="horizontal_jump",sign=1,start_x=1596,launch_x=1696,model_speed=125,
+        min_speed=100,runup_distance=100,window_before=8,window_after=4,
+        source={platform=13,left=1536,right=1704,y=-475},
+        target={platform=12,left=1716,right=1884,y=-475}}
+    local function exercise(map_id,mutate,expect,source_index,target_index)
+        source_index,target_index=source_index or 13,target_index or 12
+        local candidate={kind="horizontal_jump",provenance="derived_horizontal",from=source_index,to=target_index,
+            x=1696,destination=1724,rise=0,directional_launch={
+                mode=contract.mode,sign=contract.sign,start_x=contract.start_x,launch_x=contract.launch_x,
+                model_speed=contract.model_speed,min_speed=contract.min_speed,runup_distance=contract.runup_distance,
+                window_before=contract.window_before,window_after=contract.window_after,
+                source={platform=source_index,left=1536,right=1704,y=-475},
+                target={platform=target_index,left=1716,right=1884,y=-475}}}
+        mutate(candidate)
+        local original_min_speed=candidate.directional_launch.min_speed
+        local g={model={stand_height=20},platforms={[source_index]={left=1536,right=1704},[target_index]={left=1716,right=1884}}}
+        terrain.build=function() return g end
+        terrain.platform_at=function() return 13 end
+        terrain.portal_stands=function() return {{index=target_index,x=3109}} end
+        terrain.plan=function() return {candidate} end
+        move.set_path=function(mover,edges) mover.edges,mover.index=edges,1;return true end
+        world={ready=true,map_id=map_id,scene_generation=9,character={x=1696,y=-475,on_ground=true}}
+        ctx.scene.terrain.status="available";ctx.scene.terrain.navigation={};ctx.scene.terrain.portals={}
+        local state=travel.new({{map=map_id,portal="dun00",x=3109,y=128}},105040000)
+        local before=#captured_events
+        local status,_,event=travel.step(state,ctx,world)
+        assert(status=="running" and event and event.kind=="plan",tostring(status)..":"..tostring(event and event.reason))
+        local got=state.mover.edges[1].directional_launch
+        assert((got.start_x==1654)==expect and (got.runup_distance==42)==expect)
+        assert(got.launch_x==1696 and got.min_speed==original_min_speed and got.window_before==8 and got.window_after==4)
+        assert((#captured_events==before+1 and captured_events[#captured_events].kind=="travel/trap_runup_adjusted")==expect)
+    end
+    exercise(106010100,function() end,true)
+    exercise(106010100,function() end,true,8,3)
+    exercise(106010100,function(edge) edge.destination=1725 end,false)
+    exercise(106010100,function(edge) edge.directional_launch.min_speed=99 end,false)
+    exercise(106010000,function() end,false)
+    terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan,move.set_path=
+        prior_build,prior_at,prior_stands,prior_plan,prior_set
+    world,ctx.scene.terrain=prior_world,prior_map
+end
+
 -- #652: a new ordinary-ground-portal request may take over one uniquely
 -- confirmed near-bottom rope attachment, but only until actual contact.
 do
