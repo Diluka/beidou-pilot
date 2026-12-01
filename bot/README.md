@@ -53,7 +53,7 @@ assert(result.status == "known" or result.status == "partial" or result.status =
 
 ## 常驻装备、AP 与 SP
 
-镜像默认 Bot 由 CLI 先发布 `survival.lua`，再启动 `main.lua`。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。动态入口由 CLI 注入内部字段 `context.survival_session_id`；该字段存在时，`lib.resident` 不再执行第二遍 sustain，但仍用本会话观察挡住 HP/MP/背包未知，并在原生 item 槽或 `held` 显示用药尚未释放时让装备/AP/SP 养成事务让行，follow／hunt／travel 等动态动作可继续使用其他槽。显式自部署包未注入该字段时仍按旧单会话合同运行 sustain，便于单次部署和离线测试。
+镜像默认 Bot 由 CLI 先启动或复用 `survival.lua` 和四个独立行为会话（idle、navigate、follow、hunt），再启动唯一的 `main.lua` 指令主控。任一行为会话受理未知时停止启动，不重发。旧装备、AP 或 SP 常驻事务仍启用的配置保留原动态执行路径，待养成会话拆分后一同切换。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。动态入口由 CLI 注入内部字段 `context.survival_session_id`；该字段存在时，`lib.resident` 不再执行第二遍 sustain，但仍用本会话观察挡住 HP/MP/背包未知，并在原生 item 槽或 `held` 显示用药尚未释放时让装备/AP/SP 养成事务让行，follow／hunt／travel 等动态动作可继续使用其他槽。显式自部署包未注入该字段时仍按旧单会话合同运行 sustain，便于单次部署和离线测试。
 
 `main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入动态模式。装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。拆分会话下固定优先级为 `独立 survival item 槽 > equipment > AP > SP > dynamic mode`；显式单会话部署仍为 `sustain > equipment > AP > SP > dynamic mode`。装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
 
@@ -288,7 +288,7 @@ tools/botctl logs dev/NAME --lines 50
 tools/botctl stop dev/NAME
 ```
 
-`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 先启动镜像公共 `survival.lua`，取得其原生会话 ID 后注入动态 `main.lua`，不主动进入 `hunt` 或 `follow`；重复启动动态 Bot 复用正在运行的生存会话，不另开第二个保护。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示动态主会话、生存会话和只读 observers 的运行状态与终态。如果要显式运行未启用拆分的工作台副本，使用 `script start bot --continuous`，其单会话入口保留原 sustain。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
+`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 启动镜像公共 Bot，不主动进入 `hunt` 或 `follow`；重复启动时复用已运行的主控，不另开第二组。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示主控、四个行为会话、生存会话和只读 observers 的运行状态与终态。如果要显式运行未启用拆分的工作台副本，使用 `script start bot --continuous`，其单会话入口保留原 sustain。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
 
 `send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
 

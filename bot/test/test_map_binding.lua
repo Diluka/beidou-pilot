@@ -53,6 +53,42 @@ ctx.game.world.map_id = 2; ctx.game.world.scene_generation = 4; ctx.tick.time = 
 assert(not ctx.state.travel and ctx.state.bot.mode == "idle", "idle remains idle after travel")
 plan = ""; ctx.game.world.map_id = 1; ctx.game.world.scene_generation = 5; ctx.tick.time = 9; tick(ctx)
 assert(not ctx.state.travel, "missing plan must not start travel")
+
+-- A bound trip uses the same native delegate as explicit navigation, without
+-- consuming the quick-move mailbox or copying an action plan into the controller.
+local projection, result, published, main_steps = nil, nil, nil, 0
+local worker = {status = "running", control_released = false}
+ctx.behavior_sessions = {navigate = "nav"}
+ctx.tick.script_id = "controller"
+ctx.tick.session_status = function(id) assert(id == "nav"); return worker end
+ctx.shared = {read = function(topic)
+    if topic == "bot.primary_goal" then return projection end
+    if topic == "bot.navigate_result" then return result end
+end, publish = function(topic, value) if topic == "bot.primary_executor" then published = value end; return true end}
+ctx.state.bot.config = {resident_equipment_enabled = 0, resident_ap_enabled = 0, resident_sp_enabled = 0}
+ctx.game.character.id = 7
+travel.step = function() main_steps = main_steps + 1; return "running" end
+plan = "hunt_map=2\nroute=/work/bot/route.json\n"
+ctx.tick.time = 10; tick(ctx)
+local trip = assert(ctx.state.binding_nav)
+assert(not ctx.state.travel and main_steps == 0 and published.kind == "navigate" and published.move_kind == "bound"
+    and published.request_id == trip.id and published.delegate_session_id == "nav" and published.target == "2")
+projection = {session_id = "resident-primary-goal", value = {controller_session_id = "controller",
+    executor_session_id = "nav", kind = "navigate", request_id = trip.id, generation = 5, status = "ready"}}
+result = {session_id = "nav", value = {request_id = trip.id, generation = 4, status = "arrived"}}
+ctx.tick.time = 11; tick(ctx)
+assert(ctx.state.binding_nav == trip and not trip.delegate_revoked)
+ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 6
+result.value.generation = 5
+ctx.tick.time = 12; tick(ctx)
+assert(ctx.state.binding_nav == trip and trip.delegate_revoked and not published.delegate_session_id)
+projection.value.executor_session_id = "controller"
+ctx.tick.time = 13; tick(ctx)
+assert(ctx.state.binding_nav == trip, "held input must drain before handing the route back")
+worker.control_released = true
+ctx.tick.time = 14; tick(ctx)
+assert(not ctx.state.binding_nav and main_steps == 0 and ctx.state.bot.mode == "idle")
+
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
 travel.load_route, travel.new, travel.step, travel.stop = old_load, old_new, old_step, old_stop
 print("map binding tests passed")

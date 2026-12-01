@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import IMAGE_BOT_ROOT, is_survival_script
+from .bot_package import BEHAVIOR_WORKERS, IMAGE_BOT_ROOT, behavior_worker, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -350,10 +350,11 @@ def start_default_bot(
         for index, script in enumerate(scripts)
         if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
         and any(module["name"] == "lib.idle" for module in script.get("modules", []))
+        and behavior_worker(script, package_root) is None
     ]
-    active = [script for _, script in dynamic if script["status"] == "running" and script["error"] is None]
-    if len(active) > 1:
-        raise ClientError("input_busy", "有多个活动动态会话；请先检查 script status。")
+    active = [script for _, script in dynamic if script["status"] == "running"]
+    if len(active) > 1 or any(script["error"] is not None for script in active):
+        raise ClientError("input_busy", "动态主控数量冲突或正在结束；请先检查 script status。")
     if active:
         if survival_id is None:
             raise ClientError("bot_survival_unavailable", "没有活动生存会话；请先取消当前动态会话，再重新启动机器人。")
@@ -370,6 +371,15 @@ def start_default_bot(
     if guards and dynamic and dynamic[-1][0] > guards[0][0] and dynamic[-1][1].get("return_reason") == "supply_handoff":
         # The retiring guard may still be consuming the safe-town handoff.
         raise ClientError("bot_supply_handoff", "机器人正在交接补给；请先确认生存会话已结束。")
+    workers: dict[str, str] = {}
+    for script in scripts:
+        if script["status"] != "running":
+            continue
+        kind = behavior_worker(script, package_root)
+        if kind is not None:
+            if script["error"] is not None or kind in workers:
+                raise ClientError("input_busy", "活动行为会话存在冲突；未选择执行者。", {"behavior": kind})
+            workers[kind] = script["id"]
     if automatic:
         # Fence the submission before publishing: an interrupted admission is not safe to replay.
         attempt = backend.runtime.run_dir / "bot-autostart.attempt"
@@ -382,9 +392,55 @@ def start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
+    journal = backend.runtime.run_dir / "bot-behavior-sessions.json"
+    if journal.exists():
+        try:
+            recorded = json.loads(journal.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ClientError("bot_behavior_unknown", "行为会话记录不可读；未重发。") from error
+        if not isinstance(recorded, dict) or any(
+            k not in (*BEHAVIOR_WORKERS, "survival", "controller") or (v is not None and not isinstance(v, str))
+            for k, v in recorded.items()
+        ):
+            raise ClientError("bot_behavior_unknown", "行为会话记录无效；未重发。")
+    else:
+        recorded = {}
+
+    def save_behavior_journal() -> None:
+        temporary = journal.with_suffix(".tmp")
+        try:
+            temporary.write_text(json.dumps(recorded), encoding="utf-8")
+            os.replace(temporary, journal)
+        except OSError as error:
+            raise ClientError(
+                "bot_behavior_record_failed",
+                "无法保存行为会话记录；已停止启动，请检查已有会话，勿重发。",
+                {"behavior_sessions": dict(recorded)},
+            ) from error
+
+    def require_previous_release(kind: str, current: str | None) -> None:
+        if kind not in recorded:
+            return
+        previous = recorded[kind]
+        if previous is None:
+            raise ClientError("bot_behavior_unknown", "Bot 会话启动结果未知；未重发。", {"behavior": kind})
+        if previous == current:
+            return
+        old = next((script for script in scripts if script["id"] == previous), None)
+        if old is None or old["status"] == "running" or old.get("control_released") is not True:
+            raise ClientError(
+                "bot_behavior_unknown",
+                "无法确认原 Bot 会话已结束并放键；未重发。",
+                {"behavior": kind, "script_id": previous},
+            )
+
+    require_previous_release("controller", None)
+    require_previous_release("survival", survival_id)
     if survival_id is None:
         protection_entry = package_root / "survival.lua"
         protection_source, _ = read_strategy_entry(protection_entry)
+        recorded["survival"] = None
+        save_behavior_journal()
         protection = launch_script(
             bridge,
             protection_entry,
@@ -397,6 +453,39 @@ def start_default_bot(
         if protection["status"] != "running":
             raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
         survival_id = cast(str, protection["script_id"])
+    recorded["survival"] = survival_id
+    for kind in BEHAVIOR_WORKERS:
+        require_previous_release(kind, workers.get(kind))
+        if kind in workers:
+            recorded[kind] = workers[kind]
+            continue
+        prior = [script for script in scripts if behavior_worker(script, package_root) == kind]
+        if any(script["status"] == "running" or script.get("control_released") is not True for script in prior):
+            raise ClientError("bot_behavior_unknown", "行为会话尚未确认结束并放键；未重发。", {"behavior": kind})
+        worker_entry = package_root / f"{kind}_resident.lua"
+        worker_source, _ = read_strategy_entry(worker_entry)
+        recorded[kind] = None
+        save_behavior_journal()
+        try:
+            worker = launch_script(
+                bridge, worker_entry, worker_source, {}, package_root=package_root, seconds=None, wait_for_start=True
+            )
+        except ClientError as error:
+            raise ClientError(
+                "bot_behavior_unknown",
+                "行为会话启动未确认；已停止批次，不自动重发。",
+                {"behavior": kind, "cause": error.code, "details": error.details},
+            ) from error
+        if worker["status"] != "running":
+            raise ClientError(
+                "bot_behavior_unknown", "行为会话未确认受理；未继续启动。", {"behavior": kind, "result": worker}
+            )
+        workers[kind] = cast(str, worker["script_id"])
+        recorded[kind] = workers[kind]
+        save_behavior_journal()
+    extra_context: JsonObject = {"survival_session_id": survival_id, "behavior_sessions": workers}
+    recorded["controller"] = None
+    save_behavior_journal()
     report = launch_script(
         bridge,
         entry,
@@ -405,9 +494,13 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
-        extra_context={"survival_session_id": survival_id},
+        extra_context=extra_context,
     )
+    if isinstance(report.get("script_id"), str):
+        recorded["controller"] = report["script_id"]
+        save_behavior_journal()
     report["survival_session_id"] = survival_id
+    report["behavior_sessions"] = workers
     if automatic and report["status"] != "running":
         completed = report.get("script")
         if not (
@@ -750,6 +843,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
                 "survival_session_id": bot["survival_session_id"],
+                **({"behavior_sessions": bot["behavior_sessions"]} if "behavior_sessions" in bot else {}),
                 **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
             }
         return opened

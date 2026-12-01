@@ -420,9 +420,13 @@ local fake_modules = {
     defaults = {},
 }
 local runtime_require = require
-local environment = setmetatable({require = function(name)
+local environment = setmetatable({}, {__index = _G})
+environment.require = function(name)
+    if name == "lib.hunt_phase" or name == "lib.follow_phase" then
+        return assert(loadfile("bot/" .. name:gsub("%.", "/") .. ".lua", "t", environment))()
+    end
     return fake_modules[name] or runtime_require(name)
-end}, {__index = _G})
+end
 local main_chunk = assert(load(rewritten_source, "bot/main.lua", "t", environment))
 main_chunk()
 local pipeline_context = {
