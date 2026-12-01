@@ -587,6 +587,44 @@ assert(terrain.platform_at(drop_graph,world.character.x,world.character.y,20)==5
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "a grounded landing on platform 5 within 20px of destination completes the drop")
 
+-- #707 captured geometry: the route starts on a long slope whose remote y is
+-- only 5.4px above the landing, although the local lip-to-floor drop is 11.65px.
+-- A real airborne sample followed by unique target contact in the existing
+-- 20px x window completes on that first contact instead of waiting for 10px
+-- relative to the stale remote start_y.
+local remote_drop_graph = {platforms={
+    {left=1953,right=2255.05,segments={1953,2255.05,646,652.25}},
+    {left=1900,right=1930,segments={1900,1930,658.477,658.477}},
+}}
+local remote_drop = {kind="drop",from=1,to=2,x=1953,destination=1910.5,rise=12.477,
+    provenance="native_drop"}
+local function remote_pose(x,y,on_ground,vx,vy,time)
+    world.character={x=x,y=y,on_ground=on_ground}
+    game.character={physics={velocity={x=vx,y=vy}}}
+    ctx.tick.time=time
+    return step(mover,ctx,world)
+end
+mover=move.new(remote_drop_graph);begin(remote_drop)
+assert(remote_pose(2255.05,652.25,true,-5.5,.2,0)=="running" and mover.start_y==652.25)
+assert(remote_pose(1946.13,646,true,-125,0,.1)=="running" and direction=="left")
+assert(remote_pose(1938.63,646.9,false,-124.97,60,.2)=="running"
+    and mover.phase=="wait" and mover.airborne and direction==nil)
+status,reason=remote_pose(1927.22,657.65,true,-64.87,1.47,.3)
+assert(status=="done" and not reason and mover.index==2 and direction==nil,
+    "unique target contact after observed flight completes the short drop")
+
+-- Equal-distance target projections are not enough to identify the intended
+-- landing platform, even with flight evidence and an in-range x coordinate.
+local ambiguous_drop_graph={platforms={remote_drop_graph.platforms[1],
+    remote_drop_graph.platforms[2],
+    {left=1900,right=1930,segments={1900,1930,658.477,658.477}}}}
+mover=move.new(ambiguous_drop_graph);begin(remote_drop)
+remote_pose(2255.05,652.25,true,-5.5,.2,0)
+remote_pose(1938.63,646.9,false,-124.97,60,.2)
+status,reason=remote_pose(1927.22,657.65,true,-64.87,1.47,.3)
+assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
+    "ambiguous target contact remains a failed landing")
+
 mover = move.new(drop_graph)
 begin(natural_drop)
 world.character = {x=-93,y=469,on_ground=true}
