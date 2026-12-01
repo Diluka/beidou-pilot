@@ -508,5 +508,124 @@ ctx.game.character.hp = 100
 death_tick(47)
 assert(receipt("revive-explicit")._ok and ctx.state.bot.mode ~= "revive")
 
+-- A survival sidecar can clear its item intent after the dynamic session has
+-- already observed the previous frame's occupied slot. Native revive rejects
+-- that pre-dispatch race as input_busy; retry it within the existing window,
+-- but never replay after dispatch feedback belongs to this session.
+ctx.game.character.hp = 0
+revive_status = {}
+local busy_attempts, calls_before_busy = 0, revive_calls
+player.revive = function()
+    revive_calls = revive_calls + 1
+    busy_attempts = busy_attempts + 1
+    if busy_attempts == 1 then return false, "input_busy" end
+    return true
+end
+death_tick(48, request("revive-after-potion", "hunt"))
+death_tick(48.1)
+assert(busy_attempts == 1 and receipt("revive-after-potion") == nil,
+    "input_busy is a known pre-dispatch admission rejection")
+death_tick(48.2)
+assert(busy_attempts == 1, "input_busy retry must retain the existing 0.2 second backoff")
+death_tick(48.31)
+assert(busy_attempts == 2 and revive_calls == calls_before_busy + 2,
+    "input_busy must retry within the existing three-second admission window")
+revive_status = {reason = "revive_request_dispatched", input_action = "revive", dispatched = true,
+    feedback_session_id = ctx.tick.script_id}
+death_tick(48.4)
+death_tick(48.7)
+assert(busy_attempts == 2, "a dispatched revive must never be replayed")
+ctx.game.character.hp = 100
+death_tick(49)
+assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
+
+-- Quick idle must not dispatch idle actions or acknowledge the mailbox while
+-- the native release is unresolved, even when reading a previous ready fact.
+local coordinator, report
+ctx.shared = {
+    read = function(topic)
+        if topic == "bot.primary_goal" then return coordinator end
+    end,
+    publish = function(topic, value)
+        if topic == "bot.primary_executor" then report = value end
+        return true
+    end,
+}
+local quick_idle = request("quick-idle-release", "stop")
+quick_idle.session_id, quick_idle.character_id, quick_idle.source = ctx.tick.script_id, "7", "cli"
+quick_idle.created_ms, quick_idle.ttl = os.time() * 1000, 16
+revive_status = {}
+local blocked_move = request("quick-move-during-supply", "move")
+blocked_move.session_id, blocked_move.character_id = ctx.tick.script_id, "7"
+blocked_move.move_kind, blocked_move.target = "map", tostring(ctx.game.world.map_id)
+ctx.state.bot.supply_inflight = "test-supply"
+death_tick(49.5, blocked_move)
+assert(receipt(blocked_move.id)._reason == "supply_busy" and not ctx.state.primary_move_handoff)
+ctx.state.bot.supply_inflight = nil
+local idle_before_request = idle_calls
+coordinator = {session_id = "resident-primary-goal", value = {kind = "idle", status = "ready",
+    executor_session_id = ctx.tick.script_id, request_id = "old"}}
+death_tick(50, quick_idle)
+assert(receipt(quick_idle.id) == nil and report.kind == "idle" and report.request_id == quick_idle.id)
+assert(idle_calls == idle_before_request)
+coordinator.value.request_id, coordinator.value.status = quick_idle.id, "waiting_release"
+death_tick(50.1)
+assert(receipt(quick_idle.id) == nil and idle_calls == idle_before_request)
+coordinator.value.status = "ready"
+death_tick(50.2)
+assert(receipt(quick_idle.id)._ok and idle_calls == idle_before_request)
+local move_handoff = request("quick-move-gated", "move")
+move_handoff.session_id, move_handoff.character_id = ctx.tick.script_id, "7"
+move_handoff.move_kind, move_handoff.target = "map", tostring(ctx.game.world.map_id)
+local original_move_result = io_module.move_result
+io_module.move_result = function(_, id, reason)
+    assert(id == move_handoff.id and reason == "move_timeout")
+    return true
+end
+death_tick(50.3, move_handoff)
+assert(receipt(move_handoff.id)._ok and report.request_id == move_handoff.id and report.kind == "navigate")
+assert(ctx.state.primary_move_handoff == move_handoff.id and moves[#moves] == "player_stop")
+coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "navigate", move_handoff.id, "waiting_release"
+death_tick(50.4)
+assert(ctx.state.primary_move_handoff == move_handoff.id, "move cannot enter its action lane during old release")
+coordinator.value.status = "ready"
+death_tick(50.5)
+assert(ctx.state.primary_move_handoff == nil and ctx.state.quick_move.id == move_handoff.id)
+ctx.state.quick_move.deadline = 50.55
+death_tick(50.6)
+assert(not ctx.state.quick_move and ctx.state.primary_idle_release)
+coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "idle", nil, "waiting_release"
+death_tick(50.7)
+assert(ctx.state.primary_idle_release and idle_calls == idle_before_request, "a navigation terminal cannot bypass the idle release gate")
+coordinator.value.status = "ready"
+death_tick(50.8)
+assert(not ctx.state.primary_idle_release and idle_calls == idle_before_request)
+
+local unknown = request("quick-idle-unresolved-transaction", "stop")
+unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
+unknown.created_ms, unknown.ttl = os.time() * 1000, 16
+revive_status = {input_action = "auto_ap", dispatched = true, effect = "unknown", feedback_session_id = ctx.tick.script_id}
+local old_move_count = #moves
+death_tick(51, unknown)
+assert(receipt(unknown.id) == nil and report.status == "transaction_unknown")
+assert(#moves == old_move_count, "wait without clearing or replaying the old transaction")
+unknown.created_ms = 0
+coordinator.value.request_id = unknown.id
+death_tick(51.1)
+assert(receipt(unknown.id)._reason == "transaction_unknown" and idle_calls == idle_before_request)
+assert(ctx.state.primary_idle_request == unknown, "receipt timeout cannot grant action authority")
+revive_status.effect, revive_status.feedback_session_id = "confirmed", "other-owner"
+death_tick(51.2)
+assert(ctx.state.primary_idle_request._transaction_unknown == "auto_ap" and #moves == old_move_count)
+revive_status.feedback_session_id = ctx.tick.script_id
+coordinator.value.status = "waiting_release"
+death_tick(51.3)
+assert(ctx.state.primary_idle_request == unknown and not ctx.state.primary_idle_request._transaction_unknown)
+assert(#moves > old_move_count and idle_calls == idle_before_request, "confirmed transaction can now release its inputs")
+coordinator.value.status = "ready"
+death_tick(51.4)
+assert(not ctx.state.primary_idle_request and receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite timeout receipt")
+
+io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

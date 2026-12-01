@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "NativeObservation.h"
 #include "NativeEquipAction.h"
+#include "NativeRemoteAttacks.h"
 #include "../../shared/lua-runtime/WorldMapImage.h"
 
 #include <array>
@@ -211,17 +212,23 @@ void Tick(const std::string& directory, const std::string& instance, const std::
     std::string target, id, domain, extra;
     std::int64_t start = 0;
     std::int64_t goal = 0;
+    std::int64_t after = 0;
     bool valid = complete && length != 512 && static_cast<bool>(request >> protocol >> target >> id >> domain)
                  && protocol == 1 && target == instance && id.size() == 32
                  && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
     if (valid) {
         if (domain == "world-route")
             valid = static_cast<bool>(request >> start >> goal) && !(request >> extra);
+        else if (domain == "remote-attacks")
+            valid = static_cast<bool>(request >> after) && after >= 0 && !(request >> extra);
         else
             valid = !(request >> extra);
     }
     if (!valid) return;
-    const auto observation = domain == "world-route" ? WorldRoute(dataRoot, start, goal) : Collect(domain);
+    const auto observation = domain == "remote-attacks"
+                                 ? BeiDouBridge::NativeRemoteAttacks::Observe(static_cast<std::uint64_t>(after))
+                             : domain == "world-route" ? WorldRoute(dataRoot, start, goal)
+                                                       : Collect(domain);
     const auto output = Value::Object({{"protocol", 1},
                                        {"instance_id", instance},
                                        {"run_id", run},

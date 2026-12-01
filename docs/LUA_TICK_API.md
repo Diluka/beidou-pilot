@@ -41,6 +41,24 @@ end
 
 策略文件仍采用唯一顶层 `main(context)` 和既有 `@option` 参数规则。CLI 注入 `options` 和初始 `scene` 身份锚点；原生 tick 引擎随后维护当前只读 `scene`，调用方已有的 `route` 等额外上下文按原规则保留。编译结果返回 `{main=main, context=__beidou_context}`，不在装载阶段执行 `main`；初始 `scene` 身份由原生 tick 引擎核对。
 
+### 同一角色的会话间共享事实
+
+`context.state` 始终是本会话私有表。动作与受管观察会话可通过 `context.shared` 交换少量事实，不共享 Lua 对象、不授予任何动作权限。两个函数仅在同一运行实例中、可核验为会话绑定角色的 `main(context)` 调用期间可用。
+
+```lua
+-- 发布会话：同一角色的补给观察，2 秒有效。
+local ok, reason = context.shared.publish("test.supply", { low = true, count = 8 }, 2000, "role")
+assert(ok, reason)
+-- 另一个会话按自己的 tick 档位读取。
+local fact = context.shared.read("test.supply")
+if fact then assert(fact.value.low and fact.value.count == 8 and fact.session_id) end
+```
+
+- `publish(topic, value, ttl_ms, scope)` 成功返回 `true`，拒绝返回 `false, reason`。主题名使用 1–64 字节 ASCII 字母、数字、`.`、`_` 或 `-`；有效期用正整数毫秒（`uint32`），按单调时钟从提交请求时算起。`scope` 必须是 `role` 或 `scene`。
+- 值限布尔、有限数字、UTF-8 字符串，或只含上述标量的浅层字符串键对象；Lua 整数不会转换成浮点数。每值 JSON 编码不超过 1024 字节，每客户端至多 32 条记录。不抢占其他会话的同名有效事实，也不以新事实挤出已有记录。发布会话可续订自己的主题。
+- 只有成功且未丢弃的回调变更才可见；会话结束、取消或失败时由运行时撤掉其事实。`scene` 事实不跨场景，`role` 事实只在角色身份连续可确认时保留。离开所绑定的角色或身份不可确认时不交换旧数据。
+- `read(topic)` 返回独立快照 `{value=..., session_id=..., scope=...}` 或 `nil`。修改快照不影响别人；在新事实尚未提交、过期、场景或角色不匹配时不能读到该事实。共享事实不落盘，也不作为动作执行或结果确认。
+
 ### 目录脚本包与模块装载
 
 tick 入口也可以是一个目录脚本包：`script run/start/describe DIR`，目录内固定以 `main.lua` 为入口，其他 `.lua` 文件按包内相对路径作为模块，由入口用 Lua 原生 `require` 装载。装载器只把包目录交给本会话做模块搜索，不复制或改写模块文件；包内脚本与镜像内置脚本、其他工作台脚本各自独立。
@@ -82,12 +100,26 @@ end
 | --- | --- |
 | `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限；`profile_mark(name)` 切换当前 session 性能阶段，仅接受下文固定名称 |
 | `context.state` | 脚本自有可写表，跨 tick 保留，不解释、不序列化、不落盘 |
+| `context.previous_observation` | 受管观察者重启时，同 Runtime 中同 ID、明确绑定相同实例和角色的上一会话最后一次被接受回调返回值的只读副本；不存在则为 `nil`。结束、失败、超限或日志写入失败的回调不更新。加载失败后重试仍保留原值；不继承 Lua 状态或动作 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |
 | `context.game` | 只读领域入口及客户端级 `player` 状态机 |
 
 单次调用用Lua指令hook核对墙钟预算，包括初始化。`abort` 默认先提交有效草稿，然后停止入口并清除该会话仍拥有的输入，释放确认后以 `cancelled/tick_overrun` 结束；不保证终止帧的意图已被客户端消费。`abort_commit=false` 丢弃当次草稿，已经发生的动作不会被回滚。`skip` 中断当次入口、保留草稿参与本帧提交且保留会话，下次 `context.tick.overrun=true`；脚本自行分片或降低负载。`state`修改不事务回滚。hook不能抢占阻塞中的原生C函数，本环境仍用于受信本地脚本。
+
+### 定向会话观察
+
+`context.tick.control_release_pending` 表示本帧仍有原生输入正在释放，或有会话在等待释放后结束；为 `false` 不代表其他活动会话没有输入，也不确认事务结果。
+
+`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
+
+```lua
+local result = context.tick.session_status(executor_id)
+if result and result.status == "completed" and result.control_released then
+  -- 执行者已结束且原生确认放键
+end
+```
 
 ### 性能观测
 
@@ -248,7 +280,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 **从单槽版本升级时需要迁移脚本。** 新版客户端的 `player.status()` 提供 `moving_x`、`moving_y` 和 `slots`。旧脚本若用 `skill(nil)` 停跳、停药或停止拾取，请改为 `jump(false)`、`use_item(nil)` 或 `pickup(false)`；跨轴改向时显式撤旧轴。脚本和 GUI 镜像应一起更新，不使用单槽脚本与多槽镜像混搭。
 
-同一客户端的全部 tick 会话共享 `context.game.player`。X、Y、跳跃、攻击／技能、物品各自保持；拾取有独立槽，保留移动拾取用法。同一槽后写替换并取得该槽，另一槽不受影响。普通撤下只清调用会话仍拥有的槽；需要显式全停时用 `stop()`。**槽保存持续意图，原生已开始的动作单独观察。** 不维护历史输入队列。
+同一客户端的全部 tick 会话共享 `context.game.player`。X、Y、跳跃、攻击／技能、物品各自保持；拾取有独立槽，保留移动拾取用法。同一槽后写替换并取得该槽，另一槽不受影响。普通撤下只清调用会话仍拥有的槽；只停止本会话输入用 `stop("owned")`；需要显式清除所有会话当前输入时用 `stop()`。两者均不结束 Lua 会话。**槽保存持续意图，原生已开始的动作单独观察。** 不维护历史输入队列。
 
 | API | 语义 |
 | --- | --- |
@@ -256,19 +288,32 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.move(nil[, "x" 或 "y"])` | 清除调用会话拥有的两轴或指定轴 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 分别保持跳跃、普攻、拾取；普攻和技能互斥 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，分别保持技能、用药意图。物品须在已知消费栏中有正槽和已知正数量。有界使用时提交一次、下一 tick 用 `player.use_item(nil)` 撤下，按背包与游戏效果核对。满血/满蓝也可能重复消耗；结果未决不重放 |
+| `player.use_item(item_id, "protected")` | 提交受保护的物品槽意图，物品准入与普通用药相同；不表示已消费。 |
 | `player.return_scroll(item_id)` | 正 int32 物品 ID；一次性回城卷轴事务。同一 tick Lua 会话内重复调用返回 `true,"already_requested"` 且不重发。当前生产白名单仅允许在地图 `100030000` 使用射手村回城卷 `2030004`，预期目标为 `100000000`；原生还要求角色存活、接地、动作空闲、没有明确攻击事实、未保持移动，且消费栏精确物品数量已知并大于零；当前 GUI 的 `attacking=nil` 由已校验的 `action_idle=true` 作为原生单次动作空闲依据，不把未知伪造成 `false`；替换持续攻击等旧意图时还必须等待所属原生按键真实释放，keyup 未确认时不会派发。`dispatched=true` 只证明原版消费入口已调用，成功必须观察场景代次变化和目标地图精确匹配；库存恰减一是支持证据，库存变得未知或减少后未换图都进入不重试的未知结果 |
 | `player.revive()` | 无参数；仅在当前角色 HP 已知为 0 时提交普通复活意图。同一会话对尚未清除的复活意图重复调用返回 `true,"already_requested"`；原生已调用确认按钮后，同一运行实例的后续会话也不重复点击。明确未点击的拒绝可按原因重试；仅观察到角色 HP 为正后，新的死亡才可再次提交。派发不代表已恢复 |
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
-| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
+| `player.stop()` / `player.stop("owned")` | 无参清全部方向和动作意图；`"owned"` 只撤调用会话仍拥有的意图，含本次回调尚未提交的草稿。例如移动脚本可用 `context.game.player.stop("owned")` 放开自己的方向和攻击，独立生存脚本的用药槽保持。两者均发起所涉及持键的原生释放，不撤回已派发的一次性事务 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |
 
 设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 和 `return_scroll` 必须恰好传一个正int32 ID；`auto_ap` 不接受参数；`equip` 必须传当前 opaque object_ref 和 `-51..-1` 的整数目标槽。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须按动作观察同角色的 HP、AP/属性、目标技能等级、装备源槽与目标槽，或回城卷轴的场景代次与精确目标地图确认实际效果；库存差只作支持证据。
 
+物品保护只在成功提交受保护意图后开始，最多 1 秒；同一所有者再次写槽不延长该期限。到期、清除、取消或换图先撤下所属物品意图，原生确认输入释放后才可再次接管；不撤回已派发的游戏动作，也不替调用方重试消费。其他会话直接写保护中的物品槽时得到 `false,"input_slot_protected"`，其余槽不受影响。无参 `stop()` 仍可明确撤掉所有会话的输入。
+
+只在当前回调的后续工作**必须**用物品时，动作会话可写：
+
+```lua
+if not context.tick.await_slot("item") then return end
+local ok, reason = context.game.player.use_item(item_id)
+```
+
+返回 `false` 后，下一次回调等原生确认释放再按会话档位继续；回调不会被中途挂起，下次从 `main` 入口运行。返回 `true` 本身不占有动作槽；持有同槽保护的会话不需要等自己。超预算或异常回调不登记等待，也不提交新受保护意图。取消、期限、换图和原生释放照常推进；无关会话不暂停。会话状态 `waiting_slot` 为 `"item"` 或 `null`。
+
 | 状态字段 | 含义 |
 | --- | --- |
+| `slots.item.protected` / `slots.item.protection_releasing` | 前者为当前物品意图受保护，见同槽 `session_id`；后者为保护已撤下但原生尚未确认释放，两者不代表道具已消费 |
 | `moving_x`、`moving_y` | 各轴已提交的方向意图，无则为 `nil`。`moving` 只在恰有一个轴时提供 |
 | `slots.attack`、`slots.jump`、`slots.item`、`slots.pickup`、`slots.transaction` | 各槽的 `input_action` 和适用 ID、意图拥有者 `session_id`，以及原生 `reason/effect/dispatched` 与反馈归属 `feedback_session_id`。事务槽不表示按键保持 |
 | 顶层 `input_action`、`input_skill_id/input_item_id` | 仅有一个输入槽可唯一投影时提供；决策优先读取对应槽 |

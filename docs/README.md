@@ -44,6 +44,7 @@
 - [Tick 频率实测](TICK_FREQUENCY.md)：调度档位的成本与限制。
 - [远端玩家验证](REMOTE_PLAYER_VALIDATION.md)：同图其他玩家观察的双客户端试验。
 - [跑图途中清怪代价研究](TRAVEL_COMBAT_STUDY.md)：硬跑与挡路清怪的总耗时/HP 对比、结论与后续方向。
+- [V17 技能范围研究](V17_SKILL_RANGE_RESEARCH.md)：复跑技能资源盘点，区分原始字段、实际作用范围和待核验项。
 
 研究记录用于理解原版行为和复核证据；当前契约见 [Tick Lua API](LUA_TICK_API.md) 和 [CLI](CLI.md)。
 

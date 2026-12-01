@@ -71,7 +71,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回运行和脚本身份。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若本次启动的 Bot 已正常完成低补给撤退并放键，返回 `data.bot.status=completed`、`data.bot.handoff=supply`，可使用补给入口继续；不是启动失败。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回动态 `script_id` 和 `survival_session_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若本次启动的动态会话已正常完成低补给撤退并放键，返回 `data.bot.status=completed`、`data.bot.handoff=supply`，可使用补给入口继续；不是启动失败。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
@@ -251,10 +251,12 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时，启动当前镜像的 `/opt/beidou-pilot/bot/main.lua` 并默认持续运行；可用 `--seconds N` 限时。已有活动公共 Bot 则沿用并返回其 `script_id`。要手动运行工作台包，显式写 `script start bot --continuous`。 |
+| `script start` | 不指定路径时启动镜像默认 Bot。返回 `script_id`（动态）和 `survival_session_id`（生存）。默认两者持续运行，`--seconds N` 只限制动态会话。已有生存会话会复用；动态会话故障后可用同一命令重新启动动态层。要手动运行工作台包，显式写 `script start bot --continuous`。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
+
+例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SURVIVAL_SESSION_ID`，其中 ID 取自启动结果的 `data.survival_session_id`。完整状态的 `scripts` 同时列出两个会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入，生存会话继续按原条件用药。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的两个会话；危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 
@@ -331,7 +333,7 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## 正常复活
 
-`revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
+`revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。若默认 Bot 的动态会话已结束、只剩生存会话运行，确认没有遗留输入后可复活，无需取消生存会话。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
 
 ## AP 自动分配
 
@@ -373,6 +375,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `cashshop read` | 只读商城余额、页码、当前页商品索引及确认窗候选；购买输入尚未开放 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
+| `record-map NAME` | 只读录制旁观角色当前地图的所有已同步场景和远端攻击；见[旁观录制地图](#旁观录制地图) |
 
 `cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
 
@@ -390,11 +393,37 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 引用来自本次快照，换图、对话翻页、重登或目标变化后重新读取。任务/奖励、消费和交易按一次派发处理；以当前完整正文和实际变化判断。GUI 输入只允许一名明确操作者。
 
+## 旁观录制地图
+
+让独立旁观角色进入要录制的服、频道和地图。旁观端使用包含本功能的 GUI 镜像，地图上的其他玩家照常使用自己的客户端。以当前地图为单位采集全部本端数据，无须指定被录制角色；即使地图暂时没有其他玩家，也可开录。
+
+```bash
+workbenches/workbench dev/NAME inspect scene
+workbenches/workbench dev/NAME record-map manual-demo --seconds 60
+```
+
+默认录制 60 秒、场景采样间隔为 50 毫秒；支持 `--seconds` 0.1～600、`--interval-ms` 25～1000。录制名只接受 1～64 位 ASCII 字母、数字、短横线和下划线。它不发送游戏输入、不接管活动脚本、不自动移动。旁观端换图、同地图重新进场或重开时不接续新场景；提前结束保留数据并返回 `record_map_incomplete` 及摘要。记录写入容器 `CLIENT_ROOT/captures/map-NAME.jsonl`（对应角色目录下 `runtime/default/RUN_ID/captures/`），文件权限 `0600`，同名不覆盖。文件含同图角色数据，保留在所属工作台，不纳入 Git。
+
+JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制不再接收 `--character-id`，也不输出 `target_character_id` 和 `target_present`；场景玩家与攻击者的 `character_id` 保留，可在录制结束后用于筛选。每行的 `kind` 描述数据来源：
+
+| `kind` | 内容 |
+| --- | --- |
+| `header` | 旁观实例、运行、场景代次、地图、旁观角色 ID、开始时间及原生攻击序号基线。`started_at_ms` 到 `ends_before_ms` 是请求的时间区间，包含起点、不含终点。 |
+| `map` | 一次本地静态 IMG 资料读取，含地形、绳梯、门户和原始怪物/NPC 刷点；静态资料不是现场实体。 |
+| `frame` | 原生序号 `seq`、Unix 毫秒 `observed_at_ms`、旁观者位置/朝向及本端已同步的全部玩家、怪物、NPC、掉落、投射物列表，不做视窗裁剪。`*_complete` 只描述本端池读取；`null` 表示未知。 |
+| `remote_attack` | `data` 为旁观端收到的一条原生广播。记录所有已收到的角色，可按 `data.character_id` 筛选目标；与 `frame` 使用原生 `observed_at_ms` 对齐，两者不是同一拍的原子快照。 |
+| `gap` | 帧超时、重复发布、攻击观察延后、攻击环已覆盖的序号范围，或最后一次查询未能确认的攻击尾段。帧 `seq` 正常跳号并不等于丢数据；以调度 `slot` 和 `gap` 为准。`elapsed_ms` 是 CLI 调度/收尾时间；对齐场景和攻击时使用原生 `observed_at_ms`。 |
+| `end` | 停止原因、帧数、攻击数、缺口数，以及最后一次确认攻击窗口的 `attack_observed_at_ms`。到期完成不代表没有采样缺口。 |
+
+攻击广播目前按北斗 1.12 验证的 `0xBA` 近战、`0xBB` 远程、`0xBC` 魔法布局解码。`parsed=true` 时提供技能 ID/等级（普攻为 `0`）、动画字段、投射物模板原值、可选蓄力原值、怪物 `object_id` 以及各段 `hits_raw`。常规攻击的伤害展示编码可用 `raw & 0x7fffffff` 取显示值，最高位为该路径的暴击显示标记；不要用于推断金币爆炸等特殊路径或计算实际扣血。`parsed=false` 保留可确认的包类型和角色 ID（若可读）、时间与序号，不猜技能、目标或伤害。攻击环只保留最近 128 条已识别类型的本端消息。
+
+**覆盖边界**：服务器决定实体和攻击广播范围，有些地图配置下会按距离发送；不裁剪视窗不等于服务器全图覆盖。当前不包含未同步实体、其他攻击类型、键盘按键、目标玩家的背包/经验、击杀或掉落归属。攻击显示数字、怪物血量样本及对象消失是独立证据，不能互相代替。
+
 ## 机器人补给
 
-宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。配好低水位、安全城镇和狩猎绑定后，`python3 tools/bot_supply.py supervise dev/NAME --apply` 持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。省略 `--apply` 不交易；宿主未持续运行该命令时，低水位撤退不会自行购买。
+宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。自动补给只要求 `bot/plan.conf` 的 `hunt_map`/`safe_map`、`bot/supply.conf` 低水位和基础 `bot/config.conf`；安全目的地、受支持商店和往返路线自动推导，不需要逐角色 `bot/supply_host.json` 或 `safe_towns` 白名单。`python3 tools/bot_supply.py supervise dev/NAME` 默认直接执行（`--dry-run` 只预检），持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。
 
-单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时提交撤退请求；若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时由其撤退或放键交接；已在配置的安全地图时可以首次补给，不要求手写 `supply.conf`。若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。药水按角色当前上限选择，弹药按武器槽选择，不按职业编号；当前不能自动补充飞镖或子弹，有这类需求时只补可确认的药水，返回未完成原因且不自动回图。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
 
 ## 有限批次
 

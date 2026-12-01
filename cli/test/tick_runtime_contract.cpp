@@ -343,7 +343,7 @@ public:
         return true;
     }
 
-    bool ActionIntentSettled(ActionSlot) const override { return true; }
+    bool ActionIntentSettled(ActionSlot slot) const override { return slot != ActionSlot::Item || itemSettled; }
 
     ActionResult Result(ActionSlot slot) const override { return feedback[static_cast<std::size_t>(slot)]; }
 
@@ -351,7 +351,7 @@ public:
 
     std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> intents{};
     std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> feedback{};
-    bool rejectItem = false;
+    bool rejectItem = false, itemSettled = true;
 };
 
 std::string Source(const std::string& body, TickGear gear = TickGear::Native) {
@@ -1150,6 +1150,33 @@ void IndependentSlots() {
     shared.Cancel("writer", "cleanup");
     Check(contested.intents[2].kind == ActionKind::Stop, "owner cancellation did not clear item");
 
+    // A protected draft must block another session in the very same frame.
+    SlotBoundary protectedNative;
+    TickRuntime protectedRuntime(protectedNative);
+    Start(protectedRuntime, "protected-owner", Source(R"lua(function main(c)
+      if c.tick.index==1 then assert(c.game.player.use_item(2000000, 'protected')) end
+    end)lua"));
+    Start(protectedRuntime, "protected-contender", Source(R"lua(function main(c)
+      if c.tick.index==1 then
+        local ok, reason=c.game.player.use_item(2000001)
+        assert(not ok and reason=='input_slot_protected')
+        assert(c.game.player.jump())
+      end
+      if not c.tick.await_slot('item') then return end
+      if c.tick.index>1 then assert(c.game.player.use_item(2000001)) end
+    end)lua"));
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000000 && protectedNative.intents[1].kind == ActionKind::Jump,
+          "protected item must retain ownership without blocking jump");
+    StatusIs(protectedRuntime, "protected-owner", "running", "");
+    StatusIs(protectedRuntime, "protected-contender", "running", "");
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000000, "waiting callback must not replace protected item");
+    protectedRuntime.Cancel("protected-owner", "cleanup");
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000001, "waiter must resume after owner release");
+    protectedRuntime.Cancel("protected-contender", "cleanup");
+
     SlotBoundary transaction;
     TickRuntime exclusive(transaction);
     Start(exclusive, "busy", Source(R"lua(function main(c)
@@ -1183,6 +1210,91 @@ void IndependentSlots() {
               && Field(Field(rejected, "item"), "effect").Text() == "unknown",
           "rejected item must not clear attack or attribute stale success to its owner");
     isolated.Cancel("isolated", "cleanup");
+}
+
+void ProtectedItemLifecycle() {
+    const auto item = static_cast<std::size_t>(ActionSlot::Item);
+    for (const std::string ending : {"expiry", "cancel", "reject", "scene", "error"}) {
+        SlotBoundary native;
+        native.itemSettled = false;
+        native.rejectItem = ending == "reject";
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "protector",
+              Source("function main(c)\n"
+                     " if c.tick.index == 1 or (c.tick.index == 2 and '"
+                     + ending
+                     + "' == 'expiry') then "
+                       "assert(c.game.player.use_item(2000000, 'protected')) end\n"
+                       " if c.tick.index == 2 and '"
+                     + ending
+                     + "' == 'error' then error('broken') end\n"
+                       "end"));
+        Start(runtime, "consumer", Source(R"lua(function main(c)
+          if not c.tick.await_slot('item') then return end
+          assert(c.game.player.use_item(2000001))
+        end)lua"));
+        Start(runtime, "other", Source("function main(c) assert(c.game.player.jump()) end"));
+        const auto resumes = [&](const char* id) { return Field(runtime.CurrentStatus(id), "resumes").Number(); };
+        const auto protection = [&] {
+            return Field(Field(Field(runtime.CurrentStatus("consumer"), "player"), "slots"), "item");
+        };
+        Step(native, runtime);
+        Check(resumes("consumer") == 1 && resumes("other") == 1, "consumers reach their first callback");
+        Check(Field(protection(), "protected").Boolean() == (ending != "reject"), "committed protection status");
+        now += std::chrono::milliseconds(600);
+        Step(native, runtime);
+        if (ending == "expiry") now += std::chrono::milliseconds(400);
+        if (ending == "cancel") runtime.Cancel("protector", "explicit_cancel");
+        if (ending == "scene") ++native.state.sceneGeneration;
+        Step(native, runtime, ending == "scene");
+        Check(resumes("consumer") == 1 && resumes("other") >= 2, "only the dependent callback suspends: " + ending);
+        Check(native.intents[item].kind == ActionKind::Stop && Field(protection(), "protection_releasing").Boolean(),
+              "release drains even with no Lua consumer allowed to run: " + ending);
+        Step(native, runtime);
+        Check(resumes("consumer") == 1, "waiter must not wake before confirmed native release: " + ending);
+        native.rejectItem = false;
+        native.itemSettled = true;
+        Step(native, runtime);
+        Check(resumes("consumer") == 2 && native.intents[item].itemId == 2000001,
+              "confirmed release wakes the waiter without replaying the old item: " + ending);
+        Check(!Field(protection(), "protected").Boolean() && !Field(protection(), "protection_releasing").Boolean(),
+              "ordinary successor has no inherited protection");
+    }
+    {
+        SlotBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "owner", Source(R"lua(function main(c)
+          if c.tick.index == 1 then assert(c.game.player.use_item(2000000, 'protected')) end
+        end)lua"));
+        Start(runtime, "overskip",
+              "-- @tick.gear 4\n-- @tick.overrun skip\n-- @tick.budget_ms 8\n"
+              R"lua(function main(c)
+          if c.tick.index == 1 then assert(not c.tick.await_slot('item')); while true do end end
+          c.game.log('continued-after-discarded-wait')
+        end)lua");
+        Step(native, runtime);
+        Check(Field(runtime.CurrentStatus("overskip"), "waiting_slot").Type() == Value::Kind::Null,
+              "overrun cannot commit a wait");
+        Step(native, runtime);
+        Check(Field(runtime.CurrentStatus("overskip"), "resumes").Number() == 2
+                  && native.intents[item].itemId == 2000000,
+              "discarded wait cannot suspend a later callback");
+    }
+    for (const std::string ending : {"error('failed')", "while true do end", "return 'done'"}) {
+        SlotBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "discarded",
+              "-- @tick.overrun skip\n-- @tick.budget_ms 8\nfunction main(c) "
+              "assert(c.game.player.use_item(2000000, 'protected')); "
+                  + ending + " end");
+        Start(runtime, "next",
+              Source("function main(c) assert(c.tick.await_slot('item')); "
+                     "assert(c.game.player.use_item(2000001)) end"));
+        Step(native, runtime);
+        Check(native.intents[item].itemId == 2000001, "discarded protected intent must not block a later consumer");
+        StatusIs(runtime, "next", "running");
+    }
 }
 
 void SceneListCompleteness() {
@@ -1506,12 +1618,29 @@ end)lua"));
     Step(unsupported, other);
     StatusIs(other, "unsupported", "completed");
     Check(unsupported.requests.empty(), "unsupported inputs have no native side effects");
-    for (const auto& bad :
-         {"p.move('LEFT')", "p.move(1)", "p.skill()", "p.skill(nil, 1)", "p.skill(1, nil)", "p.skill(0)", "p.skill(-1)",
-          "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item()",
+    for (const auto& bad : {"p.move('LEFT')",
+                            "p.move(1)",
+                            "p.skill()",
+                            "p.skill(nil, 1)",
+                            "p.skill(1, nil)",
+                            "p.skill(0)",
+                            "p.skill(-1)",
+                            "p.skill(2147483648)",
+                            "p.skill(1.5)",
+                            "p.skill('1')",
+                            "p.skill(false)",
+                            "p.skill({})",
+                            "p.use_item()",
 
-          "p.use_item(2147483648)", "p.return_scroll(nil)", "p.return_scroll(2147483648)", "p.jump(1)", "p.revive(1)",
-          "p.stop(1)"}) {
+                            "p.use_item(2147483648)",
+                            "p.return_scroll(nil)",
+                            "p.return_scroll(2147483648)",
+                            "p.jump(1)",
+                            "p.revive(1)",
+                            "p.stop(1)",
+                            "p.stop(nil)",
+                            "p.stop('all')",
+                            "p.stop('owned', 1)"}) {
         const auto id = "invalid-" + std::to_string(other.Statuses().Elements().size());
         Start(other, id, Source("function main(c) local p=c.game.player; " + std::string(bad) + " end"));
         Step(unsupported, other);
@@ -1841,6 +1970,248 @@ end)lua"));
     Check(runtime.Statuses().Elements().size() == 4 && !runtime.Running(), "statuses retain all independent sessions");
 }
 
+void SharedContext() {
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    Start(runtime, "publisher", Source(R"lua(function main(context)
+      if context.tick.index ~= 1 then return end
+      context.state.private = true
+      local ok, reason = context.shared.publish("test.supply", { low = true, count = 8 }, 2000, "role")
+      assert(ok, reason)
+      assert(context.shared.publish("test.scene", "here", 2000, "scene"))
+    end)lua"));
+    Start(runtime, "reader",
+          Source(R"lua(function main(context)
+      assert(context.state.private == nil)
+      local n = context.tick.index
+      if n == 1 then return end
+      local fact = context.shared.read("test.supply")
+      if n == 4 then
+        assert(fact == nil, "cancelled publisher no longer owns a fact")
+        return "done"
+      end
+      assert(fact and fact.value.low and fact.value.count == 8 and fact.session_id == "publisher")
+      assert(fact.scope == "role")
+      if n == 2 then
+        assert(context.shared.read("test.scene").value == "here")
+        assert(not context.shared.publish("test.supply", false, 2000, "role"))
+        fact.value.count = 0
+        assert(context.shared.read("test.supply").value.count == 8)
+      else
+        assert(context.shared.read("test.scene") == nil, "scene fact must not cross maps")
+      end
+    end)lua",
+                 TickGear::TenHz));
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    ++native.state.sceneGeneration;
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime, true);
+    Step(native, runtime); // The transition frame itself does not invoke Lua.
+    StatusIs(runtime, "reader", "running");
+    runtime.Cancel("publisher", "explicit_cancel");
+    now += std::chrono::milliseconds(100);
+    Step(native, runtime);
+    Drain(native, runtime, "reader", "completed");
+}
+
+void SharedContextBoundaries() {
+    NativeBoundary native, another;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    TickRuntime other(another, [&] { return now; });
+    Start(runtime, "publisher", Source(R"lua(function main(c)
+      local publish = c.shared.publish
+      if c.tick.index == 1 then
+        assert(not publish("a b", true, 20, "role"))
+        assert(not publish("test", { child = {} }, 20, "role"))
+        assert(not publish("test", { 1 }, 20, "role"))
+        assert(not publish("test", string.char(0xED, 0xA0, 0x80), 20, "role"))
+        assert(not publish("test", math.huge, 20, "role"))
+        assert(not publish("test", true, 0, "role"))
+        assert(not publish("test", true, 20, "unknown"))
+        assert(not publish("test", string.rep("x", 1023), 20, "role"))
+        for i = 1, 32 do assert(publish("test." .. i, {["键\0x"] = "值", exact = math.maxinteger}, 20, "role")) end
+        assert(not publish("test.33", true, 20, "role"))
+      elseif c.tick.index == 2 then
+        local fact = c.shared.read("test.1")
+        assert(fact.value["键\0x"] == "值" and fact.value.exact == math.maxinteger)
+        assert(c.shared.read("test.32") and not c.shared.read("test.33"))
+      elseif c.tick.index == 3 then
+        assert(c.shared.read("test.1") == nil)
+        assert(publish("test.33", true, 2000, "role"))
+      elseif c.tick.index == 4 then
+        assert(c.shared.read("test.33") == nil)
+        assert(not publish("test.33", true, 2000, "role"))
+      else
+        assert(publish("test.33", true, 2000, "role"))
+      end
+    end)lua"));
+    Start(other, "reader", Source(R"lua(function main(c)
+      assert(c.shared.read("test.1") == nil); return "done"
+    end)lua"));
+    Step(native, runtime);
+    Step(another, other);
+    Drain(another, other, "reader", "completed");
+    now += std::chrono::milliseconds(10);
+    Step(native, runtime);
+    now += std::chrono::milliseconds(10);
+    Step(native, runtime);
+    native.state.characterKnown = false;
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    native.state.characterKnown = true;
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "running");
+    ++native.state.character.id;
+    Start(runtime, "rollback", Source(R"lua(function main(c)
+      assert(c.shared.publish("ghost.error", true, 2000, "role")); error("aborted publisher")
+    end)lua"));
+    Start(runtime, "overrun",
+          "-- @tick.gear 4\n-- @tick.overrun skip\n-- @tick.budget_ms 2\n"
+          R"lua(function main(c)
+      if c.tick.index == 1 then
+        assert(c.shared.publish("test.renew", "before", 2000, "role")); return
+      end
+      assert(c.shared.publish("test.renew", "after", 2000, "role"))
+      assert(c.shared.publish("ghost.overrun", true, 2000, "role")); while true do end
+    end)lua");
+    Start(runtime, "short-lived", Source(R"lua(function main(c)
+      if c.tick.index > 1 then return "done" end
+      assert(c.shared.publish("test.done", true, 2000, "role"))
+    end)lua"));
+    Start(runtime, "replacement", Source(R"lua(function main(c)
+      assert(c.shared.read("test.33") == nil)
+      assert(c.shared.read("ghost.error") == nil and c.shared.read("ghost.overrun") == nil)
+      if c.tick.index >= 2 then
+        assert(c.shared.read("test.renew").value == "before")
+      end
+      if c.tick.index == 3 then
+        assert(c.shared.read("test.done") == nil)
+        return "done"
+      end
+    end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "publisher", "cancelled", "character_changed");
+    StatusIs(runtime, "rollback", "cancelled", "script_error");
+    StatusIs(runtime, "overrun", "running");
+    Drain(native, runtime, "replacement", "completed");
+    StatusIs(runtime, "short-lived", "completed");
+}
+
+void OwnedStopSessions() {
+    SlotBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "survival", Source(R"lua(function main(c)
+      ticks=(ticks or 0)+1
+      assert(c.game.player.use_item(2000000))
+    end)lua"));
+    Start(runtime, "dynamic", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then
+        p.move('right'); p.move('up'); assert(p.skill(1001004)); assert(p.jump()); assert(p.pickup())
+      elseif c.tick.index==2 then
+        p.move('left'); p.move('down'); assert(p.skill(2001004)); assert(p.jump()); assert(p.pickup())
+        local before=p.status()
+        assert(before.slots.attack.input_skill_id==2001004)
+        assert(before.slots.jump.input_action=='jump' and before.slots.pickup.input_action=='pickup')
+        assert(before.slots.item.input_item_id==2000000 and before.slots.item.session_id=='survival')
+        assert(p.stop('owned')); assert(p.stop('owned'))
+        local after=p.status()
+        assert(after.slots.attack.input_action==nil and after.slots.jump.input_action==nil)
+        assert(after.slots.pickup.input_action==nil)
+        assert(after.slots.item.input_item_id==2000000 and after.slots.item.session_id=='survival')
+        return 'done'
+      end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>({"right", "up"})
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].skillId == 1001004
+              && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Jump
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
+              && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Pickup,
+          "independent sessions must commit dynamic directions/action slots beside survival item input");
+    Step(native, runtime);
+    Drain(native, runtime, "dynamic", "completed", "script_returned");
+    Check(
+        native.directions.empty()
+            && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
+            && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Stop
+            && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
+            && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Stop
+            && native.changes.size() == 2,
+        "owned stop must clear both owned axes and action drafts without committing replacements or touching survival");
+    StatusIs(runtime, "survival", "running");
+    auto survivalTicks = Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number();
+
+    Start(runtime, "combat-error", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then p.move('left'); assert(p.skill(3001004))
+      else p.move('right'); assert(p.skill(4001004)); error('combat failed') end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>{"left"}
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].skillId == 3001004,
+          "dynamic combat must own its committed movement and skill");
+    Step(native, runtime);
+    Drain(native, runtime, "combat-error", "cancelled", "script_error");
+    Check(native.directions.empty()
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "combat script error must release only combat input and preserve survival item input");
+    StatusIs(runtime, "survival", "running");
+    Check(Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number() > survivalTicks,
+          "survival session must continue advancing while combat terminates");
+    survivalTicks = Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number();
+
+    Start(runtime, "path-error", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then p.move('up')
+      else p.move('down'); error('path failed') end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>{"up"}, "path session must commit its own direction");
+    Step(native, runtime);
+    Drain(native, runtime, "path-error", "cancelled", "script_error");
+    Check(native.directions.empty() && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "path script error must release only its direction and leave survival committed");
+    StatusIs(runtime, "survival", "running");
+    Check(Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number() > survivalTicks,
+          "survival session must continue advancing while pathfinding terminates");
+
+    Start(runtime, "global-stop", Source("function main(c) assert(c.game.player.stop()); return 'done' end"));
+    Step(native, runtime);
+    Drain(native, runtime, "global-stop", "completed", "script_returned");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].kind == ActionKind::Stop,
+          "legacy no-argument stop must still clear another session's held action");
+    StatusIs(runtime, "survival", "running");
+    Step(native, runtime);
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "survival session must be able to submit again after a global stop");
+
+    runtime.Cancel("survival", "explicit_cancel");
+    Drain(native, runtime, "survival", "cancelled", "explicit_cancel");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].kind == ActionKind::Stop,
+          "explicit cancellation must release the surviving session's held item input");
+
+    Start(runtime, "transaction-draft", Source(R"lua(function main(c)
+      local p=c.game.player
+      assert(p.auto_ap())
+      assert(p.status().slots.transaction.input_action=='auto_ap')
+      assert(p.stop('owned')); assert(p.stop('owned'))
+      assert(p.status().slots.transaction.input_action==nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "transaction-draft", "completed", "script_returned");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Transaction)].kind == ActionKind::Stop,
+          "owned stop must also discard an uncommitted transaction-slot draft");
+}
+
 void ObserverSessions() {
     using BeiDouBridge::NativeCombatRewards::Parse;
     // v1.12 server's outgoing status packet, starting at the opcode.
@@ -1904,7 +2275,16 @@ end)lua");
     StatusIs(runtime, observer, "cancelled", "observer_restart");
     Check(runtime.Controlling() && native.intentCalls == 1 && native.heldCalls == 1,
           "observer cancellation leaves another session's held input untouched");
-    Check(runtime.StartObserverPackage(observer, source, ".", error),
+    Check(!runtime.StartObserverPackage(observer, "invalid lua !", ".", error),
+          "failed load must retain the previous observer");
+    const auto resumed = Source(R"lua(
+function main(c)
+  assert(c.previous_observation and c.previous_observation.index >= 1)
+  assert(not pcall(function() c.previous_observation.index=0 end))
+  assert(not pcall(function() c.previous_observation={} end))
+  return {map=c.game.world.map_id, scene=c.tick.scene_generation, index=c.tick.index}
+end)lua");
+    Check(runtime.StartObserverPackage(observer, resumed, ".", error),
           "terminal observer must restart under the same id");
     Check(runtime.ObserverStatuses().Elements().size() == 1
               && Field(runtime.CurrentStatus(observer), "resumes").Number() == 0,
@@ -1941,6 +2321,65 @@ end)lua");
     StatusIs(runtime, observer, "cancelled", "publish_failed");
     StatusIs(runtime, "next-action", "cancelled", "publish_failed");
     Check(!runtime.Running() && !runtime.Controlling(), "fatal cancellation ends both kinds");
+    native.state.character.id = 2;
+    const auto isolated = Source("function main(c) assert(c.previous_observation == nil); return {ok=true} end");
+    Check(runtime.StartObserverPackage(observer, isolated, ".", error), "different character starts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+    runtime.Cancel(observer, "restart");
+    native.state.instanceId = "another-instance";
+    Check(runtime.StartObserverPackage(observer, isolated, ".", error), "different instance starts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+    runtime.Cancel(observer, "restart");
+    const auto fails = Source("function main(c) if c.tick.index == 1 then return {marker=42} end return 'failed' end");
+    Check(runtime.StartObserverPackage(observer, fails, ".", error), "failure test starts");
+    Step(native, runtime);
+    Step(native, runtime);
+    StatusIs(runtime, observer, "failed", "script_failed");
+    const auto checkAccepted = Source("function main(c) assert(c.previous_observation.marker == 42) end");
+    Check(runtime.StartObserverPackage(observer, checkAccepted, ".", error), "failure test restarts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+}
+
+void PrimaryCoordinatorEntry(const std::string& packageRoot) {
+    std::ifstream input(packageRoot + "/primary_coordinator.lua");
+    Check(input.good(), "real coordinator entry is readable");
+    const std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    const std::string observer = "resident-primary-goal";
+    const std::string actor(32, 'a');
+    std::string error;
+    const bool opened = runtime.StartObserverPackage(observer, source, packageRoot, error, false);
+    Check(opened, "real coordinator package opens through the native entry contract: " + error);
+    Step(native, runtime);
+    const auto goal = [&] { return Field(runtime.CurrentStatus(observer), "return_value"); };
+    Check(Field(goal(), "kind").Text() == "idle" && Field(goal(), "status").Text() == "ready",
+          "genuine coordinator starts in non-empty idle");
+    Start(runtime, actor, Source(R"lua(function main(c)
+        assert(c.shared.publish('bot.primary_executor', {kind='navigate', target='point'}, 3000, 'role'))
+        assert(c.game.player.move('right'))
+    end)lua"));
+    now += std::chrono::milliseconds(110);
+    Step(native, runtime);
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "executor_session_id").Text() == actor,
+          "genuine coordinator sees the specific execution session and its goal");
+    runtime.CancelControls("stopped");
+    for (int frame = 0; frame < 4; ++frame) {
+        now += std::chrono::milliseconds(110);
+        Step(native, runtime);
+    }
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "status").Text() == "stopped",
+          "genuine coordinator retains intent on full stop");
+    runtime.Cancel(observer, "restart");
+    Check(runtime.StartObserverPackage(observer, source, packageRoot, error, false), "coordinator restarts");
+    now += std::chrono::milliseconds(110);
+    Step(native, runtime);
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "status").Text() == "stopped",
+          "coordinator restart does not discard the operator's full stop");
 }
 
 void ObserverHeatHints() {
@@ -2102,6 +2541,87 @@ end
     std::this_thread::sleep_for(std::chrono::milliseconds(4));
     Step(native, runtime, true);
     Drain(native, runtime, "deadline", "cancelled", "time_limit");
+}
+
+void SessionStatusObservation() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    Start(runtime, id, Source("function main(c) c.game.player.move('right') end"));
+    Start(runtime, "reader", Source(R"lua(function main(c)
+      local id = '0123456789abcdef0123456789abcdef'
+      assert(not pcall(c.tick.session_status, 'bad'))
+      assert(c.tick.session_status('ffffffffffffffffffffffffffffffff') == nil)
+      if c.tick.index == 1 then
+        local initial = c.tick.session_status(id)
+        assert(initial and initial.status == 'running' and initial.control_released,
+               'uncommitted movement draft must not be treated as native ownership')
+        return
+      end
+      local s = c.tick.session_status(id)
+      assert(s and s.status == 'running' and not s.control_released)
+      s.status = 'forged'
+      assert(c.tick.session_status(id).status == 'running')
+    end)lua"));
+    Step(native, runtime);
+    native.Advance();
+    native.rejectClear = true;
+    runtime.Cancel(id, "explicit_cancel");
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    native.rejectClear = false;
+    runtime.Cancel("reader", "explicit_cancel");
+    Drain(native, runtime, id, "cancelled", "explicit_cancel");
+    ++native.state.sceneGeneration;
+    Step(native, runtime, true);
+    Start(runtime, "verify", Source(R"lua(function main(c)
+      local s = c.tick.session_status('0123456789abcdef0123456789abcdef')
+      assert(s and s.status == 'cancelled' and s.control_released)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "verify", "completed");
+    native.state.character.id = 2;
+    Step(native, runtime, true);
+    Start(runtime, "other-role", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "other-role", "completed");
+
+    native.state.character.id = 1;
+    native.state.instanceId = "another-instance";
+    Step(native, runtime, true);
+    Start(runtime, "other-instance", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "other-instance", "completed");
+
+    native.state.instanceId = "tick-contract";
+    Step(native, runtime, true);
+    native.state.characterKnown = false;
+    Start(runtime, "unknown-role", Source(R"lua(function main(c)
+      assert(c.tick.session_status('0123456789abcdef0123456789abcdef') == nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "unknown-role", "completed");
+
+    native.state.characterKnown = true;
+    const std::string failedId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    Start(runtime, failedId, Source("function main(c) return 'failed', 'sample reason' end"));
+    Step(native, runtime);
+    StatusIs(runtime, failedId, "failed", "script_failed");
+    Start(runtime, "reason-reader", Source(R"lua(function main(c)
+      local s = c.tick.session_status('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+      assert(s and s.status == 'failed' and s.control_released and s.return_reason == 'sample reason')
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "reason-reader", "completed");
 }
 
 void Lifecycle() {
@@ -2830,7 +3350,8 @@ int main(int argc, char** argv) {
     Check(argc == 2
               || (argc == 3
                   && (std::string(argv[1]) == "held-skill-example" || std::string(argv[1]) == "scene-script"
-                      || std::string(argv[1]) == "calibration-example"))
+                      || std::string(argv[1]) == "calibration-example"
+                      || std::string(argv[1]) == "primary-coordinator-entry"))
               || (argc == 4 && std::string(argv[1]) == "jump-attack-example"),
           "scenario required");
     const std::string scenario = argv[1];
@@ -2864,6 +3385,8 @@ int main(int argc, char** argv) {
         Draft();
     else if (scenario == "independent-slots")
         IndependentSlots();
+    else if (scenario == "protected-item-lifecycle")
+        ProtectedItemLifecycle();
     else if (scenario == "actions")
         Actions();
     else if (scenario == "revive")
@@ -2882,12 +3405,23 @@ int main(int argc, char** argv) {
         IdleFacts();
     else if (scenario == "sessions")
         Sessions();
+    else if (scenario == "shared-context")
+        SharedContext();
+    else if (scenario == "shared-context-boundaries")
+        SharedContextBoundaries();
+    else if (scenario == "owned-stop-sessions")
+        OwnedStopSessions();
     else if (scenario == "observer-sessions")
         ObserverSessions();
     else if (scenario == "observer-heat-hints")
         ObserverHeatHints();
-    else if (scenario == "budgets")
+    else if (scenario == "primary-coordinator-entry") {
+        Check(argc == 3, "Bot package root path required");
+        PrimaryCoordinatorEntry(argv[2]);
+    } else if (scenario == "budgets")
         Budgets();
+    else if (scenario == "session-status")
+        SessionStatusObservation();
     else if (scenario == "lifecycle")
         Lifecycle();
     else if (scenario == "reentrancy")

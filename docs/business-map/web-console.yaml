@@ -111,7 +111,7 @@ flows:
       - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
       - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
       - {id: request, kind: action, name: 核对运行条件后提交所选操作, summary: 任务不依赖常驻 Bot；移动只向已就绪的 Bot 提交。}
-      - {id: supply-handoff, kind: action, name: 申请补给或继续撤退后补货, summary: Bot 已退回安全地图并放键时，核对同一运行的交接记录，再执行白名单补货。}
+      - {id: supply-handoff, kind: action, name: 申请补给或接续撤退后补货, summary: 核对同次运行已在安全图放键；安全图内首次补给无需低水位配置。}
       - {id: result, kind: action, name: 显示受理与实际结果, summary: 移动以实际到达为准；未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}

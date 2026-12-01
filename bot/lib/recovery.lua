@@ -6,6 +6,7 @@ local waiting_for_window = {
     revive_dialog_unavailable = true,
     revive_ui_unavailable = true,
     revive_not_requestable = true,
+    input_busy = true,
 }
 
 function M.step(context, world, pending)

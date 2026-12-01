@@ -27,6 +27,7 @@ local defaults = require("defaults")
 local memory_module = require("lib.memory")
 local metrics_module = require("lib.metrics")
 local map_heat = require("lib.map_heat")
+local survival_signal = require("lib.survival_signal")
 
 local function main(context)
     local memory = context.state
@@ -45,6 +46,13 @@ local function main(context)
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
+    local function primary_ready(kind, id)
+        local coordinator = context.shared.read("bot.primary_goal")
+        return coordinator and coordinator.session_id == "resident-primary-goal"
+            and coordinator.value.executor_session_id == context.tick.script_id
+            and coordinator.value.request_id == id and coordinator.value.kind == kind
+            and coordinator.value.status == "ready"
+    end
     local function mark(phase)
         current_phase = phase
         if profile_mark then profile_mark(phase) end
@@ -52,7 +60,7 @@ local function main(context)
     local function report_quick_move(reason)
         local request = memory.quick_move
         if not request then return end
-        memory.quick_move = nil
+        memory.quick_move, memory.primary_move_handoff = nil, nil
         if not io_module.move_result(context, request.id, reason) then
             io_module.event(context, "error", {reason = "move_result_write_failed", id = request.id})
         end
@@ -63,10 +71,11 @@ local function main(context)
         local previous = bot.mode
         if memory.travel then travel.stop(memory.travel, context) end
         if memory.mover then move.stop(memory.mover) end
-        local released, release_reason = context.game.player.stop()
+        local released, release_reason = context.game.player.stop("owned")
         reason = reason or (not released and (release_reason or "player_stop_failed") or nil)
         memory.travel, memory.navigation = nil, nil
         state_module.transition(bot, "idle", reason or "arrived")
+        if context.shared then memory.primary_idle_release = true end
         bot.target, bot.path, bot.last_error = nil, nil, reason
         memory.force_publish = true
         io_module.event(context, "mode", {from = previous, mode = "idle", reason = reason or "arrived"})
@@ -108,6 +117,19 @@ local function main(context)
         if config.map_heat_enabled ~= 0 and heat_projected and platform and context.game.heat_sample then
             local key = map_heat.context(context, config, memory.graph)
             if key then context.game.heat_sample(key, heat_target_id) end
+        end
+        if context.shared and current_world.ready then
+            local request = memory.primary_idle_request
+            local kind = request and "idle" or memory.quick_move and "navigate"
+                or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
+                or bot.mode == "travel" and "navigate"
+                or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
+            context.shared.publish("bot.primary_executor", {
+                kind = kind,
+                target = memory.quick_move and memory.quick_move.target or bot.target,
+                request_id = request and request.id or memory.quick_move and memory.quick_move.id,
+                status = request and request._transaction_unknown and "transaction_unknown" or nil,
+            }, 3000, "role")
         end
         return io_module.publish(context, current_world, now)
     end
@@ -166,7 +188,7 @@ local function main(context)
     end
     if not world then
         memory.combat = nil
-        context.game.player.stop()
+        context.game.player.stop("owned")
         local retreat = memory.supply_retreat
         if retreat and not retreat.cancelled then
             retreat.status, retreat.protection_reason = "waiting_observation", "world_unavailable"
@@ -206,7 +228,7 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context) end
         if memory.equipment_takeover_active then equipment.interrupt(context) end
         memory.equipment_takeover_active = nil
-        context.game.player.stop()
+        context.game.player.stop("owned")
         memory.travel, memory.mover, memory.mover_attempt_generation = nil, nil, nil
         memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
@@ -228,7 +250,7 @@ local function main(context)
         local previous = bot.mode
         cancel_combat()
         abort_sweep()
-        bot.player.stop()
+        bot.player.stop("owned")
         if memory.mover then move.stop(memory.mover) end
         if memory.travel then travel.stop(memory.travel, context) end
         report_quick_move("character_dead")
@@ -263,6 +285,56 @@ local function main(context)
             io_module.event(context, "error", {reason = bot.last_error})
         end
     end
+    local function finish_idle_receipt(request, ok, reason)
+        if request._receipt_reported then return end
+        request._receipt_reported = true
+        memory.pending_receipts = memory.pending_receipts or {}
+        memory.pending_receipts[#memory.pending_receipts + 1] = {
+            id = request.id, _path = request._path, _ok = ok, _reason = reason,
+        }
+        memory.force_publish = true
+    end
+    local function idle_expired(request)
+        return request.ttl > 0 and os.time() * 1000 - request.created_ms >= request.ttl * 1000
+    end
+    local idle_request = memory.primary_idle_request
+    if not idle_request then
+        for index, command in ipairs(commands) do
+            if command._ok and command.kind == "stop" and command.source == "cli"
+                and command.session_id == context.tick.script_id and tonumber(command.character_id) == character.id then
+                local transaction = context.game.player.status().slots.transaction
+                if transaction.input_action and transaction.dispatched and transaction.effect == "unknown"
+                    and transaction.feedback_session_id == context.tick.script_id then
+                    command._transaction_unknown = transaction.input_action
+                    idle_request, memory.primary_idle_request = command, command
+                    table.remove(commands, index)
+                    break
+                end
+            end
+        end
+    end
+    if idle_request and idle_request._transaction_unknown then
+        -- Do not clear the native transaction lane until its old result is
+        -- definitive. It has already dispatched and cannot be retried here.
+        local transaction = context.game.player.status().slots.transaction
+        local outcome_known = transaction.input_action == idle_request._transaction_unknown
+            and transaction.feedback_session_id == context.tick.script_id
+            and (transaction.effect == "confirmed" or transaction.effect == "rejected")
+        if idle_request._transaction_unknown == "revive" and character.hp and character.hp > 0 then
+            outcome_known = true -- native may already have cleared the revive lane
+        end
+        if outcome_known then
+            idle_request._transaction_unknown = nil
+            memory.primary_idle_request = nil
+            table.insert(commands, 1, idle_request)
+        else
+            for _, command in ipairs(commands) do
+                if not command._skip_receipt then finish_idle_receipt(command, false, "transaction_unknown") end
+            end
+            if idle_expired(idle_request) then finish_idle_receipt(idle_request, false, "transaction_unknown") end
+            return publish(world)
+        end
+    end
     local pending = memory.revive_pending
     if pending then
         local command = pending.command
@@ -282,7 +354,7 @@ local function main(context)
         end
         if finished == nil then finished, reason = recovery.step(context, world, pending) end
         if finished ~= nil then
-            bot.player.stop()
+            bot.player.stop("owned")
             memory.revive_pending = nil
             command._ok = finished
             command._reason = not finished and reason or nil
@@ -310,6 +382,10 @@ local function main(context)
                 command._ok, command._reason = false, "character_changed"
             end
         end
+        if command._ok and memory.primary_idle_request and command.kind ~= "status" then
+            command._ok, command._reason = false, memory.primary_idle_request._transaction_unknown
+                and "transaction_unknown" or "idle_release_pending"
+        end
         if command._ok and (retreat or bot.supply_requested)
             and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel" or command.kind == "move") then
             leave_supply_hold = retreat and retreat.failed and not bot.supply_requested
@@ -326,6 +402,11 @@ local function main(context)
                 command._ok, command._reason = false, "character_dead"
             elseif bot.supply_inflight then
                 command._ok, command._reason = false, "supply_busy"
+            elseif context.shared then
+                local tx = context.game.player.status().slots.transaction
+                if tx.dispatched and tx.effect == "unknown" and tx.feedback_session_id == context.tick.script_id then
+                    command._ok, command._reason = false, "transaction_unknown"
+                end
             end
         end
         if command._ok and command.kind == "revive" and not command._revive_finished then
@@ -401,6 +482,7 @@ local function main(context)
                         path = command.route_path, deadline = now + 240, character_id = character.id,
                         generation = world.scene_generation, map_id = world.map_id}
                     memory.travel_suspended = true
+                    if context.shared then memory.primary_move_handoff = command.id end
                 end
                 local refuge = memory.idle_guard and memory.idle_guard.refuge
                 local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
@@ -437,12 +519,34 @@ local function main(context)
             if command.kind == "status" then memory.force_publish = true end
             if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
             if not command._skip_receipt then
-                memory.pending_receipts = memory.pending_receipts or {}
-                memory.pending_receipts[#memory.pending_receipts + 1] = command
+                if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
+                    memory.primary_idle_request = command
+                else
+                    memory.pending_receipts = memory.pending_receipts or {}
+                    memory.pending_receipts[#memory.pending_receipts + 1] = command
+                end
             end
         end
     end
     if #commands > 0 then memory.force_publish = true end
+    if memory.primary_idle_request then
+        local request = memory.primary_idle_request
+        local confirmed = primary_ready("idle", request.id)
+        local expired = idle_expired(request)
+        if confirmed or expired then
+            local ok = confirmed == true and not expired
+            finish_idle_receipt(request, ok, not ok and "idle_release_unconfirmed" or nil)
+        end
+        if confirmed then memory.primary_idle_request = nil
+        else context.game.player.stop("owned") end
+        return publish(world)
+    end
+    if memory.primary_move_handoff then
+        if now >= memory.quick_move.deadline then finish_quick_move("move_release_unconfirmed")
+        elseif primary_ready("navigate", memory.primary_move_handoff) then memory.primary_move_handoff = nil
+        else context.game.player.stop("owned") end
+        return publish(world)
+    end
     local quick_move = memory.quick_move
     if quick_move then
         local reason = now >= quick_move.deadline and "move_timeout"
@@ -453,6 +557,15 @@ local function main(context)
             finish_quick_move(reason)
             publish(world)
             return
+        end
+    end
+    if memory.primary_idle_release then
+        if bot.mode ~= "idle" then
+            memory.primary_idle_release = nil
+        else
+            if primary_ready("idle", nil) then memory.primary_idle_release = nil
+            else context.game.player.stop("owned") end
+            return publish(world)
         end
     end
     if bot.mode == "dead" then
@@ -488,10 +601,32 @@ local function main(context)
             begin_retreat("command", request_id)
             io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
                 request_id = request_id, session_id = context.tick.script_id})
-        elseif low.status == "full" then
-            io_module.event(context, "supply/command", {result = "already_full", request_id = request_id,
-                session_id = context.tick.script_id})
-            bot.supply_inflight = nil
+        elseif low.status == "full" or low.status == "not_configured" then
+            local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
+            local text = file and file:read("*a") or ""
+            if file then file:close() end
+            local safe_map, count = nil, 0
+            for line in text:gmatch("[^\r\n]+") do
+                local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+                if key == "safe_map" then
+                    count = count + 1
+                    if value:match("^%d+$") then safe_map = tonumber(value) end
+                end
+            end
+            if count == 1 and safe_map and retreat_observed and type(character.id) == "number"
+                and character.id > 0 and world.map_id == safe_map then
+                local retreat = begin_retreat("manual", request_id)
+                retreat.goal = safe_map
+                retreat.route = (memory.bot_root or "/work/bot") .. "/route.retreat.json"
+                retreat.character_id, retreat.generation = character.id, world.scene_generation
+                io_module.event(context, "supply/command", {result = "retreat", reason = "manual",
+                    request_id = request_id, session_id = context.tick.script_id})
+            else
+                io_module.event(context, "supply/command", {result = low.status == "full" and "already_full" or "error",
+                    reason = low.status == "not_configured" and low.reason or nil, request_id = request_id,
+                    session_id = context.tick.script_id})
+                bot.supply_inflight = nil
+            end
         else
             local retreat = begin_retreat("command", request_id)
             report_retreat_failure(retreat, low.reason)
@@ -593,7 +728,7 @@ local function main(context)
     if memory.idle_rope_exit then
         local exit = memory.idle_rope_exit
         if memory.supply_retreat and not retreat_observed then
-            context.game.player.stop()
+            context.game.player.stop("owned")
             memory.idle_rope_exit, memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil, nil
             memory.supply_retreat.status, memory.supply_retreat.protection_reason = "waiting_observation", "world_unavailable"
             publish(world)
@@ -666,7 +801,7 @@ local function main(context)
         -- Summon travel: walk /work/bot/route.summon.json written by the bridge,
         -- then switch to follow for the caller that summoned us.
         if not world.ready or not world.map_id then
-            context.game.player.stop()
+            context.game.player.stop("owned")
             publish(world)
             return
         end
@@ -832,7 +967,7 @@ local function main(context)
     end
 
     if memory.travel and not memory.supply_retreat and (not world.ready or not world.map_id) then
-        context.game.player.stop()
+        context.game.player.stop("owned")
         memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
         publish(world)
         return
@@ -853,7 +988,7 @@ local function main(context)
         if hunt_map or safe_map then
             local supply_guard = check_supply()
             if supply_guard.status == "low" or supply_guard.status == "error" then
-                context.game.player.stop()
+                context.game.player.stop("owned")
                 local reason = supply_guard.reason
                 local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
                     or (safe_map ~= nil and world.map_id ~= safe_map)
@@ -918,15 +1053,35 @@ local function main(context)
                 player.move(nil)
                 player.jump(false)
             else
-                player.stop()
+                player.stop("owned")
             end
         end
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
-            player.stop()
+            player.stop("owned")
+            if context.survival_session_id ~= nil then
+                local signaled, signal_error = survival_signal.publish(memory.bot_root or "/work/bot",
+                    context.survival_session_id, retreat.goal, context.tick.script_id)
+                if not signaled then
+                    retreat.status, retreat.protection_reason = "waiting_survival_handoff", signal_error
+                    if retreat.handoff_error ~= signal_error then
+                        retreat.handoff_error = signal_error
+                        bot.last_error = signal_error
+                        io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
+                            reason = signal_error, result = "handoff_failed", session_id = context.tick.script_id,
+                            survival_session_id = context.survival_session_id,
+                            character_id = world.character and world.character.id, request_id = retreat.request_id})
+                    end
+                    memory.force_publish = true
+                    publish(world)
+                    return
+                end
+                retreat.handoff_error = nil
+            end
             retreat.status, retreat.protection_reason = "arrived", nil
             io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                 reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
+                survival_session_id = context.survival_session_id,
                 character_id = world.character and world.character.id, request_id = retreat.request_id})
             bot.supply_inflight = nil
             memory.force_publish = true
@@ -944,6 +1099,11 @@ local function main(context)
                 if key == "retreat_route" and value ~= "" then retreat.route = value end
             end
             if not retreat.goal then report_retreat_failure(retreat, "safe_map_unavailable") end
+        end
+        if not retreat.failed and retreat.reason == "manual" and (not retreat_observed
+            or world.map_id ~= retreat.goal or world.scene_generation ~= retreat.generation
+            or character.id ~= retreat.character_id) then
+            report_retreat_failure(retreat, "manual_scene_changed")
         end
         if not retreat.failed then
             local goal = retreat.goal
@@ -1118,7 +1278,7 @@ local function main(context)
             return
         end
         if not memory.travel and not memory.travel_failed and not terrain_ready then
-            context.game.player.stop()
+            context.game.player.stop("owned")
             publish(world)
             return
         end
@@ -1127,7 +1287,7 @@ local function main(context)
             if legs and goal == hunt_map and legs[1] and legs[1].map == world.map_id then
                 abort_sweep()
                 if memory.mover then move.stop(memory.mover); memory.mover = nil end
-                context.game.player.stop()
+                context.game.player.stop("owned")
                 memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
                 memory.travel = travel.new(legs, goal)
                 io_module.event(context, "travel/start", {map_id = world.map_id, goal = goal})
@@ -1135,7 +1295,7 @@ local function main(context)
                 abort_sweep()
                 if memory.mover then move.stop(memory.mover); memory.mover = nil end
                 memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
-                context.game.player.stop()
+                context.game.player.stop("owned")
                 if not memory.travel_wait_at or now - memory.travel_wait_at >= 10 then
                     io_module.event(context, "travel/wait", {reason = "route_unavailable", map_id = world.map_id, goal = hunt_map})
                     memory.travel_wait_at = now
@@ -1158,7 +1318,7 @@ local function main(context)
                 memory.travel, memory.travel_wait_at = nil, nil
             end
         else
-            context.game.player.stop()
+            context.game.player.stop("owned")
         end
         publish(world)
         return

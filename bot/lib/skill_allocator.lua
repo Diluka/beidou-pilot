@@ -138,7 +138,7 @@ function M.step(ctx, world)
         local scene_changed = world.scene_generation ~= nil
             and world.scene_generation ~= pending.scene_generation
         if identity_changed or scene_changed then
-            ctx.game.player.stop()
+            ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return disposition("unknown", "skill_context_changed")
         end
@@ -147,18 +147,18 @@ function M.step(ctx, world)
         if skills_complete then
             local level = skill_facts(character.skills, pending.skill_id)
             if level == pending.level + 1 then
-                ctx.game.player.stop()
+                ctx.game.player.stop("owned")
                 memory.pending = nil
                 return disposition("idle", "skill_confirmed")
             end
             if level ~= pending.level then
-                ctx.game.player.stop()
+                ctx.game.player.stop("owned")
                 memory.unknown, memory.pending = pending, nil
                 return disposition("unknown", "skill_confirmation_mismatch")
             end
         end
         if now - pending.requested_at >= 2 then
-            ctx.game.player.stop()
+            ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return disposition("unknown", "skill_up_unknown")
         end
@@ -228,7 +228,7 @@ function M.step(ctx, world)
                             if type(skill_up) ~= "function" then
                                 return disposition("idle", "skill_up_unsupported")
                             end
-                            ctx.game.player.stop()
+                            ctx.game.player.stop("owned")
                             local ok, reason = skill_up(skill_id)
                             local pending = {
                                 skill_id = skill_id,

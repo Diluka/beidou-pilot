@@ -31,6 +31,22 @@ class QuickReviveTests(unittest.TestCase):
                 self.assertEqual(quick_revive(backend, "instance-1", 22)["status"], "revived")
                 fallback.assert_not_called()
 
+    def test_survival_only_uses_native_revive_without_cancelling_it(self) -> None:
+        backend = MagicMock(root=Path("not-used"))
+        guard = {"id": "guard", "status": "running", "module_root": r"Z:\opt\beidou-pilot\bot",
+                 "modules": [{"name": "lib.survival"}]}
+        state = {"run_id": "dev-run", "scripts": [guard]}
+        with (
+            patch("beidou_pilot.cli.control", return_value=nullcontext()),
+            patch("beidou_pilot.quick_revive.bot_mailbox"),
+            patch("beidou_pilot.quick_revive.quick_observe", return_value=(state, {"id": 22, "hp": 0})),
+            patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
+            patch("beidou_pilot.quick_revive.revive", return_value={"status": "revived"}) as fallback,
+        ):
+            self.assertEqual("revived", quick_revive(backend, "instance-1", 22)["status"])
+        fallback.assert_called_once_with(backend, expected_run=("instance-1", "dev-run"))
+        publish.assert_not_called()
+
     def test_unknown_health_never_dispatches(self) -> None:
         backend = MagicMock(root=Path("not-used"))
         with (

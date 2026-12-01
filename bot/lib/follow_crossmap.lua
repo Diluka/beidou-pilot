@@ -87,7 +87,7 @@ function M.step(ctx, world)
         if cross and cross.travel then travel.stop(cross.travel, ctx) end
         invalidate(root, cross)
         if memory.mover then require("lib.move").stop(memory.mover) end
-        ctx.game.player.stop()
+        ctx.game.player.stop("owned")
         memory.path_target = nil
         memory.follow_crossmap = {target = bot.target, name = owner_name, owner_id = owner_id, failed = "owner_identity_unverified"}
         if bot.last_error ~= "follow_find_owner_identity_unverified" then
@@ -108,7 +108,7 @@ function M.step(ctx, world)
         return false
     end
     if not world.ready or not world.map_id or not world.owner or world.owner.present ~= false then
-        if cross and cross.travel then ctx.game.player.stop(); return true end
+        if cross and cross.travel then ctx.game.player.stop("owned"); return true end
         if cross and not cross.requested then
             memory.follow_crossmap = nil
         elseif cross and not cross.failed then
@@ -127,7 +127,7 @@ function M.step(ctx, world)
     local now = ctx.tick.time
     if not cross then
         if memory.mover then require("lib.move").stop(memory.mover) end
-        ctx.game.player.stop()
+        ctx.game.player.stop("owned")
         memory.path_target = nil
         local delay = ABSENCE_DELAY
         local seen = memory.follow_last_seen
@@ -202,7 +202,7 @@ function M.step(ctx, world)
                         fail("route_unavailable")
                     else
                         if memory.mover then require("lib.move").stop(memory.mover) end
-                        ctx.game.player.stop()
+                        ctx.game.player.stop("owned")
                         memory.path_target = nil
                         cross.travel = travel.new(legs, goal)
                         bot_io.event(ctx, "follow/find", {status = "travel_started", target = cross.target, goal = goal})

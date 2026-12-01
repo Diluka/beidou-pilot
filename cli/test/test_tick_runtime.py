@@ -134,6 +134,9 @@ end
     def test_independent_action_slots_and_selective_clear(self) -> None:
         self.run_contract("independent-slots")
 
+    def test_item_protection_waits_for_native_release_and_rolls_back_discarded_intents(self) -> None:
+        self.run_contract("protected-item-lifecycle")
+
     def test_scene_lists_preserve_true_false_and_unknown_independently(self) -> None:
         self.run_contract("scene-list-completeness")
 
@@ -161,14 +164,30 @@ end
     def test_multiple_states_share_one_machine_and_cancel_only_owned_input(self) -> None:
         self.run_contract("sessions")
 
+    def test_shared_facts_span_cadences_without_sharing_private_state_or_ownership(self) -> None:
+        self.run_contract("shared-context")
+
+    def test_shared_facts_enforce_bounds_and_discard_stale_or_failed_writes(self) -> None:
+        self.run_contract("shared-context-boundaries")
+
+    def test_owned_stop_and_dynamic_errors_preserve_survival_session_input(self) -> None:
+        self.run_contract("owned-stop-sessions")
+
     def test_resident_observer_has_separate_lifecycle_and_never_owns_input(self) -> None:
         self.run_contract("observer-sessions")
 
     def test_observer_gets_same_frame_targets_and_only_current_heat_annotations(self) -> None:
         self.run_contract("observer-heat-hints")
 
+    def test_real_coordinator_entry_retains_full_stop_on_same_role_restart(self) -> None:
+        bot = Path(__file__).resolve().parents[2] / "bot"
+        subprocess.run([str(self.executable), "primary-coordinator-entry", str(bot)], check=True, timeout=10)
+
     def test_overrun_abort_commit_skip_and_initialization_budget(self) -> None:
         self.run_contract("budgets")
+
+    def test_session_status_observation(self) -> None:
+        self.run_contract("session-status")
 
     def test_lifecycle_and_direction_release_require_native_confirmation(self) -> None:
         self.run_contract("lifecycle")

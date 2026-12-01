@@ -1,8 +1,8 @@
 # 伴游机器人 Lua 包
 
-该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和 tick 主流程；`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain`、`lib.return_scroll` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
+该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和动态主流程；`survival.lua` 通过唯一直接依赖 `lib.survival` 提供独立 HP/MP 生存会话。`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain`、`lib.return_scroll` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
 
-`main.lua` 按 tick API 定义唯一的顶层 `local function main(context)`。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。此骨架不会在顶层调用 `game` 或 `player`。
+`main.lua` 按 tick API 定义动态入口，`survival.lua` 定义全局 `main(context)` 并且只直接 `require("lib.survival")`，供 Runtime/CLI 识别独立生存会话。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。两个入口都不会在顶层调用 `game` 或 `player`。
 
 ## 模块接口
 
@@ -13,9 +13,12 @@
 | `lib.follow` | `update(ctx, world)` |
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
 | `lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
+| `lib.skill_range` | `resolve(request)`；基于原版 V17 证据返回只读攻击效果，不派发动作 |
 | `lib.idle` | `step(ctx, world, graph, ensure_mover)` |
 | `lib.refuge` | `find(ctx, world, graph, options)` |
 | `lib.sustain` | `step(ctx, world)` |
+| `lib.survival` | `step(context)`；只投影 HP/MP、背包和补给交接所需的当前地图身份 |
+| `lib.survival_signal` | `publish(root, session_id, map_id, writer_id)`、`consume(root, session_id, map_id)` |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
@@ -30,25 +33,45 @@
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
 
+## 只读 V17 攻击范围查询
+
+```lua
+local result = require("lib.skill_range").resolve({
+    action = "skill", skill_id = 2001005, level = 20,
+    weapon = "wand", passives = {}, passives_complete = true,
+})
+assert(result.status == "known" or result.status == "partial" or result.status == "unknown")
+```
+
+普攻使用 `action = "attack"`，不传 `skill_id` 或 `level`。`weapon` 可传武器类别（例如 `bow`、`crossbow`、`claw`）或原版装备 ID，只有已确认裸手时才传 `0` / `unarmed`。计算装备相关被动时，`job` 是原版职业数值，`passives` 可直接使用原版 `character.skills`（也接受技能 ID 到等级数的表）。正好对应的被动已读到时使用其等级；只有传入完整技能表且 `passives_complete=true` 才能把缺项视为未学。枪不消费远程箭或远程暗器。
+
+结果含 `version`、`status`、按作用分开的 `effects`，以及在需要时的 `reason`。`known` 是适用原版分支的几何与遮挡规则已知，不代表本帧一定能出手或命中；`partial` 的 `missing` 列出缺失字段。`unknown` 下分别用 `unrecognized_skill_id`（不在已盘点的 V17 角色技能中）、`insufficient_evidence`（已盘点但无已解规则）和 `applicability="not_applicable"`（被动、非攻击、未学习、已确认职业或武器不符）区分结果，不返回零射程。被动只返回修正说明，不提供可派发攻击。
+
+- `effects` 记录目标、原点、朝向和地形模式；几何以游戏像素表示。`forward_bands` 的 `near_x` / `far_x` 沿朝向，最后一段截在远端，`center_y` 相对原点，竖向半宽按段近边距离除以 `divisor` 取整。`rectangle` 使用左/上/右/下坐标（X 向右、Y 向下）；`scaled_rectangle` 分开保留原始框与变换。实际选择依据怪物矩形而非脚点。
+- `ignore_terrain` 仅指指定原版分支不检查弹道地形；`directed_terrain` 指原版检查有向地形，不表示已有某条射线的遮挡结果。物理投射的近端、近身挥击切换和近战动作框没有统一的已知数值。召唤或附带效果的原点可为 `summon` 或 `selected_hit_point`，不能用角色坐标代替。
+- 本接口不读取客户端状态，也不修改战斗决策；调用方提供当前观察。证据、版本、适用条件和未覆盖项见 [V17 技能范围研究](../docs/V17_SKILL_RANGE_RESEARCH.md)。
+
 ## 常驻装备、AP 与 SP
 
-`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入 follow／hunt／travel 等动态模式。节流位于模块入口外：`sustain` 最多每 `0.2s` 进入一次，装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。固定优先级为 `sustain > equipment > AP > SP > dynamic mode`；装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
+镜像默认 Bot 由 CLI 先发布 `survival.lua`，再启动 `main.lua`。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。动态入口由 CLI 注入内部字段 `context.survival_session_id`；该字段存在时，`lib.resident` 不再执行第二遍 sustain，但仍用本会话观察挡住 HP/MP/背包未知，并在原生 item 槽或 `held` 显示用药尚未释放时让装备/AP/SP 养成事务让行，follow／hunt／travel 等动态动作可继续使用其他槽。显式自部署包未注入该字段时仍按旧单会话合同运行 sustain，便于单次部署和离线测试。
+
+`main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入动态模式。装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。拆分会话下固定优先级为 `独立 survival item 槽 > equipment > AP > SP > dynamic mode`；显式单会话部署仍为 `sustain > equipment > AP > SP > dynamic mode`。装备只扫描候选、等待战斗结束或报告 unknown/fault 时不饿死 AP/SP，只有寻找安全平台、稳定锚点和等待换装确认时阻断动态层。
 
 `lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
 
 战斗、动作忙、怪物观察未知时绝不换装。默认只在静态刷怪点和当前怪物都为空的城镇启用；野外（包括挂绳）必须先把经过真机验收的 `map_id` 写入 `resident_equipment_safe_maps`。白名单地图的平台由静态刷怪点与当前怪物的保守步行/向下掉落可达模型证明安全，失败时模块才接管动态层前往最近可达安全平台；绳上还必须有原生 `on_rope=true`、连续稳定且 200px 内无活动怪物。该模型不证明飞行、传送或远程攻击，因此这类地图不得加入白名单。`player.equip(object_ref, destination_slot)` 受理前先持久化事务 fence；确认同时要求目标负槽出现同一 fingerprint、引用作用域仍属于原事务，且提交源槽不再持有同一 `object_ref`。超时、转场或脚本重启后的未决 fence 进入 unknown 并禁止重放。持久化失败时不提交换装。
 
-`lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills`、`skills_complete`、`on_rope` 和怪物观察完整性。当前角色名望没有可信原生观察，`reqPOP>0` 的装备以 `pop_unknown` 保护，不自动换装。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop()` 释放动态移动与旧动作；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
+`lib.world.observe` 向策略层投影角色 `id/name/level/job`、`ability_points/ap`、`skill_points/sp`、`skills`、`skills_complete`、`on_rope` 和怪物观察完整性。当前角色名望没有可信原生观察，`reqPOP>0` 的装备以 `pop_unknown` 保护，不自动换装。规划前技能表不完整时 SP 守护完全停等；已消费请求等待确认时则继续持有动作优先级，直到完整观察确认或超时进入 unknown。AP 守护只对精确冒险家职业白名单调用无参数 `context.game.player.auto_ap()`，事务前先用 `player.stop("owned")` 释放本动态会话拥有的移动与旧动作，不撤销独立生存会话的 item 槽；请求时保存 STR/DEX/INT/LUK，四项非负增量合计覆盖请求前全部 AP 才确认。同期升级可留下新 AP，不会把新点误判为旧事务失败。两秒内未确认时进入 `auto_ap_unknown`，释放动态层但保留防重放状态；同一角色的同一请求不会再次提交。
 
 SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。转职只由游戏流程完成，守护观察到 job 变化后重新选择阶段；达到30／70／120级但 job 尚未变化时报告 `awaiting_job_advancement` 并停等。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
 
 `skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
-可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排的 `--apply` 后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
+可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
 ## 运行范围与已知限制
 
-机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。公共 Bot 随镜像更新，已有客户端必须重建到目标提交才能切换；不再重装或覆盖工作台副本。手动运行自行维护的旧 Lua 时，须确保停跳、停药和停止拾取已迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
+机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。动态主入口及其可达的 resident／travel／跨图清理统一使用原生 `player.stop("owned")`，只释放本会话拥有的输入；Runtime 终止动态会话时同样不会全局撤销独立生存会话。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。公共 Bot 随镜像更新，已有客户端必须重建到目标提交才能切换；不再重装或覆盖工作台副本。手动运行自行维护的旧 Lua 时，须确保停跳、停药和停止拾取已迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
 常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。被动观测见[刷怪指标](#刷怪指标采集合同)和[动态热力图](#动态狩猎热力图)。
 
@@ -100,11 +123,11 @@ arrow_low=2000
 ```
 
 只检查配置的物品，每种的 item 与 low 必须成对且为正整数；不写文件则不启用。自动路线补给工具会按当前最大 HP/MP 和武器选择实际物品，把 HP、MP 和弹药各四组作为核心补足目标，并在应用补货方案时同步 `config.conf` 的 `hp_item/mp_item/ammo_item_id` 与本文件的监控 ID；每类一组作为安全低水位。所选补给商店同时出售通用回城卷轴 `2030000` 时，核心补给成交后还会用剩余预算、数量与消费栏空间尽量补到 10 个；不会为此另行绕路，回城卷不足也不阻止安全恢复。该通用储备与后文按精确源图、目标城镇白名单使用的定向回城卷是两套规则。普通药品在北斗当前规则下省略 `slotMax` 时按 100 一组，箭矢使用资源中的显式堆叠上限。弓箭手未装备弓/弩、飞镖或子弹等当前不支持情况会在移动或购买前停止。狩猎或显式补给指令确认低于阈值时发布 `supply/low`，停止原动作、继续 sustain，并按 `plan.conf` 的 `safe_map=地图号` 和可选 `retreat_route=/work/bot/路线文件` 撤退。库存不可读或配置无效不视为低水位，不启动撤退路线。回城卷白名单还必须证明相对普通门户路线至少节省1次跨图。当前精确记录 `源图100030000 + 射手村回城卷2030004 → safe_map 100000000` 的源图没有直达目标门户，普通门户路线至少需要2次跨图，因此会在停手、接地、动作空闲、未攻击且消费栏数量完整可知时优先提交一次 `player.return_scroll`；请求后以新场景和目标地图确认，库存差只作支持证据，不自动重试。未匹配、尚未派发的前置拒绝或库存无卷轴时保留普通门户路线；已派发、待派发超时、目标错误或结果未知则原地停手，不盲目切换路线。默认路线为 `/work/bot/route.retreat.json`，必须提前从预期狩猎地图生成到安全地图的路线；例如使用 `python3 tools/bot_route.py dev/NAME 狩猎地图号 安全地图号 --output <角色目录>/bot/route.retreat.json` 预先生成；与原狩猎绑定 `hunt_map`、`route.json` 分开，不自动生成或证明路线安全。保存路线允许从唯一匹配的中间地图接续；每段只走场景中唯一同名、坐标和目标地图均匹配的无脚本普通门。路线无效、当前地图不在路线、门不匹配或旅行失败时发布 `supply/retreat` 失败事件，不恢复原来的狩猎或跟随。到达安全地图并完成必要的药水操作后发布 `supply/retreat` 的 arrived 并结束；宿主须确认该会话 `control_released=true` 后才可交易。预算、总数量或背包不足时核心缺口按同一比例减量购买，已确认部分交易保留；只有所有核心类别至少达到一组才通过原有 plan/route 重新启动狩猎，否则留在安全地图。旅行脚本也尝试 sustain；诊断和旅行均不可在危险地图无人值守裸跑。
-低水位停手和撤退由 Bot 执行，自动购买和回图由显式启动的 `tools/bot_supply.py supervise ... --apply` 接管。也可以通过游戏内 `#补给` 或 Web 提交一次补给请求；GUI 容器的请求编排器不会在未收到请求时自行购买。具体配置、交易限制和交接条件见 [补给工具说明](../tools/BOT_SUPPLY.md)。不要与活动脚本并行操作商店，也不要同时为同一角色启动两种补给编排。
+低水位停手和撤退由 Bot 执行，自动购买和回图由 `tools/bot_supply.py supervise`（默认执行，`--dry-run` 预览）或容器内固定槽编排器接管。补给工具只需要 `plan.conf` 的 `hunt_map`/`safe_map` 与 `supply.conf` 低水位；角色 `supply_host.json` 是可选的预算/清包/装备覆盖，缺失不影响自动补给，旧 `safe_towns` 字段不再读取。也可以通过游戏内 `#补给` 或 Web 提交一次补给请求；GUI 容器的请求编排器不会在未收到请求时自行购买。拆分会话抵达已核验的 `safe_map` 后，动态入口先原子发布一个按 `context.survival_session_id` 编码命名、内容为目标安全地图的交接信号；生存入口每 `0.2s` 以自身 `tick.script_id` 核对，且当前地图一致时才消费信号并自然结束。信号写入失败会发布 `supply/retreat result=handoff_failed` 并继续重试，动态会话不提前返回 `supply_handoff`；动态脚本错误、取消或普通停止不会删除生存保护。只有动态与生存两个会话都自然终止后，宿主补给流程才取得独占控制。具体配置、交易限制和交接条件见 [补给工具说明](../tools/BOT_SUPPLY.md)。不要与活动脚本并行操作商店，也不要同时为同一角色启动两种补给编排。
 
-`plan.conf` 只要配置了 `hunt_map` 或 `safe_map`，idle 地图绑定层就会检查 `supply.conf`。在 `safe_map` 或尚不能证明危险的非狩猎地图发现低水位时，主循环继续运行 sustain、保持放键并限频发布 `supply/low` 与 `travel/wait reason=supply_low`，补给恢复后下一次 tick 自然重试回图。在 `hunt_map`，或已配置 `safe_map` 但当前不在该安全图时，复活后的 recover→idle 也执行同一门禁：确认低水位后先发布上述审计事件，再把控制交给既有 `supply_retreat`，不会直接进入 idle 避险或结束脚本留在危险图；到达安全图后仍按既有 supervisor 补货 handoff 结束会话。库存不可用或配置非法只发布 `supply/error` 并阻止出发，不伪造成低水位或自动撤退；不配置 `supply.conf` 时不增加限制。
+`plan.conf` 只要配置了 `hunt_map` 或 `safe_map`，idle 地图绑定层就会检查 `supply.conf`。在 `safe_map` 或尚不能证明危险的非狩猎地图发现低水位时，独立生存会话继续运行 sustain，动态主循环保持放键并限频发布 `supply/low` 与 `travel/wait reason=supply_low`，补给恢复后下一次 tick 自然重试回图。在 `hunt_map`，或已配置 `safe_map` 但当前不在该安全图时，复活后的 recover→idle 也执行同一门禁：确认低水位后先发布上述审计事件，再把控制交给既有 `supply_retreat`，不会直接进入 idle 避险或结束脚本留在危险图；到达安全图后仍按既有 supervisor 补货 handoff 结束会话。库存不可用或配置非法只发布 `supply/error` 并阻止出发，不伪造成低水位或自动撤退；不配置 `supply.conf` 时不增加限制。
 
-执行时 `mode=retreat`；失败、停止或补给无法核对时进入 `supply_hold`，`state.json.supply_retreat` 分别报告 `status`、配置目标 `goal`、撤退失败原因 `failure` 和当前保护原因 `reason`。失败后继续 sustain；仅在当前场景及怪物位置完整、且能验证同图避险路线时寻求避险，不追怪或原地作战。`sheltered` 表示模型内的本地图避险点，仍未达到撤退目标；没有避险解或观察未知时放键等待。确认信息持续不可用时结束本次撤退申请，不触发购买。`stop`/`stay` 终止正在进行的撤退或避险并保持停手；只有显式发出新的狩猎/跟随/旅行指令且确认补给充足后，才退出保护模式。手动补给请求仍可重新尝试撤退，但不会自动重放旧指令。
+执行时 `mode=retreat`；失败、停止或补给无法核对时进入 `supply_hold`，`state.json.supply_retreat` 分别报告 `status`、配置目标 `goal`、撤退失败原因 `failure` 和当前保护原因 `reason`。失败后由独立生存会话继续 sustain；仅在当前场景及怪物位置完整、且能验证同图避险路线时寻求避险，不追怪或原地作战。`sheltered` 表示模型内的本地图避险点，仍未达到撤退目标；没有避险解或观察未知时放键等待。确认信息持续不可用时结束本次撤退申请，不触发购买。`stop`/`stay` 终止正在进行的撤退或避险并保持停手；只有显式发出新的狩猎/跟随/旅行指令且确认补给充足后，才退出保护模式。手动补给请求仍可重新尝试撤退，但不会自动重放旧指令。
 
 ## 地形平台定位
 
@@ -241,7 +264,7 @@ tools/botctl logs dev/NAME --lines 200 | jq -c 'select(.type == "observation/mob
 
 同平台 100px 内有安全掉落时进入扫荡，沿掉落簇往返并每三 tick 在独立 tick 放开、重新提交拾取意图，区域清空或 5 秒超时退出；超时后对仍在区域内的对象暂缓再次扫荡 15 秒，先使用逐目标拾取路径；HP 低于 40%、附近有怪或 owner 靠近时不进入或中止扫荡。`loot/sweep` 汇总对象消失数、起止掉落数、意图提交受理/拒绝数、回退与耗时；受理仅指 Lua 意图受理，不能判断原生是否处于冷却，对象消失不一定代表成功入包；主流程抢占或切换时会撤销并汇总，外部取消脚本不保证输出汇总。`pickup()` 的成功仅代表意图受理；当前 GUI 开发场景中单次保持未连续拾取，跨 tick 放开并重按时沿途拾到多件，但实际范围、其他环境和掉落归属仍需验证。
 
-拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。补货可选启用[策略清包](../tools/BOT_SUPPLY.md#策略清包)：任意普通 NPC 商店可卖出获准物品，维护时优先选可补齐需求的杂货店。只按角色授权清单处理普通杂物、非补给消耗和被当前同槽实例明确支配的装备；更好、等价、未来可用、任务、收藏和未知物品保留。策略清包不扩大 resident 的单件证明数量。可先用 `python3 tools/bot_supply.py junk dev/NAME --cleanup-item 1302000` 预览。
+拾取前使用客户端背包容量和占用槽位判断：目标栏有空位才直接拾取；满栏仅在观察到该物品 `stack_max` 且已有堆叠未满时放行。当前 GUI 背包观察不提供 `stack_max`，因此满栏同物品能否叠加无法确认，保守跳过。拾取按键不指定对象，附近 100px 的掉落中只要有不可拾或无法判断的对象（包括相邻平台），就暂停整个簇的拾取，继续战斗或巡逻；被阻挡的本平台掉落簇按地图和场景代次标记为暂弃，避免反复选择同一批；每次重新观察容量，阻挡容量恢复或场景变化后重新评估，不清除其他原因造成的暂弃。满栏及未知分别限频记录 `loot/inventory_full`、`loot/inventory_unknown`。补货可选启用[策略清包](../tools/BOT_SUPPLY.md#策略清包)：任意普通 NPC 商店可卖出按源码保护规则筛选出的物品，维护时优先选可补齐需求的杂货店。普通杂物和非补给消耗按保护规则自动筛选，被当前同槽实例明确支配的装备才可出售；更好、等价、未来可用、任务、收藏和未知物品保留。策略清包不扩大 resident 的单件证明数量，也不再要求逐物品授权或显式确认清单。可先用 `python3 tools/bot_supply.py junk dev/NAME --dry-run` 预览。
 
 补给达到安全低水位后，宿主可在同一维护周期依据原生世界地图自动规划路线，访问源码真机注册且配置取其子集的装备商店：Lua 只保守接近精确 NPC，宿主立即重新读取 object/template，普通商店开关与买卖均走串行的游戏线程原版语义函数，不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。只有当前槽已占用、实际报价与资料完整、当前可穿、同槽同类别、剩余升级槽/期限/武器速度不退步、全部比较属性不降且至少一项更优、背包无等价或更优实例、候选唯一、容量与金币保留均满足时才买一件。Python 先落盘 purchase fence 并确认新增的实际 object/fingerprint；它不强制换装，resident 必须把该实例装入计划负槽，宿主再以 item、槽位、fingerprint、同一现场对象指针和源正槽消失确认不是同内容副本后，才允许恢复 hunt。`pending`、`unknown` 或尚未 resident 确认的 `done` 阻断后续自动购买。完整配置见[补给与清包](../tools/BOT_SUPPLY.md)。
 
@@ -265,7 +288,7 @@ tools/botctl logs dev/NAME --lines 50
 tools/botctl stop dev/NAME
 ```
 
-`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后启动镜像公共 Bot，不主动进入 `hunt` 或 `follow`。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一个公共包，不启动客户端；如果要运行工作台副本，显式使用 `script start bot --continuous`。`ready` 只读核对所属当前会话与新鲜心跳，`status` 同时显示 workbench 脚本状态和 `state.json`。`stop` 按 `script.id` 取消并检查 `control_released`；关闭客户端仍由 workbench 单独管理。
+`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 先启动镜像公共 `survival.lua`，取得其原生会话 ID 后注入动态 `main.lua`，不主动进入 `hunt` 或 `follow`；重复启动动态 Bot 复用正在运行的生存会话，不另开第二个保护。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示动态主会话、生存会话和只读 observers 的运行状态与终态。如果要显式运行未启用拆分的工作台副本，使用 `script start bot --continuous`，其单会话入口保留原 sustain。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
 
 `send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
 
@@ -427,16 +450,17 @@ bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 1
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。常驻层用例另检查 scheduler 调用次数、`sustain > equipment > AP > SP > dynamic` 优先级、同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok
+survival sidecar tests passed
 scheduler tests passed
 resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 15 modules
+bot smoke ok: 23 modules
 ```
 
 ## 测试辅助脚本

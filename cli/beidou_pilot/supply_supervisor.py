@@ -72,9 +72,10 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
     environment["BOT_SUPPLY_CLIENT_ROOT"] = environment.get("CLIENT_ROOT", "/work")
     command = [sys.executable, SUPPLY_TOOL, "cycle", "container", "--session", session_id]
     if apply:
-        command.append("--apply")
-    else:
         command.extend(("--watch-seconds", "0"))
+    else:
+        # Preview only: the cycle itself executes by default now.
+        command.extend(("--watch-seconds", "0", "--dry-run"))
     try:
         result = subprocess.run(command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -520,7 +521,11 @@ class SupplySupervisor:
                     else:
                         message = "补给完成，已请求恢复打猎。"
                 elif status == "partial_stopped":
-                    message = "补给未达到安全水位，已停止，未恢复打猎。请查看库存和现场。"
+                    unfulfilled_ammo = after.get("unfulfilled_ammo") if isinstance(after, dict) else None
+                    if isinstance(unfulfilled_ammo, str):
+                        message = f"药水库存已核对；当前不支持自动补充{unfulfilled_ammo}，角色未恢复打猎。"
+                    else:
+                        message = "补给未达到安全水位，已停止，未恢复打猎。请查看库存和现场。"
                 else:
                     message = "补给事务已停止：" + status
                 self._write_fence(request, "completed", "cycle:" + status, message, session_id)

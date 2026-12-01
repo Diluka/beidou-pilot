@@ -114,6 +114,27 @@ sustain_reason = "observation_unavailable"
 result = original_step(ctx, {now = 0.15, character = {}})
 assert(result.block_dynamic and result.reason == "observation_unavailable")
 
+-- The default CLI starts a distinct survival session. Resident keeps its own
+-- observation and item-transaction gates but must not execute sustain again.
+sustain_calls, equipment_calls, ap_calls, sp_calls = 0, 0, 0, 0
+sustain_block, sustain_reason, equipment_status, ap_status = true, "hp_potion", nil, nil
+ctx = {survival_session_id = "survival-1", state = {bot = {config = {}}}, game = game}
+result = original_step(ctx, {now = 0, character = {hp = 1, max_hp = 1, mp = 1, max_mp = 1}, inventory = {}})
+assert(sustain_calls == 0 and equipment_calls == 1 and ap_calls == 1 and sp_calls == 1,
+    "split resident must not execute sustain")
+assert(not result.block_dynamic)
+result = original_step(ctx, {now = 0.2, character = {hp = nil, max_hp = 1, mp = 1, max_mp = 1}, inventory = {}})
+assert(result.block_dynamic and result.module == "sustain" and result.reason == "observation_unavailable",
+    "dynamic session must retain its own unsafe-observation gate")
+assert(sustain_calls == 0, "unsafe split observation must not fall back to local sustain")
+slot.input_action = "use_item"
+equipment_calls, ap_calls, sp_calls = 0, 0, 0
+ctx = {survival_session_id = "survival-1", state = {bot = {config = {}}}, game = game}
+result = original_step(ctx, {now = 0.4, character = {hp = 1, max_hp = 1, mp = 1, max_mp = 1}, inventory = {}})
+assert(not result.block_dynamic and equipment_calls == 0 and ap_calls == 0 and sp_calls == 0,
+    "sidecar potion slot must make cultivation yield without blocking dynamic actions")
+slot.input_action = nil
+
 package.loaded["lib.resident"] = nil
 package.loaded["lib.sustain"] = nil
 package.loaded["lib.equipment"] = nil
