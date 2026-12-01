@@ -169,4 +169,71 @@ assert(coordinator(halt).status == "transaction_unknown")
 hc.status, hc.reason, hc.control_released = "cancelled", "stopped", true
 hw.control_released = true
 assert(coordinator(halt).status == "stopped", "explicit all-stop clears portal lock")
-print("primary coordinator release gate: ok")
+local workflow, retiring, set_workflow = portal_case()
+local other_read, other_status = workflow.shared.read, workflow.tick.session_status
+local token = string.rep("a", 32)
+local survival = {status = "running", control_released = true}
+local request = {session_id = executor, value = {token = token, kind = "quest", request_id = "quest-r",
+    character_id = 7, scene_generation = 4, survival = "survival", follow = worker_id, allow_input = true}}
+local permit
+workflow.tick.control_release_pending = false
+workflow.tick.session_status = function(id)
+    if id == "survival" then return survival end
+    return other_status(id)
+end
+workflow.shared.read = function(topic)
+    if topic == "bot.workflow_yield" then return request end
+    return other_read(topic)
+end
+workflow.shared.publish = function(topic, value, ttl, scope)
+    if topic == "bot.workflow_input" then
+        assert(ttl == 500 and scope == "scene")
+        permit = value
+    end
+    return true
+end
+retiring.control_released = false
+set_workflow({kind = "quest", request_id = "quest-r"})
+assert(not coordinator(workflow).workflow_token)
+retiring.control_released = true
+assert(not coordinator(workflow).workflow_token, "native release is not proof of portal completion")
+assert(permit == nil)
+workflow.game.world.map_id, workflow.game.world.scene_generation, workflow.tick.scene_generation = 200, 5, 5
+assert(not coordinator(workflow).workflow_token, "workflow must carry the fresh scene")
+request.value.scene_generation = 5
+request.session_id = worker_id
+assert(not coordinator(workflow).workflow_token, "a non-controller cannot request workflow inputs")
+request.session_id = executor
+survival.control_released = false
+assert(not coordinator(workflow).workflow_token, "an active item action delays interaction admission")
+survival.control_released = true
+assert(coordinator(workflow).workflow_token == token and permit.controller == executor and permit.survival == "survival"
+    and permit.follow == worker_id, "an idle but running survival session is allowed")
+request.value.allow_input = false
+local hold = coordinator(workflow)
+assert(not hold.workflow_token and permit == false and hold.workflow_members.survival == "survival",
+    "an expired interaction still keeps a locally released hold")
+request.value.allow_input = true
+assert(coordinator(workflow).workflow_token == token)
+request.value.request_id = "old-request"
+assert(not coordinator(workflow).workflow_token and permit == false, "revocation overwrites the cached permit")
+local growing, old_worker, set_growth = portal_case()
+old_worker.control_released = false
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id,
+    growth_window = "window-1"})
+local draining = coordinator(growing)
+assert(draining.status == "waiting_release" and draining.kind == "follow" and draining.executor_session_id == executor)
+assert(draining.growth_window == "window-1" and draining.retiring_session_id == worker_id)
+growing.state, growing.previous_observation = {}, draining
+assert(coordinator(growing).status == "waiting_release", "coordinator restart must still wait for exact old worker")
+old_worker.control_released = true
+assert(coordinator(growing).status == "waiting_release", "release alone cannot confirm a portal before growth")
+growing.game.world.map_id, growing.game.world.scene_generation, growing.tick.scene_generation = 200, 5, 5
+local allowed = coordinator(growing)
+assert(allowed.status == "ready" and allowed.growth_window == "window-1" and allowed.executor_session_id == executor)
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id})
+assert(coordinator(growing).status == "waiting_release")
+local restored = coordinator(growing)
+assert(restored.status == "ready" and restored.executor_session_id == worker_id and not restored.growth_window
+    and restored.generation > allowed.generation)
+print("primary coordinator release, growth and workflow gates: ok")

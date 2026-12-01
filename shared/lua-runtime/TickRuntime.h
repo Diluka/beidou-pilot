@@ -95,6 +95,9 @@ public:
     // Both include native release drain; only Running also counts observers.
     bool Controlling() const;
     bool Running() const;
+    // Internal native handoff gate. This is read-only and does not change the
+    // ordinary controlling or stop lifecycle.
+    bool WorkflowInputIdle(const std::string& token, std::uint32_t characterId, std::uint64_t sceneGeneration) const;
 
     // Null for an unknown id; otherwise the tick session status. Each tick
     // status includes runtime-lifetime profile plus the session's fixed-phase

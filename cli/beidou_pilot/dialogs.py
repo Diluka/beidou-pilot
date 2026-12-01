@@ -1,5 +1,6 @@
 """原生打开 NPC，并按客户端当前正文、选项与投影坐标处理对话页。"""
 
+import os
 import time
 from collections.abc import Callable
 from typing import cast
@@ -7,6 +8,7 @@ from typing import cast
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient
+from .workflow_window import INTERACTION_ENV, require_interaction_window
 
 
 TASK_DIALOG_PROXY = 9010000
@@ -46,6 +48,8 @@ def click_rect(
         raise ClientError("target_offscreen", "目标当前不在游戏窗口内，未发送点击。", {"rect": rect})
     if before_dispatch is not None:
         before_dispatch()
+    if INTERACTION_ENV in os.environ:
+        require_interaction_window(BridgeClient(backend.root, backend.name, backend.instance).snapshot(), "quest")
     return backend.desktop([{"action": "click", "x": x, "y": y}, {"action": "wait", "seconds": 0.4}])
 
 

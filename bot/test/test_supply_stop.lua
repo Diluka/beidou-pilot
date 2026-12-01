@@ -4,7 +4,7 @@ local sustain, travel = require("lib.sustain"), require("lib.travel")
 local survival_signal = require("lib.survival_signal")
 local old_sustain, old_idle, old_open, old_load, old_step = sustain.step, idle.step, io.open, travel.load_route, travel.step
 local old_signal_publish = survival_signal.publish
-local old_poll, old_publish, old_event, old_check = io_module.poll, io_module.publish, io_module.event, supply.check
+local old_poll, old_publish, old_event, old_check = io_module.poll, io_module.publish, io_module.event, supply.current
 local plan, route, result, reason, heals, advances, refuge_calls = "", nil, "running", nil, 0, 0, 0
 local events, stops, commands, potion, full = {}, 0, {}, false, false
 local signal_result, signal_error, signal_args = true, nil, nil
@@ -35,7 +35,8 @@ end
 io_module.poll = function() local next_commands=commands; commands={}; return next_commands end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind,data=data}; return true end
-supply.check = function(_, inventory)
+supply.current = function(ctx)
+    local inventory = ctx.game.inventory and ctx.game.inventory.status == "ok" and ctx.game.inventory.items or nil
     if not inventory then return {status="error", reason="inventory_unavailable"} end
     return full and {status="full", reason="full"}
         or {status="low", reason="low", items={{kind="arrow", quantity=3}}}
@@ -127,7 +128,7 @@ ctx.tick.time=2
 assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived")
 assert(last("supply/retreat").survival_session_id=="survival-session")
 
-supply.check = function() return {status="not_configured", reason="not_configured"} end
+supply.current = function() return {status="not_configured", reason="not_configured"} end
 plan="safe_map=1\n"; ctx=start("follow")
 commands={{id="first",kind="supply",_ok=true}}
 assert(tick(ctx)=="done")
@@ -141,7 +142,7 @@ assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command"
 plan="safe_map=1\nsafe_map=1\n"; ctx=start("follow")
 commands={{id="duplicate",kind="supply",_ok=true}}
 assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command").result=="error")
-supply.check = function() return {status="full", reason="full"} end
+supply.current = function() return {status="full", reason="full"} end
 plan="safe_map=1\n"; ctx=start("follow")
 commands={{id="full",kind="supply",_ok=true}}
 assert(tick(ctx)=="done" and last("supply/retreat").reason=="manual")
@@ -152,7 +153,55 @@ assert(tick(ctx)=="done" and last("supply/retreat").reason=="manual"
     and last("supply/retreat").survival_session_id=="survival-session")
 assert(signal_args[2]=="survival-session" and signal_args[3]==1)
 
+ctx=start("idle", "survival-session")
+ctx.state.bot.config = {resident_equipment_enabled=0, resident_ap_enabled=0, resident_sp_enabled=0}
+ctx.behavior_sessions = {idle="idle-session"}
+ctx.tick.index, ctx.tick.control_release_pending = 91, true
+ctx.tick.session_status = function() return {status="running", control_released=true} end
+local supplied_goal = {kind="supply", status="ready", executor_session_id="session-1", controller_session_id="session-1"}
+ctx.shared = {
+    read=function(topic)
+        if topic == "bot.primary_goal" then return {session_id="resident-primary-goal", value=supplied_goal} end
+    end,
+    publish=function(topic) assert(topic ~= "bot.behavior_retire", "arrival cannot terminate resident sidecars"); return true end,
+}
+signal_args = nil
+commands={{id="scoped-arrival",kind="supply",_ok=true}}
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived", "must cross a released native update")
+ctx.tick.time=1; ctx.tick.control_release_pending=false
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status == "arrived" and ctx.state.bot.mode == "supply_hold")
+local arrival = last("supply/retreat")
+assert(arrival.handoff_id=="session-1-91" and arrival.handoff_mode=="scoped" and signal_args==nil)
+ctx.tick.time=2; commands={{id="another-supply",kind="supply",_ok=true}}
+assert(tick(ctx) ~= "done" and last("supply/retreat") == arrival and last("command/supply").reason == "supply_in_flight")
+ctx.tick.time=3; commands={{id="resume-known",kind="hunt",_ok=true}}
+assert(tick(ctx)==nil and ctx.state.supply_retreat==nil and ctx.state.bot.mode=="hunt")
+
+-- A low stock noticed while idle on a bound hunting map must carry the same
+-- handoff as its arrival. The manual command path does not exercise this event.
+local scoped = start("idle", "survival-session")
+scoped.state.bot.config = ctx.state.bot.config
+scoped.behavior_sessions, scoped.shared = ctx.behavior_sessions, ctx.shared
+scoped.tick.index, scoped.tick.control_release_pending = 92, false
+scoped.tick.session_status = ctx.tick.session_status
+plan = "hunt_map=1\nsafe_map=1\n"
+supply.current = function()
+    return {status="low", reason="low", items={{kind="red", item_id=2000002, quantity=1, threshold=100}}}
+end
+assert(tick(scoped) ~= "done" and last("supply/low").handoff_id == "session-1-92")
+scoped.tick.time = 1
+assert(tick(scoped) ~= "done")
+local auto = last("supply/retreat")
+assert(auto.handoff_id == last("supply/low").handoff_id and auto.automatic and auto.resume_kind == "idle")
+scoped.tick.time = 1.5
+assert(tick(scoped) ~= "done" and last("supply/retreat") == auto, "same low fact cannot start another transaction")
+supply.current = function() return {status="full", reason="full"} end
+commands = {{id="automatic-replenished",kind="hunt",_ok=true}}
+scoped.tick.time = 2
+assert(tick(scoped) ~= "done" and scoped.state.supply_retreat == nil and scoped.state.bot.mode == "idle",
+    "confirmed automatic refill restores the old goal instead of forcing a hunt")
+
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 survival_signal.publish = old_signal_publish
-io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check
+io_module.poll, io_module.publish, io_module.event, supply.current = old_poll, old_publish, old_event, old_check
 print("supply stop tests passed")

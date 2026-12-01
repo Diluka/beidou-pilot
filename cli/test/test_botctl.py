@@ -147,7 +147,71 @@ class BotctlTests(unittest.TestCase):
             root = Path(temp)
             bot = root / "private/workbenches/dev/hero/bot"
             bot.mkdir(parents=True)
-            (bot / "plan.conf").write_text("owner=hero\nhunt_map=2\nroute=/old\nplan_revision=1\n")
+            (bot / "plan.conf").write_text("owner=hero\nhunt_map=2\nsafe_map=100\nroute=/old\nplan_revision=1\n")
+            (bot / "config.conf").write_text("hp_item=old\n")
+            route = '{"from": 100, "goal": 200, "legs": []}\n'
+            supply = "version=2\ncharacter_id=7\nplan_revision=123\n"
+            with patch.object(botctl.time, "time_ns", return_value=123):
+                code, calls = self.run_botctl(
+                    ["plan", "dev/hero", "--hunt-map", "200"],
+                    [Result(stdout=response({"map_id": 100})), Result(stdout=route), Result(stdout=supply)],
+                    root,
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(calls[0][1:], ["dev/hero", "inspect", "scene"])
+            self.assertEqual(calls[1][-3:], ["dev/hero", "100", "200"])
+            self.assertEqual(
+                calls[2][-7:],
+                [
+                    "dev/hero",
+                    "--hunt-map",
+                    "200",
+                    "--safe-map",
+                    "100",
+                    "--plan-revision",
+                    "123",
+                ],
+            )
+            self.assertEqual((bot / "route.json").read_text(), route)
+            self.assertEqual(
+                (bot / "plan.conf").read_text(), "owner=hero\nsafe_map=100\nhunt_map=200\nplan_revision=123\n"
+            )
+            self.assertEqual((bot / "supply.conf").read_text(), supply)
+            self.assertEqual((bot / "config.conf").read_text(), "hp_item=old\n")
+
+    def test_plan_failure_preserves_existing_files(self):
+        cases = (
+            [Result(stdout=response({"map_id": None}))],
+            [Result(returncode=1, stderr="scene failed")],
+            [Result(stdout=response({"map_id": 100})), Result(returncode=1, stderr="no route")],
+            [
+                Result(stdout=response({"map_id": 100})),
+                Result(stdout='{"from":100,"goal":200,"legs":[]}\n'),
+                Result(returncode=1, stderr="supply failed"),
+            ],
+        )
+        for responses in cases:
+            with self.subTest(responses=responses), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                bot = root / "private/workbenches/dev/hero/bot"
+                bot.mkdir(parents=True)
+                (bot / "plan.conf").write_text("hunt_map=42\nsafe_map=100\n")
+                (bot / "route.json").write_text("old route")
+                (bot / "supply.conf").write_text("old supply")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code, _ = self.run_botctl(["plan", "dev/hero", "--hunt-map", "200"], responses, root)
+                self.assertEqual(code, 1)
+                self.assertEqual((bot / "plan.conf").read_text(), "hunt_map=42\nsafe_map=100\n")
+                self.assertEqual((bot / "route.json").read_text(), "old route")
+                self.assertEqual((bot / "supply.conf").read_text(), "old supply")
+
+    def test_plan_without_safe_binding_keeps_legacy_navigation_and_supply(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bot = root / "private/workbenches/dev/hero/bot"
+            bot.mkdir(parents=True)
+            (bot / "plan.conf").write_text("owner=hero\nhunt_map=42\n")
+            (bot / "supply.conf").write_text("old supply\n")
             route = '{"from": 100, "goal": 200, "legs": []}\n'
             with patch.object(botctl.time, "time_ns", return_value=123):
                 code, calls = self.run_botctl(
@@ -155,30 +219,30 @@ class BotctlTests(unittest.TestCase):
                     [Result(stdout=response({"map_id": 100})), Result(stdout=route)],
                     root,
                 )
-            self.assertEqual(code, 0)
-            self.assertEqual(calls[0][1:], ["dev/hero", "inspect", "scene"])
-            self.assertEqual(calls[1][-3:], ["dev/hero", "100", "200"])
+            self.assertEqual(0, code)
+            self.assertEqual(2, len(calls))
             self.assertEqual((bot / "route.json").read_text(), route)
             self.assertEqual((bot / "plan.conf").read_text(), "owner=hero\nhunt_map=200\nplan_revision=123\n")
+            self.assertEqual((bot / "supply.conf").read_text(), "old supply\n")
 
-    def test_plan_failure_preserves_existing_files(self):
-        cases = (
-            [Result(stdout=response({"map_id": None}))],
-            [Result(returncode=1, stderr="scene failed")],
-            [Result(stdout=response({"map_id": 100})), Result(returncode=1, stderr="no route")],
-        )
-        for responses in cases:
-            with self.subTest(responses=responses), tempfile.TemporaryDirectory() as temp:
+    def test_plan_rejects_explicit_invalid_or_duplicate_safe_binding(self):
+        for content in (
+            "hunt_map=42\nsafe_map=nope\n",
+            "hunt_map=42\nsafe_map=1\nsafe_map=2\n",
+            "hunt_map=42\nsafe_map=1\nsafe_map=nope\n",
+        ):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 bot = root / "private/workbenches/dev/hero/bot"
                 bot.mkdir(parents=True)
-                (bot / "plan.conf").write_text("hunt_map=42\n")
-                (bot / "route.json").write_text("old route")
-                with contextlib.redirect_stderr(io.StringIO()):
-                    code, _ = self.run_botctl(["plan", "dev/hero", "--hunt-map", "200"], responses, root)
-                self.assertEqual(code, 1)
-                self.assertEqual((bot / "plan.conf").read_text(), "hunt_map=42\n")
-                self.assertEqual((bot / "route.json").read_text(), "old route")
+                (bot / "plan.conf").write_text(content)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code, calls = self.run_botctl(["plan", "dev/hero", "--hunt-map", "200"], [], root)
+                self.assertEqual(1, code)
+                self.assertEqual([], calls)
+                self.assertIn("未配置", stderr.getvalue())
+                self.assertFalse((bot / "supply.conf").exists())
 
     def test_ready_reports_current_image_or_legacy_bot_session(self):
         for module_root in (
@@ -519,6 +583,32 @@ class BotctlTests(unittest.TestCase):
         self.assertEqual(
             [["cancel", "--session", "dynamic"], ["cancel", "--session", "survival"]],
             [call[-3:] for call in calls[1:3]],
+        )
+
+    def test_stop_includes_bound_growth_residents(self):
+        package = r"Z:\opt\beidou-pilot\bot"
+        scripts = [
+            {"id": script, "status": "running", "module_root": package, "modules": [{"name": module}]}
+            for script, module in [("guard", "lib.survival"), ("main", "lib.idle"), ("ap", "lib.growth_resident")]
+        ]
+        running = {"command": {"status": "running", "script_id": "main"}, "scripts": scripts}
+        stopped = {
+            "scripts": [{**script, "status": "cancelled", "control_released": True} for script in scripts],
+            "held_keys": [],
+        }
+        code, calls = self.run_botctl(
+            ["stop", "dev/hero"],
+            [
+                Result(stdout=response(running)),
+                *[Result(stdout=response({})) for _ in scripts],
+                Result(stdout=response(stopped)),
+            ],
+            Path("/repo"),
+        )
+        self.assertEqual(0, code)
+        self.assertEqual(
+            [["cancel", "--session", name] for name in ("main", "ap", "guard")],
+            [call[-3:] for call in calls[1:4]],
         )
 
     def test_stop_uses_unique_active_script_when_command_lacks_id(self):

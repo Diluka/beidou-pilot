@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import BEHAVIOR_WORKERS, IMAGE_BOT_ROOT, behavior_worker, is_survival_script
+from .bot_package import BEHAVIOR_WORKERS, IMAGE_BOT_ROOT, behavior_worker, is_growth_script, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -399,7 +399,8 @@ def start_default_bot(
         except (OSError, ValueError) as error:
             raise ClientError("bot_behavior_unknown", "行为会话记录不可读；未重发。") from error
         if not isinstance(recorded, dict) or any(
-            k not in (*BEHAVIOR_WORKERS, "survival", "controller") or (v is not None and not isinstance(v, str))
+            k not in (*BEHAVIOR_WORKERS, "survival", "controller", "growth_equipment", "growth_ap", "growth_sp")
+            or (v is not None and not isinstance(v, str))
             for k, v in recorded.items()
         ):
             raise ClientError("bot_behavior_unknown", "行为会话记录无效；未重发。")
@@ -483,7 +484,80 @@ def start_default_bot(
         workers[kind] = cast(str, worker["script_id"])
         recorded[kind] = workers[kind]
         save_behavior_journal()
-    extra_context: JsonObject = {"survival_session_id": survival_id, "behavior_sessions": workers}
+    growth_names = ("equipment", "ap", "sp")
+    growth_sessions: dict[str, str] = {}
+    growth_observed = [script for script in scripts if is_growth_script(script, package_root)]
+    legacy_attempt = backend.runtime.run_dir / "bot-growth-start.attempt"
+    if legacy_attempt.exists() and not any("growth_" + name in recorded for name in growth_names):
+        try:
+            legacy = json.loads((backend.runtime.run_dir / "bot-growth-sessions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ClientError("bot_behavior_unknown", "旧养成启动身份未确认；未重发。") from error
+        if (
+            not isinstance(legacy, dict)
+            or set(legacy) != set(growth_names)
+            or any(not isinstance(value, str) or not value for value in legacy.values())
+            or len(set(legacy.values())) != 3
+        ):
+            raise ClientError("bot_behavior_unknown", "旧养成会话记录无效；未重发。")
+        recorded.update({"growth_" + name: legacy[name] for name in growth_names})
+        save_behavior_journal()
+    elif growth_observed and not any("growth_" + name in recorded for name in growth_names):
+        raise ClientError("bot_behavior_unknown", "发现身份未知的养成会话；未重发。")
+    known_growth = {recorded.get("growth_" + name) for name in growth_names}
+    if any(script["status"] == "running" and script["id"] not in known_growth for script in growth_observed):
+        raise ClientError("bot_behavior_unknown", "发现身份未知的活动养成会话；未重发。")
+    for name in growth_names:
+        key = "growth_" + name
+        previous = recorded.get(key)
+        current = next(
+            (
+                script
+                for script in growth_observed
+                if script["id"] == previous and script["status"] == "running" and script["error"] is None
+            ),
+            None,
+        )
+        require_previous_release(key, current["id"] if current else None)
+    for name in growth_names:
+        key = "growth_" + name
+        previous = recorded.get(key)
+        current = next(
+            (
+                script
+                for script in growth_observed
+                if script["id"] == previous and script["status"] == "running" and script["error"] is None
+            ),
+            None,
+        )
+        require_previous_release(key, current["id"] if current else None)
+        if current:
+            growth_sessions[name] = current["id"]
+            continue
+        worker_entry = package_root / f"{name}_resident.lua"
+        worker_source, _ = read_strategy_entry(worker_entry)
+        recorded[key] = None
+        save_behavior_journal()
+        try:
+            worker = launch_script(
+                bridge, worker_entry, worker_source, {}, package_root=package_root, seconds=None, wait_for_start=True
+            )
+        except ClientError as error:
+            raise ClientError(
+                "bot_behavior_unknown", "养成会话启动未确认；未继续启动。", {"behavior": key, "cause": error.code}
+            ) from error
+        if worker["status"] != "running":
+            raise ClientError(
+                "bot_behavior_unknown", "养成会话未确认受理；未继续启动。", {"behavior": key, "result": worker}
+            )
+        growth_sessions[name] = cast(str, worker["script_id"])
+        recorded[key] = growth_sessions[name]
+        save_behavior_journal()
+    extra_context: JsonObject = {
+        "survival_session_id": survival_id,
+        "behavior_sessions": workers,
+        "growth_sessions": growth_sessions,
+    }
     recorded["controller"] = None
     save_behavior_journal()
     report = launch_script(
@@ -501,6 +575,8 @@ def start_default_bot(
         save_behavior_journal()
     report["survival_session_id"] = survival_id
     report["behavior_sessions"] = workers
+    report["growth_sessions"] = growth_sessions
+    report["growth_status"] = "running"
     if automatic and report["status"] != "running":
         completed = report.get("script")
         if not (
@@ -628,11 +704,16 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             state = bridge.snapshot()
             script = next((item for item in state.get("scripts", []) if item["status"] == "running"), None)
             if script is not None:
-                raise ClientError(
-                    "input_busy",
-                    "Lua仍在控制客户端；先显式取消对应脚本再操作窗口。",
-                    {"script_id": script["id"]},
-                )
+                from .workflow_window import INTERACTION_ENV, require_interaction_window
+
+                if os.environ.get(INTERACTION_ENV) and cmd in {"shop", "talk", "dialog"}:
+                    require_interaction_window(state, "supply" if cmd == "shop" else "quest")
+                else:
+                    raise ClientError(
+                        "input_busy",
+                        "Lua仍在控制客户端；先显式取消对应脚本再操作窗口。",
+                        {"script_id": script["id"]},
+                    )
     if cmd == "cashshop":
         from . import cashshop
 
@@ -721,6 +802,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 "supported": "scripts" in state,
                 "instance_id": state["instance_id"],
                 "run_id": state["run_id"],
+                "scene_generation": state.get("scene_generation"),
                 "script": cast(JsonObject | None, script),
                 "command": cast(JsonObject, state["command"]),
                 "held_keys": state["held_keys"],
@@ -843,8 +925,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
                 "survival_session_id": bot["survival_session_id"],
-                **({"behavior_sessions": bot["behavior_sessions"]} if "behavior_sessions" in bot else {}),
-                **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
+                **{key: bot[key] for key in ("behavior_sessions", "growth_sessions", "handoff") if key in bot},
             }
         return opened
     if cmd == "close":

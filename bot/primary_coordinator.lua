@@ -1,5 +1,6 @@
 -- @tick.gear 1
 local goal = require("lib.primary_goal")
+local workflow_roles = {"idle", "navigate", "follow", "hunt", "equipment", "ap", "sp"}
 
 local function main(context)
     local memory = context.state
@@ -14,7 +15,10 @@ local function main(context)
             memory.primary.last_outcome = previous.last_outcome
             local controller = previous.controller_session_id or previous.executor_session_id
             memory.executor, memory.intent_owner = controller, controller
-            if controller and previous.executor_session_id ~= controller then memory.retiring = previous.executor_session_id end
+            memory.growth_window, memory.retiring = previous.growth_window, previous.retiring_session_id
+            if not memory.retiring and controller and previous.executor_session_id ~= controller then
+                memory.retiring = previous.executor_session_id
+            end
             memory.scene_generation, memory.request_id = previous.scene_generation, previous.request_id
             memory.portal_authority, memory.portal = previous.portal_authority, previous.portal
             memory.portal_failed, memory.portal_consumed = previous.portal_failed, previous.portal_consumed
@@ -55,19 +59,21 @@ local function main(context)
         if execution and execution.status == "running" and fact and fact.session_id == executor then
             local observed = fact.value
             local request_id = observed.request_id
-            local delegate = observed.delegate_session_id
+            local window = observed.growth_window
+            local window_changed = memory.growth_window ~= window
+            local delegate = not window and observed.delegate_session_id or nil
             local delegate_status = delegate and context.tick.session_status(delegate)
             if not delegate_status or delegate_status.status ~= "running" then delegate = nil end
             local delegated_transition = memory.delegate ~= delegate
                 or delegate and memory.scene_generation ~= scene_generation
             local changed = executor ~= memory.intent_owner or observed.kind ~= primary.intent.kind
                 or observed.target ~= primary.intent.target or request_id and request_id ~= memory.request_id
-                or delegated_transition
+                or delegated_transition or window_changed
             if changed then
                 retire_delegate()
                 goal.request(primary, {kind = observed.kind, target = observed.target})
                 memory.intent_owner, memory.request_id = executor, request_id
-                memory.delegate, memory.scene_generation = delegate, scene_generation
+                memory.delegate, memory.scene_generation, memory.growth_window = delegate, scene_generation, window
             end
             memory.navigation = delegate and observed.kind == "navigate" and observed or nil
             if observed.status == "transaction_unknown" then
@@ -77,7 +83,7 @@ local function main(context)
                 -- now-settled transaction. Its release is not committed yet.
                 primary.status = "waiting_release"
             elseif primary.status == "waiting_release" then
-                local delegated = memory.retiring or memory.delegate or delegated_transition
+                local delegated = memory.retiring or memory.delegate or delegated_transition or window or window_changed
                 local settled = delegated and not changed and execution.control_released and released(memory.retiring)
                     or not delegated and ((request_id == nil and observed.kind ~= "idle")
                     or execution.control_released and not (changed and request_id))
@@ -101,7 +107,7 @@ local function main(context)
                     if unresolved then primary.status = "transaction_unknown"
                     else goal.release_confirmed(primary, primary.generation) end
                 end
-                memory.executor, memory.request_id, memory.retiring = nil, nil, nil
+                memory.executor, memory.request_id, memory.retiring, memory.growth_window = nil, nil, nil, nil
             end
         elseif primary.status ~= "stopped" and primary.status ~= "transaction_unknown" then
             retire_delegate()
@@ -159,6 +165,7 @@ local function main(context)
         executor_session_id = memory.delegate or memory.executor,
         scene_generation = scene_generation,
         request_id = memory.request_id,
+        growth_window = memory.growth_window,
     }
     local navigation = memory.navigation
     if navigation then
@@ -167,10 +174,47 @@ local function main(context)
     end
     local ok, reason = context.shared.publish("bot.primary_goal", projection, 3000, "role")
     if ok then
+        local workflow = projection.kind == "quest" or projection.kind == "supply"
+        local request = workflow and context.shared.read("bot.workflow_yield")
+        local claim = request and request.session_id == projection.controller_session_id and request.value
+        local token = type(claim) == "table" and claim.token
+        local authorized = type(token) == "string" and #token == 32 and token:match("^[0-9a-f]+$")
+            and (projection.kind == "quest" or projection.kind == "supply") and claim.kind == projection.kind
+            and claim.request_id ~= nil and claim.request_id == projection.request_id
+            and projection.status == "ready" and not projection.growth_window
+            and projection.executor_session_id == projection.controller_session_id
+            and claim.character_id == projection.character_id and claim.scene_generation == scene_generation
+            and type(claim.survival) == "string" and context.tick.control_release_pending == false
+            and not memory.portal and not memory.retiring and released(projection.controller_session_id)
+        local permit
+        if authorized then
+            local survival = context.tick.session_status(claim.survival)
+            if survival and survival.status == "running" and survival.control_released == true then
+                permit = {token = token, controller = projection.controller_session_id, survival = claim.survival}
+                for _, role in ipairs(workflow_roles) do
+                    local id = claim[role]
+                    if id then
+                        if type(id) ~= "string" or not released(id) then permit = nil; break end
+                        permit[role] = id
+                    end
+                end
+            end
+        end
+        local allow_input = permit and claim.allow_input == true
+        if allow_input or memory.workflow_input then
+            local accepted = context.shared.publish("bot.workflow_input", allow_input and permit or false, 500, "scene")
+            if accepted then memory.workflow_input = allow_input == true end
+            if accepted and allow_input then projection.workflow_token = token end
+        end
+        if permit then
+            permit.token = nil
+            projection.workflow_members = permit
+        end
         -- The worker fact stays flat. Managed observer recovery stores the
         -- private structured receipt in its accepted return value instead.
         projection.portal_authority, projection.portal = memory.portal_authority, memory.portal
         projection.portal_failed, projection.portal_consumed = memory.portal_failed, memory.portal_consumed
+        projection.retiring_session_id = memory.retiring
         return projection
     end
     if reason ~= "shared_role_unavailable" then return "failed", reason end

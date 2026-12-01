@@ -1,5 +1,6 @@
 """bot_supply 补给/卖垃圾/装备建议的离线合同。"""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,42 @@ import unittest
 from unittest.mock import patch
 
 from tools import bot_supply
+
+
+WORKFLOW_TOKEN = "a" * 32
+WORKFLOW_CONTROLLER = "c" * 32
+WORKFLOW_SURVIVAL = "d" * 32
+
+
+def workflow_status(*, token=WORKFLOW_TOKEN, controller=WORKFLOW_CONTROLLER, character_id=7):
+    return {
+        "instance_id": "instance-1",
+        "run_id": "run-1",
+        "scene_generation": 17,
+        "held_keys": [],
+        "script": {"id": controller, "status": "running", "control_released": True},
+        "scripts": [
+            {"id": controller, "status": "running", "control_released": True},
+            {"id": WORKFLOW_SURVIVAL, "status": "running", "control_released": True},
+        ],
+        "observers": [
+            {
+                "id": "resident-primary-goal",
+                "status": "running",
+                "return_value": {
+                    "kind": "supply",
+                    "request_id": token,
+                    "workflow_token": token,
+                    "status": "ready",
+                    "executor_session_id": controller,
+                    "controller_session_id": controller,
+                    "scene_generation": 17,
+                    "character_id": character_id,
+                    "workflow_members": {"controller": controller, "survival": WORKFLOW_SURVIVAL},
+                },
+            }
+        ],
+    }
 
 
 STATS = {
@@ -168,6 +205,7 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_supply_plan_uses_four_stacks_and_current_items(self) -> None:
         character = {
+            "id": 7,
             "level": 30,
             "job": 300,
             "hp": 397,
@@ -202,6 +240,7 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(375, plan["gaps"]["2000002"])
         self.assertEqual(300, plan["gaps"]["2000006"])
         self.assertEqual(7960, plan["gaps"]["2060000"])
+        self.assertEqual(145, plan["weapon_category"])
         self.assertFalse(plan["safe_to_resume"])
 
     def test_supply_plan_aggregates_shared_hp_mp_item_targets(self) -> None:
@@ -232,8 +271,44 @@ class BotSupplyContract(unittest.TestCase):
         ):
             plan = bot_supply.supply_plan("dev/test")
         self.assertEqual(800, plan["items"][2000004]["target"])
-        self.assertEqual(200, plan["items"][2000004]["low"])
+        self.assertEqual(40, plan["items"][2000004]["low"])
+        self.assertTrue(plan["items"][2000004]["safe"])
         self.assertEqual(700, plan["gaps"]["2000004"])
+
+    def test_supply_plan_uses_independent_five_percent_role_safety(self) -> None:
+        character = {
+            "id": 7,
+            "level": 30,
+            "job": 100,
+            "hp": 500,
+            "max_hp": 500,
+            "mp": 300,
+            "max_mp": 300,
+            "mesos": 1000,
+            "map_id": 1,
+        }
+        inventory = {
+            "items": [{"item_id": 2000004, "quantity": 20, "inventory_type": 2}],
+            "equipped": [],
+            "capacities": {"2": 24},
+        }
+        shared = {"item_id": 2000004, "name": "特殊药水", "stack_max": 100, "recovery_value": 250}
+        with (
+            patch.object(bot_supply, "read_character", return_value=character),
+            patch.object(bot_supply, "read_inventory", return_value=inventory),
+            patch.object(
+                bot_supply,
+                "nearest_potion_shop",
+                return_value=(1, {"npc": "shop", "selected": {"hp": shared, "mp": shared}}),
+            ),
+        ):
+            plan = bot_supply.supply_plan("dev/test")
+        self.assertEqual(0, plan["weapon_category"])
+        self.assertEqual(20, plan["roles"]["hp"]["low"])
+        self.assertEqual(20, plan["roles"]["mp"]["low"])
+        self.assertEqual(40, plan["items"][2000004]["low"])
+        self.assertTrue(plan["items"][2000004]["safe"])
+        self.assertTrue(plan["safe_to_resume"])
 
     def test_supply_plan_tracks_ten_return_scrolls_without_changing_core_safety(self) -> None:
         character = {
@@ -309,6 +384,7 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_supply_can_plan_potions_for_rechargeable_equipment_without_clearing_resume_gate(self) -> None:
         character = {
+            "id": 7,
             "job": None,
             "level": 12,
             "hp": 300,
@@ -318,7 +394,11 @@ class BotSupplyContract(unittest.TestCase):
             "mesos": 1000,
             "map_id": 1,
         }
-        inventory = {"equipped": [{"slot": -11, "item_id": 1472061}], "items": []}
+        inventory = {
+            "equipped": [{"slot": -11, "item_id": 1472061, "equipment": {"ordinary": True}}],
+            "items": [],
+            "capacities": {"2": 24},
+        }
         shops = [shop_fixture(1, npc_id=11, items=(2000002, 2000006, 2070000))]
 
         def facts(_workbench: str, item_id: int) -> dict[str, object]:
@@ -358,10 +438,15 @@ class BotSupplyContract(unittest.TestCase):
             ):
                 supply_config = Path(directory) / "supply.conf"
                 supply_config.write_text("arrow_item=2070000\narrow_low=100\n")
+                (Path(directory) / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
                 report = bot_supply.restock("dev/test")
                 self.assertEqual("partial_unsafe", report["status"])
-                self.assertIn("red_item=2000002", supply_config.read_text())
-                self.assertIn("arrow_item=2070000\narrow_low=100\n", supply_config.read_text())
+                rendered = supply_config.read_text()
+                self.assertIn("version=2\n", rendered)
+                self.assertIn("weapon_category=147\n", rendered)
+                self.assertIn("red_item=2000002\n", rendered)
+                self.assertNotIn("arrow_item=", rendered)
+                self.assertNotIn("arrow_target=", rendered)
                 shop.assert_not_called()
 
     def test_junk_protects_quest_and_equipment(self) -> None:
@@ -1521,19 +1606,35 @@ class BotSupplyContract(unittest.TestCase):
 
     def test_sync_supply_configs_preserves_other_bot_settings(self) -> None:
         plan = {
+            "character_id": 7,
+            "max_hp": 501,
+            "max_mp": 399,
+            "weapon_category": 0,
             "roles": {
-                "hp": {"item_id": 2000002},
-                "mp": {"item_id": 2000006},
-                "ammo": {"item_id": 2061000},
+                "hp": {"item_id": 2000002, "target": 400},
+                "mp": {"item_id": 2000006, "target": 400},
+                "ammo": {"item_id": 2061000, "target": 8000},
             },
-            "items": {2000002: {"low": 100}, 2000006: {"low": 100}, 2061000: {"low": 2000}},
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
             (bot_dir / "config.conf").write_text("attack_mode=ranged\nhp_item=1\nhp_item=2\n")
-            with patch.object(bot_supply, "REPO_ROOT", root):
+            (bot_dir / "plan.conf").write_text("hunt_map=200\nsafe_map=100\n")
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(
+                    bot_supply,
+                    "read_character",
+                    return_value={"id": 7, "max_hp": 501, "max_mp": 399},
+                ),
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    return_value={"items": [], "equipped": [], "capacities": {"2": 24}},
+                ),
+            ):
                 bot_supply.sync_supply_configs("dev/test", plan)
             config = (bot_dir / "config.conf").read_text()
             supply = (bot_dir / "supply.conf").read_text()
@@ -1541,8 +1642,150 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(1, config.count("hp_item=2000002"))
         self.assertIn("mp_item=2000006", config)
         self.assertIn("ammo_item_id=2061000", config)
-        self.assertIn("red_low=100", supply)
-        self.assertIn("arrow_low=2000", supply)
+        self.assertEqual(
+            supply,
+            "version=2\n"
+            "character_id=7\n"
+            "max_hp=501\n"
+            "max_mp=399\n"
+            "hunt_map=200\n"
+            "safe_map=100\n"
+            "plan_revision=0\n"
+            "weapon_category=0\n"
+            "red_item=2000002\n"
+            "red_target=400\n"
+            "blue_item=2000006\n"
+            "blue_target=400\n",
+        )
+
+    def test_supply_config_v2_keeps_revision_literal_and_only_serializes_real_arrows(self) -> None:
+        base = {
+            "character_id": 7,
+            "max_hp": 501,
+            "max_mp": 399,
+            "roles": {
+                "hp": {"item_id": 2000002, "target": 400},
+                "mp": {"item_id": 2000006, "target": 400},
+                "ammo": {"item_id": 2060000, "target": 8000},
+            },
+        }
+        revision = "123456789012345678901234567890"
+        bow = bot_supply.supply_config_text(
+            {**base, "weapon_category": 145},
+            hunt_map=200,
+            safe_map=100,
+            plan_revision=revision,
+        )
+        self.assertIn(f"plan_revision={revision}\n", bow)
+        self.assertIn("weapon_category=145\n", bow)
+        self.assertTrue(bow.endswith("arrow_item=2060000\narrow_target=8000\n"))
+        crossbow = bot_supply.supply_config_text(
+            {**base, "weapon_category": 146}, hunt_map=200, safe_map=100, plan_revision=revision
+        )
+        self.assertTrue(crossbow.endswith("arrow_item=2060000\narrow_target=8000\n"))
+        for category in (147, 149, 0):
+            with self.subTest(category=category):
+                rendered = bot_supply.supply_config_text(
+                    {**base, "weapon_category": category},
+                    hunt_map=200,
+                    safe_map=100,
+                    plan_revision=revision,
+                )
+                self.assertNotIn("arrow_item=", rendered)
+                self.assertNotIn("arrow_target=", rendered)
+
+    def test_sync_supply_configs_rejects_changed_character_or_weapon_identity(self) -> None:
+        plan = {
+            "character_id": 7,
+            "max_hp": 501,
+            "max_mp": 399,
+            "weapon_category": 145,
+            "roles": {
+                "hp": {"item_id": 2000002, "target": 400},
+                "mp": {"item_id": 2000006, "target": 400},
+                "ammo": {"item_id": 2060000, "target": 8000},
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("hunt_map=200\nsafe_map=100\nplan_revision=9\n")
+            (bot_dir / "config.conf").write_text("hp_item=old\n")
+            (bot_dir / "supply.conf").write_text("old supply\n")
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(
+                    bot_supply,
+                    "read_character",
+                    return_value={"id": 8, "max_hp": 501, "max_mp": 399},
+                ),
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    return_value={
+                        "items": [],
+                        "equipped": [
+                            {
+                                "slot": -11,
+                                "item_id": 1452000,
+                                "equipment": {"ordinary": True},
+                            }
+                        ],
+                        "capacities": {"2": 24},
+                    },
+                ),
+            ):
+                with self.assertRaisesRegex(SystemExit, "身份已变化"):
+                    bot_supply.sync_supply_configs("dev/test", plan)
+            self.assertEqual("hp_item=old\n", (bot_dir / "config.conf").read_text())
+            self.assertEqual("old supply\n", (bot_dir / "supply.conf").read_text())
+
+    def test_standalone_restock_without_map_bindings_updates_active_items_only(self) -> None:
+        plan = {
+            "character_id": 7,
+            "max_hp": 501,
+            "max_mp": 399,
+            "weapon_category": 0,
+            "shop_map": 1,
+            "shop": "shop",
+            "map_id": 1,
+            "gaps": {"2000002": 0, "2000006": 0},
+            "return_scroll": {"gap": 0, "shop_available": False},
+            "unfulfilled_ammo": None,
+            "roles": {
+                "hp": {"item_id": 2000002, "target": 400},
+                "mp": {"item_id": 2000006, "target": 400},
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            bot_dir = Path(directory)
+            (bot_dir / "config.conf").write_text("hp_item=old\nmp_item=old\n")
+            (bot_dir / "supply.conf").write_text("old supply\n")
+            with (
+                patch.object(bot_supply, "bot_directory", return_value=bot_dir),
+                patch.object(bot_supply, "supply_plan", return_value=plan),
+                patch.object(bot_supply, "junk_list", return_value=[]),
+                patch.object(bot_supply, "sell_ready_equipment", return_value={"ready": []}),
+                patch.object(
+                    bot_supply,
+                    "read_character",
+                    return_value={"id": 7, "max_hp": 501, "max_mp": 399},
+                ),
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    return_value={"items": [], "equipped": [], "capacities": {"2": 24}},
+                ),
+            ):
+                report = bot_supply.restock("dev/test")
+                self.assertEqual("complete", report["status"])
+                self.assertEqual("hp_item=2000002\nmp_item=2000006\n", (bot_dir / "config.conf").read_text())
+                self.assertEqual("old supply\n", (bot_dir / "supply.conf").read_text())
+                (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=invalid\n")
+                with self.assertRaisesRegex(SystemExit, "safe_map 非法或不唯一；补给未配置"):
+                    bot_supply.publish_supply_plan("dev/test", plan)
+                self.assertEqual("old supply\n", (bot_dir / "supply.conf").read_text())
 
     def test_travel_diagnostic_preserves_response_and_does_not_buy(self) -> None:
         import subprocess
@@ -1592,6 +1835,50 @@ class BotSupplyContract(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     bot_supply.supervise("dev/test", True)
             cycle.assert_called_once_with("dev/test", "active", True, 3600)
+
+    def test_supervisor_observes_v2_scoped_handoff_without_redispatch(self) -> None:
+        handoff_id = "c" * 32 + "-9"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "state.json").write_text(json.dumps({"session_id": "active"}))
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {"version": 2, "session_id": "active", "handoff_id": handoff_id},
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {
+                        "version": 2,
+                        "session_id": "active",
+                        "handoff_id": handoff_id,
+                        "automatic": True,
+                        "reason": "low",
+                        "result": "arrived",
+                        "handoff_mode": "scoped",
+                    },
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            (bot_dir / f"supply-cycle-{handoff_id}.json").write_text(
+                json.dumps({"status": "resume_requested", "handoff_id": handoff_id})
+            )
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "supply_cycle") as cycle,
+                patch.object(bot_supply.time, "sleep", side_effect=KeyboardInterrupt),
+                patch("builtins.print") as printed,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    bot_supply.supervise("dev/test", True)
+            cycle.assert_not_called()
+            self.assertEqual(2, printed.call_count)
+            arrived = json.loads(printed.call_args_list[0].args[0])
+            final = json.loads(printed.call_args_list[1].args[0])
+            self.assertEqual("scoped_arrived", arrived["status"])
+            self.assertEqual("resume_requested", final["status"])
 
     def test_planned_route_accepts_world_map_route_without_manual_legs(self) -> None:
         route = {"from": 1, "goal": 3, "legs": [{"map": 1, "portal": "a"}, {"map": 2, "portal": "b"}]}
@@ -1987,7 +2274,12 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "cli_json", return_value=status),
                 patch.object(bot_supply, "read_character", side_effect=lambda _workbench: {"map_id": current["map"]}),
-                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(
+                    bot_supply,
+                    "supply_plan",
+                    side_effect=[{"shop_map": 1}, {"safe_to_resume": True, "gaps": {}}],
+                ) as planned,
+                patch.object(bot_supply, "publish_supply_plan") as published,
                 patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}),
                 patch.object(bot_supply, "planned_route", side_effect=route),
                 patch.object(bot_supply, "travel", side_effect=travel) as traveled,
@@ -2036,6 +2328,11 @@ class BotSupplyContract(unittest.TestCase):
             opened.assert_called_once_with("dev/test", 1011000, 100000101)
             closed.assert_called_once_with("dev/test")
             purchased.assert_called_once_with("dev/test", "session1", 1011000, [1302007, 1322007], 2000, 3000, True)
+            self.assertEqual(2, planned.call_count)
+            self.assertEqual(planned.call_args_list[0].args, planned.call_args_list[1].args)
+            self.assertEqual("dev/test", planned.call_args_list[0].args[0])
+            self.assertIn(100000101, planned.call_args_list[0].args[1])
+            published.assert_called_once_with("dev/test", {"safe_to_resume": True, "gaps": {}})
             traveled.assert_called_once()
             self.assertEqual(["plan", "start", "send"], [c.args[0][2] for c in call.call_args_list])
 
@@ -2141,8 +2438,10 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "cli_json", side_effect=responses) as cli,
                 patch.object(bot_supply, "read_shop", return_value={"open": True, "npc_id": 1011100}),
+                patch.object(bot_supply, "_shop_interaction", return_value=nullcontext()) as interaction,
             ):
                 bot_supply.open_shop("dev/test", 1011100, 100000102)
+            interaction.assert_called_once_with("dev/test")
             self.assertEqual("map_id=100000102\nnpc_id=1011100\n", (bot_dir / "shop_target.conf").read_text())
         self.assertEqual(
             [
@@ -2397,6 +2696,30 @@ class BotSupplyContract(unittest.TestCase):
             code = bot_supply.main(["status", "live/hero"])
         self.assertEqual(0, code)
         self.assertIn("level", "".join(str(call.args[0]) for call in printed.call_args_list))
+
+    def test_render_plan_uses_configured_safe_map_as_route_origin(self) -> None:
+        with (
+            patch.object(bot_supply, "supply_plan", return_value={"plan": True}) as planned,
+            patch.object(bot_supply, "supply_config_text", return_value="version=2\n") as rendered,
+            patch("builtins.print"),
+        ):
+            code = bot_supply.main(
+                [
+                    "render-plan",
+                    "dev/test",
+                    "--hunt-map",
+                    "200",
+                    "--safe-map",
+                    "100",
+                    "--plan-revision",
+                    "12345678901234567890",
+                ]
+            )
+        self.assertEqual(0, code)
+        planned.assert_called_once_with("dev/test", planning_map=100)
+        rendered.assert_called_once_with(
+            {"plan": True}, hunt_map=200, safe_map=100, plan_revision="12345678901234567890"
+        )
 
     def test_cleanup_preview_respects_actual_equipment_and_protection(self) -> None:
         weak = equipment_item(1, 1452000, "1" * 32, "weak", attack=10)
@@ -2937,6 +3260,488 @@ class BotSupplyContract(unittest.TestCase):
                     )
         bought.assert_called_once()
 
+    def test_scoped_cycle_uses_exact_handoff_and_resumes_existing_controller(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-91"
+        settings = {
+            "cleanup": None,
+            "towns": [1, 100000101],
+            "safe_map": 1,
+            "max_cost": 5000,
+            "max_count": 100,
+            "equipment_enabled": True,
+            "equipment_max_cost": 2000,
+            "equipment_mesos_reserve": 3000,
+            "equipment_shops": [{"map_id": 1, "npc_id": 1011000, "items": [1302007]}],
+        }
+        events = [
+            {
+                "type": "supply/low",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-1",
+                    "handoff_id": handoff_id,
+                    "reason": "low",
+                    "items": [{"item_id": 2000000, "threshold": 5}],
+                },
+            },
+            {
+                "type": "supply/retreat",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-1",
+                    "result": "arrived",
+                    "map_id": 1,
+                    "goal": 1,
+                    "handoff_mode": "scoped",
+                    "handoff_id": handoff_id,
+                    "character_id": 7,
+                    "scene_generation": 17,
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+
+            def restock(*_args, **_kwargs):
+                self.assertIsNotNone(bot_supply._SCOPED_SUPPLY_WINDOW.get())
+                return {"after": {"safe_to_resume": True}}
+
+            def route(_workbench, start, goal):
+                return {"from": start, "goal": goal, "legs": [{"map": start, "portal": f"to-{goal}"}]}
+
+            fingerprint = "c" * 32
+            reference = f"eq1|instance-1|run-1|7|17|1|3|{fingerprint}|ab"
+            instance = {"slot": 3, "object_ref": reference, "fingerprint": fingerprint}
+            fence = {
+                "status": "confirmed",
+                "purchased_instance": instance,
+                "scene_generation": 17,
+                "destination_slot": -11,
+                "item_id": 1302007,
+            }
+            receipt = bot_dir / "equipment-purchases/done" / f"{handoff_id}.json"
+            marker_path = bot_dir / "workflow-input.conf"
+
+            def purchase(*_args, **_kwargs):
+                self.assertIsNotNone(bot_supply._SCOPED_SUPPLY_WINDOW.get())
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(json.dumps(fence), encoding="utf-8")
+                return {"purchase": fence}
+
+            def inventory(_workbench):
+                closed.assert_called_once()
+                self.assertIn(f"2 supply {WORKFLOW_TOKEN}", marker_path.read_text())
+                self.assertIn(reference, marker_path.read_text())
+                return {
+                    "items": [],
+                    "equipped": [
+                        {
+                            "slot": -11,
+                            "item_id": 1302007,
+                            "equipment": {
+                                "instance_fingerprint": fingerprint,
+                                "object_ref": reference.replace("|1|3|", "|-1|-11|"),
+                            },
+                        }
+                    ],
+                }
+
+            post_equipment_plan = {"safe_to_resume": True, "gaps": {}}
+
+            def publish(_workbench, updated):
+                self.assertEqual(post_equipment_plan, updated)
+                self.assertIn(f"2 supply {WORKFLOW_TOKEN}", marker_path.read_text())
+                self.assertIn(reference, marker_path.read_text())
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply, "supply_config", return_value=settings),
+                patch.object(bot_supply, "cli_json", return_value=workflow_status()) as cli,
+                patch.object(bot_supply, "read_character", side_effect=[{"map_id": 1}, {"map_id": 1}, {"map_id": 1}]),
+                patch.object(bot_supply, "supply_plan", side_effect=[{"shop_map": 1}, post_equipment_plan]) as planned,
+                patch.object(bot_supply, "publish_supply_plan", side_effect=publish) as published,
+                patch.object(bot_supply, "planned_route", side_effect=route),
+                patch.object(bot_supply, "restock", side_effect=restock),
+                patch.object(bot_supply, "route_payload", return_value=route("container", 1, 2)),
+                patch.object(
+                    bot_supply,
+                    "send_local_bot_command",
+                    return_value=bot_supply.LocalBotCommand("resume", 1, bot_dir / "queue/slot1.cmd"),
+                ) as sent,
+                patch.object(bot_supply, "_local_bot_resumed", return_value=True) as resumed,
+                patch.object(bot_supply, "travel") as travel,
+                patch.object(bot_supply, "open_shop") as opened,
+                patch.object(bot_supply, "close_shop") as closed,
+                patch.object(bot_supply, "purchase_equipment_at_open_shop", side_effect=purchase) as purchased,
+                patch.object(bot_supply, "read_inventory", side_effect=inventory),
+            ):
+                report = bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, True, 0)
+            self.assertEqual("resume_requested", report["status"])
+            self.assertEqual(handoff_id, report["handoff_id"])
+            self.assertEqual(WORKFLOW_CONTROLLER, report["resume_session_id"])
+            self.assertTrue(report["equipment_equip"]["confirmed"])
+            self.assertEqual("resident_equipped", json.loads(receipt.read_text())["status"])
+            sent.assert_called_once_with(
+                "container", "hunt", ttl_seconds=2, session_id=WORKFLOW_CONTROLLER, character_id="7"
+            )
+            resumed.assert_called_once_with("container", WORKFLOW_CONTROLLER, expected_mode="hunt")
+            travel.assert_not_called()
+            opened.assert_called_once_with("container", 1011000, 1)
+            purchased.assert_called_once_with("container", handoff_id, 1011000, [1302007], 2000, 3000, True)
+            self.assertEqual(
+                [("container", {1, 100000101}), ("container", {1, 100000101})],
+                [entry.args for entry in planned.call_args_list],
+            )
+            published.assert_called_once_with("container", post_equipment_plan)
+            self.assertFalse(any(call.args[1:3] == ("script", "start") for call in cli.call_args_list))
+            self.assertTrue((bot_dir / f"supply-cycle-{handoff_id}.json").is_file())
+            self.assertFalse((bot_dir / f"supply-cycle-{WORKFLOW_CONTROLLER}.json").exists())
+            marker = (bot_dir / "workflow-input.conf").read_text()
+            self.assertIn(f"1 supply {WORKFLOW_TOKEN} instance-1 {WORKFLOW_CONTROLLER} 7 17 0", marker)
+
+    def test_scoped_exact_equip_replans_and_stays_parked_when_new_plan_is_unsafe(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-94"
+        settings = {
+            "cleanup": None,
+            "towns": [1],
+            "safe_map": 1,
+            "max_cost": 5000,
+            "max_count": 100,
+            "equipment_enabled": True,
+            "equipment_max_cost": 2000,
+            "equipment_mesos_reserve": 3000,
+            "equipment_shops": [{"map_id": 1, "npc_id": 1011000, "items": [1302007]}],
+        }
+        events = [
+            {
+                "type": "supply/low",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-unsafe",
+                    "handoff_id": handoff_id,
+                    "reason": "low",
+                    "items": [{"item_id": 2000000, "threshold": 5}],
+                },
+            },
+            {
+                "type": "supply/retreat",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-unsafe",
+                    "result": "arrived",
+                    "map_id": 1,
+                    "goal": 1,
+                    "handoff_mode": "scoped",
+                    "handoff_id": handoff_id,
+                    "character_id": 7,
+                    "scene_generation": 17,
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            fingerprint = "e" * 32
+            reference = f"eq1|instance-1|run-1|7|17|1|3|{fingerprint}|ab"
+            instance = {"slot": 3, "object_ref": reference, "fingerprint": fingerprint}
+            fence = {
+                "status": "confirmed",
+                "purchased_instance": instance,
+                "scene_generation": 17,
+                "destination_slot": -11,
+                "item_id": 1302007,
+            }
+            equipment_receipt = bot_dir / "equipment-purchases/done" / f"{handoff_id}.json"
+            order: list[str] = []
+
+            class Window:
+                def project(self, _status, *, equipment_ref=None, **_kwargs):
+                    order.append("authorize" if equipment_ref is not None else "withdraw")
+
+                def ready(self, _status):
+                    return True
+
+            def purchase(*_args, **_kwargs):
+                equipment_receipt.parent.mkdir(parents=True)
+                equipment_receipt.write_text(json.dumps(fence))
+                return {"purchase": fence}
+
+            post_equipment_plan = {"safe_to_resume": False, "gaps": {"2000002": 400}}
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply, "supply_config", return_value=settings),
+                patch.object(bot_supply, "_scoped_supply_window", return_value=Window()),
+                patch.object(bot_supply, "cli_json", return_value=workflow_status()),
+                patch.object(bot_supply, "read_character", side_effect=[{"map_id": 1}, {"map_id": 1}]),
+                patch.object(bot_supply, "supply_plan", side_effect=[{"shop_map": 1}, post_equipment_plan]),
+                patch.object(
+                    bot_supply, "publish_supply_plan", side_effect=lambda *_args: order.append("publish")
+                ) as publish,
+                patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}),
+                patch.object(
+                    bot_supply,
+                    "planned_route",
+                    return_value={"from": 1, "goal": 2, "legs": [{"map": 1, "portal": "hunt"}]},
+                ),
+                patch.object(bot_supply, "open_shop"),
+                patch.object(bot_supply, "close_shop"),
+                patch.object(bot_supply, "purchase_equipment_at_open_shop", side_effect=purchase),
+                patch.object(
+                    bot_supply,
+                    "read_inventory",
+                    return_value={
+                        "items": [],
+                        "equipped": [
+                            {
+                                "slot": -11,
+                                "item_id": 1302007,
+                                "equipment": {
+                                    "instance_fingerprint": fingerprint,
+                                    "object_ref": reference.replace("|1|3|", "|-1|-11|"),
+                                },
+                            }
+                        ],
+                    },
+                ),
+                patch.object(bot_supply, "send_local_bot_command") as resumed,
+            ):
+                report = bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, True, 0)
+            self.assertEqual("partial_stopped", report["status"])
+            self.assertEqual({"2000002": 400}, report["deficits"])
+            self.assertEqual(["authorize", "publish", "withdraw"], order)
+            publish.assert_called_once_with("container", post_equipment_plan)
+            resumed.assert_not_called()
+            self.assertEqual("resident_equipped", json.loads(equipment_receipt.read_text())["status"])
+            cycle_receipt = json.loads((bot_dir / f"supply-cycle-{handoff_id}.json").read_text())
+            self.assertEqual("partial_stopped", cycle_receipt["status"])
+
+    def test_scoped_automatic_idle_uses_hunt_handshake_without_hunt_route(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-93"
+        events = [
+            {
+                "type": "supply/low",
+                "data": {
+                    "version": 2,
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "handoff_id": handoff_id,
+                    "reason": "low",
+                    "items": [{"item_id": 2000000, "threshold": 5}],
+                },
+            },
+            {
+                "type": "supply/retreat",
+                "data": {
+                    "version": 2,
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "result": "arrived",
+                    "automatic": True,
+                    "resume_kind": "idle",
+                    "map_id": 1,
+                    "goal": 1,
+                    "handoff_mode": "scoped",
+                    "handoff_id": handoff_id,
+                    "character_id": 7,
+                    "scene_generation": 17,
+                },
+            },
+        ]
+        settings = {
+            "cleanup": None,
+            "towns": [1],
+            "safe_map": 1,
+            "max_cost": 5000,
+            "max_count": 100,
+            "equipment_enabled": False,
+            "equipment_max_cost": 0,
+            "equipment_mesos_reserve": 0,
+            "equipment_shops": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply, "supply_config", return_value=settings),
+                patch.object(bot_supply, "cli_json", return_value=workflow_status()),
+                patch.object(bot_supply, "read_character", side_effect=[{"map_id": 1}, {"map_id": 1}]),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(bot_supply, "restock", return_value={"after": {"safe_to_resume": True}}),
+                patch.object(bot_supply, "planned_route") as planned,
+                patch.object(bot_supply, "route_payload") as route_payload,
+                patch.object(
+                    bot_supply,
+                    "send_local_bot_command",
+                    return_value=bot_supply.LocalBotCommand("resume", 1, bot_dir / "queue/slot1.cmd"),
+                ) as sent,
+                patch.object(bot_supply, "_local_bot_resumed", return_value=True) as resumed,
+            ):
+                report = bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, True, 0)
+            self.assertEqual("idle", report["resume_kind"])
+            planned.assert_not_called()
+            route_payload.assert_not_called()
+            sent.assert_called_once_with(
+                "container", "hunt", ttl_seconds=2, session_id=WORKFLOW_CONTROLLER, character_id="7"
+            )
+            resumed.assert_called_once_with("container", WORKFLOW_CONTROLLER, expected_mode="idle")
+
+    def test_scoped_cycle_ignores_arrival_for_a_different_handoff(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-92"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "supply/low",
+                        "data": {
+                            "session_id": WORKFLOW_CONTROLLER,
+                            "request_id": "low-2",
+                            "handoff_id": handoff_id,
+                            "reason": "low",
+                            "items": [{"item_id": 2000000, "threshold": 5}],
+                        },
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "supply/retreat",
+                        "data": {
+                            "session_id": WORKFLOW_CONTROLLER,
+                            "request_id": "low-2",
+                            "result": "arrived",
+                            "map_id": 1,
+                            "goal": 1,
+                            "handoff_mode": "scoped",
+                            "handoff_id": WORKFLOW_CONTROLLER + "-other",
+                            "character_id": 7,
+                            "scene_generation": 17,
+                        },
+                    }
+                )
+                + "\n"
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(
+                    bot_supply,
+                    "supply_config",
+                    return_value={
+                        "cleanup": None,
+                        "towns": [1],
+                        "safe_map": 1,
+                        "max_cost": 1,
+                        "max_count": 1,
+                        "equipment_enabled": False,
+                        "equipment_max_cost": 0,
+                        "equipment_mesos_reserve": 0,
+                        "equipment_shops": [],
+                    },
+                ),
+                patch.object(bot_supply, "cli_json") as cli,
+            ):
+                with self.assertRaisesRegex(SystemExit, "补给交接或撤退到达"):
+                    bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, False, 0)
+            cli.assert_not_called()
+
+    def test_scoped_shop_interaction_projects_current_scene_before_request(self) -> None:
+        from beidou_pilot.workflow_window import INTERACTION_ENV, WorkflowWindow
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = WorkflowWindow.from_status(root, "supply", WORKFLOW_TOKEN, workflow_status())
+            assert window is not None
+            calls = []
+
+            def request(_workbench, *arguments):
+                calls.append(arguments)
+                if arguments[:2] in (("shop", "buy"), ("shop", "sell")):
+                    self.assertEqual(WORKFLOW_TOKEN, os.environ.get(INTERACTION_ENV))
+                    return {"completed": True}
+                return workflow_status()
+
+            def close(_workbench, *arguments):
+                self.assertEqual(("shop", "close"), arguments)
+                self.assertEqual(WORKFLOW_TOKEN, os.environ.get(INTERACTION_ENV))
+                return subprocess.CompletedProcess([], 0, '{"data":{"closed":true}}', "")
+
+            with (
+                patch.dict(os.environ, {"BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN}, clear=True),
+                patch.object(bot_supply, "cli_json", side_effect=request),
+                patch.object(bot_supply, "workbench", side_effect=close),
+                bot_supply._use_scoped_supply_window(window),
+            ):
+                self.assertEqual({"completed": True}, bot_supply.buy("container", 2000000, 1))
+                self.assertEqual({"completed": True}, bot_supply.sell("container", 4000999, 1))
+                bot_supply.close_shop("container")
+            self.assertEqual(
+                [
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("shop", "buy", "2000000", "--count", "1"),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("shop", "sell", "4000999", "--count", "1"),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                ],
+                calls,
+            )
+            self.assertTrue(window.path.exists())
+            self.assertNotIn(INTERACTION_ENV, os.environ)
+
     def test_timed_out_pending_hunt_stays_expired_and_retains_unknown_lease(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3058,8 +3863,12 @@ class BotSupplyContract(unittest.TestCase):
         source = Path(bot_supply.__file__).read_text(encoding="utf-8")
         start = source.index('cli_json(workbench_name, "script", "start")')
         hunt = source.index("resume_command = send_local_bot_command(", start)
-        confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
-        self.assertIn("session_id=started_session", source[hunt:confirm])
+        confirm = source.index("_local_bot_resumed(workbench_name, resume_session, expected_mode=", hunt)
+        self.assertIn("CLIENT_ROOT is not None and workflow_window is None", source[:start])
+        self.assertIn(
+            "resume_session = session_id if workflow_window is not None else started_session", source[start:hunt]
+        )
+        self.assertIn("session_id=resume_session", source[hunt:confirm])
         self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])
         cancel = source.index("_cancel_local_session(workbench_name, started_session, started_survival)", confirm)
         self.assertLess(start, hunt)

@@ -4,13 +4,15 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from beidou_pilot.supply_supervisor import SupplySupervisor, SupplySupervisorError, parse_request
+from beidou_pilot.control_lease import TOKEN_ENV
+from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError, parse_request
 
 
 def response(data: dict[str, object]) -> dict[str, object]:
@@ -34,6 +36,10 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn("tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py", dockerfile)
         self.assertIn("!tools/", dockerignore)
         self.assertIn("!tools/bot_supply.py", dockerignore)
+        for name in ("shop_index.py", "shop_selection.py"):
+            self.assertIn(f"!tools/{name}", dockerignore)
+            self.assertIn(f"tools/{name}", dockerfile)
+        self.assertNotIn("!private/", dockerignore)
         self.assertIn("BEIDOU_SUPPLY_ROOT=/work/bot/supply", dockerfile)
         self.assertIn('BEIDOU_SUPPLY_ROOT="$BEIDOU_SUPPLY_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
@@ -43,8 +49,12 @@ class SupplySupervisorContract(unittest.TestCase):
         repo = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as temporary:
             client_root = Path(temporary)
-            with patch.dict(os.environ, {"BOT_SUPPLY_CLIENT_ROOT": str(client_root)}):
-                module = runpy.run_path(str(repo / "tools/bot_supply.py"))
+            script_dir = repo / "tools"
+            with (
+                patch.dict(os.environ, {"BOT_SUPPLY_CLIENT_ROOT": str(client_root)}),
+                patch.object(sys, "path", [str(script_dir), *sys.path]),
+            ):
+                module = runpy.run_path(str(script_dir / "bot_supply.py"))
             with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="{}", stderr="")) as run:
                 module["workbench"]("container", "inspect", "character")
             self.assertEqual(module["bot_directory"]("container"), client_root / "bot")
@@ -130,6 +140,166 @@ class SupplySupervisorContract(unittest.TestCase):
         )
         self.addCleanup(supervisor.lock_file.close)
         return supervisor
+
+    def test_scoped_supply_reuses_controller_and_freezes_only_unknown_handoff(self) -> None:
+        controller, survival = "c" * 32, "d" * 32
+        marker = self.root / "bot/workflow-input.conf"
+        snapshot = self.root / "bot/state.json"
+        handoff = controller + "-42"
+        seen: list[str] = []
+        fail = False
+
+        def status(args, timeout):
+            scoped = marker.exists()
+            token = os.environ[TOKEN_ENV] if scoped else None
+            lead = {"id": controller, "status": "running", "control_released": True}
+            return response(
+                {
+                    "instance_id": "native-1",
+                    "run_id": "run-1",
+                    "script": lead,
+                    "held_keys": [],
+                    "scripts": [lead, {"id": survival, "status": "running", "control_released": True}],
+                    "observers": [
+                        {
+                            "id": "resident-primary-goal",
+                            "status": "running",
+                            "return_value": {
+                                "kind": "supply",
+                                "controller_session_id": controller,
+                                "executor_session_id": controller,
+                                "scene_generation": 17,
+                                "character_id": 7,
+                                "status": "ready",
+                                "request_id": token,
+                                "workflow_members": {"controller": controller, "survival": survival},
+                            },
+                        }
+                    ],
+                }
+            )
+
+        def cycle(session_id):
+            self.assertEqual(session_id, controller)
+            self.assertTrue(marker.exists())
+            self.assertEqual(os.environ["BEIDOU_SCOPED_SUPPLY"], "1")
+            seen.append(os.environ["BEIDOU_SCOPED_SUPPLY_HANDOFF_ID"])
+            if fail:
+                raise SupplySupervisorError("未确认交易", uncertain=True)
+            return {"status": "resume_requested"}
+
+        def arrived(current):
+            snapshot.write_text(
+                json.dumps(
+                    {
+                        "session_id": controller,
+                        "mode": "supply_hold",
+                        "scene_generation": 17,
+                        "map_id": 100000000,
+                        "supply_retreat": {"status": "arrived", "handoff_id": current},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return {
+                "handoff_mode": "scoped",
+                "handoff_id": current,
+                "character_id": 7,
+                "scene_generation": 17,
+                "goal": 100000000,
+            }
+
+        supervisor = SupplySupervisor(self.root, runner=status, consume_slots=False, sleep=lambda _: None)
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            request = SupplyRequest("first", "Owner", 1, "run-1", "native-1", 7)
+            arrival = arrived(handoff)
+            with supervisor._workflow_control(request, controller, arrival):
+                cycle(controller)
+            self.assertFalse(marker.exists())
+            self.assertFalse(supervisor.control_lease_path.exists())
+            fail = True
+            successor = SupplyRequest("second", "Owner", 2, "run-1", "native-1", 7)
+            newer = arrived(controller + "-43")
+            with self.assertRaisesRegex(SupplySupervisorError, "到达交接发生变化"):
+                with supervisor._workflow_control(successor, controller, arrival):
+                    self.fail("old arrival cannot be reused by the same controller")
+            with self.assertRaisesRegex(SupplySupervisorError, "未确认交易"):
+                with supervisor._workflow_control(successor, controller, newer):
+                    cycle(controller)
+            self.assertTrue(marker.exists())
+            self.assertTrue(supervisor.control_lease_path.exists())
+            with self.assertRaisesRegex(SupplySupervisorError, "已有控制租约"):
+                with supervisor._workflow_control(successor, controller, newer):
+                    self.fail("unconfirmed transaction must be retained")
+        self.assertEqual([controller + "-42", controller + "-43"], seen)
+
+    def test_resident_arrival_is_dispatched_once_without_a_manual_slot(self) -> None:
+        controller, handoff = "c" * 32, "c" * 32 + "-71"
+        retreat = {"status": "arrived", "trigger": "low", "handoff_id": handoff, "resume_kind": "hunt"}
+        state = {
+            "supply_retreat": retreat,
+            "session_id": controller,
+            "mode": "supply_hold",
+            "map_id": 1,
+            "scene_generation": 17,
+        }
+        (self.root / "bot/state.json").write_text(json.dumps(state), encoding="utf-8")
+        arrival = {
+            "version": 2,
+            "automatic": True,
+            "result": "arrived",
+            "handoff_mode": "scoped",
+            "session_id": controller,
+            "handoff_id": handoff,
+            "reason": "low",
+            "resume_kind": "hunt",
+            "goal": 1,
+            "character_id": 7,
+            "scene_generation": 17,
+        }
+        events_path = self.root / "bot/events.jsonl"
+        created = int(time.time() * 1000)
+
+        def event(kind, data):
+            events_path.write_text(json.dumps({"type": kind, "ts_ms": created, "data": data}) + "\n", encoding="utf-8")
+
+        def status(args, _timeout):
+            self.assertEqual(["script", "status", "--session", controller], args)
+            return response(
+                {
+                    "instance_id": "native-1",
+                    "run_id": "run-1",
+                    "held_keys": [],
+                    "script": {"status": "running", "id": controller, "control_released": True},
+                }
+            )
+
+        supervisor = SupplySupervisor(self.root, runner=status, consume_slots=False)
+
+        def processed(slot, processing, request, *, arrived_session, expected_handoff):
+            self.assertIsNone(slot)
+            self.assertIsNone(processing)
+            self.assertEqual(controller, arrived_session)
+            self.assertEqual(handoff, expected_handoff)
+            self.assertEqual("auto-" + handoff, request.request_id)
+            supervisor._write_fence(request, "unknown", "interrupted", "no replay")
+
+        with (
+            patch.dict(os.environ, {"RUN_ID": "run-1"}),
+            patch.object(supervisor, "_process", side_effect=processed) as run,
+        ):
+            event("supply/low", arrival)
+            self.assertFalse(supervisor.poll_once(), "low observation alone cannot start a transaction")
+            event("supply/retreat", {**arrival, "handoff_id": controller + "-70"})
+            self.assertFalse(supervisor.poll_once(), "old arrival cannot use the current controller")
+            event("supply/retreat", arrival)
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse(supervisor.poll_once(), "the same parked goal must not dispatch twice")
+            restarted = SupplySupervisor(self.root, runner=status, consume_slots=False)
+            with patch.object(restarted, "_process") as replay:
+                self.assertFalse(restarted.poll_once(), "the durable unknown receipt survives restart")
+                replay.assert_not_called()
+            run.assert_called_once()
 
     def write_events(self, request_id: str, *, result: str = "retreat") -> None:
         events = [

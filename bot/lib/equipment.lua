@@ -589,11 +589,10 @@ local function safe_platforms(graph, static_spawns, world)
     return safe
 end
 
-local function safe_proof(runtime, ctx, world)
-    local character = world.character
+local function equip_map_reason(ctx, world)
     local terrain_scene = ctx.scene and ctx.scene.terrain
     if not terrain_scene or type(terrain_scene.monster_spawns) ~= "table" then
-        return false, "safe_model_unavailable"
+        return "safe_model_unavailable"
     end
     if #terrain_scene.monster_spawns > 0 or #(world.mobs or {}) > 0 then
         local config = ctx.state and ctx.state.bot and ctx.state.bot.config or {}
@@ -609,8 +608,14 @@ local function safe_proof(runtime, ctx, world)
                 if map_id == world.map_id then allowed = true end
             end
         end
-        if not valid or not allowed then return false, "field_map_unverified" end
+        if not valid or not allowed then return "field_map_unverified" end
     end
+end
+
+local function safe_proof(runtime, ctx, world)
+    local character = world.character
+    local map_reason = equip_map_reason(ctx, world)
+    if map_reason then return false, map_reason end
     if character.on_rope == true then
         for _, mob in ipairs(world.mobs or {}) do
             if mob.active ~= false and finite_number(mob.x) and finite_number(mob.y) then
@@ -690,7 +695,7 @@ local function useful_empty_slot_item(item)
     return better
 end
 
-local function select_candidate(snapshot, character)
+local function select_candidate(snapshot, character, expected_ref)
     local protected, selected = {}, nil
     for _, item in ipairs(snapshot.items) do
         if item.fingerprint then
@@ -710,7 +715,7 @@ local function select_candidate(snapshot, character)
                     or weapon_category(overall_equipped.item_id) ~= 105
                 local upgrade = linked_safe and (current and current_state == "now" and strictly_dominates(item, current)
                     or not current and useful_empty_slot_item(item))
-                if upgrade then
+                if upgrade and (not expected_ref or item.object_ref == expected_ref) then
                     if not selected or strictly_dominates(item, selected.item)
                         or (not strictly_dominates(selected.item, item) and item.fingerprint < selected.item.fingerprint) then
                         selected = {item = item, current = current}
@@ -726,6 +731,29 @@ local function select_candidate(snapshot, character)
         end
     end
     return selected, protected
+end
+
+-- Read-only admission preview: do not migrate the persistent state or recover a fence here.
+function M.wants(ctx, world)
+    local runtime = ctx.state.equipment_runtime
+    local store = ctx.state.store
+    if type(store) ~= "table" or runtime and (runtime.pending or runtime.unknown) then return false end
+    local persistent = store.equipment
+    if persistent ~= nil and (type(persistent) ~= "table"
+        or persistent.schema ~= 2 and persistent.schema ~= 3) then return false end
+    if persistent and persistent.fence ~= nil then return false end
+    local character = world.character
+    if world.monsters_known ~= true or not character or not finite_number(character.x) or not finite_number(character.y)
+        or (character.on_ground ~= true and character.on_rope ~= true) or ctx.game.character.attacking == true
+        or equip_map_reason(ctx, world) then return false end
+    local snapshot = M.normalize_inventory(ctx.game.inventory)
+    if not snapshot then return false end
+    local selected = select_candidate(snapshot, world.character)
+    if not selected then return false end
+    local key = table.concat({selected.item.fingerprint,
+        selected.current and selected.current.fingerprint or "empty",
+        selected.item.destination_slot, tostring(world.scene_generation)}, "|")
+    return not runtime or runtime.rejected ~= key
 end
 
 local function confirm_pending(ctx, runtime, snapshot, pending)
@@ -793,7 +821,7 @@ local function recover_persistent_fence(ctx, snapshot)
     return disposition("unknown", "equip_result_unknown")
 end
 
-function M.step(ctx, world)
+function M.step(ctx, world, observe_only, expected_ref)
     ctx.state.equipment_runtime = ctx.state.equipment_runtime or {}
     local runtime = ctx.state.equipment_runtime
     local now = world.now or 0
@@ -827,6 +855,7 @@ function M.step(ctx, world)
     end
     local recovered = recover_persistent_fence(ctx, snapshot)
     if recovered then return recovered end
+    if observe_only then return disposition("idle", "admission_unavailable") end
     if world.monsters_known ~= true then
         if runtime.mover then release_owned_input(ctx, runtime) end
         runtime.stable = nil
@@ -834,7 +863,7 @@ function M.step(ctx, world)
     end
 
     local character = world.character
-    local selected, protected = select_candidate(snapshot, character)
+    local selected, protected = select_candidate(snapshot, character, expected_ref)
     local _, persistence_error = sync_persistent(ctx, snapshot, protected, character)
     if persistence_error then return disposition("fault", persistence_error) end
     if not selected then

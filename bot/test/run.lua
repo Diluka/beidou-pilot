@@ -55,10 +55,12 @@ local expected = {
         step = 2,
     },
     ap_guard = {
-        step = 2,
+        step = 3,
+        wants = 2,
     },
     skill_allocator = {
-        step = 2,
+        step = 3,
+        wants = 2,
     },
     loot = {
         select = 2,
@@ -370,11 +372,14 @@ dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
+dofile("bot/test/test_growth_resident.lua")
+dofile("bot/test/test_growth_admission.lua")
 dofile("bot/test/test_potion_concurrency.lua")
 dofile("bot/test/test_ap_guard.lua")
 dofile("bot/test/test_skill_templates.lua")
 dofile("bot/test/test_skill_allocator.lua")
 dofile("bot/test/test_supply.lua")
+dofile("bot/test/test_supply_pressure.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_follow_handoff.lua")

@@ -2465,6 +2465,151 @@ end)lua");
     StatusIs(runtime, observer, "running");
 }
 
+void WorkflowInputIdleContract() {
+    using namespace std::chrono_literals;
+    const std::string token = "0123456789abcdef0123456789abcdef";
+    const auto permit = [&](const std::string& controller, const std::string& survival, const std::string& fields = {},
+                            std::uint32_t ttl = 500, const std::string& scope = "scene") {
+        return Source("function main(c) assert(c.shared.publish('bot.workflow_input', {token='" + token
+                      + "', controller='" + controller + "', survival='" + survival + "'" + fields + "}, "
+                      + std::to_string(ttl) + ", '" + scope + "')) end");
+    };
+
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        Start(runtime, "idle-worker", Source("function main() end"));
+        std::string error;
+        Check(runtime.StartObserverPackage("resident-primary-goal",
+                                           permit("controller", "survival", ", idle='idle-worker'"), ".", error, false),
+              "trusted workflow observer starts: " + error);
+        Step(native, runtime);
+        Check(runtime.WorkflowInputIdle(token, 1, 1),
+              "an exact committed permit admits while controller and survival remain active");
+        StatusIs(runtime, "controller", "running");
+        StatusIs(runtime, "survival", "running");
+        Check(!runtime.WorkflowInputIdle("0123456789abcdef0123456789abcdee", 1, 1),
+              "the handoff token must match exactly");
+        Check(!runtime.WorkflowInputIdle(token, 2, 1) && !runtime.WorkflowInputIdle(token, 1, 2),
+              "the requested character and scene must match the sampled role");
+        native.state.character.id = 2;
+        Check(!runtime.WorkflowInputIdle(token, 1, 1),
+              "a fresh native character mismatch cannot reuse the sampled permit");
+        native.state.character.id = 1;
+        native.state.sceneGeneration = 2;
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "a fresh native scene mismatch cannot reuse the sampled permit");
+        native.state.sceneGeneration = 1;
+        now += 500ms;
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "the committed scene permit expires at its exact TTL");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        Start(runtime, "resident-primary-goal", permit("controller", "survival", ", idle='resident-primary-goal'"));
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1),
+              "an action worker cannot impersonate the managed primary observer fact owner");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(runtime.StartObserverPackage("resident-secondary-goal", permit("controller", "survival"), ".", error,
+                                           false),
+              "secondary observer starts: " + error);
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "only the exact managed primary observer can grant input");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(
+            runtime.StartObserverPackage("resident-primary-goal", permit("controller", "survival"), ".", error, false),
+            "trusted workflow observer starts: " + error);
+        Step(native, runtime);
+        Start(runtime, "unexpected-worker", Source("function main() end"));
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "an undeclared running worker closes the handoff gate");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(runtime.StartObserverPackage(
+                  "resident-primary-goal",
+                  permit("missing-controller", "missing-survival", ", navigate='controller', idle='survival'"), ".",
+                  error, false),
+              "trusted workflow observer starts: " + error);
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1),
+              "controller and survival fields must each name an exact active session");
+    }
+
+    for (const auto& malformed : std::vector<std::string>{", rogue='worker'", ", idle=7"}) {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(runtime.StartObserverPackage("resident-primary-goal", permit("controller", "survival", malformed), ".",
+                                           error, false),
+              "malformed workflow observer starts: " + error);
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "workflow permit fields are an exact flat string schema");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source("function main() end"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(runtime.StartObserverPackage("resident-primary-goal", permit("controller", "survival", {}, 500, "role"),
+                                           ".", error, false),
+              "role-scoped workflow observer starts: " + error);
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "a role-scoped permit cannot authorize scene input");
+    }
+
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "controller", Source(R"lua(function main(c)
+          if c.tick.index == 1 then c.game.player.move('right')
+          elseif c.tick.index == 2 then c.game.player.move(nil) end
+        end)lua"));
+        Start(runtime, "survival", Source("function main() end"));
+        std::string error;
+        Check(
+            runtime.StartObserverPackage("resident-primary-goal", permit("controller", "survival"), ".", error, false),
+            "trusted workflow observer starts: " + error);
+        Step(native, runtime);
+        Check(!runtime.WorkflowInputIdle(token, 1, 1), "a held native direction blocks handoff");
+        Step(native, runtime);
+        Check(native.directions.empty() && !runtime.WorkflowInputIdle(token, 1, 1),
+              "withdrawing an old held key still waits for native key-up confirmation");
+        Step(native, runtime);
+        Check(runtime.WorkflowInputIdle(token, 1, 1),
+              "handoff opens only after the old key release is confirmed while survival remains active");
+        StatusIs(runtime, "survival", "running");
+    }
+}
+
 void PrimaryCoordinatorEntry(const std::string& packageRoot) {
     std::ifstream input(packageRoot + "/primary_coordinator.lua");
     Check(input.good(), "real coordinator entry is readable");
@@ -3551,6 +3696,8 @@ int main(int argc, char** argv) {
         ObserverSessions();
     else if (scenario == "observer-heat-hints")
         ObserverHeatHints();
+    else if (scenario == "workflow-input-idle")
+        WorkflowInputIdleContract();
     else if (scenario == "primary-coordinator-entry") {
         Check(argc == 3, "Bot package root path required");
         PrimaryCoordinatorEntry(argv[2]);

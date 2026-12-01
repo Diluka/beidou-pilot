@@ -7,7 +7,7 @@ local supply_module = require("lib.supply")
 local world_module = require("lib.world")
 local old_event, old_publish, old_observe = io_module.event, io_module.publish, world_module.observe
 local old_follow_crossmap = follow_crossmap_module.step
-local old_resident, old_supply = resident_module.step, supply_module.check
+local old_resident, old_supply = resident_module.step, supply_module.current
 
 io_module.event = function() return true end
 io_module.publish = function() return true end
@@ -41,7 +41,7 @@ assert(table.concat(phases, ",") == "metrics,entry,world,publish",
 phases = {}
 follow_crossmap_module.step = function() return false end
 resident_module.step = function() return {module = "none", status = "idle", block_dynamic = false} end
-supply_module.check = function() return {status = "not_configured", reason = "not_configured"} end
+supply_module.current = function() return {status = "not_configured", reason = "not_configured"} end
 world_module.observe = function()
     return {
         ready = true,
@@ -84,5 +84,5 @@ assert(table.concat(phases, ",")
 
 io_module.event, io_module.publish, world_module.observe = old_event, old_publish, old_observe
 follow_crossmap_module.step = old_follow_crossmap
-resident_module.step, supply_module.check = old_resident, old_supply
+resident_module.step, supply_module.current = old_resident, old_supply
 print("bot phase profile tests passed")
