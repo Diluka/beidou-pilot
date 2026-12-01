@@ -2754,6 +2754,30 @@ do
         and mover.retries==1 and direction==nil and action==nil,
         "the target rope must remain unique until the planned node is reached")
     graph.ropes[#graph.ropes]=nil
+
+    -- #704 exact d091fc8: a completed top-climb path leaves climb_top_exit on
+    -- the reusable mover. A later early Down attachment must not read that
+    -- ordinary rope_climb signal while moving down to its planned grab node.
+    local top_edge={kind="rope_climb",from=edge.to,to=edge.to-1,x=edge.destination,
+        target_y=275,rope_index=edge.rope_index}
+    local top_leave={kind="rope_leave",from=edge.to-1,to=11,x=edge.destination,
+        destination=499,rope_index=edge.rope_index}
+    mover=move.new(graph);rope_reset({top_edge,top_leave})
+    mover.on_rope,mover.rope_index=true,edge.rope_index
+    world.character={x=492,y=315,on_ground=false,on_rope=true}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit and direction=="up")
+    rope_reset(path)
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit)
+    game.character.physics.x=499
+    world.character={x=499,y=273,on_ground=true,on_rope=false}
+    assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld and direction=="down")
+    game.character.physics.x=492;game.character.physics.velocity={}
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb"
+        and mover.index==1 and not mover.climb_top_exit and direction=="down" and action==nil,
+        "an early Down attachment must not inherit a previous climb's top-exit state")
 end
 -- Direction slots persist independently, and releasing jump must not clear skills.
 do

@@ -791,6 +791,7 @@ local function step(mover, ctx, world)
                     and edge.grab_y>=top and edge.grab_y<=bottom then
                     mover.on_rope,mover.rope_index,mover.rope_node=true,edge.rope_index,nil
                     mover.rope_preattached=true
+                    mover.climb_top_exit=nil
                     mover.phase,mover.phase_time="climb",now
                     mover.progress_time,mover.progress_y=now,character.y
                     mover.rope_last_y,mover.rope_step_streak=character.y,0
