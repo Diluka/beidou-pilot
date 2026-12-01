@@ -218,6 +218,39 @@ class TickCliContract(unittest.TestCase):
         self.assertEqual("bot_behavior_unknown", raised.exception.code)
         self.assertEqual(1, start.call_count)
 
+    def test_mandatory_session_unknown_automatic_admission_blocks_manual_start(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import start_default_bot
+
+        root = r"Z:\opt\beidou-pilot\bot"
+        existing = [
+            {**tick_state(kind), "module_root": root, "modules": [{"name": marker}]}
+            for kind, marker in [
+                ("guard", "lib.survival"),
+                *[(name, f"lib.{name}_resident") for name in ("idle", "navigate", "follow", "hunt")],
+            ]
+        ]
+        for kind, expected, scripts in (("survival", "survival.lua", []), ("controller", "main.lua", existing)):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=self.files.root) as run_dir:
+                self.files.state.update(scripts=scripts)
+                self.files.publish()
+                backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=Path(run_dir)))
+                with (
+                    patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
+                    patch(
+                        "beidou_pilot.cli.launch_script", side_effect=ClientError("bridge_timeout", "unknown")
+                    ) as start,
+                ):
+                    with self.assertRaises(ClientError) as first:
+                        start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
+                    self.assertEqual("bridge_timeout", first.exception.code)
+                    with self.assertRaises(ClientError) as retry:
+                        start_default_bot(backend, self.client, TICK_SOURCE, {})
+                    self.assertEqual("bot_behavior_unknown", retry.exception.code)
+                    self.assertEqual({"behavior": kind}, retry.exception.details)
+                start.assert_called_once()
+                self.assertEqual(expected, start.call_args.args[1].name)
+
     def test_behavior_restarts_only_confirmed_released_worker(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
@@ -289,7 +322,7 @@ class TickCliContract(unittest.TestCase):
                 self.assertEqual("bot_behavior_record_failed", raised.exception.code)
                 self.assertEqual(fail_at - 1, launch.call_count)
                 if fail_at == 2:
-                    self.assertEqual({"idle": None}, json.loads(journal.read_text()))
+                    self.assertEqual({"survival": "guard", "idle": None}, json.loads(journal.read_text()))
 
     def test_behavior_missing_history_does_not_prove_release(self) -> None:
         from types import SimpleNamespace
