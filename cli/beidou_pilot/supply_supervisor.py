@@ -452,7 +452,9 @@ class SupplySupervisor:
                     durable_unlink(self.control_lease_path)
             workflow.__exit__(None, None, None)
 
-    def _process(self, slot: int | None, processing: Path | None, request: SupplyRequest) -> None:
+    def _process(
+        self, slot: int | None, processing: Path | None, request: SupplyRequest, *, arrived_session: str | None = None
+    ) -> None:
         self._validate_request(request)
         fence = self._read_fence(request)
         if fence is not None:
@@ -462,9 +464,22 @@ class SupplySupervisor:
             if slot is not None:
                 self._reply(slot, request, message)
             return
-        self._write_fence(request, "processing", "retreat:wait", "补给请求已受理，等待安全撤退。")
+        self._write_fence(request, "processing", "retreat:wait", "补给请求已受理，核对安全撤退。")
         try:
-            session_id, message = self._await_handoff(request)
+            if arrived_session is None:
+                session_id, message = self._await_handoff(request)
+            else:
+                latest_retreat = next((data for event in reversed(self._events())
+                    if event.get("type") == "supply/retreat" and isinstance(data := event.get("data"), dict)
+                    and data.get("session_id") == arrived_session), None)
+                if (latest_retreat is None or latest_retreat.get("reason") != "low"
+                        or latest_retreat.get("result") != "arrived" or latest_retreat.get("request_id") is not None):
+                    raise SupplySupervisorError("没有可接续的自动低补给撤退；未执行补给。")
+                if not self._released(self._data(["script", "status", "--session", arrived_session]), arrived_session):
+                    raise SupplySupervisorError("撤退脚本尚未确认正常结束并放键，未执行补给。")
+                # The existing cycle preflight independently verifies the low event,
+                # current safe map, supplies, routes and no prior purchase receipt.
+                session_id, message = arrived_session, "已确认自动撤退。"
             if self.character_check is not None:
                 self.character_check()
             if session_id is None:

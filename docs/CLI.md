@@ -394,7 +394,7 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。配好低水位、安全城镇和狩猎绑定后，`python3 tools/bot_supply.py supervise dev/NAME --apply` 持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。省略 `--apply` 不交易；宿主未持续运行该命令时，低水位撤退不会自行购买。
 
-单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。要求当前实例只有一个活动的公共 Bot。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时提交撤退请求；若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
 
 ## 有限批次
 
