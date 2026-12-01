@@ -1150,6 +1150,28 @@ void IndependentSlots() {
     shared.Cancel("writer", "cleanup");
     Check(contested.intents[2].kind == ActionKind::Stop, "owner cancellation did not clear item");
 
+    // Movement protection is per axis and must not block the item slot.
+    SlotBoundary movementNative;
+    TickRuntime movementRuntime(movementNative);
+    Start(movementRuntime, "movement-owner", Source(R"lua(function main(c)
+      if c.tick.index==1 then assert(c.game.player.move('left', 'protected')) end
+    end)lua"));
+    Start(movementRuntime, "movement-contender", Source(R"lua(function main(c)
+      if c.tick.index==1 then
+        local ok, reason=c.game.player.move('right')
+        assert(not ok and reason=='input_slot_protected')
+        assert(c.game.player.move('up'))
+        assert(c.game.player.use_item(2000000))
+        assert(not c.tick.await_slot('move_x'))
+      end
+    end)lua"));
+    Step(movementNative, movementRuntime);
+    StatusIs(movementRuntime, "movement-owner", "running", "");
+    StatusIs(movementRuntime, "movement-contender", "running", "");
+    Check(movementNative.intents[2].itemId == 2000000, "movement protection blocked item");
+    movementRuntime.Cancel("movement-owner", "cleanup");
+    movementRuntime.Cancel("movement-contender", "cleanup");
+
     // A protected draft must block another session in the very same frame.
     SlotBoundary protectedNative;
     TickRuntime protectedRuntime(protectedNative);
@@ -1210,6 +1232,82 @@ void IndependentSlots() {
               && Field(Field(rejected, "item"), "effect").Text() == "unknown",
           "rejected item must not clear attack or attribute stale success to its owner");
     isolated.Cancel("isolated", "cleanup");
+}
+
+void ProtectedMovementLifecycle() {
+    for (const std::string boundary : {"cancel", "expiry", "scene", "native_refusal"}) {
+        SlotBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        const bool otherAxis = boundary != "native_refusal";
+        Start(runtime, "protector", Source(R"lua(function main(c)
+          if c.tick.index==1 or c.tick.index==2 then assert(c.game.player.move('left', 'protected')) end
+        end)lua"));
+        Start(runtime, "waiter", Source(R"lua(function main(c)
+          if not c.tick.await_slot('move_x') then return end
+          assert(c.game.player.move('right'))
+        end)lua"));
+        if (otherAxis)
+            Start(runtime, "other", Source(R"lua(function main(c)
+          assert(c.tick.await_slot('move_y'))
+          assert(c.game.player.move('up'))
+          assert(c.game.player.use_item(2000000))
+        end)lua"));
+        const auto resumes = [&](const char* id) { return Field(runtime.CurrentStatus(id), "resumes").Number(); };
+        const auto x = [&] {
+            return Field(Field(Field(runtime.CurrentStatus("waiter"), "player"), "slots"), "move_x");
+        };
+        Step(native, runtime);
+        Check(Field(x(), "protected").Boolean() && Field(x(), "session_id").Text() == "protector"
+                  && Field(runtime.CurrentStatus("waiter"), "waiting_slot").Text() == "move_x",
+              "waiter is suspended only on the protected X axis");
+        if (otherAxis) {
+            Check(native.directions == std::vector<std::string>({"left", "up"}) && native.intents[2].itemId == 2000000,
+                  "Y and item remain active while X is protected");
+        }
+        now += std::chrono::milliseconds(600);
+        Step(native, runtime);
+        Check(resumes("waiter") == 1, "waiter does not consume more callbacks before release");
+        if (boundary == "expiry") {
+            now += std::chrono::milliseconds(400);
+            Step(native, runtime);
+        } else if (boundary == "scene") {
+            ++native.state.sceneGeneration;
+            Step(native, runtime, true);
+        } else {
+            native.rejectClear = boundary == "native_refusal";
+            runtime.Cancel("protector", "explicit_cancel");
+        }
+        Check(Field(x(), "protection_releasing").Boolean(), "protected X drains at " + boundary);
+        if (boundary != "scene" && otherAxis)
+            Check(native.directions == std::vector<std::string>{"up"}, "only X is released at " + boundary);
+        runtime.Tick(); // Deliberately do not advance the native key-up acknowledgement.
+        Check(resumes("waiter") == 1, "waiter cannot run ahead of native release at " + boundary);
+        if (boundary == "native_refusal") {
+            Check(native.directions == std::vector<std::string>{"left"}, "refused release is still not acknowledged");
+            native.rejectClear = false;
+            runtime.Tick();
+            Check(resumes("waiter") == 1, "accepting a queued key-up still does not acknowledge it");
+        }
+        Step(native, runtime);
+        Check(resumes("waiter") == 2 && Field(x(), "session_id").Text() == "waiter"
+                  && !Field(x(), "protection_releasing").Boolean(),
+              "the waiter takes its slot only after native release at " + boundary);
+    }
+    for (const std::string ending : {"error('failed')", "while true do end", "return 'done'"}) {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "discarded",
+              "-- @tick.overrun skip\n-- @tick.budget_ms 8\nfunction main(c) "
+              "assert(c.game.player.move('left', 'protected')); "
+                  + ending + " end");
+        Start(runtime, "next",
+              Source("function main(c) assert(c.tick.await_slot('move_x')); "
+                     "assert(c.game.player.move('right')) end"));
+        Step(native, runtime);
+        Check(native.directions == std::vector<std::string>{"right"}, "discarded protected move cannot block X");
+        StatusIs(runtime, "next", "running");
+    }
 }
 
 void ProtectedItemLifecycle() {
@@ -3387,6 +3485,8 @@ int main(int argc, char** argv) {
         IndependentSlots();
     else if (scenario == "protected-item-lifecycle")
         ProtectedItemLifecycle();
+    else if (scenario == "protected-movement-lifecycle")
+        ProtectedMovementLifecycle();
     else if (scenario == "actions")
         Actions();
     else if (scenario == "revive")
