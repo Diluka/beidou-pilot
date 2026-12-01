@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -20,7 +23,10 @@ import re
 import subprocess
 import sys
 import time
-from typing import cast
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from beidou_pilot.workflow_window import WorkflowWindow
 
 WORKTREE = Path(__file__).resolve().parents[1]
 CLIENT_ROOT = Path(os.environ["BOT_SUPPLY_CLIENT_ROOT"]).resolve() if "BOT_SUPPLY_CLIENT_ROOT" in os.environ else None
@@ -37,6 +43,9 @@ REPO_ROOT = (
 )
 
 WORKFLOW_CHARACTER_ENV = "BEIDOU_CONTROL_LEASE_CHARACTER_ID"
+SCOPED_SUPPLY_ENV = "BEIDOU_SCOPED_SUPPLY"
+SCOPED_SUPPLY_HANDOFF_ENV = "BEIDOU_SCOPED_SUPPLY_HANDOFF_ID"
+_SCOPED_SUPPLY_WINDOW: ContextVar[WorkflowWindow | None] = ContextVar("scoped_supply_window", default=None)
 
 SUPPLY_STACKS = 4
 LOW_STACKS = 1
@@ -418,6 +427,86 @@ def cli_json(workbench_name: str, *arguments: str) -> dict[str, object]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         raise SystemExit(f"CLI 返回缺少 data（{arguments}）：{result.stdout[:300]}")
     return payload["data"]
+
+
+@contextmanager
+def _use_scoped_supply_window(window: WorkflowWindow | None) -> Iterator[None]:
+    token = _SCOPED_SUPPLY_WINDOW.set(window)
+    try:
+        yield
+    finally:
+        _SCOPED_SUPPLY_WINDOW.reset(token)
+
+
+@contextmanager
+def _shop_interaction(workbench_name: str) -> Iterator[None]:
+    window = _SCOPED_SUPPLY_WINDOW.get()
+    if window is None:
+        yield
+        return
+    from beidou_pilot.errors import ClientError
+
+    try:
+        status = cli_json(workbench_name, "script", "status", "--session", window.controller)
+        window.project(status, seconds=25, expected_scene=status.get("scene_generation"))
+        deadline = time.monotonic() + 5
+        while True:
+            if window.ready(
+                cli_json(workbench_name, "script", "status", "--session", window.controller), interaction=True
+            ):
+                break
+            if time.monotonic() >= deadline:
+                raise CycleError("原版商店交互窗口未确认，保留补给交接", retain_lease=True)
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+        with window.interaction():
+            yield
+    except (ClientError, OSError) as error:
+        raise CycleError(str(error), retain_lease=True) from error
+
+
+def _scoped_supply_window(
+    workbench_name: str, session_id: str, handoff_id: str, arrived: dict[str, object]
+) -> WorkflowWindow:
+    from beidou_pilot.control_lease import TOKEN_ENV
+    from beidou_pilot.errors import ClientError
+    from beidou_pilot.workflow_window import WorkflowWindow
+
+    token = os.environ.get(TOKEN_ENV)
+    character_id = os.environ.get(WORKFLOW_CHARACTER_ENV)
+    if (
+        not token
+        or not character_id
+        or not re.fullmatch(re.escape(session_id) + r"-[0-9]+", handoff_id)
+        or arrived.get("handoff_mode") != "scoped"
+        or arrived.get("handoff_id") != handoff_id
+    ):
+        raise CycleError("补给交接缺少精确私有身份，未移动、未购买", retain_lease=True)
+    try:
+        status = cli_json(workbench_name, "script", "status", "--session", session_id)
+        script = status.get("script")
+        window = WorkflowWindow.from_status(bot_directory(workbench_name), "supply", token, status)
+        if (
+            window is None
+            or window.controller != session_id
+            or str(window.character) != character_id
+            or arrived.get("character_id") != window.character
+            or type(arrived.get("scene_generation")) is not int
+            or not isinstance(script, dict)
+            or script.get("id") != session_id
+            or script.get("status") != "running"
+            or script.get("control_released") is not True
+        ):
+            raise CycleError("当前原生主控与补给私有身份不一致，未移动、未购买", retain_lease=True)
+        window.project(status, expected_scene=arrived.get("scene_generation"))
+        deadline = time.monotonic() + 5
+        while True:
+            if window.ready(cli_json(workbench_name, "script", "status", "--session", session_id)):
+                return window
+            if time.monotonic() >= deadline:
+                raise CycleError("补给驻留窗口未确认 ready，保留交接", retain_lease=True)
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+    except (ClientError, OSError) as error:
+        raise CycleError(str(error), retain_lease=True) from error
 
 
 def read_character(workbench_name: str) -> dict[str, int | str | None]:
@@ -832,15 +921,16 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
     player_x, player_y, npc_x, npc_y = cast(tuple[float, float, float, float], coordinates)
     if (player_x - npc_x) ** 2 + (player_y - npc_y) ** 2 > 100**2:
         raise SystemExit("接近后角色仍超出 NPC 安全交互距离，尚未交易")
-    opened = cli_json(
-        workbench_name,
-        "shop",
-        "open",
-        "--npc-object-id",
-        str(object_id),
-        "--npc-template-id",
-        str(npc_id),
-    )
+    with _shop_interaction(workbench_name):
+        opened = cli_json(
+            workbench_name,
+            "shop",
+            "open",
+            "--npc-object-id",
+            str(object_id),
+            "--npc-template-id",
+            str(npc_id),
+        )
     shop = read_shop(workbench_name)
     if (
         opened.get("opened") is not True
@@ -857,7 +947,8 @@ def read_shop(workbench_name: str) -> dict[str, object]:
 
 
 def buy(workbench_name: str, item_id: int, count: int) -> dict[str, object]:
-    return cli_json(workbench_name, "shop", "buy", str(item_id), "--count", str(count))
+    with _shop_interaction(workbench_name):
+        return cli_json(workbench_name, "shop", "buy", str(item_id), "--count", str(count))
 
 
 def sell(
@@ -893,11 +984,13 @@ def sell(
                 dominator_fingerprint,
             ]
         )
-    return cli_json(workbench_name, *arguments)
+    with _shop_interaction(workbench_name):
+        return cli_json(workbench_name, *arguments)
 
 
 def close_shop(workbench_name: str) -> None:
-    result = workbench(workbench_name, "shop", "close")
+    with _shop_interaction(workbench_name):
+        result = workbench(workbench_name, "shop", "close")
     if result.returncode != 0:
         raise SystemExit(f"关闭商店失败，保持停手并核对现场，交易可能已发生：{result.stdout} {result.stderr}")
     try:
@@ -2187,6 +2280,12 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if watch_seconds < 0:
         raise SystemExit("等待时间须非负")
     bot_dir = bot_directory(workbench_name)
+    scoped = os.environ.get(SCOPED_SUPPLY_ENV) == "1"
+    handoff_id = os.environ.get(SCOPED_SUPPLY_HANDOFF_ENV) if scoped else None
+    if scoped and CLIENT_ROOT is None:
+        raise CycleError("scoped 补给仅允许容器内 supervisor 使用", retain_lease=True)
+    if scoped and not isinstance(handoff_id, str):
+        raise CycleError("scoped 补给缺少 handoff 身份，未移动、未购买", retain_lease=True)
     settings = supply_config(workbench_name)
     if (bot_dir / CLEANUP_PENDING).exists():
         raise SystemExit(f"清包上次结果未核对，禁止继续交易：{bot_dir / CLEANUP_PENDING}")
@@ -2219,10 +2318,14 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     continue
                 kind = entry.get("type")
                 if kind == "supply/low":
+                    if scoped and data.get("handoff_id") != handoff_id:
+                        continue
                     lows[request_id] = data
                 elif kind == "supply/command" and request_id and data.get("result") == "retreat":
                     commands.add(request_id)
                 elif kind == "supply/retreat" and data.get("result") == "arrived":
+                    if scoped and (data.get("handoff_mode") != "scoped" or data.get("handoff_id") != handoff_id):
+                        continue
                     if data.get("reason") == "manual":
                         if request_id in commands:
                             arrived, manual = data, True
@@ -2262,27 +2365,32 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             )
         ):
             raise SystemExit("低补给事件缺少有效阈值；未移动、未购买")
-    while True:
-        status = cli_json(workbench_name, "script", "status", "--session", session_id)
-        script = status.get("script")
-        if (
-            isinstance(script, dict)
-            and script.get("id") == session_id
-            and script.get("status") == "completed"
-            and script.get("control_released") is True
-            and (not manual or script.get("return_reason") == "supply_handoff")
-        ):
-            scripts = status.get("scripts")
-            if not isinstance(scripts, list) or any(not isinstance(s, dict) for s in scripts):
-                raise SystemExit("脚本状态不完整；未移动、未购买")
-            active = [s for s in scripts if s.get("status") == "running"]
-            if not active and (not manual or status.get("held_keys") == []):
-                break
-            if active and (len(active) != 1 or active[0].get("id") != arrived.get("survival_session_id")):
-                raise SystemExit("仍有其他活动脚本；未移动、未购买")
-        if time.monotonic() >= deadline:
-            raise SystemExit("补给与生存会话尚未全部结束并确认放键；未移动、未购买")
-        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+    workflow_window: WorkflowWindow | None = None
+    if scoped:
+        assert isinstance(handoff_id, str)
+        workflow_window = _scoped_supply_window(workbench_name, session_id, handoff_id, arrived)
+    else:
+        while True:
+            status = cli_json(workbench_name, "script", "status", "--session", session_id)
+            script = status.get("script")
+            if (
+                isinstance(script, dict)
+                and script.get("id") == session_id
+                and script.get("status") == "completed"
+                and script.get("control_released") is True
+                and (not manual or script.get("return_reason") == "supply_handoff")
+            ):
+                scripts = status.get("scripts")
+                if not isinstance(scripts, list) or any(not isinstance(s, dict) for s in scripts):
+                    raise SystemExit("脚本状态不完整；未移动、未购买")
+                active = [s for s in scripts if s.get("status") == "running"]
+                if not active and (not manual or status.get("held_keys") == []):
+                    break
+                if active and (len(active) != 1 or active[0].get("id") != arrived.get("survival_session_id")):
+                    raise SystemExit("仍有其他活动脚本；未移动、未购买")
+            if time.monotonic() >= deadline:
+                raise SystemExit("补给与生存会话尚未全部结束并确认放键；未移动、未购买")
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     character = read_character(workbench_name)
     town = character.get("map_id")
     if type(town) is not int or town not in towns:
@@ -2315,7 +2423,9 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     safe_maps = re.findall(r"^\s*safe_map\s*=\s*(\d+)\s*$", plan_text, re.MULTILINE)
     if len(safe_maps) != 1 or int(safe_maps[0]) != town or arrived.get("map_id") != town or arrived.get("goal") != town:
         raise SystemExit("撤退到达事件、配置安全地图与当前位置不一致；未移动、未购买")
-    receipt = bot_dir / ("supply-cycle-" + session_id + ".json")
+    cycle_id = handoff_id if scoped else session_id
+    assert isinstance(cycle_id, str)
+    receipt = bot_dir / ("supply-cycle-" + cycle_id + ".json")
     if receipt.exists():
         raise SystemExit("此会话已有补给记录；请核对现场，勿重放")
     outbound = planned_route(workbench_name, town, shop_map) if town != shop_map else None
@@ -2351,6 +2461,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             equipment_stop = {"shop": selected_shop, "route": to_equipment}
     report = {
         "session_id": session_id,
+        **({"handoff_id": handoff_id} if scoped else {}),
         "town": town,
         "shop_map": shop_map,
         "hunt_map": hunt_map,
@@ -2381,14 +2492,15 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 json.dumps(outbound, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
             travel(workbench_name, shop_map, 240, route_prepared=True)
-        report["restock"] = restock(
-            workbench_name,
-            dry_run=False,
-            town_only=shop_map,
-            max_cost=max_cost,
-            max_count=max_count,
-            **({"cleanup": cleanup} if cleanup is not None else {}),
-        )
+        with _use_scoped_supply_window(workflow_window):
+            report["restock"] = restock(
+                workbench_name,
+                dry_run=False,
+                town_only=shop_map,
+                max_cost=max_cost,
+                max_count=max_count,
+                **({"cleanup": cleanup} if cleanup is not None else {}),
+            )
         after = report["restock"].get("after")
         if not isinstance(after, dict) or after.get("safe_to_resume") is not True:
             report["status"] = "partial_stopped"
@@ -2399,7 +2511,12 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             raise SystemExit("交易后位置已变化；停止回图")
         purchased_instance: dict[str, object] | None = None
         purchased_fence: dict[str, object] | None = None
-        if equipment_stop is not None:
+        if equipment_stop is not None and workflow_window is not None:
+            report["equipment_purchase"] = {
+                "status": "skipped",
+                "reason": "workflow_equipment_window_pending",
+            }
+        elif equipment_stop is not None:
             equipment_shop = cast(dict[str, object], equipment_stop["shop"])
             equipment_map = int(equipment_shop["map_id"])
             equipment_route = equipment_stop["route"]
@@ -2413,7 +2530,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 try:
                     equipment_result = purchase_equipment_at_open_shop(
                         workbench_name,
-                        session_id,
+                        cycle_id,
                         int(equipment_shop["npc_id"]),
                         cast(list[int], equipment_shop["items"]),
                         equipment_max_cost,
@@ -2461,7 +2578,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             raise SystemExit("回图路线为空或起点不匹配，保持停手")
         if any(not isinstance(leg, dict) for leg in legs):
             raise SystemExit("回图路线无效，保持停手")
-        if CLIENT_ROOT is not None:
+        if CLIENT_ROOT is not None and workflow_window is None:
             started = cli_json(workbench_name, "script", "start")
             started_session = _started_session(started)
             survival_id = started.get("survival_session_id")
@@ -2469,7 +2586,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 started_survival = survival_id
             if started_session is None:
                 raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
-        else:
+        elif CLIENT_ROOT is None:
             result = subprocess.run([*command, "start", workbench_name], text=True, capture_output=True)
             if result.returncode:
                 raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
@@ -2486,7 +2603,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                 or type(expected_slot) is not int
                 or expected_slot >= 0
             ):
-                _freeze_purchase_fence(bot_dir, session_id, "resident_equip_identity_invalid")
+                _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_identity_invalid")
                 raise SystemExit("购买实例身份或目标槽无效；已冻结 fence，保持停手")
             equip_deadline = time.monotonic() + 30
             while True:
@@ -2515,7 +2632,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                         "fingerprint": fingerprint,
                         "object_identity": expected_identity[-1],
                     }
-                    fence_path = bot_dir / "equipment-purchases/done" / f"{session_id}.json"
+                    fence_path = bot_dir / "equipment-purchases/done" / f"{cycle_id}.json"
                     if not fence_path.is_file():
                         raise SystemExit("购买 fence 缺失；保持停手")
                     fence = json.loads(fence_path.read_text(encoding="utf-8"))
@@ -2524,7 +2641,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                         or fence.get("purchased_instance") != purchased_instance
                         or fence.get("destination_slot") != expected_slot
                     ):
-                        _freeze_purchase_fence(bot_dir, session_id, "resident_equip_fence_mismatch")
+                        _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_fence_mismatch")
                         raise SystemExit("购买 fence 与 resident 装备实例不一致；已冻结 fence，保持停手")
                     fence.update(
                         {
@@ -2536,29 +2653,32 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     _atomic_json(fence_path, fence)
                     break
                 if time.monotonic() >= equip_deadline:
-                    _freeze_purchase_fence(bot_dir, session_id, "resident_equip_unconfirmed")
+                    _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_unconfirmed")
                     raise SystemExit("resident 未确认精确购买实例已装备；已冻结 fence，保持停手并禁止继续购买")
                 time.sleep(0.2)
         if CLIENT_ROOT is not None:
+            resume_session = session_id if workflow_window is not None else started_session
+            if resume_session is None:
+                raise CycleError("补货后恢复目标未知；已停止且不会重放", retain_lease=True)
             resume_command = send_local_bot_command(
                 workbench_name,
                 "hunt",
                 ttl_seconds=2,
-                session_id=started_session,
+                session_id=resume_session,
                 character_id=os.environ.get(WORKFLOW_CHARACTER_ENV),
             )
             report["resume_command_id"] = resume_command.command_id
             report["resume_command_slot"] = resume_command.slot
-            if started_session is None or not _local_bot_resumed(workbench_name, started_session):
-                raise SystemExit("补货后未确认机器人会话和 hunt 状态已恢复")
+            if not _local_bot_resumed(workbench_name, resume_session):
+                raise CycleError("补货后未确认当前主控和 hunt 状态已恢复", retain_lease=True)
         else:
             result = subprocess.run(
                 [*command, "send", workbench_name, "--kind", "hunt"], text=True, capture_output=True
             )
             if result.returncode:
                 raise SystemExit(f"补货后恢复失败；请核对机器人会话：{result.stdout} {result.stderr}")
-        if started_session is not None:
-            report["resume_session_id"] = started_session
+        if CLIENT_ROOT is not None:
+            report["resume_session_id"] = session_id if workflow_window is not None else started_session
         report["status"] = "resume_requested"
         receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except (SystemExit, OSError, ValueError) as error:

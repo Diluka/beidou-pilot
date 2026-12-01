@@ -10,7 +10,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from beidou_pilot.supply_supervisor import SupplySupervisor, SupplySupervisorError, parse_request
+from beidou_pilot.control_lease import TOKEN_ENV
+from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError, parse_request
 
 
 def response(data: dict[str, object]) -> dict[str, object]:
@@ -130,6 +131,98 @@ class SupplySupervisorContract(unittest.TestCase):
         )
         self.addCleanup(supervisor.lock_file.close)
         return supervisor
+
+    def test_scoped_supply_reuses_controller_and_freezes_only_unknown_handoff(self) -> None:
+        controller, survival = "c" * 32, "d" * 32
+        marker = self.root / "bot/workflow-input.conf"
+        snapshot = self.root / "bot/state.json"
+        handoff = controller + "-42"
+        seen: list[str] = []
+        fail = False
+
+        def status(args, timeout):
+            scoped = marker.exists()
+            token = os.environ[TOKEN_ENV] if scoped else None
+            lead = {"id": controller, "status": "running", "control_released": True}
+            return response(
+                {
+                    "instance_id": "native-1",
+                    "run_id": "run-1",
+                    "script": lead,
+                    "held_keys": [],
+                    "scripts": [lead, {"id": survival, "status": "running", "control_released": True}],
+                    "observers": [
+                        {
+                            "id": "resident-primary-goal",
+                            "status": "running",
+                            "return_value": {
+                                "kind": "supply",
+                                "controller_session_id": controller,
+                                "executor_session_id": controller,
+                                "scene_generation": 17,
+                                "character_id": 7,
+                                "status": "ready",
+                                "request_id": token,
+                                "workflow_members": {"controller": controller, "survival": survival},
+                            },
+                        }
+                    ],
+                }
+            )
+
+        def cycle(session_id):
+            self.assertEqual(session_id, controller)
+            self.assertTrue(marker.exists())
+            self.assertEqual(os.environ["BEIDOU_SCOPED_SUPPLY"], "1")
+            seen.append(os.environ["BEIDOU_SCOPED_SUPPLY_HANDOFF_ID"])
+            if fail:
+                raise SupplySupervisorError("未确认交易", uncertain=True)
+            return {"status": "resume_requested"}
+
+        def arrived(current):
+            snapshot.write_text(
+                json.dumps(
+                    {
+                        "session_id": controller,
+                        "mode": "supply_hold",
+                        "scene_generation": 17,
+                        "map_id": 100000000,
+                        "supply_retreat": {"status": "arrived", "handoff_id": current},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return {
+                "handoff_mode": "scoped",
+                "handoff_id": current,
+                "character_id": 7,
+                "scene_generation": 17,
+                "goal": 100000000,
+            }
+
+        supervisor = SupplySupervisor(self.root, runner=status, consume_slots=False, sleep=lambda _: None)
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            request = SupplyRequest("first", "Owner", 1, "run-1", "native-1", 7)
+            arrival = arrived(handoff)
+            with supervisor._workflow_control(request, controller, arrival):
+                cycle(controller)
+            self.assertFalse(marker.exists())
+            self.assertFalse(supervisor.control_lease_path.exists())
+            fail = True
+            successor = SupplyRequest("second", "Owner", 2, "run-1", "native-1", 7)
+            newer = arrived(controller + "-43")
+            with self.assertRaisesRegex(SupplySupervisorError, "到达交接发生变化"):
+                with supervisor._workflow_control(successor, controller, arrival):
+                    self.fail("old arrival cannot be reused by the same controller")
+            with self.assertRaisesRegex(SupplySupervisorError, "未确认交易"):
+                with supervisor._workflow_control(successor, controller, newer):
+                    cycle(controller)
+            self.assertTrue(marker.exists())
+            self.assertTrue(supervisor.control_lease_path.exists())
+            with self.assertRaisesRegex(SupplySupervisorError, "已有控制租约"):
+                with supervisor._workflow_control(successor, controller, newer):
+                    self.fail("unconfirmed transaction must be retained")
+        self.assertEqual([controller + "-42", controller + "-43"], seen)
 
     def write_events(self, request_id: str, *, result: str = "retreat") -> None:
         events = [

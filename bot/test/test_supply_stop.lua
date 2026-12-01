@@ -152,6 +152,30 @@ assert(tick(ctx)=="done" and last("supply/retreat").reason=="manual"
     and last("supply/retreat").survival_session_id=="survival-session")
 assert(signal_args[2]=="survival-session" and signal_args[3]==1)
 
+ctx=start("idle", "survival-session")
+ctx.state.bot.config = {resident_equipment_enabled=0, resident_ap_enabled=0, resident_sp_enabled=0}
+ctx.behavior_sessions = {idle="idle-session"}
+ctx.tick.index, ctx.tick.control_release_pending = 91, true
+ctx.tick.session_status = function() return {status="running", control_released=true} end
+local supplied_goal = {kind="supply", status="ready", executor_session_id="session-1", controller_session_id="session-1"}
+ctx.shared = {
+    read=function(topic)
+        if topic == "bot.primary_goal" then return {session_id="resident-primary-goal", value=supplied_goal} end
+    end,
+    publish=function(topic) assert(topic ~= "bot.behavior_retire", "arrival cannot terminate resident sidecars"); return true end,
+}
+signal_args = nil
+commands={{id="scoped-arrival",kind="supply",_ok=true}}
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived", "must cross a released native update")
+ctx.tick.time=1; ctx.tick.control_release_pending=false
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status == "arrived" and ctx.state.bot.mode == "supply_hold")
+local arrival = last("supply/retreat")
+assert(arrival.handoff_id=="session-1-91" and arrival.handoff_mode=="scoped" and signal_args==nil)
+ctx.tick.time=2; commands={{id="another-supply",kind="supply",_ok=true}}
+assert(tick(ctx) ~= "done" and last("supply/retreat") == arrival and last("command/supply").reason == "supply_in_flight")
+ctx.tick.time=3; commands={{id="resume-known",kind="hunt",_ok=true}}
+assert(tick(ctx)==nil and ctx.state.supply_retreat==nil and ctx.state.bot.mode=="hunt")
+
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 survival_signal.publish = old_signal_publish
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check

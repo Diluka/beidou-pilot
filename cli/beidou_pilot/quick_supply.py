@@ -46,10 +46,27 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
             supervisor._validate_request(request)
         except SupplySupervisorError as error:
             raise ClientError("supply_identity", error.message) from error
+        try:
+            bot = json.loads((queue.parent / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            bot = None
         if active:
             if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
                 raise ClientError("input_busy", "其他脚本正在运行，未请求补给。")
-            publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], expected_character_id)
+            controller = active[0]["id"]
+            retreat = (
+                bot.get("supply_retreat") if isinstance(bot, dict) and bot.get("session_id") == controller else None
+            )
+            if (
+                isinstance(retreat, dict)
+                and retreat.get("status") == "arrived"
+                and retreat.get("trigger") == "low"
+                and retreat.get("request_id") is None
+                and isinstance(retreat.get("handoff_id"), str)
+            ):
+                arrived_session = controller
+            else:
+                publish_quick_command(queue, "supply", request_id, created_ms, controller, expected_character_id)
         else:
             if any(
                 script["status"] == "running" and behavior_worker(script) is not None
@@ -58,10 +75,6 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
                 raise ClientError("input_busy", "待命会话仍在运行；未尝试直接补给。")
             # The last Bot state identifies the handoff, not a live mailbox consumer.
             # Native session history and the cycle still have to prove it belongs here.
-            try:
-                bot = json.loads((queue.parent / "state.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                bot = None
             session_id = bot.get("session_id") if isinstance(bot, dict) else None
             for script in state.get("scripts", []):
                 if (

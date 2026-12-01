@@ -57,8 +57,7 @@ int main() {
     assert(lifecycleRequest.workflowToken == token);
     assert(!NativeShopLifecycle::Parse("4" + lifecycle + " " + token, lifecycleRequest));
 
-    const std::string talk =
-        " instance run 364 " + requestId + " 2000 17 7 1000000002 1032001 -7 -77";
+    const std::string talk = " instance run 364 " + requestId + " 2000 17 7 1000000002 1032001 -7 -77";
     NpcTalk::Request talkRequest;
     assert(NpcTalk::Parse("2" + talk + " " + token, talkRequest));
     assert(talkRequest.workflowToken == token);

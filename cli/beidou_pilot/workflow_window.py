@@ -106,11 +106,11 @@ class WorkflowWindow:
             raise ClientError("workflow_identity_changed", "任务或补给交接的客户端、角色或控制器已变化。")
         return goal
 
-    def project(self, status: JsonObject, *, seconds: int = 0) -> None:
+    def project(self, status: JsonObject, *, seconds: int = 0, expected_scene: object = None) -> None:
         """Replace only this lease's projection; a zero deadline retains the hold without input."""
         goal = self._goal(status)
         scene = goal.get("scene_generation")
-        if type(scene) is not int or not 0 < scene < 10**15:
+        if type(scene) is not int or not 0 < scene < 10**15 or (expected_scene is not None and scene != expected_scene):
             raise ClientError("workflow_scene_unavailable", "当前场景代次未确认，未交接输入。")
         if self.path.exists() and not self._owns_marker():
             raise ClientError("workflow_input_retained", "另一个交接尚未确认结束，保留其暂停状态。")

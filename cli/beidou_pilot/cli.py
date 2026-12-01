@@ -721,6 +721,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 "supported": "scripts" in state,
                 "instance_id": state["instance_id"],
                 "run_id": state["run_id"],
+                "scene_generation": state.get("scene_generation"),
                 "script": cast(JsonObject | None, script),
                 "command": cast(JsonObject, state["command"]),
                 "held_keys": state["held_keys"],

@@ -3323,13 +3323,13 @@ void Tick() {
                     }
                     NativeContext native;
                     const auto state = CaptureState(native);
-                    const bool inputChanged =
-                        request.workflowToken.empty()
-                            ? tickRuntime.Controlling() || !tickAdapter.Released()
-                            : !NativeShopLifecycleInputIdle(
-                                  state, request.workflowToken, request.character, request.scene);
+                    const bool inputChanged = request.workflowToken.empty()
+                                                  ? tickRuntime.Controlling() || !tickAdapter.Released()
+                                                  : !NativeShopLifecycleInputIdle(state, request.workflowToken,
+                                                                                  request.character, request.scene);
                     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
-                        || state.character.id != request.character || request.scene != sceneGeneration || inputChanged) {
+                        || state.character.id != request.character || request.scene != sceneGeneration
+                        || inputChanged) {
                         reason = "shop_action_state_changed";
                         return false;
                     }
