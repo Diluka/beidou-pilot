@@ -72,9 +72,10 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
     environment["BOT_SUPPLY_CLIENT_ROOT"] = environment.get("CLIENT_ROOT", "/work")
     command = [sys.executable, SUPPLY_TOOL, "cycle", "container", "--session", session_id]
     if apply:
-        command.append("--apply")
-    else:
         command.extend(("--watch-seconds", "0"))
+    else:
+        # Preview only: the cycle itself executes by default now.
+        command.extend(("--watch-seconds", "0", "--dry-run"))
     try:
         result = subprocess.run(command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment)
     except (OSError, subprocess.TimeoutExpired) as error:
