@@ -313,6 +313,41 @@ class SceneTerrainContract(unittest.TestCase):
                         [indices[source], indices[target], *walk] if walk else [], nav["candidates"]["walk"]
                     )
 
+    def test_navigation_retains_only_unique_ground_foothold_ids(self) -> None:
+        # The original IDs of the Perion slope chain and its overlapping
+        # neighbour are independent of the order or numbering of platforms.
+        def row(x1: int, x2: int, y1: int, y2: int, prev: int = 0, next_: int = 0) -> dict:
+            return {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "prev": prev, "next": next_}
+
+        properties = {"foothold": {"1": {
+            "0": {
+                "83": row(629, 811, 598, 594, next_=108),
+                "84": row(631, 813, 598, 594),
+                "85": row(631, 813, 598, 594),  # exactly coincident; a different owner
+                "108": row(900, 811, 590, 594, 113, 83),  # reverse endpoints
+                "113": row(900, 950, 590, 588, 108),
+                "201": row(1000, 1100, 700, 700),
+                "202": row(1250, 1300, 720, 720),
+                "0": row(1300, 1380, 700, 700),
+                "-3": row(1400, 1480, 700, 700),
+                "9007199254740993": row(1500, 1580, 700, 700),
+            },
+            "1": {
+                "201": row(1000, 1000, 650, 700),  # ground ID repeated by a wall
+                "202": row(1150, 1200, 710, 710),  # ID repeated by another ground
+                "203": row(1200, 1200, 650, 710),  # wall with a unique ID never maps
+            },
+        }}}
+        for result in self.query(properties):
+            platforms = result["data"]["navigation"]["platforms"]
+            self.assertEqual(list(range(1, len(platforms) + 1)), [p["index"] for p in platforms])
+            with_ids = {tuple(p["foothold_ids"]): p for p in platforms if "foothold_ids" in p}
+            self.assertEqual({(83, 108, 113), (84,), (85,)}, set(with_ids))
+            self.assertEqual([629, 811, 598, 594, 811, 900, 594, 590, 900, 950, 590, 588],
+                             with_ids[(83, 108, 113)]["segments"])
+            self.assertEqual(with_ids[(84,)]["segments"], with_ids[(85,)]["segments"])
+            self.assertNotEqual(with_ids[(84,)]["index"], with_ids[(85,)]["index"])
+
     def test_map_102000000_linked_wall_steps_have_descending_candidates(self) -> None:
         # Real IMG footholds around the 485 -> 545 -> 605 descent. Vertical
         # links comprise two segments at each ledge, not a free-standing wall.
