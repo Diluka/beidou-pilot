@@ -43,20 +43,30 @@ local function main(context)
     end
 
     local bot = memory.bot
-    local idle_session = context.behavior_sessions and context.behavior_sessions.idle
+    local behavior_sessions = context.behavior_sessions or {}
+    local idle_session = behavior_sessions.idle
     local idle_authorized = false
-    local idle_config = bot.config or defaults
-    local can_delegate_idle = idle_session and idle_config.resident_equipment_enabled == 0
-        and idle_config.resident_ap_enabled == 0 and idle_config.resident_sp_enabled == 0
+    local resident_config = bot.config or defaults
+    local can_delegate = resident_config.resident_equipment_enabled == 0
+        and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0
+    local can_delegate_idle = idle_session and can_delegate
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
-    local function primary_ready(kind, id)
+    local function current_primary()
         local coordinator = context.shared.read("bot.primary_goal")
-        return coordinator and coordinator.session_id == "resident-primary-goal"
-            and (coordinator.value.controller_session_id or coordinator.value.executor_session_id) == context.tick.script_id
-            and coordinator.value.request_id == id and coordinator.value.kind == kind
-            and coordinator.value.status == "ready"
+        local goal = coordinator and coordinator.session_id == "resident-primary-goal" and coordinator.value
+        if goal and (goal.controller_session_id or goal.executor_session_id) == context.tick.script_id then return goal end
+    end
+    local function primary_ready(kind, id)
+        local goal = current_primary()
+        return goal and goal.request_id == id and goal.kind == kind and goal.status == "ready"
+    end
+    local function delegate_released(id)
+        local worker = context.tick.session_status(id)
+        local goal = current_primary()
+        return worker and worker.control_released == true and goal and goal.status == "ready"
+            and goal.executor_session_id ~= id
     end
     local function mark(phase)
         current_phase = phase
@@ -129,13 +139,19 @@ local function main(context)
                 or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
                 or bot.mode == "travel" and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
-            local delegate = idle_authorized and kind == "idle" and idle_session or nil
-            if delegate then memory.had_idle_delegate = true end
+            local quick = memory.quick_move
+            local idle_delegate = idle_authorized and kind == "idle" and idle_session or nil
+            local nav_delegate = kind == "navigate" and quick and not quick.delegate_revoked and quick.delegate_session_id or nil
+            if idle_delegate then memory.had_idle_delegate = true end
+            if nav_delegate then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
-                delegate_session_id = delegate,
-                target = memory.quick_move and memory.quick_move.target or bot.target,
-                request_id = request and request.id or memory.quick_move and memory.quick_move.id,
+                delegate_session_id = idle_delegate or nav_delegate,
+                target = quick and quick.target or bot.target,
+                request_id = request and request.id or quick and quick.id,
+                move_kind = nav_delegate and quick.kind or nil,
+                deadline = nav_delegate and quick.deadline or nil,
+                route_path = nav_delegate and quick.path or nil,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
             }, 3000, "role")
         end
@@ -489,6 +505,9 @@ local function main(context)
                     memory.quick_move = {id = command.id, kind = command.move_kind, target = command.target,
                         path = command.route_path, deadline = now + 240, character_id = character.id,
                         generation = world.scene_generation, map_id = world.map_id}
+                    local candidate = can_delegate and behavior_sessions.navigate
+                    local worker = candidate and context.tick.session_status(candidate)
+                    if worker and worker.status == "running" then memory.quick_move.delegate_session_id = candidate end
                     memory.travel_suspended = true
                     if context.shared then memory.primary_move_handoff = command.id end
                 end
@@ -550,7 +569,11 @@ local function main(context)
         return publish(world)
     end
     if memory.primary_move_handoff then
-        if now >= memory.quick_move.deadline then finish_quick_move("move_release_unconfirmed")
+        if now >= memory.quick_move.deadline then
+            if memory.quick_move.delegate_session_id then
+                memory.quick_move.delegate_revoked, memory.quick_move.delegate_result = true, "move_release_unconfirmed"
+                memory.primary_move_handoff = nil
+            else finish_quick_move("move_release_unconfirmed") end
         elseif primary_ready("navigate", memory.primary_move_handoff) then memory.primary_move_handoff = nil
         else context.game.player.stop("owned") end
         return publish(world)
@@ -561,11 +584,37 @@ local function main(context)
             or world.ready and character.id ~= quick_move.character_id and "character_changed"
             or quick_move.kind ~= "map" and world.ready and (world.map_id ~= quick_move.map_id
                 or world.scene_generation ~= quick_move.generation) and "scene_changed"
-        if reason then
+        local delegate = quick_move.delegate_session_id
+        if delegate then
+            if not quick_move.delegate_revoked then
+                local worker = context.tick.session_status(delegate)
+                local goal = current_primary()
+                local fact = context.shared.read("bot.navigate_result")
+                local result = fact and fact.session_id == delegate and fact.value
+                if reason or worker and worker.status ~= "running" then
+                    quick_move.delegate_revoked = true
+                    quick_move.delegate_result = reason or "navigate_session_ended"
+                elseif goal and goal.status == "ready" and goal.executor_session_id == delegate
+                    and goal.request_id == quick_move.id and result and result.request_id == quick_move.id
+                    and result.generation == goal.generation and (result.status == "arrived" or result.status == "failed") then
+                    quick_move.delegate_revoked = true
+                    quick_move.delegate_result = result.status == "failed" and (result.reason or "target_unavailable") or nil
+                end
+            end
+            if quick_move.delegate_revoked and delegate_released(delegate) then
+                memory.nav_delegate_to_release = nil
+                finish_quick_move(quick_move.delegate_result)
+            end
+            return publish(world)
+        elseif reason then
             finish_quick_move(reason)
             publish(world)
             return
         end
+    end
+    if memory.nav_delegate_to_release then
+        if not delegate_released(memory.nav_delegate_to_release) then return publish(world) end
+        memory.nav_delegate_to_release = nil
     end
     if memory.primary_idle_release then
         if bot.mode ~= "idle" then
@@ -646,13 +695,7 @@ local function main(context)
 
     local function idle_released()
         if not memory.had_idle_delegate then return true end
-        local worker = context.tick.session_status(idle_session)
-        local observed = context.shared.read("bot.primary_goal")
-        local goal = observed and observed.session_id == "resident-primary-goal" and observed.value
-        if not worker or worker.control_released ~= true or not goal or goal.status ~= "ready"
-            or goal.controller_session_id ~= context.tick.script_id or goal.executor_session_id == idle_session then
-            return false
-        end
+        if not delegate_released(idle_session) then return false end
         memory.had_idle_delegate = nil
         return true
     end
@@ -1084,12 +1127,14 @@ local function main(context)
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             player.stop("owned")
-            if idle_session then
-                local status = context.tick.session_status(idle_session)
-                if not status or status.status == "running" or status.control_released ~= true then
-                    context.shared.publish("bot.behavior_retire", {idle = idle_session}, 1000, "role")
-                    return publish(world)
-                end
+            local retire = {}
+            for kind, id in pairs(behavior_sessions) do
+                local status = context.tick.session_status(id)
+                if not status or status.status == "running" or status.control_released ~= true then retire[kind] = id end
+            end
+            if next(retire) then
+                context.shared.publish("bot.behavior_retire", retire, 1000, "role")
+                return publish(world)
             end
             if context.survival_session_id ~= nil then
                 local signaled, signal_error = survival_signal.publish(memory.bot_root or "/work/bot",

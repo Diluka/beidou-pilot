@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import IMAGE_BOT_ROOT, is_idle_worker_script, is_survival_script
+from .bot_package import IMAGE_BOT_ROOT, behavior_worker, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -350,7 +350,7 @@ def start_default_bot(
         for index, script in enumerate(scripts)
         if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
         and any(module["name"] == "lib.idle" for module in script.get("modules", []))
-        and not is_idle_worker_script(script, package_root)
+        and behavior_worker(script, package_root) is None
     ]
     active = [script for _, script in dynamic if script["status"] == "running" and script["error"] is None]
     if len(active) > 1:
@@ -371,6 +371,15 @@ def start_default_bot(
     if guards and dynamic and dynamic[-1][0] > guards[0][0] and dynamic[-1][1].get("return_reason") == "supply_handoff":
         # The retiring guard may still be consuming the safe-town handoff.
         raise ClientError("bot_supply_handoff", "机器人正在交接补给；请先确认生存会话已结束。")
+    workers: dict[str, str] = {}
+    for script in scripts:
+        if script["status"] != "running":
+            continue
+        kind = behavior_worker(script, package_root)
+        if kind is not None:
+            if script["error"] is not None or kind in workers:
+                raise ClientError("input_busy", "活动行为会话存在冲突；未选择执行者。", {"behavior": kind})
+            workers[kind] = script["id"]
     if automatic:
         # Fence the submission before publishing: an interrupted admission is not safe to replay.
         attempt = backend.runtime.run_dir / "bot-autostart.attempt"
@@ -398,16 +407,9 @@ def start_default_bot(
         if protection["status"] != "running":
             raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
         survival_id = cast(str, protection["script_id"])
-    idle_workers = [
-        script
-        for script in scripts
-        if script["status"] == "running" and script["error"] is None and is_idle_worker_script(script, package_root)
-    ]
-    if len(idle_workers) > 1:
-        raise ClientError("input_busy", "有多个活动待命会话；未选择执行者。")
     extra_context: JsonObject = {"survival_session_id": survival_id}
-    if idle_workers:
-        extra_context["behavior_sessions"] = {"idle": idle_workers[0]["id"]}
+    if workers:
+        extra_context["behavior_sessions"] = workers
     report = launch_script(
         bridge,
         entry,

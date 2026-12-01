@@ -30,7 +30,7 @@ local function main(context)
     end
     local function retire_delegate()
         memory.retiring = memory.retiring or memory.delegate
-        memory.delegate = nil
+        memory.delegate, memory.navigation = nil, nil
     end
     if executor then
         local execution = context.tick.session_status(executor)
@@ -51,6 +51,7 @@ local function main(context)
                 memory.intent_owner, memory.request_id = executor, request_id
                 memory.delegate, memory.scene_generation = delegate, scene_generation
             end
+            memory.navigation = delegate and observed.kind == "navigate" and observed or nil
             if observed.status == "transaction_unknown" then
                 primary.status = "transaction_unknown"
             elseif primary.status == "transaction_unknown" then
@@ -105,6 +106,11 @@ local function main(context)
         scene_generation = scene_generation,
         request_id = memory.request_id,
     }
+    local navigation = memory.navigation
+    if navigation then
+        projection.move_kind, projection.deadline, projection.route_path = navigation.move_kind, navigation.deadline,
+            navigation.route_path
+    end
     local ok, reason = context.shared.publish("bot.primary_goal", projection, 3000, "role")
     if ok then return projection end
     if reason ~= "shared_role_unavailable" then return "failed", reason end

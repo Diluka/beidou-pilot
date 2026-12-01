@@ -7,7 +7,7 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .bot_package import is_bot_sidecar, is_idle_worker_script
+from .bot_package import behavior_worker, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
@@ -52,7 +52,8 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
             publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], expected_character_id)
         else:
             if any(
-                script["status"] == "running" and is_idle_worker_script(script) for script in state.get("scripts", [])
+                script["status"] == "running" and behavior_worker(script) is not None
+                for script in state.get("scripts", [])
             ):
                 raise ClientError("input_busy", "待命会话仍在运行；未尝试直接补给。")
             # The last Bot state identifies the handoff, not a live mailbox consumer.

@@ -129,7 +129,7 @@ class TickCliContract(unittest.TestCase):
         self.assertEqual(survival_id, result["survival_session_id"])
         self.assertEqual("c" * 32, result["script_id"])
 
-    def test_default_entry_binds_exact_explicitly_started_idle_worker(self) -> None:
+    def test_default_entry_binds_exact_explicitly_started_behavior_workers(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
@@ -148,7 +148,13 @@ class TickCliContract(unittest.TestCase):
                 {"name": "lib.idle_resident", "file": "lib/idle_resident.lua"},
             ],
         }
-        self.files.state.update(script=worker, scripts=[protection, worker])
+        nav_id = "d" * 32
+        navigation = {
+            **tick_state(nav_id),
+            "module_root": root,
+            "modules": [{"name": "lib.navigate_resident", "file": "lib/navigate_resident.lua"}],
+        }
+        self.files.state.update(script=worker, scripts=[protection, worker, navigation])
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch(
@@ -157,7 +163,8 @@ class TickCliContract(unittest.TestCase):
             start_default_bot(backend, self.client, TICK_SOURCE, {})
         start.assert_called_once()
         self.assertEqual(
-            {"survival_session_id": guard, "behavior_sessions": {"idle": idle}}, start.call_args.kwargs["extra_context"]
+            {"survival_session_id": guard, "behavior_sessions": {"idle": idle, "navigate": nav_id}},
+            start.call_args.kwargs["extra_context"],
         )
 
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:

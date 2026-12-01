@@ -5,7 +5,7 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import is_bot_sidecar, is_idle_worker_script
+from .bot_package import behavior_worker, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
 
@@ -29,7 +29,8 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
         ]
         if not active:
             if any(
-                script["status"] == "running" and is_idle_worker_script(script) for script in state.get("scripts", [])
+                script["status"] == "running" and behavior_worker(script) is not None
+                for script in state.get("scripts", [])
             ):
                 raise ClientError("input_busy", "待命会话仍在运行；未尝试直接复活。")
             result = revive(backend, expected_run=(instance_id, state["run_id"]))

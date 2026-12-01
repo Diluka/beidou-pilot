@@ -53,6 +53,9 @@ def has_bundled_module(script, name):
     )
 
 
+BEHAVIOR_MODULES = ("lib.idle_resident", "lib.navigate_resident")
+
+
 def bot_readiness(data, state_path, now_ms):
     queue = state_path.parent / "queue"
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
@@ -78,7 +81,7 @@ def bot_readiness(data, state_path, now_ms):
         and isinstance(candidate.get("module_root"), str)
         and candidate["module_root"].replace("\\", "/").rstrip("/") in bot_roots
         and not has_bundled_module(candidate, "lib.survival")
-        and not has_bundled_module(candidate, "lib.idle_resident")
+        and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
     ]
     native_bot_running = len(running_bots) == 1
     try:
@@ -305,17 +308,19 @@ def main(argv=None):
     active = [script for script in scripts if script.get("status") == "running"]
     command_session = command.get("script_id") if command.get("status") == "running" else None
     protection = [script for script in active if has_bundled_module(script, "lib.survival")]
-    idle = [script for script in active if has_bundled_module(script, "lib.idle_resident")]
+    behavior = [script for script in active if any(has_bundled_module(script, name) for name in BEHAVIOR_MODULES)]
     if protection:
-        other = [script for script in active if script not in protection and script not in idle]
-        if len(protection) != 1 or len(other) > 1 or len(idle) > 1 or any(
+        other = [script for script in active if script not in protection and script not in behavior]
+        if len(protection) != 1 or len(other) > 1 or any(
+            sum(has_bundled_module(script, name) for script in behavior) > 1 for name in BEHAVIOR_MODULES
+        ) or any(
             script.get("module_root") != protection[0].get("module_root")
             or not any(isinstance(module, dict) and module.get("name") == "lib.idle" for module in script.get("modules", []))
             for script in other
         ):
             print("活动会话不只包含默认机器人的动态/生存会话；未执行取消", file=sys.stderr)
             return 1
-        sessions = [script.get("id") for script in (*other, *idle, *protection)]
+        sessions = [script.get("id") for script in (*other, *behavior, *protection)]
     else:
         sessions = [command_session or (active[0].get("id") if len(active) == 1 else None)]
     if not all(isinstance(session, str) and session for session in sessions):

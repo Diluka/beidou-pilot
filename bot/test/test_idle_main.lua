@@ -541,10 +541,11 @@ assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
 
 -- Quick idle must not dispatch idle actions or acknowledge the mailbox while
 -- the native release is unresolved, even when reading a previous ready fact.
-local coordinator, report
+local coordinator, report, navigation_fact
 ctx.shared = {
     read = function(topic)
         if topic == "bot.primary_goal" then return coordinator end
+        if topic == "bot.navigate_result" then return navigation_fact end
     end,
     publish = function(topic, value)
         if topic == "bot.primary_executor" then report = value end
@@ -625,6 +626,43 @@ assert(#moves > old_move_count and idle_calls == idle_before_request, "confirmed
 coordinator.value.status = "ready"
 death_tick(51.4)
 assert(not ctx.state.primary_idle_request and receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite timeout receipt")
+
+-- The mailbox controller never repeats the worker's command and only acknowledges
+-- its correlated outcome after revocation and native release have both settled.
+ctx.state.bot.config.resident_equipment_enabled = 0
+ctx.behavior_sessions = {navigate = "nav-worker"}
+local worker = {status = "running", control_released = false}
+ctx.tick.session_status = function(id) assert(id == "nav-worker"); return worker end
+local remote_move = request("remote-navigation", "move")
+remote_move.session_id, remote_move.character_id = ctx.tick.script_id, "7"
+remote_move.move_kind, remote_move.target = "map", tostring(ctx.game.world.map_id)
+local finished = 0
+io_module.move_result = function(_, id, reason)
+    assert(id == remote_move.id and reason == nil)
+    finished = finished + 1
+    return true
+end
+death_tick(52, remote_move)
+assert(report.delegate_session_id == "nav-worker" and report.request_id == remote_move.id and report.move_kind == "map")
+coordinator.value = {kind = "navigate", status = "ready", controller_session_id = ctx.tick.script_id,
+    executor_session_id = "nav-worker", request_id = remote_move.id, generation = 23}
+death_tick(52.1)
+assert(not ctx.state.primary_move_handoff)
+navigation_fact = {session_id = "other", value = {request_id = remote_move.id, status = "arrived", generation = 23}}
+death_tick(52.2)
+assert(finished == 0 and report.delegate_session_id == "nav-worker")
+navigation_fact.session_id, navigation_fact.value.generation = "nav-worker", 22
+death_tick(52.3)
+assert(finished == 0 and report.delegate_session_id == "nav-worker", "an unrelated generation is not a move result")
+navigation_fact.value.generation = 23
+death_tick(52.4)
+assert(finished == 0 and report.delegate_session_id == nil)
+coordinator.value.executor_session_id = ctx.tick.script_id
+death_tick(52.5)
+assert(finished == 0, "coordinator reassignment is not native release")
+worker.control_released = true
+death_tick(52.6)
+assert(finished == 1 and not ctx.state.quick_move and report.kind == "idle")
 
 io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
