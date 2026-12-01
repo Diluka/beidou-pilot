@@ -11,7 +11,6 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <optional>
 #include <set>
 #include <utility>
 
@@ -380,12 +379,12 @@ struct TickRuntime::Impl {
 
     struct HeatSample {
         std::string key;
-        std::uint32_t objectId;
+        std::uint32_t objectId = 0;
     };
 
     struct HeatHint {
         HeatSample sample;
-        const Session* owner;
+        const Session* owner = nullptr;
         Clock::time_point expires;
     };
 
@@ -416,8 +415,8 @@ struct TickRuntime::Impl {
     std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> result;
     std::string movementError;
     Draft draft;
-    std::optional<HeatSample> heatSample; // Uncommitted annotation of the current main.
-    std::optional<HeatHint> heatHint;     // Last successful annotation for this scene.
+    HeatSample heatSample; // Empty key means no uncommitted annotation.
+    HeatHint heatHint;     // Null owner means no committed annotation.
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
 
@@ -575,7 +574,7 @@ struct TickRuntime::Impl {
         auto& runtime = session.runtime;
         if (runtime.current != &session || session.observer)
             return luaL_error(lua, "heat_sample is only available inside action main(context)");
-        runtime.heatSample.reset();
+        runtime.heatSample.key.clear();
         if (lua_gettop(lua) < 1 || lua_gettop(lua) > 2 || lua_type(lua, 1) != LUA_TSTRING)
             return luaL_error(lua, "heat_sample expects a context key and an optional object id");
         std::size_t length = 0;
@@ -1240,7 +1239,7 @@ struct TickRuntime::Impl {
     }
 
     void RefreshScene(bool readTerrain) {
-        if (!readTerrain) heatHint.reset();
+        if (!readTerrain) heatHint.owner = nullptr;
         Value terrain = Value::Object({{"status", "unavailable"}, {"error", "scene_transition"}});
         scenePending = !readTerrain;
         if (readTerrain) {
@@ -1495,7 +1494,7 @@ struct TickRuntime::Impl {
             session.Close();
             return;
         }
-        if (heatHint && heatHint->owner == &session) heatHint.reset();
+        if (heatHint.owner == &session) heatHint.owner = nullptr;
         session.finalStatus = status;
         for (std::size_t i = 0; i < movement.size(); ++i)
             if (movementOwner[i] == &session) {
@@ -1746,8 +1745,8 @@ void TickRuntime::Tick(bool sceneChanged) {
         std::string status, reason;
     };
 
-    if (runtime.heatHint && (now >= runtime.heatHint->expires || !runtime.observed.inGame || !runtime.SameScene()))
-        runtime.heatHint.reset();
+    if (runtime.heatHint.owner && (now >= runtime.heatHint.expires || !runtime.observed.inGame || !runtime.SameScene()))
+        runtime.heatHint.owner = nullptr;
     std::vector<Ending> endings;
     if (!transition && runtime.observed.inGame) {
         const bool hasDue = std::any_of(runtime.sessions.begin(), runtime.sessions.end(),
@@ -1761,8 +1760,8 @@ void TickRuntime::Tick(bool sceneChanged) {
             runtime.ClearDomains(session);
             const auto callAt = runtime.now();
             const auto* hint = frameTarget;
-            if (session.observer && hint == nullptr && runtime.heatHint && callAt < runtime.heatHint->expires)
-                hint = &runtime.heatHint->sample;
+            if (session.observer && hint == nullptr && runtime.heatHint.owner && callAt < runtime.heatHint.expires)
+                hint = &runtime.heatHint.sample;
             if (!session.invoked) session.nextDue = callAt;
             session.delta = session.invoked ? std::chrono::duration<double>(callAt - session.previous).count() : 0;
             session.previous = callAt;
@@ -1865,26 +1864,26 @@ void TickRuntime::Tick(bool sceneChanged) {
         // Action mains produce annotations first, on the same core/lazy samples
         // the observers read. A newly published target is visible this frame even
         // if neither the observer's cadence nor a later key-only sample would wake it.
-        std::optional<Impl::HeatSample> frameTarget;
+        Impl::HeatSample frameTarget;
         for (auto& session : runtime.sessions) {
             if (session->observer || !session->Due(now)) continue;
-            if (runtime.heatHint && runtime.heatHint->owner == session.get()) runtime.heatHint.reset();
-            runtime.heatSample.reset();
-            if (runSession(*session, nullptr, true) && runtime.heatSample && runtime.observed.mapKnown
+            if (runtime.heatHint.owner == session.get()) runtime.heatHint.owner = nullptr;
+            runtime.heatSample.key.clear();
+            if (runSession(*session, nullptr, true) && !runtime.heatSample.key.empty() && runtime.observed.mapKnown
                 && runtime.observed.sceneGeneration != 0) {
-                if (runtime.heatSample->objectId != 0) frameTarget = runtime.heatSample;
-                runtime.heatHint = Impl::HeatHint{std::move(*runtime.heatSample), session.get(),
+                if (runtime.heatSample.objectId != 0) frameTarget = runtime.heatSample;
+                runtime.heatHint = Impl::HeatHint{std::move(runtime.heatSample), session.get(),
                                                   session->previous + std::chrono::milliseconds(250)};
             }
-            runtime.heatSample.reset();
+            runtime.heatSample.key.clear();
         }
+        const auto* target = frameTarget.key.empty() ? nullptr : &frameTarget;
         for (auto& session : runtime.sessions) {
             if (!session->observer) continue;
             // The periodic due set stays fixed at frame start; a forced call
             // before its time does not shift the next periodic deadline.
             const bool due = session->Due(now);
-            if (due || (frameTarget && session->Active()))
-                runSession(*session, frameTarget ? &*frameTarget : nullptr, due);
+            if (due || (target && session->Active())) runSession(*session, target, due);
         }
     }
     if (controlling) runtime.Commit();

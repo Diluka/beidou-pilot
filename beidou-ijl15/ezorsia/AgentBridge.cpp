@@ -77,6 +77,21 @@ struct NativeContext {
     bool loginStage = false;
 };
 
+// Per-game-thread reward history. Only the three most recent credited kills
+// can affect the gate; cumulative EXP remains available after they expire.
+struct CombatRewardWindow {
+    struct Reward {
+        std::uint64_t at = 0;
+        std::uint64_t experience = 0;
+        std::uint64_t sequence = 0;
+    };
+
+    std::array<Reward, 3> rewards{};
+    std::uint64_t sequence = 0, total = 0;
+    bool ready = false;
+};
+
+thread_local CombatRewardWindow combatRewards;
 std::string directory;
 std::string sceneDataRoot;
 std::string instanceId;
@@ -192,22 +207,6 @@ MapleControl::Value TickCharacterView(const MapleControl::Value& character) {
             result[field.first] = field.second;
     return result;
 }
-
-// Per-game-thread reward history. Only the three most recent credited kills
-// can affect the gate; cumulative EXP remains available after they expire.
-struct CombatRewardWindow {
-    struct Reward {
-        std::uint64_t at = 0;
-        std::uint64_t experience = 0;
-        std::uint64_t sequence = 0;
-    };
-
-    std::array<Reward, 3> rewards{};
-    std::uint64_t sequence = 0, total = 0;
-    bool ready = false;
-};
-
-thread_local CombatRewardWindow combatRewards;
 
 class BeiDouTickAdapter final : public MapleControl::TickAdapter {
 public:

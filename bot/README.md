@@ -402,6 +402,8 @@ Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配�
 ```lua
 local map_heat = require('lib.map_heat')
 local key = map_heat.context(context, config, graph)
+-- 可选：仅在动作脚本拥有确定的狩猎打法时发布注记。
+if key and context.game.heat_sample then context.game.heat_sample(key, selected_object_id) end
 local platforms = assert(map_heat.read('/work/bot/maps', map_id, key))
 local observed = platforms[('%d'):format(platform_index)]
 local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足为 nil
