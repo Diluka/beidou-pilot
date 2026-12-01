@@ -37,6 +37,24 @@ local world = {ready = true, now = 0, scene_generation = 1, character = {
     id = 1, job = 100, level = 10, sp = 0, skills_complete = true,
     skills = {},
 }}
+assert(not allocator.wants(ctx, world))
+world.character.sp = nil
+assert(not allocator.wants(ctx, world))
+world.character.sp = 1
+assert(allocator.wants(ctx, world) and ctx.state.skill_allocator == nil and #calls == 0)
+ctx.state.skill_allocator = {pending = {}}
+assert(not allocator.wants(ctx, world))
+ctx.state.skill_allocator = {unknown = {}}
+assert(not allocator.wants(ctx, world))
+ctx.state.skill_allocator = nil
+local receipt = require("lib.growth_receipt")
+local old_load = receipt.load
+ctx.state.growth_receipt_path = "ignored"
+receipt.load = function() return {} end
+assert(not allocator.wants(ctx, world))
+receipt.load = old_load
+ctx.state.growth_receipt_path = nil
+world.character.sp = 0
 local result = allocator.step(ctx, world)
 assert(not result.block_dynamic and result.reason == "sp_empty" and #calls == 0, "SP=0 must not submit")
 

@@ -521,6 +521,32 @@ class BotctlTests(unittest.TestCase):
             [call[-3:] for call in calls[1:3]],
         )
 
+    def test_stop_includes_bound_growth_residents(self):
+        package = r"Z:\opt\beidou-pilot\bot"
+        scripts = [
+            {"id": script, "status": "running", "module_root": package, "modules": [{"name": module}]}
+            for script, module in [("guard", "lib.survival"), ("main", "lib.idle"), ("ap", "lib.growth_resident")]
+        ]
+        running = {"command": {"status": "running", "script_id": "main"}, "scripts": scripts}
+        stopped = {
+            "scripts": [{**script, "status": "cancelled", "control_released": True} for script in scripts],
+            "held_keys": [],
+        }
+        code, calls = self.run_botctl(
+            ["stop", "dev/hero"],
+            [
+                Result(stdout=response(running)),
+                *[Result(stdout=response({})) for _ in scripts],
+                Result(stdout=response(stopped)),
+            ],
+            Path("/repo"),
+        )
+        self.assertEqual(0, code)
+        self.assertEqual(
+            [["cancel", "--session", name] for name in ("main", "ap", "guard")],
+            [call[-3:] for call in calls[1:4]],
+        )
+
     def test_stop_uses_unique_active_script_when_command_lacks_id(self):
         running = {"command": {"status": "running"}, "scripts": [{"id": "session-9", "status": "running"}]}
         stopped = {

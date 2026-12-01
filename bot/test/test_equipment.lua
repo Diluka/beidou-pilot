@@ -85,6 +85,26 @@ local old_bag = item(5, 1452000, "old-instance", "old-ref", {weapon_attack = 0})
 local same_weak = item(1, 1452000, "same-id-weak", "weak-ref", {weapon_attack = 1})
 local same_best = item(2, 1452000, "same-id-best", "best-ref", {weapon_attack = 2})
 local ctx, world, calls = context({same_weak, same_best}, {old})
+-- Preview uses the same selection without mutating runtime or persistent state.
+assert(equipment.wants(ctx, world) == true)
+assert(ctx.state.store.equipment == nil and ctx.state.store.__dirty == nil and ctx.state.equipment_runtime == nil)
+assert(calls.equip == 0 and calls.move == 0 and calls.skill == 0)
+local preview, preview_world = context({}, {old})
+assert(not equipment.wants(preview, preview_world))
+preview.game.inventory.items = {same_best}
+preview.game.inventory.status = "unknown"
+assert(not equipment.wants(preview, preview_world))
+preview.game.inventory.status = "ok"
+preview.state.store.equipment = {schema = 2, fence = {status = "unknown"}}
+assert(not equipment.wants(preview, preview_world) and preview.state.store.equipment.schema == 2)
+preview.state.store.equipment = nil
+preview.state.equipment_runtime = {pending = {}}
+assert(not equipment.wants(preview, preview_world))
+preview.state.equipment_runtime = {unknown = {}}
+assert(not equipment.wants(preview, preview_world))
+preview.state.equipment_runtime = nil
+preview_world.monsters_known = false
+assert(not equipment.wants(preview, preview_world))
 os.remove("tmp/bot-test-equipment-state.lua")
 os.remove("tmp/bot-test-equipment-auto.lua")
 ctx.state.store_path = "tmp/bot-test-equipment-auto.lua"
@@ -378,12 +398,12 @@ local fenced = assert(memory.load("tmp/bot-test-equipment-state.lua"))
 local fenced_proof_id = fenced.equipment.fence.proof_id
 local restart_ctx, restart_world, restart_calls = context({same_best}, {old})
 restart_ctx.state.store = fenced
-result = equipment.step(restart_ctx, restart_world)
+result = equipment.step(restart_ctx, restart_world, true)
 assert(result.status == "unknown" and restart_calls.equip == 0,
     "a persisted unresolved fence must block replay after script restart")
 restart_ctx.game.inventory.items = {old_bag}
 restart_ctx.game.inventory.equipped = {equipped_best}
-result = equipment.step(restart_ctx, restart_world)
+result = equipment.step(restart_ctx, restart_world, true)
 assert(result.reason == "equipment_confirmed_after_restart" and restart_calls.equip == 0)
 local restart_proof = equipment.state(restart_ctx.state.store).proofs[1]
 assert(restart_proof and restart_proof.proof_id == fenced_proof_id,

@@ -178,6 +178,9 @@ class LoginProfileContract(unittest.TestCase):
                 "navigate_resident.lua",
                 "follow_resident.lua",
                 "hunt_resident.lua",
+                "equipment_resident.lua",
+                "ap_resident.lua",
+                "sp_resident.lua",
             ):
                 (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
             launch.side_effect = [
@@ -188,6 +191,9 @@ class LoginProfileContract(unittest.TestCase):
                     "navigate-session",
                     "follow-session",
                     "hunt-session",
+                    "equipment-session",
+                    "ap-session",
+                    "sp-session",
                     "bot-session",
                 )
             ]
@@ -198,7 +204,15 @@ class LoginProfileContract(unittest.TestCase):
             reported = json.loads(output.getvalue())["data"]["bot"]
             self.assertEqual("bot-session", reported["script_id"])
             self.assertEqual("survival-session", reported["survival_session_id"])
-            self.assertEqual(6, launch.call_count)
+            self.assertEqual(
+                {kind: f"{kind}-session" for kind in ("idle", "navigate", "follow", "hunt")},
+                reported["behavior_sessions"],
+            )
+            self.assertEqual(
+                {kind: f"{kind}-session" for kind in ("equipment", "ap", "sp")},
+                reported["growth_sessions"],
+            )
+            self.assertEqual(9, launch.call_count)
             protection_call = launch.call_args_list[0]
             self.assertIsNone(protection_call.kwargs["seconds"])
             self.assertIn('["survival_session_id"]="survival-session"', launch.call_args.kwargs["code"])
@@ -229,7 +243,7 @@ class LoginProfileContract(unittest.TestCase):
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
             self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
-            self.assertEqual(6, launch.call_count)
+            self.assertEqual(9, launch.call_count)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
@@ -241,6 +255,9 @@ class LoginProfileContract(unittest.TestCase):
             "navigate_resident.lua",
             "follow_resident.lua",
             "hunt_resident.lua",
+            "equipment_resident.lua",
+            "ap_resident.lua",
+            "sp_resident.lua",
         ):
             (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"
@@ -316,6 +333,9 @@ class LoginProfileContract(unittest.TestCase):
                         "navigate-session",
                         "follow-session",
                         "hunt-session",
+                        "equipment-session",
+                        "ap-session",
+                        "sp-session",
                         "bot-session",
                     )
                 ],
@@ -355,7 +375,7 @@ class LoginProfileContract(unittest.TestCase):
         self.assertTrue((run_dir / "bot-autostart.attempt").is_file())
         desktop.assert_not_called()
         select.assert_not_called()
-        self.assertEqual(6, launch.call_count)
+        self.assertEqual(9, launch.call_count)
 
     def test_open_with_only_transient_stage_reports_stops_at_deadline(self) -> None:
         backend = Backend(self.root)
@@ -412,6 +432,9 @@ class LoginProfileContract(unittest.TestCase):
             "navigate_resident.lua",
             "follow_resident.lua",
             "hunt_resident.lua",
+            "equipment_resident.lua",
+            "ap_resident.lua",
+            "sp_resident.lua",
         ):
             (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"

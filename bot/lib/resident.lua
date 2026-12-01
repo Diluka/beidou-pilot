@@ -61,6 +61,7 @@ function M.step(ctx, world)
         or status.slots.item.input_action ~= nil or item_held then
         return result
     end
+    if ctx.growth_sessions then return result end
     local last_result = result
     local equipment_terminal
 
