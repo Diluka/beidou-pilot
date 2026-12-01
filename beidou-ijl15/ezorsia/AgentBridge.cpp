@@ -305,8 +305,9 @@ MapleControl::TickRuntime tickRuntime(tickAdapter);
 std::unique_ptr<MapleControl::EventTransport> eventTransport;
 
 constexpr char kMapHeatObserverId[] = "resident-map-heat";
+constexpr char kPrimaryGoalObserverId[] = "resident-primary-goal";
 
-struct ResidentMapHeat {
+struct ResidentObserver {
     std::string packageRoot;
     std::uint32_t character = 0;
     std::uint64_t scene = 0;
@@ -316,7 +317,8 @@ struct ResidentMapHeat {
     bool sourceUnavailable = false;
 };
 
-ResidentMapHeat residentMapHeat;
+ResidentObserver residentMapHeat;
+ResidentObserver residentPrimaryGoal;
 
 template <typename T> bool ReadAt(std::uintptr_t address, T& value) {
     SIZE_T count = 0;
@@ -2261,16 +2263,29 @@ bool Publish(const MapleControl::State& state) {
             << ",\"status\":\"rejected\",\"reason\":" << Quote(rejectedReason) << '}';
     out << ",\"script\":" << (latestScriptId.empty() ? "null" : tickRuntime.CurrentStatus(latestScriptId).Dump());
     out << ",\"scripts\":" << tickRuntime.Statuses().Dump();
-    auto observers = tickRuntime.ObserverStatuses();
-    if (!residentMapHeat.packageRoot.empty() && (residentMapHeat.sourceUnavailable || observers.Elements().empty())) {
-        // No Lua session is available to describe the host-side admission yet.
-        if (residentMapHeat.sourceUnavailable) observers = MapleControl::Value::Array();
-        observers.Add(MapleControl::Value::Object(
-            {{"id", kMapHeatObserverId},
-             {"status", residentMapHeat.sourceUnavailable ? "failed" : "waiting"},
-             {"reason", residentMapHeat.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
-             {"control_released", true}}));
+    const auto runtimeObservers = tickRuntime.ObserverStatuses();
+    auto observers = MapleControl::Value::Array();
+    for (const auto& status : runtimeObservers.Elements()) {
+        const auto id = Member(status, "id").Text();
+        if ((id == kMapHeatObserverId && residentMapHeat.sourceUnavailable)
+            || (id == kPrimaryGoalObserverId && residentPrimaryGoal.sourceUnavailable))
+            continue;
+        observers.Add(status);
     }
+    const auto projectObserver = [&](const ResidentObserver& observer, const char* id) {
+        if (observer.packageRoot.empty()) return;
+        bool found = false;
+        for (const auto& status : observers.Elements())
+            if (Member(status, "id").Text() == id) found = true;
+        if (found) return;
+        observers.Add(MapleControl::Value::Object(
+            {{"id", id},
+             {"status", observer.sourceUnavailable ? "failed" : "waiting"},
+             {"reason", observer.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
+             {"control_released", true}}));
+    };
+    projectObserver(residentMapHeat, kMapHeatObserverId);
+    projectObserver(residentPrimaryGoal, kPrimaryGoalObserverId);
     out << ",\"observers\":" << observers.Dump();
     out << ",\"tick_profile\":" << tickRuntime.Profile().Dump();
     out << ",\"input_events\":" << inputEvents << "}\n";
@@ -3061,13 +3076,13 @@ void ReconcileResidentSkillUp(bool identityChanged) {
     }
 }
 
-void TickResidentMapHeat(ULONGLONG now) {
-    auto& observer = residentMapHeat;
+void TickResidentObserver(ResidentObserver& observer, const char* id, const char* script, ULONGLONG now,
+                          bool receivesHeatHints = true) {
     if (observer.packageRoot.empty()) return;
     const auto& state = previousState;
     const auto character = state.ready ? state.character.id : 0;
     if (observer.character != 0 && (currentNative.loginStage || (character != 0 && observer.character != character))) {
-        tickRuntime.Cancel(kMapHeatObserverId, currentNative.loginStage ? "left_game" : "character_changed");
+        tickRuntime.Cancel(id, currentNative.loginStage ? "left_game" : "character_changed");
         observer.character = 0;
         observer.scene = 0;
         observer.attempts = 0;
@@ -3087,16 +3102,16 @@ void TickResidentMapHeat(ULONGLONG now) {
     }
     if (state.characterUpdates - observer.firstUpdate < 2 || now < observer.checkAt || observer.attempts >= 3) return;
     observer.checkAt = now + 5000;
-    const auto status = Member(tickRuntime.CurrentStatus(kMapHeatObserverId), "status").Text();
+    const auto status = Member(tickRuntime.CurrentStatus(id), "status").Text();
     if (status == "running" || (status == "completed" && observer.attempts != 0)) return;
 
     observer.character = character;
     ++observer.attempts;
     std::string source;
-    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\map_heat_observer.lua", source);
+    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\" + script, source);
     if (observer.sourceUnavailable) return;
     std::string error;
-    tickRuntime.StartObserverPackage(kMapHeatObserverId, source, observer.packageRoot, error);
+    tickRuntime.StartObserverPackage(id, source, observer.packageRoot, error, receivesHeatHints);
 }
 
 void Tick() {
@@ -3151,7 +3166,8 @@ void Tick() {
         tickAdapter.Release();
 
     ReadCommand();
-    TickResidentMapHeat(now);
+    TickResidentObserver(residentMapHeat, kMapHeatObserverId, "map_heat_observer.lua", now);
+    TickResidentObserver(residentPrimaryGoal, kPrimaryGoalObserverId, "primary_coordinator.lua", now, false);
     tickRuntime.Tick(changed);
     if (scriptCommand) {
         const auto script = tickRuntime.CurrentStatus(commandScriptId);
@@ -3443,8 +3459,10 @@ bool AgentBridge::Install() {
     if (dataLength > 0 && dataLength < data.size()) sceneDataRoot.assign(data.data(), dataLength);
     const DWORD observerLength =
         GetEnvironmentVariableA("MAPLE_OBSERVER_PACKAGE_ROOT", path.data(), static_cast<DWORD>(path.size()));
-    if (observerLength > 0 && observerLength < path.size())
+    if (observerLength > 0 && observerLength < path.size()) {
         residentMapHeat.packageRoot.assign(path.data(), observerLength);
+        residentPrimaryGoal.packageRoot = residentMapHeat.packageRoot;
+    }
     if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     std::array<char, 128> run{};
     const DWORD runLength = GetEnvironmentVariableA("RUN_ID", run.data(), static_cast<DWORD>(run.size()));
