@@ -3,6 +3,7 @@
 local scheduler = require("lib.scheduler")
 local character_state = require("lib.state")
 local memory_store = require("lib.memory")
+local receipt = require("lib.growth_receipt")
 local world_module = require("lib.world")
 local modules = {
     equipment = require("lib.equipment"),
@@ -78,6 +79,16 @@ function M.main(ctx, worker)
         if worker == "equipment" then state.store_path = root .. "/memory.lua" end
     end
     local world = world_module.observe(ctx)
+    if worker ~= "equipment" and not state.growth_receipt_path then
+        if not world.character or not world.character.id or world.character.id == 0 then
+            return {worker = worker, status = "waiting", reason = "character_unavailable"}
+        end
+        local path = (state.bot_root or "/work/bot") .. "/growth-" .. worker .. ".receipt.lua"
+        local pending, reason = receipt.load(path)
+        if reason then return {worker = worker, status = "fault", reason = reason} end
+        state.growth_receipt_path = path
+        if pending then state[memory_keys[worker]] = {unknown = pending} end
+    end
     local window, reason = admission(ctx, world, worker)
     local retire = ctx.shared.read("bot.growth_retire")
     local primary = retire and ctx.shared.read("bot.primary_goal")

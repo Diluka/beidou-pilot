@@ -1,4 +1,5 @@
 local template_data = require("skill_templates")
+local receipt = require("lib.growth_receipt")
 local M = {}
 
 local function disposition(status, reason, block, action_owned)
@@ -129,6 +130,15 @@ function M.step(ctx, world, observe_only)
     local memory = ctx.state.skill_allocator
     local character = world.character
     local now = world.now or 0
+    local path = ctx.state.growth_receipt_path
+    local function confirm(candidate)
+        if not path then return true end
+        local spent = type(candidate.sp) == "number" and type(character.sp) == "number" and character.sp < candidate.sp
+        local levelled = type(candidate.character_level) == "number" and type(character.level) == "number"
+            and character.level > candidate.character_level
+        if not spent and not levelled then return false end
+        return receipt.clear(path)
+    end
 
     if memory.pending then
         local pending = memory.pending
@@ -149,6 +159,10 @@ function M.step(ctx, world, observe_only)
             if level == pending.level + 1 then
                 ctx.game.player.stop("owned")
                 memory.pending = nil
+                if not confirm(pending) then
+                    memory.unknown = pending
+                    return disposition("unknown", "skill_up_unknown")
+                end
                 return disposition("idle", "skill_confirmed")
             end
             if level ~= pending.level then
@@ -167,9 +181,10 @@ function M.step(ctx, world, observe_only)
 
     if memory.unknown then
         local unknown = memory.unknown
-        if character and character.id == unknown.character_id
+        if character and character.id == unknown.character_id and (not path or character.job == unknown.job)
             and character.skills_complete == true and type(character.skills) == "table"
-            and skill_facts(character.skills, unknown.skill_id) == unknown.level + 1 then
+            and type(unknown.level) == "number" and type(unknown.skill_id) == "number"
+            and skill_facts(character.skills, unknown.skill_id) == unknown.level + 1 and confirm(unknown) then
             memory.unknown = nil
         else
             return disposition("unknown", "skill_up_unknown")
@@ -229,21 +244,28 @@ function M.step(ctx, world, observe_only)
                             if type(skill_up) ~= "function" then
                                 return disposition("idle", "skill_up_unsupported")
                             end
-                            ctx.game.player.stop("owned")
-                            local ok, reason = skill_up(skill_id)
                             local pending = {
                                 skill_id = skill_id,
                                 level = level,
+                                sp = character.sp,
+                                character_level = character.level,
                                 job = character.job,
                                 character_id = character.id,
                                 scene_generation = world.scene_generation,
                                 requested_at = world.now or 0,
                             }
+                            if path then
+                                local saved, reason = receipt.record(path, pending)
+                                if not saved then return disposition("fault", reason) end
+                            end
+                            ctx.game.player.stop("owned")
+                            local ok, reason = skill_up(skill_id)
                             if ok then
                                 memory.pending = pending
                                 return disposition("claiming", reason or "skill_up_requested", true, true)
                             end
-                            if tostring(reason):find("unknown", 1, true)
+                            if path and (not receipt.rejected(reason) or not receipt.clear(path))
+                                or tostring(reason):find("unknown", 1, true)
                                 or tostring(reason):find("confirmation_pending", 1, true) then
                                 memory.unknown = pending
                                 return disposition("unknown", reason or "skill_up_unknown")

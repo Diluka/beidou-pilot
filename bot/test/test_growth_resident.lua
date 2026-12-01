@@ -68,3 +68,37 @@ assert(runner.main(resident, "ap").reason == "admission_unavailable" and calls =
 resident.state.ap_guard = {pending = {}}
 assert(runner.main(resident, "ap").reason == "checked" and calls == 4, "owned pending result can still be observed")
 ap.step, sp.step, world_module.observe = old_ap, old_sp, observe
+
+-- Model a client restart after the original callback has admitted a transaction,
+-- without trusting its old Lua memory or interpreting timeout as rejection.
+local receipt = require("lib.growth_receipt")
+for _, module in ipairs({ap, sp}) do
+    local is_ap = module == ap
+    local path = "tmp/bot-growth-" .. (is_ap and "ap" or "sp") .. "-receipt-test.lua"
+    assert(not receipt.load(path), "fixture starts without an unresolved receipt")
+    local submitted = 0
+    local function submit(id)
+        assert(is_ap or id == 1001004)
+        submitted = submitted + 1
+        assert(receipt.load(path), "receipt must precede staging")
+        return true
+    end
+    local game = {player = {stop = function() end, auto_ap = submit, skill_up = submit}}
+    local original = {state = {growth_receipt_path = path}, game = game}
+    local character = {id = 44, job = 100, level = 10, ap = 5, sp = 1, strength = 10, dexterity = 4,
+        intelligence = 4, luck = 4, skills_complete = true, skills = {}}
+    local observation = {ready = true, character = character, scene_generation = 5, now = 9}
+    assert(module.step(original, observation).status == "claiming" and submitted == 1)
+    local restarted = {state = {growth_receipt_path = path}, game = game}
+    local key = is_ap and "ap_guard" or "skill_allocator"
+    restarted.state[key] = {unknown = assert(receipt.load(path))}
+    observation.scene_generation, observation.now = 17, 2
+    assert(module.step(restarted, observation, true).status == "unknown" and submitted == 1)
+    character.id = 45
+    character.ap, character.strength = 0, 15
+    character.sp, character.skills["1001004"] = 0, {level = 1}
+    assert(module.step(restarted, observation, true).status == "unknown" and receipt.load(path))
+    character.id = 44
+    module.step(restarted, observation, true)
+    assert(not receipt.load(path) and submitted == 1, "matched live proof clears but never resubmits")
+end

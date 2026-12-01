@@ -1,4 +1,5 @@
 local template_data = require("skill_templates")
+local receipt = require("lib.growth_receipt")
 local M = {}
 local stat_fields = {"strength", "dexterity", "intelligence", "luck"}
 
@@ -17,9 +18,10 @@ end
 
 local function allocation_observed(pending, character)
     local gain = 0
+    if type(pending.stats) ~= "table" or type(pending.ap) ~= "number" then return nil end
     for _, field in ipairs(stat_fields) do
         local current = character[field]
-        if type(current) ~= "number" then return nil end
+        if type(current) ~= "number" or type(pending.stats[field]) ~= "number" then return nil end
         local delta = current - pending.stats[field]
         if delta < 0 then return false end
         gain = gain + delta
@@ -33,6 +35,17 @@ function M.step(ctx, world, observe_only)
     local memory = state.ap_guard
     local character = world.character
     local now = world.now or 0
+    local function confirm(candidate)
+        if state.growth_receipt_path then
+            local spent = type(character.ap) == "number" and character.ap < candidate.ap
+            local levelled = type(candidate.character_level) == "number" and type(character.level) == "number"
+                and character.level > candidate.character_level
+            if not spent and not levelled then return false end
+            local cleared = receipt.clear(state.growth_receipt_path)
+            if not cleared then return false end
+        end
+        return true
+    end
     local pending = memory.pending
     if pending then
         local identity_changed = character and (
@@ -47,7 +60,7 @@ function M.step(ctx, world, observe_only)
         end
         local observed
         if world.ready == true and character then observed = allocation_observed(pending, character) end
-        if observed == true then
+        if observed == true and confirm(pending) then
             ctx.game.player.stop("owned")
             memory.pending = nil
             return idle("ap_confirmed")
@@ -64,7 +77,8 @@ function M.step(ctx, world, observe_only)
     if memory.unknown then
         local unknown = memory.unknown
         if world.ready == true and character and character.id == unknown.character_id
-            and character.job == unknown.job and allocation_observed(unknown, character) == true then
+            and character.job == unknown.job and allocation_observed(unknown, character) == true
+            and confirm(unknown) then
             memory.unknown = nil
         else
             return {status = "unknown", block_dynamic = false, reason = "auto_ap_unknown"}
@@ -84,20 +98,29 @@ function M.step(ctx, world, observe_only)
     local auto_ap = ctx.game.player and ctx.game.player.auto_ap
     if type(auto_ap) ~= "function" then return idle("auto_ap_unsupported") end
 
-    ctx.game.player.stop("owned")
-    local ok, reason = auto_ap()
-    if not ok then
-        return {status = "fault", block_dynamic = false, reason = reason or "auto_ap_rejected"}
-    end
-
-    memory.pending = {
+    local candidate = {
         ap = ap,
         stats = stats,
+        character_level = character.level,
         character_id = character.id,
         job = character.job,
         scene_generation = world.scene_generation,
         requested_at = now,
     }
+    if state.growth_receipt_path then
+        local saved, reason = receipt.record(state.growth_receipt_path, candidate)
+        if not saved then return {status = "fault", reason = reason} end
+    end
+    ctx.game.player.stop("owned")
+    local ok, reason = auto_ap()
+    if not ok then
+        if state.growth_receipt_path and (not receipt.rejected(reason) or not receipt.clear(state.growth_receipt_path)) then
+            memory.unknown = candidate
+            return {status = "unknown", block_dynamic = false, reason = reason or "auto_ap_unknown"}
+        end
+        return {status = "fault", block_dynamic = false, reason = reason or "auto_ap_rejected"}
+    end
+    memory.pending = candidate
     return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested",
         action_owned = true}
 end
