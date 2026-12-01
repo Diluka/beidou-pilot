@@ -286,6 +286,7 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
         if type(velocity) == "number" then speed=velocity*mover.runup_sign end
         mover.runup_observed_speed=speed
         local relative=(character.x-mover.runup_launch_x)*mover.runup_sign
+        local native_relative=native_x and (native_x-mover.runup_launch_x)*mover.runup_sign or relative
         local tick_delta=ctx.tick and ctx.tick.delta
         local interval=math.max(dt,type(tick_delta)=="number" and tick_delta>0 and tick_delta or 0)
         local sampled_step=math.abs(character.x-mover.runup_x)
@@ -295,13 +296,13 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
             window_after=window_after+math.min(sampled_step,modeled_step)
         end
         mover.runup_window_after_effective=window_after
-        if now-mover.phase_time >= mover.runup_duration or relative > window_after then
+        if now-mover.phase_time >= mover.runup_duration or math.max(relative,native_relative) > window_after then
             mover.runup_failure_detail = now-mover.phase_time >= mover.runup_duration
                 and "runup_timeout" or "launch_overshoot"
             return nil, "runup_unavailable"
         elseif not player.move(mover.runup_direction) then
             return nil, "unsupported_edge"
-        elseif relative >= -mover.runup_window_before and speed >= mover.runup_min_speed then
+        elseif math.min(relative,native_relative) >= -mover.runup_window_before and speed >= mover.runup_min_speed then
             if not player.jump() then return nil, "unsupported_edge" end
             record_launch(mover,ctx,character,speed)
             mover.runup_launch_speed,mover.runup_launch_at=speed,character.x

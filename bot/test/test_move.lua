@@ -1566,6 +1566,51 @@ do
             and direction == nil and action == nil, "a native point outside the planned corridor must not permit movement")
     end
 end
+
+-- Both coordinates can be inside the source corridor while only the display
+-- footpoint is in the launch window. A corrected source needs both in range.
+do
+    local graph = {platforms={
+        {left=0,right=120,segments={0,120,0.1,0.1}},
+        {left=145,right=200,segments={145,200,0.1,0.1}},
+        {left=0,right=120,segments={0,120,0,0}},
+    }}
+    local edge = {kind="horizontal_jump",from=1,to=2,x=112,destination=155,rise=0,
+        directional_launch={mode="horizontal_jump",sign=1,direction="right",model_speed=125,model_jump_height=77,
+            source={platform=1,x=112,y=0.1,left=0,right=120},
+            target={platform=2,node=2,x=155,y=0.1,left=145,right=200},
+            launch_x=112,start_x=20,corridor_left=0,corridor_right=120,available_distance=112,runup_distance=92,
+            min_speed=100,window_before=8,window_after=4}}
+    local function sample(time, x, native_x, speed)
+        local update = ctx.tick.index + 1
+        world.character = {x=x,y=0,on_ground=true}
+        game.character = {x=x,y=0,on_ground=true,native_updates=update,
+            physics={x=native_x,y=0.1,on_ground=true,update_id=update,velocity={x=speed,y=0}}}
+        ctx.tick.time = time
+        return step(mover,ctx,world)
+    end
+    local function prepare_runup()
+        mover = move.new(graph)
+        begin(edge)
+        direction, action = nil, nil
+        assert(sample(0,20,20.65,0) == "running" and mover.phase == "directional_approach")
+        assert(sample(0.03,20,20.65,0) == "running" and mover.phase == "directional_settle")
+        assert(sample(0.06,20,20.65,0) == "running" and mover.phase == "directional_runup")
+    end
+    prepare_runup()
+    assert(sample(0.7,104,103.25,100) == "running" and mover.phase == "directional_runup"
+        and direction == "right" and action == nil, "native before the window must keep running without Jump")
+    assert(sample(0.73,105,104,100) == "running" and mover.phase == "flight" and action == "jump",
+        "submit Jump once both coordinates enter the original window")
+    move.stop(mover)
+
+    prepare_runup()
+    assert(sample(0.82,116,115.95,99) == "running" and mover.phase == "directional_runup" and action == nil)
+    status, reason = sample(0.85,116,116.65,100)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "launch_overshoot"
+        and mover.runup_window_after_effective == 4 and direction == nil and action == nil,
+        "native past the window must release input even if the display is still in range")
+end
 terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
