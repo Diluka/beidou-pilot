@@ -160,7 +160,7 @@ flows:
     scenario: companion-bot.travel-jump-recovery
     startsAt: observe
     steps:
-      - {id: observe, kind: decision, name: 本次跨平台跳跃落在哪里, summary: 持续核对是否提交跳跃、接地平台及 HP 变化。}
+      - {id: observe, kind: decision, name: 本次跨平台跳跃落在哪里, summary: 持续核对是否提交跳跃、接地平台及 HP 变化。, notes: 定向上跳已提交且未采到腾空时，同场景内比提交时更新的原生物理快照，只有明确接地且脚点唯一匹配目标平台，才立即放键并确认完成。旧帧、接地未知、投影歧义或其他平台不据此完成；保留原观测路径和期限，不补发跳跃。}
       - {id: advance, kind: outcome, name: 在目标平台接续原路线, summary: 落地已确认，继续前往本段门户。}
       - {id: stop, kind: action, name: 释放方向与跳跃并记录落点, summary: 记录预期与实际平台，丢弃旧路径。}
       - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用本段最多四次动作恢复。}
