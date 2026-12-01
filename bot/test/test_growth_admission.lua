@@ -86,4 +86,26 @@ assert(facts["bot.growth_retire"].value.ap == "side-ap" and facts["bot.growth_re
 worker_status["side-equipment"] = {status = "completed", control_released = true}
 ap.status = "completed"
 assert(admission.retire_for_supply(ctx))
+
+worker_status["side-equipment"].status, ap.status = "running", "running"
+ctx.state.bot.config.resident_equipment_enabled = 1
+ctx.state.supply_retreat = {status = "arrived"}
+ctx.tick.time = 8
+facts["bot.growth.equipment"] = {session_id = "side-equipment", value = request}
+local scope = {token = "lease", equipment_ref = "eq1|purchased", expires_at = os.time() + 20}
+goal.kind, goal.growth_window, goal.request_id = "supply", nil, scope.token
+goal.workflow_token = scope.token
+assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
+goal.workflow_token = nil
+assert(admission.step(ctx, world, false, scope))
+goal.growth_window, goal.generation = ctx.state.growth_lane.claim.window, 8
+assert(admission.step(ctx, world, false, scope))
+local equipment = facts["bot.growth_admission"].value
+assert(equipment.worker == "equipment" and equipment.equipment_ref == scope.equipment_ref
+    and equipment.workflow_token == scope.token and equipment.workflow_deadline == scope.expires_at)
+assert(admission.step(ctx, world, true) and facts["bot.growth_admission"].value == false)
+assert(not admission.step(ctx, world, true))
+goal.growth_window = nil
+ctx.tick.time = 10
+assert(not admission.step(ctx, world, false, scope), "a scoped receipt cannot obtain a second equip grant")
 print("independent growth admission and release: ok")

@@ -2511,12 +2511,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             raise SystemExit("交易后位置已变化；停止回图")
         purchased_instance: dict[str, object] | None = None
         purchased_fence: dict[str, object] | None = None
-        if equipment_stop is not None and workflow_window is not None:
-            report["equipment_purchase"] = {
-                "status": "skipped",
-                "reason": "workflow_equipment_window_pending",
-            }
-        elif equipment_stop is not None:
+        if equipment_stop is not None:
             equipment_shop = cast(dict[str, object], equipment_stop["shop"])
             equipment_map = int(equipment_shop["map_id"])
             equipment_route = equipment_stop["route"]
@@ -2525,34 +2520,35 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     json.dumps(equipment_route, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                 )
                 travel(workbench_name, equipment_map, 240, route_prepared=True)
-            open_shop(workbench_name, int(equipment_shop["npc_id"]), equipment_map)
-            try:
+            with _use_scoped_supply_window(workflow_window):
+                open_shop(workbench_name, int(equipment_shop["npc_id"]), equipment_map)
                 try:
-                    equipment_result = purchase_equipment_at_open_shop(
-                        workbench_name,
-                        cycle_id,
-                        int(equipment_shop["npc_id"]),
-                        cast(list[int], equipment_shop["items"]),
-                        equipment_max_cost,
-                        equipment_mesos_reserve,
-                        True,
-                    )
-                    report["equipment_purchase"] = equipment_result
-                    purchase = equipment_result.get("purchase")
-                    if isinstance(purchase, dict) and isinstance(purchase.get("purchased_instance"), dict):
-                        purchased_fence = purchase
-                        purchased_instance = cast(dict[str, object], purchase["purchased_instance"])
-                except SystemExit as error:
-                    if (
-                        "revalidation_rejected" in str(error)
-                        or "装备栏没有空槽" in str(error)
-                        or "金币观察未知" in str(error)
-                    ):
-                        report["equipment_purchase"] = {"status": "skipped", "reason": str(error)}
-                    else:
-                        raise
-            finally:
-                close_shop(workbench_name)
+                    try:
+                        equipment_result = purchase_equipment_at_open_shop(
+                            workbench_name,
+                            cycle_id,
+                            int(equipment_shop["npc_id"]),
+                            cast(list[int], equipment_shop["items"]),
+                            equipment_max_cost,
+                            equipment_mesos_reserve,
+                            True,
+                        )
+                        report["equipment_purchase"] = equipment_result
+                        purchase = equipment_result.get("purchase")
+                        if isinstance(purchase, dict) and isinstance(purchase.get("purchased_instance"), dict):
+                            purchased_fence = purchase
+                            purchased_instance = cast(dict[str, object], purchase["purchased_instance"])
+                    except SystemExit as error:
+                        if (
+                            "revalidation_rejected" in str(error)
+                            or "装备栏没有空槽" in str(error)
+                            or "金币观察未知" in str(error)
+                        ):
+                            report["equipment_purchase"] = {"status": "skipped", "reason": str(error)}
+                        else:
+                            raise
+                finally:
+                    close_shop(workbench_name)
         resume_map = read_character(workbench_name).get("map_id")
         if type(resume_map) is not int:
             raise SystemExit("装备交易后地图未知；停止回图")
@@ -2605,6 +2601,14 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             ):
                 _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_identity_invalid")
                 raise SystemExit("购买实例身份或目标槽无效；已冻结 fence，保持停手")
+            if workflow_window is not None:
+                scope_status = cli_json(workbench_name, "script", "status", "--session", session_id)
+                workflow_window.project(
+                    scope_status,
+                    seconds=32,
+                    expected_scene=purchased_fence.get("scene_generation"),
+                    equipment_ref=cast(str, purchased_instance["object_ref"]),
+                )
             equip_deadline = time.monotonic() + 30
             while True:
                 inventory = read_inventory(workbench_name)
@@ -2651,6 +2655,16 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                         }
                     )
                     _atomic_json(fence_path, fence)
+                    if workflow_window is not None:
+                        workflow_window.project(
+                            cli_json(workbench_name, "script", "status", "--session", session_id),
+                            expected_scene=purchased_fence.get("scene_generation"),
+                        )
+                        settle_by = time.monotonic() + 5
+                        while not workflow_window.ready(cli_json(workbench_name, "script", "status")):
+                            if time.monotonic() >= settle_by:
+                                raise CycleError("换装已确认但尚未放键；保留补给交接", retain_lease=True)
+                            time.sleep(0.2)
                     break
                 if time.monotonic() >= equip_deadline:
                     _freeze_purchase_fence(bot_dir, cycle_id, "resident_equip_unconfirmed")

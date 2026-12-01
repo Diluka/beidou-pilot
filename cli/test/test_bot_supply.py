@@ -2597,7 +2597,7 @@ class BotSupplyContract(unittest.TestCase):
             "equipment_enabled": True,
             "equipment_max_cost": 2000,
             "equipment_mesos_reserve": 3000,
-            "equipment_shops": [{"map_id": 100000101, "npc_id": 1011000, "items": [1302007]}],
+            "equipment_shops": [{"map_id": 1, "npc_id": 1011000, "items": [1302007]}],
         }
         events = [
             {
@@ -2639,6 +2639,43 @@ class BotSupplyContract(unittest.TestCase):
             def route(_workbench, start, goal):
                 return {"from": start, "goal": goal, "legs": [{"map": start, "portal": f"to-{goal}"}]}
 
+            fingerprint = "c" * 32
+            reference = f"eq1|instance-1|run-1|7|17|1|3|{fingerprint}|ab"
+            instance = {"slot": 3, "object_ref": reference, "fingerprint": fingerprint}
+            fence = {
+                "status": "confirmed",
+                "purchased_instance": instance,
+                "scene_generation": 17,
+                "destination_slot": -11,
+                "item_id": 1302007,
+            }
+            receipt = bot_dir / "equipment-purchases/done" / f"{handoff_id}.json"
+            marker_path = bot_dir / "workflow-input.conf"
+
+            def purchase(*_args, **_kwargs):
+                self.assertIsNotNone(bot_supply._SCOPED_SUPPLY_WINDOW.get())
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(json.dumps(fence), encoding="utf-8")
+                return {"purchase": fence}
+
+            def inventory(_workbench):
+                closed.assert_called_once()
+                self.assertIn(f"2 supply {WORKFLOW_TOKEN}", marker_path.read_text())
+                self.assertIn(reference, marker_path.read_text())
+                return {
+                    "items": [],
+                    "equipped": [
+                        {
+                            "slot": -11,
+                            "item_id": 1302007,
+                            "equipment": {
+                                "instance_fingerprint": fingerprint,
+                                "object_ref": reference.replace("|1|3|", "|-1|-11|"),
+                            },
+                        }
+                    ],
+                }
+
             with (
                 patch.dict(
                     os.environ,
@@ -2666,23 +2703,23 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "_local_bot_resumed", return_value=True) as resumed,
                 patch.object(bot_supply, "travel") as travel,
                 patch.object(bot_supply, "open_shop") as opened,
-                patch.object(bot_supply, "purchase_equipment_at_open_shop") as purchased,
+                patch.object(bot_supply, "close_shop") as closed,
+                patch.object(bot_supply, "purchase_equipment_at_open_shop", side_effect=purchase) as purchased,
+                patch.object(bot_supply, "read_inventory", side_effect=inventory),
             ):
                 report = bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, True, 0)
             self.assertEqual("resume_requested", report["status"])
             self.assertEqual(handoff_id, report["handoff_id"])
             self.assertEqual(WORKFLOW_CONTROLLER, report["resume_session_id"])
-            self.assertEqual(
-                {"status": "skipped", "reason": "workflow_equipment_window_pending"},
-                report["equipment_purchase"],
-            )
+            self.assertTrue(report["equipment_equip"]["confirmed"])
+            self.assertEqual("resident_equipped", json.loads(receipt.read_text())["status"])
             sent.assert_called_once_with(
                 "container", "hunt", ttl_seconds=2, session_id=WORKFLOW_CONTROLLER, character_id="7"
             )
             resumed.assert_called_once_with("container", WORKFLOW_CONTROLLER)
             travel.assert_not_called()
-            opened.assert_not_called()
-            purchased.assert_not_called()
+            opened.assert_called_once_with("container", 1011000, 1)
+            purchased.assert_called_once_with("container", handoff_id, 1011000, [1302007], 2000, 3000, True)
             self.assertFalse(any(call.args[1:3] == ("script", "start") for call in cli.call_args_list))
             self.assertTrue((bot_dir / f"supply-cycle-{handoff_id}.json").is_file())
             self.assertFalse((bot_dir / f"supply-cycle-{WORKFLOW_CONTROLLER}.json").exists())

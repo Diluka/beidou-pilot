@@ -602,7 +602,11 @@ local function main(context)
         marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
             context.tick.script_id, character.id)
     end
-    if growth_admission.step(context, world, #commands > 0 or marker ~= nil) then
+    local supply_equipment = context.growth_sessions and parked and marker and marker.kind == "supply"
+        and marker.equipment_ref and marker.scene_generation == world.scene_generation
+        and marker.expires_at > os.time() and marker or nil
+    if supply_equipment then workflow_hold = marker end
+    if growth_admission.step(context, world, #commands > 0 or marker ~= nil and not supply_equipment, supply_equipment) then
         context.game.player.stop("owned")
         return publish(world)
     end
@@ -699,7 +703,8 @@ local function main(context)
             local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
                 character_id = character.id, scene_generation = world.scene_generation,
                 survival = context.survival_session_id,
-                allow_input = marker.scene_generation == world.scene_generation and marker.expires_at > os.time()}
+                allow_input = not marker.equipment_ref and marker.scene_generation == world.scene_generation
+                    and marker.expires_at > os.time()}
             for name, id in pairs(behavior_sessions) do claim[name] = id end
             for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
             context.shared.publish("bot.workflow_yield", claim, 600, "scene")

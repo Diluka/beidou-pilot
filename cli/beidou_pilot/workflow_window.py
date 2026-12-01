@@ -106,7 +106,9 @@ class WorkflowWindow:
             raise ClientError("workflow_identity_changed", "任务或补给交接的客户端、角色或控制器已变化。")
         return goal
 
-    def project(self, status: JsonObject, *, seconds: int = 0, expected_scene: object = None) -> None:
+    def project(
+        self, status: JsonObject, *, seconds: int = 0, expected_scene: object = None, equipment_ref: str | None = None
+    ) -> None:
         """Replace only this lease's projection; a zero deadline retains the hold without input."""
         goal = self._goal(status)
         scene = goal.get("scene_generation")
@@ -114,10 +116,18 @@ class WorkflowWindow:
             raise ClientError("workflow_scene_unavailable", "当前场景代次未确认，未交接输入。")
         if self.path.exists() and not self._owns_marker():
             raise ClientError("workflow_input_retained", "另一个交接尚未确认结束，保留其暂停状态。")
+        if equipment_ref is not None and (
+            self.kind != "supply"
+            or not 0 < seconds <= 35
+            or not re.fullmatch(r"eq1\|[A-Za-z0-9_|.\-]{1,235}", equipment_ref)
+        ):
+            raise ClientError("workflow_equipment_invalid", "装备实例或授权期限未确认，未开放换装。")
         deadline = int(time.time()) + seconds if seconds > 0 else 0
+        protocol = 2 if equipment_ref is not None else 1
+        suffix = f" {equipment_ref}" if equipment_ref is not None else ""
         atomic_write_text(
             self.path,
-            f"1 {self.kind} {self.token} {self.instance} {self.controller} {self.character} {scene} {deadline}\n",
+            f"{protocol} {self.kind} {self.token} {self.instance} {self.controller} {self.character} {scene} {deadline}{suffix}\n",
         )
 
     def ready(self, status: JsonObject, *, interaction: bool = False) -> bool:
@@ -159,7 +169,13 @@ class WorkflowWindow:
     def _owns_marker(self) -> bool:
         try:
             with self.path.open(encoding="ascii") as marker:
-                return marker.read(513).split()[:5] == ["1", self.kind, self.token, self.instance, self.controller]
+                header = marker.read(513).split()[:5]
+                return header[:1] in (["1"], ["2"]) and header[1:] == [
+                    self.kind,
+                    self.token,
+                    self.instance,
+                    self.controller,
+                ]
         except FileNotFoundError:
             return False
 

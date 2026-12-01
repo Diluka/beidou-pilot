@@ -20,7 +20,7 @@ local function has_receipt(state, worker)
         or type(equipment) == "table" and equipment.fence ~= nil)
 end
 
-function M.step(ctx, world, worker, admission)
+function M.step(ctx, world, worker, admission, equipment_ref)
     local state = ctx.state
     state.growth_scheduler = state.growth_scheduler or scheduler.new()
     -- Pending/unknown states must be observed even after admission is withdrawn;
@@ -47,7 +47,7 @@ function M.step(ctx, world, worker, admission)
         end
     end
     local result, ran = scheduler.run(state.growth_scheduler, worker, world.now or 0, 1, 0.2, function()
-        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving or admission ~= worker)
+        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving or admission ~= worker, equipment_ref)
     end)
     return result.status, result.reason, result.block_dynamic == true, ran
 end
@@ -60,7 +60,7 @@ local function admission(ctx, world, worker)
     if not fact or not primary then return nil, "admission_unavailable" end
     local goal, grant = primary.value, fact.value
     if type(goal) ~= "table" or type(grant) ~= "table" or primary.session_id ~= "resident-primary-goal"
-        or goal.status ~= "ready" or not active_primary[goal.kind] or goal.controller_session_id ~= fact.session_id
+        or goal.status ~= "ready" or goal.controller_session_id ~= fact.session_id
         or goal.executor_session_id ~= fact.session_id or not world.character or world.character.id ~= goal.character_id
         or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id or goal.scene_generation ~= ctx.tick.scene_generation
         or grant.scene_generation ~= ctx.tick.scene_generation or grant.generation ~= goal.generation
@@ -71,7 +71,12 @@ local function admission(ctx, world, worker)
     if not controller or controller.status ~= "running" or controller.control_released ~= true then
         return nil, "controller_release_pending"
     end
-    return grant.window
+    if not (active_primary[goal.kind] and grant.equipment_ref == nil or goal.kind == "supply" and worker == "equipment"
+        and type(grant.equipment_ref) == "string" and not goal.workflow_token and goal.request_id == grant.workflow_token
+        and type(grant.workflow_deadline) == "number" and os.time() < grant.workflow_deadline) then
+        return nil, "admission_denied"
+    end
+    return grant.window, nil, grant.equipment_ref
 end
 
 local config_keys = {equipment = "resident_equipment_enabled", ap = "resident_ap_enabled", sp = "resident_sp_enabled"}
@@ -95,7 +100,7 @@ function M.main(ctx, worker)
         state.growth_receipt_path = path
         if pending then state[memory_keys[worker]] = {unknown = pending} end
     end
-    local window, reason = admission(ctx, world, worker)
+    local window, reason, equipment_ref = admission(ctx, world, worker)
     local retire = ctx.shared.read("bot.growth_retire")
     local primary = retire and ctx.shared.read("bot.primary_goal")
     local retiring = retire and primary and primary.session_id == "resident-primary-goal"
@@ -114,7 +119,7 @@ function M.main(ctx, worker)
         if enabled and world.ready and not state.store then state.store = memory_store.load(state.store_path, world.now) end
     end
     local result, detail, blocking, ran = M.step(ctx, world, worker,
-        window and window ~= state.finished_growth_window and worker or nil)
+        window and window ~= state.finished_growth_window and worker or nil, equipment_ref)
     if window and ran and not blocking then state.finished_growth_window = window end
     if detail == "admission_unavailable" then detail = reason or detail end
     if retiring then
