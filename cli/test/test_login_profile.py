@@ -172,11 +172,12 @@ class LoginProfileContract(unittest.TestCase):
             bot.mkdir(parents=True)
             entry = bot / "main.lua"
             entry.write_text('local function main(context)\n    return "image bot"\nend\n', encoding="utf-8")
-            (bot / "survival.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+            for filename in ("survival.lua", "equipment_resident.lua", "ap_resident.lua", "sp_resident.lua"):
+                (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
             launch.side_effect = [
                 {"status": "running", "script_id": session_id,
                  **{key: state[key] for key in ("instance_id", "run_id")}}
-                for session_id in ("survival-session", "bot-session")
+                for session_id in ("survival-session", "equipment-session", "ap-session", "sp-session", "bot-session")
             ]
             output = io.StringIO()
             with redirect_stdout(output):
@@ -185,8 +186,8 @@ class LoginProfileContract(unittest.TestCase):
             reported = json.loads(output.getvalue())["data"]["bot"]
             self.assertEqual("bot-session", reported["script_id"])
             self.assertEqual("survival-session", reported["survival_session_id"])
-            self.assertEqual(2, launch.call_count)
-            protection_call, _ = launch.call_args_list
+            self.assertEqual(5, launch.call_count)
+            protection_call = launch.call_args_list[0]
             self.assertIsNone(protection_call.kwargs["seconds"])
             self.assertIn('["survival_session_id"]="survival-session"', launch.call_args.kwargs["code"])
             self.assertIsNone(launch.call_args.kwargs["seconds"])
@@ -216,12 +217,12 @@ class LoginProfileContract(unittest.TestCase):
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
             self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
-            self.assertEqual(2, launch.call_count)
+            self.assertEqual(5, launch.call_count)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
-        for filename in ("main.lua", "survival.lua"):
+        for filename in ("main.lua", "survival.lua", "equipment_resident.lua", "ap_resident.lua", "sp_resident.lua"):
             (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)
@@ -269,7 +270,7 @@ class LoginProfileContract(unittest.TestCase):
             patch.object(BridgeClient, "login_action") as select,
             patch.object(BridgeClient, "run_script", side_effect=[
                 {"status": "running", "script_id": session_id, "instance_id": state["instance_id"], "run_id": run}
-                for session_id in ("survival-session", "bot-session")
+                for session_id in ("survival-session", "equipment-session", "ap-session", "sp-session", "bot-session")
             ]) as launch,
             redirect_stdout(output),
         ):
@@ -291,7 +292,7 @@ class LoginProfileContract(unittest.TestCase):
         self.assertTrue((run_dir / "bot-autostart.attempt").is_file())
         desktop.assert_not_called()
         select.assert_not_called()
-        self.assertEqual(2, launch.call_count)
+        self.assertEqual(5, launch.call_count)
 
     def test_open_with_only_transient_stage_reports_stops_at_deadline(self) -> None:
         backend = Backend(self.root)
@@ -333,7 +334,7 @@ class LoginProfileContract(unittest.TestCase):
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
-        for filename in ("main.lua", "survival.lua"):
+        for filename in ("main.lua", "survival.lua", "equipment_resident.lua", "ap_resident.lua", "sp_resident.lua"):
             (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)

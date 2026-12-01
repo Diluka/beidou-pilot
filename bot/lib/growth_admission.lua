@@ -67,4 +67,21 @@ function M.step(ctx, world)
     return false
 end
 
+-- Preserve the old supply supervisor's exact all-release admission until the
+-- later local handoff migration; only the bound workers receive this request.
+function M.retire_for_supply(ctx)
+    if not ctx.growth_sessions then return true end
+    local bindings = {}
+    local drained = true
+    for worker, id in pairs(ctx.growth_sessions) do
+        local status = ctx.tick.session_status(id)
+        if not status or status.status == "running" or not status.control_released then
+            bindings[worker] = id
+            drained = false
+        end
+    end
+    if not drained then ctx.shared.publish("bot.growth_retire", bindings, 500, "role") end
+    return drained
+end
+
 return M

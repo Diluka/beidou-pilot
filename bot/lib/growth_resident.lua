@@ -10,12 +10,12 @@ local modules = {
     sp = require("lib.skill_allocator"),
 }
 local M = {}
+local memory_keys = {equipment = "equipment_runtime", ap = "ap_guard", sp = "skill_allocator"}
 
 function M.step(ctx, world, worker, admission)
     local state = ctx.state
     state.growth_scheduler = state.growth_scheduler or scheduler.new()
-    local memory = worker == "equipment" and state.equipment_runtime
-        or worker == "ap" and state.ap_guard or worker == "sp" and state.skill_allocator
+    local memory = state[memory_keys[worker]]
     -- Pending/unknown states must be observed even after admission is withdrawn;
     -- the original state machines never dispatch while resolving those states.
     local resolving = memory and (memory.pending or memory.unknown)
@@ -79,7 +79,14 @@ function M.main(ctx, worker)
     end
     local world = world_module.observe(ctx)
     local window, reason = admission(ctx, world, worker)
-    if state.bot.config[config_keys[worker]] == 0 then window, reason = nil, "disabled" end
+    local retire = ctx.shared.read("bot.growth_retire")
+    local primary = retire and ctx.shared.read("bot.primary_goal")
+    local retiring = retire and primary and primary.session_id == "resident-primary-goal"
+        and primary.value.executor_session_id == retire.session_id and primary.value.kind == "supply"
+        and retire.value[worker] == ctx.tick.script_id
+    if retiring or state.bot.config[config_keys[worker]] == 0 then
+        window, reason = nil, retiring and "supply_handoff" or "disabled"
+    end
     if worker == "equipment" then
         local equipment = state.equipment_runtime
         if not window and equipment and equipment.mover then
@@ -92,6 +99,14 @@ function M.main(ctx, worker)
         window and window ~= state.finished_growth_window and worker or nil)
     if window and ran and not blocking then state.finished_growth_window = window end
     if detail == "admission_unavailable" then detail = reason or detail end
+    if retiring then
+        local memory = state[memory_keys[worker]]
+        local self = ctx.tick.session_status(ctx.tick.script_id)
+        if not (memory and (memory.pending or memory.unknown)) and self and self.control_released then
+            return "done", "supply_handoff"
+        end
+        detail = "supply_release_pending"
+    end
     local report = {worker = worker, status = result, reason = detail, window = window, blocking = blocking == true}
     ctx.shared.publish("bot.growth." .. worker, report, 1500, "role")
     return report

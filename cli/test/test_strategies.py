@@ -131,7 +131,8 @@ class LuaStrategyContract(unittest.TestCase):
                 f'-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "{label}"\nend\n',
                 encoding="utf-8",
             )
-        (image_bot / "survival.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        for filename in ("survival.lua", "equipment_resident.lua", "ap_resident.lua", "sp_resident.lua"):
+            (image_bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         for arguments, duration, bot, label in (
             ([], None, image_bot, "image bot"),
             (["--seconds", "30"], 30, image_bot, "image bot"),
@@ -147,7 +148,7 @@ class LuaStrategyContract(unittest.TestCase):
                     "run_script",
                     side_effect=[
                         {"status": "running", "script_id": session}
-                        for session in (("protection", "dynamic") if bot == image_bot else ("standalone",))
+                        for session in (("protection", "equipment", "ap", "sp", "dynamic") if bot == image_bot else ("standalone",))
                     ],
                 ) as launch,
             ):
@@ -158,7 +159,9 @@ class LuaStrategyContract(unittest.TestCase):
                 if bot == image_bot:
                     self.assertEqual("protection", report["survival_session_id"])
                     self.assertIsNone(launch.call_args_list[0].kwargs["seconds"])
-                    self.assertEqual(2, launch.call_count)
+                    self.assertEqual(5, launch.call_count)
+                    self.assertEqual({name: name for name in ("equipment", "ap", "sp")}, report["growth_sessions"])
+                    (Path(self.files.runtime["run_dir"]) / "bot-growth-start.attempt").unlink()
                 else:
                     self.assertNotIn("survival_session_id", report)
                     launch.assert_called_once()

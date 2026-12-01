@@ -12,7 +12,7 @@ local ctx = {
         session_status = function(id) return worker_status[id] end},
     game = {player = {status = function() return engine end}},
     shared = {read = function(topic) return facts[topic] end, publish = function(topic, value, ttl, scope)
-        assert(topic == "bot.growth_admission" and ttl == 500 and scope == "role")
+        assert((topic == "bot.growth_admission" or topic == "bot.growth_retire") and ttl == 500 and scope == "role")
         facts[topic] = {session_id = "main", value = value}
         return true
     end},
@@ -49,4 +49,9 @@ ctx.tick.time = 2.6
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == false)
 ctx.tick.time = 2.7
 assert(not admission.step(ctx, world))
+assert(not admission.retire_for_supply(ctx))
+assert(facts["bot.growth_retire"].value.ap == "side-ap" and facts["bot.growth_retire"].value.sp == nil)
+worker_status["side-equipment"] = {status = "completed", control_released = true}
+ap.status = "completed"
+assert(admission.retire_for_supply(ctx))
 print("independent growth admission and release: ok")

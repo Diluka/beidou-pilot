@@ -1062,6 +1062,11 @@ local function main(context)
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             player.stop("owned")
+            if not growth_admission.retire_for_supply(context) then
+                retreat.status, retreat.protection_reason = "waiting_growth_handoff", "growth_release_pending"
+                memory.force_publish = true
+                return publish(world)
+            end
             if context.survival_session_id ~= nil then
                 local signaled, signal_error = survival_signal.publish(memory.bot_root or "/work/bot",
                     context.survival_session_id, retreat.goal, context.tick.script_id)

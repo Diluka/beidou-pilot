@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import IMAGE_BOT_ROOT, is_survival_script
+from .bot_package import IMAGE_BOT_ROOT, is_growth_script, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -398,6 +398,63 @@ def start_default_bot(
         if protection["status"] != "running":
             raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
         survival_id = cast(str, protection["script_id"])
+    attempt = backend.runtime.run_dir / "bot-growth-start.attempt"
+    mapping = backend.runtime.run_dir / "bot-growth-sessions.json"
+    growth_sessions = {}
+    growth_status = "degraded"
+    observed_workers = [script for script in scripts if is_growth_script(script, package_root)]
+    running_workers = [script for script in observed_workers if script["status"] == "running"]
+    if attempt.exists() or running_workers:
+        try:
+            saved = json.loads(mapping.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        launch_workers = False
+        if (isinstance(saved, dict) and set(saved) == {"equipment", "ap", "sp"}
+                and all(isinstance(value, str) and value for value in saved.values())
+                and len(set(saved.values())) == 3):
+            known = [script for script in observed_workers if script["id"] in saved.values()]
+            if len(known) == 3 and all(script["status"] == "running" and script["error"] is None for script in known):
+                growth_sessions = saved
+                growth_status = "running"
+            elif len(known) == 3 and not running_workers and all(
+                script["status"] == "completed" and script.get("return_reason") == "supply_handoff"
+                and script.get("control_released") is True and script["error"] is None
+                for script in known
+            ):
+                # Each worker retires only after resolving its owned outcome. Consume the
+                # old mapping before attempting a replacement so partial starts cannot replay.
+                try:
+                    mapping.unlink()
+                except OSError as error:
+                    raise ClientError("bot_growth_unavailable", "无法记录补给后养成重启尝试。") from error
+                launch_workers = True
+    else:
+        try:
+            attempt.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            launch_workers = False
+        except OSError as error:
+            raise ClientError("bot_growth_unavailable", "无法记录养成会话启动尝试，未发布养成请求。") from error
+        else:
+            launch_workers = True
+    if launch_workers:
+        for name in ("equipment", "ap", "sp"):
+            worker_entry = package_root / f"{name}_resident.lua"
+            worker_source, _ = read_strategy_entry(worker_entry)
+            worker = launch_script(bridge, worker_entry, worker_source, {}, package_root=package_root,
+                                   seconds=None, wait_for_start=True)
+            if worker["status"] != "running":
+                raise ClientError("bot_growth_unavailable", f"{name} 养成会话未进入运行状态。", worker)
+            growth_sessions[name] = cast(str, worker["script_id"])
+        temporary = mapping.with_suffix(".tmp")
+        try:
+            temporary.write_text(json.dumps(growth_sessions), encoding="utf-8")
+            os.replace(temporary, mapping)
+        except OSError:
+            growth_sessions = {}
+        else:
+            growth_status = "running"
     report = launch_script(
         bridge,
         entry,
@@ -406,9 +463,11 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
-        extra_context={"survival_session_id": survival_id},
+        extra_context={"survival_session_id": survival_id, "growth_sessions": growth_sessions},
     )
     report["survival_session_id"] = survival_id
+    report["growth_sessions"] = growth_sessions
+    report["growth_status"] = growth_status
     if automatic and report["status"] != "running":
         completed = report.get("script")
         if not (
@@ -751,6 +810,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
                 "survival_session_id": bot["survival_session_id"],
+                **({"growth_status": bot["growth_status"], "growth_sessions": bot["growth_sessions"]}
+                   if "growth_status" in bot else {}),
                 **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
             }
         return opened
