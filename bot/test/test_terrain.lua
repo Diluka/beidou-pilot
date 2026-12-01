@@ -720,6 +720,49 @@ boundary_rope.ropes[1].y1, boundary_rope.ropes[1].y2 = -75, 100
 assert(terrain.plan(assert(terrain.build(boundary_rope)), 1, 3),
     "a rope node exactly on the grab window edge must be grabbable")
 
+-- The clamped source edge proves that a rope axis beyond 70px cannot satisfy
+-- the later horizontal contract. Keep both directions and the 6px direct-grab
+-- boundary equivalent while pruning only the unsupported directional pairs.
+local function rope_gap_fixture(side,gap)
+    local navigation=dofile("bot/test/fixtures/rope_terrain.lua").navigation
+    if side=="right" then
+        navigation.ropes[1].x=260+gap
+    else
+        navigation.terrain_left,navigation.terrain_right=-1600,0
+        navigation.platforms[1].left,navigation.platforms[1].right=-260,0
+        navigation.platforms[1].segments={-260,0,0,120}
+        navigation.platforms[2].left,navigation.platforms[2].right=-520,-300
+        navigation.platforms[2].segments={-520,-300,-270,-270}
+        navigation.platforms[3].left,navigation.platforms[3].right=-520,-300
+        navigation.platforms[3].segments={-520,-300,200,200}
+        navigation.ropes[1].x=-260-gap
+    end
+    return navigation
+end
+for _,case in ipairs({{"right",70,252,"right"},{"left",70,-252,"left"}}) do
+    local path=assert(terrain.plan(assert(terrain.build(rope_gap_fixture(case[1],case[2]))),1,2))
+    assert(path[1].kind=="rope_grab" and path[1].directional_launch
+        and path[1].directional_launch.launch_x==case[3]
+        and path[1].directional_launch.direction==case[4],
+        case[1].." rope exactly 70px from the clamped edge remains supported")
+end
+for _,side in ipairs({"right","left"}) do
+    local path,reason=terrain.plan(assert(terrain.build(rope_gap_fixture(side,71))),1,2)
+    assert(path==nil and reason=="no_path",side.." rope 71px from the clamped edge remains unsupported")
+end
+for _,gap in ipairs({6,7}) do
+    local navigation=rope_gap_fixture("right",gap)
+    local rope_x=navigation.ropes[1].x
+    for index,y in ipairs({-270,200}) do
+        local platform=navigation.platforms[index+1]
+        platform.left,platform.right=rope_x-30,rope_x+190
+        platform.segments={platform.left,platform.right,y,y}
+    end
+    local path=assert(terrain.plan(assert(terrain.build(navigation)),1,2,{blocked=rope_only_blocked}))
+    assert(path[1].kind=="rope_grab" and (path[1].directional_launch~=nil)==(gap>6),
+        ("rope gap %d must preserve its direct/directional contract"):format(gap))
+end
+
 local function rope_navigation(platforms, ropes, walls)
     return {
         model = synthetic.navigation.model,

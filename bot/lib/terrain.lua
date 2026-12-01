@@ -904,7 +904,8 @@ function M.plan(graph, from_index, to_index, options)
     for from, source in ipairs(platforms) do
         for _, rope in ipairs(ropes) do
             local launch_x = math.max(source.left, math.min(source.right, rope.x))
-            local directional = math.abs(rope.x-launch_x) > 6 and directional_launch(source, nil, from, nil,
+            local gap = math.abs(rope.x-launch_x)
+            local directional = gap > 6 and gap <= 70 and directional_launch(source, nil, from, nil,
                 launch_x, rope.x, 0, walls, speed, math.min(model.jump_rise,max_jump_height), "rope_grab") or nil
             local corridor_launch_x = directional and directional.launch_x or launch_x
             local launch_y = height_range(source, corridor_launch_x, corridor_launch_x, true)
