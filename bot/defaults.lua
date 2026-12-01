@@ -19,6 +19,7 @@ return {
     idle_threat_radius = 180, -- idle 同平台近身威胁半径
     idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
+    map_heat_enabled = 1, -- 1: collect standing and target-platform observations
     resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护

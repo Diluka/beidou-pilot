@@ -68,7 +68,13 @@ local expected = {
         observe = 1,
     },
     mob_hp = {
+        observe = 3,
+    },
+    map_heat = {
+        context = 3,
+        new = 1,
         observe = 2,
+        read = 4,
     },
     metrics = {
         new = 1,
@@ -311,6 +317,7 @@ local expected_defaults = {
     idle_threat_radius = 180,
     idle_rope_clearance = 50,
     metrics_enabled = 1,
+    map_heat_enabled = 1,
     attack_mode = "melee",
     attack_range = 110,
     min_range = 60,
@@ -381,5 +388,7 @@ dofile("bot/test/test_equipment.lua")
 dofile("bot/test/test_metrics.lua")
 dofile("bot/test/test_metrics_storage.lua")
 dofile("bot/test/test_metrics_wire.lua")
+dofile("bot/test/test_map_heat.lua")
+dofile("bot/test/test_map_heat_storage.lua")
 dofile("bot/test/test_phase_profile.lua")
-print("bot smoke ok: 19 modules")
+print("bot smoke ok: 20 modules")
