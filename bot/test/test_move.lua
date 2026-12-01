@@ -108,6 +108,78 @@ assert(step(mover, ctx, world) == "running" and up_count == 1)
 world.scene_generation = 8
 status, reason = step(mover, ctx, world)
 assert(status == "failed" and reason == "scene_changed" and direction == nil and up_count == 1)
+
+-- #662 exact c245b9e: the verified in-map market shortcut aligns to hp01_1
+-- x=5801 before landing on hp01 x=-377. Trusted speed 125 proves that progress
+-- after ten seconds is still the same active approach, while the otherwise
+-- identical no-speed sample retains the old ten-second bound.
+do
+    local saved_platform_at=terrain.platform_at
+    terrain.platform_at=function() return 1 end
+    local exact_portal={kind="portal",shortcut_id="market-in-map",from=1,to=2,
+        x=5801,y=454,destination=-377,target_y=274,map_id=100000000,
+        activation="up",timeout=3,landing_radius=40}
+    local function start_exact(speed)
+        local direct=move.new({})
+        assert(move.set_path(direct,{exact_portal}))
+        world.ready,world.map_id,world.scene_generation=true,100000000,25
+        world.character={x=3672.5,y=454,on_ground=true}
+        game.character={physics={x=3672.5,velocity={x=0,y=0}}}
+        if speed~=nil then game.character.movement={max_speed=speed} end
+        ctx.tick.time=0;direction=nil;up_count=0
+        assert(step(direct,ctx,world)=="running" and direction=="right")
+        return direct
+    end
+
+    local direct=start_exact(125)
+    local budget=10+2*math.abs(5801-3672.5)/125
+    world.character.x=4925;game.character.physics.x=4925;ctx.tick.time=10.1
+    assert(step(direct,ctx,world)=="running" and direction=="right",
+        "continued progress after ten seconds must not fail the verified long alignment")
+    assert(math.abs(direct.edge_timeout-budget)<0.001 and direct.edge_timeout<120,
+        "the exact portal snapshots one distance-scaled alignment budget")
+    for _,sample in ipairs({{14,5422.5},{17,5797.5}}) do
+        ctx.tick.time,world.character.x=sample[1],sample[2]
+        game.character.physics.x=sample[2]
+        assert(step(direct,ctx,world)=="running")
+    end
+    assert(direct.portal_phase=="settle" and direction==nil)
+    world.character.x=5770;game.character.physics.x=5770;ctx.tick.time=17.05
+    assert(step(direct,ctx,world)=="running" and direct.portal_phase=="align"
+        and direct.edge_timeout==budget and direct.edge_started==0,
+        "settle drift on the same active edge returns to align without refreshing its budget")
+    world.character.x=5801;game.character.physics.x=5801;ctx.tick.time=17.1
+    assert(step(direct,ctx,world)=="running" and direct.portal_phase=="settle")
+    ctx.tick.time=17.3
+    assert(step(direct,ctx,world)=="running" and direct.portal_phase=="release" and up_count==1,
+        "the exact stand submits the verified portal once after settling")
+    ctx.tick.time=17.31
+    assert(step(direct,ctx,world)=="running" and direct.portal_phase=="waiting" and up_count==1,
+        "the longer align budget does not replay an already submitted portal")
+    move.stop(direct)
+
+    direct=start_exact(nil)
+    assert(direct.edge_timeout==10,"missing speed keeps the original ten-second bound")
+    world.character.x=4925;game.character.physics.x=4925;ctx.tick.time=10.1
+    status,reason=step(direct,ctx,world)
+    assert(status=="failed" and reason=="timeout" and direction==nil,
+        "distance alone cannot extend alignment without a positive trusted speed")
+
+    direct=start_exact(125)
+    ctx.tick.time=2.1
+    status,reason=step(direct,ctx,world)
+    assert(status=="failed" and reason=="no_progress" and direction==nil,
+        "the distance budget does not weaken the two-second no-progress guard")
+
+    direct=start_exact(125)
+    terrain.platform_at=function() return 2 end
+    ctx.tick.time=.1
+    status,reason=step(direct,ctx,world)
+    assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
+        "a long approach budget still requires the exact source platform")
+    terrain.platform_at=saved_platform_at
+    game.character={physics={x=0,velocity={x=0,y=0}}}
+end
 terrain.platform_at = function() return 1 end
 world.ready, world.map_id, world.scene_generation = nil, nil, nil
 

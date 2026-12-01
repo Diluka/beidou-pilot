@@ -459,6 +459,12 @@ local function step(mover, ctx, world)
             mover.active_edges, mover.active_index, mover.edge_started = mover.edges, mover.index, now
             mover.portal_phase, mover.portal_generation, mover.portal_started = "align", world.scene_generation, nil
             mover.progress_time, mover.progress_x = now, character.x
+            mover.edge_timeout = 10
+            local movement = ctx.game.character and ctx.game.character.movement
+            local speed = movement and movement.max_speed
+            if finite_number(speed) and speed > 0 then
+                mover.edge_timeout = math.min(120, 10 + 2 * math.abs(edge.x - character.x) / speed)
+            end
         end
         if world.scene_generation ~= mover.portal_generation then return fail("scene_changed") end
         local platform = character.on_ground == true
@@ -470,7 +476,7 @@ local function step(mover, ctx, world)
                 mover.portal_phase, mover.portal_started = "settle", now
                 return "running"
             end
-            if now - mover.edge_started >= 10 then return fail("timeout") end
+            if now - mover.edge_started >= mover.edge_timeout then return fail("timeout") end
             if now - mover.progress_time >= 2 then
                 if math.abs(character.x - mover.progress_x) < 5 then return fail("no_progress") end
                 mover.progress_time, mover.progress_x = now, character.x
