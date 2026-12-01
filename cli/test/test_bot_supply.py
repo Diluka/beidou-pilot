@@ -260,27 +260,28 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual([4000999], sorted(entry["item_id"] for entry in equipment))
         self.assertNotIn(1452051, [entry["item_id"] for entry in equipment])
 
-    def test_equipment_preview_is_unknown_and_apply_fails_closed(self) -> None:
+    def test_equipment_preview_is_unknown_and_apply_uses_automatic_policy(self) -> None:
         items = [{"item_id": 1060013, "slot": 1, "quantity": 1, "inventory_type": 1}]
-        with patch.object(bot_supply, "read_items", return_value=items), patch.object(bot_supply, "sell") as sell:
+        with (
+            patch.object(bot_supply, "read_items", return_value=items),
+            patch.object(bot_supply, "sell") as sell,
+            patch.object(bot_supply, "cleanup_inventory", return_value={"status": "policy"}) as cleanup,
+        ):
             preview = bot_supply.do_junk("dev/test", True, True)
             self.assertEqual([], preview["candidates"])
             self.assertEqual("instance_attributes_unavailable", preview["equipment_unknown"][0]["reason"])
-            with self.assertRaises(SystemExit):
-                bot_supply.do_junk("dev/test", False, True)
+            self.assertEqual({"status": "policy"}, bot_supply.do_junk("dev/test", False, True))
+            self.assertEqual(frozenset(), cleanup.call_args.args[1].item_ids)
+            self.assertFalse(cleanup.call_args.args[2])
             sell.assert_not_called()
 
-    def test_junk_apply_requires_explicit_confirmations(self) -> None:
-        items = [
-            {"item_id": 4000999, "slot": 3, "quantity": 5, "inventory_type": 4},
-            {"item_id": 1060013, "slot": 1, "quantity": 1, "inventory_type": 1},
-        ]
-        with patch.object(bot_supply, "read_items", return_value=items), patch.object(bot_supply, "sell") as sell:
-            preview = bot_supply.do_junk("dev/test", True, True, equipment_slots=(1,))
-            self.assertEqual("instance_attributes_unavailable", preview["equipment_unknown"][0]["reason"])
-            with self.assertRaisesRegex(SystemExit, "未指定人工确认"):
-                bot_supply.do_junk("dev/test", False, False)
-            sell.assert_not_called()
+    def test_junk_without_explicit_targets_runs_the_protection_policy(self) -> None:
+        with patch.object(bot_supply, "cleanup_inventory", return_value={"status": "policy"}) as cleanup:
+            self.assertEqual({"status": "policy"}, bot_supply.do_junk("dev/test", False, False))
+            policy = cleanup.call_args.args[1]
+            self.assertEqual(frozenset(), policy.item_ids)
+            self.assertEqual(bot_supply.CLEANUP_MAX_COUNT, policy.max_count)
+            self.assertEqual(bot_supply.CLEANUP_MAX_PROCEEDS, policy.max_proceeds)
 
     def test_confirmed_slots_are_sold_in_current_shop(self) -> None:
         items = [
@@ -1203,10 +1204,10 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             (bot_dir / "supply_host.json").write_text(
                 json.dumps(
                     {
-                        "safe_towns": [1],
                         "equipment_enabled": True,
                         "equipment_shops": [{"map_id": 1, "npc_id": 999, "items": [1302007]}],
                     }
@@ -1217,15 +1218,17 @@ class BotSupplyContract(unittest.TestCase):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
-    def test_cycle_requires_safe_towns_and_confirmed_stop(self) -> None:
+    def test_cycle_derives_destinations_and_confirms_stop(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
             with patch.object(bot_supply, "REPO_ROOT", root):
-                with self.assertRaisesRegex(SystemExit, "未配置安全城镇"):
+                with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 hunt_map"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
-                (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
+                (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+                with self.assertRaisesRegex(SystemExit, "未确认同一会话的低补给及撤退到达事件"):
+                    bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 (bot_dir / "events.jsonl").write_text(
                     json.dumps(
                         {
@@ -1320,7 +1323,6 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
             (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
             events = [
                 {
@@ -1367,7 +1369,9 @@ class BotSupplyContract(unittest.TestCase):
             ):
                 report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertEqual("resume_requested", report["status"])
-            supply.assert_called_once_with("dev/test", {1, 2})
+            supply.assert_called_once()
+            self.assertEqual("dev/test", supply.call_args.args[0])
+            self.assertIn(1, supply.call_args.args[1])
             traveled.assert_called_once_with("dev/test", 2, 240, route_prepared=True)
             self.assertEqual(2, restock.call_args.kwargs["town_only"])
             botctl = [c.args[0][2] for c in call.call_args_list if str(c.args[0][1]).endswith("botctl")]
@@ -1600,7 +1604,6 @@ class BotSupplyContract(unittest.TestCase):
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
             (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
             events = [
                 {
@@ -1785,6 +1788,77 @@ class BotSupplyContract(unittest.TestCase):
             advice = bot_supply.gear_advice("live/hero")
         self.assertEqual(1, len(advice["suggestions"]))
         self.assertEqual(15, advice["suggestions"][0]["level"])
+
+    def test_supply_config_derives_destinations_without_role_whitelist(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            with patch.object(bot_supply, "REPO_ROOT", root):
+                config = bot_supply.supply_config("dev/test")
+            self.assertEqual((2, 1), (config["hunt_map"], config["safe_map"]))
+            self.assertIn(1, config["towns"])
+            self.assertIn(100000102, config["towns"])
+            self.assertIsNone(config["cleanup"])
+            self.assertFalse(config["equipment_enabled"])
+            self.assertEqual(("max_cost", 5_000_000), ("max_cost", config["max_cost"]))
+            self.assertEqual(("max_count", 20_000), ("max_count", config["max_count"]))
+
+    def test_supply_config_ignores_retired_safe_towns_whitelist(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("safe_map=1\nhunt_map=2\n")
+            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [123], "max_cost": 42}))
+            with patch.object(bot_supply, "REPO_ROOT", root):
+                config = bot_supply.supply_config("dev/test")
+            self.assertEqual(42, config["max_cost"])
+            self.assertIn(1, config["towns"])
+            self.assertNotIn(123, config["towns"])
+
+    def test_supply_config_requires_plan_maps(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            with patch.object(bot_supply, "REPO_ROOT", root):
+                with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 hunt_map"):
+                    bot_supply.supply_config("dev/test")
+                (bot_dir / "plan.conf").write_text("hunt_map=2\n")
+                with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 safe_map"):
+                    bot_supply.supply_config("dev/test")
+
+    def test_cleanup_policy_item_ids_are_an_optional_filter(self) -> None:
+        policy = bot_supply.CleanupPolicy.parse({})
+        self.assertEqual(frozenset(), policy.item_ids)
+        self.assertEqual(bot_supply.CLEANUP_MAX_COUNT, policy.max_count)
+        self.assertEqual(bot_supply.CLEANUP_MAX_PROCEEDS, policy.max_proceeds)
+        self.assertEqual(frozenset(), bot_supply.CleanupPolicy.parse({"item_ids": []}).item_ids)
+        self.assertEqual(frozenset({4000999}), bot_supply.CleanupPolicy.parse({"item_ids": [4000999]}).item_ids)
+
+    def test_supply_commands_execute_by_default_and_dry_run_previews(self) -> None:
+        with (
+            patch.object(bot_supply, "do_junk", return_value={}) as junk,
+            patch.object(bot_supply, "restock", return_value={}) as restock,
+            patch.object(bot_supply, "supervise") as supervise,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(0, bot_supply.main(["junk", "dev/test"]))
+            self.assertEqual(False, junk.call_args.args[1])
+            self.assertEqual(0, bot_supply.main(["junk", "dev/test", "--dry-run"]))
+            self.assertEqual(True, junk.call_args.args[1])
+            self.assertEqual(0, bot_supply.main(["restock", "dev/test"]))
+            self.assertEqual(False, restock.call_args.args[1])
+            self.assertEqual(0, bot_supply.main(["restock", "dev/test", "--dry-run"]))
+            self.assertEqual(True, restock.call_args.args[1])
+            self.assertEqual(0, bot_supply.main(["supervise", "dev/test"]))
+            self.assertEqual(True, supervise.call_args.args[1])
+            self.assertEqual(0, bot_supply.main(["supervise", "dev/test", "--dry-run"]))
+            self.assertEqual(False, supervise.call_args.args[1])
+            with self.assertRaises(SystemExit):
+                bot_supply.main(["junk", "dev/test", "--apply"])
 
     def test_main_prints_json(self) -> None:
         with patch.object(bot_supply, "supply_plan", return_value={"level": 15}), patch("builtins.print") as printed:
