@@ -11,7 +11,7 @@ local stock = {
     {inventory_type = 2, item_id = plan.arrow_item, quantity = 50},
 }
 local bow = {slot = -11, item_id = 1452002}
-local inventory = {status = "ok", checksums_valid = true, items = stock, equipped = {bow}}
+local inventory = {status = "ok", checksums_valid = true, items = stock, equipped = {bow}, capacities = {["2"] = 24}}
 local function check() return pressure.check(plan, binding, character, inventory) end
 assert(check().status == "full", "each exact 5% boundary is not low")
 for index, role in ipairs({"red", "blue", "arrow"}) do
@@ -35,6 +35,12 @@ assert(check().items[1].quantity == 0, "a missing item in a complete consume lis
 inventory.checksums_valid = false
 assert(check().status == "error" and not check().items, "invalid inventory is not an empty bag")
 inventory.checksums_valid = true
+inventory.unavailable = {"Inventory array changed during observation: 2"}
+assert(check().status == "error" and not check().items, "checksum validity alone cannot establish absent stock")
+inventory.unavailable = {}
+inventory.capacities["2"] = nil
+assert(check().status == "error" and not check().items, "missing consume bag is not an empty consume bag")
+inventory.capacities["2"] = 24
 bow.item_id = 1452003
 assert(check().items[1].kind == "arrow", "same-category upgrade keeps the ammo plan")
 bow.item_id = 1462003

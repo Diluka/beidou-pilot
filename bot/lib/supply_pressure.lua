@@ -16,7 +16,9 @@ function M.check(plan, binding, character, inventory)
         or plan.plan_revision ~= binding.plan_revision then
         return {status = "error", reason = "plan_stale"}
     end
-    if not inventory or inventory.status ~= "ok" or inventory.checksums_valid ~= true or type(inventory.items) ~= "table" then
+    if not inventory or inventory.status ~= "ok" or inventory.checksums_valid ~= true or type(inventory.items) ~= "table"
+        or type(inventory.capacities) ~= "table" or not integer(inventory.capacities["2"])
+        or inventory.unavailable and #inventory.unavailable > 0 then
         return {status = "error", reason = "inventory_unavailable"}
     end
 
