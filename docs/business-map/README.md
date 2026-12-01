@@ -46,6 +46,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |
+| 旁观录制一张地图 | 游戏事实观察；[旁观录制地图](../CLI.md#旁观录制地图)、[map_recording.py](../../cli/beidou_pilot/map_recording.py) | 不裁剪本端场景，保留打怪广播、时间与采集缺口 |
 | Web 控制台登录、重启恢复与退出撤销 | Web 工作台控制台；[auth.ts](../../web/lib/auth.ts)、[session route](../../web/app/api/session/route.ts)、[compose.yaml](../../web/compose.yaml) | 随机 HttpOnly 会话持久化到宿主私有状态目录；重启后恢复，页面打开时续期，主动退出或令牌轮换撤销 |
 | 镜像构建、CI 和依赖维护 | 工程交付支持；[workbench](../../workbenches/workbench)、[CI.md](../CI.md)、[DEPENDENCIES.md](../DEPENDENCIES.md) | 工程交付支持，游戏结果由各业务领域负责；客户端交付统一经版本化镜像入口 |
 

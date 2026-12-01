@@ -174,6 +174,28 @@ class NativeObservationContract(unittest.TestCase):
                 observer.observe("scene", timeout=0.03)
             self.assertEqual("native_observation_timeout", failure.exception.code)
 
+    def test_remote_attack_request_carries_cursor_and_preserves_scene_envelope(self) -> None:
+        report = {
+            "source": "beidou_v17_remote_attack_broadcast",
+            "map_id": 100,
+            "first_seq": 8,
+            "last_seq": 8,
+            "events": [{"seq": 8, "character_id": 9}],
+        }
+        with patch("beidou_pilot.observations.active_session", return_value=self.session):
+            observer = NativeObserver(self.root)
+            with self.responder(report):
+                result = observer.remote_attacks(6, timeout=0.2)
+            self.assertEqual(report, result["data"])
+            self.assertEqual(1, result["scene_generation"])
+            self.assertEqual(["remote-attacks", "6"], self.requests[-1][3:])
+            self.state["run_id"] = "another-run"
+            (self.directory / "observation-request.txt").unlink()
+            with self.responder(report), self.assertRaises(ClientError) as failure:
+                observer.remote_attacks(8, timeout=0.2)
+        self.assertEqual("remote_attacks_identity_changed", failure.exception.code)
+        self.assertNotIn("remote-attacks", DOMAINS)
+
     def test_world_route_request_carries_both_maps_in_order_and_parses_success(self) -> None:
         report = {
             "source": "native_world_map",
