@@ -8,7 +8,7 @@ local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local M = {}
 
-function M.main(context, kind, step)
+function M.main(context, kind, step, hooks)
     local memory = context.state
     memory.field_gate = memory.field_gate or {}
     local native = context.game.world
@@ -22,9 +22,16 @@ function M.main(context, kind, step)
             phase.bot.mode, phase.bot.player = kind, context.game.player
             memory.field_phase = phase
         end
-        phase.bot.target = goal.target
+        phase.bot.target, phase.controller, phase.request_id = goal.target, goal.controller_session_id, goal.request_id
         local frame = setmetatable({state = phase}, {__index = context})
         local world = world_module.observe(frame)
+        local function report(result)
+            result = result or {}
+            result.generation, result.error = goal.generation, phase.bot.last_error
+            context.shared.publish("bot.field." .. kind, result, 1000, "role")
+            return "running"
+        end
+        if hooks and world.ready and hooks.before_terrain(frame, world, memory) then return report() end
         local scene = context.scene and context.scene.terrain
         if not world.ready or world.scene_generation ~= generation or not scene or scene.status ~= "available" then
             context.game.player.stop("owned")
@@ -53,15 +60,15 @@ function M.main(context, kind, step)
             end
             return phase.mover
         end
-        local report = step(frame, world, ensure_mover, tolerance) or {}
-        report.generation, report.error = goal.generation, phase.bot.last_error
-        context.shared.publish("bot.field." .. kind, report, 1000, "role")
-        return "running"
-    end, function() memory.field_phase = nil end)
+        return report(step(frame, world, ensure_mover, tolerance))
+    end, function()
+        if hooks and memory.field_phase then hooks.leave(context, memory.field_phase) end
+        memory.field_phase = nil
+    end)
 end
 
-function M.entry(context, kind, step)
-    local active, status = M.main(context, kind, step)
+function M.entry(context, kind, step, hooks)
+    local active, status = M.main(context, kind, step, hooks)
     local retire = context.shared.read("bot.behavior_retire")
     local primary = retire and context.shared.read("bot.primary_goal")
     if primary and primary.session_id == "resident-primary-goal" and primary.value.kind == "supply"

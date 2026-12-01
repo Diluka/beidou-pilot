@@ -152,7 +152,8 @@ local function main(context)
                 kind = kind,
                 delegate_session_id = idle_delegate or nav_delegate or field_delegate,
                 target = quick and quick.target or bot.target,
-                request_id = request and request.id or quick and quick.id,
+                request_id = request and request.id or quick and quick.id
+                    or field_delegate and kind == "follow" and memory.follow_request_id or nil,
                 move_kind = nav_delegate and quick.kind or nil,
                 deadline = nav_delegate and quick.deadline or nil,
                 route_path = nav_delegate and quick.path or nil,
@@ -473,7 +474,7 @@ local function main(context)
             end
             if not command._ok then bot.last_error = command._reason end
             if command._ok and command.kind == "follow" then
-                memory.follow_crossmap_defer = true
+                memory.follow_crossmap_defer, memory.follow_request_id = true, command.id
             end
             if command._ok then
                 bot.last_command = command.kind
@@ -881,12 +882,11 @@ local function main(context)
         end
     end
 
-    if bot.mode == "follow" then
-        mark("follow")
-        if memory.field_delegate and memory.field_delegate.kind == "follow"
-            and not (world.owner and world.owner.present == true) and not field_released() then return publish(world) end
-    end
-    if follow_crossmap.step(context, world) then
+    local follow_worker = can_delegate and behavior_sessions.follow and context.tick.session_status(behavior_sessions.follow)
+    local delegate_follow = bot.mode == "follow" and navigate.selector(bot.target) == nil
+        and follow_worker and follow_worker.status == "running" and not follow_worker.error
+    if bot.mode == "follow" then mark("follow") end
+    if not delegate_follow and follow_crossmap.step(context, world) then
         publish(world)
         return
     end
@@ -1432,8 +1432,9 @@ local function main(context)
 
     local field_worker_id = can_delegate and behavior_sessions[bot.mode]
     local field_worker = field_worker_id and context.tick.session_status(field_worker_id)
-    if terrain_ready and field_worker and field_worker.status == "running" and not field_worker.error and (bot.mode == "hunt"
-        or bot.mode == "follow" and world.owner and world.owner.present == true) then
+    local delegate_hunt = bot.mode == "hunt" and terrain_ready
+        and field_worker and field_worker.status == "running" and not field_worker.error
+    if delegate_hunt or delegate_follow and world.ready then
         if not memory.field_delegate then context.game.player.stop("owned") end
         field_authorized = bot.mode
         local goal = current_primary()
@@ -1455,7 +1456,9 @@ local function main(context)
                         unattributed = true})
                 end
             end
-            if report.error then bot.last_error = report.error end
+            if report.error or bot.mode == "follow" and bot.last_error and bot.last_error:match("^follow_find_") then
+                bot.last_error = report.error
+            end
         end
         return publish(world)
     end

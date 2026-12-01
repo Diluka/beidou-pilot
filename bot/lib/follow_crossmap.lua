@@ -31,6 +31,50 @@ local function invalidate(root, cross)
     end
 end
 
+-- A generation may disappear while a portal is in flight. Keep only the
+-- submitted leg and its arrival evidence, not an old mover or a lookup token.
+function M.pause(memory)
+    local cross = memory.follow_crossmap
+    invalidate(memory.bot_root or "/work/bot", cross)
+    local handoff = {target = memory.bot.target, controller = memory.controller, request_id = memory.request_id,
+        binding = memory.follow_owner_binding, last_seen = memory.follow_last_seen}
+    if not cross or not cross.requested then return handoff end
+    local route = cross.travel
+    if route and route.generation and (route.portal_wait or route.rope_portal_armed) then
+        local leg = route.alternate or route.legs[route.index]
+        local next_index = leg.next_index or route.index + 1
+        local expected = route.legs[next_index] and route.legs[next_index].map or route.goal
+        handoff.portal = {source = leg.map, expected = expected, generation = route.generation,
+            deadline = (route.portal_wait or route.started) + 3}
+        cross.travel = {legs = route.legs, goal = route.goal, index = route.index, alternate = route.alternate,
+            generation = route.generation, portal_wait = route.portal_wait, portal_origin = route.portal_origin,
+            rope_portal_armed = route.rope_portal_armed}
+    elseif not cross.arrived_at then
+        cross.travel, cross.failed = nil, cross.failed or "follow_interrupted"
+    end
+    handoff.cross = cross
+    return handoff
+end
+
+function M.resume(memory, handoff, world, now)
+    if handoff.target ~= memory.bot.target or handoff.controller ~= memory.controller
+        or handoff.request_id ~= memory.request_id then return true end
+    local portal = handoff.portal
+    local cross = handoff.cross
+    if portal then
+        if world.scene_generation == portal.generation and world.map_id == portal.source and now < portal.deadline then
+            return false
+        end
+        if world.scene_generation == portal.generation or world.map_id ~= portal.expected then
+            cross.travel, cross.failed = nil, "portal_result_unconfirmed"
+        end
+    end
+    memory.follow_crossmap_initialized = true
+    memory.follow_crossmap, memory.follow_owner_binding, memory.follow_last_seen = cross, handoff.binding, handoff.last_seen
+    if cross and cross.failed then memory.bot.last_error = "follow_find_" .. cross.failed end
+    return true
+end
+
 function M.step(ctx, world)
     local memory, bot = ctx.state, ctx.state.bot
     local root = memory.bot_root or "/work/bot"
