@@ -41,7 +41,8 @@ Value PhysicsPose::Document() const {
                           {"x", positionKnown ? Value(x) : Value{}},
                           {"y", positionKnown ? Value(y) : Value{}},
                           {"velocity", velocityKnown ? Value::Object({{"x", velocityX}, {"y", velocityY}}) : Value{}},
-                          {"on_ground", onGround == Fact::Unknown ? Value{} : Value(onGround == Fact::True)}});
+                          {"on_ground", onGround == Fact::Unknown ? Value{} : Value(onGround == Fact::True)},
+                          {"support_foothold_id", supportFootholdIdKnown ? Value(supportFootholdId) : Value{}}});
 }
 
 void MovableObject::SetPosition(double currentX, double currentY) {
