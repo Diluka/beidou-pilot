@@ -169,4 +169,46 @@ assert(coordinator(halt).status == "transaction_unknown")
 hc.status, hc.reason, hc.control_released = "cancelled", "stopped", true
 hw.control_released = true
 assert(coordinator(halt).status == "stopped", "explicit all-stop clears portal lock")
-print("primary coordinator release gate: ok")
+local workflow, retiring, set_workflow = portal_case()
+local other_read, other_status = workflow.shared.read, workflow.tick.session_status
+local token = string.rep("a", 32)
+local survival = {status = "running", control_released = true}
+local request = {session_id = executor, value = {token = token, kind = "quest", request_id = "quest-r",
+    character_id = 7, scene_generation = 4, survival = "survival", follow = worker_id}}
+local permit
+workflow.tick.control_release_pending = false
+workflow.tick.session_status = function(id)
+    if id == "survival" then return survival end
+    return other_status(id)
+end
+workflow.shared.read = function(topic)
+    if topic == "bot.workflow_yield" then return request end
+    return other_read(topic)
+end
+workflow.shared.publish = function(topic, value, ttl, scope)
+    if topic == "bot.workflow_input" then
+        assert(ttl == 500 and scope == "scene")
+        permit = value
+    end
+    return true
+end
+retiring.control_released = false
+set_workflow({kind = "quest", request_id = "quest-r"})
+assert(not coordinator(workflow).workflow_token)
+retiring.control_released = true
+assert(not coordinator(workflow).workflow_token, "native release is not proof of portal completion")
+assert(permit == nil)
+workflow.game.world.map_id, workflow.game.world.scene_generation, workflow.tick.scene_generation = 200, 5, 5
+assert(not coordinator(workflow).workflow_token, "workflow must carry the fresh scene")
+request.value.scene_generation = 5
+request.session_id = worker_id
+assert(not coordinator(workflow).workflow_token, "a non-controller cannot request workflow inputs")
+request.session_id = executor
+survival.control_released = false
+assert(not coordinator(workflow).workflow_token, "an active item action delays interaction admission")
+survival.control_released = true
+assert(coordinator(workflow).workflow_token == token and permit.controller == executor and permit.survival == "survival"
+    and permit.follow == worker_id, "an idle but running survival session is allowed")
+request.value.request_id = "old-request"
+assert(not coordinator(workflow).workflow_token and permit == false, "revocation overwrites the cached permit")
+print("primary coordinator release and workflow gate: ok")

@@ -2446,6 +2446,77 @@ bool TickRuntime::Running() const {
                        [](const auto& session) { return session->status == "running"; });
 }
 
+bool TickRuntime::WorkflowInputIdle(const std::string& token, std::uint32_t characterId,
+                                    std::uint64_t sceneGeneration) const {
+    const auto& runtime = *impl;
+    if (runtime.updating || token.empty() || characterId == 0 || sceneGeneration == 0) return false;
+
+    const auto current = runtime.adapter.Observe();
+    const auto& observed = runtime.observed;
+    if (!current.ready || !current.inGame || !current.characterKnown || !observed.ready || !observed.inGame
+        || !observed.characterKnown || current.character.id != characterId || observed.character.id != characterId
+        || current.sceneGeneration != sceneGeneration || observed.sceneGeneration != sceneGeneration
+        || current.instanceId != observed.instanceId)
+        return false;
+
+    if (runtime.adapter.ReleasePending() || !runtime.adapter.Released() || !runtime.adapter.HeldKeysSettled()
+        || !runtime.WantedKeys().empty() || !runtime.held.empty()
+        || std::any_of(runtime.movementOwner.begin(), runtime.movementOwner.end(),
+                       [](const auto* owner) { return owner != nullptr; })
+        || std::any_of(runtime.actionOwner.begin(), runtime.actionOwner.end(),
+                       [](const auto* owner) { return owner != nullptr; })
+        || std::any_of(runtime.inputActive.begin(), runtime.inputActive.end(), [](bool active) { return active; })
+        || std::any_of(runtime.movementProtection.begin(), runtime.movementProtection.end(),
+                       [](const auto& protection) { return protection.owner != nullptr || protection.releasing; })
+        || std::any_of(runtime.protectionOwner.begin(), runtime.protectionOwner.end(),
+                       [](const auto* owner) { return owner != nullptr; })
+        || std::any_of(runtime.protectionReleasing.begin(), runtime.protectionReleasing.end(),
+                       [](bool releasing) { return releasing; }))
+        return false;
+
+    const auto at = runtime.now();
+    const auto fact = std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(), [&](const auto& candidate) {
+        return candidate.topic == "bot.workflow_input" && !candidate.roleScope
+               && candidate.generation == sceneGeneration && at < candidate.expires && candidate.owner->observer
+               && candidate.owner->id == "resident-primary-goal" && candidate.owner->Active()
+               && runtime.SameSharedRole(*candidate.owner);
+    });
+    if (fact == runtime.sharedFacts.end() || !fact->value.object) return false;
+
+    constexpr std::array<const char*, 10> names{
+        "token", "controller", "survival", "idle", "navigate", "follow", "hunt", "equipment", "ap", "sp",
+    };
+    std::array<const SharedScalar*, names.size()> fields{};
+    for (const auto& field : fact->value.fields) {
+        const auto name = std::find(names.begin(), names.end(), field.first);
+        if (name == names.end() || field.second.integral || field.second.value.Type() != Value::Kind::String)
+            return false;
+        auto& stored = fields[static_cast<std::size_t>(name - names.begin())];
+        if (stored != nullptr) return false;
+        stored = &field.second;
+    }
+    if (fields[0] == nullptr || fields[0]->value.Text() != token || fields[1] == nullptr || fields[2] == nullptr)
+        return false;
+
+    std::set<std::string> declared;
+    for (std::size_t i = 1; i < fields.size(); ++i)
+        if (fields[i] != nullptr
+            && (fields[i]->value.Text().empty() || !declared.insert(fields[i]->value.Text()).second))
+            return false;
+    const auto& controller = fields[1]->value.Text();
+    const auto& survival = fields[2]->value.Text();
+    bool controllerActive = false, survivalActive = false;
+    for (const auto& session : runtime.sessions) {
+        if (session->observer || session->status != "running") continue;
+        if (!runtime.SameSharedRole(*session) || declared.find(session->id) == declared.end()
+            || runtime.OwnsInput(*session))
+            return false;
+        if (session->Active() && session->id == controller) controllerActive = true;
+        if (session->Active() && session->id == survival) survivalActive = true;
+    }
+    return controllerActive && survivalActive;
+}
+
 Value TickRuntime::CurrentStatus(const std::string& scriptId) const {
     for (const auto& session : impl->sessions)
         if (session->id == scriptId) return impl->StatusValue(*session);

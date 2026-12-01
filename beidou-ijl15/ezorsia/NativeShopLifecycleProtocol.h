@@ -32,6 +32,7 @@ struct Request {
     std::uint32_t windowTokenB = 0;
     std::uint32_t shopNpc = 0;
     std::uint64_t deadlineMs = 0;
+    std::string workflowToken;
 };
 
 struct Result {
@@ -112,6 +113,20 @@ inline bool ParseUnsigned(const std::string& text, std::uint64_t maximum, std::u
     return true;
 }
 
+// Version 1 is the ordinary exclusive input path. Version 2 explicitly
+// carries a scoped workflow token and cannot fall back to exclusive mode.
+inline bool ParseWorkflowInput(std::istream& stream, const std::string& version, std::string& token) {
+    if (version == "2") {
+        if (!(stream >> token) || token.size() != 32
+            || token.find_first_not_of("0123456789abcdef") != std::string::npos)
+            return false;
+    } else if (version != "1") {
+        return false;
+    }
+    std::string extra;
+    return !(stream >> extra);
+}
+
 inline bool Valid(const Request& request) {
     if (request.character == 0 || request.deadlineMs == 0) return false;
     if (request.action == Action::Open)
@@ -135,10 +150,10 @@ inline bool Parse(const std::string& line, Request& request) {
     std::string windowTokenB;
     std::string shopNpc;
     std::string deadline;
-    std::string extra;
     if (!(stream >> version >> request.instance >> request.run >> request.requestId >> scene >> character >> action
           >> npcObject >> npcTemplate >> window >> windowTokenA >> windowTokenB >> shopNpc >> deadline)
-        || version != "1" || (stream >> extra) || !LoginAction::ValidRequestId(request.requestId))
+        || !ParseWorkflowInput(stream, version, request.workflowToken)
+        || !LoginAction::ValidRequestId(request.requestId))
         return false;
     for (const char value : request.requestId)
         if (value >= 'A' && value <= 'F') return false;

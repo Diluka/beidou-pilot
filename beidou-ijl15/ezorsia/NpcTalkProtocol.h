@@ -29,6 +29,7 @@ struct Request {
     std::uint32_t npcTemplate = 0;
     std::int32_t npcX = 0;
     std::int32_t npcY = 0;
+    std::string workflowToken;
 };
 
 enum class Status { Rejected, Sent, Unknown };
@@ -93,10 +94,11 @@ inline bool ParseSigned(const std::string& text, std::int32_t& value) {
 inline bool Parse(const std::string& line, Request& request) {
     request = Request{};
     std::istringstream stream(line);
-    std::string version, pid, deadline, scene, character, object, npcTemplate, x, y, extra;
+    std::string version, pid, deadline, scene, character, object, npcTemplate, x, y;
     if (!(stream >> version >> request.instance >> request.run >> pid >> request.requestId >> deadline >> scene
           >> character >> object >> npcTemplate >> x >> y)
-        || version != "1" || (stream >> extra) || !LoginAction::ValidRequestId(request.requestId))
+        || !NativeShopLifecycle::ParseWorkflowInput(stream, version, request.workflowToken)
+        || !LoginAction::ValidRequestId(request.requestId))
         return false;
     for (const char value : request.requestId)
         if (value >= 'A' && value <= 'F') return false;
