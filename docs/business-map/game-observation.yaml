@@ -44,7 +44,7 @@ nodes:
   - id: game-observation.record-map
     kind: scenario
     name: 旁观录制一张地图
-    summary: 由旁观角色记录本端已同步的场景和远端攻击，用时间线复盘另一玩家的手动打法。
+    summary: 由旁观角色记录当前地图已同步的场景和所有远端攻击，分析时再按角色复盘。
     aliases: [record-map, 旁观打怪, 刷怪复盘]
     notes: >-
       采集不裁剪到视窗，也不读取服务端或发送游戏输入。客户端可能只收到范围内的攻击，
@@ -207,7 +207,7 @@ flows:
     scenario: game-observation.record-map
     startsAt: select
     steps:
-      - {id: select, kind: action, name: 选择旁观角色和复盘目标, summary: 在已入图的观察实例指定要复盘的角色。}
+      - {id: select, kind: action, name: 选择已入图的旁观工作台, summary: 录制当前地图，不需要指定被录制角色。}
       - {id: ready, kind: decision, name: 能否建立同图采集基线, summary: 确认旁观角色当前地图和原生观测能力。}
       - {id: rejected, kind: outcome, name: 拒绝无法建立基线的录制, summary: 告知操作者当前客户端或地图为何不可录制。}
       - {id: sample, kind: action, name: 只读记录地图和攻击公告, summary: 保存全本端列表、远端战斗和已识别缺口。, concept: game-observation.record-map}

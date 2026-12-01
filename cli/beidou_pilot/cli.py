@@ -249,9 +249,8 @@ def parser() -> Parser:
     q.add_argument("name")
     q.add_argument("--seconds", type=float, default=10)
     q.add_argument("--fps", type=int, default=10)
-    q = command("record-map", "通过已入图的旁观角色录制本端收到的场景数据，不发送输入", allow_abbrev=False)
+    q = command("record-map", "只读录制旁观端当前地图的所有已同步场景和攻击", allow_abbrev=False)
     q.add_argument("name")
-    q.add_argument("--character-id", type=int, required=True, help="被旁观角色的角色 ID，不能与本端角色相同")
     q.add_argument("--seconds", type=float, default=60)
     q.add_argument("--interval-ms", type=int, default=50, help="场景取样间隔，25 至 1000 毫秒")
     return p
@@ -1021,9 +1020,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "record-map":
         from .map_recording import record_map
 
-        report = record_map(
-            backend, args.name, character_id=args.character_id, seconds=args.seconds, interval_ms=args.interval_ms
-        )
+        report = record_map(backend, args.name, seconds=args.seconds, interval_ms=args.interval_ms)
         if report["status"] != "completed":
             raise ClientError("record_map_incomplete", "旁观录制已提前结束，保留已有数据与停止原因。", report)
         return report
