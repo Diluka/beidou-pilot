@@ -1186,6 +1186,95 @@ do
     terrain.platform_at=directional_platform_stub
 end
 
+-- #633: plan from the original in02 landing, not its post-failure P16 landing.
+-- Use the #654 neutral brake distance with a delayed tick schedule to exercise
+-- the original P4 lip failure deterministically; this is not a temple frame capture.
+do
+    local saved_platform_at=terrain.platform_at
+    terrain.platform_at=platform_at
+    local graph=assert(terrain.build(dofile("bot/test/fixtures/map_102000003.lua").navigation))
+    local stands={}
+    for index in pairs(terrain.approach_points(graph,-295,20,200,12)) do stands[index]=true end
+    local source=assert(platform_at(graph,248,122,20))
+    local edges=assert(terrain.plan(graph,source,nil,{target_platforms=stands,drop_policy="conservative",
+        speed=125,max_jump_height=77.00625}))
+    local edge=edges[1]
+    local launch=edge.directional_launch
+    assert(source==4 and edge.kind=="horizontal_jump" and edge.to==15 and edge.rise==-9
+        and launch.corridor_left==206 and launch.corridor_right==287 and launch.start_x==279
+        and launch.launch_x==214 and launch.min_speed==100 and launch.direction=="left"
+        and edge.provenance=="derived_horizontal" and edges[2].to==1,
+        "the stock planner must select the historical first edge without changing its launch contract")
+
+    local function prepare_temple_jump()
+        mover=move.new(graph);begin(edge)
+        action,direction=nil,nil
+        world.character={x=248,y=122,on_ground=true}
+        game.character={movement={max_speed=125,max_jump_height=77.00625},physics={x=248,velocity={x=0,y=0}}}
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_approach")
+    end
+    local function observe_temple_x(x,vx,t)
+        world.character={x=x,y=122,on_ground=x<=287}
+        game.character.physics.x=x
+        game.character.physics.velocity.x=vx
+        ctx.tick.time=t
+        return step(mover,ctx,world)
+    end
+
+    prepare_temple_jump()
+    local stopped_intent_at,t
+    for i=0,3 do
+        local x=267.155+i*3.75
+        t=.1+i*.03
+        assert(observe_temple_x(x,125,t)=="running" and action==nil)
+        if direction==nil then stopped_intent_at=x;break end
+        assert(direction=="right")
+    end
+    assert(stopped_intent_at,"the test input must eventually release right")
+    local drift,speeds={3.75,7.14,9.81,11.76,12.99,13.5,13.575},{125,101,77,53,29,5,0}
+    for i,dx in ipairs(drift) do
+        local result,failure=observe_temple_x(stopped_intent_at+dx,speeds[i],t+i*.03)
+        assert(result=="running" and action==nil and direction==nil and world.character.on_ground,
+            "#633: late release slides off P4 before the first jump: "..tostring(failure))
+    end
+    assert(stopped_intent_at==267.155 and mover.phase=="directional_runup"
+        and mover.runup_target==279 and mover.runup_launch_x==214)
+    assert(observe_temple_x(223,-125,.35)=="running" and action==nil and direction=="left",
+        "even full speed must not jump outside the original window")
+    assert(observe_temple_x(222,-99,.38)=="running" and action==nil and direction=="left",
+        "braking earlier must not lower the original minimum launch speed")
+    assert(observe_temple_x(222,-100,.41)=="running" and action=="jump" and mover.phase=="flight",
+        "first attempt may submit Jump only after settling and meeting the original launch gates")
+    world.character={x=189,y=96,on_ground=false}
+    game.character.physics.x,ctx.tick.time=189,.65
+    assert(step(mover,ctx,world)=="running" and mover.index==1,
+        "airborne motion does not complete the original edge")
+    world.character={x=169,y=131,on_ground=true}
+    game.character.physics.x,ctx.tick.time=169,.95
+    assert(step(mover,ctx,world)=="done" and action==nil and direction==nil,
+        "the real target platform is still required to end the scripted jump")
+
+    for _,vx in ipairs({false,-125,126}) do
+        prepare_temple_jump()
+        assert(observe_temple_x(267.155,vx or nil,.1)=="running" and direction=="right" and action==nil,
+            "unknown, inward and out-of-model horizontal speeds keep the original approach gate")
+        move.stop(mover)
+    end
+    local platform=graph.platforms[edge.from]
+    platform.open_right=false
+    prepare_temple_jump()
+    assert(observe_temple_x(267.155,125,.1)=="running" and direction=="right" and action==nil,
+        "the horizontal brake needs a proven open lip on the outward approach side")
+    move.stop(mover)
+    platform.open_right=true
+    edge.provenance="unproven"
+    prepare_temple_jump()
+    assert(observe_temple_x(267.155,125,.1)=="running" and direction=="right" and action==nil,
+        "the horizontal brake only applies to the derived gap-jump class")
+    move.stop(mover)
+    terrain.platform_at=saved_platform_at
+end
+
 local function runup(sign, distance, max_speed)
     game.character = max_speed and {movement={max_speed=max_speed}} or nil
     local graph,edge=planned_jumpup(sign,distance,max_speed or 50)

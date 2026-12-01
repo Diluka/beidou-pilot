@@ -170,7 +170,13 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
             local edge_start = mover.runup_sign > 0 and mover.runup_left + 8 or mover.runup_right - 8
             local planned_distance = math.abs(mover.runup_launch_x - mover.runup_target)
             local offset = (character.x - mover.runup_target) * mover.runup_sign
-            local early_candidate = edge.kind == "jumpup" and finite_number(edge.rise) and edge.rise >= 40
+            -- Shallow gap jumps can need the same reversal; do not opt deep
+            -- falls (also represented as horizontal_jump) into this brake.
+            local drop_max = mover.graph.model and mover.graph.model.drop_max
+            local shallow_horizontal = edge.kind == "horizontal_jump" and edge.provenance == "derived_horizontal"
+                and finite_number(edge.rise) and finite_number(drop_max) and edge.rise <= 0 and -edge.rise <= drop_max
+            local raised_jump = edge.kind == "jumpup" and finite_number(edge.rise) and edge.rise >= 40
+            local early_candidate = (raised_jump or shallow_horizontal)
                 and mover.runup_right - mover.runup_left <= 90.001
                 and math.abs(mover.runup_target - edge_start) <= 0.001
                 and planned_distance - early_window >= 30
@@ -187,7 +193,9 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
                 local brake_right = mover.runup_sign > 0 and mover.runup_target + early_window
                     or mover.runup_right
                 local covered = brake_left
-                flat_brake_segment=true
+                local open_outer_lip = mover.runup_sign > 0 and mover.runup_left == source.left and source.open_left
+                    or mover.runup_sign < 0 and mover.runup_right == source.right and source.open_right
+                flat_brake_segment = not shallow_horizontal or open_outer_lip == true
                 for index=1,#(source and source.segments or {}),4 do
                     local left,right,y1,y2=source.segments[index],source.segments[index+1],
                         source.segments[index+2],source.segments[index+3]
