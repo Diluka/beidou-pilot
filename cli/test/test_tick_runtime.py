@@ -161,6 +161,9 @@ end
     def test_multiple_states_share_one_machine_and_cancel_only_owned_input(self) -> None:
         self.run_contract("sessions")
 
+    def test_owned_stop_and_dynamic_errors_preserve_survival_session_input(self) -> None:
+        self.run_contract("owned-stop-sessions")
+
     def test_resident_observer_has_separate_lifecycle_and_never_owns_input(self) -> None:
         self.run_contract("observer-sessions")
 

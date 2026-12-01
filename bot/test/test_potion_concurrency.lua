@@ -2,14 +2,14 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 -- Exercise main with the real world, resident and sustain pipeline. Dynamic
 -- controllers are spies so the test checks arbitration rather than pathfinding.
-local calls, action = {}, "combat"
+local calls, action, item_action, held = {}, "combat", nil, {}
 local function record(name, value)
     calls[#calls + 1] = {name = name, value = value}
     return true
 end
 local saved_game = game
 local player = {
-    status = function() return {held = {}, slots = {item = {}}} end,
+    status = function() return {held = held, slots = {item = {input_action = item_action}}} end,
     use_item = function(id) return record("item", id) end,
     move = function(direction) return record("move", direction) end,
     jump = function(held) return record("jump", held) end,
@@ -79,7 +79,13 @@ mp.game.character.hp, mp.game.character.mp = 100, 10
 tick(mp)
 assert(seen("item", 2000001) and seen("skill", 123) and not seen("item", nil),
     "MP potion must coexist with attack without clearing item")
-calls = {}
+calls, item_action = {}, "use_item"
+local split = context()
+split.survival_session_id = "sidecar-session"
+tick(split)
+for _, call in ipairs(calls) do assert(call.name ~= "item", "split main must not submit or clear potions") end
+assert(seen("skill", 123), "dynamic combat must continue while the sidecar owns the item slot")
+item_action, calls = nil, {}
 local missing = context()
 missing.game.character.max_mp = nil
 tick(missing)

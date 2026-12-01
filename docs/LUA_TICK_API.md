@@ -248,7 +248,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 
 **从单槽版本升级时需要迁移脚本。** 新版客户端的 `player.status()` 提供 `moving_x`、`moving_y` 和 `slots`。旧脚本若用 `skill(nil)` 停跳、停药或停止拾取，请改为 `jump(false)`、`use_item(nil)` 或 `pickup(false)`；跨轴改向时显式撤旧轴。脚本和 GUI 镜像应一起更新，不使用单槽脚本与多槽镜像混搭。
 
-同一客户端的全部 tick 会话共享 `context.game.player`。X、Y、跳跃、攻击／技能、物品各自保持；拾取有独立槽，保留移动拾取用法。同一槽后写替换并取得该槽，另一槽不受影响。普通撤下只清调用会话仍拥有的槽；需要显式全停时用 `stop()`。**槽保存持续意图，原生已开始的动作单独观察。** 不维护历史输入队列。
+同一客户端的全部 tick 会话共享 `context.game.player`。X、Y、跳跃、攻击／技能、物品各自保持；拾取有独立槽，保留移动拾取用法。同一槽后写替换并取得该槽，另一槽不受影响。普通撤下只清调用会话仍拥有的槽；只停止本会话输入用 `stop("owned")`；需要显式清除所有会话当前输入时用 `stop()`。两者均不结束 Lua 会话。**槽保存持续意图，原生已开始的动作单独观察。** 不维护历史输入队列。
 
 | API | 语义 |
 | --- | --- |
@@ -262,7 +262,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
-| `player.stop()` | 清方向和动作意图；持键路径发起真实释放。已派发的一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up` 或 `equip` 请求不可由停止撤回，槽空不等于游戏效果已确认 |
+| `player.stop()` / `player.stop("owned")` | 无参清全部方向和动作意图；`"owned"` 只撤调用会话仍拥有的意图，含本次回调尚未提交的草稿。例如移动脚本可用 `context.game.player.stop("owned")` 放开自己的方向和攻击，独立生存脚本的用药槽保持。两者均发起所涉及持键的原生释放，不撤回已派发的一次性事务 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |
 
 设置函数返回 `ok, reason`：`true`表示本tick意图草稿受理，不表示技能已经开始、药效发生或点数已生效；能力不支持返回 `false,"unsupported"`。`skill` 必须恰好传一个参数：显式 `nil` 撤下槽，普通技能仍传正int32 ID；`skill_up` 和 `return_scroll` 必须恰好传一个正int32 ID；`auto_ap` 不接受参数；`equip` 必须传当前 opaque object_ref 和 `-51..-1` 的整数目标槽。缺参、多参、非法类型或越界ID报Lua错误，不默认为撤下或成功。撤下不依赖技能能力，先前动作也不必是技能。类型、方向和其他动作参数错误同样报Lua错误。原生忙时仍可替换/撤下输入，不保存历史待执行动作。有效草稿在回调后统一提交，同tick仅末值投放；回调内 `status().input_*` 可看到已写草稿，`action`仍来自已开始的原生动作。原生拒绝通过后续 `reason` 和原生结果观察，不冒充已执行。一次性请求由原生端先消费再调用，重入或重复写入不会重放；`dispatched=true` 只说明对应原生事务已调用，策略仍须按动作观察同角色的 HP、AP/属性、目标技能等级、装备源槽与目标槽，或回城卷轴的场景代次与精确目标地图确认实际效果；库存差只作支持证据。

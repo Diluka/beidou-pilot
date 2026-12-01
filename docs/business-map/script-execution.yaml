@@ -373,7 +373,7 @@ flows:
       - {id: terminal, kind: action, name: 形成直接、阻断或不支持回复, summary: 已完成、状态未知、原版任务条件不满足、当前具体步骤不支持或已确认失败时不发送副作用。}
       - {id: lease, kind: action, name: 建立实例控制租约, summary: 仅在已有可执行步骤时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
       - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
-      - {id: stop, kind: action, name: 取消活动 Lua, summary: 按精确 script.id 取消并重新查询脚本状态。, concept: script-execution.cancel}
+      - {id: stop, kind: action, name: 按会话交接控制, summary: 先取消动态或其他控制脚本并核对释放，再取消独立生存会话；全部放键后继续。, concept: script-execution.cancel}
       - {id: released, kind: decision, name: 是否确认控制释放, summary: 只有终态、control_released=true 且无持键才允许继续。}
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
       - {id: navigate, kind: action, name: 导航到当前步骤目标地图, summary: 优先使用当前场景；否则从任务中的地图引用或原版地图生命索引选择可达 NPC/怪物地图，再按普通世界路线和已验证地图级特殊入口移动并复核实际地图。}

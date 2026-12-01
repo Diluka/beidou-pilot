@@ -131,6 +131,7 @@ class LuaStrategyContract(unittest.TestCase):
                 f'-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "{label}"\nend\n',
                 encoding="utf-8",
             )
+        (image_bot / "survival.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
         for arguments, duration, bot, label in (
             ([], None, image_bot, "image bot"),
             (["--seconds", "30"], 30, image_bot, "image bot"),
@@ -141,11 +142,26 @@ class LuaStrategyContract(unittest.TestCase):
                 patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
                 patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
-                patch.object(BridgeClient, "run_script", return_value={"status": "running"}) as launch,
+                patch.object(
+                    BridgeClient,
+                    "run_script",
+                    side_effect=[
+                        {"status": "running", "script_id": session}
+                        for session in (("protection", "dynamic") if bot == image_bot else ("standalone",))
+                    ],
+                ) as launch,
             ):
                 code, output = self.cli("script", "start", *arguments)
                 self.assertEqual(0, code, output)
-                self.assertEqual(str(bot / "main.lua"), json.loads(output)["data"]["script_file"])
+                report = json.loads(output)["data"]
+                self.assertEqual(str(bot / "main.lua"), report["script_file"])
+                if bot == image_bot:
+                    self.assertEqual("protection", report["survival_session_id"])
+                    self.assertIsNone(launch.call_args_list[0].kwargs["seconds"])
+                    self.assertEqual(2, launch.call_count)
+                else:
+                    self.assertNotIn("survival_session_id", report)
+                    launch.assert_called_once()
                 self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
                 self.assertIn(f'return "{label}"', launch.call_args.kwargs["code"])
                 self.assertEqual(bot == image_bot, 'package.cpath = ""' in launch.call_args.kwargs["code"])

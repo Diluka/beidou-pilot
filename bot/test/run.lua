@@ -36,6 +36,13 @@ local expected = {
     sustain = {
         step = 2,
     },
+    survival = {
+        step = 1,
+    },
+    survival_signal = {
+        publish = 4,
+        consume = 3,
+    },
     scheduler = {
         new = 0,
         run = 6,
@@ -113,7 +120,7 @@ end
 
 local main_chunk, main_error = loadfile("bot/main.lua")
 assert(main_chunk, main_error)
-for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/test/test_phase_profile.lua", "bot/safe_spot.lua"}) do
+for _, path in ipairs({"bot/survival.lua", "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_survival.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/test/test_phase_profile.lua", "bot/safe_spot.lua"}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -354,6 +361,7 @@ dofile("bot/test/test_target.lua")
 
 dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_sustain.lua")
+dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_potion_concurrency.lua")
@@ -391,4 +399,4 @@ dofile("bot/test/test_metrics_wire.lua")
 dofile("bot/test/test_map_heat.lua")
 dofile("bot/test/test_map_heat_storage.lua")
 dofile("bot/test/test_phase_profile.lua")
-print("bot smoke ok: 20 modules")
+print("bot smoke ok: 22 modules")

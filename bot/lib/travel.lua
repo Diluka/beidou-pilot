@@ -124,7 +124,7 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
         context.game.player.move(nil)
         if s.mover and s.mover.jump_held then context.game.player.jump(false) end
     else
-        context.game.player.stop()
+        context.game.player.stop("owned")
     end
     local preserve_terminal_landing = preserve_portal_confirmation and s.edge_recovery and s.edge_recovery.terminal
     if not preserve_terminal_landing then s.graph, s.mover = nil, nil end
@@ -158,7 +158,7 @@ end
 function M.step(s, context, world)
     local p = context.game.player
     local function fail(reason)
-        p.stop()
+        p.stop("owned")
         local edge = reason ~= "dialog_open" and s.mover and s.mover.last_failure or nil
         context.game.log("travel failed: " .. reason .. (edge and string.format(
             " edge=%s %s:%s x=%s dest=%s rise=%s landing=(%s,%s) platform=%s phase=%s start=%s attempts=%s grab_y=%s runup_target=%s runup_speed=%s min_speed=%s detail=%s rope=%s top=%s bottom=%s target_y=%s target_bounds=(%s,%s) leave_x=%s top_exit=%s actual_platform=%s vx=%s vy=%s",
@@ -174,7 +174,7 @@ function M.step(s, context, world)
     end
     s.index = s.index or 1
     local original = s.legs[s.index]
-    if not original then p.stop(); context.game.log("route complete"); return "done", nil, {kind = "done", index = s.index} end
+    if not original then p.stop("owned"); context.game.log("route complete"); return "done", nil, {kind = "done", index = s.index} end
     local leg = s.alternate or original
     if not world.ready or not world.character or world.map_id == nil then
         return fail("world_unavailable")
@@ -234,7 +234,7 @@ function M.step(s, context, world)
     if world.map_id ~= leg.map then
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
         if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
-            p.stop()
+            p.stop("owned")
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
             if s.portal_origin and s.portal_origin.target_map == world.map_id
@@ -293,7 +293,7 @@ function M.step(s, context, world)
         local index = (s.alternate_index or 0) + 1
         local alternate = s.alternatives[index]
         if not alternate then return fail(reason) end
-        p.stop()
+        p.stop("owned")
         s.alternate, s.alternate_index = alternate, index
         s.path, s.platform_wait, s.rope_portal, s.portal_settling = nil, nil, nil, nil
         s.mover = move.new(s.graph)
@@ -303,7 +303,7 @@ function M.step(s, context, world)
         return "running"
     end
     local function retry(reason)
-        p.stop()
+        p.stop("owned")
         if (s.retries or 0) >= 1 then return fail(reason) end
         local edge = s.path and s.mover and s.mover.edges[s.mover.index]
         if edge and edge.from and edge.to then
@@ -319,7 +319,7 @@ function M.step(s, context, world)
     end
     if s.portal_wait then
         if s.generation and s.generation ~= world.scene_generation then return fail("portal_result_unconfirmed") end
-        if dialog_open or now - s.portal_wait >= 0.2 then p.stop() end
+        if dialog_open or now - s.portal_wait >= 0.2 then p.stop("owned") end
         if now - s.portal_wait >= 3 then
             return fail(s.rope_portal and "rope_portal_timeout" or "portal_timeout")
         end
@@ -328,7 +328,7 @@ function M.step(s, context, world)
     if s.rope_portal_armed then
         if not s.path then return fail("rope_portal_result_unconfirmed") end
         if now - s.started > 120 then return fail("rope_portal_timeout") end
-        if dialog_open then p.stop(); return "running" end
+        if dialog_open then p.stop("owned"); return "running" end
     end
     if now - s.started > 120 then return retry("timeout") end
     if s.rope_start and s.rope_start.generation ~= world.scene_generation then
@@ -413,7 +413,7 @@ function M.step(s, context, world)
                 and c.on_ground == true and failure and failure.phase == "wait"
                 and failure.landing_platform == edge.to then
                 -- 已抵达目标平台，但偏离原落点；从实际坐标重新规划，不接着执行旧路径。
-                p.stop()
+                p.stop("owned")
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {expected=edge.to, from=edge.from, kind=edge.kind, phase="wait"}
                 context.game.log(string.format("travel replan from off-target drop landing %d:%d", edge.from, edge.to))
@@ -457,7 +457,7 @@ function M.step(s, context, world)
                         or reason == "landing_mismatch" and platform_edge)))
                 and type(edge.from) == "number" and type(edge.to) == "number"
                 and (s.edge_retries or 0) < 4 then
-                p.stop()
+                p.stop("owned")
                 local key
                 if interrupted then
                     -- 动作未提交或可能被打断，不能据此禁用这条边。
@@ -490,7 +490,7 @@ function M.step(s, context, world)
                 and (s.edge_retries or 0) >= 4 and not s.retreat and not s.rope_portal
                 and not s.rope_portal_armed and type(world.scene_generation) == "number"
                 and s.generation == world.scene_generation then
-                p.stop(); p.jump(false)
+                p.stop("owned"); p.jump(false)
                 s.path, s.edge_retry_wait = nil, now
                 s.edge_recovery = {terminal=true, require_unique=true, expected=edge.to, from=edge.from,
                     kind=edge.kind, generation=world.scene_generation, started=now,
@@ -516,7 +516,7 @@ function M.step(s, context, world)
                     or c.on_ground ~= false or math.abs(c.x - leg.x) > 10 or math.abs(c.y - leg.y) > 6 then
                     return fail("rope_portal_position_unconfirmed")
                 end
-                p.stop()
+                p.stop("owned")
                 if not p.move("up") then return fail("rope_portal_input_failed") end
                 s.rope_portal_armed, s.portal_wait = true, now
             end
@@ -543,7 +543,7 @@ function M.step(s, context, world)
                 x=c.x,y=c.y,velocity_x=velocity.x,velocity_y=velocity.y})
         end
         if recovery.terminal then
-            p.stop(); p.jump(false)
+            p.stop("owned"); p.jump(false)
             if recovery.generation ~= world.scene_generation or world.map_id ~= s.legs[s.index].map then
                 return fail("runup_landing_identity_changed")
             end
@@ -565,10 +565,10 @@ function M.step(s, context, world)
             return "running"
         end
         if landed then
-            p.stop(); p.jump(false); report("grounded",recovery.rope_index)
+            p.stop("owned"); p.jump(false); report("grounded",recovery.rope_index)
             s.edge_retry_wait, s.edge_recovery, platform = nil, nil, landed
         elseif now - s.edge_retry_wait >= (recovery.rope_grab and 3 or 10) then
-            p.stop(); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
+            p.stop("owned"); p.jump(false); report("airborne_unrecoverable",recovery.rope_index)
             return fail(recovery.rope_grab and "rope_replan_not_grounded" or "airborne_unrecoverable")
         elseif recovery.phase == "wait" and recovery.grab_rope and not s.rope_portal
             and c.on_ground == false and c.on_rope == true then
@@ -584,7 +584,7 @@ function M.step(s, context, world)
                 end
             end
             if not matched or matched.index~=recovery.grab_rope then
-                p.stop()
+                p.stop("owned")
             else
                 if not recovery.on_rope then
                     recovery.on_rope,recovery.rope_index=true,matched.index
@@ -594,7 +594,7 @@ function M.step(s, context, world)
             end
             return "running"
         elseif recovery.phase == "observe" then
-            p.stop()
+            p.stop("owned")
             if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
                 recovery.x,recovery.y,recovery.stable_since=c.x,c.y,now
             elseif now-recovery.stable_since>=0.6 then
@@ -626,7 +626,7 @@ function M.step(s, context, world)
                 recovery.on_rope=true; report("climb_confirmed",recovery.rope_index)
             end
             if not recovery.on_rope and now-recovery.started>=1.2 then
-                p.stop();recovery.phase,recovery.started="up",now
+                p.stop("owned");recovery.phase,recovery.started="up",now
                 report("probe_up",recovery.rope_index)
                 if not p.move("up") then return fail("airborne_recovery_input_failed") end
             elseif not p.move("down") then return fail("airborne_recovery_input_failed") end
@@ -639,10 +639,10 @@ function M.step(s, context, world)
             elseif not p.move("up") then return fail("airborne_recovery_input_failed") end
             return "running"
         elseif recovery.phase == "jump" then
-            if now-recovery.started>=0.3 then p.stop();p.jump(false);recovery.phase="wait" end
+            if now-recovery.started>=0.3 then p.stop("owned");p.jump(false);recovery.phase="wait" end
             return "running"
         else
-            p.stop()
+            p.stop("owned")
             return "running"
         end
     end
@@ -704,7 +704,7 @@ function M.step(s, context, world)
     if s.rope_start then
         local handoff = s.rope_start
         if c.on_ground == true then
-            p.stop()
+            p.stop("owned")
             local actual, match = terrain.platform_at(s.graph, c.x, c.y, 20, true)
             if c.on_rope ~= false or actual ~= handoff.platform or not match or match.ambiguous
                 or math.abs(c.x - handoff.x) > 6 or c.y < handoff.bottom
@@ -729,7 +729,7 @@ function M.step(s, context, world)
             if not matched or matched.index ~= handoff.rope then return fail("rope_start_position_mismatch") end
             return "running"
         else
-            p.stop()
+            p.stop("owned")
             handoff.released = true
             return "running"
         end
@@ -757,7 +757,7 @@ function M.step(s, context, world)
                     -- Bound the whole accepted near-tail range at the same
                     -- conservative 55px/s rope speed used by airborne recovery.
                     local budget = (s.graph.model.rope_grab + 6) / 55 + 0.5
-                    p.stop()
+                    p.stop("owned")
                     if not p.move("down") then return fail("rope_start_input_failed") end
                     s.rope_start = {rope=matched.index,x=matched.x,bottom=bottom,platform=landing,
                         height=match.height,generation=world.scene_generation,deadline=now+budget}
@@ -769,7 +769,7 @@ function M.step(s, context, world)
         end
     end
     if not platform or c.on_ground ~= true then
-        p.stop()
+        p.stop("owned")
         s.portal_settling,s.reciprocal_settling = nil,nil
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
@@ -795,7 +795,7 @@ function M.step(s, context, world)
                 matched = portal
             end
         end
-        p.stop()
+        p.stop("owned")
         local actor = context.game.character
         local velocity = actor.physics and actor.physics.velocity or actor.velocity
         local vx = velocity and velocity.x
@@ -849,7 +849,7 @@ function M.step(s, context, world)
         s.path = nil
         -- Walking to the portal is an exclusive phase: a prior up intent or
         -- a jump from the completed path must not survive the horizontal set.
-        p.stop()
+        p.stop("owned")
         p.move(dx > 0 and "right" or "left")
         return "running"
     end

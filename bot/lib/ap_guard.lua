@@ -41,19 +41,19 @@ function M.step(ctx, world)
         local scene_changed = world.scene_generation ~= nil
             and world.scene_generation ~= pending.scene_generation
         if identity_changed or scene_changed then
-            ctx.game.player.stop()
+            ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return {status = "unknown", block_dynamic = false, reason = "ap_context_changed"}
         end
         local observed
         if world.ready == true and character then observed = allocation_observed(pending, character) end
         if observed == true then
-            ctx.game.player.stop()
+            ctx.game.player.stop("owned")
             memory.pending = nil
             return idle("ap_confirmed")
         end
         if observed == false or now - pending.requested_at >= 2 then
-            ctx.game.player.stop()
+            ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return {status = "unknown", block_dynamic = false,
                 reason = observed == false and "ap_attribute_mismatch" or "auto_ap_unknown"}
@@ -83,7 +83,7 @@ function M.step(ctx, world)
     local auto_ap = ctx.game.player and ctx.game.player.auto_ap
     if type(auto_ap) ~= "function" then return idle("auto_ap_unsupported") end
 
-    ctx.game.player.stop()
+    ctx.game.player.stop("owned")
     local ok, reason = auto_ap()
     if not ok then
         return {status = "fault", block_dynamic = false, reason = reason or "auto_ap_rejected"}
