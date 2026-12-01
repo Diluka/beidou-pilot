@@ -210,6 +210,11 @@ function M.step(s, context, world)
         local paused = math.max(0, now - s.suspended_at)
         if s.started then s.started = s.started + paused end
         if s.portal_wait then s.portal_wait = s.portal_wait + paused end
+        if s.edge_recovery and s.edge_recovery.terminal then
+            s.edge_recovery.started=s.edge_recovery.started+paused
+            s.edge_recovery.stable_since=s.edge_recovery.stable_since+paused
+            s.edge_retry_wait=s.edge_retry_wait+paused
+        end
         s.suspended_at = nil
     end
     s.started = s.started or now
@@ -456,6 +461,18 @@ function M.step(s, context, world)
                 return "running", nil, {kind="edge/retry", index=s.index, reason=reason,
                     edge=s.mover.last_failure, blocked=key, attempt=s.edge_retries}
             end
+            if interrupted_runup and failure and failure.launch_source == nil and failure.jump_submitted ~= true
+                and edge and edge.kind == "horizontal_jump" and failure.phase == "directional_runup"
+                and (s.edge_retries or 0) >= 4 and not s.rope_portal and not s.rope_portal_armed
+                and s.generation == world.scene_generation then
+                p.stop(); p.jump(false)
+                s.path, s.edge_retry_wait = nil, now
+                s.edge_recovery = {terminal=true, require_unique=true, expected=edge.to, from=edge.from,
+                    kind=edge.kind, generation=world.scene_generation, started=now,
+                    x=c.x, y=c.y, stable_since=now}
+                context.game.log("travel waiting for a unique grounded landing after exhausted interrupted runup")
+                return "running", nil, {kind="edge/landing_wait", index=s.index, reason=reason}
+            end
             if interrupted_jump and (s.edge_retries or 0) >= 4 then
                 reason = "jump_recovery_exhausted"
             end
@@ -499,6 +516,29 @@ function M.step(s, context, world)
                 phase=phase,actual_platform=actual,expected_platform=recovery.expected,
                 on_ground=c.on_ground,on_rope=recovery.on_rope or false,rope=rope,
                 x=c.x,y=c.y,velocity_x=velocity.x,velocity_y=velocity.y})
+        end
+        if recovery.terminal then
+            p.stop(); p.jump(false)
+            if recovery.generation ~= world.scene_generation or world.map_id ~= s.legs[s.index].map then
+                return fail("runup_landing_identity_changed")
+            end
+            if landed then
+                if math.abs(c.x-recovery.x)>2 or math.abs(c.y-recovery.y)>2 then
+                    recovery.x,recovery.y,recovery.stable_since=c.x,c.y,now
+                elseif now-recovery.stable_since>=0.3 then
+                    report("terminal_grounded",recovery.rope_index)
+                    if landed ~= recovery.expected then return fail("runup_interrupted_landed_source") end
+                    s.edge_retry_wait,s.edge_recovery,platform=nil,nil,landed
+                end
+            elseif now-recovery.started>=1 then
+                report("terminal_landing_unconfirmed",recovery.rope_index)
+                return fail("runup_landing_unconfirmed")
+            end
+            if s.edge_retry_wait and now-recovery.started>=1 then
+                report("terminal_landing_unconfirmed",recovery.rope_index)
+                return fail("runup_landing_unconfirmed")
+            end
+            if s.edge_retry_wait then return "running" end
         end
         if landed then
             p.stop(); p.jump(false); report("grounded",recovery.rope_index)
