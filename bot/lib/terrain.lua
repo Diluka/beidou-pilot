@@ -1251,25 +1251,24 @@ function M.plan(graph, from_index, to_index, options)
         end
         return path, selected.index, selected_rope
     end
-    local function search_route(avoid_beyond_reference)
-        if prefer_fall then
-            local path, selected, rope = search(true, avoid_beyond_reference)
-            if path then return path, selected, rope end
+    local has_reference_edges = next(beyond_reference_edges) ~= nil
+    local function search_route(avoid_descending_rope)
+        if not has_reference_edges then return search(avoid_descending_rope, false) end
+        local path, selected, rope = search(avoid_descending_rope, true)
+        if not path then return search(avoid_descending_rope, false) end
+        if target_platforms and target_platforms[selected] ~= best_rank then
+            -- The reference must not displace a better-ranked target.
+            local full_path, full_target, full_rope = search(avoid_descending_rope, false)
+            if full_path and target_platforms[full_target] < target_platforms[selected] then
+                return full_path, full_target, full_rope
+            end
         end
-        return search(false, avoid_beyond_reference)
+        return path, selected, rope
     end
+    -- Apply the reference preference within each existing rope phase.
     local path, selected, selected_rope
-    if next(beyond_reference_edges) then
-        path, selected, selected_rope = search_route(true)
-    end
-    -- The reference does not prove impossibility on all fields. Reuse all
-    -- original edges if needed, and keep any better-ranked target reachable.
-    if not path or (target_platforms and target_platforms[selected] ~= best_rank) then
-        local full_path, full_target, full_rope = search_route(false)
-        if not path or (full_path and target_platforms[full_target] < target_platforms[selected]) then
-            path, selected, selected_rope = full_path, full_target, full_rope
-        end
-    end
+    if prefer_fall then path, selected, selected_rope = search_route(true) end
+    if not path then path, selected, selected_rope = search_route(false) end
     if path then
         for _, edge in ipairs(path) do edge.cost = nil end
         if target_platforms then return path, nil, selected end

@@ -471,6 +471,30 @@ for _, sign in ipairs({1, -1}) do
         "keep the old cost preference when an earlier runup slope could increase flight speed")
 end
 
+-- For a lower goal, a rope-free route keeps priority even when its uphill
+-- hop exceeds the ordinary reference. Descending on a rope is still a fallback.
+do
+    local nav=navigation_with_platforms({
+        {index=1,left=0,right=80,open_left=true,open_right=true,segments={0,80,100,100}},
+        {index=2,left=156,right=240,open_left=true,open_right=true,segments={156,240,45,45}},
+        {index=3,left=0,right=80,open_left=true,open_right=true,segments={0,80,160,160}},
+    })
+    nav.ropes={{index=1,x=40,y1=100,y2=160,platforms={1,100,3,160}}}
+    nav.candidates.rope={1,3,40,40,60,1}
+    local graph=assert(terrain.build(nav))
+    graph.ropes={} -- isolate the native rope edge from derived climb chains
+    graph.shortcuts={{kind="portal",shortcut_id="lower_goal",from=2,to=3,x=180,y=45,
+        destination=40,target_y=160,map_id=1,name="source",target_name="target",activation="up",trigger_cost=30}}
+    local options={speed=125,max_jump_height=77,drop_policy="conservative",blocked={["1:3:downjump"]=true}}
+    local preferred=assert(terrain.plan(graph,1,3,options))
+    assert(#preferred==2 and preferred[1].provenance=="derived_horizontal" and preferred[1].to==2
+        and preferred[2].kind=="portal", "jump reference cannot outrank the original preference against descending rope")
+    options.blocked["1:2:horizontal_jump"]=true
+    local fallback=assert(terrain.plan(graph,1,3,options))
+    assert(#fallback==1 and fallback[1].kind=="rope" and fallback[1].rise>0,
+        "use the descending rope when there is no other path")
+end
+
 do
     local perion=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
     local terrace=assert(terrain.platform_at(perion,1716,668.82417582418,20))
