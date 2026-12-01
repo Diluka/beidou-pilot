@@ -555,6 +555,13 @@ local quick_idle = request("quick-idle-release", "stop")
 quick_idle.session_id, quick_idle.character_id, quick_idle.source = ctx.tick.script_id, "7", "cli"
 quick_idle.created_ms, quick_idle.ttl = os.time() * 1000, 16
 revive_status = {}
+local blocked_move = request("quick-move-during-supply", "move")
+blocked_move.session_id, blocked_move.character_id = ctx.tick.script_id, "7"
+blocked_move.move_kind, blocked_move.target = "map", tostring(ctx.game.world.map_id)
+ctx.state.bot.supply_inflight = "test-supply"
+death_tick(49.5, blocked_move)
+assert(receipt(blocked_move.id)._reason == "supply_busy" and not ctx.state.primary_move_handoff)
+ctx.state.bot.supply_inflight = nil
 local idle_before_request = idle_calls
 coordinator = {session_id = "resident-primary-goal", value = {kind = "idle", status = "ready",
     executor_session_id = ctx.tick.script_id, request_id = "old"}}

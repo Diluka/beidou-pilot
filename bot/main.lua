@@ -399,13 +399,13 @@ local function main(context)
                 command._ok, command._reason = false, "character_unavailable"
             elseif character.hp <= 0 then
                 command._ok, command._reason = false, "character_dead"
+            elseif bot.supply_inflight then
+                command._ok, command._reason = false, "supply_busy"
             elseif context.shared then
                 local tx = context.game.player.status().slots.transaction
                 if tx.dispatched and tx.effect == "unknown" and tx.feedback_session_id == context.tick.script_id then
                     command._ok, command._reason = false, "transaction_unknown"
                 end
-            elseif bot.supply_inflight then
-                command._ok, command._reason = false, "supply_busy"
             end
         end
         if command._ok and command.kind == "revive" and not command._revive_finished then
@@ -536,7 +536,8 @@ local function main(context)
             local ok = confirmed == true and not expired
             finish_idle_receipt(request, ok, not ok and "idle_release_unconfirmed" or nil)
         end
-        if confirmed then memory.primary_idle_request = nil end
+        if confirmed then memory.primary_idle_request = nil
+        else context.game.player.stop("owned") end
         return publish(world)
     end
     if memory.primary_move_handoff then
