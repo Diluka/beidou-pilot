@@ -113,9 +113,13 @@ nodes:
   - id: companion-bot.supply-retreat
     kind: scenario
     name: 低补给时撤退或保持保护
-    summary: 从匹配路段接续并逐图核验；失败时独立生存会话继续用药，动态层只在现场完整时选择同图避险。驻留主控到达后核对原生放键，保持同一生存会话，按每次到达身份交给补货编排；无托管会话仍使用旧独占路径。
+    summary: 任一所需药品或适用普通弹药严格低于该项目标 5% 时，停止原动作并逐图核对撤退；抵达并放键后接续一次补货，生存会话不退出。
+    notes: 角色补给观察独立于生存通知。库存未知不算零；未知交易不重放。原版确认所有必需类别达到各自安全量并放键后，才恢复原目标。同图避险不是安全图抵达。
     aliases: [补给撤退, 路线中段, 补给保护]
     anchors:
+      - {kind: symbol, file: bot/lib/supply_pressure.lua, value: M.check, description: 每种所需消耗品按自己的计划目标比较，保留未知原因。}
+      - {kind: file, value: bot/supply_observer.lua, description: 观察者分别核对当前角色、装备、库存并发布场景事实，不执行动作。}
+      - {kind: symbol, file: cli/beidou_pilot/supply_supervisor.py, value: SupplySupervisor._poll_arrived, description: 自动轮次只消费本次已确认的放键到达，复用既有租约和防重放。}
       - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
       - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
       - {kind: symbol, file: tools/bot_supply.py, value: supply_cycle, description: 同一租约内先关店，再临时授权装备驻留只处理本次确认购入的对象；核验负槽并放键后才允许恢复。}

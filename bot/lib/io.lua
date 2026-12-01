@@ -243,7 +243,7 @@ function M.publish(ctx, world, now)
         target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
         supply_retreat = retreat and {status = retreat.status, goal = retreat.goal,
             failure = retreat.failed, reason = retreat.protection_reason, handoff_id = retreat.handoff_id,
-            trigger = retreat.reason, request_id = retreat.request_id} or JSON_NULL,
+            trigger = retreat.reason, request_id = retreat.request_id, resume_kind = retreat.resume_kind} or JSON_NULL,
         resident = bot.resident or JSON_NULL, last_error = bot.last_error or JSON_NULL,
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }

@@ -161,6 +161,7 @@ class SupplySupervisor:
         self.progress = progress
         self.character_check = character_check
         self.active: set[Path] = set()
+        self._last_auto_handoff: str | None = None
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path = client_root / "state/maple-input.lock"
@@ -299,9 +300,11 @@ class SupplySupervisor:
     def _events(self) -> list[JsonObject]:
         events: list[JsonObject] = []
         for path in (self.bot_root / "events.1.jsonl", self.bot_root / "events.jsonl"):
-            if not path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
                 continue
-            for line in path.read_text(encoding="utf-8").splitlines():
+            for line in text.splitlines():
                 try:
                     value = json.loads(line)
                 except json.JSONDecodeError:
@@ -540,7 +543,13 @@ class SupplySupervisor:
             workflow.__exit__(None, None, None)
 
     def _process(
-        self, slot: int | None, processing: Path | None, request: SupplyRequest, *, arrived_session: str | None = None
+        self,
+        slot: int | None,
+        processing: Path | None,
+        request: SupplyRequest,
+        *,
+        arrived_session: str | None = None,
+        expected_handoff: str | None = None,
     ) -> None:
         self._validate_request(request)
         fence = self._read_fence(request)
@@ -573,6 +582,8 @@ class SupplySupervisor:
                     or latest_retreat.get("request_id") is not None
                     or type(latest_retreat.get("character_id")) is not int
                     or latest_retreat["character_id"] != request.character_id
+                    or expected_handoff is not None
+                    and latest_retreat.get("handoff_id") != expected_handoff
                 ):
                     raise SupplySupervisorError("没有当前角色可接续的自动低补给撤退；未执行补给。")
                 if not self._arrival_ready(
@@ -639,6 +650,66 @@ class SupplySupervisor:
         if slot is not None:
             self._reply(slot, request, message if isinstance(message, str) else "补给请求已停止。")
 
+    def _poll_arrived(self) -> bool:
+        if self.control_lease_path.exists() or (self.bot_root / "workflow-input.conf").exists():
+            return False
+        try:
+            state = json.loads((self.bot_root / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(state, dict) or state.get("mode") != "supply_hold":
+            return False
+        retreat, controller = state.get("supply_retreat"), state.get("session_id")
+        if (
+            not isinstance(retreat, dict)
+            or retreat.get("status") != "arrived"
+            or retreat.get("trigger") != "low"
+            or retreat.get("request_id") is not None
+            or retreat.get("resume_kind") not in ("idle", "hunt", "follow")
+            or not isinstance(controller, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", controller)
+            or not isinstance(handoff := retreat.get("handoff_id"), str)
+            or not re.fullmatch(re.escape(controller) + r"-[0-9]+", handoff)
+            or handoff == self._last_auto_handoff
+        ):
+            return False
+        for event in reversed(self._events()):
+            if event.get("type") != "supply/retreat" or not isinstance(arrival := event.get("data"), dict):
+                continue
+            if arrival.get("session_id") != controller or arrival.get("handoff_id") != handoff:
+                continue
+            character, created = arrival.get("character_id"), event.get("ts_ms")
+            if (
+                arrival.get("version") != 2
+                or arrival.get("automatic") is not True
+                or arrival.get("handoff_mode") != "scoped"
+                or arrival.get("reason") != "low"
+                or arrival.get("result") != "arrived"
+                or arrival.get("request_id") is not None
+                or arrival.get("resume_kind") != retreat["resume_kind"]
+                or type(character) is not int
+                or character <= 0
+                or type(created) is not int
+                or not 0 <= self.now_ms() - created <= MAX_REQUEST_AGE_MS
+            ):
+                return False
+            try:
+                run, instance = self._identity()
+                request = SupplyRequest("auto-" + handoff, "resident-supply", created, run, instance, character)
+                if not self._arrival_ready(
+                    self._data(["script", "status", "--session", controller]), arrival, request, controller
+                ):
+                    return False
+                if self._read_fence(request) is not None:
+                    self._last_auto_handoff = handoff
+                    return False
+                self._process(None, None, request, arrived_session=controller, expected_handoff=handoff)
+            except SupplySupervisorError:
+                return False
+            self._last_auto_handoff = handoff
+            return True
+        return False
+
     def poll_once(self) -> bool:
         for slot in SLOTS:
             processing = self.root / f"slot{slot}.processing"
@@ -676,7 +747,7 @@ class SupplySupervisor:
             finally:
                 self.active.discard(processing)
             return True
-        return False
+        return self._poll_arrived()
 
     def run(self) -> None:
         while True:
