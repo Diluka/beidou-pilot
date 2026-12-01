@@ -40,9 +40,7 @@ local function is_rect(rect)
         and rect.left < rect.right and rect.top < rect.bottom
 end
 
--- Returns a geometry result for one requested direction, even if it is not the current facing.
--- `facts` contains only independently observed data for the same scene/shot; it is optional.
-function M.evaluate(attack, stance, mob, direction, facts)
+local function spatial_overlap(attack, stance, mob, direction)
     if attack.applicability == "not_applicable" then return "unknown", attack.reason end
     local effect = attack.effects and attack.effects[1]
     if not effect then return "unknown", attack.reason or "effect_unknown" end
@@ -64,7 +62,7 @@ function M.evaluate(attack, stance, mob, direction, facts)
     local function overlaps_y(y1, y2) return top < y2 and bottom > y1 end
     if g.kind == "forward_bands" then
         -- Even partial evidence can exclude a target beyond the forward scan's outer edge.
-        if g.far_x and (left >= g.far_x or right <= 0) then return "outside", "out_of_range_x" end
+        if g.far_x and left >= g.far_x then return "outside", "out_of_range_x" end
         if g.near_x and right <= g.near_x then return "outside", "out_of_range_x" end
         if not g.far_x or not g.near_x then return "unknown", "projectile_bounds_unknown" end
         local intersects = false
@@ -86,24 +84,34 @@ function M.evaluate(attack, stance, mob, direction, facts)
     else
         return "unknown", "geometry_unknown"
     end
-    if effect.obstruction == "directed_terrain" then
-        local terrain_clear = facts and facts.terrain_clear
+    return "inside", nil, effect.obstruction
+end
+
+-- Evaluate the actual current stance; prospective spatial overlap does not clear terrain.
+function M.evaluate(attack, stance, mob, direction, terrain_query)
+    local status, reason, obstruction = spatial_overlap(attack, stance, mob, direction)
+    if status ~= "inside" then return status, reason end
+    if obstruction == "directed_terrain" then
+        local terrain_clear
+        if terrain_query and attack.skill_id and mob.object_id then
+            terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction)
+        end
         if terrain_clear == false then return "blocked", "terrain_blocked" end
         if terrain_clear ~= true then return "unknown", "terrain_clearance_unknown" end
-    elseif effect.obstruction ~= "ignore_terrain" then
+    elseif obstruction ~= "ignore_terrain" then
         return "unknown", "obstruction_unknown"
     end
     return "inside"
 end
 
 -- Try the current facing first so that a bidirectional overlap doesn't force a turn.
-function M.aim(attack, stance, mob, facing)
+function M.aim(attack, stance, mob, facing, terrain_query)
     local near = mob.x < stance.x and "left" or "right"
     local first = (facing == "left" or facing == "right") and facing or near
     local other = first == "left" and "right" or "left"
-    local a, ar = M.evaluate(attack, stance, mob, first)
+    local a, ar = M.evaluate(attack, stance, mob, first, terrain_query)
     if a == "inside" then return a, nil, first end
-    local b, br = M.evaluate(attack, stance, mob, other)
+    local b, br = M.evaluate(attack, stance, mob, other, terrain_query)
     if b == "inside" then return b, nil, other end
     if a == "unknown" or a == "blocked" then return a, ar end
     if b == "unknown" or b == "blocked" then return b, br end
@@ -114,7 +122,8 @@ end
 -- Search only the selected platform, with room for the walk controller's stopping tolerance.
 function M.approach(attack, stance, mob, platform)
     local effect = attack.effects and attack.effects[1]
-    if not effect or effect.obstruction ~= "ignore_terrain" or not mob.attack_rect or not platform then return end
+    if not effect or (effect.obstruction ~= "ignore_terrain" and effect.obstruction ~= "directed_terrain")
+        or not is_rect(mob.attack_rect) or not platform or not platform.segments then return end
     local g = effect.geometry
     local reach = g.far_x or g.kind == "rectangle" and math.max(-g.min_x, g.max_x)
     if not reach then return end
@@ -132,12 +141,15 @@ function M.approach(attack, stance, mob, platform)
                 if distance <= tolerance or (best_distance and distance >= best_distance) then return end
                 local candidate = {x = x, y = y1 + (x - a) * slope,
                     magic_origin_is_caster = stance.magic_origin_is_caster}
-                local outcome, _, facing = M.aim(attack, candidate, mob)
-                if outcome ~= "inside" then return end
+                local facing = mob.x < x and "left" or "right"
+                if spatial_overlap(attack, candidate, mob, facing) ~= "inside" then
+                    facing = facing == "left" and "right" or "left"
+                    if spatial_overlap(attack, candidate, mob, facing) ~= "inside" then return end
+                end
                 for _, offset in ipairs({-tolerance, tolerance}) do
                     local edge = {x = x + offset, y = candidate.y + offset * slope,
                         magic_origin_is_caster = candidate.magic_origin_is_caster}
-                    if M.evaluate(attack, edge, mob, facing) ~= "inside" then return end
+                    if spatial_overlap(attack, edge, mob, facing) ~= "inside" then return end
                 end
                 best, best_distance = candidate, distance
             end

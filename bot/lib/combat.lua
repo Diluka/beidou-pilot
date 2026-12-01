@@ -155,9 +155,6 @@ local function select_perch(world, options, shot)
     local ctx, graph, config = options.context, options.graph, options.config
     local character = world.character
     if character.on_ground ~= true or world.monsters_complete ~= true or not graph.walls then return end
-    local scene = ctx.scene and ctx.scene.terrain
-    local risk = refuge.ranged_risk(graph, scene and scene.monster_spawns, options.threats or world.mobs)
-    if not risk then return end
     local minimum, maximum
     if shot then
         local effect = shot.effects and shot.effects[1]
@@ -169,6 +166,9 @@ local function select_perch(world, options, shot)
     else
         minimum, maximum = attack_limits(config, ctx.game.character, claw_equipped(ctx.game.inventory))
     end
+    local scene = ctx.scene and ctx.scene.terrain
+    local risk = refuge.ranged_risk(graph, scene and scene.monster_spawns, options.threats or world.mobs)
+    if not risk then return end
     local function reaches(anchor, mob)
         if not shot then return not cross_range(anchor, mob, graph, minimum, maximum) end
         local stance = {x = anchor.x, y = anchor.y, magic_origin_is_caster = character.magic_origin_is_caster}
@@ -205,12 +205,16 @@ local function select_perch(world, options, shot)
     end
     local margin = math.max(16, math.min(40, minimum / 2)) + 12
     for _, mob in ipairs(targets) do
+        local rect = shot and mob.attack_rect
+        local left, right = mob.x, mob.x
+        if rect then left, right = rect.left, rect.right end
         for index, rank in pairs(risk) do
             local source = graph.platforms[index]
             if (not incumbent or rank < incumbent.risk) and index ~= mob.platform
                 and (not options.platform_only or index == character.platform)
-                and source.left <= math.min(mob.x + maximum, character.x + max_detour)
-                and source.right >= math.max(mob.x - maximum, character.x - max_detour) then
+                and (not shot or rect)
+                and source.left <= math.min(right + maximum, character.x + max_detour)
+                and source.right >= math.max(left - maximum, character.x - max_detour) then
                 if index == character.platform and reaches(character, mob) then
                     consider(mob, character, rank, 0)
                 elseif shot then
@@ -349,20 +353,31 @@ function M.select(world, options)
     for _, mob in ipairs(world.mobs or {}) do
         if selectable(mob, options.exclude) and (not options.platform_only or mob.platform == character.platform) then
             local range = distance(origin, mob)
-            if range <= limit then
-                local inside = shot and character.on_ground == true and hunt_range.aim(shot, character, mob) == "inside"
-                candidates[#candidates + 1] = {mob = mob, distance = range, inside = inside == true}
-            end
+            if range <= limit then candidates[#candidates + 1] = {mob = mob, distance = range} end
         end
     end
     table.sort(candidates, function(left, right)
-        if left.inside ~= right.inside then return left.inside end
         if left.distance ~= right.distance then return left.distance < right.distance end
         local left_id, right_id = left.mob.object_id, right.mob.object_id
         if type(left_id) == "number" and type(right_id) == "number" then return left_id < right_id end
         return tostring(left_id) < tostring(right_id)
     end)
     local selected = candidates[1] and candidates[1].mob or nil
+    if shot and character.on_ground == true then
+        local query = options.context.game.attack_terrain
+        local remaining = 8 -- reserve query capacity for the actual dispatch check
+        local function check(skill, object, direction)
+            if not query or remaining == 0 then return end
+            remaining = remaining - 1
+            return query(skill, object, direction)
+        end
+        for _, row in ipairs(candidates) do
+            if hunt_range.aim(shot, character, row.mob, nil, check) == "inside" then
+                selected = row.mob
+                break
+            end
+        end
+    end
     if active_target ~= nil and (not selected or target_key(selected) ~= active_target) then release_active() end
     return selected
 end
@@ -492,7 +507,7 @@ function M.step(ctx, world, mob, mover, options)
         local requested_action = can_skill and "skill" or "attack"
         if character.on_ground == true and observed.on_rope ~= true then
             local aim
-            range_status, range_reason, aim = hunt_range.aim(shot, character, mob, facing)
+            range_status, range_reason, aim = hunt_range.aim(shot, character, mob, facing, ctx.game.attack_terrain)
             direction = aim or direction
         else
             range_status, range_reason = "unknown", "attack_stance_unknown"

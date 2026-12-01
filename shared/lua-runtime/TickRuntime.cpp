@@ -422,6 +422,7 @@ struct TickRuntime::Impl {
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
         bool returnScrollRequested = false;
+        unsigned trajectoryReads = 0;
         bool waitingItem = false;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
@@ -696,6 +697,35 @@ struct TickRuntime::Impl {
         }
         runtime.heatSample = HeatSample{std::string(key, length), objectId};
         return 0;
+    }
+
+    static int AttackTerrain(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session || session.observer)
+            return luaL_error(lua, "attack_terrain is only available inside action main(context)");
+        int validSkill = 0, validObject = 0;
+        const auto skill = lua_tointegerx(lua, 1, &validSkill);
+        const auto object = lua_tointegerx(lua, 2, &validObject);
+        std::size_t length = 0;
+        const auto* direction = lua_type(lua, 3) == LUA_TSTRING ? lua_tolstring(lua, 3, &length) : nullptr;
+        const bool left = length == 4 && std::memcmp(direction, "left", 4) == 0;
+        const bool right = length == 5 && std::memcmp(direction, "right", 5) == 0;
+        if (lua_gettop(lua) != 3 || lua_type(lua, 1) != LUA_TNUMBER || lua_type(lua, 2) != LUA_TNUMBER || !validSkill
+            || skill <= 0 || static_cast<std::uint64_t>(skill) > UINT32_MAX || !validObject || object <= 0
+            || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right))
+            return luaL_error(lua, "attack_terrain expects skill id, object id and left or right");
+        auto result = Fact::Unknown;
+        if (session.trajectoryReads < 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {
+            ++session.trajectoryReads;
+            result = runtime.adapter.AttackTerrain(static_cast<std::uint32_t>(skill),
+                                                   static_cast<std::uint32_t>(object), left);
+        }
+        if (result == Fact::Unknown)
+            lua_pushnil(lua);
+        else
+            lua_pushboolean(lua, result == Fact::True);
+        return 1;
     }
 
     static int ProfileMark(lua_State* lua) {
@@ -1477,6 +1507,8 @@ struct TickRuntime::Impl {
             lua_setfield(lua, -2, "player");
             lua_pushcfunction(lua, RecordHeatSample);
             lua_setfield(lua, -2, "heat_sample");
+            lua_pushcfunction(lua, AttackTerrain);
+            lua_setfield(lua, -2, "attack_terrain");
         }
         lua_pushcfunction(lua, Log);
         lua_setfield(lua, -2, "log");
@@ -2077,6 +2109,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.time = std::chrono::duration<double>(callAt.time_since_epoch()).count();
             session.generation = runtime.observed.sceneGeneration;
             ++session.index;
+            session.trajectoryReads = 0;
             auto* lua = session.lua;
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.context);
             const int backing = lua_absindex(lua, -1);

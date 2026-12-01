@@ -83,6 +83,12 @@ public:
 
     const State& Observe() const override { return state; }
 
+    Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const override {
+        ++queries["attack_terrain"];
+        if (skill != 2001004 || object != 7) return Fact::Unknown;
+        return facingLeft ? Fact::False : Fact::True;
+    }
+
     Observation ObserveDomain(const std::string& domain) const override {
         ++queries[domain];
         if (onDomain) onDomain(domain);
@@ -1366,6 +1372,9 @@ void MobHpFacts() {
     auto& monster = native.state.monsters.front();
     monster.hpPercent = observed.percent;
     monster.hpSequence = observed.sequence;
+    monster.attackRectKnown = true;
+    monster.attackRect = {-12, -25, 18, 4};
+    native.state.character.magicOriginIsCaster = Fact::True;
     Monster peer;
     peer.objectId = 8;
     peer.templateId = monster.templateId;
@@ -1378,10 +1387,21 @@ void MobHpFacts() {
   assert(target.hp_source == 'server_mob_hp')
   assert(peer.object_id == 8 and peer.template_id == target.template_id)
   assert(peer.hp_percent == nil and peer.hp_sequence == nil and peer.hp_source == nil)
+  assert(peer.attack_rect == nil and target.attack_rect.top == -25 and target.attack_rect.right == 18)
+  assert(c.game.character.magic_origin_is_caster == true)
+  assert(not pcall(c.game.attack_terrain, 2001004, '7', 'right'))
+  assert(not pcall(c.game.attack_terrain, 2001004, 7, 'up'))
+  assert(c.game.attack_terrain(2001004, 7, 'left') == false)
+  assert(c.game.attack_terrain(2001004, 7, 'right') == true)
+  assert(c.game.attack_terrain(2001004, 8, 'right') == nil)
+  for i=1,9 do assert(c.game.attack_terrain(2001004, 7, 'right') == true) end
+  assert(c.game.attack_terrain(2001004, 7, 'right') == nil)
   return 'done'
 end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "mob-hp", "completed", "script_returned");
+    Check(native.queries["attack_terrain"] == 12 && native.intentCalls == 0 && native.heldCalls == 0,
+          "only bounded read-only queries reach the adapter");
 }
 
 void Draft() {

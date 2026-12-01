@@ -4,8 +4,11 @@ local ch = {x = 100, y = 200, magic_origin_is_caster = true, mp = 60, job = 200,
 local weapon = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1372005}}}
 local claw = range.resolve({attack_mode = "skill", attack_skill_id = 2001005, skill_mp_cost = 20}, ch, weapon)
 local function check(shot, left, top, right, bottom, side, clearance)
-    return range.evaluate(shot, ch, {attack_rect = {left = left, top = top, right = right, bottom = bottom}},
-        side or "right", clearance ~= nil and {terrain_clear = clearance} or nil)
+    return range.evaluate(shot, ch, {object_id = 7, attack_rect = {left = left, top = top, right = right, bottom = bottom}},
+        side or "right", clearance ~= nil and function(skill, object, direction)
+            assert(skill == 2001004 and object == 7 and direction == (side or "right"))
+            return clearance
+        end or nil)
 end
 
 -- At the near band X 150..170, Y 160..184. Edge-only contact doesn't intersect.
@@ -33,6 +36,9 @@ local bolt = range.resolve({attack_mode = "skill", attack_skill_id = 2001004}, c
 assert(check(bolt, 153, 164, 161, 196, "right", true) == "inside")
 assert(check(bolt, 153, 164, 161, 196, "right", false) == "blocked")
 assert(select(2, check(bolt, 153, 164, 161, 196)) == "terrain_clearance_unknown")
+local bolt_stance = assert(range.approach(bolt, ch, distant, {segments = {0, 600, 200, 200}}))
+assert(bolt_stance.x == stance.x and select(2, range.aim(bolt, bolt_stance, distant)) == "terrain_clearance_unknown",
+    "a proposed position provides geometry but never a terrain clearance result")
 local genesis = require("lib.skill_range").resolve({action = "skill", skill_id = 2321008, level = 30})
 assert(check(genesis, 85, -140, 105, -130, "left") == "inside")
 assert(select(2, check(genesis, 85, 450, 105, 470, "right")) == "out_of_range_y")

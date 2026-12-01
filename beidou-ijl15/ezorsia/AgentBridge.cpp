@@ -20,6 +20,7 @@
 #include "NativeObservation.h"
 #include "NativeMotion.h"
 #include "NativeMobHp.h"
+#include "NativeHuntTrajectory.h"
 #include "NativeCombatRewards.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
@@ -211,6 +212,8 @@ MapleControl::Value TickCharacterView(const MapleControl::Value& character) {
 class BeiDouTickAdapter final : public MapleControl::TickAdapter {
 public:
     const MapleControl::State& Observe() const override { return previousState; }
+
+    MapleControl::Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const override;
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
@@ -971,6 +974,15 @@ auto originalMobHpUpdate = reinterpret_cast<MobHpUpdate>(0x0066D639);
 thread_local BeiDouBridge::NativeMobHp mobHp;
 thread_local std::uint64_t mobListSample = 0;
 
+// Valid only within the same game-thread capture and script step.
+struct MobTrajectoryIdentity {
+    std::uint32_t id, address, position;
+};
+
+thread_local std::vector<MobTrajectoryIdentity> trajectoryMobs;
+thread_local std::uint32_t trajectoryPool = 0;
+thread_local bool trajectoryGameThread = false;
+
 // Read the same V17 facts as CMob::GetBodyRect(RECT*, TRUE) at 0x00664559,
 // without calling into the client for each mob in every scene capture.
 bool CaptureMobAttackRect(std::uint32_t object, std::uint32_t entry, MapleControl::Monster& monster) {
@@ -1003,7 +1015,7 @@ void __fastcall MobHpUpdateHook(void* object, void*, void* packet) {
         mobHp.Record(scene, address, objectId, percent);
 }
 
-bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
+bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters, bool retainTrajectoryTargets) {
     std::uint32_t pool = 0;
     std::uint32_t vtable = 0;
     std::array<std::uint32_t, 3> membership{};
@@ -1030,8 +1042,11 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
         monster.SetPosition(coordinates[0], coordinates[1]);
         monster.velocity = NativeMotion::CaptureVelocity(NativeMotion::EntityKind::Mob, object);
         monster.active = activeValue != 0;
-        if (monster.active && attackRectAvailable)
+        if (monster.active && attackRectAvailable) {
             monster.attackRectKnown = CaptureMobAttackRect(object, entry, monster);
+            if (retainTrajectoryTargets && monster.attackRectKnown)
+                trajectoryMobs.push_back({monster.objectId, object, position});
+        }
         if (entry != 0) {
             if (!SecureInteger(entry + 0x0C, monster.templateId)) return false;
             monster.templateKnown = true;
@@ -1059,8 +1074,32 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters) {
     std::array<std::uint32_t, 3> after{};
     const bool complete = position == 0 && monsters.size() == membership[0] && ReadAt(0x00BEBFA4, currentPool)
                           && currentPool == pool && ReadAt(pool + 0x24, after) && after == membership;
-    if (complete) mobHp.Prune(sample);
+    if (complete) {
+        if (retainTrajectoryTargets) trajectoryPool = pool;
+        mobHp.Prune(sample);
+    }
     return complete;
+}
+
+MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const {
+    using MapleControl::Fact;
+    using namespace BeiDouBridge::NativeHuntTrajectory;
+    if (skill != 2001004 || !trajectoryGameThread || !trajectoryPool || !previousState.ready) return Fact::Unknown;
+    const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
+                                     [object](const auto& row) { return row.id == object; });
+    std::uint32_t pool = 0, field = 0, id = 0, active = 0;
+    if (target == trajectoryMobs.end() || !ReadAt(0x00BEDED4, field) || field != currentNative.field
+        || !ReadAt(kMobPoolGlobal, pool) || pool != trajectoryPool || !SecureInteger(target->address + 0x17C, id)
+        || id != object || !SecureInteger(target->address + 0x124, active) || !active)
+        return Fact::Unknown;
+    static const bool matched = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
+    const auto result = EvaluateMagicBullet(
+        {matched, trajectoryGameThread}, currentNative.user, target->address, target->position,
+        facingLeft ? Direction::Left : Direction::Right,
+        [](auto address, auto& output) { return ReadAt(address, output); }, ReadCurrentMobRect, InvokeOriginal);
+    if (result.status == Status::Clear) return Fact::True;
+    if (result.status == Status::Blocked) return Fact::False;
+    return Fact::Unknown;
 }
 
 bool CaptureDrops(std::vector<MapleControl::Drop>& drops) {
@@ -1167,7 +1206,7 @@ bool BindingKey(BeiDouBridge::NativeBindingType type, std::uint32_t id, unsigned
     return false;
 }
 
-MapleControl::State CaptureState(NativeContext& native) {
+MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTargets = false) {
     MapleControl::State state;
     ReadAt(0x00BEDED4, native.field);
     std::uint32_t stageType = 0;
@@ -1279,7 +1318,7 @@ MapleControl::State CaptureState(NativeContext& native) {
                            : BeiDouBridge::NativeMobHp::Scene{});
     if (state.ready) {
         using MapleControl::Fact;
-        state.monstersKnown = CaptureMonsters(state.monsters);
+        state.monstersKnown = CaptureMonsters(state.monsters, retainTrajectoryTargets);
         state.monstersComplete = state.monstersKnown ? Fact::True : Fact::False;
         if (!state.monstersKnown) state.monsters.clear();
         state.dropsKnown = CaptureDrops(state.drops);
@@ -3138,7 +3177,9 @@ void TickResidentMapHeat(ULONGLONG now) {
 void Tick() {
     const ULONGLONG now = GetTickCount64();
     NativeContext native;
-    MapleControl::State state = CaptureState(native);
+    trajectoryMobs.clear();
+    trajectoryPool = 0;
+    MapleControl::State state = CaptureState(native, true);
     const bool changed = haveScene
                          && (native.field != currentNative.field || native.stats != currentNative.stats
                              || native.user != currentNative.user || state.mapKnown != previousState.mapKnown
@@ -3187,7 +3228,9 @@ void Tick() {
 
     ReadCommand();
     TickResidentMapHeat(now);
+    trajectoryGameThread = true;
     tickRuntime.Tick(changed);
+    trajectoryGameThread = false;
     if (scriptCommand) {
         const auto script = tickRuntime.CurrentStatus(commandScriptId);
         if (script.Type() != MapleControl::Value::Kind::Null && Member(script, "status").Text() != "running") {
