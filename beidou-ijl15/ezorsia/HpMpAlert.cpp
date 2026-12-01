@@ -4,6 +4,7 @@
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
 #include "NativeCombatRewards.h"
+#include "NativeRemoteAttacks.h"
 
 namespace {
 constexpr DWORD kSaveGlobalAddr = 0x0049C8E7;
@@ -130,6 +131,7 @@ static void __fastcall SaveGlobal_Hook(void* pThis, void* edx) {
 
 using ProcessPacket_t = void(__fastcall*)(void* pThis, void* edx, CInPacket* packet);
 static ProcessPacket_t s_ProcessPacket = reinterpret_cast<ProcessPacket_t>(kProcessPacketAddr);
+static bool s_ReceiveHookInstalled = false;
 
 static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* packet) {
     HandleHpMpAlertPacket(packet);
@@ -139,10 +141,13 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
     BeiDouBridge::NativeChatBroadcast::OnPacket(packet);
     BeiDouBridge::NativeBuffs::OnPacket(packet);
     __try {
-        if (packet && !packet->Loopback && packet->Data && packet->Size >= 40) {
-            const auto* data = static_cast<const unsigned char*>(packet->Data);
-            if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data + 4, packet->Size - 4))
-                BeiDouBridge::NativeCombatRewards::Record(exp);
+        if (packet && !packet->Loopback && packet->Data && packet->Size >= 6) {
+            const auto* data = static_cast<const unsigned char*>(packet->Data) + 4;
+            const auto size = packet->Size - 4;
+            if (size >= 36)
+                if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
+                    BeiDouBridge::NativeCombatRewards::Record(exp);
+            BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -155,5 +160,10 @@ void HookSaveGlobal(bool enable) {
 }
 
 void HookHpMpAlertRecv(bool enable) {
-    Memory::SetHook(enable, reinterpret_cast<void**>(&s_ProcessPacket), ProcessPacket_Hook);
+    if (Memory::SetHook(enable, reinterpret_cast<void**>(&s_ProcessPacket), ProcessPacket_Hook))
+        s_ReceiveHookInstalled = enable;
+}
+
+bool BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled() {
+    return s_ReceiveHookInstalled;
 }
