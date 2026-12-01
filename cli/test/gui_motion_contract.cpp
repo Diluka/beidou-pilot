@@ -328,13 +328,13 @@ void SupportFootholdId() {
     Put(Support, StaticFootholdVtable);
     Put(Support + 0x48, std::int32_t{83});
     auto pose = NativeMotion::CapturePhysics(User, 12);
-    Check(pose.known && pose.updateId == 12 && pose.onGround == MapleControl::Fact::True
-        && pose.supportFootholdIdKnown && pose.supportFootholdId == 83,
-        "grounded same-update final foothold type publishes its positive native ID");
+    Check(pose.known && pose.updateId == 12 && pose.onGround == MapleControl::Fact::True && pose.supportFootholdIdKnown
+              && pose.supportFootholdId == 83,
+          "grounded same-update final foothold type publishes its positive native ID");
     Check(pose.Document().Dump().find("\"support_foothold_id\":83") != std::string::npos,
-        "only the integer foothold ID is projected");
+          "only the integer foothold ID is projected");
     Check(pose.Document().Dump().find(std::to_string(Support)) == std::string::npos,
-        "the native support pointer is never projected");
+          "the native support pointer is never projected");
 
     Fixture();
     Put(Vector + 0x110, std::uint32_t{0});
@@ -342,24 +342,24 @@ void SupportFootholdId() {
     Put(Support + 0x48, std::int32_t{83});
     pose = NativeMotion::CapturePhysics(User, 13);
     Check(pose.onGround == MapleControl::Fact::False && !pose.supportFootholdIdKnown,
-        "airborne support pointer does not publish a foothold ID");
+          "airborne support pointer does not publish a foothold ID");
     Check(std::find(reads.begin(), reads.end(), Support) == reads.end(),
-        "airborne sample does not dereference stale support state");
+          "airborne sample does not dereference stale support state");
 
     Fixture();
     Put(Support, std::uint32_t{0x00B40370});
     Put(Support + 0x48, std::int32_t{83});
     pose = NativeMotion::CapturePhysics(User, 14);
     Check(pose.onGround == MapleControl::Fact::True && !pose.supportFootholdIdKnown,
-        "unexpected support vtable leaves the foothold ID unknown");
+          "unexpected support vtable leaves the foothold ID unknown");
     Check(std::find(reads.begin(), reads.end(), Support + 0x48) == reads.end(),
-        "wrong final type prevents reading the foothold ID field");
+          "wrong final type prevents reading the foothold ID field");
 
     Fixture();
     Put(Support, StaticFootholdVtable);
     pose = NativeMotion::CapturePhysics(User, 15);
     Check(pose.onGround == MapleControl::Fact::True && !pose.supportFootholdIdKnown,
-        "failed guarded ID read remains unknown");
+          "failed guarded ID read remains unknown");
 
     Fixture();
     Put(Support, StaticFootholdVtable);
@@ -424,10 +424,10 @@ void PhysicsPoseCache() {
     Put(Support + 0x48, std::int32_t{83});
     NativeMotion::RecordLocalPhysics(User, 5);
     const auto& first = NativeMotion::CachedLocalPhysics();
-    Check(first.user == User && first.pose.known && first.pose.updateId == 5
-        && first.pose.supportFootholdIdKnown && first.pose.supportFootholdId == 83,
-        "recorded sample keeps same-update native support ID");
-    const auto footholdId=first.pose.supportFootholdId;
+    Check(first.user == User && first.pose.known && first.pose.updateId == 5 && first.pose.supportFootholdIdKnown
+              && first.pose.supportFootholdId == 83,
+          "recorded sample keeps same-update native support ID");
+    const auto footholdId = first.pose.supportFootholdId;
     const auto x = first.pose.x;
     const auto y = first.pose.y;
     const auto velocityX = first.pose.velocityX;
@@ -437,16 +437,15 @@ void PhysicsPoseCache() {
     Put(Vector + 0x38, Left128);
     Put(Vector + 0x50, Left128);
     const auto& reused = NativeMotion::CachedLocalPhysics();
-    Check(reused.pose.x == x && reused.pose.y == y && reused.pose.velocityX == velocityX
-        && reused.pose.updateId == 5 && reused.pose.supportFootholdId == footholdId,
-        "repeated host frames reuse the same whole sample and update id");
+    Check(reused.pose.x == x && reused.pose.y == y && reused.pose.velocityX == velocityX && reused.pose.updateId == 5
+              && reused.pose.supportFootholdId == footholdId,
+          "repeated host frames reuse the same whole sample and update id");
 
     // A real native update records a new sample with the advanced identity.
     NativeMotion::RecordLocalPhysics(User, 6);
     const auto& updated = NativeMotion::CachedLocalPhysics();
-    Check(updated.pose.updateId == 6 && updated.pose.supportFootholdIdKnown
-        && updated.pose.supportFootholdId == 108,
-        "a real character update refreshes the support ID with the whole pose");
+    Check(updated.pose.updateId == 6 && updated.pose.supportFootholdIdKnown && updated.pose.supportFootholdId == 108,
+          "a real character update refreshes the support ID with the whole pose");
     Near(updated.pose.x, 128.25, "a new native update replaces the whole pose");
 
     memory.erase(Vector + 0x38);
