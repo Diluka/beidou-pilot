@@ -328,7 +328,7 @@ flows:
       - {id: recheck, kind: decision, name: 当前旧内容和支配者是否仍匹配, summary: 每卖一件前重新读取正槽内容签名和目标负槽支配者；事实变化、保护状态或规则版本不符即保留。}
       - {id: sell, kind: action, name: 游戏线程重验并出售一件, summary: 原生请求绑定旧装备 fingerprint、当前支配者槽位和 fingerprint；不符明确拒绝且不发包。, concept: world-interaction.commerce}
       - {id: sale-result, kind: decision, name: 出售结果是否已确认, summary: 同时核对目标槽清空、背包数量与金币；确认后 proof 进入 done，未知进入 unknown。}
-      - {id: offers, kind: action, name: 自动规划至已核验装备商店并读取报价, summary: 只访问安全目的地配置且已真机登记的商店；往返路径由原生世界地图生成，精确 NPC object/template 由原生生命周期打开，目录用于筛选，商品与价格以现场为准。, concept: world-interaction.shop-lifecycle}
+      - {id: offers, kind: action, name: 查找授权装备并读取现场报价, summary: 从共用索引反查明确授权的装备和普通入口，比较到店和回程的原版路线；打开后仍核对精确 NPC、商品与现价。, concept: world-interaction.shop-lifecycle}
       - {id: upgrade, kind: decision, name: 是否有当前可穿的唯一严格升级, summary: Catalog 静态资料完整、同槽同武器类别、换下旧装备后仍满足要求、原生 FILETIME 期限不提前、全部比较属性不降且至少一项更优；歧义时不买。}
       - {id: budget, kind: decision, name: 预算和装备栏是否允许购买, summary: 补给优先；实际报价不超装备预算，扣款后保留配置金币，装备栏至少一个空槽。}
       - {id: buy, kind: action, name: 持久化 fence 并购买一件, summary: fence 先落盘再提交一次原生交易；本轮只提交一个候选。, concept: world-interaction.commerce}
@@ -364,7 +364,7 @@ flows:
     startsAt: observe
     steps:
       - {id: observe, kind: action, name: 读取角色与库存, summary: 读取 HP/MP 上限、武器槽与库存。弹药需求不按职业判断。, concept: character-care.supply}
-      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 选择门户段数最少且覆盖可交易核心项目的安全商店。补充式弹药不可交易时仍计划补药。}
+      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 查版本化共用店铺索引，筛出覆盖本轮核心缺口的普通商店，再从角色当前位置比较原版路线；近处资料不明时停手并说明。补充式弹药不可交易时仍计划补药。}
       - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容普通弹药、可达商店或核心商品报价时停止。}
       - {id: target, kind: action, name: 计算核心与储备目标, summary: HP、MP 和弹药各以四组为核心目标；同店可买通用回城卷时另以10个为储备目标，已有库存分别扣除。}
       - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取核心商品、实时报价、金币、数量上限和消费栏容量；回城卷现场不存在时只跳过储备。}

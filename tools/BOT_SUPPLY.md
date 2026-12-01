@@ -1,5 +1,25 @@
 # 补给工具与闭环
 
+## 共用店铺索引
+
+补药、自动装备购买和策略清包共用当前分区的一份生成索引。隔离开发服默认读取主检出的 `private/workbenches/config/chat/shop-index-dev.json`（客户端容器以只读方式访问），不同分区不互相兜底。货单与游戏资源的发布许可未确认，原始导出和生成索引不提交 Git、不打进镜像。索引按商店 ID、商品 ID、地图和已知收购类别查询，保留来源商店的每项商品、所有位置、脚本或动态入口、无法匹配项和覆盖统计。地图资料只提供 NPC 位置和静态怪物事实，不提供货单。自动选择只访问有唯一普通入口、并能确认未配置静态怪物的位置；索引匹配不能替代实际开店、验价、查库存和成交核对。
+
+维护者按当前服务版本更新资料。下例使用本仓库支持的隔离开发服导出器；不会查询常驻服：
+
+```bash
+python3 tools/export_dev_shop_catalog.py --output tmp/shop-index/shops.json
+python3 tools/export_shop_placements.py --client-root /path/to/original-client \
+  --shops tmp/shop-index/shops.json --output tmp/shop-index/placements.json
+python3 tools/shop_index.py build --shops tmp/shop-index/shops.json \
+  --placements tmp/shop-index/placements.json \
+  --output private/workbenches/config/chat/shop-index-dev.json
+python3 tools/shop_index.py report private/workbenches/config/chat/shop-index-dev.json
+python3 tools/shop_index.py query private/workbenches/config/chat/shop-index-dev.json --item 2000001
+python3 tools/shop_index.py query private/workbenches/config/chat/shop-index-dev.json --shop 1051002
+```
+
+宿主或容器可通过 `BEIDOU_SHOP_INDEX` 指向另一份已生成索引；设置 `BEIDOU_SHOP_SERVER_VERSION` 可要求它匹配指定服务资料版本。不要用其他版本的货单填补缺口。索引、附近入口或必要货单无法确认时，先报告缺失，不以未知为缺货而改走远店。普通门户的去程和适用的回程段数是可比较的路线证据；同等路线有唯一出入口及原版站位证据时比较几何下界。下界不代表平台实际可走距离或耗时。
+
 ## 当前工具
 
 `python3 tools/bot_supply.py status dev/NAME` 读取当前最大 HP/MP、消费栏、武器槽和已核验补给商店目录。HP/MP 候选必须单次名义恢复量达到对应上限的 50%；工具先按原生世界地图门户段数选择最近的完整商店，再在该店内按“满足条件后的恢复量最小”选择，因此不会为全局更小的药绕行更远商店。固定恢复读取 `spec.hp/mp`，百分比恢复读取 `spec.hpR/mpR`。每类核心目标为所选物品最大堆叠的四组；显式 `info.slotMax` 优先，北斗当前普通消耗品省略该字段时按服务端默认 100 计算。从武器槽确定弹药需求，不读职业号做门禁。弓和弩分别匹配弓矢、弩矢，并优先攻击加成更高的兼容箭矢；空武器槽和不使用弹药的装备只补药。拳套和枪的飞镖、子弹是补充式弹药，当前不能自动补充；仍计划并核对药水补给，在 `unfulfilled_ammo` 标出未完成项，不报告整轮完成或自动恢复狩猎。商店须可达并同店覆盖本轮所有可交易的核心项目；不会为了回城卷另选更远商店。所选商店若静态目录及现场 `shop read` 都提供通用回城卷轴 `2030000`，工具另把它作为目标 10 个的机会性储备；所有成交仍以现场商品与 `unit_price` 为准。
@@ -12,7 +32,7 @@
 
 ### 策略清包
 
-任意普通 NPC 商店都可出售店内接受的物品，不要求去武器店。补货启用清包时，在覆盖核心补给且可达的获准商店中优先选杂货店（如射手村卢娜 `1011100`），同类按门户段数选最近；到店在同一窗口先清包、再补货、关店。自动闭环确认达到安全低水位后才恢复回图。
+店铺是否收购物品取决于来源明确的收购规则和现场报价，不要求该店也出售待售品。启用清包的补货在路线相近时优先选择能收购杂物的兼容店铺；到店在同一窗口只出售已知收购类别中符合保护规则的槽位。自动闭环确认达到安全低水位后才恢复回图。
 
 策略清包属于不可逆交易，但不再要求逐物品授权：不手工指定物品时，工具按源码保护规则自动挑选普通 ETC 和 `200` 至 `202` 类别中确认没有恢复或移动效果的普通消耗品，出售上限默认 100 件、100000 金币。`--sell-etc`/`--equipment-slot` 是可选的收窄筛选，不是执行前置。保护名单、任务类别、静态资料标记的特殊物品、日常 HP/MP 药、移动卷轴和弹药始终不出售；`--dry-run` 可先预览。
 
@@ -23,7 +43,7 @@ python3 tools/bot_supply.py junk dev/NAME --dry-run
 python3 tools/bot_supply.py junk dev/NAME
 ```
 
-`junk` 要求商店已打开；它不自动旅行、开店、关店或回图。成交结果不明时停止，不关店或继续购买，保留角色 `bot/cleanup-pending.json` 中的目标和已确认回执。核对现场后由操作者归档该记录，工具不自动重放。成功批次最近一次回执在 `bot/cleanup-last-receipt.json`；自动周期也记录在该会话的补给回执中。
+默认 `junk` 使用已经打开的商店。`junk dev/NAME --find-shop` 用同一保护策略按本轮待售库存类别选店，确认没有动作和窗口冲突后才旅行、开店；不恢复狩猎。加 `--dry-run` 可只预览候选和路线。成交结果不明时停止，不关店或继续购买，保留角色 `bot/cleanup-pending.json` 中的目标和已确认回执。核对现场后由操作者归档该记录，工具不自动重放。成功批次最近一次回执在 `bot/cleanup-last-receipt.json`；自动周期也记录在该会话的补给回执中。
 
 不带策略选项时，`junk` 仍支持人工确认 `--sell-etc 物品ID` 和 `--equipment-slot 槽位`。这个模式的预览不评估装备是否淘汰；保护名单不是完整任务或收藏目录。人工和策略模式不能混用。例如：
 
@@ -34,9 +54,9 @@ python3 tools/bot_supply.py junk dev/NAME --sell-etc 4000999 --equipment-slot 3 
 
 ## 自动路线补给与装备交易编排
 
-自动补给只需要角色的既有计划与低水位：`bot/plan.conf` 的 `hunt_map`/`safe_map`、`bot/supply.conf` 低水位、`bot/config.conf` 基础项。安全目的地固定由 `safe_map` 推导；补给商店从源码受支持商店目录（`POTION_SHOPS`/`GENERAL_STORE_MAPS`）按可达性与完整供应筛选；撤退、出城、回图路线由原生世界地图自动生成。`bot/supply_host.json` 不再必需，也不再读取 `safe_towns` 白名单（旧文件里写了也忽略）。每次维护由客户端原生 `world-map route` 根据当前地图、补给店、装备店和 `hunt_map` 自动生成普通门户路线。补给店无路线时在移动或交易前停手；允许恢复狩猎的补给还须先确认回 `hunt_map` 有路线。已判定不能恢复（如补充式弹药不支持）时，只执行可确认的补药并留在安全商店。不可达的可选装备店会从候选中跳过。船、出租车等脚本交通仍不在自动路线图中。
+自动补给只需要角色的既有计划与低水位：`bot/plan.conf` 的 `hunt_map`/`safe_map`、`bot/supply.conf` 低水位、`bot/config.conf` 基础项。安全目的地固定由 `safe_map` 推导；补给商店从共用索引按可达性与供应需求筛选；撤退、出城、回图路线由原生世界地图自动生成。`bot/supply_host.json` 不再必需，也不再读取 `safe_towns` 白名单（旧文件里写了也忽略）。每次维护由客户端原生 `world-map route` 根据当前地图、补给店、装备店和 `hunt_map` 自动生成普通门户路线。补给店无路线时在移动或交易前停手；允许恢复狩猎的补给还须先确认回 `hunt_map` 有路线。已判定不能恢复（如补充式弹药不支持）时，只执行可确认的补药并留在安全商店。不可达的可选装备店会从候选中跳过。船、出租车等脚本交通仍不在自动路线图中。
 
-`bot/supply_host.json` 现在只表达使用者必须决定的可选差异：预算、清包上限和是否购买装备。缺失时使用默认 500 万金币/2 万件、按保护规则清包、不买装备。启用装备购买时，商店配置必须是源码内真机注册的子集；首个注册是射手村武器店 `100000101` 的卡尔 `1011000`，现场核验商品为 `1302007` 和 `1322007`。运行时商店身份、商品和报价仍重新读取，静态目录只提供保守属性事实。
+`bot/supply_host.json` 现在只表达使用者必须决定的可选差异：预算、清包上限和是否购买装备。缺失时使用默认 500 万金币/2 万件、按保护规则清包、不买装备。启用装备购买时，仍需显式在 `equipment_shops` 授权地图、NPC 和具体商品。每项授权只在共用索引确认该店是唯一普通入口且销售相关装备时成立；例如可反查 `1322007` 再授权射手村武器店 `100000101` 的卡尔 `1011000`。索引不会自动授予购买权限，运行时仍核对实际 NPC、商品和报价。
 
 无人值守补货直接运行 `python3 tools/bot_supply.py supervise dev/NAME`（默认执行；`--dry-run` 只预检）。也可用 `cycle dev/NAME --session SESSION_ID --watch-seconds 3600` 调试指定会话（同样默认执行，`--dry-run` 预览）。编排先后匹配同一会话的 `supply/low` 与 `supply/retreat` 到达事件，等待脚本完成、`control_released=true` 且无其他活动脚本，再核对安全地图、当前位置、补给方案和往返路线。缺少安全目的地或路线、身份不符、失败或超时均停止，不自动重放。
 

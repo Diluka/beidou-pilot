@@ -957,7 +957,7 @@ export TARGET_CONTAINER_ID="$server_id" RUN_ID="$run_id" MAPLE_INSTANCE="$instan
 export MAPLE_LOGIN_MODE=character
 if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
-export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir"
+export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')

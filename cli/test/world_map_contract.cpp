@@ -44,6 +44,9 @@ void ModelContract() {
     Check(route.status == "ok" && route.legs.size() == 2, "directed route");
     Check(route.legs[0].from == 100 && route.legs[0].to == 200 && route.legs[0].portal == "in00", "first leg");
     Check(route.legs[0].portalAt.size() == 1 && route.legs[0].portalAt[0].first == -5, "first leg portal point");
+    Check(route.legs[0].receiverAt.size() == 1 && route.legs[0].receiverAt[0].first == 9
+              && route.legs[0].receiverAt[0].second == 11,
+          "first leg unique receiver point");
     Check(FindWorldRoute(model, 100, 400).status == "no_route", "unknown reachability is no_route");
     Check(FindWorldRoute(model, 100, 400).error == "no_route", "no_route error");
     Check(FindWorldRoute(model, 9, 100).status == "map_unknown", "unknown start");
@@ -53,6 +56,29 @@ void ModelContract() {
     Check(FindWorldRoute(model, 100, 100).status == "ok" && FindWorldRoute(model, 100, 100).legs.empty(),
           "same map has an empty ok route");
     Check(FindWorldRoute(model, 100, 300, 1).status == "route_too_long", "leg limit");
+
+    WorldMapModel receivers;
+    receivers.scenes[500] = {{"unique-source", "unique-target", "", 1, 2, 2, 600}};
+    receivers.scenes[600] = {{"unique-target", "", "", 3, 4, 0, 0}};
+    receivers.scenes[700] = {{"unknown-source", "missing-target", "", 5, 6, 2, 800}};
+    receivers.scenes[800] = {{"other-target", "", "", 7, 8, 0, 0}};
+    receivers.scenes[900] = {{"duplicate-source", "duplicate-target", "", 9, 10, 2, 1000}};
+    receivers.scenes[1000] = {{"duplicate-target", "", "", 11, 12, 0, 0}, {"duplicate-target", "", "", 13, 14, 0, 0}};
+    BuildWorldMapEdges(receivers);
+    const auto uniqueReceiver = FindWorldRoute(receivers, 500, 600);
+    Check(uniqueReceiver.status == "ok" && uniqueReceiver.legs.size() == 1
+              && uniqueReceiver.legs[0].receiverAt.size() == 1 && uniqueReceiver.legs[0].receiverAt[0].first == 3
+              && uniqueReceiver.legs[0].receiverAt[0].second == 4,
+          "unique receiver is exposed");
+    const auto unknownReceiver = FindWorldRoute(receivers, 700, 800);
+    Check(unknownReceiver.status == "ok" && unknownReceiver.legs.size() == 1
+              && unknownReceiver.legs[0].receiverAt.empty(),
+          "unknown receiver remains empty without changing the route");
+    Check(receivers.edges.at(900)[0].receivers.size() == 2, "duplicate receiver facts are preserved");
+    const auto duplicateReceiver = FindWorldRoute(receivers, 900, 1000);
+    Check(duplicateReceiver.status == "ok" && duplicateReceiver.legs.size() == 1
+              && duplicateReceiver.legs[0].receiverAt.empty(),
+          "duplicate receiver remains empty without guessing");
 
     const auto text = SerializeWorldMap(model);
     WorldMapModel parsed;

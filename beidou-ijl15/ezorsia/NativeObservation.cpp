@@ -178,8 +178,18 @@ MapleControl::Observation WorldRoute(const std::string& dataRoot, std::int64_t s
             pair.Add(point.second);
             portalAt.Add(std::move(pair));
         }
-        legs.Add(Value::Object(
-            {{"from", leg.from}, {"portal", leg.portal}, {"to", leg.to}, {"portal_at", std::move(portalAt)}}));
+        Value receiverAt = Value::Array();
+        for (const auto& point : leg.receiverAt) {
+            Value pair = Value::Array();
+            pair.Add(point.first);
+            pair.Add(point.second);
+            receiverAt.Add(std::move(pair));
+        }
+        legs.Add(Value::Object({{"from", leg.from},
+                                {"portal", leg.portal},
+                                {"to", leg.to},
+                                {"portal_at", std::move(portalAt)},
+                                {"receiver_at", std::move(receiverAt)}}));
     }
     return {"ok",
             Value::Object({{"source", "native_world_map"},
