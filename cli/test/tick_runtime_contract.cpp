@@ -343,7 +343,7 @@ public:
         return true;
     }
 
-    bool ActionIntentSettled(ActionSlot) const override { return true; }
+    bool ActionIntentSettled(ActionSlot slot) const override { return slot != ActionSlot::Item || itemSettled; }
 
     ActionResult Result(ActionSlot slot) const override { return feedback[static_cast<std::size_t>(slot)]; }
 
@@ -351,7 +351,7 @@ public:
 
     std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> intents{};
     std::array<ActionResult, static_cast<std::size_t>(ActionSlot::Count)> feedback{};
-    bool rejectItem = false;
+    bool rejectItem = false, itemSettled = true;
 };
 
 std::string Source(const std::string& body, TickGear gear = TickGear::Native) {
@@ -1150,6 +1150,33 @@ void IndependentSlots() {
     shared.Cancel("writer", "cleanup");
     Check(contested.intents[2].kind == ActionKind::Stop, "owner cancellation did not clear item");
 
+    // A protected draft must block another session in the very same frame.
+    SlotBoundary protectedNative;
+    TickRuntime protectedRuntime(protectedNative);
+    Start(protectedRuntime, "protected-owner", Source(R"lua(function main(c)
+      if c.tick.index==1 then assert(c.game.player.use_item(2000000, 'protected')) end
+    end)lua"));
+    Start(protectedRuntime, "protected-contender", Source(R"lua(function main(c)
+      if c.tick.index==1 then
+        local ok, reason=c.game.player.use_item(2000001)
+        assert(not ok and reason=='input_slot_protected')
+        assert(c.game.player.jump())
+      end
+      if not c.tick.await_slot('item') then return end
+      if c.tick.index>1 then assert(c.game.player.use_item(2000001)) end
+    end)lua"));
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000000 && protectedNative.intents[1].kind == ActionKind::Jump,
+          "protected item must retain ownership without blocking jump");
+    StatusIs(protectedRuntime, "protected-owner", "running", "");
+    StatusIs(protectedRuntime, "protected-contender", "running", "");
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000000, "waiting callback must not replace protected item");
+    protectedRuntime.Cancel("protected-owner", "cleanup");
+    Step(protectedNative, protectedRuntime);
+    Check(protectedNative.intents[2].itemId == 2000001, "waiter must resume after owner release");
+    protectedRuntime.Cancel("protected-contender", "cleanup");
+
     SlotBoundary transaction;
     TickRuntime exclusive(transaction);
     Start(exclusive, "busy", Source(R"lua(function main(c)
@@ -1183,6 +1210,91 @@ void IndependentSlots() {
               && Field(Field(rejected, "item"), "effect").Text() == "unknown",
           "rejected item must not clear attack or attribute stale success to its owner");
     isolated.Cancel("isolated", "cleanup");
+}
+
+void ProtectedItemLifecycle() {
+    const auto item = static_cast<std::size_t>(ActionSlot::Item);
+    for (const std::string ending : {"expiry", "cancel", "reject", "scene", "error"}) {
+        SlotBoundary native;
+        native.itemSettled = false;
+        native.rejectItem = ending == "reject";
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "protector",
+              Source("function main(c)\n"
+                     " if c.tick.index == 1 or (c.tick.index == 2 and '"
+                     + ending
+                     + "' == 'expiry') then "
+                       "assert(c.game.player.use_item(2000000, 'protected')) end\n"
+                       " if c.tick.index == 2 and '"
+                     + ending
+                     + "' == 'error' then error('broken') end\n"
+                       "end"));
+        Start(runtime, "consumer", Source(R"lua(function main(c)
+          if not c.tick.await_slot('item') then return end
+          assert(c.game.player.use_item(2000001))
+        end)lua"));
+        Start(runtime, "other", Source("function main(c) assert(c.game.player.jump()) end"));
+        const auto resumes = [&](const char* id) { return Field(runtime.CurrentStatus(id), "resumes").Number(); };
+        const auto protection = [&] {
+            return Field(Field(Field(runtime.CurrentStatus("consumer"), "player"), "slots"), "item");
+        };
+        Step(native, runtime);
+        Check(resumes("consumer") == 1 && resumes("other") == 1, "consumers reach their first callback");
+        Check(Field(protection(), "protected").Boolean() == (ending != "reject"), "committed protection status");
+        now += std::chrono::milliseconds(600);
+        Step(native, runtime);
+        if (ending == "expiry") now += std::chrono::milliseconds(400);
+        if (ending == "cancel") runtime.Cancel("protector", "explicit_cancel");
+        if (ending == "scene") ++native.state.sceneGeneration;
+        Step(native, runtime, ending == "scene");
+        Check(resumes("consumer") == 1 && resumes("other") >= 2, "only the dependent callback suspends: " + ending);
+        Check(native.intents[item].kind == ActionKind::Stop && Field(protection(), "protection_releasing").Boolean(),
+              "release drains even with no Lua consumer allowed to run: " + ending);
+        Step(native, runtime);
+        Check(resumes("consumer") == 1, "waiter must not wake before confirmed native release: " + ending);
+        native.rejectItem = false;
+        native.itemSettled = true;
+        Step(native, runtime);
+        Check(resumes("consumer") == 2 && native.intents[item].itemId == 2000001,
+              "confirmed release wakes the waiter without replaying the old item: " + ending);
+        Check(!Field(protection(), "protected").Boolean() && !Field(protection(), "protection_releasing").Boolean(),
+              "ordinary successor has no inherited protection");
+    }
+    {
+        SlotBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "owner", Source(R"lua(function main(c)
+          if c.tick.index == 1 then assert(c.game.player.use_item(2000000, 'protected')) end
+        end)lua"));
+        Start(runtime, "overskip",
+              "-- @tick.gear 4\n-- @tick.overrun skip\n-- @tick.budget_ms 8\n"
+              R"lua(function main(c)
+          if c.tick.index == 1 then assert(not c.tick.await_slot('item')); while true do end end
+          c.game.log('continued-after-discarded-wait')
+        end)lua");
+        Step(native, runtime);
+        Check(Field(runtime.CurrentStatus("overskip"), "waiting_slot").Type() == Value::Kind::Null,
+              "overrun cannot commit a wait");
+        Step(native, runtime);
+        Check(Field(runtime.CurrentStatus("overskip"), "resumes").Number() == 2
+                  && native.intents[item].itemId == 2000000,
+              "discarded wait cannot suspend a later callback");
+    }
+    for (const std::string ending : {"error('failed')", "while true do end", "return 'done'"}) {
+        SlotBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "discarded",
+              "-- @tick.overrun skip\n-- @tick.budget_ms 8\nfunction main(c) "
+              "assert(c.game.player.use_item(2000000, 'protected')); "
+                  + ending + " end");
+        Start(runtime, "next",
+              Source("function main(c) assert(c.tick.await_slot('item')); "
+                     "assert(c.game.player.use_item(2000001)) end"));
+        Step(native, runtime);
+        Check(native.intents[item].itemId == 2000001, "discarded protected intent must not block a later consumer");
+        StatusIs(runtime, "next", "running");
+    }
 }
 
 void SceneListCompleteness() {
@@ -3123,6 +3235,8 @@ int main(int argc, char** argv) {
         Draft();
     else if (scenario == "independent-slots")
         IndependentSlots();
+    else if (scenario == "protected-item-lifecycle")
+        ProtectedItemLifecycle();
     else if (scenario == "actions")
         Actions();
     else if (scenario == "revive")
