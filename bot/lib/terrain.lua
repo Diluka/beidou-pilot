@@ -511,6 +511,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
     if rise > max_rise or rise < -(model.drop_max + max_rise) then return nil end
 
     local gap = math.abs(target_edge - source_edge)
+    local beyond_reference
     if rise > 0 and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
         -- Best case: start at the source lip with the highest possible launch
         -- in the existing command window.
@@ -519,8 +520,8 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
         local launch_left, launch_right = math.min(back, source_edge), math.max(back, source_edge)
         local best_y = height_range(source, launch_left, launch_right)
         local _, lowest_target = height_range(target, target.left, target.right)
-        -- Native detachment floors y - 1. Give it the full 2px gain, and
-        -- only reject when even the target's lowest foothold is too high.
+        -- Native detachment floors y - 1. Give it the full 2px gain and
+        -- compare against the target's lowest foothold.
         local best_rise = best_y - 2 - lowest_target
         if best_rise > 0 then
             -- Keep speed carried from any slope along the final runup, not
@@ -541,7 +542,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
             -- Give the jump a whole extra native step and keep the optimistic
             -- horizontal speed throughout. Require contact with the lip, not
             -- the steering destination beyond it.
-            if gap > speed * (1 + max_slope_boost) * (descent_time + NORMAL_STEP_SECONDS) then return nil end
+            beyond_reference = gap > speed * (1 + max_slope_boost) * (descent_time + NORMAL_STEP_SECONDS)
         end
     end
 
@@ -561,7 +562,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
             if not can_clear_above and not can_pass_below then return nil end
         end
     end
-    return launch, destination, rise
+    return launch, destination, rise, beyond_reference
 end
 
 function M.plan(graph, from_index, to_index, options)
@@ -826,13 +827,14 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
 
-    -- Derive horizontal jumps from supported platform strips; reject unreachable gaps, ceilings and walls.
+    -- Keep the ordinary-flight estimate separate from geometry and edge costs.
+    local beyond_reference_edges = {}
     local max_rise = math.min(model.jump_rise, max_jump_height)
     local apex_time = math.sqrt(2 * math.max(0, max_jump_height) / NORMAL_GRAVITY)
     for from, source in ipairs(platforms) do
         for to, target in ipairs(platforms) do
             if from ~= to and not edge_blocked(from, to) then
-                local x, destination, rise = horizontal_launch(source, target, from, to, platforms, walls,
+                local x, destination, rise, beyond_reference = horizontal_launch(source, target, from, to, platforms, walls,
                     model, max_rise, apex_time, speed)
                 if x then
                     local launch = directional_launch(source, target, from, to, x, destination, rise,
@@ -841,6 +843,7 @@ function M.plan(graph, from_index, to_index, options)
                         local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
                             rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
                             provenance="derived_horizontal", directional_launch=launch}
+                        if beyond_reference then beyond_reference_edges[edge] = true end
                         adjacency[from] = adjacency[from] or {}
                         adjacency[from][#adjacency[from] + 1] = edge
                         edges[#edges + 1] = edge
@@ -1178,7 +1181,7 @@ function M.plan(graph, from_index, to_index, options)
             or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
-    local function search(avoid_descending_rope)
+    local function search(avoid_descending_rope, avoid_beyond_reference)
         local position_keys = {}
         local function node_key(index, x)
             if not positioned then return index end
@@ -1221,7 +1224,8 @@ function M.plan(graph, from_index, to_index, options)
                     local raw_kind_key = tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind
                     local key = node_key(edge.to, edge.destination)
                     if not closed[key] and not blocked[kind_key] and not blocked[raw_kind_key]
-                        and not (avoid_descending_rope and descending_rope) then
+                        and not (avoid_descending_rope and descending_rope)
+                        and not (avoid_beyond_reference and beyond_reference_edges[edge]) then
                         local action = motion[edge]
                         local cost = action and action.cost + math.abs(current.x - action.align_x) / effective_speed
                             or edge.cost
@@ -1245,13 +1249,29 @@ function M.plan(graph, from_index, to_index, options)
             table.insert(path, 1, current.edge)
             current = current.parent
         end
-        for _, edge in ipairs(path) do edge.cost = nil end
         return path, selected.index, selected_rope
     end
+    local function search_route(avoid_beyond_reference)
+        if prefer_fall then
+            local path, selected, rope = search(true, avoid_beyond_reference)
+            if path then return path, selected, rope end
+        end
+        return search(false, avoid_beyond_reference)
+    end
     local path, selected, selected_rope
-    if prefer_fall then path, selected, selected_rope = search(true) end
-    if not path then path, selected, selected_rope = search(false) end
+    if next(beyond_reference_edges) then
+        path, selected, selected_rope = search_route(true)
+    end
+    -- The reference does not prove impossibility on all fields. Reuse all
+    -- original edges if needed, and keep any better-ranked target reachable.
+    if not path or (target_platforms and target_platforms[selected] ~= best_rank) then
+        local full_path, full_target, full_rope = search_route(false)
+        if not path or (full_path and target_platforms[full_target] < target_platforms[selected]) then
+            path, selected, selected_rope = full_path, full_target, full_rope
+        end
+    end
     if path then
+        for _, edge in ipairs(path) do edge.cost = nil end
         if target_platforms then return path, nil, selected end
         if options.rope_targets ~= nil then return path, nil, selected_rope and selected_rope.index end
         return path
