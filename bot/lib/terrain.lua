@@ -37,6 +37,7 @@ function M.build(navigation)
     local platform_count = dense_array_length(platforms)
     if platform_count == nil or platform_count == 0 then return invalid("platforms") end
     local platform_indexes = {}
+    local foothold_platform, duplicate_footholds = {}, {}
     for index = 1, platform_count do
         local platform = platforms[index]
         local segments = type(platform) == "table" and platform.segments or nil
@@ -59,6 +60,21 @@ function M.build(navigation)
             if not finite_number(left) or not finite_number(right)
                 or not finite_number(y1) or not finite_number(y2) or left > right then
                 return invalid("platforms")
+            end
+        end
+        local ids = platform.foothold_ids
+        local id_count = dense_array_length(ids)
+        if id_count and id_count <= segment_count / 4 then
+            for id_index = 1, id_count do
+                local id = ids[id_index]
+                -- Keep only exact positive IDs; a repeated ID has no unique owner.
+                if finite_number(id) and id >= 1 and id <= 9007199254740991 and id % 1 == 0 then
+                    if foothold_platform[id] then
+                        foothold_platform[id], duplicate_footholds[id] = nil, true
+                    elseif not duplicate_footholds[id] then
+                        foothold_platform[id] = index
+                    end
+                end
             end
         end
         platform_indexes[index] = true
@@ -151,6 +167,7 @@ function M.build(navigation)
     return {
         navigation = navigation,
         platforms = platforms,
+        foothold_platform = foothold_platform,
         walls = walls,
         ropes = ropes,
         rope_nodes = rope_nodes,

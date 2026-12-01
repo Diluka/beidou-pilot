@@ -77,6 +77,9 @@ class GuiMotionContract(unittest.TestCase):
     def test_repeated_host_frames_reuse_one_physics_sample_and_update_id(self) -> None:
         subprocess.run([str(self.executable), "physics-cache"], check=True, timeout=10)
 
+    def test_support_foothold_id_is_optional_native_physics_fact(self) -> None:
+        subprocess.run([str(self.executable), "physics-support-foothold"], check=True, timeout=10)
+
     def test_each_entity_kind_owns_its_velocity_and_measured_zero(self) -> None:
         subprocess.run([str(self.executable), "entities"], check=True, timeout=10)
 

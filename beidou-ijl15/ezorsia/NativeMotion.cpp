@@ -257,7 +257,25 @@ MapleControl::PhysicsPose CapturePhysics(std::uintptr_t user, std::uint64_t upda
     } catch (const ReadError&) {
     }
     try {
-        pose.onGround = Read<std::uint32_t>(vector + 0x110) != 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
+        const auto support = Read<std::uint32_t>(vector + 0x110);
+        pose.onGround = support != 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
+        if (pose.onGround == MapleControl::Fact::True) {
+            try {
+                // BeiDou.exe SHA256 1198fa57ca5a7c489bae43ec13c69681d9cabe0f96762f3dc0357facf2e7d4df:
+                // ctor 0xA4534A writes the parsed decimal WZ key to this+0x48,
+                // and the grounded consumer follows this pointer for its layout.
+                // Require the exact final type before reading; never publish pointer.
+                constexpr std::uint32_t StaticFootholdVtable = 0x00B40378;
+                if (Read<std::uint32_t>(support) == StaticFootholdVtable) {
+                    const auto id = Read<std::int32_t>(support + 0x48);
+                    if (id > 0) {
+                        pose.supportFootholdIdKnown = true;
+                        pose.supportFootholdId = id;
+                    }
+                }
+            } catch (const ReadError&) {
+            }
+        }
     } catch (const ReadError&) {
     }
     return pose;
