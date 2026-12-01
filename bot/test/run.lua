@@ -9,6 +9,7 @@ local expected = {
         plan = 4,
     },
     move = {
+        await_vertical = 1,
         new = 1,
         set_path = 2,
         step = 3,
@@ -380,13 +381,21 @@ dofile("bot/test/test_skill_allocator.lua")
 dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
+dofile("bot/test/test_follow_handoff.lua")
 dofile("bot/test/test_loot.lua")
 dofile("bot/test/test_combat.lua")
 dofile("bot/test/test_skill_range.lua")
+dofile("bot/test/test_hunt_range.lua")
 dofile("bot/test/test_refuge.lua")
 dofile("bot/test/test_safe_spot.lua")
 dofile("bot/test/test_primary_goal.lua")
 dofile("bot/test/test_primary_coordinator.lua")
+dofile("bot/test/test_behavior_session.lua")
+dofile("bot/test/test_idle_resident.lua")
+dofile("bot/test/test_navigate_resident.lua")
+dofile("bot/test/test_field_resident.lua")
+dofile("bot/test/test_follow_phase.lua")
+dofile("bot/test/test_hunt_phase.lua")
 dofile("bot/test/test_idle.lua")
 dofile("bot/test/test_idle_main.lua")
 dofile("bot/test/test_hunt.lua")

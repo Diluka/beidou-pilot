@@ -421,13 +421,19 @@ status, reason, event = travel.step(retry_state, ctx, world)
 assert(status == "running" and event.kind == "edge/retry" and not event.blocked and commands[#commands] == "stop")
 assert(travel.step(retry_state, ctx, world) == "running" and plan_from == 3 and retry_state.edge_retries == 4)
 
--- The real 32->39 failure is blocked by platform pair; the second plan starts
--- from the actual confirmed platform and preserves the three-edge alternative.
+-- Replay the historical 32->39 deep-downjump failure once. The second plan
+-- starts from the actual confirmed platform and uses the real shallow alternative.
 local actual_graph=assert(original_build(dofile("bot/test/fixtures/map_103010000.lua").navigation))
 local actual_plan=original_plan
+local replay_legacy_deep_downjump=true
 terrain.build=function() return actual_graph end
 terrain.platform_at=original_at
 terrain.plan=function(g,from,to,options)
+    if replay_legacy_deep_downjump and not next(options.blocked) then
+        replay_legacy_deep_downjump=false
+        return {{kind="downjump",from=32,to=39,x=450,destination=450,rise=810,
+            provenance="derived_downjump"}}
+    end
     if options.blocked["32:39"] then assert(from==32, "replan must use grounded platform") end
     return actual_plan(g,from,to,options)
 end

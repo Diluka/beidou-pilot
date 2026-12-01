@@ -390,6 +390,8 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
 }
 
 struct TickRuntime::Impl {
+    enum class WaitSlot { None, Item, MoveX, MoveY };
+
     struct Session {
         Session(Impl& owner, bool readOnly, bool heatHints)
             : runtime(owner), observer(readOnly), receivesHeatHints(heatHints) {}
@@ -413,7 +415,7 @@ struct TickRuntime::Impl {
         std::vector<std::pair<std::string, std::string>> modules;
         std::string status = "rejected", reason, error;
         std::string finalStatus;
-        Value returnValue, returnReason, lastObservation, previousObservation;
+        Value returnValue, returnReason, acceptedReturnReason, lastObservation, previousObservation;
         TickConfig config;
         std::string instanceId;
         std::uint32_t actorId = 0;
@@ -423,7 +425,8 @@ struct TickRuntime::Impl {
         bool limited = false, invoked = false, overran = false, previousOverrun = false, directionFence = false;
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
         bool returnScrollRequested = false;
-        bool waitingItem = false;
+        unsigned trajectoryReads = 0;
+        WaitSlot waitingSlot = WaitSlot::None;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
@@ -451,7 +454,8 @@ struct TickRuntime::Impl {
         }
 
         bool Due(Clock::time_point now) const {
-            return Active() && !waitingItem && (!invoked || config.gear == TickGear::Native || now >= nextDue);
+            return Active() && waitingSlot == WaitSlot::None
+                   && (!invoked || config.gear == TickGear::Native || now >= nextDue);
         }
     };
 
@@ -459,6 +463,7 @@ struct TickRuntime::Impl {
         std::array<bool, 2> movementSet{};
         std::array<std::string, 2> movement;
         std::array<Session*, 2> movementOwner{};
+        std::array<bool, 2> movementProtected{};
         bool forceMovementClear = false;
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionSet{};
         std::array<Action, static_cast<std::size_t>(ActionSlot::Count)> action;
@@ -502,6 +507,14 @@ struct TickRuntime::Impl {
     bool scenePending = true;
     Session* current = nullptr;
     std::array<Session*, 2> movementOwner{};
+
+    struct MovementProtection {
+        Session* owner = nullptr;
+        Clock::time_point deadline{};
+        bool releasing = false;
+    };
+
+    std::array<MovementProtection, 2> movementProtection{};
     std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> actionOwner{};
     std::array<Session*, static_cast<std::size_t>(ActionSlot::Count)> protectionOwner{};
     std::array<Clock::time_point, static_cast<std::size_t>(ActionSlot::Count)> protectionDeadline{};
@@ -699,6 +712,42 @@ struct TickRuntime::Impl {
         return 0;
     }
 
+    static int AttackTerrain(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session || session.observer)
+            return luaL_error(lua, "attack_terrain is only available inside action main(context)");
+        int validSkill = 0, validObject = 0;
+        const auto skill = lua_tointegerx(lua, 1, &validSkill);
+        const auto object = lua_tointegerx(lua, 2, &validObject);
+        std::size_t length = 0;
+        const auto* direction = lua_type(lua, 3) == LUA_TSTRING ? lua_tolstring(lua, 3, &length) : nullptr;
+        const bool left = length == 4 && std::memcmp(direction, "left", 4) == 0;
+        const bool right = length == 5 && std::memcmp(direction, "right", 5) == 0;
+        const auto arity = lua_gettop(lua);
+        int validFar = 0;
+        const auto far = arity == 4 ? lua_tointegerx(lua, 4, &validFar) : 0;
+        if (arity < 3 || arity > 4 || lua_type(lua, 1) != LUA_TNUMBER || lua_type(lua, 2) != LUA_TNUMBER || !validSkill
+            || skill <= 0 || static_cast<std::uint64_t>(skill) > UINT32_MAX || !validObject || object <= 0
+            || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right)
+            || (arity == 4 && (lua_type(lua, 4) != LUA_TNUMBER || !validFar || far <= 0 || far > INT32_MAX)))
+            return luaL_error(lua,
+                              "attack_terrain expects skill id, object id, left or right and optional far distance");
+        auto result = Fact::Unknown;
+        const unsigned cost = far != 0 && (skill == 3001004 || skill == 3001005) ? 2 : 1;
+        if (session.trajectoryReads + cost <= 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {
+            session.trajectoryReads += cost;
+            result =
+                runtime.adapter.AttackTerrain(static_cast<std::uint32_t>(skill), static_cast<std::uint32_t>(object),
+                                              left, static_cast<std::int32_t>(far));
+        }
+        if (result == Fact::Unknown)
+            lua_pushnil(lua);
+        else
+            lua_pushboolean(lua, result == Fact::True);
+        return 1;
+    }
+
     static int ProfileMark(lua_State* lua) {
         auto& session = Self(lua);
         if (session.runtime.current != &session || !session.Active())
@@ -750,7 +799,8 @@ struct TickRuntime::Impl {
                     PushValue(lua, Value::Object({{"status", target->status},
                                                   {"control_released", !runtime.OwnsInput(*target)},
                                                   {"reason", target->reason.empty() ? Value{} : Value(target->reason)},
-                                                  {"return_reason", target->returnReason}}));
+                                                  {"return_reason", target->returnReason},
+                                                  {"accepted_return_reason", target->acceptedReturnReason}}));
                     return 1;
                 }
             }
@@ -866,6 +916,12 @@ struct TickRuntime::Impl {
         return 1;
     }
 
+    bool DirectionBlocked(std::size_t axis, const Session& session) const {
+        const auto& protection = movementProtection[axis];
+        return protection.releasing || (protection.owner && protection.owner != &session)
+               || (draft.movementSet[axis] && draft.movementProtected[axis] && draft.movementOwner[axis] != &session);
+    }
+
     static int Move(lua_State* lua) {
         auto& session = Invocation(lua);
         const auto count = lua_gettop(lua);
@@ -889,13 +945,18 @@ struct TickRuntime::Impl {
                     target.movementSet[i] = true;
                     target.movement[i].clear();
                     target.movementOwner[i] = &session;
+                    target.movementProtected[i] = false;
                 }
         } else {
             const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
             if (session.runtime.inputActive[transaction]
                 || (target.actionSet[transaction] && target.action[transaction].kind != ActionKind::Stop))
                 return Reply(lua, false, "input_busy");
-            if (count != 1) return luaL_error(lua, "axis is only valid with nil");
+            const bool protect = count == 2;
+            if (protect
+                && (lua_type(lua, 2) != LUA_TSTRING || lua_rawlen(lua, 2) != 9
+                    || std::memcmp(lua_tostring(lua, 2), "protected", 9) != 0))
+                return luaL_error(lua, "invalid movement protection mode");
             luaL_checktype(lua, 1, LUA_TSTRING);
             const auto* direction = lua_tostring(lua, 1);
             if (std::strlen(direction) != lua_rawlen(lua, 1)) return luaL_error(lua, "undefined movement direction");
@@ -903,6 +964,10 @@ struct TickRuntime::Impl {
             if (std::strcmp(direction, "left") == 0 || std::strcmp(direction, "right") == 0) axis = 0;
             if (std::strcmp(direction, "up") == 0 || std::strcmp(direction, "down") == 0) axis = 1;
             if (axis < 0) return luaL_error(lua, "undefined movement direction");
+            if (session.runtime.DirectionBlocked(axis, session)) return Reply(lua, false, "input_slot_protected");
+            const bool retainProtection =
+                target.movementSet[axis] && target.movementOwner[axis] == &session && target.movementProtected[axis];
+            target.movementProtected[axis] = protect || retainProtection;
             target.movementSet[axis] = true;
             target.movement[axis] = direction;
             target.movementOwner[axis] = &session;
@@ -1034,19 +1099,42 @@ struct TickRuntime::Impl {
 
     static int Skill(lua_State* lua) { return Submit(lua, ActionKind::Attack, true); }
 
+    static const char* WaitSlotName(WaitSlot slot) {
+        switch (slot) {
+        case WaitSlot::Item:
+            return "item";
+        case WaitSlot::MoveX:
+            return "move_x";
+        case WaitSlot::MoveY:
+            return "move_y";
+        default:
+            return nullptr;
+        }
+    }
+
+    bool SlotBlocked(WaitSlot dependency, const Session& session) const {
+        if (dependency == WaitSlot::MoveX || dependency == WaitSlot::MoveY)
+            return DirectionBlocked(dependency == WaitSlot::MoveX ? 0 : 1, session);
+        if (dependency != WaitSlot::Item) return false;
+        const auto slot = static_cast<std::size_t>(ActionSlot::Item);
+        return protectionReleasing[slot] || (protectionOwner[slot] && protectionOwner[slot] != &session)
+               || (draft.actionSet[slot] && draft.actionProtected[slot] && draft.actionOwner[slot] != &session);
+    }
+
     static int AwaitSlot(lua_State* lua) {
-        if (lua_gettop(lua) != 1 || lua_type(lua, 1) != LUA_TSTRING || lua_rawlen(lua, 1) != 4
-            || std::memcmp(lua_tostring(lua, 1), "item", 4) != 0)
-            return luaL_error(lua, "await_slot accepts item");
+        if (lua_gettop(lua) != 1 || lua_type(lua, 1) != LUA_TSTRING)
+            return luaL_error(lua, "await_slot accepts item, move_x or move_y");
+        std::size_t length = 0;
+        const auto* name = lua_tolstring(lua, 1, &length);
+        auto slot = WaitSlot::None;
+        if (length == 4 && std::memcmp(name, "item", 4) == 0) slot = WaitSlot::Item;
+        if (length == 6 && std::memcmp(name, "move_x", 6) == 0) slot = WaitSlot::MoveX;
+        if (length == 6 && std::memcmp(name, "move_y", 6) == 0) slot = WaitSlot::MoveY;
+        if (slot == WaitSlot::None) return luaL_error(lua, "await_slot accepts item, move_x or move_y");
         auto& session = Invocation(lua);
         if (session.observer) return luaL_error(lua, "await_slot is only available to action sessions");
-        auto& runtime = session.runtime;
-        const auto slot = static_cast<std::size_t>(ActionSlot::Item);
-        const bool blocked = runtime.protectionReleasing[slot]
-                             || (runtime.protectionOwner[slot] && runtime.protectionOwner[slot] != &session)
-                             || (runtime.draft.actionSet[slot] && runtime.draft.actionProtected[slot]
-                                 && runtime.draft.actionOwner[slot] != &session);
-        session.waitingItem = blocked;
+        const bool blocked = session.runtime.SlotBlocked(slot, session);
+        session.waitingSlot = blocked ? slot : WaitSlot::None;
         lua_pushboolean(lua, !blocked);
         return 1;
     }
@@ -1106,6 +1194,7 @@ struct TickRuntime::Impl {
                 target.movementSet[i] = true;
                 target.movement[i].clear();
                 target.movementOwner[i] = &session;
+                target.movementProtected[i] = false;
             }
             for (std::size_t i = 0; i < target.action.size(); ++i) {
                 const auto* owner = target.actionSet[i]
@@ -1122,6 +1211,7 @@ struct TickRuntime::Impl {
         target.movementSet = {{true, true}};
         target.movement = {};
         target.movementOwner = {{&session, &session}};
+        target.movementProtected.fill(false);
         target.forceMovementClear = true;
         target.actionSet.fill(true);
         target.action = {};
@@ -1171,6 +1261,17 @@ struct TickRuntime::Impl {
             }
             if (inputActive[i] && i != static_cast<std::size_t>(ActionSlot::Transaction))
                 keys.Add(ActionName(input[i]));
+        }
+        for (std::size_t axis = 0; axis < movement.size(); ++axis) {
+            const bool staged = current && draft.movementSet[axis];
+            const auto& direction = staged ? draft.movement[axis] : movement[axis];
+            const auto* owner = staged ? draft.movementOwner[axis] : movementOwner[axis];
+            const auto& protection = movementProtection[axis];
+            slots[axis == 0 ? "move_x" : "move_y"] = Value::Object(
+                {{"input_action", direction.empty() ? Value{} : Value(direction)},
+                 {"session_id", owner && !direction.empty() ? Value(owner->id) : Value{}},
+                 {"protected", !direction.empty() && ((staged && draft.movementProtected[axis]) || protection.owner)},
+                 {"protection_releasing", protection.releasing}});
         }
         if (count != 1) desired = nullptr;
         const auto idle = current != nullptr ? observed.actionIdle : adapter.Observe().actionIdle;
@@ -1345,6 +1446,8 @@ struct TickRuntime::Impl {
             value["physics"] = observed.character.physics.Document();
             value["movement"] = observed.character.movement.Document();
             if (observed.characterUpdatesKnown) value["native_updates"] = observed.characterUpdates;
+            observed.character.attackProfile.AddTo(value);
+            SetFact(value, "magic_origin_is_caster", observed.character.magicOriginIsCaster);
             SetFact(value, "on_ground", observed.onGround);
             SetFact(value, "attacking", observed.attacking);
             SetFact(value, "action_idle", observed.actionIdle);
@@ -1385,6 +1488,7 @@ struct TickRuntime::Impl {
                     SetFact(item, "controlled", monster.controlled);
                     if (monster.templateKnown) item["template_id"] = monster.templateId;
                     if (!monster.name.empty()) item["name"] = monster.name;
+                    monster.AddAttackRect(item);
                     monster.AddHpFacts(item);
                     value["monsters"].Add(item);
                 }
@@ -1503,6 +1607,8 @@ struct TickRuntime::Impl {
             lua_setfield(lua, -2, "player");
             lua_pushcfunction(lua, RecordHeatSample);
             lua_setfield(lua, -2, "heat_sample");
+            lua_pushcfunction(lua, AttackTerrain);
+            lua_setfield(lua, -2, "attack_terrain");
         }
         lua_pushcfunction(lua, Log);
         lua_setfield(lua, -2, "log");
@@ -1712,6 +1818,21 @@ struct TickRuntime::Impl {
         return wanted;
     }
 
+    void SetMovement(std::size_t axis, const std::string& direction, Session* owner, bool protect = false) {
+        auto& protection = movementProtection[axis];
+        if (protection.owner && (direction.empty() || owner != protection.owner)) {
+            protection.owner = nullptr;
+            protection.releasing = true;
+        }
+        if (protect && !protection.owner) {
+            protection.owner = owner;
+            protection.deadline = now() + std::chrono::seconds(1);
+        }
+        if (movementOwner[axis] && movement[axis] != direction) movementOwner[axis]->directionFence = true;
+        movement[axis] = direction;
+        movementOwner[axis] = direction.empty() ? nullptr : owner;
+    }
+
     void SyncHeld() {
         const auto wanted = WantedKeys();
         if (wanted == held) return;
@@ -1780,8 +1901,17 @@ struct TickRuntime::Impl {
                 for (auto& session : sessions) session->actionFence[i] = false;
             }
         }
-        if (adapter.HeldKeysSettled() && held == WantedKeys())
+        bool expiredMovement = false;
+        for (std::size_t axis = 0; axis < movementProtection.size(); ++axis) {
+            if (!movementProtection[axis].owner || now() < movementProtection[axis].deadline) continue;
+            SetMovement(axis, {}, nullptr);
+            expiredMovement = true;
+        }
+        if (expiredMovement) SyncHeld();
+        if (adapter.HeldKeysSettled() && held == WantedKeys()) {
+            for (auto& protection : movementProtection) protection.releasing = false;
             for (auto& session : sessions) session->directionFence = false;
+        }
         for (auto& session : sessions) {
             if (session->finalStatus.empty()) continue;
             if (std::find(actionOwner.begin(), actionOwner.end(), session.get()) != actionOwner.end()
@@ -1800,10 +1930,7 @@ struct TickRuntime::Impl {
             if (!draft.movementSet[i]) continue;
             if (draft.movement[i].empty() && !draft.forceMovementClear && movementOwner[i] != draft.movementOwner[i])
                 continue;
-            if (movementOwner[i] != nullptr && movement[i] != draft.movement[i])
-                movementOwner[i]->directionFence = true;
-            movement[i] = draft.movement[i];
-            movementOwner[i] = movement[i].empty() ? nullptr : draft.movementOwner[i];
+            SetMovement(i, draft.movement[i], draft.movementOwner[i], draft.movementProtected[i]);
         }
         for (std::size_t i = 0; i < input.size(); ++i) {
             if (!draft.actionSet[i]) continue;
@@ -1830,11 +1957,7 @@ struct TickRuntime::Impl {
         if (heatHint.owner == &session) heatHint.owner = nullptr;
         session.finalStatus = status;
         for (std::size_t i = 0; i < movement.size(); ++i)
-            if (movementOwner[i] == &session) {
-                movement[i].clear();
-                movementOwner[i] = nullptr;
-                session.directionFence = !held.empty() || !adapter.HeldKeysSettled();
-            }
+            if (movementOwner[i] == &session) SetMovement(i, {}, nullptr);
         for (std::size_t i = 0; i < input.size(); ++i)
             if (actionOwner[i] == &session) SetInput(i, {}, nullptr);
         SyncHeld();
@@ -1865,7 +1988,9 @@ struct TickRuntime::Impl {
                            {"last_resume_us", session.lastUs},
                            {"max_resume_us", session.maxUs},
                            {"control_released", !owned},
-                           {"waiting_slot", session.Active() && session.waitingItem ? Value("item") : Value{}},
+                           {"waiting_slot", session.Active() && session.waitingSlot != WaitSlot::None
+                                                ? Value(WaitSlotName(session.waitingSlot))
+                                                : Value{}},
                            {"tick", Value::Object({{"index", session.index},
                                                    {"gear", static_cast<int>(session.config.gear)},
                                                    {"time", session.time},
@@ -2073,11 +2198,7 @@ void TickRuntime::Tick(bool sceneChanged) {
         // Never replay an old scene's intent after the host has independently
         // released its input. A stable subsequent main call must choose again.
         if (controlling) {
-            for (std::size_t i = 0; i < runtime.movement.size(); ++i) {
-                if (runtime.movementOwner[i] != nullptr) runtime.movementOwner[i]->directionFence = true;
-                runtime.movement[i].clear();
-                runtime.movementOwner[i] = nullptr;
-            }
+            for (std::size_t i = 0; i < runtime.movement.size(); ++i) runtime.SetMovement(i, {}, nullptr);
             for (std::size_t i = 0; i < runtime.input.size(); ++i) runtime.SetInput(i, {}, nullptr);
             std::string error;
             if (runtime.adapter.SetHeldKeys({}, error))
@@ -2098,9 +2219,9 @@ void TickRuntime::Tick(bool sceneChanged) {
         runtime.heatHint.owner = nullptr;
     std::vector<Ending> endings;
     if (!transition && runtime.observed.inGame) {
-        const auto itemSlot = static_cast<std::size_t>(ActionSlot::Item);
-        if (!runtime.protectionOwner[itemSlot] && !runtime.protectionReleasing[itemSlot])
-            for (auto& session : runtime.sessions) session->waitingItem = false;
+        for (auto& session : runtime.sessions)
+            if (session->waitingSlot != Impl::WaitSlot::None && !runtime.SlotBlocked(session->waitingSlot, *session))
+                session->waitingSlot = Impl::WaitSlot::None;
         const bool hasDue = std::any_of(runtime.sessions.begin(), runtime.sessions.end(),
                                         [now](const auto& session) { return session->Due(now); });
         if (hasDue) {
@@ -2122,6 +2243,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.time = std::chrono::duration<double>(callAt.time_since_epoch()).count();
             session.generation = runtime.observed.sceneGeneration;
             ++session.index;
+            session.trajectoryReads = 0;
             auto* lua = session.lua;
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.context);
             const int backing = lua_absindex(lua, -1);
@@ -2154,7 +2276,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.main);
             lua_rawgeti(lua, LUA_REGISTRYINDEX, session.publicContext);
             const auto before = runtime.draft;
-            const bool waitingBefore = session.waitingItem;
+            const auto waitingBefore = session.waitingSlot;
             runtime.current = &session;
             session.overran = false;
             session.overrunPhase.clear();
@@ -2216,7 +2338,15 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.logBytes = 0;
             const bool accepted = called == LUA_OK && !session.overran && !returnedFailure && !done && logsWritten;
             if (!accepted) {
-                session.waitingItem = waitingBefore;
+                session.waitingSlot = waitingBefore;
+                for (std::size_t axis = 0; axis < before.movement.size(); ++axis) {
+                    if (!runtime.draft.movementProtected[axis] || runtime.draft.movementOwner[axis] != &session)
+                        continue;
+                    runtime.draft.movementSet[axis] = before.movementSet[axis];
+                    runtime.draft.movement[axis] = before.movement[axis];
+                    runtime.draft.movementOwner[axis] = before.movementOwner[axis];
+                    runtime.draft.movementProtected[axis] = before.movementProtected[axis];
+                }
                 const auto item = static_cast<std::size_t>(ActionSlot::Item);
                 if (runtime.draft.actionProtected[item] && runtime.draft.actionOwner[item] == &session) {
                     runtime.draft.actionSet[item] = before.actionSet[item];
@@ -2226,7 +2356,10 @@ void TickRuntime::Tick(bool sceneChanged) {
                 }
             }
             if (accepted) {
-                if (session.observer) session.lastObservation = session.returnValue;
+                if (session.observer)
+                    session.lastObservation = session.returnValue;
+                else
+                    session.acceptedReturnReason = session.returnReason;
                 for (auto& pending : runtime.sharedDraft) {
                     const auto existing =
                         std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),

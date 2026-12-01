@@ -112,7 +112,7 @@ end
 
 `context.tick.control_release_pending` 表示本帧仍有原生输入正在释放，或有会话在等待释放后结束；为 `false` 不代表其他活动会话没有输入，也不确认事务结果。
 
-`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
+`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason, accepted_return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因，`accepted_return_reason` 只记录最近一次未超限、通过原生回调接收且未返回终态的原因；结束后仍可按同角色、同实例精确读取，但它不代表游戏效果已确认）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
 
 ```lua
 local result = context.tick.session_status(executor_id)
@@ -162,6 +162,8 @@ local function main(context)
     }
 end
 ```
+
+V17 GUI 的活动怪物可提供 `attack_rect={left,top,right,bottom}`，表示原版普通选怪所用的绝对地图矩形（X 向右、Y 向下，对同一局部框的两个原生位置取并集）；这是本 tick 的选择几何，不是绘制包围盒、脚点或命中证明。字段缺失时不能用脚点冒充。普通法术原点另见角色的 `magic_origin_is_caster`。
 
 怪物项可提供 `hp_percent`（`1..100` 的整数）、`hp_sequence`（该实例从 1 开始的变化序号）和 `hp_source="server_mob_hp"`。这三个字段来自原版客户端收到的对象级百分比消息；同一百分比重复收到不增加序号，两个 tick 之间可能收到多次变化。没有取得有效样本时三项均为 `nil`，包括只出现初始化显示、只收到含义不明确的 `0`、以及仅通过其他路径显示血条的情况。收到含义不明确的 `0` 会使原样本失效，但不会发布 0% 或死亡；再次收到正值则恢复观察，序号会跳过失效点。仅血条隐去而未收到更新时，仍只报告最后一条有效样本。仅在同一 `scene_generation` 和 `object_id` 的连续观察内比较；场景变化或实例离开后旧样本不复用。这不是实时 HP、命中计数、击杀确认或伤害归属。
 
@@ -225,6 +227,10 @@ end
 
 向量描述本客户端的运动，不承诺服务器权威速度或下一步轨迹。远端玩家位置可能出现追赶跳步；相应区间向量可呈脉冲，不能解释成服务端连续跑速。投射物条目不自动表示碰撞或伤害，也不伪造跨帧稳定ID。已支持的原生飞行集合不代表全部怪物投射物、召唤物或地图危险物，需查看覆盖范围与 `projectiles_complete`；不支持的集合保持未知。掉落物即使 `landed=true` 仍可能悬浮移动，不能据此推断向量为零。
 
+`character.magic_origin_is_caster` 是 V17 角色普通法术的原点事实：`true` 表示当前没有原生重定向引用，原点是角色；`false` 表示存在重定向，不能用角色坐标代替；未知时为 `nil`。它不验证施放准入，也不用于召唤或放置效果。
+
+V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=4}`。`move_action` 去掉朝向位；原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
+
 `character.on_ground` 来自本端地面事实，`character.on_rope` 来自 V17 已校验的绳梯关联，二者未知时都不能靠重复坐标或互相取反推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
 
 `character.physics` 是本角色**同一次原生更新**的整份物理末态，与显示位置、区间均速向量和静止参考分开：
@@ -285,6 +291,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | API | 语义 |
 | --- | --- |
 | `player.move("left"/"right"/"up"/"down")` | `left/right` 设置 X，`up/down` 设置 Y；只替换同一轴，重复设置幂等。需要切换到单一方向时，先撤旧轴；`up` 可用于门户 |
+| `player.move(direction, "protected")` | 对 `direction` 所在轴提交短时保护，方向取值同普通 `move`；另一轴和物品槽仍可用 |
 | `player.move(nil[, "x" 或 "y"])` | 清除调用会话拥有的两轴或指定轴 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 分别保持跳跃、普攻、拾取；普攻和技能互斥 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，分别保持技能、用药意图。物品须在已知消费栏中有正槽和已知正数量。有界使用时提交一次、下一 tick 用 `player.use_item(nil)` 撤下，按背包与游戏效果核对。满血/满蓝也可能重复消耗；结果未决不重放 |
@@ -309,12 +316,22 @@ if not context.tick.await_slot("item") then return end
 local ok, reason = context.game.player.use_item(item_id)
 ```
 
-返回 `false` 后，下一次回调等原生确认释放再按会话档位继续；回调不会被中途挂起，下次从 `main` 入口运行。返回 `true` 本身不占有动作槽；持有同槽保护的会话不需要等自己。超预算或异常回调不登记等待，也不提交新受保护意图。取消、期限、换图和原生释放照常推进；无关会话不暂停。会话状态 `waiting_slot` 为 `"item"` 或 `null`。
+也可以短时保护移动的一根轴，例如只保护爬绳的 Y 轴；其他轴和物品槽仍各自工作：
+
+```lua
+if not context.tick.await_slot("move_y") then return end
+local ok, reason = context.game.player.move("up", "protected")
+```
+
+移动保护沿用物品槽的 1 秒上限、直接冲突拒绝及释放规则；重复写不续期。移动方向由原生作为一个按键组确认：只清所属保护轴，等待者要等原生确认方向变更，若另一轴同时换键可能因此延后；稳定保持另一轴不会阻止当前轴释放。
+
+返回 `false` 后应结束本次回调，下一次回调等原生确认释放再按会话档位继续；回调不会被中途挂起，下次从 `main` 入口运行。返回 `true` 本身不占有动作槽；持有同槽保护的会话不需要等自己。超预算或异常回调不登记等待，也不提交新受保护意图。取消、期限、换图和原生释放照常推进；无关会话不暂停。会话一次等待一个槽，状态 `waiting_slot` 为 `"item"`、`"move_x"`、`"move_y"` 或 `null`。
 
 | 状态字段 | 含义 |
 | --- | --- |
 | `slots.item.protected` / `slots.item.protection_releasing` | 前者为当前物品意图受保护，见同槽 `session_id`；后者为保护已撤下但原生尚未确认释放，两者不代表道具已消费 |
 | `moving_x`、`moving_y` | 各轴已提交的方向意图，无则为 `nil`。`moving` 只在恰有一个轴时提供 |
+| `slots.move_x`、`slots.move_y` | 各轴的方向意图 `input_action`、意图所有者 `session_id`、`protected` 和 `protection_releasing`，包括回调内可见的草稿；不表示角色已移动 |
 | `slots.attack`、`slots.jump`、`slots.item`、`slots.pickup`、`slots.transaction` | 各槽的 `input_action` 和适用 ID、意图拥有者 `session_id`，以及原生 `reason/effect/dispatched` 与反馈归属 `feedback_session_id`。事务槽不表示按键保持 |
 | 顶层 `input_action`、`input_skill_id/input_item_id` | 仅有一个输入槽可唯一投影时提供；决策优先读取对应槽 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
@@ -373,6 +390,13 @@ end
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
 完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像自带的热力图是当前唯一受管观察会话，用户启动的脚本不能自行声明为受管。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店交互仍由 CLI 操作；`auto_ap`、`skill_up` 与普通唯一槽装备的 `equip` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+
+普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓的两个起点占两条，预算用完则返回 `nil`。
+
+- 魔法弹 `game.attack_terrain(2001004, mob.object_id, "left")` 使用普通角色原点，不传 `far_x`。
+- V17 装备 `1452051` 的 `3001004` / `3001005`、`1472061` 的 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地且处于普通站姿（`move_action=4`）。
+
+该查询不模拟未来站位、不派发输入，也不证明目标被原版选中、施法准入或实际命中。
 
 普通动作会话可用 `game.heat_sample(key, object_id)` 为受管热力图提供一次站位打法注记。`key` 使用热力图库对当前角色、打法和地形生成的条件键；`object_id` 是当前选中目标的正 uint32，不选目标时省略。注记不提交任何输入，也不证明击杀；动作会话停止发布、退出、换图或注记超过 250 毫秒后失效。若某个目标只被选择一拍，观察会话会当帧读到该注记；未提供打法的有效采样独立归档。调用示例和完整行为见[热力图说明](../bot/README.md#动态狩猎热力图)。
 

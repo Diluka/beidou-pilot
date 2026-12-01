@@ -1,5 +1,11 @@
 local M = {}
 
+-- A rope/portal transfer may keep its Y intent for a bounded time. The
+-- Runtime wakes blocked workers only after the previous direction drains.
+function M.await_vertical(context)
+    return not context.tick or not context.tick.await_slot or context.tick.await_slot("move_y")
+end
+
 function M.new(graph)
     return {graph = graph, status = "done"}
 end
@@ -493,7 +499,8 @@ local function step(mover, ctx, world)
                 return "running"
             end
             if now - mover.portal_started < 0.15 then return "running" end
-            if not p.move("up") then return fail("unsupported_edge") end
+            if not M.await_vertical(ctx) then return "running" end
+            if not p.move("up", "protected") then return fail("unsupported_edge") end
             mover.portal_phase, mover.portal_started = "release", now
             return "running"
         end
@@ -775,9 +782,10 @@ local function step(mover, ctx, world)
         if not failure and mover.phase == "ground" then
             if character.on_ground == false then
                 if attached_candidate then
+                    if not M.await_vertical(ctx) then return "running" end
                     if mover.launch_x == nil then record_launch(mover, ctx, character, nil, "airborne_observation") end
                     mover.phase, mover.phase_time, mover.airborne = "grab", now, true
-                    if not (p.move(nil, "x") and p.move("up")) then failure = "unsupported_edge" end
+                    if not (p.move(nil, "x") and p.move("up", "protected")) then failure = "unsupported_edge" end
                 else
                     -- 被击飞时若仍在源平台上方，先松开方向，等真实接地后再继续靠近。
                     mover.ground_up_started = nil
@@ -797,12 +805,13 @@ local function step(mover, ctx, world)
                     end
                     if not failure and not p.move(delta > 0 and "right" or "left") then failure = "unsupported_edge" end
                 else
+                    if not M.await_vertical(ctx) then return "running" end
                     if not mover.ground_up_started then
                         if not p.move(nil, "x") then failure = "unsupported_edge" end
                         mover.ground_up_started = true
                     end
                     if not failure then
-                        if p.move("up") then mover.rope_ground_up_attempted = true
+                        if p.move("up", "protected") then mover.rope_ground_up_attempted = true
                         else failure = "unsupported_edge" end
                     end
                 end

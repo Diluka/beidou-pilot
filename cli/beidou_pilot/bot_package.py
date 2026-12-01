@@ -12,15 +12,28 @@ if TYPE_CHECKING:
 IMAGE_BOT_ROOT = Path("/opt/beidou-pilot/bot")
 
 
-def is_growth_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return (
-        script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-        and any(module["name"] == "lib.growth_resident" for module in script.get("modules", []))
+def _bundled_marker(script: BridgeScript, name: str, root: Path) -> bool:
+    return script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == root.as_posix() and any(
+        module["name"] == name for module in script.get("modules", [])
     )
+
+
+def is_growth_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
+    return _bundled_marker(script, "lib.growth_resident", package_root)
 
 
 def is_survival_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return (
-        script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-        and any(module["name"] == "lib.survival" for module in script.get("modules", []))
+    return _bundled_marker(script, "lib.survival", package_root)
+
+
+BEHAVIOR_WORKERS = ("idle", "navigate", "follow", "hunt")
+
+
+def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> str | None:
+    return next(
+        (kind for kind in BEHAVIOR_WORKERS if _bundled_marker(script, f"lib.{kind}_resident", package_root)), None
     )
+
+
+def is_bot_sidecar(script: BridgeScript) -> bool:
+    return is_survival_script(script) or is_growth_script(script) or behavior_worker(script) is not None

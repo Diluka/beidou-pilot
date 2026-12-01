@@ -36,7 +36,11 @@ local fake = {
     ["lib.hunt"] = {step = function(ctx) ctx.game.player.move("right"); return "running" end,
         observe_visit = function() end},
 }
-local env = setmetatable({require = function(name) return fake[name] or require(name) end}, {__index = _G})
+local env = setmetatable({}, {__index = _G})
+env.require = function(name)
+    if name == "lib.hunt_phase" then return assert(loadfile("bot/lib/hunt_phase.lua", "t", env))() end
+    return fake[name] or require(name)
+end
 local file = assert(io.open("bot/main.lua"))
 local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/main.lua", "t", env))()
 file:close()

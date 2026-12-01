@@ -152,7 +152,7 @@ nodes:
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
-    summary: 装备、AP、SP 各自观察和确认，生存用药时让行。没有在用输入时主控轮流授予单一短时窗口；切换前核对前一会话释放。
+    summary: 装备、AP、SP 各自观察和确认，生存用药时让行。有合格候选才申请短时窗口；旧行为放键且已派门户结果明确后，主控才授予一个会话。
     aliases: [常驻加点, resident allocation]
     notes: 会话与本角色、主目标代际和当前场景绑定；撤销窗口后只观察已提交的结果。AP/SP 在派发前保存角色收据，客户端重启后结果未知也不会重放。
     anchors:
@@ -295,15 +295,18 @@ flows:
     scenario: character-care.resident-allocation
     startsAt: check
     steps:
-      - {id: check, kind: decision, name: 当前角色和输入能否让出窗口, summary: 仅当主目标就绪、角色和场景明确且输入空闲时授权。}
-      - {id: wait, kind: outcome, name: 保持原行为等待下一次机会, summary: 生存用药、补给、在用事务或观察未知时不发成长事务。}
-      - {id: grant, kind: action, name: 授予一个准确绑定的会话, summary: 按换装、AP、SP 顺序轮流发短期窗口，禁止窗口借用。}
+      - {id: check, kind: decision, name: 当前角色是否有可执行养成候选, summary: 使用当前角色和场景的准确会话需求；没有候选不暂停行为。}
+      - {id: wait, kind: outcome, name: 等待下一次机会, summary: 生存用药、补给、在用事务或门户结果未知时不发养成事务。}
+      - {id: drain, kind: decision, name: 旧动作是否已放键且门户已确认, summary: 暂撤行为授权，独立生存不停止。}
+      - {id: grant, kind: action, name: 授予一个准确绑定的会话, summary: 候选仍有效时轮流发短期窗口，禁止窗口借用。}
       - {id: outcome, kind: decision, name: 是否有已提交但未确认的事务, summary: 继续观察本会话的效果；未知不得重放，各模块保留自己的状态。}
       - {id: observe, kind: action, name: 用同一角色的实际变化核对, summary: AP 或 SP 从持久收据恢复观察，过期或重启不能证明失败。}
       - {id: release, kind: outcome, name: 确认原生放键后恢复主行为, summary: 窗口结束只撤自身输入，不停止独立生存会话。}
     transitions:
-      - {from: check, to: wait, when: 条件不成立}
-      - {from: check, to: grant, when: 输入空闲且可授予}
+      - {from: check, to: wait, when: 没有可执行候选}
+      - {from: check, to: drain, when: 当前候选成立}
+      - {from: drain, to: wait, when: 尚不能确认或被新任务抢先}
+      - {from: drain, to: grant, when: 旧动作与门户均确认}
       - {from: grant, to: outcome}
       - {from: outcome, to: observe, when: 效果尚未确认}
       - {from: outcome, to: release, when: 没有事务或效果明确}

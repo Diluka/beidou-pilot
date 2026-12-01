@@ -52,7 +52,7 @@ function M.step(ctx, world, worker, admission)
     return result.status, result.reason, result.block_dynamic == true, ran
 end
 
-local active_primary = {idle = true, hunt = true, follow = true, navigate = true}
+local active_primary = {idle = true, hunt = true, follow = true}
 
 local function admission(ctx, world, worker)
     local fact = ctx.shared.read("bot.growth_admission")
@@ -60,11 +60,11 @@ local function admission(ctx, world, worker)
     if not fact or not primary then return nil, "admission_unavailable" end
     local goal, grant = primary.value, fact.value
     if type(goal) ~= "table" or type(grant) ~= "table" or primary.session_id ~= "resident-primary-goal"
-        or goal.status ~= "ready" or not active_primary[goal.kind] or goal.executor_session_id ~= fact.session_id
-        or not world.character or world.character.id ~= goal.character_id
-        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id
+        or goal.status ~= "ready" or not active_primary[goal.kind] or goal.controller_session_id ~= fact.session_id
+        or goal.executor_session_id ~= fact.session_id or not world.character or world.character.id ~= goal.character_id
+        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id or goal.scene_generation ~= ctx.tick.scene_generation
         or grant.scene_generation ~= ctx.tick.scene_generation or grant.generation ~= goal.generation
-        or type(grant.window) ~= "string" then
+        or type(grant.window) ~= "string" or grant.window ~= goal.growth_window then
         return nil, "admission_denied"
     end
     local controller = ctx.tick.session_status(fact.session_id)

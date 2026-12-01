@@ -78,4 +78,114 @@ assert(coordinator(context) == nil)
 context.shared.publish = function() return false, "shared_topic_owned" end
 local status, reason = coordinator(context)
 assert(status == "failed" and reason == "shared_topic_owned")
+
+local worker_id = string.rep("b", 32)
+local worker_status, main_status = {status = "running", control_released = true}, released
+local report = {kind = "idle", delegate_session_id = worker_id}
+local delegated = {state = {}, game = {character = {id = 7}},
+    tick = {scene_generation = 4, session_status = function(id)
+        assert(id == worker_id or id == executor)
+        return id == worker_id and worker_status or main_status
+    end},
+    shared = {read = function() return report and {session_id = executor, value = report} end,
+        publish = function() return true end},
+}
+local first = coordinator(delegated)
+assert(first.status == "waiting_release" and first.executor_session_id == worker_id and first.controller_session_id == executor)
+assert(coordinator(delegated).status == "ready")
+report = {kind = "hunt"}
+worker_status.control_released = false
+assert(coordinator(delegated).status == "waiting_release", "old sidecar never releases and transfers in the same callback")
+assert(coordinator(delegated).status == "waiting_release", "new controller actions wait while the old sidecar holds input")
+worker_status.control_released = true
+local ready = coordinator(delegated)
+assert(ready.status == "ready" and ready.kind == "hunt" and ready.executor_session_id == executor)
+report = {kind = "idle", delegate_session_id = worker_id}
+assert(coordinator(delegated).status == "waiting_release")
+local idle = coordinator(delegated)
+assert(idle.status == "ready" and idle.scene_generation == 4)
+delegated.tick.scene_generation = 5
+local next_scene = coordinator(delegated)
+assert(next_scene.status == "waiting_release" and next_scene.generation > idle.generation)
+assert(coordinator(delegated).scene_generation == 5)
+worker_status = {status = "cancelled", control_released = false}
+assert(coordinator(delegated).status == "waiting_release")
+assert(coordinator(delegated).status == "waiting_release", "a cancelled sidecar may still own unreleased input")
+worker_status.control_released = true
+local fallback = coordinator(delegated)
+assert(fallback.kind == "idle" and fallback.status == "ready" and fallback.executor_session_id == executor)
+local function portal_case()
+    local worker = {status = "running", control_released = true}
+    local controller = {status = "running", control_released = true}
+    local intent = {kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id}
+    local c = {state = {}, game = {character = {id = 7}, world = {ready = true, map_id = 100, scene_generation = 4}},
+        tick = {time = 10, scene_generation = 4, session_status = function(id)
+            return id == worker_id and worker or controller
+        end}, shared = {read = function(topic)
+            if topic == "bot.primary_executor" then return {session_id = executor, value = intent} end
+        end, publish = function(_, value)
+            for _, scalar in pairs(value) do assert(type(scalar) ~= "table", "shared facts are flat") end
+            return true
+        end}}
+    coordinator(c)
+    assert(coordinator(c).status == "ready")
+    worker.accepted_return_reason = {kind = "portal_pending", character_id = 7, controller_session_id = executor,
+        request_id = "r", source_map_id = 100, scene_generation = 4, expected_map_id = 200, deadline = 13}
+    return c, worker, function(value) intent = value end, controller
+end
+local p, pw, set_intent = portal_case()
+set_intent({kind = "hunt", target = "new"})
+pw.status, pw.control_released = "cancelled", false
+assert(coordinator(p).status == "waiting_release")
+pw.control_released = true
+local saved = coordinator(p)
+assert(saved.status == "waiting_release", "portal must outlive native release")
+p.state, p.previous_observation = {}, saved
+assert(coordinator(p).status == "waiting_release", "restart must preserve portal barrier")
+p.game.world.map_id, p.game.world.scene_generation, p.tick.scene_generation = 200, 5, 5
+assert(coordinator(p).status == "ready", "expected scene confirms portal")
+local wrong, _, change_wrong = portal_case()
+change_wrong({kind = "hunt"})
+assert(coordinator(wrong).status == "waiting_release")
+wrong.game.world.map_id, wrong.game.world.scene_generation, wrong.tick.scene_generation = 300, 5, 5
+local blocked = coordinator(wrong)
+assert(blocked.status == "transaction_unknown" and blocked.last_outcome == "portal_result_unconfirmed")
+assert(coordinator(wrong).status == "transaction_unknown", "unknown must not auto-clear")
+local expired, _, change_expired = portal_case()
+change_expired({kind = "hunt"})
+coordinator(expired)
+expired.tick.time = 13
+assert(coordinator(expired).last_outcome == "portal_result_unconfirmed")
+local mismatched, mw, change_mismatched = portal_case()
+mw.accepted_return_reason.request_id = "earlier-request"
+change_mismatched({kind = "hunt"})
+assert(coordinator(mismatched).status == "waiting_release")
+assert(coordinator(mismatched).status == "ready", "a previous request cannot hold a successor")
+local halt, hw, halt_intent, hc = portal_case()
+halt_intent({kind = "hunt"})
+coordinator(halt)
+halt.tick.time = 13
+assert(coordinator(halt).status == "transaction_unknown")
+hc.status, hc.reason, hc.control_released = "cancelled", "stopped", true
+hw.control_released = true
+assert(coordinator(halt).status == "stopped", "explicit all-stop clears portal lock")
+local growing, old_worker, set_growth = portal_case()
+old_worker.control_released = false
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id,
+    growth_window = "window-1"})
+local draining = coordinator(growing)
+assert(draining.status == "waiting_release" and draining.kind == "follow" and draining.executor_session_id == executor)
+assert(draining.growth_window == "window-1" and draining.retiring_session_id == worker_id)
+growing.state, growing.previous_observation = {}, draining
+assert(coordinator(growing).status == "waiting_release", "coordinator restart must still wait for exact old worker")
+old_worker.control_released = true
+assert(coordinator(growing).status == "waiting_release", "release alone cannot confirm a portal before growth")
+growing.game.world.map_id, growing.game.world.scene_generation, growing.tick.scene_generation = 200, 5, 5
+local allowed = coordinator(growing)
+assert(allowed.status == "ready" and allowed.growth_window == "window-1" and allowed.executor_session_id == executor)
+set_growth({kind = "follow", target = "owner", request_id = "r", delegate_session_id = worker_id})
+assert(coordinator(growing).status == "waiting_release")
+local restored = coordinator(growing)
+assert(restored.status == "ready" and restored.executor_session_id == worker_id and not restored.growth_window
+    and restored.generation > allowed.generation)
 print("primary coordinator release gate: ok")

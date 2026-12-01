@@ -83,6 +83,12 @@ public:
 
     const State& Observe() const override { return state; }
 
+    Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft, std::int32_t far) const override {
+        ++queries["attack_terrain"];
+        if (object != 7 || !((skill == 2001004 && far == 0) || (skill == 3001005 && far == 420))) return Fact::Unknown;
+        return facingLeft ? Fact::False : Fact::True;
+    }
+
     Observation ObserveDomain(const std::string& domain) const override {
         ++queries[domain];
         if (onDomain) onDomain(domain);
@@ -1150,6 +1156,28 @@ void IndependentSlots() {
     shared.Cancel("writer", "cleanup");
     Check(contested.intents[2].kind == ActionKind::Stop, "owner cancellation did not clear item");
 
+    // Movement protection is per axis and must not block the item slot.
+    SlotBoundary movementNative;
+    TickRuntime movementRuntime(movementNative);
+    Start(movementRuntime, "movement-owner", Source(R"lua(function main(c)
+      if c.tick.index==1 then assert(c.game.player.move('left', 'protected')) end
+    end)lua"));
+    Start(movementRuntime, "movement-contender", Source(R"lua(function main(c)
+      if c.tick.index==1 then
+        local ok, reason=c.game.player.move('right')
+        assert(not ok and reason=='input_slot_protected')
+        assert(c.game.player.move('up'))
+        assert(c.game.player.use_item(2000000))
+        assert(not c.tick.await_slot('move_x'))
+      end
+    end)lua"));
+    Step(movementNative, movementRuntime);
+    StatusIs(movementRuntime, "movement-owner", "running", "");
+    StatusIs(movementRuntime, "movement-contender", "running", "");
+    Check(movementNative.intents[2].itemId == 2000000, "movement protection blocked item");
+    movementRuntime.Cancel("movement-owner", "cleanup");
+    movementRuntime.Cancel("movement-contender", "cleanup");
+
     // A protected draft must block another session in the very same frame.
     SlotBoundary protectedNative;
     TickRuntime protectedRuntime(protectedNative);
@@ -1210,6 +1238,82 @@ void IndependentSlots() {
               && Field(Field(rejected, "item"), "effect").Text() == "unknown",
           "rejected item must not clear attack or attribute stale success to its owner");
     isolated.Cancel("isolated", "cleanup");
+}
+
+void ProtectedMovementLifecycle() {
+    for (const std::string boundary : {"cancel", "expiry", "scene", "native_refusal"}) {
+        SlotBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        const bool otherAxis = boundary != "native_refusal";
+        Start(runtime, "protector", Source(R"lua(function main(c)
+          if c.tick.index==1 or c.tick.index==2 then assert(c.game.player.move('left', 'protected')) end
+        end)lua"));
+        Start(runtime, "waiter", Source(R"lua(function main(c)
+          if not c.tick.await_slot('move_x') then return end
+          assert(c.game.player.move('right'))
+        end)lua"));
+        if (otherAxis)
+            Start(runtime, "other", Source(R"lua(function main(c)
+          assert(c.tick.await_slot('move_y'))
+          assert(c.game.player.move('up'))
+          assert(c.game.player.use_item(2000000))
+        end)lua"));
+        const auto resumes = [&](const char* id) { return Field(runtime.CurrentStatus(id), "resumes").Number(); };
+        const auto x = [&] {
+            return Field(Field(Field(runtime.CurrentStatus("waiter"), "player"), "slots"), "move_x");
+        };
+        Step(native, runtime);
+        Check(Field(x(), "protected").Boolean() && Field(x(), "session_id").Text() == "protector"
+                  && Field(runtime.CurrentStatus("waiter"), "waiting_slot").Text() == "move_x",
+              "waiter is suspended only on the protected X axis");
+        if (otherAxis) {
+            Check(native.directions == std::vector<std::string>({"left", "up"}) && native.intents[2].itemId == 2000000,
+                  "Y and item remain active while X is protected");
+        }
+        now += std::chrono::milliseconds(600);
+        Step(native, runtime);
+        Check(resumes("waiter") == 1, "waiter does not consume more callbacks before release");
+        if (boundary == "expiry") {
+            now += std::chrono::milliseconds(400);
+            Step(native, runtime);
+        } else if (boundary == "scene") {
+            ++native.state.sceneGeneration;
+            Step(native, runtime, true);
+        } else {
+            native.rejectClear = boundary == "native_refusal";
+            runtime.Cancel("protector", "explicit_cancel");
+        }
+        Check(Field(x(), "protection_releasing").Boolean(), "protected X drains at " + boundary);
+        if (boundary != "scene" && otherAxis)
+            Check(native.directions == std::vector<std::string>{"up"}, "only X is released at " + boundary);
+        runtime.Tick(); // Deliberately do not advance the native key-up acknowledgement.
+        Check(resumes("waiter") == 1, "waiter cannot run ahead of native release at " + boundary);
+        if (boundary == "native_refusal") {
+            Check(native.directions == std::vector<std::string>{"left"}, "refused release is still not acknowledged");
+            native.rejectClear = false;
+            runtime.Tick();
+            Check(resumes("waiter") == 1, "accepting a queued key-up still does not acknowledge it");
+        }
+        Step(native, runtime);
+        Check(resumes("waiter") == 2 && Field(x(), "session_id").Text() == "waiter"
+                  && !Field(x(), "protection_releasing").Boolean(),
+              "the waiter takes its slot only after native release at " + boundary);
+    }
+    for (const std::string ending : {"error('failed')", "while true do end", "return 'done'"}) {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        Start(runtime, "discarded",
+              "-- @tick.overrun skip\n-- @tick.budget_ms 8\nfunction main(c) "
+              "assert(c.game.player.move('left', 'protected')); "
+                  + ending + " end");
+        Start(runtime, "next",
+              Source("function main(c) assert(c.tick.await_slot('move_x')); "
+                     "assert(c.game.player.move('right')) end"));
+        Step(native, runtime);
+        Check(native.directions == std::vector<std::string>{"right"}, "discarded protected move cannot block X");
+        StatusIs(runtime, "next", "running");
+    }
 }
 
 void ProtectedItemLifecycle() {
@@ -1366,6 +1470,9 @@ void MobHpFacts() {
     auto& monster = native.state.monsters.front();
     monster.hpPercent = observed.percent;
     monster.hpSequence = observed.sequence;
+    monster.attackRectKnown = true;
+    monster.attackRect = {-12, -25, 18, 4};
+    native.state.character.magicOriginIsCaster = Fact::True;
     Monster peer;
     peer.objectId = 8;
     peer.templateId = monster.templateId;
@@ -1378,10 +1485,25 @@ void MobHpFacts() {
   assert(target.hp_source == 'server_mob_hp')
   assert(peer.object_id == 8 and peer.template_id == target.template_id)
   assert(peer.hp_percent == nil and peer.hp_sequence == nil and peer.hp_source == nil)
+  assert(peer.attack_rect == nil and target.attack_rect.top == -25 and target.attack_rect.right == 18)
+  assert(c.game.character.magic_origin_is_caster == true)
+  assert(not pcall(c.game.attack_terrain, 2001004, '7', 'right'))
+  assert(not pcall(c.game.attack_terrain, 2001004, 7, 'up'))
+  assert(c.game.attack_terrain(2001004, 7, 'left') == false)
+  assert(c.game.attack_terrain(2001004, 7, 'right') == true)
+  assert(c.game.attack_terrain(2001004, 8, 'right') == nil)
+  assert(not pcall(c.game.attack_terrain, 3001005, 7, 'right', '420'))
+  assert(not pcall(c.game.attack_terrain, 3001005, 7, 'right', 0))
+  assert(c.game.attack_terrain(3001005, 7, 'right', 420) == true)
+  assert(c.game.attack_terrain(3001005, 7, 'right') == nil)
+  for i=1,6 do assert(c.game.attack_terrain(2001004, 7, 'right') == true) end
+  assert(c.game.attack_terrain(2001004, 7, 'right') == nil)
   return 'done'
 end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "mob-hp", "completed", "script_returned");
+    Check(native.queries["attack_terrain"] == 11 && native.intentCalls == 0 && native.heldCalls == 0,
+          "only bounded read-only queries reach the adapter; the two bow rays consume two slots");
 }
 
 void Draft() {
@@ -2547,7 +2669,10 @@ void SessionStatusObservation() {
     NativeBoundary native;
     TickRuntime runtime(native);
     const std::string id = "0123456789abcdef0123456789abcdef";
-    Start(runtime, id, Source("function main(c) c.game.player.move('right') end"));
+    Start(runtime, id, Source(R"lua(function main(c)
+      c.game.player.move('right')
+      return true, {kind='portal_pending', scene_generation=5}
+    end)lua"));
     Start(runtime, "reader", Source(R"lua(function main(c)
       local id = '0123456789abcdef0123456789abcdef'
       assert(not pcall(c.tick.session_status, 'bad'))
@@ -2556,6 +2681,10 @@ void SessionStatusObservation() {
         local initial = c.tick.session_status(id)
         assert(initial and initial.status == 'running' and initial.control_released,
                'uncommitted movement draft must not be treated as native ownership')
+        local reason = initial.accepted_return_reason
+        assert(reason.kind == 'portal_pending' and reason.scene_generation == 5)
+        reason.scene_generation = 99
+        assert(c.tick.session_status(id).accepted_return_reason.scene_generation == 5)
         return
       end
       local s = c.tick.session_status(id)
@@ -2577,6 +2706,7 @@ void SessionStatusObservation() {
     Start(runtime, "verify", Source(R"lua(function main(c)
       local s = c.tick.session_status('0123456789abcdef0123456789abcdef')
       assert(s and s.status == 'cancelled' and s.control_released)
+      assert(s.accepted_return_reason.kind == 'portal_pending', 'accepted reason survives release and cancellation')
       return 'done'
     end)lua"));
     Step(native, runtime);
@@ -2612,12 +2742,16 @@ void SessionStatusObservation() {
 
     native.state.characterKnown = true;
     const std::string failedId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    Start(runtime, failedId, Source("function main(c) return 'failed', 'sample reason' end"));
+    Start(runtime, failedId, Source(R"lua(function main(c)
+      if c.tick.index == 1 then return true, 'accepted earlier' end
+      return 'failed', 'sample reason'
+    end)lua"));
     Step(native, runtime);
-    StatusIs(runtime, failedId, "failed", "script_failed");
+    Drain(native, runtime, failedId, "failed", "script_failed");
     Start(runtime, "reason-reader", Source(R"lua(function main(c)
       local s = c.tick.session_status('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
       assert(s and s.status == 'failed' and s.control_released and s.return_reason == 'sample reason')
+      assert(s.accepted_return_reason == 'accepted earlier')
       return 'done'
     end)lua"));
     Step(native, runtime);
@@ -3387,6 +3521,8 @@ int main(int argc, char** argv) {
         IndependentSlots();
     else if (scenario == "protected-item-lifecycle")
         ProtectedItemLifecycle();
+    else if (scenario == "protected-movement-lifecycle")
+        ProtectedMovementLifecycle();
     else if (scenario == "actions")
         Actions();
     else if (scenario == "revive")
