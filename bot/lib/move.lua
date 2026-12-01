@@ -119,7 +119,8 @@ local function directional_source_platform(terrain, graph, ctx, world, character
             and actor.on_rope ~= true and character.on_rope ~= true and actor.x == x and actor.y == y
             and physics.update_id ~= nil and physics.update_id == actor.native_updates then
             local platform = graph.foothold_platform[id]
-            if platform then return platform, finite_number(physics.x) and physics.x or nil end
+            if platform and platform ~= edge.from then return platform end
+            if platform and finite_number(physics.x) then return platform, physics.x end
         end
     end
     return terrain.platform_at(graph, x, y, 20)

@@ -1562,6 +1562,19 @@ do
         end
         assert(direction == nil and action == nil)
     end
+    for _, foothold in ipairs({83,84}) do
+        prepare_sample()
+        sample(577,780,594,nil,nil,foothold,125)
+        status, reason = step(mover,ctx,world)
+        if foothold == 83 then
+            assert(status == "running" and mover.phase == "directional_approach",
+                "without native x a matching display may still use the original source check")
+        else
+            assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch",
+                "a known wrong source always rejects, even when the native coordinate is unavailable")
+        end
+        assert(direction == nil and action == nil)
+    end
     prepare_sample()
     world.character.on_ground = false
     assert(step(mover,ctx,world) == "running" and mover.phase == "directional_prepare"
@@ -1628,6 +1641,12 @@ do
     assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "launch_overshoot"
         and mover.runup_window_after_effective == 4 and direction == nil and action == nil,
         "native past the window must release input even if the display is still in range")
+
+    prepare_runup()
+    assert(sample(0.82,116,115.95,99) == "running" and mover.phase == "directional_runup" and action == nil)
+    status, reason = sample(0.85,116,nil,100)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+        and direction == nil and action == nil, "a matching ID cannot override a wrong display if native x is missing")
     world.map_id, world.scene_generation, ctx.scene = saved_map, saved_generation, saved_scene
 end
 terrain.platform_at = directional_platform_stub
