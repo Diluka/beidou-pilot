@@ -870,7 +870,10 @@ function M.plan(graph, from_index, to_index, options)
                         local lo, hi = x - 8, x + 8
                         local source_top, source_bottom = height_range(source, lo, hi, true)
                         local target_top, target_bottom = height_range(target, lo, hi, true)
+                        -- The client caps downjump height. Require the existing x +/- 8
+                        -- launch strip to prove a gap strictly below 600px.
                         local clear = source_top and target_top and target_top > source_bottom
+                            and target_bottom - source_top < 600
                         if clear then
                             for i, platform in ipairs(platforms) do
                                 if i ~= from and i ~= to then

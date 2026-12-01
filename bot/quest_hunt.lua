@@ -242,9 +242,6 @@ local function main(context)
         state.loot_target, state.loot_mover = nil, nil
     end
     if sustain.step(context, world) then return nil end
-    if config.attack_mode == "skill" and world.character.mp < (tonumber(config.skill_mp_cost) or 0) then
-        return finish(context, state, "failed", "skill_mp_unavailable")
-    end
 
     local targets = {}
     for _, mob in ipairs(world.mobs) do
@@ -260,7 +257,7 @@ local function main(context)
         target = state.combat.star_jump.target
     else
         target, perch = combat.select(quest_world, {
-            hunt = true, config = config, graph = state.graph, context = context, threats = world.mobs,
+            hunt = true, effective_range = true, config = config, graph = state.graph, context = context, threats = world.mobs,
         })
     end
     state.target = target
@@ -269,7 +266,8 @@ local function main(context)
         if not perch then return nil end
     end
     if target then
-        local status, reason = combat.step(context, quest_world, target, state.mover, {perch = perch, threats = world.mobs})
+        local status, reason = combat.step(context, quest_world, target, state.mover,
+            {perch = perch, threats = world.mobs, effective_range = true, target_templates = state.quest.mob_ids})
         if status == "done" then
             state.target = nil
             return nil

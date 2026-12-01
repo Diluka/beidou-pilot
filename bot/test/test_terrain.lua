@@ -93,14 +93,39 @@ local construction=assert(terrain.build(dofile("bot/test/fixtures/map_103010000.
 assert(terrain.platform_at(construction,445,696,20)==32)
 assert(terrain.platform_at(construction,1530,1618,70)==39)
 local direct=assert(terrain.plan(construction,32,39,{blocked={}}))
-assert(#direct==1 and direct[1].kind=="downjump" and direct[1].rise==810
-    and direct[1].provenance=="derived_downjump")
+assert(#direct==3 and direct[1].from==32 and direct[1].to==31
+    and direct[2].from==31 and direct[2].to==5
+    and direct[3].from==5 and direct[3].to==39,
+    "an 810px downjump must use the existing chain of shallower landings")
 local alternative=assert(terrain.plan(construction,32,39,{blocked={["32:39"]=true}}))
-assert(#alternative==3 and alternative[1].from==32 and alternative[1].to==31
-    and alternative[2].from==31 and alternative[2].to==5
-    and alternative[3].from==5 and alternative[3].to==39)
-for _,edge in ipairs(alternative) do
-    assert(edge.kind=="downjump" and edge.provenance=="derived_downjump")
+assert(#alternative==#direct)
+for index,edge in ipairs(alternative) do
+    assert(edge.kind=="downjump" and edge.provenance=="derived_downjump"
+        and edge.from==direct[index].from and edge.to==direct[index].to and edge.rise<600)
+end
+
+-- #719: the captured Perion P12 source formerly selected two rejected 612px
+-- and 685px drops. Both targets now begin with the same shallower P75 landing,
+-- and the real in02-to-in01 leg remains routable without a deep downjump.
+do
+    local perion=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    for _,target in ipairs({49,53}) do
+        local path=assert(terrain.plan(perion,12,target,{speed=125,max_jump_height=77.00625,
+            drop_policy="conservative"}))
+        assert(path[1].kind=="downjump" and path[1].from==12 and path[1].to==75
+            and path[1].x==1527 and math.abs(path[1].rise-518.64736546636)<0.001,
+            "captured Perion deep target must start through the supported intermediate floor")
+        for _,edge in ipairs(path) do
+            assert(edge.kind~="downjump" or edge.rise<600,
+                "captured Perion replacement path must exclude deep downjumps")
+        end
+    end
+    local perion_portal=assert(terrain.plan(perion,17,47,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative"}))
+    assert(#perion_portal==6 and perion_portal[5].from==12 and perion_portal[5].to==75
+        and perion_portal[6].from==75 and perion_portal[6].to==47
+        and math.abs(perion_portal[6].rise-374.40740740741)<0.001,
+        "Perion in02-to-in01 keeps a fully supported replacement route")
 end
 -- From narrow P14 the old route to the real east00 portal tried to jump to
 -- P15 even though that jump's planner contract already rejected its runup.
@@ -531,6 +556,34 @@ local down_graph = assert(terrain.build(down_navigation))
 local down = assert(terrain.plan(down_graph, 1, 2))[1]
 assert(down.kind == "downjump" and down.x == down.destination
     and down.provenance=="derived_downjump", "overlapping lower floor supports downjump")
+do
+    for _,fall in ipairs({599,600,601}) do
+        local boundary=navigation_with_platforms({
+            {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
+            {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,100+fall,100+fall}},
+        })
+        local path,reason=terrain.plan(assert(terrain.build(boundary)),1,2)
+        if fall<600 then
+            assert(path and #path==1 and path[1].kind=="downjump" and path[1].rise==fall,
+                "a 599px first-ground gap remains downjumpable")
+        else
+            assert(path==nil and reason=="no_path",
+                ("a %dpx first-ground gap must be rejected"):format(fall))
+        end
+    end
+    local function sloped_downjump(target_y)
+        return navigation_with_platforms({
+            {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,200}},
+            {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,target_y,target_y}},
+        })
+    end
+    local sloped_path=assert(terrain.plan(assert(terrain.build(sloped_downjump(741))),1,2))
+    assert(sloped_path[1].rise==591,
+        "the entire accepted x window may stay below the 600px downjump limit")
+    local sloped_rejected,sloped_reason=terrain.plan(assert(terrain.build(sloped_downjump(742))),1,2)
+    assert(sloped_rejected==nil and sloped_reason=="no_path",
+        "the conservative x window rejects a slope when its deepest accepted point reaches 600px")
+end
 down_navigation.walls = {50, 0, 200}
 assert(not terrain.plan(assert(terrain.build(down_navigation)), 1, 2), "wall blocks downjump")
 down_navigation.walls = {}
