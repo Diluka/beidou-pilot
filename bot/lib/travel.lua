@@ -857,48 +857,44 @@ function M.step(s, context, world)
     if not s.path then
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
         local rejections = {}
-        local verified_downjump, avoid_rope_portals
-        -- Training I's upper return landing is below a hidden portal on rope 8.
-        -- Climbing past it with Up while leaving for Henesys can re-enter Training II.
-        if world.map_id == 104040000 and expected == 100000000 and not s.retreat and not s.alternate
-            and not s.rope_portal and leg.portal == "east00" and leg.x == 1625 and leg.y == 216 then
-            local doors = context.scene.terrain.portals or {}
-            local matches, confirmed, hidden = 0, false, {}
-            for _, door in ipairs(doors) do
-                if door.name == leg.portal and door.x == leg.x and door.y == leg.y then
-                    matches = matches + 1
-                    confirmed = door.type == 2 and door.target_map_id == expected and door.target_name == "west00"
-                        and (door.script == nil or door.script == "") and door.malformed == nil
-                elseif door.type == 3 and door.malformed == nil
-                    and type(door.x) == "number" and type(door.y) == "number" then
-                    hidden[#hidden + 1] = {x = door.x, y = door.y}
+        local avoid_rope_portals
+        if not s.retreat and not s.alternate and not s.rope_portal and not s.rope_portal_armed then
+            local portals=context.scene.terrain.portals or {}
+            local goal_matches,index_counts,risk_portals=0,{},{}
+            for _,door in ipairs(portals) do
+                if door.type==3 and door.index~=nil then
+                    index_counts[door.index]=(index_counts[door.index] or 0)+1
                 end
+                if door.name==leg.portal and door.x==leg.x and door.y==leg.y
+                    and door.target_map_id==expected and door.type~=0 and door.malformed==nil
+                    and (door.script==nil or door.script=="") then goal_matches=goal_matches+1 end
             end
-            if matches == 1 and confirmed and #hidden > 0 then
-                avoid_rope_portals = hidden
-                -- The midpoint has the return landing overhead; the eastern end has clear headroom.
-                local function has_flat_span(platform, left, right, y)
-                    for i = 1, #(platform and platform.segments or {}), 4 do
-                        local x1, x2, y1, y2 = table.unpack(platform.segments, i, i + 3)
-                        if x1 <= left and x2 >= right and y1 == y and y2 == y then return true end
+            if goal_matches==1 then
+                for _,door in ipairs(portals) do
+                    if door.type==3 and door.malformed==nil and (door.script==nil or door.script=="")
+                        and type(door.index)=="number" and index_counts[door.index]==1
+                        and type(door.x)=="number" and type(door.y)=="number"
+                        and not (door.name==leg.portal and door.x==leg.x and door.y==leg.y
+                            and door.target_map_id==expected) then
+                        risk_portals[#risk_portals+1]={x=door.x,y=door.y}
                     end
-                    return false
                 end
-                local source, landing, upper = s.graph.platforms[19], s.graph.platforms[18], s.graph.platforms[20]
-                if has_flat_span(source, 956, 1155, -632) and has_flat_span(upper, 1009, 1120, -687)
-                    and has_flat_span(landing, 1135, 1151, -565) then
-                    verified_downjump = {from = 19, to = 18, x = 1143}
-                end
+                if #risk_portals>0 then avoid_rope_portals=risk_portals end
             end
         end
         local options = {speed = movement.max_speed, max_jump_height = movement.max_jump_height,
-            blocked = s.blocked or {}, verified_downjump=verified_downjump,
-            avoid_rope_portals=avoid_rope_portals,
+            blocked = s.blocked or {}, avoid_rope_portals=avoid_rope_portals,
             target_platforms = other_platforms, start_x = c.x, goal_x = goal_x,
             rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
             drop_policy = "conservative", drop_rejections = rejections}
         local single_target = not other_platforms and target or nil
-        local edges, reason, selected = terrain.plan(s.graph, platform, single_target, options)
+        local edges, reason, selected, filtered_rope_portal_edges = terrain.plan(s.graph, platform, single_target, options)
+        if (not edges or #edges==0) and reason=="no_path" and (filtered_rope_portal_edges or 0)>0 then
+            rejections.count,rejections.first=nil,nil
+            options.recover_blocked_downjumps=true
+            edges,reason,selected=terrain.plan(s.graph,platform,single_target,options)
+            options.recover_blocked_downjumps=nil
+        end
         if other_platforms and selected then target = selected end
         if world.map_id == 106010100 and not s.retreat and not s.rope_portal and not s.rope_portal_armed
             and leg.portal == "dun00" and leg.x == 3109 and leg.y == 128 and expected == 105040000 and edges then

@@ -1009,8 +1009,7 @@ status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="portal/confirmed")
 
 -- The opposite east00 leg must not climb through non-target type3 in00.
--- The verified x=1143 downjump crosses P19->P18 only after the native geometry
--- and the ordinary east00 metadata both match the captured training field.
+-- The clearance sample is derived from the blocked interval, not a map-specific coordinate.
 ctx.game.character={movement={max_speed=125,max_jump_height=75},physics={velocity={x=0,y=0}}}
 world={ready=true,map_id=104040000,scene_generation=2,character={x=1058,y=-695,on_ground=true}}
 state=travel.new({{map=104040000,portal="east00",x=1625,y=216}},100000000)
@@ -1019,17 +1018,31 @@ status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="plan" and #state.mover.edges==5
     and state.mover.edges[1].kind=="drop" and state.mover.edges[1].from==20 and state.mover.edges[1].to==19
     and state.mover.edges[2].kind=="downjump" and state.mover.edges[2].from==19
-    and state.mover.edges[2].to==18 and state.mover.edges[2].x==1143
-    and state.mover.edges[2].provenance=="verified_route_downjump"
+    and state.mover.edges[2].to==18 and state.mover.edges[2].x>1128
+    and state.mover.edges[2].x<1147
+    and state.mover.edges[2].x-8>1120 and state.mover.edges[2].x+8<=1155
+    and state.mover.edges[2].provenance=="clearance_downjump"
     and not state.rope_portal and state.mover.edges[#state.mover.edges].to==1,
     "east00 must avoid the non-target type3 activation band and use only the exact clear downjump alternative")
 do
-    local plan, why = terrain.plan(state.graph, 20, 1, {
-        start_x=1058, goal_x=1625, speed=125, max_jump_height=75, drop_policy="conservative",
-        avoid_rope_portals={{x=958,y=-851}}, verified_downjump={from=19,to=18,x=1143},
-        blocked={["19:18:downjump"]=true},
-    })
-    assert(not plan and why=="no_path", "a failed downjump must not re-enable the unintended hidden portal")
+    local options={start_x=1058,goal_x={[1]=1625},speed=125,max_jump_height=75,
+        drop_policy="conservative",avoid_rope_portals={{x=958,y=-851}},blocked={}}
+    local plan,why,_,filtered=terrain.plan(state.graph,20,1,options)
+    assert(not plan and why=="no_path" and filtered>0,
+        "the baseline planner must report excluding the hidden-portal rope edges")
+    local safe_options={start_x=1058,goal_x={[1]=1625},speed=125,max_jump_height=75,
+        drop_policy="conservative",avoid_rope_portals={{x=-999,y=-851}},blocked={}}
+    local safe_plan,_,_,safe_filtered=terrain.plan(state.graph,20,1,safe_options)
+    assert(safe_plan and (safe_filtered or 0)==0,
+        "unrelated portal geometry must leave the existing route unchanged")
+    options.recover_blocked_downjumps=true
+    plan,why=terrain.plan(state.graph,20,1,options)
+    assert(plan and #plan==5 and plan[2].kind=="downjump" and plan[2].from==19
+        and plan[2].to==18 and plan[2].x~=1055.5 and plan[2].provenance=="clearance_downjump",
+        "the bounded second pass must sample a locally unblocked landing corridor")
+    options.blocked["19:18:downjump"]=true
+    plan,why=terrain.plan(state.graph,20,1,options)
+    assert(not plan and why=="no_path", "a failed clearance downjump must not re-enable the unintended portal")
 end
 
 -- Drive the real mover through the captured P25->P27 wrong-platform landing so

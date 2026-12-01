@@ -596,7 +596,9 @@ function M.plan(graph, from_index, to_index, options)
     end
 
     local adjacency, edges, shortcut_costs = {}, {}, {}
+    local recovery_samples_added=0
     local avoid_rope_portals = options.avoid_rope_portals
+    local filtered_rope_portal_edges=0
     local rope_node_y = {}
     if avoid_rope_portals then
         for _, node in ipairs(graph.rope_nodes) do rope_node_y[node.node] = node.y end
@@ -689,6 +691,7 @@ function M.plan(graph, from_index, to_index, options)
                         local source_y = avoid_rope_portals and valid and height_range(platforms[from], x, x)
                         if source_y and crosses_unintended_rope_portal(x, source_y, source_y + rise) then
                             valid = false
+                            filtered_rope_portal_edges=filtered_rope_portal_edges+1
                         end
                     end
                 end
@@ -811,6 +814,21 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
 
+    -- Recover clearance samples only from the reachable frontier after the first route failed.
+    local clearance_frontier
+    if options.recover_blocked_downjumps and avoid_rope_portals then
+        clearance_frontier={ [from_index]=true }
+        local clearance_stack={from_index}
+        while #clearance_stack>0 do
+            local node=table.remove(clearance_stack)
+            for _,edge in ipairs(adjacency[node] or {}) do
+                if not clearance_frontier[edge.to] then
+                    clearance_frontier[edge.to]=true
+                    clearance_stack[#clearance_stack+1]=edge.to
+                end
+            end
+        end
+    end
     -- Derive vertical platform-through relations without changing the native snapshot.
     for from, source in ipairs(platforms) do
         for to, target in ipairs(platforms) do
@@ -818,12 +836,35 @@ function M.plan(graph, from_index, to_index, options)
                 local left = math.max(source.left, target.left) + 8
                 local right = math.min(source.right, target.right) - 8
                 if left <= right and target.right - target.left >= model.min_platform_width then
-                    local points={(left+right)/2}
-                    local verified=options.verified_downjump
-                    if verified and verified.from==from and verified.to==to
-                        and finite_number(verified.x) and verified.x>=left and verified.x<=right
-                        and math.abs(verified.x-points[1])>0.001 then
-                        points[#points+1]=verified.x
+                    local center=(left+right)/2
+                    local points={center}
+                    if options.recover_blocked_downjumps and avoid_rope_portals
+                        and clearance_frontier and clearance_frontier[from] and recovery_samples_added<16 then
+                        for obstacle_index,obstacle in ipairs(platforms) do
+                            if obstacle_index~=from and obstacle_index~=to then
+                                local top,bottom=height_range(obstacle,center-8,center+8)
+                                local source_y=height_range(source,center,center)
+                                local target_y=height_range(target,center,center)
+                                if top and source_y and target_y and top<=target_y
+                                    and bottom>=source_y-model.stand_height then
+                                    local left_edge=math.min(right,obstacle.left-8)
+                                    local right_edge=math.max(left,obstacle.right+8)
+                                    local samples={}
+                                    if left_edge>left then samples[#samples+1]=(left+left_edge)/2 end
+                                    if right_edge<right then samples[#samples+1]=(right_edge+right)/2 end
+                                    for _,sample in ipairs(samples) do
+                                        local seen=false
+                                        for _,point in ipairs(points) do
+                                            if math.abs(point-sample)<0.001 then seen=true;break end
+                                        end
+                                        if recovery_samples_added<16 and not seen then
+                                            points[#points+1]=sample
+                                            recovery_samples_added=recovery_samples_added+1
+                                        end
+                                    end
+                                end
+                            end
+                        end
                     end
                     for _,x in ipairs(points) do
                         local lo, hi = x - 8, x + 8
@@ -855,8 +896,7 @@ function M.plan(graph, from_index, to_index, options)
                             local edge = {kind="downjump", from=from, to=to, x=x, destination=x,
                                 rise=height_range(target, x, x) - height_range(source, x, x),
                                 cost=0.6 + math.abs(platform_x[to] - platform_x[from]) / effective_speed,
-                                provenance=verified and verified.from==from and verified.to==to
-                                    and math.abs(x-verified.x)<0.001 and "verified_route_downjump" or "derived_downjump"}
+                                provenance=x~=center and "clearance_downjump" or "derived_downjump"}
                             adjacency[from] = adjacency[from] or {}
                             adjacency[from][#adjacency[from] + 1] = edge
                             edges[#edges + 1] = edge
@@ -902,6 +942,7 @@ function M.plan(graph, from_index, to_index, options)
     local function add_edge(edge)
         edge.provenance = edge.provenance or "derived_" .. edge.kind
         if edge.kind == "rope_climb" and crosses_unintended_rope_portal(edge.x, rope_node_y[edge.from], edge.target_y) then
+            filtered_rope_portal_edges=filtered_rope_portal_edges+1
             return
         end
         -- A portal node must be reached by a confirmed rope climb, not a grab
@@ -1225,7 +1266,7 @@ function M.plan(graph, from_index, to_index, options)
         if options.rope_targets ~= nil then return path, nil, selected_rope and selected_rope.index end
         return path
     end
-    return nil, "no_path"
+    return nil, "no_path", nil, filtered_rope_portal_edges
 end
 
 return M
