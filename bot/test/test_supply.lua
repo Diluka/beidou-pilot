@@ -32,12 +32,14 @@ arrow_item=2060000
 arrow_target=1000
 ]]
 local item = {item_id=2060000, quantity=49, inventory_type=2}
-local inventory = {status="ok", checksums_valid=true, equipped={{slot=-11, item_id=1452000}},
+local inventory = {status="ok", checksums_valid=true, capacities={["2"]=24}, equipped={{slot=-11, item_id=1452000}},
     items={{item_id=2000000, quantity=5, inventory_type=2}, {item_id=2000001, quantity=5, inventory_type=2}, item}}
 assert(check(inventory).items[1].kind == "arrow")
 assert(check().reason == "inventory_unavailable")
-local file = assert(real_open("bot/supply_observer.lua"))
-local observer = assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
+local entrypoint = assert(loadfile("bot/supply_observer.lua"))()
+assert(type(entrypoint) == "table" and type(entrypoint.main) == "function" and type(entrypoint.context) == "table",
+    "observer must export the actual managed tick entry point")
+local observer = entrypoint.main
 local scene = {ready=true, map_id=2, scene_generation=3, character=character}
 local entry, publishes
 local ctx = {state={}, tick={time=0}, game={world=scene, character=character, inventory=inventory},

@@ -19,3 +19,5 @@ local function main(ctx)
     state.last = supply.publish(ctx, world, character, result)
     return state.last
 end
+
+return {main = main, context = {}}
