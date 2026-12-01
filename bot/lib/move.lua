@@ -15,6 +15,7 @@ local function reset_edge_diagnostics(mover)
     mover.runup_contract_source, mover.runup_available_distance = nil, nil
     mover.runup_model_speed, mover.runup_model_jump_height = nil, nil
     mover.rope_grab_start_phase, mover.rope_retry_platform, mover.rope_ground_up_attempted = nil, nil, nil
+    mover.rope_drop_map, mover.rope_drop_generation, mover.rope_preattached = nil, nil, nil
     mover.launch_x, mover.launch_y, mover.launch_speed, mover.launch_source = nil, nil, nil, nil
     mover.launch_velocity_x, mover.launch_velocity_y = nil, nil
     mover.jump_previous_hp, mover.jump_hp_loss, mover.jump_launch_observation = nil, nil, nil
@@ -702,6 +703,7 @@ local function step(mover, ctx, world)
                 end
                 mover.rope_grab_start_phase,mover.runup_target,mover.runup_observed_speed,
                     mover.rope_grab_steer,mover.rope_drop_preheld=nil,nil,nil,nil,nil
+                mover.rope_drop_map,mover.rope_drop_generation,mover.rope_preattached=nil,nil,nil
                 local rope = rope_at(mover.graph, edge.rope_index)
                 local top, bottom
                 if type(rope) == "table" and type(rope.y1) == "number" and type(rope.y2) == "number" then
@@ -781,6 +783,52 @@ local function step(mover, ctx, world)
             end
         end
         local failure
+        local preattach_start=edge.kind=="rope_grab" and mover.phase=="align"
+            and mover.rope_drop_preheld==true
+        local preattach_active=mover.rope_preattached and mover.phase=="climb"
+        if preattach_start or preattach_active then
+            local attached_rope,ambiguous
+            if character.on_ground==false and character.on_rope==true and world.ready==true
+                and world.map_id==mover.rope_drop_map
+                and world.scene_generation==mover.rope_drop_generation then
+                for _,rope in ipairs(mover.graph.ropes or {}) do
+                    local top,bottom=math.min(rope.y1,rope.y2),math.max(rope.y1,rope.y2)
+                    if math.abs(character.x-rope.x)<=10 and character.y>=top and character.y<=bottom then
+                        if attached_rope then ambiguous=true else attached_rope=rope end
+                    end
+                end
+            end
+            local unique_target=attached_rope and not ambiguous and attached_rope.index==edge.rope_index
+            if preattach_active then
+                if not unique_target then failure="rope_mismatch" end
+            elseif unique_target and type(edge.grab_y)=="number" then
+                local rope_portal_path=edge.rope_portal==true
+                if not rope_portal_path then
+                    for index=mover.index+1,#mover.edges do
+                        local candidate=mover.edges[index]
+                        if candidate.kind~="rope_climb" or candidate.rope_index~=edge.rope_index then break end
+                        if candidate.rope_portal then rope_portal_path=true;break end
+                    end
+                end
+                local target_node
+                if not rope_portal_path then
+                    for _,node in ipairs(mover.graph.rope_nodes or {}) do
+                        if node.node==edge.to and node.rope==edge.rope_index then target_node=node;break end
+                    end
+                end
+                local top=math.min(attached_rope.y1,attached_rope.y2)
+                local bottom=math.max(attached_rope.y1,attached_rope.y2)
+                if target_node and target_node.y==edge.grab_y
+                    and edge.grab_y>=top and edge.grab_y<=bottom then
+                    mover.on_rope,mover.rope_index,mover.rope_node=true,edge.rope_index,nil
+                    mover.rope_preattached=true
+                    mover.climb_top_exit=nil
+                    mover.phase,mover.phase_time="climb",now
+                    mover.progress_time,mover.progress_y=now,character.y
+                    mover.rope_last_y,mover.rope_step_streak=character.y,0
+                end
+            end
+        end
         local attached_candidate = mover.phase == "ground" and mover.ground_up_started
             and character.on_ground == false and math.abs(character.x - edge.destination) <= 8
         if edge.kind == "rope_grab" and not attached_candidate
@@ -875,7 +923,12 @@ local function step(mover, ctx, world)
                     if mover.rope_drop_preheld~=nil then
                         if not mover.rope_drop_preheld then
                             if not p.move("down") then failure="unsupported_edge"
-                            else mover.rope_drop_preheld=true end
+                            else
+                                mover.rope_drop_preheld=true
+                                mover.rope_drop_map=type(world.map_id)=="number" and world.map_id or nil
+                                mover.rope_drop_generation=type(world.scene_generation)=="number"
+                                    and world.scene_generation or nil
+                            end
                         elseif not (p.move("down") and p.jump()) then
                             failure="unsupported_edge"
                         else
@@ -948,7 +1001,8 @@ local function step(mover, ctx, world)
                 mover.phase="complete"
             end
         elseif not failure and mover.phase == "climb" then
-            local delta=edge.target_y-character.y
+            local target_y=mover.rope_preattached and edge.grab_y or edge.target_y
+            local delta=target_y-character.y
             local leave=mover.climb_top_exit and mover.edges[mover.index+1] or nil
             local exit_platform=leave and leave.kind=="rope_leave" and leave.from==edge.to and leave.to or nil
             local exit_actual,exit_match
@@ -999,6 +1053,7 @@ local function step(mover, ctx, world)
                 failure = "rope_mismatch"
             elseif math.abs(delta) <= 6 then
                 p.move(nil)
+                if mover.rope_preattached then mover.rope_node=edge.to end
                 mover.phase = "complete"
             elseif character.on_ground == true then
                 failure = "rope_mismatch"
@@ -1183,6 +1238,7 @@ local function step(mover, ctx, world)
             p.move(nil)
             if mover.jump_held then p.jump(false); mover.jump_held = nil end
             if edge.kind == "rope_leave" then mover.on_rope,mover.rope_index,mover.rope_node=nil,nil,nil end
+            mover.rope_preattached,mover.rope_drop_map,mover.rope_drop_generation=nil,nil,nil
             mover.index, mover.started, mover.retries, mover.airborne = mover.index + 1, nil, 0, nil
             if mover.index > #mover.edges then mover.status = "done"; return "done" end
         end

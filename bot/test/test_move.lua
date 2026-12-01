@@ -2084,9 +2084,9 @@ local function rope_reset(edges)
     assert(move.set_path(mover, edges))
     assert(mover.on_rope == nil and mover.rope_index == nil, "a new path clears rope attachment")
 end
-local function rope_tick(time, x, y, on_ground)
+local function rope_tick(time, x, y, on_ground, on_rope)
     ctx.tick.time = time
-    world.character = {x = x, y = y, on_ground = on_ground}
+    world.character = {x = x, y = y, on_ground = on_ground, on_rope = on_rope}
     return step(mover, ctx, world)
 end
 local status, reason
@@ -2904,6 +2904,133 @@ do
     assert(status=="failed" and reason=="landing_mismatch"
         and direction==nil and action==nil,
         "a latched rope13 top exit must still reject a wrong-platform landing")
+end
+
+-- #703 exact d12207b: the valid Down prehold for P11 -> rope15 can attach
+-- natively at the rope top before the planned y315 node. The mover must keep
+-- the real y275 attachment and climb to the planned node without adding Jump.
+do
+    local graph=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    local path=assert(terrain.plan(graph,11,1,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative"}))
+    local edge=path[1]
+    assert(edge.kind=="rope_grab" and edge.rope_index==15 and edge.grab_y==315)
+    mover=move.new(graph);rope_reset(path)
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="align" and direction=="left")
+    local edge_timeout=mover.edge_timeout
+    game.character.physics.x=499
+    world.character={x=499,y=273,on_ground=true,on_rope=false}
+    assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld
+        and direction=="down" and action==nil)
+    game.character.physics.x=492;game.character.physics.velocity={}
+    status,reason=rope_tick(.1,492,275,false,true)
+    assert(status=="running" and reason==nil and mover.phase=="climb"
+        and mover.index==1 and mover.on_rope==true and mover.rope_index==15
+        and mover.rope_node==nil and mover.edge_timeout==edge_timeout and mover.retries==0
+        and direction=="down" and action==nil,
+        "a proven early native attachment must climb from real y275 without changing its timeout or retry budget")
+    assert(rope_tick(.2,492,295,false,true)=="running" and mover.index==1
+        and direction=="down" and action==nil)
+    assert(rope_tick(.3,492,315,false,true)=="running" and mover.index==2
+        and mover.rope_node==edge.to and direction==nil and action==nil,
+        "the rope grab hands off only after reaching its planned node")
+
+    local function copy_edge(source)
+        local result={}
+        for key,value in pairs(source) do result[key]=value end
+        return result
+    end
+    local function prehold(candidate,candidate_graph,tail)
+        mover=move.new(candidate_graph or graph);rope_reset(tail and {candidate,tail} or {candidate})
+        world.ready,world.map_id,world.scene_generation=true,102000000,3
+        world.character={x=728,y=256,on_ground=true,on_rope=false}
+        game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+        assert(step(mover,ctx,world)=="running" and mover.phase=="align")
+        game.character.physics.x=499
+        world.character={x=499,y=273,on_ground=true,on_rope=false}
+        assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld and direction=="down")
+    end
+    local function rejects_preattach(message,on_rope)
+        status,reason=rope_tick(.1,492,275,false,on_rope)
+        assert(status=="running" and reason==nil and mover.phase=="align"
+            and mover.on_rope==nil and mover.rope_node==nil and direction==nil and action==nil,message)
+    end
+
+    mover=move.new(graph);rope_reset({edge})
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and not mover.rope_drop_preheld)
+    game.character.physics.x=492;game.character.physics.velocity={}
+    rejects_preattach("on_rope without the successful Down prehold is not accepted",true)
+
+    prehold(edge)
+    rejects_preattach("unknown native rope state is not accepted",nil)
+
+    prehold(edge)
+    world.scene_generation=4
+    rejects_preattach("a different scene generation cannot confirm the preheld attachment",true)
+
+    local wrong=copy_edge(edge);wrong.rope_index=14
+    prehold(wrong)
+    rejects_preattach("a different planned rope is not accepted",true)
+
+    local wrong_node=copy_edge(edge);wrong_node.to=edge.to+1
+    prehold(wrong_node)
+    rejects_preattach("grab_y must identify the planned node on the target rope",true)
+
+    local portal_tail={kind="rope_climb",from=edge.to,to=edge.to+1,x=edge.destination,
+        target_y=edge.grab_y-40,rope_index=edge.rope_index,rope_portal=true}
+    prehold(edge,nil,portal_tail)
+    rejects_preattach("rope portal movement is not widened by early attachment",true)
+
+    prehold(edge)
+    graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
+    rejects_preattach("ambiguous rope geometry is not accepted",true)
+    graph.ropes[#graph.ropes]=nil
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    status,reason=rope_tick(.2,492,315,true,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "ground contact cannot complete a preattached climb at the planned height")
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
+    status,reason=rope_tick(.2,492,295,false,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "the target rope must remain unique until the planned node is reached")
+    graph.ropes[#graph.ropes]=nil
+
+    -- #704 exact d091fc8: a completed top-climb path leaves climb_top_exit on
+    -- the reusable mover. A later early Down attachment must not read that
+    -- ordinary rope_climb signal while moving down to its planned grab node.
+    local top_edge={kind="rope_climb",from=edge.to,to=edge.to-1,x=edge.destination,
+        target_y=275,rope_index=edge.rope_index}
+    local top_leave={kind="rope_leave",from=edge.to-1,to=11,x=edge.destination,
+        destination=499,rope_index=edge.rope_index}
+    mover=move.new(graph);rope_reset({top_edge,top_leave})
+    mover.on_rope,mover.rope_index=true,edge.rope_index
+    world.character={x=492,y=315,on_ground=false,on_rope=true}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit and direction=="up")
+    rope_reset(path)
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit)
+    game.character.physics.x=499
+    world.character={x=499,y=273,on_ground=true,on_rope=false}
+    assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld and direction=="down")
+    game.character.physics.x=492;game.character.physics.velocity={}
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb"
+        and mover.index==1 and not mover.climb_top_exit and direction=="down" and action==nil,
+        "an early Down attachment must not inherit a previous climb's top-exit state")
 end
 -- Direction slots persist independently, and releasing jump must not clear skills.
 do
