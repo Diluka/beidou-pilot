@@ -11,9 +11,11 @@ from .img_resources import ImgDirectory
 from .resources import load_resources
 
 
-def range_hints(node: Element) -> dict:
-    fields = {child.get("name"): child for child in node if child.get("name") in {"range", "lt", "rb"}}
-    distance = fields.get("range")
+def range_hints(node: Element | None, *, summon: bool = False) -> dict:
+    distance_name = "r" if summon else "range"
+    field_names = {distance_name, "lt", "rb", "sp"} if summon else {distance_name, "lt", "rb"}
+    fields = {child.get("name"): child for child in (() if node is None else node) if child.get("name") in field_names}
+    distance = fields.get(distance_name)
     left_top, right_bottom = fields.get("lt"), fields.get("rb")
     has_distance = distance is not None and distance.tag in {"long", "double"} and "value" in distance.attrib
     has_box = all(
@@ -57,6 +59,17 @@ def inventory(skill_root: Path) -> dict:
             hints = (root_hints, *level_hints)
             has_distance = any(row["has_distance_hint"] for row in hints)
             has_box = any(row["has_box_hint"] for row in hints)
+            summon_attacks = []
+            for action in item.findall("./imgdir[@name='summon']/imgdir"):
+                name = action.get("name", "")
+                if not name.startswith("attack") or not name[6:].isdecimal():
+                    continue
+                range_node = action.find("./imgdir[@name='info']/imgdir[@name='range']")
+                summon_attacks.append({
+                    "action": name,
+                    **range_hints(range_node, summon=True),
+                })
+            summon_attacks.sort(key=lambda row: (int(row["action"][6:]), row["action"]))
             skills.append({
                 "skill_id": int(skill_id),
                 "image": path.name,
@@ -65,10 +78,11 @@ def inventory(skill_root: Path) -> dict:
                 "has_box_hint": has_box,
                 "root": root_hints,
                 "levels": level_hints,
+                "summon_attacks": summon_attacks,
             })
     skills.sort(key=lambda row: (row["skill_id"], row["image"]))
     return {
-        "schema": 1,
+        "schema": 2,
         "group_images": len(entries) - len(other_images),
         "non_group_images": other_images,
         "unparsed_groups": unparsed_groups,
