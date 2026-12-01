@@ -32,7 +32,9 @@ test("只允许待命打断已受理的移动，原移动仍保留自己的终�
     await assert.rejects(startJob(role, "idle", "待命", [idleStep]), /已有运行中的/);
     for (let i = 0; i < 100 && !getJob(job.id)?.moveAccepted; i++) await setTimeout(10);
     assert.equal(getJob(job.id)?.moveAccepted, true);
-    await assert.rejects(startJob(role, "revive", "复活", [idleStep]), /已有运行中的/);
+    for (const action of ["revive", "supply", "quest"] as const) {
+      await assert.rejects(startJob(role, action, action, [idleStep]), /已有运行中的/);
+    }
     const idle = await startJob(role, "idle", "待命", [idleStep]);
     assert.equal(idle.interrupt, true);
     assert.equal(idle.job.resultMessage, "已待命。");
