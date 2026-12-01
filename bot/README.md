@@ -50,7 +50,7 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 机器人具备 idle 野外避险、击飞后重规划、平台巡逻、绳梯与水平跳、绳通道进出（跳抓、绳上任意高度跳离、绳间跳转）、顺路拾取、掉层恢复、远程距离筛选和普通门户绑定回图。目标可达性与战斗效果依赖现场地形；跨平台弹道/命中尚待真机确认。同平台拾取扫荡沿用移动中分次按下、松开拾取键的路径。此版 Bot 需要支持独立动作槽的 GUI 镜像。公共 Bot 随镜像更新，已有客户端必须重建到目标提交才能切换；不再重装或覆盖工作台副本。手动运行自行维护的旧 Lua 时，须确保停跳、停药和停止拾取已迁移到各自槽。城镇门户 `landing_mismatch`、NPC/商店后输入冻结、`tick_overrun` 根因及自动补给闭环限制见[客户端能力](../docs/CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
-常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。`lib.metrics` 已合入但主流程未接线，安装后不会自动产生指标。
+常驻服仅按已授权计划正常游玩，不使用 GM 写入或直接修改数据库；交互后若输入冻结，按工作台关闭重开并核对实际输入。被动观测见[刷怪指标](#刷怪指标采集合同)和[动态热力图](#动态狩猎热力图)。
 
 ## 明确任务狩猎
 
@@ -184,6 +184,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
+| `map_heat_enabled` | `1` |
 | `resident_equipment_enabled` | `1` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
@@ -385,6 +386,32 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 调用方在 `observe` 之后、下一采样之前可用 `metrics.visit(samples, {arrival_reason=..., exit_reason=..., collection_policy=..., policy_seed=...})` 显式登记新的一次平台访问；默认会截断此前目标和采样基线；主流程在新平台观察后传入 `preserve_observation=true`，只附加访问元数据并保留新平台基线；上次访问的 `exit_reason` 写入关闭窗口，新的进入原因、规则 ID、种子、`visit_start` 写入新窗口。`entries` 为已知访问中该怪种的首次记录次数，缺少访问事件为 null；它不等于全图访问次数。漏采或切图按不完整窗口截断；未知离开原因不可当正常巡逻。建议使用中性、可复现轮转或随机采样并覆盖可达平台，不要依据当前效率选择，采样不足不能用于推断平台优劣；本模块不实现调度或声称采样公平。`kill_time_sum` 允许目标跨窗口，完整时长归入结束窗口，跨缺口或场景变更不计。
 
 每约 20 秒将已关闭窗口写入 `/work/bot/metrics.json`，先写临时文件再 rename；Windows 覆盖回退有短暂无文件窗口。单文件上限 256 KiB，最多保留当前及 `metrics.1.json` 两代，继续滚动会丢弃最旧一代并发布 `metrics/rotate`；宿主必须定期复制以保存更长历史。采集异常应由接线方旁路处理，不得阻塞机器人动作。宿主可选使用 `python3 tools/farm_stats.py dev/NAME --json` 或给出文件路径做离线汇总；工具不操作游戏，不做目标策略，未确认完整的窗口不进入速率计算。长时研究须定期自行复制数据。
+
+## 动态狩猎热力图
+
+客户端入图后默认运行独立的 `resident-map-heat` 只读会话；无须启动 Bot，动作脚本切换、停止或接管输入不停止它。每角色只有该会话写 `/work/bot/maps/<map_id>.json`。可在角色配置设 `map_heat_enabled=0`，下次登录不采集。用 `workbenches/workbench dev/NAME script status` 查看 `observers`：运行中等待有效奖励时为 `return_reason=awaiting_three_kills`，有效采样为 `return_value=collecting`。
+
+进入新场景先等待，不写该图。在北斗 v1.12 中，采集器只计收到正怪物经验且伴随本人伤害贡献的奖励；**过去 30 秒内至少三份单怪击杀奖励**才打开采样，怪物模板不限。掉血、离开视野、路过及任务/GM 直接发的经验都不计，纯蹭队友经验的提示也不计。奖励包不含怪物对象号或最后一击者；共同击杀中符合本人贡献的奖励可以计入，无法确认的低贡献奖励不计。门槛不足时暂停，换图后重新等三次。达到门槛前的时间和经验不写入记录。
+
+- **站位**使用角色实际接地的平台。仅连续两拍同图、同场景、同站位、同打法，间隔不超过 2 秒且无 tick 超限时，才累计 `dwell_s`。`visits` 每个确认访问在该条件档计一次；短跳或失败观察会断开采样基线，不会靠写盘补计时间或新增访问。
+- **经验**使用符合上述条件的怪物奖励，不使用角色总经验差。相邻两拍的奖励累计可读、等级未变且计数未重置时，才将同一间隔加入 `exp_s` 和 `exp_delta_observed`；否则计入 `unknown_exp_samples`，不按零处理。`exp_coverage = exp_s / dwell_s`，`exp_per_minute = exp_delta_observed × 60 / exp_s`，有效经验时长达到 60 秒才返回估计率。有效零经验与未知不同。
+- **交战观察**位于 `targets[目标平台号]`。角色站 A、选中位于 B 的目标时记录 A→B 的样本和怪种，目标只出现一拍也可以计入。只有前后两拍仍选择同一对象、目标平台也未变化，才累计 `hp_drop_percent`（下降百分点之和）和 `hp_drop_samples`。目标位置是交战时的怪物位置；下降不等于命中或击杀，缺样不补算。目标平台没有经验字段，即使只有一个目标也不把角色的经验增量分配给它。
+
+Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配置，`graph` 是按同一场景的导航数据构建的 `lib.terrain` 图。
+
+```lua
+local map_heat = require('lib.map_heat')
+local key = map_heat.context(context, config, graph)
+-- 可选：仅在动作脚本拥有确定的狩猎打法时发布注记。
+if key and context.game.heat_sample then context.game.heat_sample(key, selected_object_id) end
+local platforms = assert(map_heat.read('/work/bot/maps', map_id, key))
+local observed = platforms[('%d'):format(platform_index)]
+local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足为 nil
+```
+
+常驻观察器不猜测打法。Bot 在普通狩猎时提供短时有效的打法与目标平台注记；没有注记（例如手动或独立任务狩猎）则进入独立的 `unclassified` 条件档，读取时同样传入 `{attack_mode='unclassified'}` 作为 `config`。条件键隔离角色、十级等级档、具体职业、已观察到的武器模板和主攻技能等级、攻击配置、平台几何及采集版本；旧版角色总经验数据不会混入新版怪物奖励档。条件不足时不采样；读不到匹配条件时返回空表，不回退到其他角色或打法。`last_sample_day` 是最近样本的 UTC 日序号（Unix 秒除以 86400 向下取整）；样本来自当前采集策略，在比较前仍应考虑覆盖、位置暴露和采样偏差。
+
+文件 `schema=1`，形状为 `contexts[条件键].platforms[站位平台号].days[UTC 日序号]`，桶内为经验和 `targets` 聚合。约每 10 秒发布快照，离开访问也尝试结算，外部取消或退出无最后一拍时可丢失未落盘区段。仅保留当前 UTC 日与前 13 日，读端也过滤过期；一次重访不会复活旧样本。每图最多 3 个条件档，每个站位→目标日桶最多保留 8 个怪种，单文件不超过 256 KiB。写入失败限频发布 `map_heat/error`；格式损坏报告后从空快照继续。快照先完整写临时文件再替换，Windows 回退替换期间可能短暂读不到文件，但不会读到半份 JSON。遇 `recovery_required` 先保留并核对对应 `.bak`，再恢复有效快照。
 
 ## 运行时预算
 

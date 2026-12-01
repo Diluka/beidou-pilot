@@ -60,13 +60,26 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                               "选角提交记录与当前运行或目标角色不一致，已停止全部登录输入。",
                               {"attempt": str(character_attempt_path)})
         character_attempt = cast(JsonObject, raw_attempt)
-    stage = backend.read("stage")
+    deadline = time.monotonic() + timeout
+
+    def observe_stage(pause: float = 0) -> JsonObject:
+        # 只重读阶段，不重放任何输入。确认选中角色时也使用同一观察期限。
+        while True:
+            remaining = deadline - time.monotonic()
+            if pause and remaining > 0:
+                time.sleep(min(pause, remaining))
+            report = backend.read("stage", "--open-deadline", str(deadline))
+            if ("observation_error" not in report or report.get("renderer") == "software"
+                    or time.monotonic() >= deadline):
+                return report
+            pause = .1
+
+    stage = observe_stage()
     resumed = stage["stage"] == "IN_GAME"
     completed: list[str] = []
-    deadline = time.monotonic() + timeout
     while True:
         current = stage["stage"]
-        if current == "IN_GAME":
+        if current == "IN_GAME" and time.monotonic() < deadline:
             if (backend.root / "state/agent-bridge-build.json").is_file():
                 from .bridge import BridgeClient
 
@@ -79,12 +92,11 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                 if not native_ready:
                     if time.monotonic() >= deadline:
                         raise ClientError("in_game_observation_unavailable", "角色已入图，但原生桥尚未恢复有效采样。", stage)
-                    time.sleep(.1)
-                    stage = backend.read("stage")
+                    stage = observe_stage(.1)
                     continue
             observed = backend.read("observe")
             current_character = observed.get("character")
-            if (observed.get("native_values_valid") is not True
+            if (time.monotonic() >= deadline or observed.get("native_values_valid") is not True
                     or observed.get("position") is None or not isinstance(current_character, dict)):
                 raise ClientError("in_game_observation_unavailable", "入图状态尚不能可靠确认。", stage)
             if current_character.get("id") != profile.character_id:
@@ -115,8 +127,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                                "character_attempt": character_attempt, "attempt": str(character_attempt_path),
                                "diagnostic": str(diagnostic), "server_file": str(backend.root / "server.json")})
         if character_attempt is not None:
-            time.sleep(0.1)
-            stage = backend.read("stage")
+            stage = observe_stage(.1)
             continue
         if stage.get("renderer") == "software":
             raise ClientError("software_renderer", "当前客户端使用软件渲染，停止自动登录并保留诊断现场。", stage)
@@ -129,8 +140,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
             x, y = cast(int, geometry["x"]), cast(int, geometry["y"])
             if current == "LOGIN" and "login" not in completed:
                 if stage.get("renderer") != "intel":
-                    time.sleep(0.5)
-                    stage = backend.read("stage")
+                    stage = observe_stage(.5)
                     continue
                 backend.desktop([{"action": "click", "x": x + 727, "y": y + 308}])
                 backend.text("runtime-ui", "key", "ctrl+a")
@@ -175,16 +185,17 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     key = "Right" if active_index < desired_index else "Left"
                     backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08},
                                      {"action": "wait", "seconds": 0.15}])
-                    selection = backend.read("stage")
+                    selection = observe_stage()
                     selected_login = selection.get("login")
-                    if (selection["stage"] != "CHARACTER_SELECT" or not isinstance(selected_login, dict)
-                            or selected_login.get("selected_index") != expected_index):
+                    if (time.monotonic() >= deadline or selection["stage"] != "CHARACTER_SELECT"
+                            or not isinstance(selected_login, dict) or selected_login.get("selected_index") != expected_index):
                         raise ClientError("character_selection_unconfirmed", "角色键盘选择未由客户端索引确认，未继续输入或开始游戏。", selection)
                     active_index = expected_index
-                submission = backend.read("stage")
+                submission = observe_stage()
                 submission_login = submission.get("login")
                 windows = submission.get("windows")
-                if (submission.get("stage") != "CHARACTER_SELECT" or not isinstance(submission_login, dict)
+                if (time.monotonic() >= deadline or submission.get("stage") != "CHARACTER_SELECT"
+                        or not isinstance(submission_login, dict)
                         or submission_login.get("selected_index") != desired_index
                         or submission_login.get("characters_available") is not True
                         or not isinstance(windows, list)):
@@ -251,5 +262,4 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                         raise
                 else:
                     completed.append("character")
-        time.sleep(0.5)
-        stage = backend.read("stage")
+        stage = observe_stage(.5)

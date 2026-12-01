@@ -369,7 +369,15 @@ def start_default_bot(
         wait_for_start=True,
     )
     if automatic and report["status"] != "running":
-        raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
+        completed = report.get("script")
+        if not (
+            report["status"] == "completed"
+            and isinstance(completed, dict)
+            and completed.get("return_reason") == "supply_handoff"
+            and completed.get("control_released") is True
+        ):
+            raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
+        report["handoff"] = "supply"
     return report
 
 
@@ -586,6 +594,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             }
             if "scripts" in state:
                 report["scripts"] = cast(list[JsonObject], state["scripts"])
+            if "observers" in state:
+                report["observers"] = state["observers"]
             return report
         if args.file is None:
             raise ClientError("usage", "script run/start需要UTF-8 Lua文件或含main.lua的目录脚本包。")
@@ -699,6 +709,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             opened["bot"] = {
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
+                **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
             }
         return opened
     if cmd == "close":

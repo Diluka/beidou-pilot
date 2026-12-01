@@ -3,6 +3,27 @@ export type QuickContext = CharacterIdentity & { hp: number | null; runId: strin
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
 
+export function quickActionAvailability({ quick, botReady, submitting, jobActive, moveAccepted }: {
+  quick: QuickContext | null;
+  botReady: boolean;
+  submitting: boolean;
+  jobActive: boolean;
+  moveAccepted: boolean;
+}) {
+  const busy = submitting || jobActive;
+  const botCommands = botReady && !busy;
+  const inGame = quick !== null;
+  return {
+    busy,
+    botCommands,
+    move: inGame && botCommands,
+    idle: inGame && !submitting && (botCommands || (jobActive && moveAccepted)),
+    supply: inGame && !busy,
+    revive: inGame && !busy && quick.hp === 0,
+    quest: inGame && !busy,
+  };
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>

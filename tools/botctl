@@ -198,10 +198,11 @@ def main(argv=None):
         try:
             (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
             (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
+            (role / "bot/maps").mkdir(parents=True, exist_ok=True)
             for status in ("ready", "pending", "done", "unknown"):
                 (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            print(f"无法准备机器人邮箱或售卖目录：{error}", file=sys.stderr)
+            print(f"无法准备机器人邮箱或数据目录：{error}", file=sys.stderr)
             return 1
         return 0
     if args.command == "ready":

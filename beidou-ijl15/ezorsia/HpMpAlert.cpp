@@ -3,6 +3,7 @@
 #include "NativeChatBroadcast.h"
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
+#include "NativeCombatRewards.h"
 
 namespace {
 constexpr DWORD kSaveGlobalAddr = 0x0049C8E7;
@@ -137,6 +138,14 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
     BeiDouBridge::NativeChatReply::OnPacket(packet);
     BeiDouBridge::NativeChatBroadcast::OnPacket(packet);
     BeiDouBridge::NativeBuffs::OnPacket(packet);
+    __try {
+        if (packet && !packet->Loopback && packet->Data && packet->Size >= 40) {
+            const auto* data = static_cast<const unsigned char*>(packet->Data);
+            if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data + 4, packet->Size - 4))
+                BeiDouBridge::NativeCombatRewards::Record(exp);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
     s_ProcessPacket(pThis, edx, packet);
 }
 } // namespace
