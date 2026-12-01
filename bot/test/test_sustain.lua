@@ -41,11 +41,20 @@ assert(#events == no_potion_events, "no_potion event must be rate limited")
 world.now = 40
 sustain.step(ctx, world)
 assert(#events == no_potion_events + 1, "no_potion event must reappear after interval")
+ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
+world.character.hp, world.character.mp = 50, 100
+world.inventory = {{item_id = 1, quantity = 1}}
+sustain.step(ctx, world)
+assert(ctx.state.sustain.potion == "hp" and calls[#calls] == 1)
 world.character.hp = 0
 local count = #calls
 handled, reason, action_owned = sustain.step(ctx, world)
-assert(handled and not action_owned and reason == "character_dead" and #calls == count,
-    "death alone does not revive")
+assert(handled and not action_owned and reason == "character_dead" and #calls == count + 1
+    and calls[#calls] == "clear" and ctx.state.sustain.potion == nil,
+    "death must withdraw the sustained item intent before recovery")
+count = #calls
+sustain.step(ctx, world)
+assert(#calls == count, "a cleared death intent must not continuously reoccupy the item slot")
 -- HP and MP retain their hysteresis independently when priority changes.
 ctx.state.sustain = {config = {hp_item = 1, mp_item = 2}}
 world.inventory = {{item_id = 1, quantity = 1}, {item_id = 2, quantity = 1}}

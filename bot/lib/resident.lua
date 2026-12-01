@@ -32,12 +32,22 @@ function M.step(ctx, world)
     local unsafe = not character or character.hp == nil or character.hp == 0
         or character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
         or character.max_mp == nil or character.max_mp <= 0 or not world.inventory
-    if unsafe and scheduler.slots.sustain then scheduler.slots.sustain.next_run_at = nil end
-    local result = scheduler_module.run(scheduler, "sustain", now, 0.2, 0.2, function()
-        return sustain_step(ctx, world)
-    end)
-    result.module = "sustain"
-    if stops_lower_priority(result) then return result end
+    local split_survival = ctx.survival_session_id ~= nil
+    local result
+    if split_survival then
+        if unsafe then
+            return {status = "unknown", block_dynamic = true, module = "sustain",
+                reason = "observation_unavailable"}
+        end
+        result = {status = "idle", block_dynamic = false, module = "sustain"}
+    else
+        if unsafe and scheduler.slots.sustain then scheduler.slots.sustain.next_run_at = nil end
+        result = scheduler_module.run(scheduler, "sustain", now, 0.2, 0.2, function()
+            return sustain_step(ctx, world)
+        end)
+        result.module = "sustain"
+        if stops_lower_priority(result) then return result end
+    end
     local status = ctx.game.player.status()
     if not status or not status.slots or not status.slots.item or type(status.held) ~= "table" then
         return {status = "unknown", block_dynamic = true, module = "sustain", reason = "item_slot_unknown"}

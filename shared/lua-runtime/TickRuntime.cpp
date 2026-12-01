@@ -819,8 +819,33 @@ struct TickRuntime::Impl {
 
     static int Stop(lua_State* lua) {
         auto& session = Invocation(lua);
-        if (lua_gettop(lua) != 0) return luaL_error(lua, "stop accepts no arguments");
-        auto& target = session.runtime.draft;
+        const auto count = lua_gettop(lua);
+        const bool owned = count == 1 && lua_type(lua, 1) == LUA_TSTRING && lua_rawlen(lua, 1) == 5
+                           && std::memcmp(lua_tostring(lua, 1), "owned", 5) == 0;
+        if (count != 0 && !owned) return luaL_error(lua, "stop accepts no arguments or 'owned'");
+        auto& runtime = session.runtime;
+        auto& target = runtime.draft;
+        if (owned) {
+            for (std::size_t i = 0; i < target.movement.size(); ++i) {
+                const auto* owner = target.movementSet[i]
+                                        ? (target.movement[i].empty() ? nullptr : target.movementOwner[i])
+                                        : runtime.movementOwner[i];
+                if (owner != &session) continue;
+                target.movementSet[i] = true;
+                target.movement[i].clear();
+                target.movementOwner[i] = &session;
+            }
+            for (std::size_t i = 0; i < target.action.size(); ++i) {
+                const auto* owner = target.actionSet[i]
+                                        ? (target.action[i].kind == ActionKind::Stop ? nullptr : target.actionOwner[i])
+                                        : runtime.actionOwner[i];
+                if (owner != &session) continue;
+                target.actionSet[i] = true;
+                target.action[i] = {};
+                target.actionOwner[i] = &session;
+            }
+            return Reply(lua, true);
+        }
         target.movementSet = {{true, true}};
         target.movement = {};
         target.movementOwner = {{&session, &session}};

@@ -55,7 +55,7 @@ function M.step(state, context, world, now)
     if world.map_id ~= state.source_map then return "failed", "unexpected_destination" end
 
     if state.phase == "settle" then
-        context.game.player.stop()
+        context.game.player.stop("owned")
         if now - state.started_at >= 3 then return "fallback", "preflight_timeout" end
         local character = context.game.character or {}
         local status = context.game.player.status()

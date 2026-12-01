@@ -27,7 +27,14 @@ class RecoveryContract(unittest.TestCase):
             "position": {"x": 2581, "y": 567},
         }
         self.window = {"address": "0x1234", "vtables": ["0xb3b1a8"], "buttons": [{"control_id": 1, "enabled": True}]}
-        self.snapshot = patch("beidou_pilot.recovery.BridgeClient.snapshot", return_value={"scripts": []})
+        self.native_state = {
+            "scripts": [],
+            "instance_id": "gui-1",
+            "run_id": "dev-run",
+            "command": {"status": "idle"},
+            "held_keys": [],
+        }
+        self.snapshot = patch("beidou_pilot.recovery.BridgeClient.snapshot", return_value=self.native_state)
         self.scene = patch(
             "beidou_pilot.strategy_scene.scene_context",
             return_value={"character_id": 7, "map_id": 100000000, "instance_id": "gui-1", "scene_generation": 1},
@@ -86,15 +93,19 @@ class RecoveryContract(unittest.TestCase):
         lua.lua_tolstring.restype = ctypes.c_char_p
         lua.lua_close.argtypes = [ctypes.c_void_p]
 
-        for reason, owner, recovered in (
-            ("native_input_cleared", "self", True),
-            ("native_input_cleared", "self", False),
-            ("revive_dialog_unavailable", "self", False),
-            ("native_input_cleared_extra", "self", False),
-            ("native_input_cleared", "other", False),
+        for reason, owner, recovered, first_busy, retry_delay in (
+            ("native_input_cleared", "self", True, False, 0),
+            ("native_input_cleared", "self", False, False, 0),
+            ("revive_dialog_unavailable", "self", False, False, 0),
+            ("native_input_cleared_extra", "self", False, False, 0),
+            ("native_input_cleared", "other", False, False, 0),
+            ("native_input_cleared", "self", True, True, 0.2),
+            ("input_busy", "self", False, True, 2),
         ):
             cleared = reason == "native_input_cleared" and owner == "self"
-            with self.subTest(reason=reason, owner=owner, recovered=recovered):
+            with self.subTest(
+                reason=reason, owner=owner, recovered=recovered, first_busy=first_busy, retry_delay=retry_delay
+            ):
                 self.run_script.reset_mock()
 
                 def execute(*, code, **_kwargs):
@@ -106,17 +117,26 @@ class RecoveryContract(unittest.TestCase):
                             code
                             + f'''
 local calls = 0
-local context = {{tick={{script_id="self"}},game={{player={{
-  revive=function() calls=calls+1; return true end,
+local context = {{tick={{script_id="self",time=1000}},game={{player={{
+  revive=function()
+    calls=calls+1
+    if {str(first_busy).lower()} and calls == 1 then return false,"input_busy" end
+    return true
+  end,
   status=function()
     return {{slots={{transaction={{dispatched=false, reason="{reason}", feedback_session_id="{owner}"}}}}}}
   end
 }}}}}}
 assert(main(context) == nil)
-local ok, result = pcall(main, context)
-assert(calls == 1)
+context.tick.time = 1000 + {retry_delay}
 '''
                         )
+                        if retry_delay == 2:
+                            source += "local ok, result = pcall(main, context); assert(not ok and calls == 1)\n"
+                        else:
+                            if first_busy:
+                                source += "assert(main(context) == nil)\n"
+                            source += f"local ok, result = pcall(main, context); assert(calls == {1 + first_busy})\n"
                         if cleared:
                             source += 'assert(ok and result == "done")\n'
                         else:
@@ -191,6 +211,40 @@ assert(calls == 1)
                 revive(self.backend)
         self.assertEqual("revive_dialog_unavailable", raised.exception.code)
         self.run_script.assert_not_called()
+
+    def test_revive_after_dynamic_fault_allows_only_released_bundled_protection(self) -> None:
+        guard = {
+            "id": "guard",
+            "status": "running",
+            "error": None,
+            "control_released": False,
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.survival"}],
+        }
+        fault = {"id": "dynamic", "status": "cancelled", "control_released": True}
+        self.native_state.update(scripts=[guard, fault], command={"status": "running", "script_id": "guard"})
+        with (
+            patch.object(self.backend, "read", side_effect=[self.before, self.after]),
+            patch("beidou_pilot.recovery.read_ui", side_effect=[self.ui([self.window]), self.ui([])]),
+        ):
+            self.assertEqual("revived", revive(self.backend, expected_run=("gui-1", "dev-run"))["status"])
+        self.run_script.assert_called_once()
+        for facts, code in (
+            ({"held_keys": ["use_item"]}, "input_busy"),
+            ({"scripts": [guard, {**fault, "control_released": False}]}, "input_busy"),
+            ({"scripts": [guard, {**fault, "status": "running"}]}, "input_busy"),
+            ({"run_id": "Different"}, "bridge_identity_changed"),
+        ):
+            self.run_script.reset_mock()
+            with (
+                self.subTest(facts=facts),
+                patch.dict(self.native_state, facts),
+                patch.object(self.backend, "read", return_value=self.before),
+            ):
+                with self.assertRaises(ClientError) as raised:
+                    revive(self.backend, expected_run=("gui-1", "dev-run"))
+                self.assertEqual(code, raised.exception.code)
+            self.run_script.assert_not_called()
 
     def test_alive_never_requests(self) -> None:
         alive = {**self.before, "character": {"id": 7, "hp": 1}}

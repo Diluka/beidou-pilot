@@ -495,6 +495,32 @@ class BotctlTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls[1][-3:], ["cancel", "--session", "session-1"])
 
+    def test_stop_cancels_both_default_bot_sessions(self):
+        package = r"Z:\opt\beidou-pilot\bot"
+        guard = {"id": "survival", "status": "running", "module_root": package, "modules": [{"name": "lib.survival"}]}
+        dynamic = {"id": "dynamic", "status": "running", "module_root": package, "modules": [{"name": "lib.idle"}]}
+        running = {"command": {"status": "running", "script_id": "dynamic"}, "scripts": [guard, dynamic]}
+        stopped = {
+            "scripts": [{**script, "status": "cancelled", "control_released": True} for script in (guard, dynamic)],
+            "held_keys": [],
+        }
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, calls = self.run_botctl(
+                ["stop", "dev/hero"],
+                [
+                    Result(stdout=response(running)),
+                    Result(stdout=response({})),
+                    Result(stdout=response({})),
+                    Result(stdout=response(stopped)),
+                ],
+                Path("/repo"),
+            )
+        self.assertEqual(0, code)
+        self.assertEqual(
+            [["cancel", "--session", "dynamic"], ["cancel", "--session", "survival"]],
+            [call[-3:] for call in calls[1:3]],
+        )
+
     def test_stop_uses_unique_active_script_when_command_lacks_id(self):
         running = {"command": {"status": "running"}, "scripts": [{"id": "session-9", "status": "running"}]}
         stopped = {

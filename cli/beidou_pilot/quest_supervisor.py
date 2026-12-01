@@ -18,7 +18,8 @@ import time
 from typing import cast
 import uuid
 
-from .bot_package import IMAGE_BOT_ROOT
+from .bot_package import IMAGE_BOT_ROOT, is_survival_script
+from .bridge import BridgeScript
 from .catalog import Catalog
 from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
@@ -802,7 +803,7 @@ class QuestSupervisor:
                 "Lua 会话状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
             ) from error
         scripts = report.get("scripts")
-        sessions_to_cancel: list[str] = []
+        sessions_to_cancel: dict[str, bool] = {}
         if isinstance(scripts, list):
             for script in scripts:
                 if (
@@ -810,7 +811,7 @@ class QuestSupervisor:
                     and (script.get("status") == "running" or script.get("control_released") is not True)
                     and isinstance(script.get("id"), str)
                 ):
-                    sessions_to_cancel.append(cast(str, script["id"]))
+                    sessions_to_cancel[cast(str, script["id"])] = is_survival_script(cast(BridgeScript, script))
         current = report.get("script")
         if (
             isinstance(current, dict)
@@ -818,9 +819,9 @@ class QuestSupervisor:
             and isinstance(current.get("id"), str)
         ):
             current_id = cast(str, current["id"])
-            if current_id not in sessions_to_cancel:
-                sessions_to_cancel.append(current_id)
-        for script_id in sessions_to_cancel:
+            sessions_to_cancel.setdefault(current_id, is_survival_script(cast(BridgeScript, current)))
+        # Keep potions available until movement and attack controllers have released.
+        for script_id in sorted(sessions_to_cancel, key=sessions_to_cancel.__getitem__):
             self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
             try:
                 response = self._call(["script", "cancel", "--session", script_id], 10)

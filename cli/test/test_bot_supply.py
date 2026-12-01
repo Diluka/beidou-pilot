@@ -1345,6 +1345,7 @@ class BotSupplyContract(unittest.TestCase):
                 "reason": "manual",
                 "result": "arrived",
                 "character_id": 42,
+                "survival_session_id": "guard",
                 "map_id": 1,
                 "goal": 1,
             }
@@ -1389,6 +1390,26 @@ class BotSupplyContract(unittest.TestCase):
                             self.assertEqual(1, bot_supply.supply_cycle("dev/test", "session1", False, 0)["town"])
                             plan.assert_called_once()
                             route.assert_called_once_with("dev/test", 1, 2)
+                plan.reset_mock()
+                for unrelated in (False, True):
+                    active = {
+                        **status,
+                        "scripts": [{"id": "other" if unrelated else "guard", "status": "running"}],
+                        "held_keys": ["use_item"],
+                    }
+                    with (
+                        self.subTest(unrelated=unrelated),
+                        patch.object(bot_supply, "cli_json", side_effect=[active, status]) as check,
+                        patch.object(bot_supply.time, "sleep"),
+                    ):
+                        if unrelated:
+                            with self.assertRaisesRegex(SystemExit, "其他活动脚本"):
+                                bot_supply.supply_cycle("dev/test", "session1", False, 1)
+                            check.assert_called_once()
+                        else:
+                            self.assertEqual(1, bot_supply.supply_cycle("dev/test", "session1", False, 1)["town"])
+                            self.assertEqual(2, check.call_count)
+                plan.assert_called_once()
 
     def test_cycle_rejects_unreachable_world_map_route_before_start(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2650,7 +2671,7 @@ class BotSupplyContract(unittest.TestCase):
         confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
         self.assertIn("session_id=started_session", source[hunt:confirm])
         self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])
-        cancel = source.index("_cancel_local_session(workbench_name, started_session)", confirm)
+        cancel = source.index("_cancel_local_session(workbench_name, started_session, started_survival)", confirm)
         self.assertLess(start, hunt)
         self.assertLess(hunt, confirm)
         self.assertLess(confirm, cancel)
