@@ -375,7 +375,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `cashshop read` | 只读商城余额、页码、当前页商品索引及确认窗候选；购买输入尚未开放 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
-| `record-map NAME --character-id CID` | 由独立旁观角色只读采样场景与远端攻击，保存结构化时间线；见[旁观录制地图](#旁观录制地图) |
+| `record-map NAME` | 只读录制旁观角色当前地图的所有已同步场景和远端攻击；见[旁观录制地图](#旁观录制地图) |
 
 `cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
 
@@ -395,22 +395,22 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 ## 旁观录制地图
 
-让独立旁观角色进到目标玩家所在的服、频道和地图。目标玩家继续用自己的普通客户端手动打怪，不需要安装桥。旁观端使用包含本功能的 GUI 镜像。以下用 `dev/NAME` 和正 int32 `CID` 分别替换为旁观工作台和目标游戏角色 ID：
+让独立旁观角色进入要录制的服、频道和地图。旁观端使用包含本功能的 GUI 镜像，地图上的其他玩家照常使用自己的客户端。以当前地图为单位采集全部本端数据，无须指定被录制角色；即使地图暂时没有其他玩家，也可开录。
 
 ```bash
 workbenches/workbench dev/NAME inspect scene
-workbenches/workbench dev/NAME record-map manual-demo --character-id CID --seconds 60
+workbenches/workbench dev/NAME record-map manual-demo --seconds 60
 ```
 
-默认录制 60 秒、场景采样间隔为 50 毫秒；支持 `--seconds` 0.1～600、`--interval-ms` 25～1000。录制名只接受 1～64 位 ASCII 字母、数字、短横线和下划线。它不发出游戏输入、不接管活动脚本、不自动跟随目标。目标暂不在本端列表时仍可开录；请先从 `inspect scene` 核对目标和角色 ID，避免录错人。旁观端换图、同地图重新进场或重开时不接续新场景；提前结束保留数据并返回 `record_map_incomplete` 及摘要。记录写入容器 `CLIENT_ROOT/captures/map-NAME.jsonl`（对应角色目录下 `runtime/default/RUN_ID/captures/`），文件权限 `0600`，同名不覆盖。文件含同图角色数据，保留在所属工作台，不纳入 Git。
+默认录制 60 秒、场景采样间隔为 50 毫秒；支持 `--seconds` 0.1～600、`--interval-ms` 25～1000。录制名只接受 1～64 位 ASCII 字母、数字、短横线和下划线。它不发送游戏输入、不接管活动脚本、不自动移动。旁观端换图、同地图重新进场或重开时不接续新场景；提前结束保留数据并返回 `record_map_incomplete` 及摘要。记录写入容器 `CLIENT_ROOT/captures/map-NAME.jsonl`（对应角色目录下 `runtime/default/RUN_ID/captures/`），文件权限 `0600`，同名不覆盖。文件含同图角色数据，保留在所属工作台，不纳入 Git。
 
-JSONL 文件以 `schema=beidou-map-recording/v1` 标识，每行的 `kind` 描述数据来源：
+JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制不再接收 `--character-id`，也不输出 `target_character_id` 和 `target_present`；场景玩家与攻击者的 `character_id` 保留，可在录制结束后用于筛选。每行的 `kind` 描述数据来源：
 
 | `kind` | 内容 |
 | --- | --- |
-| `header` | 旁观实例、运行、场景代次、地图、目标与旁观角色 ID、开始时间及原生攻击序号基线。`started_at_ms` 到 `ends_before_ms` 是请求的时间区间，包含起点、不含终点。 |
+| `header` | 旁观实例、运行、场景代次、地图、旁观角色 ID、开始时间及原生攻击序号基线。`started_at_ms` 到 `ends_before_ms` 是请求的时间区间，包含起点、不含终点。 |
 | `map` | 一次本地静态 IMG 资料读取，含地形、绳梯、门户和原始怪物/NPC 刷点；静态资料不是现场实体。 |
-| `frame` | 原生序号 `seq`、Unix 毫秒 `observed_at_ms`、旁观者位置/朝向及本端已同步的全部玩家、怪物、NPC、掉落、投射物列表，不做视窗裁剪。`*_complete` 只描述本端池读取；`null` 表示未知。`target_present` 只表示是否在本端玩家池找到目标，不代表视窗可见性或是否仍在服务器该地图。 |
+| `frame` | 原生序号 `seq`、Unix 毫秒 `observed_at_ms`、旁观者位置/朝向及本端已同步的全部玩家、怪物、NPC、掉落、投射物列表，不做视窗裁剪。`*_complete` 只描述本端池读取；`null` 表示未知。 |
 | `remote_attack` | `data` 为旁观端收到的一条原生广播。记录所有已收到的角色，可按 `data.character_id` 筛选目标；与 `frame` 使用原生 `observed_at_ms` 对齐，两者不是同一拍的原子快照。 |
 | `gap` | 帧超时、重复发布、攻击观察延后、攻击环已覆盖的序号范围，或最后一次查询未能确认的攻击尾段。帧 `seq` 正常跳号并不等于丢数据；以调度 `slot` 和 `gap` 为准。`elapsed_ms` 是 CLI 调度/收尾时间；对齐场景和攻击时使用原生 `observed_at_ms`。 |
 | `end` | 停止原因、帧数、攻击数、缺口数，以及最后一次确认攻击窗口的 `attack_observed_at_ms`。到期完成不代表没有采样缺口。 |
