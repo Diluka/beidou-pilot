@@ -68,7 +68,7 @@ function M.apply(state, command)
         state.mode, state.target = "hunt", nil
     elseif command.kind == "stay" or command.kind == "stop" then
         if not state.player then return false, "player_unavailable" end
-        local ok, reason = state.player.stop()
+        local ok, reason = state.player.stop("owned")
         if not ok then return false, reason or "player_stop_failed" end
         state.mode, state.target, state.path = "idle", nil, nil
     elseif command.kind == "supply" then

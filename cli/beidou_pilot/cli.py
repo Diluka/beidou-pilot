@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import IMAGE_BOT_ROOT
+from .bot_package import IMAGE_BOT_ROOT, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -301,6 +301,7 @@ def launch_script(
     seconds: float | None,
     wait_for_start: bool,
     admission_control: AbstractContextManager[None] | None = None,
+    extra_context: JsonObject | None = None,
 ) -> JsonObject:
     from .strategy_scene import scene_context
 
@@ -308,7 +309,7 @@ def launch_script(
     report = bridge.run_script(
         None,
         seconds=seconds,
-        code=compile_strategy(source, options, scene, isolated_package=package_root == IMAGE_BOT_ROOT),
+        code=compile_strategy(source, options, scene, extra_context, isolated_package=package_root == IMAGE_BOT_ROOT),
         package_root=str(package_root) if package_root is not None else None,
         wait_for_start=wait_for_start,
         admission_control=admission_control,
@@ -326,27 +327,45 @@ def start_default_bot(
     automatic: bool = False,
 ) -> JsonObject:
     """启动镜像公共机器人包；调用方持有客户端输入锁直到受理。"""
+    if seconds is not None and not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
+        raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
     state = bridge.snapshot()
     package_root = IMAGE_BOT_ROOT
     entry = package_root / "main.lua"
-    scripts = [
-        script
-        for script in state.get("scripts", [])
+    scripts = state.get("scripts", [])
+    guards = [
+        (index, script)
+        for index, script in enumerate(scripts)
+        if script["status"] == "running" and is_survival_script(script, package_root)
+    ]
+    if len(guards) > 1 or any(script["error"] is not None for _, script in guards):
+        raise ClientError("bot_survival_unavailable", "生存会话状态冲突或正在结束；请先检查 script status。")
+    survival_id = guards[0][1]["id"] if guards else None
+    dynamic = [
+        (index, script)
+        for index, script in enumerate(scripts)
         if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-        # Other helpers, such as travel.lua, share the module root but not the idle loop.
         and any(module["name"] == "lib.idle" for module in script.get("modules", []))
     ]
-    for script in scripts:
-        if script["status"] == "running" and script["error"] is None:
-            return {
-                "status": "running",
-                "reused": True,
-                "instance_id": state["instance_id"],
-                "run_id": state["run_id"],
-                "script_id": script["id"],
-                "script_file": str(entry),
-                "script": cast(JsonObject, script),
-            }
+    active = [script for _, script in dynamic if script["status"] == "running" and script["error"] is None]
+    if len(active) > 1:
+        raise ClientError("input_busy", "有多个活动动态会话；请先检查 script status。")
+    if active:
+        if survival_id is None:
+            raise ClientError("bot_survival_unavailable", "没有活动生存会话；请先取消当前动态会话，再重新启动机器人。")
+        return {
+            "status": "running",
+            "reused": True,
+            "instance_id": state["instance_id"],
+            "run_id": state["run_id"],
+            "script_id": active[0]["id"],
+            "survival_session_id": survival_id,
+            "script_file": str(entry),
+            "script": cast(JsonObject, active[0]),
+        }
+    if guards and dynamic and dynamic[-1][0] > guards[0][0] and dynamic[-1][1].get("return_reason") == "supply_handoff":
+        # The retiring guard may still be consuming the safe-town handoff.
+        raise ClientError("bot_supply_handoff", "机器人正在交接补给；请先确认生存会话已结束。")
     if automatic:
         # Fence the submission before publishing: an interrupted admission is not safe to replay.
         attempt = backend.runtime.run_dir / "bot-autostart.attempt"
@@ -359,6 +378,21 @@ def start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
+    if survival_id is None:
+        protection_entry = package_root / "survival.lua"
+        protection_source, _ = read_strategy_entry(protection_entry)
+        protection = launch_script(
+            bridge,
+            protection_entry,
+            protection_source,
+            {},
+            package_root=package_root,
+            seconds=None,
+            wait_for_start=True,
+        )
+        if protection["status"] != "running":
+            raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
+        survival_id = cast(str, protection["script_id"])
     report = launch_script(
         bridge,
         entry,
@@ -367,7 +401,9 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
+        extra_context={"survival_session_id": survival_id},
     )
+    report["survival_session_id"] = survival_id
     if automatic and report["status"] != "running":
         completed = report.get("script")
         if not (
@@ -709,6 +745,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             opened["bot"] = {
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
+                "survival_session_id": bot["survival_session_id"],
                 **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
             }
         return opened

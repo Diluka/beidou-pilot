@@ -8,10 +8,14 @@ function M.step(ctx, world)
         player.use_item(nil)
         return true, "observation_unavailable"
     end
-    if character.hp <= 0 then return true, "character_dead" end
     local state = ctx.state
     state.sustain = state.sustain or {}
     local memory = state.sustain
+    if character.hp <= 0 then
+        if memory.potion then player.use_item(nil) end
+        memory.potion = nil
+        return true, "character_dead"
+    end
 
     if character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
         or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then
@@ -58,7 +62,8 @@ function M.step(ctx, world)
         local now = world.now or 0
         if not memory.no_potion_at or now - memory.no_potion_at >= 30 then
             memory.no_potion_at = now
-            io_module.event(ctx, "sustain/no_potion", {reason = "no_potion", kind = kind, item_id = id})
+            io_module.event(ctx, "sustain/no_potion", {reason = "no_potion", kind = kind, item_id = id,
+                session_id = ctx.tick and ctx.tick.script_id})
         end
         return false, nil
     end

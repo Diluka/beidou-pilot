@@ -508,5 +508,36 @@ ctx.game.character.hp = 100
 death_tick(47)
 assert(receipt("revive-explicit")._ok and ctx.state.bot.mode ~= "revive")
 
+-- A survival sidecar can clear its item intent after the dynamic session has
+-- already observed the previous frame's occupied slot. Native revive rejects
+-- that pre-dispatch race as input_busy; retry it within the existing window,
+-- but never replay after dispatch feedback belongs to this session.
+ctx.game.character.hp = 0
+revive_status = {}
+local busy_attempts, calls_before_busy = 0, revive_calls
+player.revive = function()
+    revive_calls = revive_calls + 1
+    busy_attempts = busy_attempts + 1
+    if busy_attempts == 1 then return false, "input_busy" end
+    return true
+end
+death_tick(48, request("revive-after-potion", "hunt"))
+death_tick(48.1)
+assert(busy_attempts == 1 and receipt("revive-after-potion") == nil,
+    "input_busy is a known pre-dispatch admission rejection")
+death_tick(48.2)
+assert(busy_attempts == 1, "input_busy retry must retain the existing 0.2 second backoff")
+death_tick(48.31)
+assert(busy_attempts == 2 and revive_calls == calls_before_busy + 2,
+    "input_busy must retry within the existing three-second admission window")
+revive_status = {reason = "revive_request_dispatched", input_action = "revive", dispatched = true,
+    feedback_session_id = ctx.tick.script_id}
+death_tick(48.4)
+death_tick(48.7)
+assert(busy_attempts == 2, "a dispatched revive must never be replayed")
+ctx.game.character.hp = 100
+death_tick(49)
+assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
+
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game

@@ -124,7 +124,7 @@ nodes:
   - id: character-care.supply
     kind: scenario
     name: 按角色状态补足四组补给
-    summary: 根据当前最大 HP/MP 和已装备武器选择单次恢复至少一半的药品及匹配弹药，在完整商店中按共同比例购买到每类四组目标；部分补给仍须达到安全低水位才恢复狩猎。
+    summary: 按当前 HP/MP 上限与装备武器选择药水和匹配弹药，不依赖职业编号。可交易核心项目按共同比例补到四组；弹药不能补充或库存未达到安全低水位时不恢复狩猎。
     aliases: [补给, restock, 四组补给]
     anchors:
       - kind: file
@@ -133,10 +133,26 @@ nodes:
       - kind: document
         value: tools/BOT_SUPPLY.md
         description: 补给目标、部分购买和恢复边界。
+  - id: character-care.survival
+    kind: scenario
+    name: 独立维持角色生命和法力
+    summary: 默认 Bot 先启动生存会话，再启动动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
+    aliases: [生存保护, 用药, sustain]
+    anchors:
+      - kind: file
+        value: bot/survival.lua
+        description: 默认 Bot 的独立用药入口。
+      - kind: file
+        value: bot/lib/sustain.lua
+        description: 原有 HP 和 MP 阈值、药品选择及无药处理。
+      - kind: symbol
+        file: cli/beidou_pilot/cli.py
+        value: start_default_bot
+        description: 先受理或复用唯一生存会话，再受理动态会话。
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
-    summary: 生存保护之后依次处理装备安全事务、AP 和 SP；扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
+    summary: 生存会话持有物品槽时，装备、AP 和 SP 让行；空闲时依次处理装备安全事务、AP 和 SP。扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
     aliases: [常驻加点, resident allocation]
     anchors:
       - kind: file
@@ -227,6 +243,7 @@ relations:
   - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.trade, summary: 实际买卖复用原生普通商店交易与库存、金币确认。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
+  - {from: character-care.survival, type: part_of, to: character-care, summary: 独立用药保护归角色维护。}
   - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
   - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
@@ -251,6 +268,23 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.survival.flow
+    name: 动态脚本异常后继续用药保护
+    summary: 默认 Bot 用不同的 Lua 会话分别执行用药和动态行为，二者可以共享同一角色而各自释放输入。
+    scenario: character-care.survival
+    startsAt: start
+    steps:
+      - {id: start, kind: action, name: 先受理或复用生存会话, summary: 核对同一客户端实例中只有一个活动生存会话。, concept: character-care.survival}
+      - {id: play, kind: action, name: 启动动态会话并独立判断用药, summary: 角色存活且达阈值时提交配置药品，移动和攻击可继续。}
+      - {id: outcome, kind: decision, name: 本次运行发生了什么, summary: 动态异常与主动交接分别处理。}
+      - {id: protect, kind: outcome, name: 动态停止并放键，生存继续, summary: 操作者可重新启动动态层，复用已活动的生存会话。}
+      - {id: stop, kind: outcome, name: 停止保护并释放其用药输入, summary: 确认安全图补给交接、显式停止保护或离开角色后结束。}
+    transitions:
+      - {from: start, to: play}
+      - {from: play, to: outcome}
+      - {from: outcome, to: play, when: 动态与生存均继续运行}
+      - {from: outcome, to: protect, when: 战斗或寻路脚本异常}
+      - {from: outcome, to: stop, when: 安全补给交接或停止保护}
   - id: character-care.resident-equipment.flow
     name: 发现并安全换上明确升级
     summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。
@@ -329,9 +363,9 @@ flows:
     scenario: character-care.supply
     startsAt: observe
     steps:
-      - {id: observe, kind: action, name: 读取角色与库存, summary: 取得最大 HP/MP、唯一武器、背包容量和已有数量。, concept: character-care.supply}
-      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 依据原生世界地图选择门户段数最少且覆盖全部核心需求的安全商店；HP/MP 药在该店内取最小充分值，弹药匹配当前武器；若同店出售通用回城卷则记录机会性储备。}
-      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容弹药、完整商店或核心商品现场报价时不再继续移动或购买。}
+      - {id: observe, kind: action, name: 读取角色与库存, summary: 读取 HP/MP 上限、武器槽与库存。弹药需求不按职业判断。, concept: character-care.supply}
+      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 选择门户段数最少且覆盖可交易核心项目的安全商店。补充式弹药不可交易时仍计划补药。}
+      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容普通弹药、可达商店或核心商品报价时停止。}
       - {id: target, kind: action, name: 计算核心与储备目标, summary: HP、MP 和弹药各以四组为核心目标；同店可买通用回城卷时另以10个为储备目标，已有库存分别扣除。}
       - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取核心商品、实时报价、金币、数量上限和消费栏容量；回城卷现场不存在时只跳过储备。}
       - {id: cleanup, kind: action, name: 在同店按保护规则清包, summary: 启用时优先选可达且货品齐全的杂货店，到店核对候选槽位、数量和报价上限。, concept: character-care.inventory-clean}
@@ -341,7 +375,7 @@ flows:
       - {id: confirmed, kind: decision, name: 计划批次是否全部确认, summary: 未知批次不重放，已完成批次保留结构化回执。}
       - {id: unknown, kind: outcome, name: 保留已确认交易并停止, summary: 报告未知批次与已确认回执，并尝试关店；关店失败一并报告。}
       - {id: sync, kind: action, name: 同步使用和低水位配置, summary: 方案无未知交易后写入实际 HP/MP 药及弹药 ID；零购买也同步，并以一组作为每类安全低水位。}
-      - {id: safe, kind: decision, name: 核心类别是否达到安全低水位, summary: 四组是核心补足目标；HP、MP 和弹药至少各达到一组才允许继续装备交易或恢复，回城卷不足不阻止。}
+      - {id: safe, kind: decision, name: 核心类别是否达到安全低水位, summary: 可交易核心类别至少各达一组，且无未支持弹药，才能继续装备购买或回图。回城卷不足不阻止。}
       - {id: equipment, kind: action, name: 处理自动装备买卖, summary: 补给安全后消费可领取旧装备证明，并在已核验装备商店按预算购买至多一件严格升级。, concept: character-care.equipment-commerce}
       - {id: equipment-result, kind: decision, name: 装备交易是否可安全结束, summary: 已完成、无候选或明确跳过可以恢复；unknown 或需人工核对时停在安全地图。}
       - {id: hold, kind: outcome, name: 保留部分补给并停在安全地图, summary: 报告补给差额或装备交易未决，不恢复狩猎。}
@@ -361,8 +395,8 @@ flows:
       - {from: confirmed, to: unknown, when: 任一批次结果未知}
       - {from: confirmed, to: sync, when: 计划批次均确认}
       - {from: sync, to: safe}
-      - {from: safe, to: hold, when: 任一类低于一组}
-      - {from: safe, to: equipment, when: 各类均达到一组}
+      - {from: safe, to: hold, when: 任一类低于一组或弹药无法补充}
+      - {from: safe, to: equipment, when: 各类达到一组且无未补弹药}
       - {from: equipment, to: equipment-result}
       - {from: equipment-result, to: resume, when: 装备交易完成、跳过或没有候选}
       - {from: equipment-result, to: hold, when: 装备交易出现 unknown 或需人工核对}

@@ -6,6 +6,7 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_package import is_survival_script
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .observations import NativeObserver
 
@@ -24,7 +25,7 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
     request_id = uuid.uuid4().hex
     with control(backend, "quick move"):
         state, _ = quick_observe(backend, instance_id, character_id)
-        active = [script for script in state.get("scripts", []) if script["status"] == "running"]
+        active = [script for script in state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
         if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
@@ -57,7 +58,7 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             route_path = str(path.resolve())
         (queue / "move-results").mkdir(parents=True, exist_ok=True)
         final_state, _ = quick_observe(backend, instance_id, character_id)
-        final_active = [script for script in final_state.get("scripts", []) if script["status"] == "running"]
+        final_active = [script for script in final_state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求移动。")
         if move_kind == "map":
@@ -95,7 +96,7 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
     request_id = uuid.uuid4().hex
     with control(backend, "quick idle"):
         state, _ = quick_observe(backend, instance_id, character_id)
-        active = [script for script in state.get("scripts", []) if script["status"] == "running"]
+        active = [script for script in state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
         if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
         publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)
