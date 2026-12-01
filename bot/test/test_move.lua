@@ -587,6 +587,44 @@ assert(terrain.platform_at(drop_graph,world.character.x,world.character.y,20)==5
 assert(step(mover,ctx,world)=="done" and direction==nil,
     "a grounded landing on platform 5 within 20px of destination completes the drop")
 
+-- #707 captured geometry: the route starts on a long slope whose remote y is
+-- only 5.4px above the landing, although the local lip-to-floor drop is 11.65px.
+-- A real airborne sample followed by unique target contact in the existing
+-- 20px x window completes on that first contact instead of waiting for 10px
+-- relative to the stale remote start_y.
+local remote_drop_graph = {platforms={
+    {left=1953,right=2255.05,segments={1953,2255.05,646,652.25}},
+    {left=1900,right=1930,segments={1900,1930,658.477,658.477}},
+}}
+local remote_drop = {kind="drop",from=1,to=2,x=1953,destination=1910.5,rise=12.477,
+    provenance="native_drop"}
+local function remote_pose(x,y,on_ground,vx,vy,time)
+    world.character={x=x,y=y,on_ground=on_ground}
+    game.character={physics={velocity={x=vx,y=vy}}}
+    ctx.tick.time=time
+    return step(mover,ctx,world)
+end
+mover=move.new(remote_drop_graph);begin(remote_drop)
+assert(remote_pose(2255.05,652.25,true,-5.5,.2,0)=="running" and mover.start_y==652.25)
+assert(remote_pose(1946.13,646,true,-125,0,.1)=="running" and direction=="left")
+assert(remote_pose(1938.63,646.9,false,-124.97,60,.2)=="running"
+    and mover.phase=="wait" and mover.airborne and direction==nil)
+status,reason=remote_pose(1927.22,657.65,true,-64.87,1.47,.3)
+assert(status=="done" and not reason and mover.index==2 and direction==nil,
+    "unique target contact after observed flight completes the short drop")
+
+-- Equal-distance target projections are not enough to identify the intended
+-- landing platform, even with flight evidence and an in-range x coordinate.
+local ambiguous_drop_graph={platforms={remote_drop_graph.platforms[1],
+    remote_drop_graph.platforms[2],
+    {left=1900,right=1930,segments={1900,1930,658.477,658.477}}}}
+mover=move.new(ambiguous_drop_graph);begin(remote_drop)
+remote_pose(2255.05,652.25,true,-5.5,.2,0)
+remote_pose(1938.63,646.9,false,-124.97,60,.2)
+status,reason=remote_pose(1927.22,657.65,true,-64.87,1.47,.3)
+assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
+    "ambiguous target contact remains a failed landing")
+
 mover = move.new(drop_graph)
 begin(natural_drop)
 world.character = {x=-93,y=469,on_ground=true}
@@ -1539,6 +1577,86 @@ assert(step(mover,ctx,world)=="running")
 world.character.on_ground=true;world.character.x=edge29.destination;world.character.y=334
 assert(step(mover,ctx,world)=="done" and direction==nil and mover.retries==0)
 terrain.platform_at = platform_at
+-- #691: reduced P23 → P22 geometry from the Park capture. The last source
+-- update (299) and first grounded target update (318) bracket the entire jump.
+do
+    local saved_map, saved_scene = world.map_id, world.scene_generation
+    local geometry = {model=map10000.model,terrain_left=938,terrain_right=3548,ropes={},walls={},
+        platforms={
+            {index=1,left=3368,right=3548,open_left=true,open_right=true,segments={3368,3548,634,634}},
+            {index=2,left=938,right=3368,open_left=true,open_right=true,segments={938,3368,574,574}},
+        },candidates={walk={},step={},jumpup={1,2,3374,3358,60},drop={},rope={}}}
+    local function launch(with_baseline, ambiguous, same_platform)
+        geometry.platforms[3] = ambiguous and
+            {index=3,left=3300,right=3360,open_left=true,open_right=true,segments={3300,3360,583,583}} or nil
+        local graph = assert(terrain.build(geometry))
+        local edge = assert(terrain.plan(graph,1,2,{speed=125,max_jump_height=77.00625}))[1]
+        assert(edge.kind=="jumpup" and edge.from==1 and edge.to==2)
+        if same_platform then
+            edge.to, edge.destination = 1, 3372
+            edge.directional_launch.target = {platform=1,node=1,x=3372,y=634,left=3368,right=3548}
+        end
+        mover = move.new(graph)
+        begin(edge)
+        action,direction=nil,nil
+        world.map_id,world.scene_generation=100000200,2
+        world.character.x,world.character.y=3495,634
+        game.character={physics={update_id=269,x=3495,y=634,on_ground=true,velocity={x=0,y=0}}}
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=0.1
+        assert(step(mover,ctx,world)=="running")
+        ctx.tick.time=0.2
+        assert(step(mover,ctx,world)=="running" and mover.phase=="directional_runup")
+        world.character.x,ctx.tick.time=3375,1.12
+        game.character.physics={update_id=with_baseline and 299 or nil,
+            x=3374.5,y=634,on_ground=true,velocity={x=-125,y=0}}
+        assert(step(mover,ctx,world)=="running" and mover.phase=="launch" and action=="jump" and direction=="left")
+    end
+    local function target_sample(update_id, on_ground, x, y)
+        world.character.x,world.character.y=3352,574 -- display can disagree with native physics
+        game.character.physics={update_id=update_id,x=x or 3352.4535,y=y or 574,on_ground=on_ground,
+            velocity={x=-125,y=0}}
+    end
+    launch(true)
+    ctx.tick.time=1.69
+    target_sample(318,true)
+    assert(step(mover,ctx,world)=="done" and direction==nil and action==nil and mover.airborne==nil,
+        "the first fresh unique grounded target sample completes the submitted jump even without an airborne tick")
+    assert(step(mover,ctx,world)=="done" and direction==nil and action==nil, "do not resubmit the finished jump")
+
+    launch(true)
+    ctx.tick.time=1.45
+    assert(step(mover,ctx,world)=="running" and mover.phase=="wait" and action==nil and direction=="left")
+    ctx.tick.time=1.69
+    target_sample(318,true)
+    assert(step(mover,ctx,world)=="done" and direction==nil and action==nil,
+        "the same observation completes the edge after Jump has already been released")
+
+    for _, case in ipairs({
+        {name="stale ID",id=299,ground=true},
+        {name="regressed ID",id=298,ground=true},
+        {name="missing ID",ground=true},
+        {name="missing launch ID",id=318,ground=true,missing_baseline=true},
+        {name="unknown physical ground",id=318},
+        {name="airborne physical sample",id=318,ground=false},
+        {name="fresh source platform",id=318,ground=true,x=3374.5,y=634},
+        {name="ambiguous grounded target",id=318,ground=true,ambiguous=true},
+        {name="different scene",id=318,ground=true,other_scene=true},
+        {name="different map",id=318,ground=true,other_map=true},
+        {name="missing map identity",id=318,ground=true,missing_map=true},
+        {name="fresh same-platform contact",id=318,ground=true,x=3374.5,y=634,same_platform=true},
+    }) do
+        launch(not case.missing_baseline,case.ambiguous,case.same_platform)
+        ctx.tick.time=1.69
+        if case.other_scene then world.scene_generation=3 end
+        if case.other_map then world.map_id=100000000 end
+        if case.missing_map then world.map_id=nil end
+        target_sample(case.id,case.ground,case.x,case.y)
+        assert(step(mover,ctx,world)=="running" and mover.phase=="wait" and action==nil,
+            case.name .. " must not confirm landing")
+    end
+    world.map_id, world.scene_generation = saved_map, saved_scene
+end
 -- Adjacent 60px ledges require a modeled early launch, in both directions.
 for _, sign in ipairs({1, -1}) do
     local function span(a, b, y)

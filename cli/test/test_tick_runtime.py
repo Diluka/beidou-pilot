@@ -134,6 +134,9 @@ end
     def test_independent_action_slots_and_selective_clear(self) -> None:
         self.run_contract("independent-slots")
 
+    def test_item_protection_waits_for_native_release_and_rolls_back_discarded_intents(self) -> None:
+        self.run_contract("protected-item-lifecycle")
+
     def test_scene_lists_preserve_true_false_and_unknown_independently(self) -> None:
         self.run_contract("scene-list-completeness")
 
@@ -160,6 +163,12 @@ end
 
     def test_multiple_states_share_one_machine_and_cancel_only_owned_input(self) -> None:
         self.run_contract("sessions")
+
+    def test_shared_facts_span_cadences_without_sharing_private_state_or_ownership(self) -> None:
+        self.run_contract("shared-context")
+
+    def test_shared_facts_enforce_bounds_and_discard_stale_or_failed_writes(self) -> None:
+        self.run_contract("shared-context-boundaries")
 
     def test_owned_stop_and_dynamic_errors_preserve_survival_session_input(self) -> None:
         self.run_contract("owned-stop-sessions")
