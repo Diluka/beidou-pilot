@@ -1159,12 +1159,14 @@ local function main(context)
                 local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
                     or (safe_map ~= nil and world.map_id ~= safe_map)
                 local retreat_required = reason == "low" and dangerous_map
-                if memory.supply_guard_reason ~= reason or not memory.supply_guard_at
+                local retreat = retreat_required and begin_retreat(reason, nil, "map_binding") or nil
+                if retreat or memory.supply_guard_reason ~= reason or not memory.supply_guard_at
                     or now - memory.supply_guard_at >= 10 then
                     supply_guard.session_id = context.tick.script_id
                     supply_guard.map_id, supply_guard.goal, supply_guard.safe_map = world.map_id, hunt_map, safe_map
                     if reason == "low" then
                         supply_guard.travel_blocked = "supply_low"
+                        supply_guard.handoff_id = retreat and retreat.handoff_id or nil
                         io_module.event(context, "supply/low", supply_guard)
                         io_module.event(context, "travel/wait", {reason = "supply_low", map_id = world.map_id,
                             goal = hunt_map, safe_map = safe_map, retreat = retreat_required})
@@ -1176,7 +1178,6 @@ local function main(context)
                 if retreat_required then
                     metric_call("observe", context, {ready = false})
                     metric_call("target", nil)
-                    begin_retreat(reason, nil, "map_binding")
                 else
                     supply_blocked = supply_guard
                 end

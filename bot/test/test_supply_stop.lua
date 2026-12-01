@@ -176,6 +176,22 @@ assert(tick(ctx) ~= "done" and last("supply/retreat") == arrival and last("comma
 ctx.tick.time=3; commands={{id="resume-known",kind="hunt",_ok=true}}
 assert(tick(ctx)==nil and ctx.state.supply_retreat==nil and ctx.state.bot.mode=="hunt")
 
+-- A low stock noticed while idle on a bound hunting map must carry the same
+-- handoff as its arrival. The manual command path does not exercise this event.
+local scoped = start("idle", "survival-session")
+scoped.state.bot.config = ctx.state.bot.config
+scoped.behavior_sessions, scoped.shared = ctx.behavior_sessions, ctx.shared
+scoped.tick.index, scoped.tick.control_release_pending = 92, false
+scoped.tick.session_status = ctx.tick.session_status
+plan = "hunt_map=1\nsafe_map=1\n"
+supply.check = function()
+    return {status="low", reason="low", items={{kind="red", item_id=2000002, quantity=1, threshold=100}}}
+end
+assert(tick(scoped) ~= "done" and last("supply/low").handoff_id == "session-1-92")
+scoped.tick.time = 1
+assert(tick(scoped) ~= "done")
+assert(last("supply/retreat").handoff_id == last("supply/low").handoff_id)
+
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 survival_signal.publish = old_signal_publish
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check
