@@ -26,6 +26,9 @@ local expected = {
         select = 2,
         step = 5,
     },
+    skill_range = {
+        resolve = 1,
+    },
     idle = {
         step = 5,
     },
@@ -373,6 +376,7 @@ dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_loot.lua")
 dofile("bot/test/test_combat.lua")
+dofile("bot/test/test_skill_range.lua")
 dofile("bot/test/test_refuge.lua")
 dofile("bot/test/test_safe_spot.lua")
 dofile("bot/test/test_idle.lua")
