@@ -1,0 +1,150 @@
+-- The coordinator must supply a fresh, worker-specific admission decision.
+-- Absence is not permission. This runner never clears another session's input.
+local scheduler = require("lib.scheduler")
+local character_state = require("lib.state")
+local memory_store = require("lib.memory")
+local receipt = require("lib.growth_receipt")
+local world_module = require("lib.world")
+local modules = {
+    equipment = require("lib.equipment"),
+    ap = require("lib.ap_guard"),
+    sp = require("lib.skill_allocator"),
+}
+local M = {}
+local memory_keys = {equipment = "equipment_runtime", ap = "ap_guard", sp = "skill_allocator"}
+
+local function has_receipt(state, worker)
+    local memory = state[memory_keys[worker]]
+    local equipment = worker == "equipment" and state.store and state.store.equipment
+    return not not (memory and (memory.pending or memory.unknown)
+        or type(equipment) == "table" and equipment.fence ~= nil)
+end
+
+function M.step(ctx, world, worker, admission)
+    local state = ctx.state
+    state.growth_scheduler = state.growth_scheduler or scheduler.new()
+    -- Pending/unknown states must be observed even after admission is withdrawn;
+    -- the original state machines never dispatch while resolving those states.
+    local resolving = has_receipt(state, worker)
+    if not resolving then
+        if admission == nil then return "waiting", "admission_unavailable" end
+        if admission ~= worker then return "waiting", "admission_denied" end
+        local character = world.character
+        if world.ready ~= true or not character or character.hp == nil or character.hp <= 0
+            or character.max_hp == nil or character.max_hp <= 0 or character.mp == nil
+            or character.max_mp == nil or character.max_mp <= 0 or not world.inventory then
+            return "waiting", "observation_unavailable"
+        end
+        local status = ctx.game.player.status()
+        if not status or not status.slots or not status.slots.item or type(status.held) ~= "table" then
+            return "waiting", "item_slot_unknown"
+        end
+        if status.slots.item.input_action ~= nil or status.slots.item.protection_releasing then
+            return "waiting", "item_slot_busy"
+        end
+        for _, key in ipairs(status.held) do
+            if key == "use_item" then return "waiting", "item_slot_busy" end
+        end
+    end
+    local result, ran = scheduler.run(state.growth_scheduler, worker, world.now or 0, 1, 0.2, function()
+        return assert(modules[worker], "unknown growth worker").step(ctx, world, resolving or admission ~= worker)
+    end)
+    return result.status, result.reason, result.block_dynamic == true, ran
+end
+
+local active_primary = {idle = true, hunt = true, follow = true}
+
+local function admission(ctx, world, worker)
+    local fact = ctx.shared.read("bot.growth_admission")
+    local primary = ctx.shared.read("bot.primary_goal")
+    if not fact or not primary then return nil, "admission_unavailable" end
+    local goal, grant = primary.value, fact.value
+    if type(goal) ~= "table" or type(grant) ~= "table" or primary.session_id ~= "resident-primary-goal"
+        or goal.status ~= "ready" or not active_primary[goal.kind] or goal.controller_session_id ~= fact.session_id
+        or goal.executor_session_id ~= fact.session_id or not world.character or world.character.id ~= goal.character_id
+        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id or goal.scene_generation ~= ctx.tick.scene_generation
+        or grant.scene_generation ~= ctx.tick.scene_generation or grant.generation ~= goal.generation
+        or type(grant.window) ~= "string" or grant.window ~= goal.growth_window then
+        return nil, "admission_denied"
+    end
+    local controller = ctx.tick.session_status(fact.session_id)
+    if not controller or controller.status ~= "running" or controller.control_released ~= true then
+        return nil, "controller_release_pending"
+    end
+    return grant.window
+end
+
+local config_keys = {equipment = "resident_equipment_enabled", ap = "resident_ap_enabled", sp = "resident_sp_enabled"}
+
+function M.main(ctx, worker)
+    local state = ctx.state
+    if not state.bot then
+        local root = state.bot_root or "/work/bot"
+        character_state.bot_root = root
+        state.bot = character_state.new()
+        if worker == "equipment" then state.store_path = root .. "/memory.lua" end
+    end
+    local world = world_module.observe(ctx)
+    if worker ~= "equipment" and not state.growth_receipt_path then
+        if not world.character or not world.character.id or world.character.id == 0 then
+            return {worker = worker, status = "waiting", reason = "character_unavailable"}
+        end
+        local path = (state.bot_root or "/work/bot") .. "/growth-" .. worker .. ".receipt.lua"
+        local pending, reason = receipt.load(path)
+        if reason then return {worker = worker, status = "fault", reason = reason} end
+        state.growth_receipt_path = path
+        if pending then state[memory_keys[worker]] = {unknown = pending} end
+    end
+    local window, reason = admission(ctx, world, worker)
+    local retire = ctx.shared.read("bot.growth_retire")
+    local primary = retire and ctx.shared.read("bot.primary_goal")
+    local retiring = retire and primary and primary.session_id == "resident-primary-goal"
+        and primary.value.executor_session_id == retire.session_id and primary.value.kind == "supply"
+        and retire.value[worker] == ctx.tick.script_id
+    if retiring or state.bot.config[config_keys[worker]] == 0 then
+        window, reason = nil, retiring and "supply_handoff" or "disabled"
+    end
+    local enabled = not retiring and state.bot.config[config_keys[worker]] ~= 0
+    if worker == "equipment" then
+        local equipment = state.equipment_runtime
+        if not window and equipment and equipment.mover then
+            ctx.game.player.stop("owned")
+            modules.equipment.interrupt(ctx)
+        end
+        if enabled and world.ready and not state.store then state.store = memory_store.load(state.store_path, world.now) end
+    end
+    local result, detail, blocking, ran = M.step(ctx, world, worker,
+        window and window ~= state.finished_growth_window and worker or nil)
+    if window and ran and not blocking then state.finished_growth_window = window end
+    if detail == "admission_unavailable" then detail = reason or detail end
+    if retiring then
+        local self = ctx.tick.session_status(ctx.tick.script_id)
+        if not has_receipt(state, worker) and self and self.control_released then
+            return "done", "supply_handoff"
+        end
+        detail = "supply_release_pending"
+    end
+    local character = world.character
+    local character_id = character and character.id
+    local scene_generation = ctx.tick.scene_generation
+    local demand
+    if enabled and not window and world.ready and character_id and character_id > 0
+        and character.hp and character.hp > 0 and world.inventory then
+        local cached = state.growth_demand
+        if not cached or cached.character_id ~= character_id or cached.scene_generation ~= scene_generation
+            or world.now >= cached.next_at then
+            local wanted, waiting = modules[worker].wants(ctx, world)
+            cached = {character_id = character_id, scene_generation = scene_generation, next_at = world.now + 0.5,
+                wanted = wanted == true, waiting = waiting}
+            state.growth_demand = cached
+        end
+        demand = cached.wanted
+        if not demand and not has_receipt(state, worker) then detail = cached.waiting or detail end
+    else state.growth_demand = nil end
+    local report = {worker = worker, status = result, reason = detail, window = window, blocking = blocking == true,
+        demand = demand, character_id = character_id, scene_generation = scene_generation}
+    ctx.shared.publish("bot.growth." .. worker, report, 1500, "role")
+    return report
+end
+
+return M

@@ -137,6 +137,9 @@ class LuaStrategyContract(unittest.TestCase):
             "navigate_resident.lua",
             "follow_resident.lua",
             "hunt_resident.lua",
+            "equipment_resident.lua",
+            "ap_resident.lua",
+            "sp_resident.lua",
         ):
             (image_bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         for arguments, duration, bot, label in (
@@ -155,7 +158,7 @@ class LuaStrategyContract(unittest.TestCase):
                     side_effect=[
                         {"status": "running", "script_id": session}
                         for session in (
-                            ("protection", "idle", "navigate", "follow", "hunt", "dynamic")
+                            ("protection", "idle", "navigate", "follow", "hunt", "equipment", "ap", "sp", "dynamic")
                             if bot == image_bot
                             else ("standalone",)
                         )
@@ -169,7 +172,7 @@ class LuaStrategyContract(unittest.TestCase):
                 if bot == image_bot:
                     self.assertEqual("protection", report["survival_session_id"])
                     self.assertIsNone(launch.call_args_list[0].kwargs["seconds"])
-                    self.assertEqual(6, launch.call_count)
+                    self.assertEqual(9, launch.call_count)
                     self.assertEqual(
                         {name: name for name in ("idle", "navigate", "follow", "hunt")}, report["behavior_sessions"]
                     )

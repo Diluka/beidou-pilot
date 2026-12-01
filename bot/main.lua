@@ -16,6 +16,7 @@ local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
+local growth_admission = require("lib.growth_admission")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply = require("lib.supply")
@@ -50,8 +51,8 @@ local function main(context)
     local field_authorized
     local idle_authorized, binding_authorized = false, false
     local resident_config = bot.config or defaults
-    local can_delegate = resident_config.resident_equipment_enabled == 0
-        and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0
+    local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
+        and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0)
     local can_delegate_idle = idle_session and can_delegate
     local scoped_supply = can_delegate_idle and context.survival_session_id and context.shared
     local now = context.tick.time
@@ -164,6 +165,7 @@ local function main(context)
                 or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
                 or (trip or bot.mode == "travel") and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
+            local growth = memory.growth_lane and memory.growth_lane.claim
             local idle_delegate = idle_authorized and kind == "idle" and idle_session or nil
             local nav_delegate = kind == "navigate" and trip and not trip.delegate_revoked and trip.delegate_session_id or nil
             local field_delegate = field_authorized == kind and behavior_sessions[kind] or nil
@@ -175,7 +177,8 @@ local function main(context)
                 delegate_session_id = idle_delegate or nav_delegate or field_delegate,
                 target = not workflow_hold and (trip and trip.target or bot.target) or nil,
                 request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
-                    or field_delegate and kind == "follow" and memory.follow_request_id or nil,
+                    or kind == "follow" and memory.follow_request_id or nil,
+                growth_window = growth and growth.window or nil,
                 move_kind = nav_delegate and trip.kind or nil,
                 deadline = nav_delegate and trip.deadline or nil,
                 route_path = nav_delegate and trip.path or nil,
@@ -591,6 +594,18 @@ local function main(context)
         end
     end
     if #commands > 0 then memory.force_publish = true end
+    local parked = memory.supply_retreat and memory.supply_retreat.handoff_id
+        and memory.supply_retreat.status == "arrived"
+    local marker
+    if context.shared and context.survival_session_id and not memory.quick_move and not memory.travel
+        and (not memory.supply_retreat or parked) and not bot.supply_requested then
+        marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
+            context.tick.script_id, character.id)
+    end
+    if growth_admission.step(context, world, #commands > 0 or marker ~= nil) then
+        context.game.player.stop("owned")
+        return publish(world)
+    end
     if memory.primary_idle_request then
         local request = memory.primary_idle_request
         local confirmed = primary_ready("idle", request.id)
@@ -665,40 +680,33 @@ local function main(context)
         return
     end
 
-    local parked = memory.supply_retreat and memory.supply_retreat.handoff_id
-        and memory.supply_retreat.status == "arrived"
-    if context.shared and context.survival_session_id and not quick_move and not memory.travel
-        and (not memory.supply_retreat or parked) and not bot.supply_requested then
-        local marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
-            context.tick.script_id, character.id)
-        if marker then
-            if memory.workflow_token ~= marker.token then
-                cancel_combat()
-                abort_sweep()
-                if memory.mover then move.stop(memory.mover) end
-                memory.mover, memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil, nil
-                memory.workflow_token = marker.token
-            end
-            workflow_hold = marker
-            if memory.binding_nav then
-                local binding = memory.binding_nav
-                binding.delegate_revoked = true
-                if delegate_released(binding.delegate_session_id) then memory.binding_nav = nil end
-            end
-            context.game.player.stop("owned")
-            if not memory.binding_nav and character.hp and character.hp > 0 then
-                local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
-                    character_id = character.id, scene_generation = world.scene_generation,
-                    survival = context.survival_session_id,
-                    allow_input = marker.scene_generation == world.scene_generation and marker.expires_at > os.time()}
-                for name, id in pairs(behavior_sessions) do claim[name] = id end
-                for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
-                context.shared.publish("bot.workflow_yield", claim, 600, "scene")
-            else
-                context.shared.publish("bot.workflow_yield", false, 600, "scene")
-            end
-            return publish(world)
+    if marker then
+        if memory.workflow_token ~= marker.token then
+            cancel_combat()
+            abort_sweep()
+            if memory.mover then move.stop(memory.mover) end
+            memory.mover, memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil, nil
+            memory.workflow_token = marker.token
         end
+        workflow_hold = marker
+        if memory.binding_nav then
+            local binding = memory.binding_nav
+            binding.delegate_revoked = true
+            if delegate_released(binding.delegate_session_id) then memory.binding_nav = nil end
+        end
+        context.game.player.stop("owned")
+        if not memory.binding_nav and character.hp and character.hp > 0 then
+            local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
+                character_id = character.id, scene_generation = world.scene_generation,
+                survival = context.survival_session_id,
+                allow_input = marker.scene_generation == world.scene_generation and marker.expires_at > os.time()}
+            for name, id in pairs(behavior_sessions) do claim[name] = id end
+            for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
+            context.shared.publish("bot.workflow_yield", claim, 600, "scene")
+        else
+            context.shared.publish("bot.workflow_yield", false, 600, "scene")
+        end
+        return publish(world)
     end
     if memory.workflow_token then
         memory.workflow_token = nil
@@ -1244,13 +1252,19 @@ local function main(context)
                 memory.force_publish = true
                 return publish(world)
             end
+            local growth_drained = growth_admission.retire_for_supply(context)
             local retire = {}
             for kind, id in pairs(behavior_sessions) do
                 local status = context.tick.session_status(id)
                 if not status or status.status == "running" or status.control_released ~= true then retire[kind] = id end
             end
-            if next(retire) then
-                context.shared.publish("bot.behavior_retire", retire, 1000, "role")
+            local behavior_draining = next(retire) ~= nil
+            if behavior_draining then context.shared.publish("bot.behavior_retire", retire, 1000, "role") end
+            if not growth_drained or behavior_draining then
+                if not growth_drained then
+                    retreat.status, retreat.protection_reason = "waiting_growth_handoff", "growth_release_pending"
+                    memory.force_publish = true
+                end
                 return publish(world)
             end
             if context.survival_session_id ~= nil then
