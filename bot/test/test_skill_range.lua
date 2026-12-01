@@ -65,11 +65,13 @@ local normal = range.resolve({action = "attack", weapon = 1322005, job = 100, pa
 assert(normal.status == "partial" and normal.effects[1].geometry.kind == "action_rectangle")
 assert(normal.effects[1].facing == "mirror_x" and normal.effects[1].obstruction == "unknown")
 assert(normal.effects[1].modifiers == nil and normal.effects[1].geometry.far_x == nil)
-local slash = range.resolve({action = "skill", skill_id = 1001005, level = 1, weapon = "blunt", passives = unrelated})
+local slash = range.resolve({action = "skill", skill_id = 1001005, level = 1, weapon = 1322005, passives = unrelated})
 assert(slash.status == "partial" and slash.effects[1].multiple_targets and slash.effects[1].geometry.kind == "action_rectangle")
 assert(slash.effects[1].modifiers == nil and #slash.effects[1].missing == 2)
-local unsupported_melee = range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = "bow"})
-assert(unsupported_melee.status == "partial" and unsupported_melee.effects[1].missing[3] == "weapon_applicability")
+for _, weapon in ipairs({"bow", "blunt", 1422005}) do
+    local unsupported_melee = range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = weapon})
+    assert(unsupported_melee.status == "partial" and unsupported_melee.effects[1].missing[3] == "weapon_applicability")
+end
 
 for _, query in ipairs({
     {action = "attack", weapon = "bow", passives = {}, passives_complete = true}, -- job not observed

@@ -116,9 +116,9 @@ local function physical_range(request, weapon, job)
     return effect
 end
 
-local function melee_range(weapon, skill)
+local function melee_range(skill_weapon_unverified)
     local missing = {"action_rectangle_coordinates", "obstruction"}
-    if skill and weapon ~= "blunt" then missing[#missing + 1] = "weapon_applicability" end
+    if skill_weapon_unverified then missing[#missing + 1] = "weapon_applicability" end
     return attack_effect("melee_action_rectangle", "caster", "mirror_x", "unknown",
         {kind = "action_rectangle"}, missing)
 end
@@ -136,7 +136,7 @@ function M.resolve(request)
         if projectile[weapon] then
             out.effects[1] = physical_range(request, weapon, job)
         elseif melee_weapons[weapon] then
-            out.effects[1] = melee_range(weapon, false)
+            out.effects[1] = melee_range(false)
         else
             out.reason = "weapon_unknown"
             return out
@@ -179,7 +179,7 @@ function M.resolve(request)
                 sid == 2001004 and "directed_terrain" or "ignore_terrain", band(50, 300), {})
             out.effects[1].branch = "ordinary_cast"
         elseif sid == 1001004 or sid == 1001005 then
-            out.effects[1] = melee_range(weapon, true)
+            out.effects[1] = melee_range(request.weapon ~= 1322005) -- only this item was tested with both skills
             if sid == 1001005 then out.effects[1].multiple_targets = true end
         elseif sid == 3001004 or sid == 3001005 or sid == 4001344 then
             if not weapon then
