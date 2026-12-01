@@ -511,16 +511,17 @@ function M.step(s, context, world)
             return fail(reason or "move_failed")
         end
         if status == "done" then
-            s.path = nil
             if s.rope_portal then
                 if not s.mover.on_rope or s.mover.rope_index ~= s.rope_portal.index
                     or c.on_ground ~= false or math.abs(c.x - leg.x) > 10 or math.abs(c.y - leg.y) > 6 then
                     return fail("rope_portal_position_unconfirmed")
                 end
+                if not move.await_vertical(context) then return "running" end
                 p.stop("owned")
-                if not p.move("up") then return fail("rope_portal_input_failed") end
+                if not p.move("up", "protected") then return fail("rope_portal_input_failed") end
                 s.rope_portal_armed, s.portal_wait = true, now
             end
+            s.path = nil
         end
         return "running"
     end
@@ -740,7 +741,6 @@ function M.step(s, context, world)
         and s.retries == nil and s.edge_retries == nil and not s.alternate and not s.blocked then
         -- Consume the startup observation even when it is grounded, unknown, or
         -- otherwise ineligible. A later knockback must not become a new handoff.
-        s.rope_start_used = true
         if c.on_rope == true and c.on_ground == false then
             local matched, ambiguous
             for _, rope in ipairs(s.graph.ropes or {}) do
@@ -758,8 +758,10 @@ function M.step(s, context, world)
                     -- Bound the whole accepted near-tail range at the same
                     -- conservative 55px/s rope speed used by airborne recovery.
                     local budget = (s.graph.model.rope_grab + 6) / 55 + 0.5
+                    if not move.await_vertical(context) then return "running" end
                     p.stop("owned")
-                    if not p.move("down") then return fail("rope_start_input_failed") end
+                    if not p.move("down", "protected") then return fail("rope_start_input_failed") end
+                    s.rope_start_used = true
                     s.rope_start = {rope=matched.index,x=matched.x,bottom=bottom,platform=landing,
                         height=match.height,generation=world.scene_generation,deadline=now+budget}
                     io_module.event(context, "travel/rope_start", {phase="descend",map=world.map_id,map_id=world.map_id,
@@ -768,6 +770,7 @@ function M.step(s, context, world)
                 end
             end
         end
+        s.rope_start_used = true
     end
     if not platform or c.on_ground ~= true then
         p.stop("owned")
@@ -796,6 +799,7 @@ function M.step(s, context, world)
                 matched = portal
             end
         end
+        if not move.await_vertical(context) then return "running" end
         p.stop("owned")
         local actor = context.game.character
         local velocity = actor.physics and actor.physics.velocity or actor.velocity
@@ -831,7 +835,7 @@ function M.step(s, context, world)
         elseif s.reciprocal_settling then
             s.reciprocal_settling=nil
         end
-        if not p.move("up") then return fail("portal_input_failed") end
+        if not p.move("up", "protected") then return fail("portal_input_failed") end
         if matched and matched.malformed==nil and matched.type==2 and (matched.script==nil or matched.script=="")
             and matched.target_map_id==expected and type(matched.target_name)=="string"
             and matched.target_name~="" and expected~=world.map_id and not s.retreat

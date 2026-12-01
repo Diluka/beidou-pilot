@@ -61,10 +61,10 @@ local function begin(edge)
     assert(move.set_path(mover, {edge}))
 end
 game.character = {physics = {x = 0, velocity = {x = 0}}}
-local up_count = 0
-game.player.move = function(value)
+local up_count, up_mode = 0, nil
+game.player.move = function(value, mode)
     direction = value
-    if value == "up" then up_count = up_count + 1 end
+    if value == "up" then up_count, up_mode = up_count + 1, mode end
     return true
 end
 terrain.platform_at = function(_, x) return x < 500 and 1 or 2 end
@@ -76,8 +76,18 @@ begin(portal_edge)
 world.character.y = 100
 assert(step(mover, ctx, world) == "running" and direction == nil, "portal first aligns and releases movement")
 ctx.tick.time = 0.2
-assert(step(mover, ctx, world) == "running" and direction == "up" and up_count == 1,
-    "portal submits Up exactly once after settling")
+local vertical_ready, awaited = false, 0
+ctx.tick.await_slot = function(slot)
+    assert(slot == "move_y")
+    awaited = awaited + 1
+    return vertical_ready
+end
+assert(step(mover, ctx, world) == "running" and mover.portal_phase == "settle" and up_count == 0 and awaited == 1,
+    "protected Y conflict arms runtime wait without advancing the portal phase")
+vertical_ready = true
+assert(step(mover, ctx, world) == "running" and direction == "up" and up_count == 1 and up_mode == "protected",
+    "portal submits protected Up exactly once after waking")
+ctx.tick.await_slot = nil
 assert(step(mover, ctx, world) == "running" and direction == nil, "portal releases Up on the next tick")
 world.character.x, world.character.y, world.character.on_ground = 1000, 190, false
 assert(step(mover, ctx, world) == "running", "airborne arrival is not accepted early")

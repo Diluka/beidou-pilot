@@ -100,6 +100,7 @@ package.loaded["lib.terrain"] = {
     end,
 }
 package.loaded["lib.move"] = {
+    await_vertical = function(c) return not c.tick.await_slot or c.tick.await_slot("move_y") end,
     new = function(graph) return {graph = graph} end,
     set_path = function(mover, edges) mover.edges, mover.index = edges, 1; return true end,
     step = function() steps = steps + 1; if fail_move then return "failed", "no_progress" end; return "running" end,
