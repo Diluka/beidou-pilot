@@ -12,7 +12,8 @@ from beidou_pilot.errors import ClientError
 
 
 EPOCH_MS = 1_700_000_000_000
-TARGET = 2345
+FIRST_PLAYER = 2345
+SECOND_PLAYER = 555
 GEOMETRY = {"id": 200, "footholds": [{"id": 1, "x1": -2000, "x2": 2000}]}
 
 
@@ -28,7 +29,10 @@ def frame(seq, **changes):
         "character": {"id": 1234},
         "position": {"x": 12, "y": 34},
         "facing": "Left",
-        "players": [{"character_id": TARGET, "x": 9000, "y": 100}],
+        "players": [
+            {"character_id": FIRST_PLAYER, "x": 9000, "y": 100},
+            {"character_id": SECOND_PLAYER, "x": -7000, "y": 200},
+        ],
         "players_complete": True,
         "monsters": [{"object_id": 6, "x": -8000, "y": 100}],
         "monsters_complete": True,
@@ -41,7 +45,7 @@ def frame(seq, **changes):
     }
 
 
-def attack(seq, *, actor=TARGET, parsed=True, **changes):
+def attack(seq, *, actor=FIRST_PLAYER, parsed=True, **changes):
     return {
         "seq": seq,
         "scene_generation": 5,
@@ -89,10 +93,8 @@ class RecordingTests(unittest.TestCase):
     def sleep(self, seconds):
         self.now += seconds
 
-    def run_recording(self, *, seconds=0.13, interval_ms=50, **kwargs):
-        return recording.record_map(
-            self.backend, "test", character_id=TARGET, seconds=seconds, interval_ms=interval_ms, **kwargs
-        )
+    def run_recording(self, *, seconds=0.13, interval_ms=50):
+        return recording.record_map(self.backend, "test", seconds=seconds, interval_ms=interval_ms)
 
     def rows(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
@@ -111,10 +113,10 @@ class RecordingTests(unittest.TestCase):
             return batch(1, 2, attack(1), attack(2))
 
         missed_player_pool = frame(17, players=None, players_complete=False, npcs=None)
-        missing_target = frame(20, players=[])
-        received = (attack(3, skill_id=12, targets=[{"object_id": 6}]), attack(4, actor=555, parsed=False))
+        empty_player_pool = frame(20, players=[])
+        received = (attack(3, skill_id=12, targets=[{"object_id": 6}]), attack(4, actor=SECOND_PLAYER))
         self.catalog.map.side_effect = static_lookup
-        self.bridge.snapshot.side_effect = [frame(7), frame(8), frame(12), missed_player_pool, missing_target]
+        self.bridge.snapshot.side_effect = [frame(7), frame(8), frame(12), missed_player_pool, empty_player_pool]
 
         def remote_attacks(after, **_options):
             return (
@@ -130,19 +132,20 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(str(self.path), result["path"])
         self.assertEqual(0o600, stat.S_IMODE(self.path.stat().st_mode))
         self.assertEqual(0o700, stat.S_IMODE(self.path.parent.stat().st_mode))
-        self.assertEqual("beidou-map-recording/v1", rows[0]["schema"])
+        self.assertEqual("beidou-map-recording/v2", rows[0]["schema"])
         self.assertEqual(
-            (TARGET, 1234, 2, EPOCH_MS + 2),
-            tuple(
-                rows[0][key]
-                for key in ("target_character_id", "observer_character_id", "attack_baseline_seq", "started_at_ms")
-            ),
+            (1234, 2, EPOCH_MS + 2),
+            tuple(rows[0][key] for key in ("observer_character_id", "attack_baseline_seq", "started_at_ms")),
         )
+        self.assertNotIn("target_character_id", rows[0])
         self.assertEqual({"kind": "map", "map_id": 200, "data": GEOMETRY}, rows[1])
         samples = [row for row in rows if row["kind"] == "frame"]
         self.assertEqual([12, 17, 20], [row["seq"] for row in samples])
         self.assertEqual([0, 50, 100], [row["elapsed_ms"] for row in samples])
-        self.assertEqual([True, None, False], [row["target_present"] for row in samples])
+        self.assertEqual([FIRST_PLAYER, SECOND_PLAYER], [p["character_id"] for p in samples[0]["players"]])
+        self.assertEqual([], samples[2]["players"])
+        self.assertTrue(samples[2]["players_complete"])
+        self.assertTrue(all("target_present" not in row for row in samples))
         self.assertEqual(
             (9000, -8000, 8000, 8000),
             tuple(samples[0][kind][0]["x"] for kind in ("players", "monsters", "drops", "npcs")),
@@ -238,13 +241,13 @@ class RecordingTests(unittest.TestCase):
                 self.assertEqual("recording_ended_before_drain", rows[-2]["reason"])
                 self.assertEqual(EPOCH_MS, rows[-2]["last_confirmed_at_ms"])
 
-    def test_setup_checks_identity_again_before_baseline_and_disallows_self_target(self):
-        self.bridge.snapshot.side_effect = [frame(8), frame(9, map_id=300), frame(9, character={"id": TARGET})]
+    def test_setup_requires_a_ready_observer_and_checks_scene_again(self):
+        self.bridge.snapshot.side_effect = [frame(8), frame(9, map_id=300), frame(9, ready=False)]
         with self.assertRaisesRegex(ClientError, "旁观场景已变化"):
             self.run_recording()
-        self.observer.remote_attacks.assert_not_called()
-        with self.assertRaisesRegex(ClientError, "目标角色不能"):
+        with self.assertRaisesRegex(ClientError, "已经入图"):
             self.run_recording()
+        self.observer.remote_attacks.assert_not_called()
         self.assertFalse(self.path.exists())
 
     def test_unavailable_attack_mailbox_retains_cursor_until_success(self):
@@ -280,12 +283,12 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(("stopped", "scene_changed"), (result["status"], result["reason"]))
         self.assertFalse(any(row["kind"] == "remote_attack" for row in self.rows()))
 
-    def test_target_id_range_is_positive_signed_int32(self):
-        for character_id in (0, 0x80000000):
-            with self.subTest(character_id=character_id), self.assertRaisesRegex(ClientError, "正 int32"):
-                recording.record_map(self.backend, "test", character_id=character_id, seconds=0.1, interval_ms=50)
-        self.bridge.snapshot.assert_not_called()
-        self.assertFalse(self.path.exists())
+    def test_legacy_character_selection_is_rejected_before_accessing_client(self):
+        with patch.object(cli, "Backend") as backend, patch("sys.stdout", new_callable=io.StringIO) as output:
+            code = cli.main(["record-map", "test", "--character-id", str(FIRST_PLAYER), "--json"])
+        self.assertEqual(2, code)
+        self.assertEqual("usage", json.loads(output.getvalue())["error"]["code"])
+        backend.assert_not_called()
 
     def test_cli_dispatch_does_not_take_input_control(self):
         with (
@@ -294,10 +297,10 @@ class RecordingTests(unittest.TestCase):
             patch.object(recording, "record_map", return_value={"status": "completed"}) as record,
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
-            code = cli.main(["record-map", "test", "--character-id", str(TARGET), "--json"])
+            code = cli.main(["record-map", "test", "--json"])
         self.assertEqual(0, code)
         control.assert_not_called()
-        record.assert_called_once_with(self.backend, "test", character_id=TARGET, seconds=60, interval_ms=50)
+        record.assert_called_once_with(self.backend, "test", seconds=60, interval_ms=50)
         self.assertTrue(json.loads(output.getvalue())["ok"])
 
 

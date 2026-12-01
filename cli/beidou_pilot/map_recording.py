@@ -16,7 +16,7 @@ from .errors import ClientError, JsonObject, JsonValue
 from .observations import NativeObserver
 
 
-SCHEMA = "beidou-map-recording/v1"
+SCHEMA = "beidou-map-recording/v2"
 ATTACK_POLL_SECONDS = 0.25
 ATTACK_TIMEOUT_SECONDS = 0.15
 FRAME_READ_RETRY = frozenset({"stale_bridge_state", "bridge_unavailable"})
@@ -63,13 +63,11 @@ def _attack_batch(report: JsonObject, initial: BridgeSnapshot, after: int) -> At
     return data
 
 
-def record_map(backend: Backend, name: str, *, character_id: int, seconds: float, interval_ms: int) -> JsonObject:
+def record_map(backend: Backend, name: str, *, seconds: float, interval_ms: int) -> JsonObject:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise ClientError("invalid_record_map_options", "录制名须为1至64位字母、数字、短横线或下划线。")
-    if not (1 <= character_id <= 0x7FFFFFFF and 0.1 <= seconds <= 600 and 25 <= interval_ms <= 1000):
-        raise ClientError(
-            "invalid_record_map_options", "目标角色 ID 须为正 int32，录制 0.1 至 600 秒，间隔 25 至 1000 毫秒。"
-        )
+    if not (0.1 <= seconds <= 600 and 25 <= interval_ms <= 1000):
+        raise ClientError("invalid_record_map_options", "录制 0.1 至 600 秒，间隔 25 至 1000 毫秒。")
 
     directory = backend.root / "captures"
     path = directory / f"map-{name}.jsonl"
@@ -83,8 +81,6 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
     character, map_id = initial["character"], initial["map_id"]
     if not initial["ready"] or character is None or map_id is None:
         raise ClientError("record_map_not_ready", "录制需要已经入图的独立旁观角色。")
-    if character["id"] == character_id:
-        raise ClientError("record_map_self_target", "目标角色不能与旁观角色相同。")
     geometry = Catalog(backend.root).map(map_id)
     current = bridge.snapshot()
     _check_frame(initial, current)
@@ -173,7 +169,6 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                 scene_generation=initial["scene_generation"],
                 map_id=map_id,
                 observer_character_id=character["id"],
-                target_character_id=character_id,
                 seconds=seconds,
                 interval_ms=interval_ms,
                 start_seq=start_seq,
@@ -239,20 +234,12 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                                 "projectiles_complete",
                             )
                             fields = {key: native.get(key) for key in keys}
-                            players = cast(list[JsonObject] | None, fields["players"])
-                            target_present = None
-                            if players is not None:
-                                if any(row.get("character_id") == character_id for row in players):
-                                    target_present = True
-                                elif fields["players_complete"] is True:
-                                    target_present = False
                             append(
                                 "frame",
                                 slot=slot,
                                 elapsed_ms=elapsed_ms(),
                                 seq=seq,
                                 observed_at_ms=observed_at_ms,
-                                target_present=target_present,
                                 npcs_complete=(fields["npcs"] is not None) if "npcs" in native else None,
                                 **fields,
                             )
