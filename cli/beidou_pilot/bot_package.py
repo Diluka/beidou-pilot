@@ -22,7 +22,7 @@ def is_survival_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT
     return _bundled_marker(script, "lib.survival", package_root)
 
 
-BEHAVIOR_WORKERS = ("idle", "navigate")
+BEHAVIOR_WORKERS = ("idle", "navigate", "follow", "hunt")
 
 
 def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> str | None:

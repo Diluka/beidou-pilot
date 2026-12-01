@@ -10,7 +10,8 @@ local mob_hp = require("lib.mob_hp")
 local terrain = require("lib.terrain")
 local shortcut = require("lib.shortcut")
 local move = require("lib.move")
-local follow = require("lib.follow")
+local follow_phase = require("lib.follow_phase")
+local hunt_phase = require("lib.hunt_phase")
 local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
@@ -45,6 +46,7 @@ local function main(context)
     local bot = memory.bot
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
+    local field_authorized
     local idle_authorized = false
     local resident_config = bot.config or defaults
     local can_delegate = resident_config.resident_equipment_enabled == 0
@@ -142,11 +144,13 @@ local function main(context)
             local quick = memory.quick_move
             local idle_delegate = idle_authorized and kind == "idle" and idle_session or nil
             local nav_delegate = kind == "navigate" and quick and not quick.delegate_revoked and quick.delegate_session_id or nil
+            local field_delegate = field_authorized == kind and behavior_sessions[kind] or nil
+            if field_delegate then memory.field_delegate = {kind = kind, id = field_delegate, target = bot.target} end
             if idle_delegate then memory.had_idle_delegate = true end
             if nav_delegate then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
-                delegate_session_id = idle_delegate or nav_delegate,
+                delegate_session_id = idle_delegate or nav_delegate or field_delegate,
                 target = quick and quick.target or bot.target,
                 request_id = request and request.id or quick and quick.id,
                 move_kind = nav_delegate and quick.kind or nil,
@@ -693,6 +697,26 @@ local function main(context)
         memory.force_publish = true
     end
 
+    local function field_released()
+        local previous = memory.field_delegate
+        if not previous then return true end
+        if not delegate_released(previous.id) then return false end
+        memory.field_delegate = nil
+        return true
+    end
+    local previous_field = memory.field_delegate
+    if previous_field then
+        local worker = context.tick.session_status(previous_field.id)
+        local field_operational = can_delegate and worker and worker.status == "running" and not worker.error
+            and previous_field.kind == bot.mode and previous_field.target == bot.target and not memory.supply_retreat
+        if not field_operational and not field_released() then return publish(world) end
+        if worker and worker.status ~= "running" and previous_field.kind == bot.mode and previous_field.target == bot.target then
+            state_module.transition(bot, "idle", "behavior_session_ended")
+            bot.target, memory.travel_suspended = nil, true
+            return publish(world)
+        end
+    end
+
     local function idle_released()
         if not memory.had_idle_delegate then return true end
         if not delegate_released(idle_session) then return false end
@@ -857,7 +881,11 @@ local function main(context)
         end
     end
 
-    if bot.mode == "follow" then mark("follow") end
+    if bot.mode == "follow" then
+        mark("follow")
+        if memory.field_delegate and memory.field_delegate.kind == "follow"
+            and not (world.owner and world.owner.present == true) and not field_released() then return publish(world) end
+    end
     if follow_crossmap.step(context, world) then
         publish(world)
         return
@@ -1112,7 +1140,7 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        if not idle_released() then return publish(world) end
+        if not idle_released() or not field_released() then return publish(world) end
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
@@ -1340,7 +1368,7 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel) then
-        if not idle_released() then return publish(world) end
+        if not idle_released() or not field_released() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
@@ -1402,21 +1430,34 @@ local function main(context)
         return
     end
 
-    local function loot_step(drop, mover)
-        local edge = mover.edges and mover.edges[mover.index or 1]
-        local key = edge and edge.from and edge.to and tostring(edge.from) .. ":" .. tostring(edge.to)
-        local was_blocked = key and memory.blocked and memory.blocked[key]
-        local status, reason = loot.step(context, world, drop, mover)
-        if not key then
-            edge = mover.edges and mover.edges[mover.index or 1]
-            key = edge and edge.from and edge.to and tostring(edge.from) .. ":" .. tostring(edge.to)
+    local field_worker_id = can_delegate and behavior_sessions[bot.mode]
+    local field_worker = field_worker_id and context.tick.session_status(field_worker_id)
+    if terrain_ready and field_worker and field_worker.status == "running" and not field_worker.error and (bot.mode == "hunt"
+        or bot.mode == "follow" and world.owner and world.owner.present == true) then
+        if not memory.field_delegate then context.game.player.stop("owned") end
+        field_authorized = bot.mode
+        local goal = current_primary()
+        local fact = context.shared.read("bot.field." .. bot.mode)
+        local report = fact and fact.session_id == field_worker_id and fact.value
+        if goal and goal.status == "ready" and goal.executor_session_id == field_worker_id
+            and report and report.generation == goal.generation then
+            heat_target_id = report.heat_target_id
+            if bot.mode == "hunt" then
+                local target
+                for _, mob in ipairs(world.mobs or {}) do
+                    if mob.object_id == report.target_id then target = mob; break end
+                end
+                metric_call("target", target)
+                local stuck = report.stuck_revision and tostring(goal.generation) .. ":" .. report.stuck_revision
+                if stuck and memory.field_last_stuck ~= stuck then
+                    memory.field_last_stuck = stuck
+                    metric_call("event", "stuck", {map_id = world.map_id, platform = report.stuck_platform,
+                        unattributed = true})
+                end
+            end
+            if report.error then bot.last_error = report.error end
         end
-        if status == "failed" and key and not was_blocked and memory.blocked
-            and (reason == "landing_mismatch" or reason == "timeout" or reason == "no_progress"
-                or reason == "rope_mismatch") then
-            memory.blocked[key] = nil
-        end
-        return status, reason
+        return publish(world)
     end
 
     if bot.mode == "idle" and terrain_ready then
@@ -1438,451 +1479,14 @@ local function main(context)
         return
     end
 
-    if bot.mode == "hunt" and not terrain_ready then cancel_combat() end
-    if bot.mode == "hunt" and terrain_ready then
-        mark("hunt")
-        local star_jump = memory.hunt_action == "combat" and memory.combat and memory.combat.star_jump
-        -- Keep navigation edges intact in flight. Combat-owned jumps must get the airborne tick.
-        if character.on_ground == false and memory.mover and memory.hunt_action and not star_jump then
-            if memory.mover.status == "running" then
-                if memory.combat and memory.combat.pulse_at then
-                    context.game.player.skill(nil)
-                    memory.combat.pulse_at = nil
-                end
-                move.step(memory.mover, context, world)
-            elseif memory.hunt_action == "combat" then
-                cancel_combat()
-            end
-            publish(world)
-            return
-        end
-        if character.on_ground and memory.mover and memory.mover.status == "failed" then
-            if memory.hunt_action == "patrol" then
-                hunt.step(context, world, memory.graph, memory.mover)
-                publish(world)
-                return
-            elseif memory.hunt_action == "loot" and memory.hunt_drop then
-                loot_step(memory.hunt_drop, memory.mover)
-                memory.hunt_drop = nil
-                publish(world)
-                return
-            end
-        end
-        local scope = tostring(world.map_id) .. ":" .. tostring(generation)
-        if memory.hunt_blocked_scope ~= scope then
-            memory.blocked, memory.hunt_failures, memory.hunt_blocked_scope = nil, nil, scope
-            memory.hunt_last_platform, memory.hunt_idle = nil, nil
-        end
-        if character.on_ground and character.platform then
-            local edge = memory.mover and memory.mover.status == "running" and memory.mover.edges
-                and memory.mover.edges[memory.mover.index or 1]
-            local expected_landing = edge and edge.to == character.platform
-                and (memory.hunt_action == "patrol" or memory.hunt_action == "combat"
-                    and memory.combat and memory.combat.moving == "perch")
-            if memory.hunt_last_platform and memory.hunt_last_platform ~= character.platform and not expected_landing then
-                abort_sweep()
-                if memory.mover and memory.mover.status == "running" then move.stop(memory.mover) end
-                io_module.event(context, "hunt/recover", {reason = "platform_changed",
-                    from = memory.hunt_last_platform, to = character.platform})
-                memory.hunt_patrol, memory.hunt_failures, memory.hunt_action, memory.hunt_drop = nil, 0, nil, nil
-                memory.hunt_idle = nil
-            end
-            memory.hunt_last_platform = character.platform
-        end
-        local local_only = (memory.hunt_failures or 0) >= 3
-            or memory.hunt_patrol and memory.hunt_patrol.fallback_until and now < memory.hunt_patrol.fallback_until
-        if memory.loot_abandoned_scope ~= scope then
-            memory.loot_abandoned, memory.loot_abandoned_scope = {}, scope
-        end
-        -- 经过掉落物时优先顺手捡；已经起跳的战斗先结束本次跳镖。
-        local priority_drop
-        if not star_jump and character.on_ground == true and type(world.drops) == "table" and #world.drops > 0 then
-            priority_drop = loot.select(world, {local_only = true, radius = 60,
-                abandoned = memory.loot_abandoned, context = context})
-        end
-        local mob, perch
-        if star_jump then
-            mob = star_jump.target
-        elseif not priority_drop then
-            mob, perch = combat.select(world, {hunt = true, platform_only = local_only,
-                config = bot.config or defaults, graph = memory.graph, context = context})
-        end
-        metric_call("target", mob)
-        local drop
-        if priority_drop then drop = priority_drop end
-        if not mob and not drop then
-            local route = {}
-            if memory.hunt_action == "patrol" and memory.mover and memory.mover.edges then
-                for _, edge in ipairs(memory.mover.edges) do route[edge.to] = true end
-            end
-            local options = {graph = memory.graph, route_platforms = route, abandoned = memory.loot_abandoned,
-                local_only = local_only, context = context}
-            if memory.hunt_drop then
-                for _, observed in ipairs(world.drops or {}) do
-                    if observed.object_id == memory.hunt_drop.object_id then
-                        local filtered = {character = world.character, owner = world.owner, mobs = world.mobs,
-                            map_id = world.map_id, scene_generation = world.scene_generation,
-                            inventory_info = world.inventory_info, nearby_drops = world.drops, drops = {observed}}
-                        drop = loot.select(filtered, options)
-                        break
-                    end
-                end
-                if not drop and not memory.loot_abandoned[memory.hunt_drop.object_id]
-                    and memory.mover and memory.mover.loot and memory.mover.loot.pickup_requested then
-                    drop = memory.hunt_drop
-                end
-            end
-            drop = drop or loot.select(world, options)
-        end
-        if not mob and not drop and character.on_ground and character.platform
-            and type(character.x) == "number" and type(character.y) == "number"
-            and not (context.game.character or {}).attacking then
-            local idle = memory.hunt_idle
-            if not idle or idle.platform ~= character.platform
-                or math.abs(character.x - idle.x) >= 5 or math.abs(character.y - idle.y) >= 5 then
-                memory.hunt_idle = {x = character.x, y = character.y, platform = character.platform, since = now}
-            elseif now - idle.since >= 10 then
-                if memory.mover and memory.mover.status == "running" then move.stop(memory.mover) end
-                io_module.event(context, "hunt/stalled", {platform = character.platform, seconds = now - idle.since})
-                metric_call("event", "stuck", {map_id = world.map_id, platform = character.platform, unattributed = true})
-                memory.hunt_patrol, memory.hunt_failures, memory.hunt_action = nil, 0, nil
-                memory.hunt_idle = {x = character.x, y = character.y, platform = character.platform, since = now}
-            end
-        else
-            memory.hunt_idle = nil
-        end
-        local action = mob and "combat" or drop and "loot" or "patrol"
-        if memory.hunt_action and memory.hunt_action ~= action then
-            if memory.mover then
-                abort_sweep()
-                move.stop(memory.mover)
-                memory.mover.loot = nil
-            end
-            if memory.hunt_action == "loot" then
-                context.game.player.pickup(false)
-            elseif memory.hunt_action == "combat" then
-                cancel_combat()
-                context.game.player.skill(nil)
-            end
-            memory.hunt_action, memory.hunt_drop = action, nil
-            if not perch then
-                publish(world)
-                return
-            end
-        end
-        memory.hunt_action = action
-        local mover = ensure_mover()
-        if mover then
-            local status, reason
-            if action == "combat" then
-                status, reason = combat.step(context, world, mob, mover, {perch = perch})
-                if status ~= "failed" then heat_target_id = mob.object_id end
-            elseif action == "loot" then
-                memory.hunt_drop = drop
-                status, reason = loot_step(drop, mover)
-                if status ~= "running" then memory.hunt_drop = nil end
-            else
-                status, reason = hunt.step(context, world, memory.graph, mover)
-            end
-            if status == "failed" then
-                if action == "combat" then metric_call("target", nil) end
-                if reason == "no_progress" then
-                    metric_call("event", "stuck", {map_id = world.map_id, platform = character.platform, unattributed = true})
-                end
-                bot.last_error = reason
-                if action == "combat" then
-                    local edge = mover.status == "failed" and mover.edges and mover.edges[mover.index or 1]
-                    if edge then
-                        memory.hunt_failures = (memory.hunt_failures or 0) + 1
-                        local portal_failure = edge.kind == "portal"
-                        local structural = reason == "no_path" or reason == "unsupported_edge"
-                            or reason == "invalid_edge" or reason == "character_unavailable" or portal_failure
-                        if structural and edge.from and edge.to and edge.from ~= edge.to then
-                            memory.blocked = memory.blocked or {}
-                            local key = string.format("%d:%d", edge.from, edge.to)
-                            if portal_failure then key = key .. ":portal" end
-                            memory.blocked[key] = true
-                        end
-                    end
-                    if reason == "retreat_blocked" or reason == "timeout" or reason == "no_progress"
-                        or reason == "landing_mismatch" then
-                        memory.hunt_action, memory.hunt_patrol, memory.hunt_idle = nil, nil, nil
-                        memory.hunt_failures = 0
-                    end
-                    if not memory.hunt_error_at or now - memory.hunt_error_at >= 10 then
-                        io_module.event(context, "error", {reason = reason, edge_kind = edge and edge.kind,
-                            edge_from = edge and edge.from, edge_to = edge and edge.to, edge_x = edge and edge.x})
-                        memory.hunt_error_at = now
-                    end
-                end
-            end
-        end
-        publish(world)
-        return
+    if bot.mode == "hunt" then
+        if terrain_ready then
+            mark("hunt")
+            heat_target_id = hunt_phase.step(context, world, ensure_mover, abort_sweep, cancel_combat, metric_call)
+        else cancel_combat() end
+    elseif terrain_ready then
+        if bot.mode == "follow" then mark("follow") end
+        follow_phase.step(context, world, ensure_mover, tolerance)
     end
-    if terrain_ready then
-        local skip_movement = false
-        if bot.mode == "follow" then
-            mark("follow")
-            if memory.follow_blocked_generation ~= generation then
-                memory.follow_blocked_generation, memory.follow_blocked = generation, {}
-                memory.follow_unreachable, memory.follow_unreachable_event_at = nil, nil
-                memory.follow_air_since, memory.follow_air_reason = nil, nil
-            end
-            -- A character already on a rope is not a valid grounded planner start.
-            -- Do not disturb an edge that this mover itself is executing.
-            local action, follow_error = follow.update(context, world)
-            local current_edge = memory.mover and memory.mover.edges
-                and memory.mover.edges[memory.mover.index or 1]
-            local rope_active = memory.mover and memory.mover.status == "running" and memory.path_target
-                and memory.path_target.scene_generation == generation and current_edge
-                and (current_edge.kind == "rope" or current_edge.kind == "rope_grab"
-                    or current_edge.kind == "rope_climb" or current_edge.kind == "rope_leave"
-                    or current_edge.kind == "rope_hop")
-                and (character.on_ground == false or memory.mover.on_rope == true)
-            -- Do not replace or stop a rope edge while attached or airborne.
-            -- Re-evaluate the moving target after the edge safely completes.
-            if rope_active then action, follow_error = nil, nil end
-            if memory.follow_rope_exit and (not action or action.kind ~= "move") then
-                context.game.player.move(nil); context.game.player.jump(false)
-                memory.follow_rope_exit = nil
-            end
-            local active = memory.mover and memory.mover.status == "running" and memory.path_target
-            local physics = context.game.character and context.game.character.physics
-            local vertical = physics and physics.velocity and physics.velocity.y
-            local unknown_falling = character.on_ground == nil and type(vertical) == "number"
-                and math.abs(vertical) > 10
-            local unknown_rope = character.on_ground == nil and physics and vertical == nil
-            if action and action.kind == "move"
-                and (character.on_ground == false or unknown_falling or unknown_rope) and not active then
-                local p = context.game.player
-                local exit = memory.follow_rope_exit
-                if not exit then
-                    if memory.mover then move.stop(memory.mover) else p.move(nil) end
-                    local physics = context.game.character and context.game.character.physics
-                    local velocity = physics and physics.velocity
-                    local rope
-                    if character.on_ground ~= true and physics and (not velocity or velocity.y == nil) then
-                        for _, candidate in ipairs(memory.graph.ropes or {}) do
-                            if math.abs(character.x - candidate.x) <= 10
-                                and character.y >= math.min(candidate.y1, candidate.y2)
-                                and character.y <= math.max(candidate.y1, candidate.y2) then rope = candidate; break end
-                        end
-                    end
-                    exit = {phase=rope and "observe" or "wait", started=now, x=character.x, y=character.y, rope=rope}
-                    memory.follow_rope_exit = exit
-                end
-                if exit.phase == "observe" then
-                    if math.abs(character.x - exit.x) > 1 or math.abs(character.y - exit.y) > 1 then
-                        exit.phase = "wait"
-                    elseif now - exit.started >= 0.15 then
-                        exit.phase, exit.progress_time, exit.y = "down", now, character.y
-                    end
-                end
-                if exit.phase == "down" then
-                    local physics = context.game.character and context.game.character.physics
-                    if physics and physics.velocity and type(physics.velocity.y) == "number" then
-                        p.move(nil)
-                        exit.phase = "fall"
-                    end
-                end
-                if exit.phase == "fall" and now - exit.started >= 6 then exit.phase = "failed" end
-                if exit.phase == "down" then
-                    if character.y - exit.y >= 3 then exit.progress_time, exit.y = now, character.y end
-                    if now - exit.started >= 6 then
-                        exit.phase = "failed"
-                    elseif now - exit.progress_time >= 1 then
-                        -- Jump only towards a nearby, geometrically supported landing strip.
-                        local best, distance
-                        for _, platform in ipairs(memory.graph.platforms or {}) do
-                            local margin = math.min(8, (platform.right - platform.left) / 4)
-                            local x = math.max(platform.left + margin, math.min(platform.right - margin, character.x))
-                            local dx = math.abs(x - character.x)
-                            local y = terrain.platform_at(memory.graph, x, character.y + 20, 20)
-                            if dx > 8 and dx <= 30 and y and memory.graph.platforms[y] == platform then
-                                local clear = true
-                                for i = 1, #(memory.graph.walls or {}), 3 do
-                                    local wx, top, bottom = memory.graph.walls[i], memory.graph.walls[i+1], memory.graph.walls[i+2]
-                                    if wx > math.min(x, character.x) and wx < math.max(x, character.x)
-                                        and top <= character.y + 40 and bottom >= character.y - 20 then clear = false end
-                                end
-                                for _, obstacle in ipairs(memory.graph.platforms or {}) do
-                                    if obstacle ~= platform then
-                                        for i = 1, #obstacle.segments, 4 do
-                                            local left, right = obstacle.segments[i], obstacle.segments[i+1]
-                                            local y1, y2 = obstacle.segments[i+2], obstacle.segments[i+3]
-                                            if right >= math.min(x, character.x) and left <= math.max(x, character.x)
-                                                and math.min(y1, y2) <= character.y + 40
-                                                and math.max(y1, y2) >= character.y - 20 then clear = false end
-                                        end
-                                    end
-                                end
-                                if clear and (not distance or dx < distance) then best, distance = x, dx end
-                            end
-                        end
-                        if best then
-                            exit.direction = best < character.x and "left" or "right"
-                            exit.phase = "prepare_jump"
-                        else
-                            exit.phase = "failed"
-                        end
-                    else
-                        if not p.move("down") then exit.phase = "failed" end
-                    end
-                end
-                if exit.phase == "prepare_jump" then
-                    p.move(nil, "y")
-                    if p.move(exit.direction) then exit.phase, exit.jump_time = "jump", now else exit.phase = "failed" end
-                elseif exit.phase == "jump" then
-                    if p.move(exit.direction) and p.jump() then exit.phase, exit.jump_time = "flight", now
-                    else exit.phase = "failed" end
-                elseif exit.phase == "flight" then
-                    if now - exit.jump_time >= 0.3 then p.jump(false) end
-                    if now - exit.started >= 6 then exit.phase = "failed" end
-                end
-                if exit.phase == "failed" then p.move(nil); p.jump(false) end
-                local reason = (exit.phase == "failed" or (exit.phase == "wait" and now - exit.started >= 2))
-                    and "follow_ground_timeout" or "character_not_grounded"
-                if memory.follow_air_reason ~= reason then
-                    io_module.event(context, "follow/wait", {reason = reason, scene_generation = generation})
-                    memory.follow_air_reason = reason
-                end
-                bot.last_error = reason
-                publish(world)
-                return
-            end
-            if character.on_ground == true then
-                if memory.follow_rope_exit then
-                    context.game.player.move(nil); context.game.player.jump(false)
-                    memory.follow_rope_exit = nil
-                end
-                memory.follow_air_since, memory.follow_air_reason = nil, nil
-            end
-            if action and action.kind == "move" then
-                local from = world.character and world.character.platform
-                local to = terrain.platform_at(memory.graph, action.x, action.y, tolerance)
-                if from and to then
-                    local path_target = memory.path_target
-                    local target_moved = true
-                    if memory.mover and memory.mover.status == "running" and path_target and path_target.platform == to
-                        and path_target.scene_generation == generation
-                        and path_target.x ~= nil and path_target.y ~= nil then
-                        local dx, dy = action.x - path_target.x, action.y - path_target.y
-                        local stop_distance = action.stop_distance or (bot.config or defaults).stop_distance
-                            or defaults.stop_distance
-                        target_moved = dx * dx + dy * dy >= stop_distance * stop_distance
-                    end
-                    if target_moved then
-                        local character_data = context.game.character
-                        local movement = character_data and character_data.movement or {}
-                        local model = type(movement.model) == "table" and movement.model
-                            or movement.defaults or movement.model_defaults or {}
-                        local speed = movement.max_speed or model.max_speed
-                        local max_jump_height = movement.max_jump_height or model.max_jump_height
-                        if speed == nil or max_jump_height == nil then
-                            bot.last_error = "movement_unavailable"
-                            if memory.mover then move.stop(memory.mover) end
-                            memory.path_target = nil
-                            skip_movement = true
-                        elseif not ensure_mover() then
-                            memory.path_target = nil
-                            skip_movement = true
-                        else
-                            local blocked = {}
-                            for key, value in pairs(memory.blocked or {}) do blocked[key] = value end
-                            for key, value in pairs(memory.follow_blocked) do blocked[key] = value end
-                            local edges, plan_error = terrain.plan(memory.graph, from, to, {
-                                speed = speed, max_jump_height = max_jump_height, blocked = blocked,
-                            })
-                            if edges and #edges == 0 and from == to and type(action.x) == "number" then
-                                local character = world.character or {}
-                                if type(character.x) == "number" then
-                                    edges = {{
-                                        kind = "walk", from = from, to = to,
-                                        x = character.x, destination = action.x, rise = 0,
-                                    }}
-                                end
-                            end
-                            if from ~= to and (plan_error == "no_path" or (edges and #edges == 0)) then
-                                memory.follow_unreachable = {from = from, to = to}
-                                bot.last_error = "no_path"
-                                io_module.event(context, "follow/wait", {reason = "no_path", from = from, to = to,
-                                    scene_generation = generation, attempted_edges = memory.follow_blocked})
-                                action = follow.update(context, world)
-                            elseif edges then
-                                local set, set_error = move.set_path(memory.mover, edges)
-                                if set then
-                                    memory.path_target = {
-                                        platform = to, scene_generation = generation, x = action.x, y = action.y,
-                                    }
-                                else
-                                    bot.last_error = set_error or "set_path_failed"
-                                    move.stop(memory.mover)
-                                    memory.path_target = nil
-                                end
-                            else
-                                bot.last_error = plan_error or "path_plan_failed"
-                                move.stop(memory.mover)
-                                memory.path_target = nil
-                            end
-                        end
-                    end
-                else
-                    if memory.mover then move.stop(memory.mover) end
-                    context.game.player.move(nil)
-                    context.game.player.jump(false)
-                    context.game.player.skill(nil)
-                    memory.path_target = nil
-                    skip_movement = true
-                end
-            elseif follow_error and follow_error ~= "not_implemented" then
-                bot.last_error = follow_error
-            end
-            if action and action.kind == "wait" then
-                if memory.mover then move.stop(memory.mover) end
-                memory.path_target = nil
-                skip_movement = true
-            end
-        end
-
-        local movement_status
-        if not skip_movement and memory.mover and bot.mode == "follow" then
-            local movement_error
-            movement_status, movement_error = move.step(memory.mover, context, world)
-            if movement_status == "failed" and movement_error and movement_error ~= "not_implemented" then
-                local edge = memory.mover.edges and memory.mover.edges[memory.mover.index or 1]
-                if edge and type(edge.from) == "number" and type(edge.to) == "number" and type(edge.kind) == "string" then
-                    local key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
-                    memory.follow_blocked[key] = true
-                elseif memory.path_target and character.platform then
-                    memory.follow_unreachable = {from = character.platform, to = memory.path_target.platform}
-                    io_module.event(context, "follow/wait", {reason = "no_path", from = character.platform,
-                        to = memory.path_target.platform, scene_generation = generation,
-                        attempted_edges = memory.follow_blocked})
-                end
-                bot.last_error = movement_error
-                local physics = context.game.character and context.game.character.physics
-                local velocity = physics and physics.velocity
-                io_module.event(context, "error", {reason = movement_error, edge = edge})
-                if memory.follow_diagnostic_generation ~= generation or not memory.follow_diagnostic_at
-                    or now - memory.follow_diagnostic_at >= 10 then
-                    io_module.event(context, "follow/move_failure", {reason = movement_error,
-                        edge_from = edge and edge.from, edge_to = edge and edge.to,
-                        edge_kind = edge and edge.kind, edge_x = edge and edge.x,
-                        edge_destination = edge and edge.destination, rope_index = edge and edge.rope_index,
-                        shortcut_id = edge and edge.shortcut_id,
-                        phase = memory.mover.phase, edge_index = memory.mover.index,
-                        x = character.x, y = character.y, platform = character.platform, on_ground = character.on_ground,
-                        velocity_x = velocity and velocity.x, velocity_y = velocity and velocity.y,
-                        scene_generation = generation})
-                    memory.follow_diagnostic_generation, memory.follow_diagnostic_at = generation, now
-                end
-                move.stop(memory.mover)
-                memory.path_target = nil
-            end
-        end
-
-    end
-
     publish(world)
 end

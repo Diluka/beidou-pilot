@@ -1,5 +1,6 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local events = {}
+local original_io, original_sustain = package.loaded["lib.io"], package.loaded["lib.sustain"]
 package.loaded["lib.sustain"] = nil
 package.loaded["lib.io"] = {event = function(_, _, data) events[#events + 1] = data.reason end}
 local sustain = require("lib.sustain")
@@ -85,4 +86,5 @@ end
 handled, reason, action_owned = sustain.step(ctx, world)
 assert(handled and not action_owned and reason == "use_item_rejected",
     "rejected potion requests must not claim a submitted action")
+package.loaded["lib.io"], package.loaded["lib.sustain"] = original_io, original_sustain
 print("sustain tests passed")

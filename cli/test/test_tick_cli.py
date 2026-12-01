@@ -154,7 +154,16 @@ class TickCliContract(unittest.TestCase):
             "module_root": root,
             "modules": [{"name": "lib.navigate_resident", "file": "lib/navigate_resident.lua"}],
         }
-        self.files.state.update(script=worker, scripts=[protection, worker, navigation])
+        hunt_id, follow_id = "e" * 32, "f" * 32
+        field_workers = [
+            {
+                **tick_state(session_id),
+                "module_root": root,
+                "modules": [{"name": f"lib.{kind}_resident", "file": f"lib/{kind}_resident.lua"}],
+            }
+            for kind, session_id in [("hunt", hunt_id), ("follow", follow_id)]
+        ]
+        self.files.state.update(script=worker, scripts=[protection, worker, navigation, *field_workers])
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch(
@@ -163,7 +172,10 @@ class TickCliContract(unittest.TestCase):
             start_default_bot(backend, self.client, TICK_SOURCE, {})
         start.assert_called_once()
         self.assertEqual(
-            {"survival_session_id": guard, "behavior_sessions": {"idle": idle, "navigate": nav_id}},
+            {
+                "survival_session_id": guard,
+                "behavior_sessions": {"idle": idle, "navigate": nav_id, "hunt": hunt_id, "follow": follow_id},
+            },
             start.call_args.kwargs["extra_context"],
         )
 

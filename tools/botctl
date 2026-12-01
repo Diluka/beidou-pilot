@@ -53,7 +53,7 @@ def has_bundled_module(script, name):
     )
 
 
-BEHAVIOR_MODULES = ("lib.idle_resident", "lib.navigate_resident")
+BEHAVIOR_MODULES = ("lib.idle_resident", "lib.navigate_resident", "lib.follow_resident", "lib.hunt_resident")
 
 
 def bot_readiness(data, state_path, now_ms):
