@@ -124,7 +124,7 @@ nodes:
   - id: character-care.supply
     kind: scenario
     name: 按角色状态补足四组补给
-    summary: 根据当前最大 HP/MP 和已装备武器选择单次恢复至少一半的药品及匹配弹药，在完整商店中按共同比例购买到每类四组目标；部分补给仍须达到安全低水位才恢复狩猎。
+    summary: 自动补给只要求角色计划的 hunt_map/safe_map、低水位与基础配置；安全目的地、受支持商店和撤退/出城/回图路线由既有计划与世界地图推导。可预先确定的失败在 Bot 撤退前返回具体原因；随后根据当前最大 HP/MP 和已装备武器选择单次恢复至少一半的药品及匹配弹药，在完整商店中按共同比例购买到每类四组目标；部分补给仍须达到安全低水位才恢复狩猎。
     aliases: [补给, restock, 四组补给]
     anchors:
       - kind: file
@@ -132,7 +132,25 @@ nodes:
         description: 动态物品选择、商店筛选、比例减量交易和配置同步。
       - kind: document
         value: tools/BOT_SUPPLY.md
-        description: 补给目标、部分购买和恢复边界。
+        description: 最低配置、默认行为、预检、部分购买和恢复边界。
+  - id: character-care.supply-handoff
+    kind: scenario
+    name: 自动补给交接与恢复
+    summary: 四条入口汇合到同一编排：先核对计划、低水位配置、受支持商店与三条路线，批准后 Bot 才撤退；交易在放键与独占控制下进行，未发生交易且补给安全时自动恢复原计划，交易结果未知时保留回执与 fence 并停止事务。
+    aliases: [自动补给, 补给编排, supply handoff]
+    anchors:
+      - kind: file
+        value: tools/bot_supply.py
+        description: 预检、派生路线、交易、回图与未交易失败恢复。
+      - kind: file
+        value: cli/beidou_pilot/supply_supervisor.py
+        description: 固定槽/低水位入口、预检决策、控制租约与防重放 fence。
+      - kind: file
+        value: bot/main.lua
+        description: 低水位等待预检决策、撤退、失败保护与自动恢复原模式。
+      - kind: document
+        value: docs/BOT_AUTOMATION_AUDIT.md
+        description: 四条入口的门槛审计、删除/保留理由与最低配置。
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
@@ -213,6 +231,8 @@ nodes:
         description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
   - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
+  - {from: character-care.supply-handoff, type: part_of, to: character-care.supply, summary: 自动补给交接先预检再撤退，交易与回图由同一编排消费放键后的控制权。}
+  - {from: character-care.supply-handoff, type: constrained_by, to: character-care.confirmation, summary: 身份、到达地图、放键、报价、预算与成交回执必须逐项核对；未知交易不重放。}
   - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
   - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
@@ -366,6 +386,28 @@ flows:
       - {from: equipment, to: equipment-result}
       - {from: equipment-result, to: resume, when: 装备交易完成、跳过或没有候选}
       - {from: equipment-result, to: hold, when: 装备交易出现 unknown 或需人工核对}
+  - id: character-care.supply-handoff.flow
+    name: 预检批准后撤退、交易并恢复狩猎
+    summary: 可预先确定的失败在撤退前返回；批准后 Bot 才停手撤退，交易未发生且补给安全时自动恢复原计划，未知交易不重放。
+    scenario: character-care.supply-handoff
+    startsAt: preflight
+    steps:
+      - {id: preflight, kind: action, name: 预检计划、目的地与路线, summary: 读取 plan.conf 的 hunt_map/safe_map、supply.conf 形状、当前位置、受支持商店与三条世界地图路线；不要求逐角色安全城镇或门户路线。, concept: character-care.supply}
+      - {id: rejected, kind: outcome, name: 返回具体原因且不撤退, summary: 配置缺失/非法、没有受支持目的地、没有可用路线或不在计划范围时返回原因；Bot 保持原模式继续打猎/移动。}
+      - {id: approve, kind: action, name: 写入预检批准并等待撤退, summary: 宿主写 decision=ok；Bot 按派生路线撤退并正常结束会话，确认 control_released 与放键后才交易。}
+      - {id: trade, kind: action, name: 独占控制下交易并核对回执, summary: 现场商店、商品、报价、预算、数量与金币逐批核对；已确认批次保留。, concept: world-interaction.commerce}
+      - {id: traded, kind: decision, name: 是否已派发任何原生交易, summary: 只有确定未派发交易且没有未知商店窗口时才能考虑自动恢复。}
+      - {id: restore, kind: outcome, name: 未交易失败后自动恢复原计划, summary: 当前补给已安全时生成回图路线、启动 Bot、发送 hunt 并核对实际进入 hunt；操作者无需重新下指令。}
+      - {id: unknown, kind: outcome, name: 保留证据并停止事务, summary: 交易可能已派发但结果未知时保留回执、fence 与租约，不重放、不自动恢复。}
+    transitions:
+      - {from: preflight, to: rejected, when: 任一可预先确定的检查失败}
+      - {from: preflight, to: approve, when: 目的地与路线均可用}
+      - {from: approve, to: trade}
+      - {from: trade, to: traded}
+      - {from: traded, to: restore, when: 未派发交易且补给已安全}
+      - {from: traded, to: unknown, when: 交易结果未知}
+      - {from: traded, to: restore, when: 交易完成并达到安全水位}
+
   - id: character-care.auto-ap.flow
     name: 常驻分配全部剩余 AP
     summary: 到期检查有点才接管；停止动态输入并调用一次原版 workflow，实际变化未确认时不重放。

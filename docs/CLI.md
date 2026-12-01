@@ -392,9 +392,11 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 ## 机器人补给
 
-宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。配好低水位、安全城镇和狩猎绑定后，`python3 tools/bot_supply.py supervise dev/NAME --apply` 持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。省略 `--apply` 不交易；宿主未持续运行该命令时，低水位撤退不会自行购买。
+自动补给只要求角色的既有计划和低水位：`bot/plan.conf` 的 `hunt_map`/`safe_map`、`bot/supply.conf` 和基础 `config.conf`。GUI 容器内随实例启动的 `supply_supervisor` 会同时监听低水位事件、游戏内 `#补给` 和 Web/CLI 请求，先预检再批准撤退，交易达到安全水位后自动回图和恢复 `hunt`，不需要操作者逐步确认。`bot/supply_host.json` 是可选的预算/清包/装备策略覆盖，缺失也能自动补给；安全目的地、受支持商店和路线由计划、受支持商店目录与世界地图自动推导。
 
-单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时提交撤退请求；若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口，用 `python3 tools/bot_supply.py preflight dev/NAME` 只读核对计划、目的地与路线。宿主侧调试时可运行 `python3 tools/bot_supply.py supervise dev/NAME`（默认执行交易；`--dry-run` 只预检）持续接管低补给会话。预检失败（计划或低水位配置缺失/非法、没有受支持商店、没有可用路线）会返回具体原因，不撤退、不打断正常打猎/移动。
+
+单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时提交补给请求，预检通过后才撤退；若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。结果为 `completed`/`partial`/`resumed`（未发生交易但已恢复原计划）/`already_full`；结果不明或返回 `supply_preflight_failed` 时先核对现场，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md) 与 [自动补给流程审计](BOT_AUTOMATION_AUDIT.md)。
 
 ## 有限批次
 

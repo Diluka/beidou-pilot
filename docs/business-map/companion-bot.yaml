@@ -112,13 +112,15 @@ nodes:
       - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
   - id: companion-bot.supply-retreat
     kind: scenario
-    name: 低补给时撤退或保持保护
-    summary: 从保存路线唯一匹配的路段接续，每图先核验普通门与下一地图；失败时不恢复狩猎或跟随，继续 sustain 并按完整现场选择同图避险，无法核验或明确停止时放键。
-    aliases: [补给撤退, 路线中段, 补给保护]
+    name: 低水位预检、撤退或保持保护
+    summary: 低水位先发布带 request_id 的 supply/low 并等待宿主预检决策；批准后按平台自动生成的世界地图路线撤退，从唯一匹配的路段接续，每图先核验普通门与下一地图。预检拒绝时返回具体原因并保持原模式继续打猎/移动，不进入 supply_hold；撤退失败时不恢复狩猎或跟随，继续 sustain 并按完整现场选择同图避险，补给恢复 full 时自动回到原模式。
+    aliases: [补给撤退, 补给预检, 路线中段, 补给保护]
     anchors:
-      - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
-      - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
+      - {kind: symbol, file: bot/main.lua, value: main, description: 等待预检决策、发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接，并在安全恢复后自动回原计划。}
+      - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验派生路线目标和唯一选段。}
       - {kind: symbol, file: bot/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
+      - {kind: symbol, file: tools/bot_supply.py, value: preflight_supply, description: 撤退前核对计划、低水位配置、受支持商店与三条路线并生成派生路线/决策。}
+      - {kind: symbol, file: cli/beidou_pilot/supply_supervisor.py, value: SupplySupervisor, description: 消费请求与低水位事件，预检批准后等待撤退/放键，再在独占控制下交易并恢复。}
   - id: companion-bot.travel
     kind: scenario
     name: 走普通传送门到目标地图
