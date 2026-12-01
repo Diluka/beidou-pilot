@@ -1,6 +1,7 @@
 """Record one observed GUI scene without taking input ownership."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
@@ -97,6 +98,9 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
     # The stream begins at the verified request boundary, after the potentially slow static lookup.
     start_seq = cast(int, baseline_report["seq"])
     started_at_ms = cast(int, baseline_report["observed_at_ms"])
+    duration_ms = Decimal(str(seconds)) * 1000
+    ends_before_ms = started_at_ms + math.ceil(duration_ms)
+    slots = math.ceil(duration_ms / interval_ms)
     started = time.monotonic()
     deadline = started + seconds
     period = interval_ms / 1000
@@ -152,8 +156,9 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
             if first > attack_cursor + 1:
                 gap("remote_attack", "native_retention_overrun", first_seq=attack_cursor + 1, last_seq=first - 1)
             for event in events:
-                append("remote_attack", data=event)
-                attacks += 1
+                if started_at_ms <= cast(int, event["observed_at_ms"]) < ends_before_ms:
+                    append("remote_attack", data=event)
+                    attacks += 1
             attack_cursor = last
             attack_observed_at_ms = cast(int, report["observed_at_ms"])
 
@@ -173,6 +178,7 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                 interval_ms=interval_ms,
                 start_seq=start_seq,
                 started_at_ms=started_at_ms,
+                ends_before_ms=ends_before_ms,
                 started_at=datetime.fromtimestamp(started_at_ms / 1000, timezone.utc).isoformat(),
                 attack_source=baseline["source"],
                 attack_baseline_seq=baseline_seq,
@@ -180,8 +186,8 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
             append("map", map_id=map_id, data=geometry)
             while (now := time.monotonic()) < deadline:
                 scheduled = started + next_slot * period
-                if now >= scheduled:
-                    slot = max(next_slot, int((now - started) / period))
+                if next_slot < slots and now >= scheduled:
+                    slot = min(slots - 1, max(next_slot, int((now - started) / period)))
                     if slot > next_slot:
                         gap("frame", "schedule_overrun", first_slot=next_slot, last_slot=slot - 1)
                     next_slot = slot + 1
@@ -196,16 +202,19 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                     else:
                         _check_frame(initial, state)
                         seq = state["seq"]
+                        observed_at_ms = state["observed_at_ms"]
                         if last_frame_seq is not None and seq < last_frame_seq:
                             raise ClientError("frame_sequence_regressed", "旁观帧的原生序号倒退。")
-                        if not state["ready"] or seq < start_seq or seq == last_frame_seq:
-                            why = (
-                                "scene_unready"
-                                if not state["ready"]
-                                else "frame_before_baseline"
-                                if seq < start_seq
-                                else "duplicate_bridge_sample"
-                            )
+                        why = None
+                        if not state["ready"]:
+                            why = "scene_unready"
+                        elif seq < start_seq or observed_at_ms < started_at_ms:
+                            why = "frame_before_baseline"
+                        elif observed_at_ms >= ends_before_ms:
+                            why = "frame_at_or_after_deadline"
+                        elif seq == last_frame_seq:
+                            why = "duplicate_bridge_sample"
+                        if why is not None:
                             gap("frame", why, first_slot=slot, last_slot=slot, seq=seq)
                         else:
                             native = cast(JsonObject, state)
@@ -235,7 +244,7 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                                 slot=slot,
                                 elapsed_ms=elapsed_ms(),
                                 seq=seq,
-                                observed_at_ms=state["observed_at_ms"],
+                                observed_at_ms=observed_at_ms,
                                 target_present=target_present,
                                 npcs_complete=(fields["npcs"] is not None) if "npcs" in native else None,
                                 **fields,
@@ -248,9 +257,9 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                     # Do not queue catch-up requests or occupy the observation domain for every frame.
                     next_attack = time.monotonic() + ATTACK_POLL_SECONDS
                 else:
-                    wake = min(started + next_slot * period, next_attack, deadline)
+                    next_frame = started + next_slot * period if next_slot < slots else deadline
+                    wake = min(next_frame, next_attack, deadline)
                     time.sleep(max(0.0, wake - now))
-            slots = math.ceil(seconds * 1000 / interval_ms)
             if next_slot < slots:
                 gap("frame", "schedule_overrun", first_slot=next_slot, last_slot=slots - 1)
             # Drain through the final verified native response; a delayed final read is marked as such.
@@ -270,20 +279,27 @@ def record_map(backend: Backend, name: str, *, character_id: int, seconds: float
                 {"path": str(path), "reason": str(error)},
             ) from error
 
-        summary: JsonObject = {
-            "schema": SCHEMA,
-            "status": status,
-            "reason": reason,
-            "elapsed_ms": elapsed_ms(),
-            "frames": frames,
-            "remote_attacks": attacks,
-            "gaps": gaps,
-            "attack_last_seq": attack_cursor,
-            "attack_observed_at_ms": attack_observed_at_ms,
-        }
-        if failure is not None:
-            summary["error"] = {"code": failure.code, "message": failure.message, "details": failure.details}
         try:
+            if (failure is not None or status == "cancelled") and attack_observed_at_ms < ends_before_ms:
+                gap(
+                    "remote_attack",
+                    "recording_ended_before_drain",
+                    after_seq=attack_cursor,
+                    last_confirmed_at_ms=attack_observed_at_ms,
+                )
+            summary: JsonObject = {
+                "schema": SCHEMA,
+                "status": status,
+                "reason": reason,
+                "elapsed_ms": elapsed_ms(),
+                "frames": frames,
+                "remote_attacks": attacks,
+                "gaps": gaps,
+                "attack_last_seq": attack_cursor,
+                "attack_observed_at_ms": attack_observed_at_ms,
+            }
+            if failure is not None:
+                summary["error"] = {"code": failure.code, "message": failure.message, "details": failure.details}
             append("end", **summary)
         except OSError as error:
             raise ClientError(

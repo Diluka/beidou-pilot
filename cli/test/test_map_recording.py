@@ -175,6 +175,43 @@ class RecordingTests(unittest.TestCase):
         gaps = [r for r in self.rows() if r["kind"] == "gap"]
         self.assertEqual([("schedule_overrun", 2, 2)], [(r["reason"], r["first_slot"], r["last_slot"]) for r in gaps])
 
+    def test_frame_and_drained_attack_time_stay_within_requested_interval(self):
+        self.bridge.snapshot.side_effect = [
+            frame(8),
+            frame(9),
+            frame(10, observed_at_ms=EPOCH_MS + 98),
+            frame(12, observed_at_ms=EPOCH_MS + 150),
+        ]
+        self.observer.remote_attacks.side_effect = [
+            batch(1, 0, observed_at_ms=EPOCH_MS + 100),
+            batch(1, 0, observed_at_ms=EPOCH_MS + 151),
+            batch(
+                1,
+                3,
+                attack(1, observed_at_ms=EPOCH_MS + 100),
+                attack(2, observed_at_ms=EPOCH_MS + 199),
+                attack(3, observed_at_ms=EPOCH_MS + 200),
+                observed_at_ms=EPOCH_MS + 225,
+            ),
+        ]
+        result = self.run_recording(seconds=0.1)
+        header, _, frame_gap, sample, first, last, _ = self.rows()
+        self.assertEqual(EPOCH_MS + 200, header["ends_before_ms"])
+        self.assertEqual("frame_before_baseline", frame_gap["reason"])
+        self.assertEqual(EPOCH_MS + 150, sample["observed_at_ms"])
+        self.assertEqual([1, 2], [first["data"]["seq"], last["data"]["seq"]])
+        self.assertEqual((1, 2, 3), (result["frames"], result["remote_attacks"], result["attack_last_seq"]))
+
+    def test_time_exactly_on_default_frame_boundary_does_not_add_a_slot(self):
+        self.bridge.snapshot.side_effect = lambda: frame(
+            10 + self.bridge.snapshot.call_count, observed_at_ms=EPOCH_MS + round(self.now * 1000)
+        )
+        self.observer.remote_attacks.return_value = batch(1, 0)
+        result = self.run_recording(seconds=8.05)
+        slots = [row["slot"] for row in self.rows() if row["kind"] == "frame"]
+        self.assertEqual(list(range(161)), slots)
+        self.assertEqual(0, result["gaps"])
+
     def test_recorder_stops_at_same_map_new_scene_or_new_instance(self):
         for changes, reason in [
             ({"scene_generation": 6}, "scene_changed"),
@@ -187,7 +224,10 @@ class RecordingTests(unittest.TestCase):
                 self.observer.remote_attacks.side_effect = [batch(1, 0)]
                 result = self.run_recording()
                 self.assertEqual(("stopped", reason, 1), (result["status"], result["reason"], result["frames"]))
-                self.assertEqual(["header", "map", "frame", "end"], [r["kind"] for r in self.rows()])
+                rows = self.rows()
+                self.assertEqual(["header", "map", "frame", "gap", "end"], [r["kind"] for r in rows])
+                self.assertEqual("recording_ended_before_drain", rows[-2]["reason"])
+                self.assertEqual(EPOCH_MS, rows[-2]["last_confirmed_at_ms"])
 
     def test_setup_checks_identity_again_before_baseline_and_disallows_self_target(self):
         self.bridge.snapshot.side_effect = [frame(8), frame(9, map_id=300), frame(9, character={"id": TARGET})]
