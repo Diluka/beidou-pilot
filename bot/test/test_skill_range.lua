@@ -67,10 +67,13 @@ assert(normal.effects[1].facing == "mirror_x" and normal.effects[1].obstruction 
 assert(normal.effects[1].modifiers == nil and normal.effects[1].geometry.far_x == nil)
 local slash = range.resolve({action = "skill", skill_id = 1001005, level = 1, weapon = "blunt", passives = unrelated})
 assert(slash.status == "partial" and slash.effects[1].multiple_targets and slash.effects[1].geometry.kind == "action_rectangle")
-assert(slash.effects[1].modifiers == nil)
+assert(slash.effects[1].modifiers == nil and #slash.effects[1].missing == 2)
+local unsupported_melee = range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = "bow"})
+assert(unsupported_melee.status == "partial" and unsupported_melee.effects[1].missing[3] == "weapon_applicability")
 
 for _, query in ipairs({
     {action = "attack", weapon = "bow", passives = {}, passives_complete = true}, -- job not observed
+    {action = "attack", weapon = "bow", job = 2300, passives = unrelated, passives_complete = true}, -- unsupported family
     {action = "attack", weapon = "bow", job = 300, passives = {}, passives_complete = false},
     {action = "attack", weapon = "bow", job = 300, passives_complete = true}, -- no observed skill table
     {action = "attack", weapon = "bow", job = 300, passives = {[3000002] = 9}, passives_complete = true},
@@ -80,6 +83,9 @@ for _, query in ipairs({
 end
 local wrong_weapon = range.resolve({action = "skill", skill_id = 4001344, level = 10, weapon = "bow"})
 assert(wrong_weapon.applicability == "not_applicable" and wrong_weapon.reason == "weapon_mismatch" and #wrong_weapon.effects == 0)
+local wrong_job = range.resolve({action = "skill", skill_id = 3001005, level = 10, weapon = "bow",
+    job = 1300, passives = {[13000001] = 8}})
+assert(wrong_job.applicability == "not_applicable" and wrong_job.reason == "job_mismatch" and #wrong_job.effects == 0)
 assert(range.resolve({action = "attack"}).reason == "weapon_unknown")
 assert(range.resolve({action = "skill", skill_id = 2001005}).reason == "skill_level_unverified")
 assert(range.resolve({action = "skill", skill_id = 2001005, level = 0}).reason == "not_learned")

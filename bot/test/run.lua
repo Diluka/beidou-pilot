@@ -101,7 +101,9 @@ local expected = {
 }
 
 local modules = {}
+local module_count = 0
 for name, functions in pairs(expected) do
+    module_count = module_count + 1
     local module = require("lib." .. name)
     assert(type(module) == "table", name .. " must return a table")
     modules[name] = module
@@ -403,4 +405,4 @@ dofile("bot/test/test_metrics_wire.lua")
 dofile("bot/test/test_map_heat.lua")
 dofile("bot/test/test_map_heat_storage.lua")
 dofile("bot/test/test_phase_profile.lua")
-print("bot smoke ok: 22 modules")
+print(("bot smoke ok: %d modules"):format(module_count))

@@ -45,7 +45,7 @@ assert(result.status == "known" or result.status == "partial" or result.status =
 
 普攻使用 `action = "attack"`，不传 `skill_id` 或 `level`。`weapon` 可传武器类别（例如 `bow`、`crossbow`、`claw`）或原版装备 ID，只有已确认裸手时才传 `0` / `unarmed`。计算装备相关被动时，`job` 是原版职业数值，`passives` 可直接使用原版 `character.skills`（也接受技能 ID 到等级数的表）。正好对应的被动已读到时使用其等级；只有传入完整技能表且 `passives_complete=true` 才能把缺项视为未学。枪不消费远程箭或远程暗器。
 
-结果含 `version`、`status`、按作用分开的 `effects`，以及在需要时的 `reason`。`known` 是适用原版分支的几何与遮挡规则已知，不代表本帧一定能出手或命中；`partial` 的 `missing` 列出缺失字段。`unknown` 下分别用 `unrecognized_skill_id`（不在已盘点的 V17 角色技能中）、`insufficient_evidence`（已盘点但无已解规则）和 `applicability="not_applicable"`（被动、非攻击、未学习、武器不符）区分结果，不返回零射程。被动只返回修正说明，不提供可派发攻击。
+结果含 `version`、`status`、按作用分开的 `effects`，以及在需要时的 `reason`。`known` 是适用原版分支的几何与遮挡规则已知，不代表本帧一定能出手或命中；`partial` 的 `missing` 列出缺失字段。`unknown` 下分别用 `unrecognized_skill_id`（不在已盘点的 V17 角色技能中）、`insufficient_evidence`（已盘点但无已解规则）和 `applicability="not_applicable"`（被动、非攻击、未学习、已确认职业或武器不符）区分结果，不返回零射程。被动只返回修正说明，不提供可派发攻击。
 
 - `effects` 记录目标、原点、朝向和地形模式；几何以游戏像素表示。`forward_bands` 的 `near_x` / `far_x` 沿朝向，最后一段截在远端，`center_y` 相对原点，竖向半宽按段近边距离除以 `divisor` 取整。`rectangle` 使用左/上/右/下坐标（X 向右、Y 向下）；`scaled_rectangle` 分开保留原始框与变换。实际选择依据怪物矩形而非脚点。
 - `ignore_terrain` 仅指指定原版分支不检查弹道地形；`directed_terrain` 指原版检查有向地形，不表示已有某条射线的遮挡结果。物理投射的近端、近身挥击切换和近战动作框没有统一的已知数值。召唤或附带效果的原点可为 `summon` 或 `selected_hit_point`，不能用角色坐标代替。
@@ -460,7 +460,7 @@ resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 22 modules
+bot smoke ok: 23 modules
 ```
 
 ## 测试辅助脚本

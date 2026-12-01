@@ -9,6 +9,26 @@ local limits = {
     [3121006] = 30, [3221005] = 30,
 }
 local passive_bonus = {[3000002] = 15, [13000001] = 15, [4000001] = 25, [14000001] = 25}
+local adventurer_jobs = {
+    [0] = true, [100] = true, [110] = true, [111] = true, [112] = true,
+    [120] = true, [121] = true, [122] = true, [130] = true, [131] = true, [132] = true,
+    [200] = true, [210] = true, [211] = true, [212] = true, [220] = true, [221] = true, [222] = true,
+    [230] = true, [231] = true, [232] = true, [300] = true, [310] = true, [311] = true, [312] = true,
+    [320] = true, [321] = true, [322] = true, [400] = true, [410] = true, [411] = true, [412] = true,
+    [420] = true, [421] = true, [422] = true, [500] = true, [510] = true, [511] = true, [512] = true,
+    [520] = true, [521] = true, [522] = true,
+}
+local cygnus_jobs = {
+    [1000] = true, [1100] = true, [1110] = true, [1111] = true, [1112] = true,
+    [1200] = true, [1210] = true, [1211] = true, [1212] = true, [1300] = true, [1310] = true,
+    [1311] = true, [1312] = true, [1400] = true, [1410] = true, [1411] = true, [1412] = true,
+    [1500] = true, [1510] = true, [1511] = true, [1512] = true,
+}
+-- Exact level groups in the V17 resource; do not extrapolate another client's level data.
+local explosion_boxes = {
+    {110, -82, 83}, {120, -90, 90}, {130, -97, 98}, {140, -105, 105}, {150, -112, 113},
+    {160, -120, 120}, {170, -127, 128}, {180, -135, 135}, {190, -142, 143}, {200, -150, 150},
+}
 local non_attack = {
     [2001002] = "buff", [1301007] = "buff", [2301004] = "buff", [2101002] = "displacement",
 }
@@ -56,16 +76,15 @@ local function attack_effect(source, origin, facing, obstruction, geometry, miss
     }
 end
 
-local function physical_range(request, weapon)
+local function physical_range(request, weapon, job)
     local rule = projectile[weapon]
     local far_x, missing = nil, {"near_x", "ranged_branch_selection"}
     local modifier = {kind = "weapon_base", base_far_x = rule.base, weapon = weapon}
     if not rule.adventurer then
         far_x = rule.base
     else
-        local job = type(request.job) == "number" and math.tointeger(request.job) or nil
-        if job and job >= 0 then
-            local passive_id = job // 1000 == 1 and rule.cygnus or rule.adventurer
+        local passive_id = adventurer_jobs[job] and rule.adventurer or cygnus_jobs[job] and rule.cygnus
+        if passive_id then
             modifier.kind, modifier.skill_id = "passive_range", passive_id
             modifier.per_level = passive_bonus[passive_id]
             local passives = request.passives
@@ -97,9 +116,11 @@ local function physical_range(request, weapon)
     return effect
 end
 
-local function melee_range()
+local function melee_range(weapon, skill)
+    local missing = {"action_rectangle_coordinates", "obstruction"}
+    if skill and weapon ~= "blunt" then missing[#missing + 1] = "weapon_applicability" end
     return attack_effect("melee_action_rectangle", "caster", "mirror_x", "unknown",
-        {kind = "action_rectangle"}, {"action_rectangle_coordinates", "obstruction"})
+        {kind = "action_rectangle"}, missing)
 end
 
 function M.resolve(request)
@@ -110,11 +131,12 @@ function M.resolve(request)
     end
     out.action = request.action
     local weapon = weapon_class(request.weapon)
+    local job = type(request.job) == "number" and math.tointeger(request.job) or nil
     if request.action == "attack" then
         if projectile[weapon] then
-            out.effects[1] = physical_range(request, weapon)
+            out.effects[1] = physical_range(request, weapon, job)
         elseif melee_weapons[weapon] then
-            out.effects[1] = melee_range()
+            out.effects[1] = melee_range(weapon, false)
         else
             out.reason = "weapon_unknown"
             return out
@@ -157,7 +179,7 @@ function M.resolve(request)
                 sid == 2001004 and "directed_terrain" or "ignore_terrain", band(50, 300), {})
             out.effects[1].branch = "ordinary_cast"
         elseif sid == 1001004 or sid == 1001005 then
-            out.effects[1] = melee_range()
+            out.effects[1] = melee_range(weapon, true)
             if sid == 1001005 then out.effects[1].multiple_targets = true end
         elseif sid == 3001004 or sid == 3001005 or sid == 4001344 then
             if not weapon then
@@ -168,13 +190,17 @@ function M.resolve(request)
                 out.applicability, out.reason = "not_applicable", "weapon_mismatch"
                 return out
             end
-            out.effects[1] = physical_range(request, weapon)
+            local family = sid == 4001344 and 4 or 3
+            if adventurer_jobs[job] and job // 100 ~= family or cygnus_jobs[job] then
+                out.applicability, out.reason = "not_applicable", "job_mismatch"
+                return out
+            end
+            out.effects[1] = physical_range(request, weapon, job)
         elseif sid == 2111002 or sid == 2321008 or sid == 2301002 then
             local geometry
             if sid == 2111002 then
-                -- V17 level asset groups of three: floor/ceil the symmetric nominal Y height.
-                local x = 110 + (level - 1) // 3 * 10
-                geometry = box(-x, -(x * 3 // 4), x, (x * 3 + 3) // 4)
+                local row = explosion_boxes[(level - 1) // 3 + 1]
+                geometry = box(-row[1], row[2], row[1], row[3])
             elseif sid == 2321008 then
                 geometry = box(-400, -350, 400, 250)
             else
