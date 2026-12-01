@@ -21,6 +21,7 @@
 #include "NativeMotion.h"
 #include "NativeMobHp.h"
 #include "NativeHuntTrajectory.h"
+#include "NativeWeaponAttackProfile.h"
 #include "NativeCombatRewards.h"
 #include "NativeRemoteAttacks.h"
 #include "NativeDeath.h"
@@ -215,7 +216,8 @@ class BeiDouTickAdapter final : public MapleControl::TickAdapter {
 public:
     const MapleControl::State& Observe() const override { return previousState; }
 
-    MapleControl::Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const override;
+    MapleControl::Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft,
+                                     std::int32_t far) const override;
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
@@ -1085,10 +1087,17 @@ bool CaptureMonsters(std::vector<MapleControl::Monster>& monsters, bool retainTr
     return complete;
 }
 
-MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const {
+MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft,
+                                                    std::int32_t far) const {
     using MapleControl::Fact;
     using namespace BeiDouBridge::NativeHuntTrajectory;
-    if (skill != 2001004 || !trajectoryGameThread || !trajectoryPool || !previousState.ready) return Fact::Unknown;
+    if (!trajectoryGameThread || !trajectoryPool || !previousState.ready) return Fact::Unknown;
+    const bool magic = skill == 2001004 && far == 0;
+    const auto& profile = previousState.character.attackProfile;
+    const bool physical = far > 0 && (skill == 3001004 || skill == 3001005 || skill == 4001344) && profile.known
+                          && previousState.onGround == Fact::True
+                          && (profile.moveAction == 0 || profile.moveAction == 2);
+    if (!magic && !physical) return Fact::Unknown;
     const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
                                      [object](const auto& row) { return row.id == object; });
     std::uint32_t pool = 0, field = 0, id = 0, active = 0;
@@ -1097,12 +1106,18 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
         || id != object || !SecureInteger(target->address + 0x124, active) || !active)
         return Fact::Unknown;
     static const bool matched = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
-    const auto result = EvaluateMagicBullet(
-        {matched, trajectoryGameThread}, currentNative.user, target->address, target->position,
-        facingLeft ? Direction::Left : Direction::Right,
-        [](auto address, auto& output) { return ReadAt(address, output); }, ReadCurrentMobRect, InvokeOriginal);
-    if (result.status == Status::Clear) return Fact::True;
-    if (result.status == Status::Blocked) return Fact::False;
+    const Context context{matched, trajectoryGameThread};
+    const auto direction = facingLeft ? Direction::Left : Direction::Right;
+    const auto read = [](auto address, auto& output) { return ReadAt(address, output); };
+    const auto status = magic ? EvaluateMagicBullet(context, currentNative.user, target->address, target->position,
+                                                    direction, read, ReadCurrentMobRect, InvokeOriginal)
+                                    .status
+                              : EvaluatePhysicalProjectile(context, currentNative.user, target->address,
+                                                           target->position, profile.weaponId, skill, far, direction,
+                                                           read, ReadCurrentMobRect, InvokeOriginal)
+                                    .status;
+    if (status == Status::Clear) return Fact::True;
+    if (status == Status::Blocked) return Fact::False;
     return Fact::Unknown;
 }
 
@@ -1285,6 +1300,14 @@ MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTar
             if (magicOriginFieldVerified && ReadAt(native.user + 0x1F30, magicOrigin))
                 state.character.magicOriginIsCaster =
                     magicOrigin == 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
+            static const bool v17AttackProfile = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
+            if (v17AttackProfile) {
+                const auto profile = BeiDouBridge::NativeWeaponAttackProfile::Capture(
+                    native.user, [](std::uintptr_t address, auto& output) { return ReadAt(address, output); });
+                if (profile.known)
+                    state.character.attackProfile = {true, profile.weaponId, profile.family, profile.actionSet,
+                                                     profile.moveAction};
+            }
         }
     }
     if (state.characterKnown) {
@@ -2190,6 +2213,7 @@ bool Publish(const MapleControl::State& state) {
         character["name"] = state.character.name;
         character["physics"] = state.character.physics.Document();
         character["movement"] = state.character.movement.Document();
+        state.character.attackProfile.AddTo(character);
         character["on_ground"] = state.onGround == MapleControl::Fact::Unknown
                                      ? MapleControl::Value{}
                                      : MapleControl::Value(state.onGround == MapleControl::Fact::True);

@@ -2,6 +2,21 @@
 local skill_range = require("lib.skill_range")
 local M = {}
 
+-- V17 Afterimage resource rectangles, normalized to positive forward X.
+-- Every listed appearance variant has these same values. A verified live
+-- avatar family and action set are required in addition to the inventory ID.
+local weapon_actions = {
+    [1322005] = {family = "mace", action_set = 1,
+        ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
+            {17, -30, 82, -14}, {14, -30, 82, -12}},
+        final = {{3, -40, 118, 1}, {36, -32, 108, -10}}},
+    [1452051] = {family = "bow", action_set = 3, near = {30, 65},
+        skills = {[3001004] = true, [3001005] = true},
+        ordinary = {{0, -81, 30, 5}, {0, -73, 30, 14}}},
+    [1472061] = {family = "swordOL", action_set = 7, near = {65}, skills = {[4001344] = true},
+        ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
+}
+
 function M.resolve(config, character, inventory)
     local mode = config.attack_mode or "melee"
     if mode ~= "melee" and mode ~= "ranged" and mode ~= "skill" then
@@ -26,11 +41,39 @@ function M.resolve(config, character, inventory)
     end
     local skills = character.skills
     local learned = use_skill and skills and skills[tostring(skill_id)]
-    return skill_range.resolve({
+    local attack = skill_range.resolve({
         action = use_skill and "skill" or "attack", skill_id = use_skill and skill_id or nil,
         level = learned and learned.level or nil, weapon = weapon, job = character.job,
         passives = skills, passives_complete = character.skills_complete,
     })
+    local effect, profile, actions = attack.effects[1], character.attack_profile, weapon_actions[weapon]
+    if not effect or not profile or not actions or profile.weapon_id ~= weapon
+        or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
+    local g = effect.geometry
+    if g.kind == "action_rectangle" and actions.final then
+        g.boxes = {table.unpack(actions.ordinary)}
+        -- The native type-3 path consumes final actions; keep the ordinary
+        -- alternatives too until those skill records' type is directly observed.
+        if use_skill then for _, box in ipairs(actions.final) do g.boxes[#g.boxes + 1] = box end end
+        g.far_x = 0
+        for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
+        effect.obstruction = "ignore_terrain"
+    elseif g.kind == "forward_bands" and g.far_x and actions.near and actions.skills[attack.skill_id] then
+        local ammo = weapon == 1452051 and 2060 or 2070
+        local available = false
+        for _, item in ipairs(inventory.items or {}) do
+            if item.item_id // 1000 == ammo and item.quantity > 0 then available = true; break end
+        end
+        if not available then
+            attack.status, attack.reason, attack.effects = "unknown", "projectile_ammo_unverified", {}
+            return attack
+        end
+        g.near_candidates, g.melee_guard = actions.near, actions.ordinary
+    else
+        return attack
+    end
+    attack.weapon_id = weapon
+    return attack
 end
 
 -- Input rectangles come from native facts, not a monster template size or its foot point.
@@ -61,40 +104,98 @@ local function spatial_overlap(attack, stance, mob, direction)
     local function overlaps_x(x1, x2) return left < x2 and right > x1 end
     local function overlaps_y(y1, y2) return top < y2 and bottom > y1 end
     if g.kind == "forward_bands" then
-        -- The native scanner can traverse either way between the two endpoints.
-        -- A known far_x alone is not a hard outer boundary for physical attacks.
-        if not g.far_x or not g.near_x or g.near_x > g.far_x then return "unknown", "projectile_bounds_unknown" end
-        if left >= g.far_x or right <= g.near_x then return "outside", "out_of_range_x" end
-        local intersects = false
-        for x = g.near_x, g.far_x - 1, g.band_width do
-            if overlaps_x(x, math.min(x + g.band_width, g.far_x)) then
-                local half_height = x // g.half_height.divisor
-                if half_height > 0 and overlaps_y(g.center_y - half_height, g.center_y + half_height) then
-                    intersects = true
-                    break
+        -- The native scanner can reverse. A lone far endpoint cannot exclude.
+        if not g.far_x or not (g.near_x or g.near_candidates) then return "unknown", "projectile_bounds_unknown" end
+        local hits, in_x = 0, false
+        local near = g.near_candidates or {g.near_x}
+        for _, start in ipairs(near) do
+            if start > g.far_x then return "unknown", "projectile_bounds_unknown" end
+            if overlaps_x(start, g.far_x) then
+                in_x = true
+                for x = start, g.far_x - 1, g.band_width do
+                    local half_height = x // g.half_height.divisor
+                    if half_height > 0 and overlaps_x(x, math.min(x + g.band_width, g.far_x))
+                        and overlaps_y(g.center_y - half_height, g.center_y + half_height) then
+                        hits = hits + 1
+                        break
+                    end
                 end
             end
         end
-        if not intersects then return "outside", "out_of_range_y" end
+        if hits == 0 then return "outside", in_x and "out_of_range_y" or "out_of_range_x" end
+        if hits ~= #near then return "unknown", "projectile_scan_varies" end
     elseif g.kind == "rectangle" then
         if not overlaps_x(g.min_x, g.max_x) then return "outside", "out_of_range_x" end
         if not overlaps_y(g.min_y, g.max_y) then return "outside", "out_of_range_y" end
     elseif g.kind == "action_rectangle" then
-        return "unknown", "action_rect_unknown"
+        if not g.boxes then return "unknown", "action_rect_unknown" end
+        local hits, in_x = 0, false
+        for _, box in ipairs(g.boxes) do
+            if overlaps_x(box[1], box[3]) then
+                in_x = true
+                if overlaps_y(box[2], box[4]) then hits = hits + 1 end
+            end
+        end
+        if hits == 0 then return "outside", in_x and "out_of_range_y" or "out_of_range_x" end
+        if hits ~= #g.boxes then return "unknown", "action_rectangle_varies" end
     else
         return "unknown", "geometry_unknown"
     end
     return "inside", nil, effect.obstruction
 end
 
+-- A physical skill can swing instead of shooting. With a complete scene, reject
+-- any overlap with the ordinary swing boxes, and don't guess the native target
+-- when different filters/orderings could choose another intersecting object.
+local function physical_candidates_clear(attack, stance, mob, direction, scene, threats)
+    local g = attack.effects[1].geometry
+    if not scene or scene.monsters_complete ~= true then return nil, "projectile_scene_incomplete" end
+    local sign = direction == "left" and -1 or 1
+    for _, other in ipairs(threats or scene.mobs) do
+        if other.active ~= false then
+            local r = other.attack_rect
+            if not is_rect(r) then return nil, "projectile_scene_rect_unknown" end
+            local left, right = r.left - stance.x, r.right - stance.x
+            if sign == -1 then left, right = -right, -left end
+            local top, bottom = r.top - stance.y, r.bottom - stance.y
+            for _, box in ipairs(g.melee_guard) do
+                if left < box[3] and right > box[1] and top < box[4] and bottom > box[2] then
+                    return false, "projectile_melee_fallback_possible"
+                end
+            end
+            if other.object_id ~= mob.object_id and spatial_overlap(attack, stance, other, direction) ~= "outside" then
+                return false, "projectile_target_varies"
+            end
+        end
+    end
+    return true
+end
+
+-- Use the union, not the intersection, to rule out unintended native targets.
+function M.may_overlap(attack, stance, mob, direction)
+    return spatial_overlap(attack, stance, mob, direction) ~= "outside"
+end
+
 -- Evaluate the actual current stance; prospective spatial overlap does not clear terrain.
-function M.evaluate(attack, stance, mob, direction, terrain_query)
+function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threats)
     local status, reason, obstruction = spatial_overlap(attack, stance, mob, direction)
-    if status ~= "inside" then return status, reason end
+    if status ~= "inside" then
+        if reason == "projectile_scan_varies" or reason == "action_rectangle_varies" then return "variable", reason end
+        return status, reason
+    end
+    local g = attack.effects[1].geometry
+    if g.melee_guard then
+        local clear, why = physical_candidates_clear(attack, stance, mob, direction, scene, threats)
+        if not clear then return clear == false and "variable" or "unknown", why end
+    end
     if obstruction == "directed_terrain" then
         local terrain_clear
         if terrain_query and attack.skill_id and mob.object_id then
-            terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction)
+            if g.melee_guard then
+                terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction, g.far_x)
+            else
+                terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction)
+            end
         end
         if terrain_clear == false then return "blocked", "terrain_blocked" end
         if terrain_clear ~= true then return "unknown", "terrain_clearance_unknown" end
@@ -105,22 +206,22 @@ function M.evaluate(attack, stance, mob, direction, terrain_query)
 end
 
 -- Try the current facing first so that a bidirectional overlap doesn't force a turn.
-function M.aim(attack, stance, mob, facing, terrain_query)
+function M.aim(attack, stance, mob, facing, terrain_query, scene, threats)
     local near = mob.x < stance.x and "left" or "right"
     local first = (facing == "left" or facing == "right") and facing or near
     local other = first == "left" and "right" or "left"
-    local a, ar = M.evaluate(attack, stance, mob, first, terrain_query)
+    local a, ar = M.evaluate(attack, stance, mob, first, terrain_query, scene, threats)
     if a == "inside" then return a, nil, first end
-    local b, br = M.evaluate(attack, stance, mob, other, terrain_query)
+    local b, br = M.evaluate(attack, stance, mob, other, terrain_query, scene, threats)
     if b == "inside" then return b, nil, other end
-    if a == "unknown" or a == "blocked" then return a, ar end
-    if b == "unknown" or b == "blocked" then return b, br end
+    if a ~= "outside" then return a, ar end
+    if b ~= "outside" then return b, br end
     if ar == "out_of_range_y" or br == "out_of_range_y" then return "outside", "out_of_range_y" end
     return a, ar
 end
 
 -- Search only the selected platform, with room for the walk controller's stopping tolerance.
-function M.approach(attack, stance, mob, platform)
+function M.approach(attack, stance, mob, platform, scene, threats)
     local effect = attack.effects and attack.effects[1]
     if not effect or (effect.obstruction ~= "ignore_terrain" and effect.obstruction ~= "directed_terrain")
         or not is_rect(mob.attack_rect) or not platform or not platform.segments then return end
@@ -142,14 +243,18 @@ function M.approach(attack, stance, mob, platform)
                 local candidate = {x = x, y = y1 + (x - a) * slope,
                     magic_origin_is_caster = stance.magic_origin_is_caster}
                 local facing = mob.x < x and "left" or "right"
-                if spatial_overlap(attack, candidate, mob, facing) ~= "inside" then
+                local function valid(point, direction)
+                    return spatial_overlap(attack, point, mob, direction) == "inside"
+                        and (not g.melee_guard or physical_candidates_clear(attack, point, mob, direction, scene, threats))
+                end
+                if not valid(candidate, facing) then
                     facing = facing == "left" and "right" or "left"
-                    if spatial_overlap(attack, candidate, mob, facing) ~= "inside" then return end
+                    if not valid(candidate, facing) then return end
                 end
                 for _, offset in ipairs({-tolerance, tolerance}) do
                     local edge = {x = x + offset, y = candidate.y + offset * slope,
                         magic_origin_is_caster = candidate.magic_origin_is_caster}
-                    if spatial_overlap(attack, edge, mob, facing) ~= "inside" then return end
+                    if not valid(edge, facing) then return end
                 end
                 best, best_distance = candidate, distance
             end

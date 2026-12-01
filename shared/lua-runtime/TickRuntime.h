@@ -25,7 +25,7 @@ public:
 
     // Read-only check of the supported attack's native trajectory to an active object
     // in the current scene. Unknown is distinct from an unobstructed trajectory.
-    virtual Fact AttackTerrain(std::uint32_t, std::uint32_t, bool) const { return Fact::Unknown; }
+    virtual Fact AttackTerrain(std::uint32_t, std::uint32_t, bool, std::int32_t) const { return Fact::Unknown; }
 
     // Stop clears only the action input. Repeating the same input is idempotent;
     // replacing it never overwrites an already-started native action.

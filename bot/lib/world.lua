@@ -64,7 +64,7 @@ function M.observe(ctx)
             skill_points = {"skill_points", "sp"}, sp = {"sp", "skill_points"},
             skills = {"skills"}, skills_complete = {"skills_complete"},
             action_idle = {"action_idle"}, on_ground = {"on_ground"}, on_rope = {"on_rope"},
-            magic_origin_is_caster = {"magic_origin_is_caster"},
+            magic_origin_is_caster = {"magic_origin_is_caster"}, attack_profile = {"attack_profile"},
         })
     end
 

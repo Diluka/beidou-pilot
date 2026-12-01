@@ -83,9 +83,9 @@ public:
 
     const State& Observe() const override { return state; }
 
-    Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft) const override {
+    Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft, std::int32_t far) const override {
         ++queries["attack_terrain"];
-        if (skill != 2001004 || object != 7) return Fact::Unknown;
+        if (object != 7 || !((skill == 2001004 && far == 0) || (skill == 3001005 && far == 420))) return Fact::Unknown;
         return facingLeft ? Fact::False : Fact::True;
     }
 
@@ -1394,14 +1394,18 @@ void MobHpFacts() {
   assert(c.game.attack_terrain(2001004, 7, 'left') == false)
   assert(c.game.attack_terrain(2001004, 7, 'right') == true)
   assert(c.game.attack_terrain(2001004, 8, 'right') == nil)
-  for i=1,9 do assert(c.game.attack_terrain(2001004, 7, 'right') == true) end
+  assert(not pcall(c.game.attack_terrain, 3001005, 7, 'right', '420'))
+  assert(not pcall(c.game.attack_terrain, 3001005, 7, 'right', 0))
+  assert(c.game.attack_terrain(3001005, 7, 'right', 420) == true)
+  assert(c.game.attack_terrain(3001005, 7, 'right') == nil)
+  for i=1,6 do assert(c.game.attack_terrain(2001004, 7, 'right') == true) end
   assert(c.game.attack_terrain(2001004, 7, 'right') == nil)
   return 'done'
 end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "mob-hp", "completed", "script_returned");
-    Check(native.queries["attack_terrain"] == 12 && native.intentCalls == 0 && native.heldCalls == 0,
-          "only bounded read-only queries reach the adapter");
+    Check(native.queries["attack_terrain"] == 11 && native.intentCalls == 0 && native.heldCalls == 0,
+          "only bounded read-only queries reach the adapter; the two bow rays consume two slots");
 }
 
 void Draft() {

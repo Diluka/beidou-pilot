@@ -100,6 +100,17 @@ ctx.tick.time = 15.1
 tick(ctx)
 assert(attack_inputs[#attack_inputs] == "off" and not ctx.state.combat,
     "MP fallback must release the old held skill and re-evaluate physical attack geometry")
+ctx.game.inventory.equipped = {{slot = -11, item_id = 1322005}}
+ctx.game.character.attack_profile = {weapon_id = 1322005, action_set = 1, family = "mace", move_action = 2}
+ctx.game.scene.monsters[1].object_id = 1001
+ctx.game.player.attack = function() attack_inputs[#attack_inputs + 1] = "ordinary"; return true end
+ctx.tick.time = 15.3
+assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == "ordinary",
+    "low MP can use a verified ordinary action set rather than the configured spell")
+ctx.game.character.attack_profile.move_action = 0
+ctx.tick.time = 15.4
+assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == "off",
+    "the held ordinary attack must release when the verified standing pose is lost")
 ctx.scene.terrain.status = "unavailable"
 ctx.tick.time = 16
 tick(ctx)

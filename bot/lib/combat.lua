@@ -366,13 +366,15 @@ function M.select(world, options)
     if shot and character.on_ground == true then
         local query = options.context.game.attack_terrain
         local remaining = 8 -- reserve query capacity for the actual dispatch check
-        local function check(skill, object, direction)
-            if not query or remaining == 0 then return end
-            remaining = remaining - 1
+        local function check(skill, object, direction, far)
+            local cost = (skill == 3001004 or skill == 3001005) and 2 or 1
+            if not query or remaining < cost then return end
+            remaining = remaining - cost
+            if far then return query(skill, object, direction, far) end
             return query(skill, object, direction)
         end
         for _, row in ipairs(candidates) do
-            if hunt_range.aim(shot, character, row.mob, nil, check) == "inside" then
+            if hunt_range.aim(shot, character, row.mob, nil, check, world, options.threats) == "inside" then
                 selected = row.mob
                 break
             end
@@ -508,7 +510,8 @@ function M.step(ctx, world, mob, mover, options)
         local requested_action = can_skill and "skill" or "attack"
         if character.on_ground == true and observed.on_rope ~= true then
             local aim
-            range_status, range_reason, aim = hunt_range.aim(shot, character, mob, facing, ctx.game.attack_terrain)
+            range_status, range_reason, aim = hunt_range.aim(shot, character, mob, facing, ctx.game.attack_terrain,
+                world, options.threats)
             direction = aim or direction
         else
             range_status, range_reason = "unknown", "attack_stance_unknown"
@@ -802,7 +805,7 @@ function M.step(ctx, world, mob, mover, options)
         if combat.moving ~= "approach" or combat.move_target ~= move_target or mover.status ~= "running" then
             local destination = mob.x
             if shot then
-                local point = hunt_range.approach(shot, character, mob, platform)
+                local point = hunt_range.approach(shot, character, mob, platform, world, options.threats)
                 if not point then
                     emit_low(ctx, "combat/attack_stance_unavailable", {reason = range_reason, object_id = mob.object_id})
                     return finish("failed", "attack_stance_unavailable", true)
@@ -890,14 +893,18 @@ function M.step(ctx, world, mob, mover, options)
             return finish("failed", "attack_range_unverified", true)
         end
         for _, other in ipairs(options.threats) do
-            if other.active and not options.target_templates[other.template_id]
-                and hunt_range.evaluate(shot, character, other, direction) ~= "outside" then
+            if other.active ~= false and not options.target_templates[other.template_id]
+                and hunt_range.may_overlap(shot, character, other, direction) then
                 emit_low(ctx, "combat/quest_target_overlap", {object_id = mob.object_id, conflicting_id = other.object_id})
                 return finish("failed", "quest_target_overlap", true)
             end
         end
     end
     player.move(nil)
+    if shot and shot.weapon_id and (character.attack_profile.move_action ~= 2 or observed.action_idle ~= true) then
+        clear_attack()
+        return "running", "attack_stance_settling"
+    end
     if vx and (vx * sign > 12 or setup and setup.blocked and math.abs(vx) > 12) then
         -- Ground braking is much faster than trying to reverse unsafe momentum in the air.
         return "running", "jump_wait_brake"

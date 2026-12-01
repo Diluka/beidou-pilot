@@ -14,6 +14,23 @@ namespace MapleControl {
 // direction; action intents are held except for one-shot maintenance, equipment and return-scroll requests.
 enum class ActionKind { Jump, Attack, UseItem, ReturnScroll, Pickup, Stop, Revive, AutoAp, SkillUp, Equip };
 
+struct AttackProfile {
+    bool known = false;
+    std::uint32_t weaponId = 0;
+    std::string family;
+    std::uint32_t actionSet = 0;
+    std::uint32_t moveAction = 0;
+
+    Value Document() const {
+        return Value::Object(
+            {{"weapon_id", weaponId}, {"family", family}, {"action_set", actionSet}, {"move_action", moveAction}});
+    }
+
+    void AddTo(Value& character) const {
+        if (known) character["attack_profile"] = Document();
+    }
+};
+
 struct Character : MovableObject {
     std::uint32_t id = 0;
     std::string name;
@@ -27,6 +44,9 @@ struct Character : MovableObject {
     // Whether ordinary magic attacks originate from the caster. The native GUI
     // adapter leaves this unknown unless the verified V17 redirect field is readable.
     Fact magicOriginIsCaster = Fact::Unknown;
+    // Current exact V17 weapon/action tuple. Unsupported or unverified tuples
+    // stay absent instead of being generalized from weapon categories.
+    AttackProfile attackProfile;
 };
 
 struct Monster : MovableObject {

@@ -72,3 +72,56 @@ assert(select(2, check(trained, 449, 120, 471, 202, "right", true)) == "projecti
 assert(select(2, check(trained, 520, 120, 529, 202)) == "projectile_bounds_unknown")
 weapon.checksums_valid = false
 assert(range.resolve({attack_mode = "ranged"}, ch, weapon).reason == "weapon_unknown")
+
+-- For the named mace, test the action alternatives, not their enclosing box.
+weapon.checksums_valid, weapon.equipped[1].item_id = true, 1322005
+ch.job = 100
+ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 2}
+ch.skills = {["1001004"] = {level = 5}}
+local mace = range.resolve({attack_mode = "melee"}, ch, weapon)
+assert(check(mace, 144, 174, 146, 182) == "inside")
+assert(check(mace, 54, 174, 56, 182, "left") == "inside")
+assert(check(mace, 108, 174, 112, 182) == "variable")
+assert(check(mace, 90, 140, 95, 144) == "outside", "empty part of the enclosing box is not selectable")
+local slash = range.resolve({attack_mode = "skill", attack_skill_id = 1001004}, ch, weapon)
+assert(check(slash, 144, 174, 146, 182) == "inside")
+assert(check(slash, 122, 174, 125, 182) == "variable")
+assert(range.may_overlap(slash, ch, {attack_rect={left=122,right=125,top=174,bottom=182}}, "right"))
+ch.attack_profile.family = "swordOL"
+assert(select(2, check(range.resolve({attack_mode = "melee"}, ch, weapon), 144, 174, 146, 182)) == "action_rect_unknown")
+
+local function mob(id, l, t, r, b)
+    return {x = l, object_id = id, active = true, attack_rect = {left = l, top = t, right = r, bottom = b}}
+end
+ch.job = 300
+ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 2}
+ch.skills = {["3001005"] = {level = 10}}
+weapon.equipped[1].item_id = 1452051
+local bow_config = {attack_mode = "skill", attack_skill_id = 3001005}
+assert(range.resolve(bow_config, ch, weapon).reason == "projectile_ammo_unverified")
+weapon.items = {{item_id = 2060000, quantity = 10}}
+local bow = range.resolve(bow_config, ch, weapon)
+local far_target = mob(7, 440, 153, 444, 204)
+local complete = {monsters_complete = true, mobs = {far_target}}
+assert(range.evaluate(bow, ch, far_target, "right", nil, complete) == "outside")
+ch.skills["3000002"] = {level = 8}
+bow = range.resolve(bow_config, ch, weapon)
+local rays = 0
+local function clear_bow(skill, object, direction, far)
+    assert(skill == 3001005 and object == 7 and direction == "right" and far == 420)
+    rays = rays + 1
+    return true
+end
+assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "inside")
+assert(range.approach(bow, ch, mob(7, 640, 153, 644, 204), {segments={0,700,200,200}}, complete))
+local edge = mob(11, 191, 193, 192, 194)
+assert(select(2, range.evaluate(bow, ch, edge, "right", nil, {monsters_complete=true, mobs={edge}}))
+    == "projectile_scan_varies", "the two near origins have distinct 20px Y phases")
+complete.mobs[2] = mob(9, 120, 150, 129, 172)
+assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_melee_fallback_possible")
+complete.mobs[2] = edge
+assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_target_varies")
+complete.mobs[2] = {object_id=9, active=true}
+assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_scene_rect_unknown")
+assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow)) == "projectile_scene_incomplete")
+assert(rays == 1, "unverified shots never query the native terrain")

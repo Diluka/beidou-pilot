@@ -712,15 +712,22 @@ struct TickRuntime::Impl {
         const auto* direction = lua_type(lua, 3) == LUA_TSTRING ? lua_tolstring(lua, 3, &length) : nullptr;
         const bool left = length == 4 && std::memcmp(direction, "left", 4) == 0;
         const bool right = length == 5 && std::memcmp(direction, "right", 5) == 0;
-        if (lua_gettop(lua) != 3 || lua_type(lua, 1) != LUA_TNUMBER || lua_type(lua, 2) != LUA_TNUMBER || !validSkill
+        const auto arity = lua_gettop(lua);
+        int validFar = 0;
+        const auto far = arity == 4 ? lua_tointegerx(lua, 4, &validFar) : 0;
+        if (arity < 3 || arity > 4 || lua_type(lua, 1) != LUA_TNUMBER || lua_type(lua, 2) != LUA_TNUMBER || !validSkill
             || skill <= 0 || static_cast<std::uint64_t>(skill) > UINT32_MAX || !validObject || object <= 0
-            || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right))
-            return luaL_error(lua, "attack_terrain expects skill id, object id and left or right");
+            || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right)
+            || (arity == 4 && (lua_type(lua, 4) != LUA_TNUMBER || !validFar || far <= 0 || far > INT32_MAX)))
+            return luaL_error(lua,
+                              "attack_terrain expects skill id, object id, left or right and optional far distance");
         auto result = Fact::Unknown;
-        if (session.trajectoryReads < 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {
-            ++session.trajectoryReads;
-            result = runtime.adapter.AttackTerrain(static_cast<std::uint32_t>(skill),
-                                                   static_cast<std::uint32_t>(object), left);
+        const unsigned cost = far != 0 && (skill == 3001004 || skill == 3001005) ? 2 : 1;
+        if (session.trajectoryReads + cost <= 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {
+            session.trajectoryReads += cost;
+            result =
+                runtime.adapter.AttackTerrain(static_cast<std::uint32_t>(skill), static_cast<std::uint32_t>(object),
+                                              left, static_cast<std::int32_t>(far));
         }
         if (result == Fact::Unknown)
             lua_pushnil(lua);
@@ -1375,6 +1382,7 @@ struct TickRuntime::Impl {
             value["physics"] = observed.character.physics.Document();
             value["movement"] = observed.character.movement.Document();
             if (observed.characterUpdatesKnown) value["native_updates"] = observed.characterUpdates;
+            observed.character.attackProfile.AddTo(value);
             SetFact(value, "magic_origin_is_caster", observed.character.magicOriginIsCaster);
             SetFact(value, "on_ground", observed.onGround);
             SetFact(value, "attacking", observed.attacking);
