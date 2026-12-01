@@ -61,10 +61,10 @@ local function spatial_overlap(attack, stance, mob, direction)
     local function overlaps_x(x1, x2) return left < x2 and right > x1 end
     local function overlaps_y(y1, y2) return top < y2 and bottom > y1 end
     if g.kind == "forward_bands" then
-        -- Even partial evidence can exclude a target beyond the forward scan's outer edge.
-        if g.far_x and left >= g.far_x then return "outside", "out_of_range_x" end
-        if g.near_x and right <= g.near_x then return "outside", "out_of_range_x" end
-        if not g.far_x or not g.near_x then return "unknown", "projectile_bounds_unknown" end
+        -- The native scanner can traverse either way between the two endpoints.
+        -- A known far_x alone is not a hard outer boundary for physical attacks.
+        if not g.far_x or not g.near_x or g.near_x > g.far_x then return "unknown", "projectile_bounds_unknown" end
+        if left >= g.far_x or right <= g.near_x then return "outside", "out_of_range_x" end
         local intersects = false
         for x = g.near_x, g.far_x - 1, g.band_width do
             if overlaps_x(x, math.min(x + g.band_width, g.far_x)) then

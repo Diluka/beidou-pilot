@@ -58,15 +58,17 @@ assert(range.resolve(config, ch, weapon).reason == "skill_level_unverified")
 local bomb = range.resolve({attack_mode = "skill", attack_skill_id = 4211006}, ch, weapon)
 assert(select(2, check(bomb, 102, 177, 118, 202)) == "insufficient_evidence")
 
--- Partial physical evidence excludes only what the verified forward/far boundary excludes.
+-- A known far endpoint (including the passive modifier) does not prove the
+-- outside boundary when the native near endpoint could reverse the scan.
 ch.job = 300
 weapon.equipped[1].item_id = 1452051
 local base = range.resolve({attack_mode = "ranged"}, ch, weapon)
-assert(base.effects[1].geometry.far_x == 300 and check(base, 449, 120, 471, 202) == "outside")
+assert(base.effects[1].geometry.far_x == 300)
+assert(select(2, check(base, 449, 120, 471, 202)) == "projectile_bounds_unknown")
 ch.skills["3000002"] = {level = 8}
 local trained = range.resolve({attack_mode = "ranged"}, ch, weapon)
 assert(trained.effects[1].geometry.far_x == 420)
 assert(select(2, check(trained, 449, 120, 471, 202, "right", true)) == "projectile_bounds_unknown")
-assert(check(trained, 520, 120, 529, 202) == "outside")
+assert(select(2, check(trained, 520, 120, 529, 202)) == "projectile_bounds_unknown")
 weapon.checksums_valid = false
 assert(range.resolve({attack_mode = "ranged"}, ch, weapon).reason == "weapon_unknown")
