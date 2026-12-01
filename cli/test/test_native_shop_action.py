@@ -40,7 +40,7 @@ class NativeShopActionContract(unittest.TestCase):
         self.assertGreaterEqual(lane.count("request.workflowToken.empty()"), 2)
         self.assertIn("tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene)", lane)
         self.assertIn("NativeShopLifecycleInputIdle(", lane)
-        self.assertIn("state, request.workflowToken, request.character, request.scene", lane)
+        self.assertIn("state, request.workflowToken, request.character, request.scene", " ".join(lane.split()))
         self.assertLess(lane.index("WorkflowInputIdle("), lane.index("CaptureState(native)"))
         self.assertLess(lane.index("CaptureState(native)"), lane.index("NativeShopLifecycleInputIdle("))
         self.assertLess(lane.index("NativeShopLifecycleInputIdle("), lane.index("NativeShopEquipmentGuardMatches("))
