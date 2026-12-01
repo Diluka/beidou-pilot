@@ -1226,20 +1226,21 @@ do
         min_speed=100,runup_distance=100,window_before=8,window_after=4,
         source={platform=13,left=1536,right=1704,y=-475},
         target={platform=12,left=1716,right=1884,y=-475}}
-    local function exercise(map_id,mutate,expect)
-        local candidate={kind="horizontal_jump",provenance="derived_horizontal",from=13,to=12,
+    local function exercise(map_id,mutate,expect,source_index,target_index)
+        source_index,target_index=source_index or 13,target_index or 12
+        local candidate={kind="horizontal_jump",provenance="derived_horizontal",from=source_index,to=target_index,
             x=1696,destination=1724,rise=0,directional_launch={
                 mode=contract.mode,sign=contract.sign,start_x=contract.start_x,launch_x=contract.launch_x,
                 model_speed=contract.model_speed,min_speed=contract.min_speed,runup_distance=contract.runup_distance,
                 window_before=contract.window_before,window_after=contract.window_after,
-                source={platform=13,left=1536,right=1704,y=-475},
-                target={platform=12,left=1716,right=1884,y=-475}}}
+                source={platform=source_index,left=1536,right=1704,y=-475},
+                target={platform=target_index,left=1716,right=1884,y=-475}}}
         mutate(candidate)
         local original_min_speed=candidate.directional_launch.min_speed
-        local g={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
+        local g={model={stand_height=20},platforms={[source_index]={left=1536,right=1704},[target_index]={left=1716,right=1884}}}
         terrain.build=function() return g end
         terrain.platform_at=function() return 13 end
-        terrain.portal_stands=function() return {{index=12,x=3109}} end
+        terrain.portal_stands=function() return {{index=target_index,x=3109}} end
         terrain.plan=function() return {candidate} end
         move.set_path=function(mover,edges) mover.edges,mover.index=edges,1;return true end
         world={ready=true,map_id=map_id,scene_generation=9,character={x=1696,y=-475,on_ground=true}}
@@ -1254,6 +1255,7 @@ do
         assert((#captured_events==before+1 and captured_events[#captured_events].kind=="travel/trap_runup_adjusted")==expect)
     end
     exercise(106010100,function() end,true)
+    exercise(106010100,function() end,true,8,3)
     exercise(106010100,function(edge) edge.destination=1725 end,false)
     exercise(106010100,function(edge) edge.directional_launch.min_speed=99 end,false)
     exercise(106010000,function() end,false)
