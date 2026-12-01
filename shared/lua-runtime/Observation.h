@@ -92,6 +92,8 @@ struct PhysicsPose {
     double velocityX = 0;
     double velocityY = 0;
     Fact onGround = Fact::Unknown;
+    bool supportFootholdIdKnown = false;
+    std::int32_t supportFootholdId = 0;
     Value Document() const;
 };
 

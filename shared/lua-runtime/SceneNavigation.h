@@ -49,6 +49,8 @@ struct NavigationPlatform {
     bool openLeft = true;
     bool openRight = true;
     std::vector<NavigationSegment> segments;
+    // Unique positive original ground IDs owned by this platform, in segment order.
+    std::vector<std::int64_t> footholdIds;
 };
 
 struct NavigationWall {
@@ -208,7 +210,14 @@ inline std::set<std::pair<int, int>> MergePlatforms(const std::vector<SceneFooth
     std::map<std::int64_t, std::size_t> byId;
     for (std::size_t index = 0; index < segments.size(); ++index) byId[segments[index].id] = index;
     std::map<std::int64_t, const SceneFoothold*> footholdById;
-    for (const auto& foothold : footholds) footholdById[foothold.id] = &foothold;
+    std::set<std::int64_t> duplicateIds;
+    for (const auto& foothold : footholds) {
+        const auto entry = footholdById.emplace(foothold.id, &foothold);
+        if (!entry.second) {
+            duplicateIds.insert(foothold.id);
+            entry.first->second = &foothold; // Preserve the existing link lookup.
+        }
+    }
     const auto neighborAt = [&](const MergedSegment& source, bool left) {
         return left ? source.leftNeighbor : source.rightNeighbor;
     };
@@ -254,6 +263,10 @@ inline std::set<std::pair<int, int>> MergePlatforms(const std::vector<SceneFooth
         for (const auto index : parts) {
             const auto& segment = segments[index];
             platform.segments.push_back({segment.left, segment.right, segment.y1, segment.y2});
+            // Observation numbers use doubles: do not serialize IDs that could alias.
+            constexpr std::int64_t maxSafeId = 9007199254740991LL;
+            if (segment.id > 0 && segment.id <= maxSafeId && !duplicateIds.count(segment.id))
+                platform.footholdIds.push_back(segment.id);
         }
         platforms.push_back(std::move(platform));
     }
@@ -560,12 +573,18 @@ inline Value SceneNavigationValue(const SceneNavigation& navigation) {
             segments.Add(segment.y1);
             segments.Add(segment.y2);
         }
-        platforms.Add(Value::Object({{"index", static_cast<int>(index + 1)},
+        auto record = Value::Object({{"index", static_cast<int>(index + 1)},
                                      {"left", platform.left},
                                      {"right", platform.right},
                                      {"open_left", platform.openLeft},
                                      {"open_right", platform.openRight},
-                                     {"segments", std::move(segments)}}));
+                                     {"segments", std::move(segments)}});
+        if (!platform.footholdIds.empty()) {
+            auto ids = Value::Array();
+            for (const auto id : platform.footholdIds) ids.Add(id);
+            record["foothold_ids"] = std::move(ids);
+        }
+        platforms.Add(std::move(record));
     }
     Value walls = Value::Array();
     for (const auto& wall : navigation.walls) {

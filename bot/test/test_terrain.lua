@@ -214,6 +214,36 @@ local function navigation_with_platforms(platforms)
     }
 end
 
+do
+    assert(next(graph.foothold_platform) == nil, "legacy navigation has no authoritative foothold IDs")
+    local platforms = {
+        {index=1,left=629,right=950,open_left=true,open_right=true,
+            segments={629,811,598,594,811,900,594,590,900,950,590,588},foothold_ids={83,108,113}},
+        {index=2,left=631,right=813,open_left=true,open_right=true,
+            segments={631,813,598,594},foothold_ids={84}},
+        {index=3,left=631,right=813,open_left=true,open_right=true,
+            segments={631,813,598,594},foothold_ids={85}},
+        {index=4,left=0,right=80,open_left=true,open_right=true,
+            segments={0,20,0,0,20,40,0,0,40,60,0,0,60,80,0,0},foothold_ids={0,-3,1.5,9007199254740992}},
+        {index=5,left=0,right=60,open_left=true,open_right=true,
+            segments={0,30,10,10,30,60,10,10},foothold_ids={202,202}},
+        {index=6,left=0,right=60,open_left=true,open_right=true,
+            segments={0,30,20,20,30,60,20,20},foothold_ids={201,203}},
+        {index=7,left=0,right=60,open_left=true,open_right=true,
+            segments={0,30,30,30,30,60,30,30},foothold_ids={201,204}},
+    }
+    local mapped = assert(terrain.build(navigation_with_platforms(platforms))).foothold_platform
+    assert(mapped[83] == 1 and mapped[108] == 1 and mapped[113] == 1)
+    assert(mapped[84] == 2 and mapped[85] == 3, "coincident segments retain distinct source IDs")
+    assert(mapped[0] == nil and mapped[-3] == nil and mapped[1.5] == nil and mapped[9007199254740992] == nil)
+    assert(mapped[201] == nil and mapped[202] == nil and mapped[203] == 6 and mapped[204] == 7,
+        "a repeated source ID must stay unknown without discarding unrelated unique IDs")
+    platforms[1].foothold_ids = {[2]=83}
+    local rebuilt = assert(terrain.build(navigation_with_platforms(platforms))).foothold_platform
+    assert(rebuilt[83] == nil and rebuilt[84] == 2 and mapped[83] == 1,
+        "malformed optional metadata neither becomes an ID map nor reuses an earlier graph's IDs")
+end
+
 local match_graph=assert(terrain.build(navigation_with_platforms({
     {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
     {index=2,left=0,right=100,open_left=true,open_right=true,segments={0,100,120,120}},
