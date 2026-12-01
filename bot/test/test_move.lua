@@ -1281,6 +1281,164 @@ do
     terrain.platform_at=directional_platform_stub
 end
 
+-- #724: the stock Perion slopes need the same early neutral as #654, but only
+-- while a current native update maps the real support and both x projections
+-- are inside the unchanged signed (4,14] window. Stopping still has to prove
+-- the same support and at least 30px of real runway before the original launch.
+do
+    local saved_platform_at,saved_map,saved_generation,saved_scene,saved_jump=
+        terrain.platform_at,world.map_id,world.scene_generation,ctx.scene,game.player.jump
+    terrain.platform_at=platform_at
+    local navigation=dofile("bot/test/fixtures/map_102000000.lua").navigation
+    local graph=assert(terrain.build(navigation))
+    graph.foothold_platform[482],graph.foothold_platform[393]=123,27
+    local p120=assert(terrain.plan(graph,123,114,{speed=125,max_jump_height=77.00625})[1])
+    local p28=assert(terrain.plan(graph,27,17,{speed=125,max_jump_height=77.00625})[1])
+    assert(p120.kind=="horizontal_jump" and p120.provenance=="derived_horizontal"
+        and p120.directional_launch.start_x==2654 and p120.directional_launch.launch_x==2597
+        and p120.rise>0 and p28.kind=="horizontal_jump" and p28.provenance=="derived_horizontal"
+        and p28.directional_launch.start_x==2233 and p28.directional_launch.launch_x==2169
+        and p28.rise>0,"the two captured Perion edges keep their stock positive-rise contracts")
+    local updates,jumps=1700,0
+    game.player.jump=function(value)
+        if value==false then action=nil;return true end
+        action="jump";jumps=jumps+1;return true
+    end
+    local function sample(edge,support,display_x,native_x,y,speed,time,ground)
+        updates=updates+1
+        ground=ground~=false
+        world.character={x=display_x,y=y,on_ground=ground,on_rope=false}
+        game.character={x=display_x,y=y,on_ground=ground,on_rope=false,native_updates=updates,
+            movement={max_speed=125,max_jump_height=77.00625},physics={x=native_x,y=y,on_ground=ground,
+                update_id=updates,support_foothold_id=support,velocity={x=speed,y=0}}}
+        ctx.tick.time=time
+        return step(mover,ctx,world)
+    end
+    local function prepare(edge,support,y)
+        mover=move.new(graph);begin(edge);direction,action=nil,nil
+        world.map_id,world.scene_generation=102000000,9
+        ctx.scene={map_id=102000000,scene_generation=9,terrain={navigation=navigation}}
+        local start=edge.directional_launch.start_x
+        assert(sample(edge,support,start+edge.directional_launch.sign*25,start+edge.directional_launch.sign*25,
+            y,0,0)=="running" and mover.phase=="directional_approach")
+    end
+    local function early(edge,support,display_x,native_x,y,speed)
+        local before=jumps
+        assert(sample(edge,support,display_x,native_x,y,speed,.1)=="running"
+            and mover.phase=="directional_settle" and direction==nil and action==nil and jumps==before,
+            "a captured same-update slope window may only release movement early")
+    end
+
+    prepare(p120,482,411.5)
+    early(p120,482,2641,2641.4995314011385,411.5,124.98827337114545)
+    assert(sample(p120,482,2641,2641.4995314011385,411.5,0,.13)=="running"
+        and mover.phase=="directional_runup" and jumps==0,
+        "P120 may enter the old runup only after a grounded same-support stop with 44px left")
+    assert(sample(p120,482,2605,2605,411.5,-99,.2)=="running"
+        and mover.phase=="directional_runup" and action==nil)
+    assert(sample(p120,482,2605,2605,411.5,-100,.23)=="running"
+        and mover.phase=="flight" and action=="jump" and jumps==1,
+        "early neutral does not lower the original speed or launch-window gate")
+    move.stop(mover)
+
+    prepare(p28,393,-44.75)
+    early(p28,393,2222,2222.5729628177824,-44.75,128.40121325452924)
+    assert(sample(p28,393,2222,2222.5729628177824,-44.75,0,.13)=="running"
+        and mover.phase=="directional_runup" and jumps==1,
+        "P28 accepts the captured 128.4 outward slope sample without inventing a speed threshold")
+    move.stop(mover)
+
+    local mirror_navigation={}
+    local mirror={navigation=mirror_navigation,model={drop_max=65},foothold_platform={[482]=1},platforms={
+        {left=-2662,right=-2589,open_left=true,open_right=true,segments={-2662,-2589,411,412}},
+        {left=-2580,right=-2520,open_left=true,open_right=true,segments={-2580,-2520,337,337}},
+    }}
+    local mirror_edge={kind="horizontal_jump",provenance="derived_horizontal",from=1,to=2,x=-2597,
+        destination=-2564,rise=74,directional_launch={mode="horizontal_jump",sign=1,direction="right",
+            model_speed=125,model_jump_height=77,source={platform=1,x=-2597,
+                y=411+65/73,left=-2662,right=-2589},target={platform=2,node=2,x=-2564,y=337,
+                left=-2580,right=-2520},launch_x=-2597,start_x=-2654,corridor_left=-2662,
+            corridor_right=-2589,available_distance=65,runup_distance=57,min_speed=100,
+            window_before=8,window_after=4}}
+    graph=mirror;navigation=mirror_navigation
+    prepare(mirror_edge,482,411.5)
+    early(mirror_edge,482,-2641,-2641.4995314011385,411.5,-124.98827337114545)
+    move.stop(mover)
+
+    graph=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    navigation=graph.navigation;graph.foothold_platform[482],graph.foothold_platform[393]=123,27
+    p120=assert(terrain.plan(graph,123,114,{speed=125,max_jump_height=77.00625})[1])
+    for _,weak in ipairs({
+        {2641,2641.5,nil,"right","missing support"},
+        {2639,2641.5,482,"right","display before window"},
+        {2641,2651,482,"right","native past window"},
+    }) do
+        prepare(p120,482,411.5)
+        assert(sample(p120,weak[3],weak[1],weak[2],411.5,125,.1)=="running"
+            and mover.phase=="directional_approach" and direction==weak[4] and action==nil,
+            weak[5].." keeps the old approach outside strong dual-coordinate proof")
+        move.stop(mover)
+    end
+    local original_segments=graph.platforms[123].segments
+    prepare(p120,482,411.5)
+    graph.platforms[123].segments={2589,2645,412,412-56/73,2646,2662,412-57/73,411}
+    assert(sample(p120,482,2641,2641.5,411.5,125,.1)=="running"
+        and mover.phase=="directional_approach" and direction=="right" and action==nil,
+        "a gap before the open lip cannot borrow the slope neutral")
+    graph.platforms[123].segments=original_segments;move.stop(mover)
+    graph.platforms[123].open_right=false
+    prepare(p120,482,411.5)
+    assert(sample(p120,482,2641,2641.5,411.5,125,.1)=="running"
+        and mover.phase=="directional_approach" and direction=="right" and action==nil,
+        "a closed or vertically blocked outer lip cannot borrow the slope neutral")
+    graph.platforms[123].open_right=true;move.stop(mover)
+
+    local original_launch=p120.directional_launch.launch_x
+    p120.directional_launch.launch_x=p120.directional_launch.start_x-43
+    prepare(p120,482,411.5)
+    assert(sample(p120,482,2641,2641.5,411.5,125,.1)=="running"
+        and mover.phase=="directional_approach" and direction=="right" and action==nil,
+        "the unchanged 14px window cannot consume a contract with under 30px runway")
+    p120.directional_launch.launch_x=original_launch;move.stop(mover)
+    local original_rise=p120.rise
+    p120.rise=-(graph.model.drop_max+1)
+    prepare(p120,482,411.5)
+    assert(sample(p120,482,2641,2641.5,411.5,125,.1)=="running"
+        and mover.phase=="directional_approach" and direction=="right" and action==nil,
+        "a deep derived fall cannot enter the native slope brake")
+    p120.rise=original_rise;move.stop(mover)
+
+    local failures={
+        {"native observation loss",nil,2641,2641.5,411.5,0,true,"source_mismatch"},
+        {"source corridor exit",482,2663,2663,411.5,0,true,"runup_outside_source"},
+        {"airborne while settling",482,2641,2641.5,411.5,0,false,"runup_airborne"},
+        {"wrong support while settling",393,2641,2641.5,411.5,0,true,"source_mismatch"},
+        {"stopped with short actual runway",482,2626,2626,411.5,0,true,"runup_too_short"},
+    }
+    for _,case in ipairs(failures) do
+        prepare(p120,482,411.5);early(p120,482,2641,2641.5,411.5,125)
+        local status,reason=sample(p120,case[2],case[3],case[4],case[5],case[6],.13,case[7])
+        assert(status=="failed" and reason=="runup_unavailable" and mover.last_failure.detail==case[8]
+            and mover.retries==0 and action==nil and jumps==1,case[1].." fails once without Jump")
+    end
+    prepare(p120,482,411.5);early(p120,482,2641,2641.5,411.5,125)
+    assert(sample(p120,482,2641,2641.5,411.5,nil,.13)=="running"
+        and mover.phase=="directional_settle" and action==nil,
+        "strict slope settle cannot infer rest from repeated display x without native velocity")
+    local status,reason=sample(p120,482,2641,2641.5,411.5,nil,.61)
+    assert(status=="failed" and reason=="runup_unavailable" and mover.last_failure.detail=="settle_timeout"
+        and mover.retries==0 and action==nil and jumps==1,
+        "missing native settle velocity remains bounded without Jump")
+    prepare(p120,482,411.5);early(p120,482,2641,2641.5,411.5,125)
+    status,reason=sample(p120,482,2642,2642.5,411.5,20,.61)
+    assert(status=="failed" and reason=="runup_unavailable" and mover.last_failure.detail=="settle_timeout"
+        and mover.retries==0 and action==nil and jumps==1,
+        "unknown slope braking that never stops remains bounded by the old settle deadline")
+
+    terrain.platform_at,world.map_id,world.scene_generation,ctx.scene,game.player.jump=
+        saved_platform_at,saved_map,saved_generation,saved_scene,saved_jump
+end
+
 -- #633: plan from the original in02 landing, not its post-failure P16 landing.
 -- Use the #654 neutral brake distance with a delayed tick schedule to exercise
 -- the original P4 lip failure deterministically; this is not a temple frame capture.
