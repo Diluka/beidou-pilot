@@ -7,7 +7,7 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .bot_package import is_survival_script
+from .bot_package import behavior_worker, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
@@ -30,9 +30,15 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
     arrived_session = None
     with control(backend, "quick supply"):
         state, _ = quick_observe(backend, expected_instance_id, expected_character_id)
-        active = [script for script in state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
+        active = [
+            script
+            for script in state.get("scripts", [])
+            if script["status"] == "running" and not is_bot_sidecar(script)
+        ]
         created_ms = time.time_ns() // 1_000_000
-        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], expected_instance_id, expected_character_id)
+        request = SupplyRequest(
+            request_id, "cli", created_ms, state["run_id"], expected_instance_id, expected_character_id
+        )
         supervisor = SupplySupervisor(
             backend.root, consume_slots=False, progress=progress, character_check=check_character
         )
@@ -45,6 +51,11 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
                 raise ClientError("input_busy", "其他脚本正在运行，未请求补给。")
             publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], expected_character_id)
         else:
+            if any(
+                script["status"] == "running" and behavior_worker(script) is not None
+                for script in state.get("scripts", [])
+            ):
+                raise ClientError("input_busy", "待命会话仍在运行；未尝试直接补给。")
             # The last Bot state identifies the handoff, not a live mailbox consumer.
             # Native session history and the cycle still have to prove it belongs here.
             try:
@@ -53,9 +64,13 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
                 bot = None
             session_id = bot.get("session_id") if isinstance(bot, dict) else None
             for script in state.get("scripts", []):
-                if (script["id"] == session_id and script["status"] == "completed" and script["control_released"]
-                        and not state["held_keys"]
-                        and any(module["name"] == "lib.idle" for module in script.get("modules", []))):
+                if (
+                    script["id"] == session_id
+                    and script["status"] == "completed"
+                    and script["control_released"]
+                    and not state["held_keys"]
+                    and any(module["name"] == "lib.idle" for module in script.get("modules", []))
+                ):
                     arrived_session = script["id"]
                     break
             if arrived_session is None:

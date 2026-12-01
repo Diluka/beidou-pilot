@@ -112,7 +112,7 @@ end
 
 `context.tick.control_release_pending` 表示本帧仍有原生输入正在释放，或有会话在等待释放后结束；为 `false` 不代表其他活动会话没有输入，也不确认事务结果。
 
-`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
+`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason, accepted_return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因，`accepted_return_reason` 只记录最近一次未超限、通过原生回调接收且未返回终态的原因；结束后仍可按同角色、同实例精确读取，但它不代表游戏效果已确认）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
 
 ```lua
 local result = context.tick.session_status(executor_id)
@@ -292,6 +292,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | API | 语义 |
 | --- | --- |
 | `player.move("left"/"right"/"up"/"down")` | `left/right` 设置 X，`up/down` 设置 Y；只替换同一轴，重复设置幂等。需要切换到单一方向时，先撤旧轴；`up` 可用于门户 |
+| `player.move(direction, "protected")` | 对 `direction` 所在轴提交短时保护，方向取值同普通 `move`；另一轴和物品槽仍可用 |
 | `player.move(nil[, "x" 或 "y"])` | 清除调用会话拥有的两轴或指定轴 |
 | `player.jump()`、`player.attack()`、`player.pickup()` | 分别保持跳跃、普攻、拾取；普攻和技能互斥 |
 | `player.skill(skill_id)`、`player.use_item(item_id)` | 正 int32 ID，分别保持技能、用药意图。物品须在已知消费栏中有正槽和已知正数量。有界使用时提交一次、下一 tick 用 `player.use_item(nil)` 撤下，按背包与游戏效果核对。满血/满蓝也可能重复消耗；结果未决不重放 |
@@ -316,12 +317,22 @@ if not context.tick.await_slot("item") then return end
 local ok, reason = context.game.player.use_item(item_id)
 ```
 
-返回 `false` 后，下一次回调等原生确认释放再按会话档位继续；回调不会被中途挂起，下次从 `main` 入口运行。返回 `true` 本身不占有动作槽；持有同槽保护的会话不需要等自己。超预算或异常回调不登记等待，也不提交新受保护意图。取消、期限、换图和原生释放照常推进；无关会话不暂停。会话状态 `waiting_slot` 为 `"item"` 或 `null`。
+也可以短时保护移动的一根轴，例如只保护爬绳的 Y 轴；其他轴和物品槽仍各自工作：
+
+```lua
+if not context.tick.await_slot("move_y") then return end
+local ok, reason = context.game.player.move("up", "protected")
+```
+
+移动保护沿用物品槽的 1 秒上限、直接冲突拒绝及释放规则；重复写不续期。移动方向由原生作为一个按键组确认：只清所属保护轴，等待者要等原生确认方向变更，若另一轴同时换键可能因此延后；稳定保持另一轴不会阻止当前轴释放。
+
+返回 `false` 后应结束本次回调，下一次回调等原生确认释放再按会话档位继续；回调不会被中途挂起，下次从 `main` 入口运行。返回 `true` 本身不占有动作槽；持有同槽保护的会话不需要等自己。超预算或异常回调不登记等待，也不提交新受保护意图。取消、期限、换图和原生释放照常推进；无关会话不暂停。会话一次等待一个槽，状态 `waiting_slot` 为 `"item"`、`"move_x"`、`"move_y"` 或 `null`。
 
 | 状态字段 | 含义 |
 | --- | --- |
 | `slots.item.protected` / `slots.item.protection_releasing` | 前者为当前物品意图受保护，见同槽 `session_id`；后者为保护已撤下但原生尚未确认释放，两者不代表道具已消费 |
 | `moving_x`、`moving_y` | 各轴已提交的方向意图，无则为 `nil`。`moving` 只在恰有一个轴时提供 |
+| `slots.move_x`、`slots.move_y` | 各轴的方向意图 `input_action`、意图所有者 `session_id`、`protected` 和 `protection_releasing`，包括回调内可见的草稿；不表示角色已移动 |
 | `slots.attack`、`slots.jump`、`slots.item`、`slots.pickup`、`slots.transaction` | 各槽的 `input_action` 和适用 ID、意图拥有者 `session_id`，以及原生 `reason/effect/dispatched` 与反馈归属 `feedback_session_id`。事务槽不表示按键保持 |
 | 顶层 `input_action`、`input_skill_id/input_item_id` | 仅有一个输入槽可唯一投影时提供；决策优先读取对应槽 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
