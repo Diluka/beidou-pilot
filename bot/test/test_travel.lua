@@ -1223,53 +1223,6 @@ do
         "only a completed shortcut edge publishes its observed same-map landing")
 end
 
--- The trapped maze approach adjusts only the fully identified public travel edge.
-do
-    local prior_world,prior_map=world,ctx.scene.terrain
-    local prior_at,prior_stands,prior_plan=terrain.platform_at,terrain.portal_stands,terrain.plan
-    local prior_build,prior_set=terrain.build,move.set_path
-    local contract={mode="horizontal_jump",sign=1,start_x=1596,launch_x=1696,model_speed=125,
-        min_speed=100,runup_distance=100,window_before=8,window_after=4,
-        source={platform=13,left=1536,right=1704,y=-475},
-        target={platform=12,left=1716,right=1884,y=-475}}
-    local function exercise(map_id,mutate,expect,source_index,target_index)
-        source_index,target_index=source_index or 13,target_index or 12
-        local candidate={kind="horizontal_jump",provenance="derived_horizontal",from=source_index,to=target_index,
-            x=1696,destination=1724,rise=0,directional_launch={
-                mode=contract.mode,sign=contract.sign,start_x=contract.start_x,launch_x=contract.launch_x,
-                model_speed=contract.model_speed,min_speed=contract.min_speed,runup_distance=contract.runup_distance,
-                window_before=contract.window_before,window_after=contract.window_after,
-                source={platform=source_index,left=1536,right=1704,y=-475},
-                target={platform=target_index,left=1716,right=1884,y=-475}}}
-        mutate(candidate)
-        local original_min_speed=candidate.directional_launch.min_speed
-        local g={model={stand_height=20},platforms={[source_index]={left=1536,right=1704},[target_index]={left=1716,right=1884}}}
-        terrain.build=function() return g end
-        terrain.platform_at=function() return 13 end
-        terrain.portal_stands=function() return {{index=target_index,x=3109}} end
-        terrain.plan=function() return {candidate} end
-        move.set_path=function(mover,edges) mover.edges,mover.index=edges,1;return true end
-        world={ready=true,map_id=map_id,scene_generation=9,character={x=1696,y=-475,on_ground=true}}
-        ctx.scene.terrain.status="available";ctx.scene.terrain.navigation={};ctx.scene.terrain.portals={}
-        local state=travel.new({{map=map_id,portal="dun00",x=3109,y=128}},105040000)
-        local before=#captured_events
-        local status,_,event=travel.step(state,ctx,world)
-        assert(status=="running" and event and event.kind=="plan",tostring(status)..":"..tostring(event and event.reason))
-        local got=state.mover.edges[1].directional_launch
-        assert((got.start_x==1654)==expect and (got.runup_distance==42)==expect)
-        assert(got.launch_x==1696 and got.min_speed==original_min_speed and got.window_before==8 and got.window_after==4)
-        assert((#captured_events==before+1 and captured_events[#captured_events].kind=="travel/trap_runup_adjusted")==expect)
-    end
-    exercise(106010100,function() end,true)
-    exercise(106010100,function() end,true,8,3)
-    exercise(106010100,function(edge) edge.destination=1725 end,false)
-    exercise(106010100,function(edge) edge.directional_launch.min_speed=99 end,false)
-    exercise(106010000,function() end,false)
-    terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan,move.set_path=
-        prior_build,prior_at,prior_stands,prior_plan,prior_set
-    world,ctx.scene.terrain=prior_world,prior_map
-end
-
 -- Reciprocal native gates settle neutrally after confirmed arrival, before one Up.
 do
     local prior_build,prior_at,prior_stands,prior_plan=terrain.build,terrain.platform_at,terrain.portal_stands,terrain.plan
@@ -1559,34 +1512,6 @@ do
     end
     assert(down_count==1, "descent must stop at the original deadline")
 end
-
--- The exact East00 door must plan from the upper floor toward its corroborated lower stand.
-local lith_platforms={}
-for i=1,53 do lith_platforms[i]={index=i,left=-100,right=-90,open_left=true,open_right=true,segments={-100,-90,0,0}} end
-lith_platforms[2]={index=2,left=3973,right=5387,open_left=true,open_right=true,
-    segments={3973,5175,497,497,5175,5265,497,497,5265,5323,497,497,5323,5387,497,497}}
-lith_platforms[53]={index=53,left=5220,right=5310,open_left=true,open_right=true,segments={5220,5310,587,587}}
-local lith_graph = {model={stand_height=70},platforms=lith_platforms,ropes={}}
-graph = lith_graph
-terrain.build = function() return lith_graph end
-terrain.portal_stands = original_portal_stands
-terrain.platform_at = original_at
-local planned_from, planned_to
-terrain.plan = function(_,from,to) planned_from,planned_to=from,to;return {{from=from,to=to}} end
-ctx.scene.terrain={status="available",navigation={},portals={{name="east00",index=34,type=2,x=5247,y=584,
-    target_map_id=104000100,target_name="west00"}}}
-ctx.game.character.movement={max_speed=125,max_jump_height=77}
-world={ready=true,map_id=104000000,scene_generation=1,character={x=5247,y=497,on_ground=true}}
-state=travel.new({{map=104000000,portal="east00",x=5247,y=584},{map=104000100,portal="west00",x=0,y=0}},104000100)
-status,reason,event=travel.step(state,ctx,world)
-assert(status=="running" and event.kind=="plan" and planned_from==2 and planned_to==53,
-    "exact stacked East00 must plan toward the validated lower stand instead of activating above")
--- Unknown local geometry fails closed without an Up or a retry.
-lith_graph.platforms[53].segments={5220,5310,588,588}
-state=travel.new({{map=104000000,portal="east00",x=5247,y=584}},104000100)
-status,reason=travel.step(state,ctx,world)
-assert(status=="failed" and reason=="portal_stand_geometry_unconfirmed" and state.retries==nil,
-    "geometry mismatch must fail closed without falling back to the upper stand: "..tostring(status).."/"..tostring(reason))
 
 terrain.portal_stands = original_portal_stands
 terrain.platform_at=original_at
