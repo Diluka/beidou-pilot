@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消费游戏内 ``#补给`` 固定槽请求并交给白名单补货闭环。"""
+"""消费游戏内 ``#补给`` 请求或低水位事件，先预检再批准撤退，并在补货后恢复狩猎。"""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ class SupplySupervisorError(Exception):
 
 
 Runner = Callable[[list[str], float], JsonObject]
+PreflightRunner = Callable[..., JsonObject]
 CycleRunner = Callable[[str], JsonObject]
 
 
@@ -67,16 +68,14 @@ def run_cli(arguments: list[str], timeout: float) -> JsonObject:
     return cast(JsonObject, response)
 
 
-def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
+def _run_supply_tool(arguments: list[str], *, apply: bool) -> JsonObject:
     environment = os.environ.copy()
     environment["BOT_SUPPLY_CLIENT_ROOT"] = environment.get("CLIENT_ROOT", "/work")
-    command = [sys.executable, SUPPLY_TOOL, "cycle", "container", "--session", session_id]
-    if apply:
-        command.append("--apply")
-    else:
-        command.extend(("--watch-seconds", "0"))
+    command = [sys.executable, SUPPLY_TOOL, *arguments]
     try:
-        result = subprocess.run(command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment)
+        result = subprocess.run(
+            command, text=True, capture_output=True, timeout=20 * 60, check=False, env=environment
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SupplySupervisorError(
             "补货事务结果未知，已停止且不会重放。", uncertain=True, retain_lease=apply
@@ -85,7 +84,7 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
         report = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         if not apply:
-            raise SupplySupervisorError("补货前置检查失败：" + (result.stderr or result.stdout)[-500:]) from error
+            raise SupplySupervisorError("补给预检没有返回可核对结果：" + (result.stderr or result.stdout)[-500:]) from error
         raise SupplySupervisorError(
             "补货事务缺少可核对回执，已停止且不会重放。", uncertain=True, retain_lease=True
         ) from error
@@ -97,12 +96,15 @@ def _run_supply_tool(session_id: str, *, apply: bool) -> JsonObject:
     return cast(JsonObject, report)
 
 
-def run_supply_preflight(session_id: str) -> JsonObject:
-    return _run_supply_tool(session_id, apply=False)
+def run_supply_preflight(request_id: str, *, decision: bool) -> JsonObject:
+    arguments = ["preflight", "container", "--request-id", request_id]
+    if decision:
+        arguments.append("--decision")
+    return _run_supply_tool(arguments, apply=False)
 
 
 def run_supply_cycle(session_id: str) -> JsonObject:
-    return _run_supply_tool(session_id, apply=True)
+    return _run_supply_tool(["cycle", "container", "--session", session_id, "--apply"], apply=True)
 
 
 def parse_request(path: Path) -> SupplyRequest:
@@ -136,7 +138,7 @@ class SupplySupervisor:
         self,
         client_root: Path,
         runner: Runner = run_cli,
-        preflight_runner: CycleRunner = run_supply_preflight,
+        preflight_runner: PreflightRunner = run_supply_preflight,
         cycle_runner: CycleRunner = run_supply_cycle,
         supply_root: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -337,13 +339,17 @@ class SupplySupervisor:
                 return False
         return report.get("held_keys") == []
 
-    def _await_handoff(self, request: SupplyRequest, timeout: float = 3600) -> tuple[str | None, str]:
+    def _await_handoff(
+        self, request: SupplyRequest, *, auto: bool = False, timeout: float = 3600
+    ) -> tuple[str | None, str]:
         deadline = time.monotonic() + timeout
+        start_deadline = time.monotonic() + min(120, timeout)
+        started = False
         reported_recovery: set[str] = set()
         while True:
             self._validate_identity(request)
             rejected = self.bot_root / "queue/rejected" / request.request_id
-            if rejected.is_file():
+            if not auto and rejected.is_file():
                 raise SupplySupervisorError("机器人拒绝了补给撤退指令：" + rejected.read_text(encoding="utf-8").strip())
             command = None
             retreat = None
@@ -365,24 +371,101 @@ class SupplySupervisor:
                     command = data
                 elif event.get("type") == "supply/retreat":
                     retreat = data
+            session_id: str | None = None
             if isinstance(command, dict):
                 result = command.get("result")
                 if result == "already_full":
                     return None, "补给已达到安全水位，无需购买。"
                 if result == "error":
                     raise SupplySupervisorError("补给检查失败：" + str(command.get("reason") or "unknown"))
-                session_id = command.get("session_id")
-                if result == "retreat" and isinstance(session_id, str) and session_id:
-                    if isinstance(retreat, dict) and retreat.get("session_id") == session_id:
-                        if retreat.get("result") == "failed":
-                            raise SupplySupervisorError("安全撤退失败：" + str(retreat.get("reason") or "unknown"))
-                        if retreat.get("result") == "arrived":
-                            report = self._data(["script", "status", "--session", session_id])
-                            if self._released(report, session_id):
-                                return session_id, "安全撤退完成。"
+                candidate = command.get("session_id")
+                if result == "retreat" and isinstance(candidate, str) and candidate:
+                    session_id = candidate
+            if auto and isinstance(retreat, dict):
+                candidate = retreat.get("session_id")
+                if isinstance(candidate, str) and candidate:
+                    session_id = candidate
+            if isinstance(retreat, dict) and retreat.get("result") == "failed" and retreat.get(
+                "session_id"
+            ) == session_id:
+                raise SupplySupervisorError("安全撤退失败：" + str(retreat.get("reason") or "unknown"))
+            if session_id is not None:
+                started = True
+            if session_id is not None and isinstance(retreat, dict) and retreat.get("session_id") == session_id:
+                if retreat.get("result") == "arrived":
+                    report = self._data(["script", "status", "--session", session_id])
+                    if self._released(report, session_id):
+                        return session_id, "安全撤退完成。"
+            if not started and time.monotonic() >= start_deadline:
+                raise SupplySupervisorError("机器人未在期限内开始安全撤退；未购买。")
             if time.monotonic() >= deadline:
                 raise SupplySupervisorError("未在期限内确认安全撤退和放键，未购买。")
             self.sleep(min(0.2, max(0, deadline - time.monotonic())))
+
+    def _decision_path(self, request: SupplyRequest) -> Path:
+        return self.root / ("decision." + request.request_id)
+
+    def _write_decision(self, request: SupplyRequest, *, ok: bool, reason: str | None = None) -> None:
+        atomic_write_text(self._decision_path(request), "ok\n" if ok else "reject=" + str(reason or "unknown") + "\n")
+
+    def _reject_bot_command(self, request: SupplyRequest, reason: str) -> None:
+        """Poison a queued Bot command so a later Bot session cannot execute it out of context."""
+        path = self.bot_root / "queue/rejected" / request.request_id
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, "rejected=" + reason + "\n")
+
+    def _released_session(self, session_id: str) -> bool:
+        try:
+            return self._released(self._data(["script", "status", "--session", session_id]), session_id)
+        except SupplySupervisorError:
+            return False
+
+    def _current_character_id(self) -> int | None:
+        try:
+            data = self._data(["inspect", "character"])
+        except SupplySupervisorError:
+            return None
+        character = data.get("character")
+        character_id = character.get("id") if isinstance(character, dict) else None
+        return character_id if type(character_id) is int else None
+
+    def _retreat_character_matches(self, request: SupplyRequest, retreat: JsonObject) -> bool:
+        """A continued retreat must belong to the same character as the current request."""
+        session_character = retreat.get("character_id")
+        if type(session_character) is not int:
+            return False
+        expected = request.character_id if request.character_id is not None else self._current_character_id()
+        return expected is not None and session_character == expected
+
+    def _arrived_retreat_session(self, request: SupplyRequest) -> str | None:
+        """Return the session of a confirmed low-water retreat this request may continue."""
+        latest: dict[str, object] | None = None
+        for event in self._events():
+            data = event.get("data")
+            if event.get("type") != "supply/retreat" or not isinstance(data, dict):
+                continue
+            if data.get("result") != "arrived" or data.get("reason") != "low":
+                continue
+            if not isinstance(data.get("session_id"), str) or not data["session_id"]:
+                continue
+            latest = data
+        if latest is None:
+            return None
+        if not self._retreat_character_matches(request, cast(JsonObject, latest)):
+            return None
+        session_id = cast(str, latest["session_id"])
+        if self._released_session(session_id):
+            return session_id
+        return None
+
+    def _clear_stale_decisions(self) -> None:
+        now = time.time()
+        for path in self.root.glob("decision.*"):
+            try:
+                if now - path.stat().st_mtime > 600:
+                    path.unlink()
+            except OSError:
+                continue
 
     @contextmanager
     def _workflow_control(self, request: SupplyRequest, session_id: str) -> Iterator[None]:
@@ -457,8 +540,24 @@ class SupplySupervisor:
                     durable_unlink(self.control_lease_path)
             workflow.__exit__(None, None, None)
 
+    def preflight_request(self, request: SupplyRequest) -> JsonObject:
+        """Resolve predictable failures before an explicit entry interrupts the current plan."""
+        self._validate_request(request)
+        try:
+            return self.preflight_runner(request.request_id, decision=True)
+        except SupplySupervisorError:
+            # A Bot that later reads this request must never fall back into a half-checked retreat.
+            self._write_decision(request, ok=False, reason="preflight_error")
+            raise
+
     def _process(
-        self, slot: int | None, processing: Path | None, request: SupplyRequest, *, arrived_session: str | None = None
+        self,
+        slot: int | None,
+        processing: Path | None,
+        request: SupplyRequest,
+        *,
+        arrived_session: str | None = None,
+        preflighted: bool = False,
     ) -> None:
         self._validate_request(request)
         fence = self._read_fence(request)
@@ -469,30 +568,81 @@ class SupplySupervisor:
             if slot is not None:
                 self._reply(slot, request, message)
             return
-        self._write_fence(request, "processing", "retreat:wait", "补给请求已受理，核对安全撤退。")
+        # Low-water requests are raised by the Bot itself and have no mailbox slot.
+        auto = slot is None and arrived_session is None and request.sender == "bot"
+        self._write_fence(request, "processing", "preflight", "补给请求已受理，先核对目的地和路线。")
         try:
             if arrived_session is None:
-                session_id, message = self._await_handoff(request)
+                bot_status = self._data(["script", "status"])
+                running = [
+                    script for script in cast(list[object], bot_status.get("scripts") or [])
+                    if isinstance(script, dict) and script.get("status") == "running"
+                ]
+                if len(running) > 1:
+                    raise SupplySupervisorError("有多个活动脚本，未撤退也未购买。")
+                if not running:
+                    # The request may arrive after the Bot already retreated and released input
+                    # (supervisor restart, in-game request after an unattended retreat). Continue
+                    # that proven handoff instead of forcing the operator to restart the Bot.
+                    arrived_session = self._arrived_retreat_session(request)
+                    if arrived_session is None:
+                        self._reject_bot_command(request, "no_active_bot")
+                        raise SupplySupervisorError("没有活动的公共 Bot，也没有可确认的撤退交接；未撤退也未购买。")
+                    self._reject_bot_command(request, "already_retreated")
+            if arrived_session is None and preflighted:
+                self._write_fence(request, "processing", "retreat:wait", "补给预检已通过，等待安全撤退。")
+                if self.progress is not None:
+                    self.progress("补给预检已通过，等待安全撤退。")
+                session_id, message = self._await_handoff(request, auto=auto)
+            elif arrived_session is None:
+                try:
+                    decision = self.preflight_runner(request.request_id, decision=True)
+                except SupplySupervisorError:
+                    # A waiting Bot must never fall back into a half-checked retreat.
+                    self._write_decision(request, ok=False, reason="preflight_error")
+                    raise
+                if str(decision.get("status") or "rejected") != "ready":
+                    reason = str(decision.get("reason") or "preflight_failed")
+                    message = "补给预检未通过，未撤退：" + reason
+                    self._write_fence(request, "completed", "preflight:" + reason, message)
+                    if slot is not None:
+                        self._reply(slot, request, message)
+                    return
+                self._write_fence(request, "processing", "retreat:wait", "补给预检通过，等待安全撤退。")
+                if self.progress is not None:
+                    self.progress("补给预检通过，等待安全撤退。")
+                session_id, message = self._await_handoff(request, auto=auto)
             else:
-                latest_retreat = next((data for event in reversed(self._events())
-                    if event.get("type") == "supply/retreat" and isinstance(data := event.get("data"), dict)
-                    and data.get("session_id") == arrived_session), None)
-                if (latest_retreat is None or latest_retreat.get("reason") != "low"
-                        or latest_retreat.get("result") != "arrived" or latest_retreat.get("request_id") is not None
-                        or type(latest_retreat.get("character_id")) is not int
-                        or latest_retreat["character_id"] != request.character_id):
+                self._reject_bot_command(request, "already_retreated")
+                latest_retreat = next(
+                    (
+                        data
+                        for event in reversed(self._events())
+                        if event.get("type") == "supply/retreat"
+                        and isinstance(data := event.get("data"), dict)
+                        and data.get("session_id") == arrived_session
+                    ),
+                    None,
+                )
+                if (
+                    latest_retreat is None
+                    or latest_retreat.get("reason") != "low"
+                    or latest_retreat.get("result") != "arrived"
+                    or not self._retreat_character_matches(request, latest_retreat)
+                ):
                     raise SupplySupervisorError("没有当前角色可接续的自动低补给撤退；未执行补给。")
                 if not self._released(self._data(["script", "status", "--session", arrived_session]), arrived_session):
                     raise SupplySupervisorError("撤退脚本尚未确认正常结束并放键，未执行补给。")
-                # The existing cycle preflight independently verifies the low event,
-                # current safe map, supplies, routes and no prior purchase receipt.
+                decision = self.preflight_runner(request.request_id, decision=False)
+                if str(decision.get("status") or "rejected") != "ready":
+                    reason = str(decision.get("reason") or "preflight_failed")
+                    raise SupplySupervisorError("补给预检未通过：" + reason)
                 session_id, message = arrived_session, "已确认自动撤退。"
             if self.character_check is not None:
                 self.character_check()
             if session_id is None:
                 self._write_fence(request, "completed", "already-full", message)
             else:
-                self.preflight_runner(session_id)
                 with self._workflow_control(request, session_id):
                     self._validate_identity(request)
                     if self.character_check is not None:
@@ -503,7 +653,7 @@ class SupplySupervisor:
                         request,
                         "processing",
                         "cycle:dispatch",
-                        "已取得独占控制，正在执行白名单补货。",
+                        "已取得独占控制，正在执行预检后的补货。",
                         session_id,
                     )
                     report = self.cycle_runner(session_id)
@@ -519,6 +669,8 @@ class SupplySupervisor:
                         message = "补给部分完成，已达到安全水位并请求恢复打猎。"
                     else:
                         message = "补给完成，已请求恢复打猎。"
+                elif status == "resumed_original":
+                    message = "补货未发生交易，已自动恢复原计划并请求回归狩猎。"
                 elif status == "partial_stopped":
                     message = "补给未达到安全水位，已停止，未恢复打猎。请查看库存和现场。"
                 else:
@@ -572,10 +724,58 @@ class SupplySupervisor:
             return True
         return False
 
+    def _low_water_requests(self) -> list[SupplyRequest]:
+        try:
+            run_id, instance_id = self._identity()
+        except SupplySupervisorError:
+            return []
+        requests: list[SupplyRequest] = []
+        seen: set[str] = set()
+        for event in self._events():
+            data = event.get("data")
+            if event.get("type") != "supply/low" or not isinstance(data, dict):
+                continue
+            request_id, session_id = data.get("request_id"), data.get("session_id")
+            created_ms = event.get("ts_ms")
+            if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", request_id):
+                continue
+            if not isinstance(session_id, str) or not session_id or type(created_ms) is not int:
+                continue
+            if request_id in seen:
+                continue
+            seen.add(request_id)
+            request = SupplyRequest(request_id, "bot", created_ms, run_id, instance_id)
+            try:
+                self._validate_request(request)
+            except SupplySupervisorError:
+                continue
+            requests.append(request)
+        return requests
+
+    def poll_low_water(self) -> bool:
+        """Drive unattended restock: preflight, approve the retreat, trade, resume hunting."""
+        for request in self._low_water_requests():
+            try:
+                if self._read_fence(request) is not None:
+                    continue
+            except SupplySupervisorError:
+                continue
+            try:
+                self._process(None, None, request)
+            except SupplySupervisorError as error:
+                if self.progress is not None:
+                    self.progress("自动补给停止：" + error.message)
+            return True
+        return False
+
     def run(self) -> None:
+        self._clear_stale_decisions()
         while True:
-            if not self.poll_once():
-                self.sleep(0.2)
+            if self.poll_once():
+                continue
+            if self.poll_low_water():
+                continue
+            self.sleep(0.2)
 
 
 def main() -> int:

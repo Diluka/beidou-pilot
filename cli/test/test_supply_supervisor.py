@@ -10,7 +10,13 @@ import time
 import unittest
 from unittest.mock import patch
 
-from beidou_pilot.supply_supervisor import SupplySupervisor, SupplySupervisorError, parse_request
+from beidou_pilot import supply_supervisor
+from beidou_pilot.supply_supervisor import (
+    SupplyRequest,
+    SupplySupervisor,
+    SupplySupervisorError,
+    parse_request,
+)
 
 
 def response(data: dict[str, object]) -> dict[str, object]:
@@ -95,14 +101,26 @@ class SupplySupervisorContract(unittest.TestCase):
             json.dumps({"run_id": "run-1", "instance_id": "native-1"}), encoding="utf-8"
         )
         self.cli_calls: list[list[str]] = []
-        self.preflight_calls: list[str] = []
+        self.preflight_calls: list[tuple[str, bool]] = []
         self.cycle_calls: list[str] = []
+        # The Bot is hunting (running) until the first ``script status`` check, then its
+        # retreat session has ended and released input. Tests can start without a Bot for the
+        # arrived-session handoff path.
+        self.active = True
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
     def runner(self, arguments: list[str], _timeout: float) -> dict[str, object]:
         self.cli_calls.append(arguments)
+        if arguments == ["script", "status"] and self.active:
+            self.active = False
+            return response(
+                {
+                    "scripts": [{"id": "session-1", "status": "running", "control_released": False}],
+                    "held_keys": [],
+                }
+            )
         return response(
             {
                 "script": {"id": "session-1", "status": "completed", "control_released": True},
@@ -111,19 +129,19 @@ class SupplySupervisorContract(unittest.TestCase):
             }
         )
 
-    def preflight(self, session_id: str) -> dict[str, object]:
-        self.preflight_calls.append(session_id)
-        return {"dry_run": True}
+    def preflight(self, request_id: str, *, decision: bool) -> dict[str, object]:
+        self.preflight_calls.append((request_id, decision))
+        return {"status": "ready"}
 
     def cycle(self, session_id: str) -> dict[str, object]:
         self.cycle_calls.append(session_id)
         return {"status": "resume_requested"}
 
-    def supervisor(self, cycle=None) -> SupplySupervisor:
+    def supervisor(self, cycle=None, preflight=None) -> SupplySupervisor:
         supervisor = SupplySupervisor(
             self.root,
             runner=self.runner,
-            preflight_runner=self.preflight,
+            preflight_runner=preflight or self.preflight,
             cycle_runner=cycle or self.cycle,
             supply_root=self.root / "bot/supply",
             sleep=lambda _: None,
@@ -155,6 +173,26 @@ class SupplySupervisorContract(unittest.TestCase):
             "".join(json.dumps(event) + "\n" for event in events), encoding="utf-8"
         )
 
+    def write_low_event(self, request_id: str, *, session_id: str = "session-1") -> int:
+        created_ms = int(time.time() * 1000)
+        (self.root / "bot/events.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "request_id": request_id,
+                        "session_id": session_id,
+                        "reason": "low",
+                        "items": [{"item_id": 2000000, "threshold": 10}],
+                    },
+                    "ts_ms": created_ms,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return created_ms
+
     def test_request_retreat_exclusive_cycle_and_reply_are_single_consume(self) -> None:
         request_id = "supply_1_1"
         (self.root / "bot/supply/slot1.request").write_text(request_text(request_id), encoding="utf-8")
@@ -163,6 +201,7 @@ class SupplySupervisorContract(unittest.TestCase):
             supervisor = self.supervisor()
             self.assertTrue(supervisor.poll_once())
         self.assertEqual(self.cycle_calls, ["session-1"])
+        self.assertEqual(self.preflight_calls, [(request_id, True)])
         self.assertTrue((self.root / "bot/supply/slot1.processing").exists())
         replies = (self.root / "bot/supply/slot1.reply").read_text(encoding="utf-8")
         self.assertIn("request_created_ms=", replies)
@@ -187,6 +226,7 @@ class SupplySupervisorContract(unittest.TestCase):
         with patch.dict(os.environ, {"RUN_ID": "run-1"}):
             self.assertTrue(self.supervisor().poll_once())
         self.assertEqual(self.cycle_calls, [])
+        self.assertEqual(self.preflight_calls, [(request_id, True)])
         self.assertIn("无需购买", (self.root / "bot/supply/slot2.reply").read_text(encoding="utf-8"))
 
     def test_interrupted_processing_becomes_unknown_without_replay(self) -> None:
@@ -230,6 +270,7 @@ class SupplySupervisorContract(unittest.TestCase):
             supervisor = self.supervisor(uncertain)
             self.assertTrue(supervisor.poll_once())
         self.assertEqual(self.cycle_calls, ["session-1"])
+        self.assertEqual(self.preflight_calls, [(request_id, True)])
         self.assertTrue((self.root / "state/maple-input.lease").exists())
         fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
         self.assertEqual(fence["status"], "unknown")
@@ -254,28 +295,79 @@ class SupplySupervisorContract(unittest.TestCase):
         report["scripts"][1]["status"] = "rejected"
         self.assertTrue(SupplySupervisor._released(report, "session-1"))
 
-    def test_preflight_failure_never_creates_control_lease(self) -> None:
+    def test_preflight_rejection_never_starts_retreat_or_control_lease(self) -> None:
         request_id = "supply_preflight_1"
         (self.root / "bot/supply/slot7.request").write_text(request_text(request_id), encoding="utf-8")
-        self.write_events(request_id)
 
-        def failed_preflight(_session_id: str) -> dict[str, object]:
-            raise SupplySupervisorError("missing config")
+        def rejected_preflight(_request_id: str, *, decision: bool) -> dict[str, object]:
+            self.assertEqual(decision, True)
+            return {"status": "rejected", "reason": "no_route", "message": "世界地图没有可用路线"}
 
         with patch.dict(os.environ, {"RUN_ID": "run-1"}):
-            supervisor = SupplySupervisor(
-                self.root,
-                runner=self.runner,
-                preflight_runner=failed_preflight,
-                cycle_runner=self.cycle,
-                supply_root=self.root / "bot/supply",
-                sleep=lambda _: None,
-            )
-            self.addCleanup(supervisor.lock_file.close)
+            supervisor = self.supervisor(preflight=rejected_preflight)
             self.assertTrue(supervisor.poll_once())
         self.assertEqual(self.cycle_calls, [])
         self.assertFalse((self.root / "state/maple-input.lease").exists())
-        self.assertIn("missing config", (self.root / "bot/supply/slot7.reply").read_text(encoding="utf-8"))
+        reply = (self.root / "bot/supply/slot7.reply").read_text(encoding="utf-8")
+        self.assertIn("补给预检未通过，未撤退：no_route", reply)
+        fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual("completed", fence["status"])
+        self.assertEqual("preflight:no_route", fence["step"])
+        self.assertEqual(
+            [], list((self.root / "bot/queue/rejected").iterdir()), "preflight rejection must not poison a command"
+        )
+
+    def test_preflight_runner_error_writes_reject_decision_before_stopping(self) -> None:
+        request_id = "supply_preflight_error_1"
+        (self.root / "bot/supply/slot5.request").write_text(request_text(request_id), encoding="utf-8")
+
+        def broken_preflight(_request_id: str, *, decision: bool) -> dict[str, object]:
+            self.assertEqual(decision, True)
+            raise SupplySupervisorError("预检工具中断")
+
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            supervisor = self.supervisor(preflight=broken_preflight)
+            self.assertTrue(supervisor.poll_once())
+        self.assertEqual(self.cycle_calls, [])
+        self.assertFalse((self.root / "state/maple-input.lease").exists())
+        self.assertEqual(
+            "reject=preflight_error\n",
+            (self.root / "bot/supply" / ("decision." + request_id)).read_text(encoding="utf-8"),
+        )
+        self.assertIn("预检工具中断", (self.root / "bot/supply/slot5.reply").read_text(encoding="utf-8"))
+
+    def test_preflight_request_forwards_decision_before_explicit_entry(self) -> None:
+        request = SupplyRequest("supply_preflight_req_1", "cli", int(time.time() * 1000), "run-1", "native-1")
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            self.assertEqual({"status": "ready"}, self.supervisor().preflight_request(request))
+        self.assertEqual(self.preflight_calls, [(request.request_id, True)])
+
+    def test_preflight_request_writes_reject_decision_when_runner_fails(self) -> None:
+        request = SupplyRequest("supply_preflight_req_2", "cli", int(time.time() * 1000), "run-1", "native-1")
+
+        def broken_preflight(_request_id: str, *, decision: bool) -> dict[str, object]:
+            self.assertTrue(decision)
+            raise SupplySupervisorError("预检工具中断")
+
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            with self.assertRaisesRegex(SupplySupervisorError, "预检工具中断"):
+                self.supervisor(preflight=broken_preflight).preflight_request(request)
+        self.assertEqual(
+            "reject=preflight_error\n",
+            (self.root / "bot/supply" / ("decision." + request.request_id)).read_text(encoding="utf-8"),
+        )
+
+    def test_preflighted_request_skips_duplicate_preflight(self) -> None:
+        request_id = "supply_preflighted_1"
+        request = SupplyRequest(request_id, "cli", int(time.time() * 1000), "run-1", "native-1")
+        self.write_events(request_id)
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            self.supervisor()._process(None, None, request, preflighted=True)
+        self.assertEqual(self.preflight_calls, [], "the explicit entry already preflighted this request")
+        self.assertEqual(self.cycle_calls, ["session-1"])
+        fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual("completed", fence["status"])
+        self.assertEqual("cycle:resume_requested", fence["step"])
 
     def test_long_cycle_only_revalidates_identity_not_request_ttl(self) -> None:
         request_id = "supply_long_1"
@@ -301,7 +393,101 @@ class SupplySupervisorContract(unittest.TestCase):
             self.addCleanup(supervisor.lock_file.close)
             self.assertTrue(supervisor.poll_once())
         self.assertEqual(self.cycle_calls, ["session-1"])
+        self.assertEqual(self.preflight_calls, [(request_id, True)])
         self.assertIn("补给完成", (self.root / "bot/supply/slot8.reply").read_text(encoding="utf-8"))
+
+    def test_low_water_event_preflights_approves_then_cycles(self) -> None:
+        request_id = "auto_1-1"
+        created_ms = self.write_low_event(request_id)
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            supervisor = self.supervisor()
+            with patch.object(
+                supervisor, "_await_handoff", return_value=("session-1", "安全撤退完成。")
+            ) as handoff:
+                self.assertTrue(supervisor.poll_low_water())
+                self.assertFalse(supervisor.poll_low_water(), "the same low event is consumed once")
+        self.assertEqual(self.preflight_calls, [(request_id, True)])
+        self.assertTrue(handoff.call_args.kwargs["auto"])
+        self.assertEqual(request_id, handoff.call_args.args[0].request_id)
+        self.assertEqual(self.cycle_calls, ["session-1"])
+        fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual("bot", fence["sender"])
+        self.assertEqual(created_ms, fence["created_ms"])
+        self.assertEqual("completed", fence["status"])
+        self.assertEqual("cycle:resume_requested", fence["step"])
+        self.assertFalse((self.root / "bot/supply/slot1.reply").exists())
+
+    def test_low_water_ignores_events_without_bound_request(self) -> None:
+        requested_ms = int(time.time() * 1000)
+        (self.root / "bot/events.jsonl").write_text(
+            json.dumps({"type": "supply/low", "data": {"session_id": "session-1"}, "ts_ms": requested_ms})
+            + "\n"
+            + json.dumps(
+                {"type": "supply/low", "data": {"request_id": "bad id!", "session_id": "session-1"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "supply/low", "data": {"request_id": "auto-unbound", "session_id": "session-1"}}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            self.assertFalse(self.supervisor().poll_low_water())
+        self.assertEqual(self.preflight_calls, [])
+        self.assertEqual(self.cycle_calls, [])
+
+    def test_arrived_session_path_preflights_without_decision_then_cycles(self) -> None:
+        request_id = "supply_arrived_1"
+        request = SupplyRequest(request_id, "cli", int(time.time() * 1000), "run-1", "native-1")
+        self.active = False
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            self.supervisor()._process(None, None, request, arrived_session="session-1")
+        self.assertEqual(self.preflight_calls, [(request_id, False)])
+        self.assertEqual(self.cycle_calls, ["session-1"])
+        rejected = self.root / "bot/queue/rejected" / request_id
+        self.assertEqual("rejected=already_retreated\n", rejected.read_text(encoding="utf-8"))
+        fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual("completed", fence["status"])
+        self.assertEqual("cycle:resume_requested", fence["step"])
+
+    def test_request_without_active_bot_continues_confirmed_handoff(self) -> None:
+        request_id = "supply_fallback_1"
+        (self.root / "bot/supply/slot1.request").write_text(request_text(request_id), encoding="utf-8")
+        (self.root / "bot/events.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "supply/retreat",
+                    "data": {
+                        "session_id": "session-1",
+                        "result": "arrived",
+                        "reason": "low",
+                        "map_id": 1,
+                        "goal": 1,
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.active = False
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            self.assertTrue(self.supervisor().poll_once())
+        self.assertEqual(self.preflight_calls, [(request_id, False)])
+        self.assertEqual(self.cycle_calls, ["session-1"])
+        rejected = self.root / "bot/queue/rejected" / request_id
+        self.assertEqual("rejected=already_retreated\n", rejected.read_text(encoding="utf-8"))
+        fence = json.loads(next((self.root / "bot/supply/fences").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual("cycle:resume_requested", fence["step"])
+
+    def test_supply_tool_commands_preflight_and_cycle(self) -> None:
+        with patch.object(supply_supervisor, "_run_supply_tool", return_value={"status": "ready"}) as tool:
+            self.assertEqual({"status": "ready"}, supply_supervisor.run_supply_preflight("req-1", decision=True))
+            self.assertEqual({"status": "ready"}, supply_supervisor.run_supply_preflight("req-2", decision=False))
+            self.assertEqual({"status": "ready"}, supply_supervisor.run_supply_cycle("session-1"))
+        tool.assert_any_call(["preflight", "container", "--request-id", "req-1", "--decision"], apply=False)
+        tool.assert_any_call(["preflight", "container", "--request-id", "req-2"], apply=False)
+        tool.assert_any_call(["cycle", "container", "--session", "session-1", "--apply"], apply=True)
 
     def test_completed_supply_lease_is_recovered_but_unknown_is_preserved(self) -> None:
         request = request_text("supply_recover_1")

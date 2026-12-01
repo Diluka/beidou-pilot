@@ -1121,7 +1121,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
             reply("指令队列已满，补给请求未受理");
             return true;
         }
-        reply("补给请求已受理，正在安全撤退");
+        reply("补给请求已受理，正在核对补给条件");
         AppendLog(Timestamp() + " chat command from " + senderUtf8 + ": supply " + requestId);
         return true;
     }

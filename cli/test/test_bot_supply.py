@@ -64,6 +64,24 @@ def equipment_ref(slot, fingerprint, pointer="abc"):
     return f"eq1|instance-1|run-1|123|7|1|{slot}|{fingerprint}|{pointer}"
 
 
+def bot_fixture(root: Path, *, plan: str | None = "hunt_map=2\nsafe_map=1\n", supply: str | None = None) -> Path:
+    """Write the minimum per-role config a real workbench keeps: plan.conf + config.conf.
+
+    ``supply.conf`` is optional in the helper so rejection cases can omit or corrupt it.
+    """
+    bot_dir = root / "private/workbenches/dev/test/bot"
+    bot_dir.mkdir(parents=True)
+    if plan is not None:
+        (bot_dir / "plan.conf").write_text(plan, encoding="utf-8")
+    (bot_dir / "config.conf").write_text("# base combat config\n", encoding="utf-8")
+    if supply is not None:
+        (bot_dir / "supply.conf").write_text(supply, encoding="utf-8")
+    return bot_dir
+
+
+SUPPLY_CONF = "red_item=2000000\nred_low=50\n"
+
+
 def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
     return {
         "id": item_id,
@@ -1172,25 +1190,118 @@ class BotSupplyContract(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "未确认到达目标"):
                 bot_supply.travel("dev/test", 2, 240)
 
-    def test_supervisor_detects_current_session_low_event(self) -> None:
+    def test_supervisor_preflights_low_event_before_cycle_without_override_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text("{}")
-            (bot_dir / "state.json").write_text(json.dumps({"session_id": "active"}))
+            bot_dir = bot_fixture(root)
             (bot_dir / "events.jsonl").write_text(
-                json.dumps({"type": "supply/low", "data": {"session_id": "active"}}) + "\n"
+                json.dumps(
+                    {
+                        "type": "supply/low",
+                        "data": {"session_id": "active", "request_id": "auto-1", "reason": "low"},
+                        "ts_ms": int(bot_supply.time.time() * 1000),
+                    }
+                )
+                + "\n"
             )
             with (
                 patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(
+                    bot_supply, "preflight_supply", side_effect=[{"status": "ready"}, {"status": "ready"}]
+                ) as preflight,
                 patch.object(bot_supply, "supply_cycle", return_value={"status": "resume_requested"}) as cycle,
                 patch.object(bot_supply.time, "sleep", side_effect=KeyboardInterrupt),
-                patch("builtins.print"),
+                patch("builtins.print") as printed,
             ):
                 with self.assertRaises(KeyboardInterrupt):
                     bot_supply.supervise("dev/test", True)
+            self.assertFalse((bot_dir / "supply_host.json").exists(), "supply_host.json must be optional")
+            preflight.assert_any_call("dev/test")
+            preflight.assert_any_call("dev/test", request_id="auto-1", decision=True)
             cycle.assert_called_once_with("dev/test", "active", True, 3600)
+            output = "".join(str(call.args[0]) for call in printed.call_args_list)
+            self.assertNotIn("preflight_failed", output)
+
+    def test_supervisor_dry_run_preflights_but_never_trades(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root)
+            (bot_dir / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "supply/low",
+                        "data": {"session_id": "active", "request_id": "auto-2", "reason": "low"},
+                        "ts_ms": int(bot_supply.time.time() * 1000),
+                    }
+                )
+                + "\n"
+            )
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(
+                    bot_supply, "preflight_supply", side_effect=[{"status": "ready"}, {"status": "ready"}]
+                ) as preflight,
+                patch.object(bot_supply, "supply_cycle") as cycle,
+                patch.object(bot_supply.time, "sleep", side_effect=KeyboardInterrupt),
+                patch("builtins.print") as printed,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    bot_supply.supervise("dev/test", False)
+            preflight.assert_any_call("dev/test", request_id="auto-2", decision=True)
+            cycle.assert_not_called()
+            self.assertIn("preflight_ready", "".join(str(call.args[0]) for call in printed.call_args_list))
+
+    def test_supervisor_reports_rejected_preflight_without_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root)
+            (bot_dir / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "supply/low",
+                        "data": {"session_id": "active", "request_id": "auto-3", "reason": "low"},
+                        "ts_ms": int(bot_supply.time.time() * 1000),
+                    }
+                )
+                + "\n"
+            )
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(
+                    bot_supply,
+                    "preflight_supply",
+                    side_effect=[
+                        {"status": "ready"},
+                        {"status": "rejected", "reason": "no_route", "message": "世界地图没有可用路线"},
+                    ],
+                ) as preflight,
+                patch.object(bot_supply, "supply_cycle") as cycle,
+                patch.object(bot_supply.time, "sleep", side_effect=KeyboardInterrupt),
+                patch("builtins.print") as printed,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    bot_supply.supervise("dev/test", True)
+            preflight.assert_any_call("dev/test", request_id="auto-3", decision=True)
+            cycle.assert_not_called()
+            output = "".join(str(call.args[0]) for call in printed.call_args_list)
+            self.assertIn("preflight_failed", output)
+            self.assertIn("no_route", output)
+
+    def test_supervise_cli_defaults_to_apply_and_dry_run_previews(self) -> None:
+        with patch.object(bot_supply, "supervise") as supervise:
+            self.assertEqual(0, bot_supply.main(["supervise", "dev/test"]))
+            self.assertEqual(0, bot_supply.main(["supervise", "dev/test", "--dry-run"]))
+        supervise.assert_any_call("dev/test", True)
+        supervise.assert_any_call("dev/test", False)
+
+    def test_preflight_cli_forwards_request_and_decision(self) -> None:
+        with (
+            patch.object(bot_supply, "preflight_supply", return_value={"status": "ready"}) as preflight,
+            patch("builtins.print") as printed,
+        ):
+            self.assertEqual(0, bot_supply.main(["preflight", "dev/test", "--request-id", "req-1", "--decision"]))
+        preflight.assert_called_once_with("dev/test", request_id="req-1", decision=True)
+        self.assertIn("ready", "".join(str(call.args[0]) for call in printed.call_args_list))
 
     def test_planned_route_accepts_world_map_route_without_manual_legs(self) -> None:
         route = {"from": 1, "goal": 3, "legs": [{"map": 1, "portal": "a"}, {"map": 2, "portal": "b"}]}
@@ -1198,34 +1309,195 @@ class BotSupplyContract(unittest.TestCase):
         with patch.object(bot_supply.subprocess, "run", return_value=result):
             self.assertEqual(route, bot_supply.planned_route("dev/test", 1, 3))
 
+    def test_preflight_ready_from_plan_and_supply_config_without_override(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root, supply=SUPPLY_CONF)
+            routes = {
+                (2, 1): {"from": 2, "goal": 1, "legs": [{"map": 2, "portal": "safe"}]},
+                (1, 3): {"from": 1, "goal": 3, "legs": [{"map": 1, "portal": "shop"}]},
+                (3, 2): {"from": 3, "goal": 2, "legs": [{"map": 3, "portal": "hunt"}]},
+            }
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 2}),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 3, "shop_npc_id": 1011100}) as supply,
+                patch.object(
+                    bot_supply, "planned_route", side_effect=lambda _workbench, start, goal: routes[(start, goal)]
+                ) as planned,
+            ):
+                report = bot_supply.preflight_supply("dev/test", request_id="req-1", decision=True)
+            self.assertFalse((bot_dir / "supply_host.json").exists(), "supply_host.json must be optional")
+            self.assertEqual("ready", report["status"])
+            derived = report["routes"]
+            self.assertIsInstance(derived, dict)
+            self.assertEqual({"retreat", "outbound", "return"}, set(derived))
+            self.assertEqual(routes[(2, 1)], json.loads((bot_dir / "route.retreat.json").read_text(encoding="utf-8")))
+            self.assertEqual(routes[(1, 3)], json.loads((bot_dir / "route.supply.json").read_text(encoding="utf-8")))
+            self.assertEqual("ok\n", (bot_dir / "supply/decision.req-1").read_text(encoding="utf-8"))
+            supply.assert_called_once_with("dev/test", prefer_general=False, origin_map=1)
+            self.assertEqual([(2, 1), (1, 3), (3, 2)], [call.args[1:] for call in planned.call_args_list])
+
+    def test_preflight_ready_at_safe_map_keeps_retreat_route_absent_but_approves(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root, supply=SUPPLY_CONF)
+            routes = {
+                (1, 3): {"from": 1, "goal": 3, "legs": [{"map": 1, "portal": "shop"}]},
+                (3, 2): {"from": 3, "goal": 2, "legs": [{"map": 3, "portal": "hunt"}]},
+            }
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 3}),
+                patch.object(
+                    bot_supply, "planned_route", side_effect=lambda _workbench, start, goal: routes[(start, goal)]
+                ),
+            ):
+                report = bot_supply.preflight_supply("dev/test", request_id="req-safe", decision=True)
+            self.assertTrue(report["already_retreated"])
+            self.assertEqual({"outbound", "return"}, set(report["routes"]))
+            self.assertFalse((bot_dir / "route.retreat.json").exists())
+            self.assertEqual("ok\n", (bot_dir / "supply/decision.req-safe").read_text(encoding="utf-8"))
+
+    def test_preflight_rejections_write_reject_decision_and_no_route(self) -> None:
+        scenarios = (
+            {"reason": "plan_invalid", "plan": "hunt_map=2\n"},
+            {"reason": "plan_invalid", "override": "{not json"},
+            {"reason": "supply_not_configured", "supply": None},
+            {"reason": "supply_config_invalid", "supply": "red_item=2000000\n"},
+            {"reason": "scene_unknown", "character": {}},
+            {"reason": "not_in_plan_map", "character": {"map_id": 9}},
+            {"reason": "no_supported_shop", "shop_error": True},
+            {"reason": "no_route", "route_error": True},
+        )
+        for scenario in scenarios:
+            reason = scenario["reason"]
+            with self.subTest(reason=reason, scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bot_dir = bot_fixture(
+                    root,
+                    plan=scenario.get("plan", "hunt_map=2\nsafe_map=1\n"),
+                    supply=scenario.get("supply", SUPPLY_CONF),
+                )
+                if "override" in scenario:
+                    (bot_dir / "supply_host.json").write_text(scenario["override"])
+                character = scenario.get("character", {"map_id": 2})
+                if "shop_error" in scenario:
+                    supply_patch = patch.object(
+                        bot_supply,
+                        "supply_plan",
+                        side_effect=SystemExit("没有可达且能完整供应本轮物品的商店：全部不可达"),
+                    )
+                elif "route_error" in scenario:
+                    supply_patch = patch.object(bot_supply, "supply_plan", return_value={"shop_map": 3})
+                else:
+                    supply_patch = patch.object(
+                        bot_supply, "supply_plan", side_effect=AssertionError("supply_plan must not be reached")
+                    )
+                if "route_error" in scenario:
+                    route_patch = patch.object(
+                        bot_supply, "planned_route", side_effect=bot_supply.RoutePlanningError("world-map 无路线")
+                    )
+                else:
+                    route_patch = patch.object(
+                        bot_supply, "planned_route", side_effect=AssertionError("planned_route must not be reached")
+                    )
+                with (
+                    patch.object(bot_supply, "REPO_ROOT", root),
+                    patch.object(bot_supply, "read_character", return_value=character),
+                    supply_patch,
+                    route_patch,
+                ):
+                    report = bot_supply.preflight_supply("dev/test", request_id="req-" + reason, decision=True)
+                self.assertEqual("rejected", report["status"])
+                self.assertEqual(reason, report["reason"])
+                self.assertFalse((bot_dir / "route.retreat.json").exists())
+                self.assertFalse((bot_dir / "route.supply.json").exists())
+                self.assertEqual(
+                    "reject=" + reason + "\n",
+                    (bot_dir / "supply" / ("decision.req-" + reason)).read_text(encoding="utf-8"),
+                )
+
+    def test_supply_settings_derive_defaults_without_override_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root, plan="hunt_map=4\nsafe_map=9\n")
+            with patch.object(bot_supply, "REPO_ROOT", root):
+                settings = bot_supply.supply_settings("dev/test")
+            self.assertFalse((bot_dir / "supply_host.json").exists())
+            self.assertEqual((4, 9), (settings.hunt_map, settings.safe_map))
+            self.assertEqual((5_000_000, 20_000), (settings.max_cost, settings.max_count))
+            self.assertIsNone(settings.cleanup)
+            self.assertFalse(settings.equipment_enabled)
+            self.assertEqual((), settings.equipment_shops)
+
+    def test_supply_settings_ignores_retired_safe_towns(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root, plan="hunt_map=4\nsafe_map=9\n")
+            (bot_dir / "supply_host.json").write_text(
+                json.dumps({"safe_towns": "not-even-a-list", "max_cost": 7}), encoding="utf-8"
+            )
+            with patch.object(bot_supply, "REPO_ROOT", root):
+                settings = bot_supply.supply_settings("dev/test")
+            self.assertEqual(9, settings.safe_map)
+            self.assertEqual(7, settings.max_cost)
+
+    def test_supply_settings_rejects_broken_override(self) -> None:
+        scenarios = (
+            ("{not json", "补给策略覆盖不可读"),
+            ("[]", "补给策略覆盖必须是对象"),
+            ('{"unknown_field": 1}', "补给策略覆盖含未知字段"),
+            ('{"max_cost": "many"}', "补给策略覆盖的预算或交易配置无效"),
+            ('{"equipment_enabled": true}', "已启用装备购买但没有已核验商店"),
+        )
+        for raw, message in scenarios:
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bot_dir = bot_fixture(root)
+                (bot_dir / "supply_host.json").write_text(raw, encoding="utf-8")
+                with patch.object(bot_supply, "REPO_ROOT", root):
+                    with self.assertRaisesRegex(SystemExit, message):
+                        bot_supply.supply_settings("dev/test")
+
     def test_cycle_rejects_unregistered_equipment_shop_before_movement(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
+            bot_dir = bot_fixture(root)
             (bot_dir / "supply_host.json").write_text(
                 json.dumps(
                     {
-                        "safe_towns": [1],
                         "equipment_enabled": True,
                         "equipment_shops": [{"map_id": 1, "npc_id": 999, "items": [1302007]}],
                     }
                 )
             )
-            with patch.object(bot_supply, "REPO_ROOT", root):
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "planned_route") as route,
+                patch.object(bot_supply, "read_character") as character,
+            ):
                 with self.assertRaisesRegex(SystemExit, "代码内真机核验注册表"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
+            route.assert_not_called()
+            character.assert_not_called()
             self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
 
-    def test_cycle_requires_safe_towns_and_confirmed_stop(self) -> None:
+    def test_cycle_derives_plan_maps_and_confirms_stop(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bot_dir = root / "private/workbenches/dev/test/bot"
             bot_dir.mkdir(parents=True)
             with patch.object(bot_supply, "REPO_ROOT", root):
-                with self.assertRaisesRegex(SystemExit, "未配置安全城镇"):
+                with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 hunt_map"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
-                (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
+                (bot_dir / "plan.conf").write_text("hunt_map=2\n")
+                with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 safe_map"):
+                    bot_supply.supply_cycle("dev/test", "session1", True, 0)
+                (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+                with self.assertRaisesRegex(SystemExit, "未确认同一会话的低补给及撤退到达事件"):
+                    bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 (bot_dir / "events.jsonl").write_text(
                     json.dumps(
                         {
@@ -1240,14 +1512,19 @@ class BotSupplyContract(unittest.TestCase):
                     )
                     + "\n"
                 )
-                with self.assertRaisesRegex(SystemExit, "撤退到达事件"):
+                with self.assertRaisesRegex(SystemExit, "未确认同一会话的低补给及撤退到达事件"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 with (bot_dir / "events.jsonl").open("a") as file:
                     file.write(
                         json.dumps(
                             {
                                 "type": "supply/retreat",
-                                "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                                "data": {
+                                    "session_id": "session1",
+                                    "result": "arrived",
+                                    "map_id": 1,
+                                    "goal": 1,
+                                },
                             }
                         )
                         + "\n"
@@ -1267,10 +1544,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_rejects_unreachable_world_map_route_before_start(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
-            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            bot_dir = bot_fixture(root)
             (bot_dir / "events.jsonl").write_text(
                 json.dumps(
                     {
@@ -1318,10 +1592,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_resumes_with_world_map_route_without_manual_legs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
-            (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
+            bot_dir = bot_fixture(root, plan="hunt_map=3\nsafe_map=1\n")
             events = [
                 {
                     "type": "supply/low",
@@ -1367,7 +1638,7 @@ class BotSupplyContract(unittest.TestCase):
             ):
                 report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
             self.assertEqual("resume_requested", report["status"])
-            supply.assert_called_once_with("dev/test", {1, 2})
+            supply.assert_called_once_with("dev/test", prefer_general=False)
             traveled.assert_called_once_with("dev/test", 2, 240, route_prepared=True)
             self.assertEqual(2, restock.call_args.kwargs["town_only"])
             botctl = [c.args[0][2] for c in call.call_args_list if str(c.args[0][1]).endswith("botctl")]
@@ -1380,10 +1651,8 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_skips_unreachable_equipment_shop_and_selects_reachable_one(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
+            bot_dir = bot_fixture(root)
             config = {
-                "safe_towns": [1, 10, 11],
                 "equipment_enabled": True,
                 "equipment_shops": [
                     {"map_id": 10, "npc_id": 100, "items": [1302007]},
@@ -1391,7 +1660,6 @@ class BotSupplyContract(unittest.TestCase):
                 ],
             }
             (bot_dir / "supply_host.json").write_text(json.dumps(config))
-            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             events = [
                 {
                     "type": "supply/low",
@@ -1435,17 +1703,14 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_buys_at_most_one_equipment_and_waits_for_exact_resident_equip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
+            bot_dir = bot_fixture(root)
             config = {
-                "safe_towns": [1, 100000101],
                 "equipment_enabled": True,
                 "equipment_max_cost": 2000,
                 "equipment_mesos_reserve": 3000,
                 "equipment_shops": [{"map_id": 100000101, "npc_id": 1011000, "items": [1302007, 1322007]}],
             }
             (bot_dir / "supply_host.json").write_text(json.dumps(config))
-            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
             events = [
                 {
                     "type": "supply/low",
@@ -1556,10 +1821,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_stays_stopped_below_new_safe_low_water(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1]}))
-            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            bot_dir = bot_fixture(root)
             events = [
                 {
                     "type": "supply/low",
@@ -1598,10 +1860,7 @@ class BotSupplyContract(unittest.TestCase):
     def test_cycle_outbound_failure_persists_failure_without_buying(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bot_dir = root / "private/workbenches/dev/test/bot"
-            bot_dir.mkdir(parents=True)
-            (bot_dir / "supply_host.json").write_text(json.dumps({"safe_towns": [1, 2]}))
-            (bot_dir / "plan.conf").write_text("hunt_map=3\nsafe_map=1\n")
+            bot_dir = bot_fixture(root, plan="hunt_map=3\nsafe_map=1\n")
             events = [
                 {
                     "type": "supply/low",
@@ -1633,6 +1892,145 @@ class BotSupplyContract(unittest.TestCase):
             receipt = json.loads((bot_dir / "supply-cycle-session1.json").read_text())
             self.assertEqual("failed", receipt["status"])
             self.assertIn("尚未购买", receipt["error"])
+
+    def test_cycle_failure_without_transaction_resumes_original_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root)
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "items": [{"item_id": 2060000, "threshold": 50}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "cli_json", return_value=status),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "supply_plan", side_effect=[{"shop_map": 1}, {"safe_to_resume": True}]),
+                patch.object(bot_supply, "planned_route", return_value={"from": 1, "goal": 2, "legs": [{"map": 1}]}),
+                patch.object(bot_supply, "restock", side_effect=SystemExit("连接中断，尚未购买")) as restock,
+                patch.object(
+                    bot_supply, "resume_route", return_value=(1, {"from": 1, "goal": 2, "legs": []})
+                ) as resume,
+                patch.object(bot_supply, "start_resume_session", return_value="resumed-1") as start,
+                patch.object(bot_supply, "send_resume_hunt", return_value={"resume_session_id": "resumed-1"}) as send,
+            ):
+                report = bot_supply.supply_cycle("dev/test", "session1", True, 0)
+            self.assertEqual("resumed_original", report["status"])
+            progress = restock.call_args.kwargs["progress"]
+            self.assertIsInstance(progress, dict)
+            self.assertIsNot(True, progress.get("trade"))
+            resume.assert_called_once_with("dev/test", 2)
+            start.assert_called_once_with("dev/test")
+            send.assert_called_once_with("dev/test", "resumed-1")
+            receipt = json.loads((bot_dir / "supply-cycle-session1.json").read_text())
+            self.assertEqual("resumed_original", receipt["status"])
+
+    def test_cycle_unknown_transaction_never_resumes_and_retains_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root)
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "items": [{"item_id": 2060000, "threshold": 50}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
+
+            def uncertain_restock(_workbench: str, **kwargs: object) -> dict[str, object]:
+                progress = kwargs["progress"]
+                self.assertIsInstance(progress, dict)
+                progress["trade"] = True
+                raise bot_supply.RestockError(
+                    "购买结果未确认", {"results": {"buy": [{"item_id": 2000000, "quantity": 1}]}}
+                )
+
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "cli_json", return_value=status),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(bot_supply, "planned_route", return_value={"from": 1, "goal": 2, "legs": [{"map": 1}]}),
+                patch.object(bot_supply, "restock", side_effect=uncertain_restock),
+                patch.object(bot_supply, "resume_route") as resume,
+                patch.object(bot_supply, "start_resume_session") as start,
+                patch.object(bot_supply, "send_resume_hunt") as send,
+            ):
+                with self.assertRaises(bot_supply.CycleError) as raised:
+                    bot_supply.supply_cycle("dev/test", "session1", True, 0)
+            self.assertTrue(raised.exception.retain_lease)
+            resume.assert_not_called()
+            start.assert_not_called()
+            send.assert_not_called()
+            receipt = json.loads((bot_dir / "supply-cycle-session1.json").read_text())
+            self.assertEqual("failed", receipt["status"])
+            self.assertIn("购买结果未确认", receipt["error"])
+
+    def test_cycle_does_not_resume_when_shop_window_stays_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = bot_fixture(root)
+            events = [
+                {
+                    "type": "supply/low",
+                    "data": {
+                        "session_id": "session1",
+                        "reason": "low",
+                        "items": [{"item_id": 2060000, "threshold": 50}],
+                    },
+                },
+                {
+                    "type": "supply/retreat",
+                    "data": {"session_id": "session1", "result": "arrived", "map_id": 1, "goal": 1},
+                },
+            ]
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            status = {"script": {"id": "session1", "status": "completed", "control_released": True}, "scripts": []}
+
+            def unknown_window_restock(_workbench: str, **kwargs: object) -> dict[str, object]:
+                progress = kwargs["progress"]
+                self.assertIsInstance(progress, dict)
+                progress["shop_open"] = True
+                raise SystemExit("关闭商店未确认")
+
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "cli_json", return_value=status),
+                patch.object(bot_supply, "read_character", return_value={"map_id": 1}),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(bot_supply, "planned_route", return_value={"from": 1, "goal": 2, "legs": [{"map": 1}]}),
+                patch.object(bot_supply, "restock", side_effect=unknown_window_restock),
+                patch.object(bot_supply, "resume_route") as resume,
+                patch.object(bot_supply, "start_resume_session") as start,
+            ):
+                with self.assertRaises(bot_supply.CycleError) as raised:
+                    bot_supply.supply_cycle("dev/test", "session1", True, 0)
+            self.assertFalse(raised.exception.retain_lease)
+            resume.assert_not_called()
+            start.assert_not_called()
+            receipt = json.loads((bot_dir / "supply-cycle-session1.json").read_text())
+            self.assertEqual("failed", receipt["status"])
 
     def test_open_shop_approaches_exact_npc_then_uses_native_lifecycle(self) -> None:
         self.assertIn("-- @tick.budget_ms 250", (bot_supply.WORKTREE / "bot/shop_approach.lua").read_text())
@@ -2397,11 +2795,10 @@ class BotSupplyContract(unittest.TestCase):
             ):
                 with self.assertRaises(bot_supply.CycleError) as raised:
                     bot_supply.send_local_bot_command("container", "hunt", ttl_seconds=2)
-            self.assertTrue(raised.exception.retain_lease)
+            self.assertIs(True, raised.exception.retain_lease)
             processing = (queue / "slot1.processing").read_text(encoding="utf-8")
             self.assertIn("ttl=2\n", processing)
             self.assertNotIn("保持停手", str(raised.exception))
-            self.assertTrue(bot_supply._retain_resume_lease(raised.exception, cancelled=True))
 
     def test_done_hunt_receipt_returns_exact_command_identity_for_state_verification(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
