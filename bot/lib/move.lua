@@ -104,39 +104,34 @@ local function unique_projection(match)
     return not candidates or not candidates[2] or math.abs(candidates[1].distance - candidates[2].distance) >= 0.001
 end
 
-local function directional_source_platform(terrain, graph, ctx, character, edge)
+local function directional_source_platform(terrain, graph, ctx, world, character, edge)
     local x, y = character.x, character.y
-    local actor = ctx.game.character
-    local physics = actor and actor.physics
-    if edge.kind == "rope_grab" or not physics or actor.on_ground ~= true or physics.on_ground ~= true
-        or actor.on_rope == true or character.on_rope == true or actor.x ~= x or actor.y ~= y
-        or physics.update_id == nil or physics.update_id ~= actor.native_updates
-        or not finite_number(physics.x) or not finite_number(physics.y)
-        or x % 1 ~= 0 or y % 1 ~= 0 or (physics.x == x and physics.y == y) then
-        return terrain.platform_at(graph, x, y, 20)
-    end
-
-    -- The display cache need not be the rounded native footpoint. Let the same
-    -- update's grounded footpoint resolve overlapping platform candidates.
-    local display, match = terrain.platform_at(graph, x, y, 20, true)
-    if match and match.ambiguous then
-        local native, detail = terrain.platform_at(graph, physics.x, physics.y, 20, true)
-        if native and native ~= display and detail.distance <= 0.5 and unique_projection(detail) then
-            for _, candidate in ipairs(match.candidates) do
-                if candidate.index == native then return native, physics.x end
-            end
+    local scene = ctx.scene
+    -- Foothold IDs are map-local. Only trust the ownership table built from
+    -- the current scene's navigation snapshot, not a previous graph or copy.
+    if edge.kind ~= "rope_grab" and graph.foothold_platform and graph.navigation and scene and scene.terrain
+        and scene.terrain.navigation == graph.navigation and world.map_id ~= nil and scene.map_id == world.map_id
+        and world.scene_generation ~= nil and scene.scene_generation == world.scene_generation then
+        local actor = ctx.game.character
+        local physics = actor and actor.physics
+        local id = physics and physics.support_foothold_id
+        if finite_number(id) and id > 0 and id % 1 == 0 and actor.on_ground == true and physics.on_ground == true
+            and actor.on_rope ~= true and character.on_rope ~= true and actor.x == x and actor.y == y
+            and physics.update_id ~= nil and physics.update_id == actor.native_updates then
+            local platform = graph.foothold_platform[id]
+            if platform then return platform, finite_number(physics.x) and physics.x or nil end
         end
     end
-    return display
+    return terrain.platform_at(graph, x, y, 20)
 end
 
-local function directional_launch_step(mover, ctx, character, edge, now, player, terrain)
+local function directional_launch_step(mover, ctx, world, character, edge, now, player, terrain)
     if mover.phase == "directional_prepare" then
         if character.on_ground ~= true then
             if not player.move(nil) then return nil, "unsupported_edge" end
             return nil
         end
-        local actual, native_x = directional_source_platform(terrain, mover.graph, ctx, character, edge)
+        local actual, native_x = directional_source_platform(terrain, mover.graph, ctx, world, character, edge)
         local source = mover.graph.platforms and mover.graph.platforms[edge.from]
         if actual ~= edge.from or not source then
             mover.runup_failure_detail = "source_mismatch"
@@ -183,7 +178,7 @@ local function directional_launch_step(mover, ctx, character, edge, now, player,
     end
     local actual, native_x
     if character.on_ground == true then
-        actual, native_x = directional_source_platform(terrain, mover.graph, ctx, character, edge)
+        actual, native_x = directional_source_platform(terrain, mover.graph, ctx, world, character, edge)
         in_corridor = in_corridor and (not native_x or native_x >= mover.runup_left and native_x <= mover.runup_right)
     end
     if character.on_ground ~= true or actual ~= edge.from or not in_corridor then
@@ -572,7 +567,7 @@ local function step(mover, ctx, world)
         if now - mover.edge_started >= 10 then failure = "timeout" end
         if not failure and directional_phase(mover.phase) then
             local launched
-            launched,failure=directional_launch_step(mover,ctx,character,edge,now,p,terrain)
+            launched,failure=directional_launch_step(mover,ctx,world,character,edge,now,p,terrain)
             if launched then
                 mover.phase,mover.phase_time,mover.airborne,mover.jump_held="flight",now,false,true
             end
@@ -844,7 +839,7 @@ local function step(mover, ctx, world)
             end
         elseif not failure and directional_phase(mover.phase) then
             local launched
-            launched,failure=directional_launch_step(mover,ctx,character,edge,now,p,terrain)
+            launched,failure=directional_launch_step(mover,ctx,world,character,edge,now,p,terrain)
             if launched then
                 mover.phase,mover.phase_time,mover.jump_held="grab",now,true
                 mover.airborne,mover.rope_grab_steer=nil,mover.runup_direction
@@ -1240,7 +1235,7 @@ local function step(mover, ctx, world)
         end
         if not failure and directional_phase(mover.phase) then
             local launched
-            launched,failure=directional_launch_step(mover,ctx,character,edge,now,p,terrain)
+            launched,failure=directional_launch_step(mover,ctx,world,character,edge,now,p,terrain)
             if launched then
                 mover.phase,mover.phase_time,mover.start_y,mover.jump_held="launch",now,character.y,true
                 mover.airborne = nil

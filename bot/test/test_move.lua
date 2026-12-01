@@ -1481,96 +1481,114 @@ assert(step(mover,ctx,world)=="running")
 ctx.tick.time=20
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="timeout" and mover.last_failure.velocity_y==210)
--- Replay the rounded and native footpoints captured on the Perion weapon-shop
--- leg. Fixture indices differ from the recorded run, but the two slopes agree.
+-- R51 Perion weapon-shop trace: u563 is stationary; at u577 both
+-- coordinate projections pick the neighbour even while the client reports FH83.
 do
-    local graph = assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
-    local display_x, display_y = 734, 596
-    local native_x, native_y = 733.9762414001207, 595.692829859338
-    local wrong, overlap = terrain.platform_at(graph, display_x, display_y, 20, true)
-    local source = terrain.platform_at(graph, native_x, native_y, 20)
+    local saved_map, saved_generation, saved_scene = world.map_id, world.scene_generation, ctx.scene
+    local navigation = dofile("bot/test/fixtures/map_102000000.lua").navigation
+    local source, wrong = 75, 108 -- same strips, different fixture numbering than the live map
+    navigation.platforms[source].foothold_ids = {83,108,113}
+    navigation.platforms[wrong].foothold_ids = {84}
+    local graph = assert(terrain.build(navigation))
+    world.map_id, world.scene_generation = 102000000, 4
+    local scene = {map_id=world.map_id,scene_generation=4,terrain={navigation=navigation}}
     local target = terrain.platform_at(graph, 1716, 668.82417582418, 20)
-    assert(wrong == 108 and source == 75 and overlap.ambiguous)
+    assert(terrain.platform_at(graph,734,596,20) == wrong and terrain.platform_at(graph,780,595,20) == wrong
+        and terrain.platform_at(graph,781,595,20) == wrong and terrain.platform_at(graph,780,594,20) == source)
     local path = assert(terrain.plan(graph, source, target,
         {speed=125,max_jump_height=77.00625,drop_policy="conservative"}))
     assert(#path == 1 and path[1].kind == "horizontal_jump" and path[1].from == source)
+    local function sample(update, x, y, native_x, native_y, foothold, speed)
+        world.character = {x=x,y=y,on_ground=true,on_rope=false}
+        game.character = {x=x,y=y,on_ground=true,on_rope=false,native_updates=update,
+            physics={x=native_x,y=native_y,on_ground=true,update_id=update,support_foothold_id=foothold,velocity={x=speed,y=0}}}
+    end
     local function prepare_sample()
         mover = move.new(graph)
         begin(path[1])
-        world.character = {x=display_x,y=display_y,on_ground=true,on_rope=false}
-        game.character = {x=display_x,y=display_y,on_ground=true,on_rope=false,native_updates=505,
-            physics={x=733.994998189499,y=595.6924176222088,on_ground=true,update_id=505,velocity={x=0,y=0}}}
+        ctx.scene = scene
+        sample(563,734,596,733.9762414001207,595.692829859338,83,0)
         direction, action = nil, nil
     end
     prepare_sample()
     assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach"
-        and direction == nil and action == nil, "the native footpoint must confirm the planned jump source")
-    game.character.native_updates, game.character.physics.update_id = 528, 528
-    game.character.physics.x, game.character.physics.y = 733.985007, 595.692637
-    ctx.tick.time = 0.1
+        and direction == nil and action == nil, "the current support ID must confirm the planned jump source")
+    sample(577,780,595,781,595,83,125)
+    ctx.tick.time = 0.42
     assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
-        "a later grounded approach sample must use the same source check")
-    -- V17 still displays (734,596) on update 531 although the native x is
-    -- already past 734.5. Both observation records name the same update.
-    game.character.native_updates, game.character.physics.update_id = 531, 531
-    game.character.physics.x, game.character.physics.y = 734.61455105085, 595.67880107581
-    ctx.tick.time = 0.19
+        "u577 remains on FH83 even though both coordinates pick the neighbouring platform")
+    sample(591,834,594,834.3,594,108,125)
+    ctx.tick.time = 0.84
     assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
-        "same-update display lag must not interrupt a grounded approach")
-    game.character.native_updates = 532
-    ctx.tick.time = 0.2
+        "crossing to another support ID on the same platform preserves the planned edge")
+    sample(592,780,595,781,595,83,125)
+    game.character.physics.update_id = 591
     status, reason = step(mover,ctx,world)
     assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
-        and direction == nil and action == nil, "the grounded approach cannot reuse a stale native footpoint")
+        and direction == nil and action == nil, "the grounded approach cannot reuse a stale support ID")
 
     for _, weaken in ipairs({
         function(actor) actor.physics = nil end,
-        function(actor) actor.physics.update_id = 504 end,
+        function(actor) actor.physics.update_id = 562 end,
         function(actor) actor.physics.on_ground = false end,
         function(actor) actor.on_ground = nil end,
-        function(actor) actor.x = display_x - 1 end,
+        function(actor) actor.x = 733 end,
         function(actor) actor.on_rope = true end,
-        function(actor) actor.physics.y = 595.1 end,
-        function(actor) actor.physics.x, actor.physics.y = display_x, (595.69230769231 + 595.73626373626) / 2 end,
-        function(actor) actor.physics.x, actor.physics.y = display_x, 595.73626373626 end,
+        function(actor) actor.physics.support_foothold_id = nil end,
+        function(actor) actor.physics.support_foothold_id = 0 end,
+        function(actor) actor.physics.support_foothold_id = "83" end,
+        function(actor) actor.physics.support_foothold_id = 999 end,
+        function(actor) actor.physics.support_foothold_id = 84 end,
+        function() ctx.scene = {map_id=world.map_id,scene_generation=4,terrain={navigation={}}} end,
+        function() ctx.scene = {map_id=world.map_id,scene_generation=5,terrain={navigation=navigation}} end,
+        function() ctx.scene = {map_id=102000001,scene_generation=4,terrain={navigation=navigation}} end,
     }) do
         prepare_sample()
         weaken(game.character)
         status, reason = step(mover,ctx,world)
         assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
-            and direction == nil and action == nil, "weak evidence or genuine wrong ground must not launch")
+            and direction == nil and action == nil, "missing, stale, invalid or wrong support must not override the display")
     end
-    prepare_sample()
-    -- The stronger footpoint must also disprove a displayed platform which
-    -- happens to match the requested edge, rather than favour that edge.
-    assert(move.set_path(mover, {{kind="horizontal_jump",from=wrong,to=target,x=1638,destination=1716}}))
-    status, reason = step(mover,ctx,world)
-    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
-        and direction == nil and action == nil, "the rounded winner is not evidence against native wrong ground")
+    for _, foothold in ipairs({false,84}) do
+        prepare_sample()
+        sample(577,780,594,781,595,foothold or nil,125)
+        status, reason = step(mover,ctx,world)
+        if foothold then
+            assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch",
+                "known wrong support rejects even a matching display projection")
+        else
+            assert(status == "running" and mover.phase == "directional_approach",
+                "old observations without a support ID retain successful display validation")
+        end
+        assert(direction == nil and action == nil)
+    end
     prepare_sample()
     world.character.on_ground = false
     assert(step(mover,ctx,world) == "running" and mover.phase == "directional_prepare"
-        and direction == nil and action == nil, "native coordinates alone must not override observed airborne state")
+        and direction == nil and action == nil, "a support ID must not override observed airborne state")
     move.stop(mover)
 
-    -- Model a narrower approach corridor (e.g. limited by a wall), keeping the
-    -- actual platform geometry. The native footpoint is on the same slope but
-    -- outside that corridor, even while the display point remains inside.
+    -- Same support, but its observed x is outside a narrower lawful corridor.
     path[1].directional_launch.corridor_left = 730
-    for _, established in ipairs({false, true}) do
+    for _, established in ipairs({false,true}) do
         prepare_sample()
         if established then assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach") end
-        game.character.physics.x, game.character.physics.y = 729, 595.802197802197838
+        game.character.physics.x = 729
         status, reason = step(mover,ctx,world)
         assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "runup_outside_source"
             and direction == nil and action == nil, "a native point outside the planned corridor must not permit movement")
     end
+    world.map_id, world.scene_generation, ctx.scene = saved_map, saved_generation, saved_scene
 end
 
 -- Both coordinates can be inside the source corridor while only the display
--- footpoint is in the launch window. A corrected source needs both in range.
+-- footpoint is in the launch window. A verified support needs both in range.
 do
-    local graph = {platforms={
+    local saved_map, saved_generation, saved_scene = world.map_id, world.scene_generation, ctx.scene
+    local navigation = {}
+    world.map_id, world.scene_generation = 1, 4
+    ctx.scene = {map_id=1,scene_generation=4,terrain={navigation=navigation}}
+    local graph = {navigation=navigation,foothold_platform={[83]=1},platforms={
         {left=0,right=120,segments={0,120,0.1,0.1}},
         {left=145,right=200,segments={145,200,0.1,0.1}},
         {left=0,right=120,segments={0,120,0,0}},
@@ -1585,7 +1603,7 @@ do
         local update = ctx.tick.index + 1
         world.character = {x=x,y=0,on_ground=true}
         game.character = {x=x,y=0,on_ground=true,native_updates=update,
-            physics={x=native_x,y=0.1,on_ground=true,update_id=update,velocity={x=speed,y=0}}}
+            physics={x=native_x,y=0.1,on_ground=true,update_id=update,support_foothold_id=83,velocity={x=speed,y=0}}}
         ctx.tick.time = time
         return step(mover,ctx,world)
     end
@@ -1610,6 +1628,7 @@ do
     assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "launch_overshoot"
         and mover.runup_window_after_effective == 4 and direction == nil and action == nil,
         "native past the window must release input even if the display is still in range")
+    world.map_id, world.scene_generation, ctx.scene = saved_map, saved_generation, saved_scene
 end
 terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
