@@ -905,7 +905,7 @@ function M.step(ctx, world, mob, mover, options)
         end
     end
     player.move(nil)
-    if shot and shot.weapon_id and (character.attack_profile.move_action ~= 2 or observed.action_idle ~= true) then
+    if shot and shot.weapon_id and (character.attack_profile.move_action ~= 4 or observed.action_idle ~= true) then
         clear_attack()
         return "running", "attack_stance_settling"
     end

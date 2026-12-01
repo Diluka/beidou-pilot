@@ -76,7 +76,7 @@ assert(range.resolve({attack_mode = "ranged"}, ch, weapon).reason == "weapon_unk
 -- For the named mace, test the action alternatives, not their enclosing box.
 weapon.checksums_valid, weapon.equipped[1].item_id = true, 1322005
 ch.job = 100
-ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 2}
+ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 4}
 ch.skills = {["1001004"] = {level = 5}}
 local mace = range.resolve({attack_mode = "melee"}, ch, weapon)
 assert(check(mace, 144, 174, 146, 182) == "inside")
@@ -94,7 +94,7 @@ local function mob(id, l, t, r, b)
     return {x = l, object_id = id, active = true, attack_rect = {left = l, top = t, right = r, bottom = b}}
 end
 ch.job = 300
-ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 2}
+ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 4}
 ch.skills = {["3001005"] = {level = 10}}
 weapon.equipped[1].item_id = 1452051
 local bow_config = {attack_mode = "skill", attack_skill_id = 3001005}
@@ -112,9 +112,9 @@ local function clear_bow(skill, object, direction, far)
     rays = rays + 1
     return true
 end
-ch.attack_profile.move_action = 0
-assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "settling")
 ch.attack_profile.move_action = 2
+assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "settling")
+ch.attack_profile.move_action = 4
 assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "inside")
 assert(range.approach(bow, ch, mob(7, 640, 153, 644, 204), {segments={0,700,200,200}}, complete))
 local edge = mob(11, 191, 193, 192, 194)

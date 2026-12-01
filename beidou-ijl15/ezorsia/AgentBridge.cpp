@@ -1095,7 +1095,7 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
     const bool magic = skill == 2001004 && farDistance == 0;
     const auto& profile = previousState.character.attackProfile;
     const bool physical = farDistance > 0 && (skill == 3001004 || skill == 3001005 || skill == 4001344) && profile.known
-                          && previousState.onGround == Fact::True && profile.moveAction == 2;
+                          && previousState.onGround == Fact::True && profile.moveAction == 4;
     if (!magic && !physical) return Fact::Unknown;
     const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
                                      [object](const auto& row) { return row.id == object; });

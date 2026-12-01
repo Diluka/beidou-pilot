@@ -229,7 +229,7 @@ end
 
 `character.magic_origin_is_caster` 是 V17 角色普通法术的原点事实：`true` 表示当前没有原生重定向引用，原点是角色；`false` 表示存在重定向，不能用角色坐标代替；未知时为 `nil`。它不验证施放准入，也不用于召唤或放置效果。
 
-V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=2}`。`move_action` 去掉朝向位，`0` 为移动、`2` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
+V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=4}`。`move_action` 去掉朝向位；原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
 
 `character.on_ground` 来自本端地面事实，`character.on_rope` 来自 V17 已校验的绳梯关联，二者未知时都不能靠重复坐标或互相取反推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
 
@@ -383,7 +383,7 @@ end
 普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓的两个起点占两条，预算用完则返回 `nil`。
 
 - 魔法弹 `game.attack_terrain(2001004, mob.object_id, "left")` 使用普通角色原点，不传 `far_x`。
-- V17 装备 `1452051` 的 `3001004` / `3001005`、`1472061` 的 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地且处于普通站姿（`move_action=2`）。
+- V17 装备 `1452051` 的 `3001004` / `3001005`、`1472061` 的 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地且处于普通站姿（`move_action=4`）。
 
 该查询不模拟未来站位、不派发输入，也不证明目标被原版选中、施法准入或实际命中。
 

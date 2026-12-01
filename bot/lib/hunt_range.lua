@@ -188,7 +188,7 @@ function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threat
         local clear, why = physical_candidates_clear(attack, stance, mob, direction, scene, threats)
         if not clear then return clear == false and "variable" or "unknown", why end
         if not stance.attack_profile then return "unknown", "projectile_stance_unknown" end
-        if stance.attack_profile.move_action ~= 2 then return "settling", "projectile_stance_settling" end
+        if stance.attack_profile.move_action ~= 4 then return "settling", "projectile_stance_settling" end
     end
     if obstruction == "directed_terrain" then
         local terrain_clear
