@@ -2,7 +2,7 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local io_module, supply = require("lib.io"), require("lib.supply")
 local sustain, travel = require("lib.sustain"), require("lib.travel")
 local old_open, old_poll, old_publish, old_event = io.open, io_module.poll, io_module.publish, io_module.event
-local old_check, old_sustain, old_load = supply.check, sustain.step, travel.load_route
+local old_check, old_sustain, old_load = supply.current, sustain.step, travel.load_route
 local events, requests, route_loads, stops = {}, 0, 0, 0
 local plan = "safe_map=100000000\n"
 io.open = function(path, mode)
@@ -14,7 +14,7 @@ end
 io_module.poll = function() return {} end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind, data=data}; return true end
-supply.check = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
+supply.current = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 sustain.step = function() return false end
 travel.load_route = function() route_loads = route_loads + 1 end
 
@@ -58,7 +58,7 @@ assert(events[#events].kind == "supply/retreat" and events[#events].data.result 
     and events[#events].data.goal == 100000000)
 
 plan = "safe_map=100000000\n"
-supply.check = function() return {status="error", reason="invalid_config", items={}} end
+supply.current = function() return {status="error", reason="invalid_config", items={}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx2 = {tick={time=10, script_id="invalid-supply-session"},
     state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
@@ -70,10 +70,14 @@ ctx2.state.bot.player = ctx2.game.player
 local before = requests
 assert(tick(ctx2) == nil and requests == before and route_loads == 0,
     "invalid supply state must not start a route or spend a scroll")
-assert(events[#events].kind == "supply/retreat" and events[#events].data.result == "failed"
-    and events[#events].data.reason == "invalid_config" and ctx2.state.bot.mode == "supply_hold")
+local unknown
+for _, event in ipairs(events) do
+    if event.kind == "supply/error" and event.data.session_id == "invalid-supply-session" then unknown = event.data end
+end
+assert(unknown and unknown.reason == "invalid_config" and not ctx2.state.supply_retreat,
+    "unknown stock must not create a supply handoff")
 
-supply.check = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
+supply.current = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx3 = {tick={time=20, script_id="same-scene-session"},
     state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
@@ -102,5 +106,5 @@ ctx4.game.world.map_id, ctx4.game.world.scene_generation = 100000000, nil
 assert(tick(ctx4) == nil and route_loads == 0, "unknown scene generation must not confirm scroll arrival")
 
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
-supply.check, sustain.step, travel.load_route = old_check, old_sustain, old_load
+supply.current, sustain.step, travel.load_route = old_check, old_sustain, old_load
 print("supply scroll tests passed")

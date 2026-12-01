@@ -224,6 +224,74 @@ class SupplySupervisorContract(unittest.TestCase):
                     self.fail("unconfirmed transaction must be retained")
         self.assertEqual([controller + "-42", controller + "-43"], seen)
 
+    def test_resident_arrival_is_dispatched_once_without_a_manual_slot(self) -> None:
+        controller, handoff = "c" * 32, "c" * 32 + "-71"
+        retreat = {"status": "arrived", "trigger": "low", "handoff_id": handoff, "resume_kind": "hunt"}
+        state = {
+            "supply_retreat": retreat,
+            "session_id": controller,
+            "mode": "supply_hold",
+            "map_id": 1,
+            "scene_generation": 17,
+        }
+        (self.root / "bot/state.json").write_text(json.dumps(state), encoding="utf-8")
+        arrival = {
+            "version": 2,
+            "automatic": True,
+            "result": "arrived",
+            "handoff_mode": "scoped",
+            "session_id": controller,
+            "handoff_id": handoff,
+            "reason": "low",
+            "resume_kind": "hunt",
+            "goal": 1,
+            "character_id": 7,
+            "scene_generation": 17,
+        }
+        events_path = self.root / "bot/events.jsonl"
+        created = int(time.time() * 1000)
+
+        def event(kind, data):
+            events_path.write_text(json.dumps({"type": kind, "ts_ms": created, "data": data}) + "\n", encoding="utf-8")
+
+        def status(args, _timeout):
+            self.assertEqual(["script", "status", "--session", controller], args)
+            return response(
+                {
+                    "instance_id": "native-1",
+                    "run_id": "run-1",
+                    "held_keys": [],
+                    "script": {"status": "running", "id": controller, "control_released": True},
+                }
+            )
+
+        supervisor = SupplySupervisor(self.root, runner=status, consume_slots=False)
+
+        def processed(slot, processing, request, *, arrived_session, expected_handoff):
+            self.assertIsNone(slot)
+            self.assertIsNone(processing)
+            self.assertEqual(controller, arrived_session)
+            self.assertEqual(handoff, expected_handoff)
+            self.assertEqual("auto-" + handoff, request.request_id)
+            supervisor._write_fence(request, "unknown", "interrupted", "no replay")
+
+        with (
+            patch.dict(os.environ, {"RUN_ID": "run-1"}),
+            patch.object(supervisor, "_process", side_effect=processed) as run,
+        ):
+            event("supply/low", arrival)
+            self.assertFalse(supervisor.poll_once(), "low observation alone cannot start a transaction")
+            event("supply/retreat", {**arrival, "handoff_id": controller + "-70"})
+            self.assertFalse(supervisor.poll_once(), "old arrival cannot use the current controller")
+            event("supply/retreat", arrival)
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse(supervisor.poll_once(), "the same parked goal must not dispatch twice")
+            restarted = SupplySupervisor(self.root, runner=status, consume_slots=False)
+            with patch.object(restarted, "_process") as replay:
+                self.assertFalse(restarted.poll_once(), "the durable unknown receipt survives restart")
+                replay.assert_not_called()
+            run.assert_called_once()
+
     def write_events(self, request_id: str, *, result: str = "retreat") -> None:
         events = [
             {
