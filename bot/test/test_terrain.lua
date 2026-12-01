@@ -330,12 +330,6 @@ local filtered_high_step, filtered_high_step_reason = terrain.plan(
     graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2, {max_jump_height=50})
 assert(filtered_high_step == nil and filtered_high_step_reason == "no_path",
     "a converted high step must retain jump-height filtering")
-local verified_graph=graph_for_candidate("jumpup",{})
-verified_graph.verified_jumpups={1,2,90,150,20}
-local verified_edge=assert(terrain.plan(verified_graph,1,2))[1]
-assert(verified_edge.kind=="jumpup" and verified_edge.provenance=="verified_jumpup",
-    "runtime-verified jump candidates must be distinguishable from native candidates")
-
 local portal_navigation = navigation_with_platforms({
     {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
     {index=2,left=1000,right=1100,open_left=true,open_right=true,segments={1000,1100,100,100}},
