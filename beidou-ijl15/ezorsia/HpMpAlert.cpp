@@ -147,7 +147,7 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
             if (size >= 36)
                 if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                     BeiDouBridge::NativeCombatRewards::Record(exp);
-            BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size);
+            BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size, packet->DataLen);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }

@@ -32,6 +32,8 @@ struct Attack {
     std::uint32_t skill = 0, projectile = 0, charge = 0;
     bool hasCharge = false;
     std::vector<Target> targets;
+    std::uint32_t diagnosticWireSize = 0, diagnosticDataLength = 0;
+    std::vector<unsigned char> diagnosticPrefix;
 };
 
 inline Attack Parse(const unsigned char* data, std::size_t size) {
@@ -135,7 +137,7 @@ private:
 };
 
 // Windows bridge integration; no network or input is issued by either hook.
-void OnPacket(const unsigned char* data, std::size_t size);
+void OnPacket(const unsigned char* data, std::size_t size, std::uint16_t declaredLength);
 bool ReceiveHookInstalled();
 MapleControl::Observation Observe(std::uint64_t after);
 
