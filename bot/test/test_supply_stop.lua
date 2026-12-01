@@ -40,7 +40,7 @@ local function start(mode)
         use_item=function() end}
     return {tick={time=0,script_id="session-1"}, state={bot_root="/test",bot={mode=mode,config={},player=player}},
         scene={terrain={status="available", navigation=dofile("bot/test/fixtures/synthetic.lua").navigation}},
-        game={character={x=50,y=100,on_ground=true,hp=10,max_hp=10,mp=10,max_mp=10},
+        game={character={id=7,x=50,y=100,on_ground=true,hp=10,max_hp=10,mp=10,max_mp=10},
             world={ready=true,map_id=1,scene_generation=1},scene={},inventory={status="ok",items={}},player=player}}
 end
 local function last(kind)
@@ -98,6 +98,7 @@ ctx.tick.time=1; ctx.game.world.map_id=2; ctx.game.world.scene_generation=2
 assert(tick(ctx)==nil and last("supply/retreat").result=="started", "map id alone cannot complete active travel")
 ctx.tick.time=2; result="done"
 assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived" and ctx.state.supply_retreat.status=="arrived")
+assert(last("supply/retreat").character_id==7, "arrival must identify the character that retreated")
 
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check

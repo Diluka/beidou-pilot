@@ -95,6 +95,21 @@ def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
 
 
 class BotSupplyContract(unittest.TestCase):
+    def test_bound_workflow_rejects_a_different_wallet_character(self) -> None:
+        with (
+            patch.dict(os.environ, {bot_supply.WORKFLOW_CHARACTER_ENV: "7"}),
+            patch.object(
+                bot_supply,
+                "cli_json",
+                side_effect=[
+                    {"character": {"id": 7}, "map_id": 1},
+                    {"character_id": 8, "mesos_checksum_valid": True, "mesos": 1000},
+                ],
+            ),
+        ):
+            with self.assertRaisesRegex(SystemExit, "当前角色已变化"):
+                bot_supply.read_character("container")
+
     def test_supply_plan_uses_four_stacks_and_current_items(self) -> None:
         character = {
             "level": 30,
@@ -2434,8 +2449,10 @@ class BotSupplyContract(unittest.TestCase):
     def test_container_resume_sequence_confirms_session_and_cancels_on_post_start_failure(self) -> None:
         source = Path(bot_supply.__file__).read_text(encoding="utf-8")
         start = source.index('cli_json(workbench_name, "script", "start")')
-        hunt = source.index('send_local_bot_command(workbench_name, "hunt", ttl_seconds=2)', start)
+        hunt = source.index("resume_command = send_local_bot_command(", start)
         confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
+        self.assertIn("session_id=started_session", source[hunt:confirm])
+        self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])
         cancel = source.index("_cancel_local_session(workbench_name, started_session)", confirm)
         self.assertLess(start, hunt)
         self.assertLess(hunt, confirm)
