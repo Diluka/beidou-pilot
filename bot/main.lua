@@ -46,6 +46,13 @@ local function main(context)
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
+    local function primary_ready(kind, id)
+        local coordinator = context.shared.read("bot.primary_goal")
+        return coordinator and coordinator.session_id == "resident-primary-goal"
+            and coordinator.value.executor_session_id == context.tick.script_id
+            and coordinator.value.request_id == id and coordinator.value.kind == kind
+            and coordinator.value.status == "ready"
+    end
     local function mark(phase)
         current_phase = phase
         if profile_mark then profile_mark(phase) end
@@ -53,7 +60,7 @@ local function main(context)
     local function report_quick_move(reason)
         local request = memory.quick_move
         if not request then return end
-        memory.quick_move = nil
+        memory.quick_move, memory.primary_move_handoff = nil, nil
         if not io_module.move_result(context, request.id, reason) then
             io_module.event(context, "error", {reason = "move_result_write_failed", id = request.id})
         end
@@ -119,7 +126,7 @@ local function main(context)
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
                 target = memory.quick_move and memory.quick_move.target or bot.target,
-                request_id = request and request.id,
+                request_id = request and request.id or memory.quick_move and memory.quick_move.id,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
             }, 3000, "role")
         end
@@ -277,6 +284,56 @@ local function main(context)
             io_module.event(context, "error", {reason = bot.last_error})
         end
     end
+    local function finish_idle_receipt(request, ok, reason)
+        if request._receipt_reported then return end
+        request._receipt_reported = true
+        memory.pending_receipts = memory.pending_receipts or {}
+        memory.pending_receipts[#memory.pending_receipts + 1] = {
+            id = request.id, _path = request._path, _ok = ok, _reason = reason,
+        }
+        memory.force_publish = true
+    end
+    local function idle_expired(request)
+        return request.ttl > 0 and os.time() * 1000 - request.created_ms >= request.ttl * 1000
+    end
+    local idle_request = memory.primary_idle_request
+    if not idle_request then
+        for index, command in ipairs(commands) do
+            if command._ok and command.kind == "stop" and command.source == "cli"
+                and command.session_id == context.tick.script_id and tonumber(command.character_id) == character.id then
+                local transaction = context.game.player.status().slots.transaction
+                if transaction.input_action and transaction.dispatched and transaction.effect == "unknown"
+                    and transaction.feedback_session_id == context.tick.script_id then
+                    command._transaction_unknown = transaction.input_action
+                    idle_request, memory.primary_idle_request = command, command
+                    table.remove(commands, index)
+                    break
+                end
+            end
+        end
+    end
+    if idle_request and idle_request._transaction_unknown then
+        -- Do not clear the native transaction lane until its old result is
+        -- definitive. It has already dispatched and cannot be retried here.
+        local transaction = context.game.player.status().slots.transaction
+        local outcome_known = transaction.input_action == idle_request._transaction_unknown
+            and transaction.feedback_session_id == context.tick.script_id
+            and (transaction.effect == "confirmed" or transaction.effect == "rejected")
+        if idle_request._transaction_unknown == "revive" and character.hp and character.hp > 0 then
+            outcome_known = true -- native may already have cleared the revive lane
+        end
+        if outcome_known then
+            idle_request._transaction_unknown = nil
+            memory.primary_idle_request = nil
+            table.insert(commands, 1, idle_request)
+        else
+            for _, command in ipairs(commands) do
+                if not command._skip_receipt then finish_idle_receipt(command, false, "transaction_unknown") end
+            end
+            if idle_expired(idle_request) then finish_idle_receipt(idle_request, false, "transaction_unknown") end
+            return publish(world)
+        end
+    end
     local pending = memory.revive_pending
     if pending then
         local command = pending.command
@@ -342,6 +399,11 @@ local function main(context)
                 command._ok, command._reason = false, "character_unavailable"
             elseif character.hp <= 0 then
                 command._ok, command._reason = false, "character_dead"
+            elseif context.shared then
+                local tx = context.game.player.status().slots.transaction
+                if tx.dispatched and tx.effect == "unknown" and tx.feedback_session_id == context.tick.script_id then
+                    command._ok, command._reason = false, "transaction_unknown"
+                end
             elseif bot.supply_inflight then
                 command._ok, command._reason = false, "supply_busy"
             end
@@ -377,11 +439,6 @@ local function main(context)
         end
         if not deferred then
             if command._ok and command.kind ~= "revive" then
-                if command.kind == "stop" and command.source == "cli" and command.session_id then
-                    local transaction = context.game.player.status().slots.transaction
-                    command._transaction_unknown = transaction.dispatched and transaction.effect == "unknown"
-                        and transaction.feedback_session_id == context.tick.script_id
-                end
                 command._ok, command._reason = state_module.apply(bot, command)
                 if previous_mode == "dead" then bot.mode = "dead" end
             end
@@ -424,6 +481,7 @@ local function main(context)
                         path = command.route_path, deadline = now + 240, character_id = character.id,
                         generation = world.scene_generation, map_id = world.map_id}
                     memory.travel_suspended = true
+                    if context.shared then memory.primary_move_handoff = command.id end
                 end
                 local refuge = memory.idle_guard and memory.idle_guard.refuge
                 local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
@@ -472,22 +530,19 @@ local function main(context)
     if #commands > 0 then memory.force_publish = true end
     if memory.primary_idle_request then
         local request = memory.primary_idle_request
-        local coordinator = context.shared.read("bot.primary_goal")
-        local confirmed = coordinator and coordinator.session_id == "resident-primary-goal"
-            and coordinator.value.executor_session_id == context.tick.script_id
-            and coordinator.value.request_id == request.id and coordinator.value.kind == "idle"
-            and coordinator.value.status == "ready" and not request._transaction_unknown
-        local expired = request.ttl > 0 and os.time() * 1000 - request.created_ms >= request.ttl * 1000
-        if not request._receipt_reported and (confirmed or expired) then
-            request._ok = confirmed == true and not expired
-            request._reason = not request._ok and (request._transaction_unknown and "transaction_unknown"
-                or "idle_release_unconfirmed") or nil
-            request._receipt_reported = true
-            memory.pending_receipts = memory.pending_receipts or {}
-            memory.pending_receipts[#memory.pending_receipts + 1] = request
-            memory.force_publish = true
+        local confirmed = primary_ready("idle", request.id)
+        local expired = idle_expired(request)
+        if confirmed or expired then
+            local ok = confirmed == true and not expired
+            finish_idle_receipt(request, ok, not ok and "idle_release_unconfirmed" or nil)
         end
         if confirmed then memory.primary_idle_request = nil end
+        return publish(world)
+    end
+    if memory.primary_move_handoff then
+        if now >= memory.quick_move.deadline then finish_quick_move("move_release_unconfirmed")
+        elseif primary_ready("navigate", memory.primary_move_handoff) then memory.primary_move_handoff = nil
+        else context.game.player.stop("owned") end
         return publish(world)
     end
     local quick_move = memory.quick_move

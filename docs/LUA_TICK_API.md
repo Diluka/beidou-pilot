@@ -100,6 +100,7 @@ end
 | --- | --- |
 | `context.tick` | 只读；`script_id` 为当前 Runtime 会话 ID；`index` 为实际调用序号而非宿主帧号，`time/delta` 为各次真实调用的单调时间及间隔（秒），`gear` 为本会话有效档位，`scene_generation` 为当前场景代次，`overrun` 表示上次调用超限；`profile_mark(name)` 切换当前 session 性能阶段，仅接受下文固定名称 |
 | `context.state` | 脚本自有可写表，跨 tick 保留，不解释、不序列化、不落盘 |
+| `context.previous_observation` | 受管观察者重启时，同 Runtime 中同 ID、明确绑定相同实例和角色的上一会话最后一次被接受回调返回值的只读副本；不存在则为 `nil`。结束、失败、超限或日志写入失败的回调不更新。加载失败后重试仍保留原值；不继承 Lua 状态或动作 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |

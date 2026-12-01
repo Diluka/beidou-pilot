@@ -2275,7 +2275,16 @@ end)lua");
     StatusIs(runtime, observer, "cancelled", "observer_restart");
     Check(runtime.Controlling() && native.intentCalls == 1 && native.heldCalls == 1,
           "observer cancellation leaves another session's held input untouched");
-    Check(runtime.StartObserverPackage(observer, source, ".", error),
+    Check(!runtime.StartObserverPackage(observer, "invalid lua !", ".", error),
+          "failed load must retain the previous observer");
+    const auto resumed = Source(R"lua(
+function main(c)
+  assert(c.previous_observation and c.previous_observation.index >= 1)
+  assert(not pcall(function() c.previous_observation.index=0 end))
+  assert(not pcall(function() c.previous_observation={} end))
+  return {map=c.game.world.map_id, scene=c.tick.scene_generation, index=c.tick.index}
+end)lua");
+    Check(runtime.StartObserverPackage(observer, resumed, ".", error),
           "terminal observer must restart under the same id");
     Check(runtime.ObserverStatuses().Elements().size() == 1
               && Field(runtime.CurrentStatus(observer), "resumes").Number() == 0,
@@ -2312,6 +2321,65 @@ end)lua");
     StatusIs(runtime, observer, "cancelled", "publish_failed");
     StatusIs(runtime, "next-action", "cancelled", "publish_failed");
     Check(!runtime.Running() && !runtime.Controlling(), "fatal cancellation ends both kinds");
+    native.state.character.id = 2;
+    const auto isolated = Source("function main(c) assert(c.previous_observation == nil); return {ok=true} end");
+    Check(runtime.StartObserverPackage(observer, isolated, ".", error), "different character starts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+    runtime.Cancel(observer, "restart");
+    native.state.instanceId = "another-instance";
+    Check(runtime.StartObserverPackage(observer, isolated, ".", error), "different instance starts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+    runtime.Cancel(observer, "restart");
+    const auto fails = Source("function main(c) if c.tick.index == 1 then return {marker=42} end return 'failed' end");
+    Check(runtime.StartObserverPackage(observer, fails, ".", error), "failure test starts");
+    Step(native, runtime);
+    Step(native, runtime);
+    StatusIs(runtime, observer, "failed", "script_failed");
+    const auto checkAccepted = Source("function main(c) assert(c.previous_observation.marker == 42) end");
+    Check(runtime.StartObserverPackage(observer, checkAccepted, ".", error), "failure test restarts");
+    Step(native, runtime);
+    StatusIs(runtime, observer, "running");
+}
+
+void PrimaryCoordinatorEntry(const std::string& packageRoot) {
+    std::ifstream input(packageRoot + "/primary_coordinator.lua");
+    Check(input.good(), "real coordinator entry is readable");
+    const std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    const std::string observer = "resident-primary-goal";
+    const std::string actor(32, 'a');
+    std::string error;
+    const bool opened = runtime.StartObserverPackage(observer, source, packageRoot, error, false);
+    Check(opened, "real coordinator package opens through the native entry contract: " + error);
+    Step(native, runtime);
+    const auto goal = [&] { return Field(runtime.CurrentStatus(observer), "return_value"); };
+    Check(Field(goal(), "kind").Text() == "idle" && Field(goal(), "status").Text() == "ready",
+          "genuine coordinator starts in non-empty idle");
+    Start(runtime, actor, Source(R"lua(function main(c)
+        assert(c.shared.publish('bot.primary_executor', {kind='navigate', target='point'}, 3000, 'role'))
+        assert(c.game.player.move('right'))
+    end)lua"));
+    now += std::chrono::milliseconds(110);
+    Step(native, runtime);
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "executor_session_id").Text() == actor,
+          "genuine coordinator sees the specific execution session and its goal");
+    runtime.CancelControls("stopped");
+    for (int frame = 0; frame < 4; ++frame) {
+        now += std::chrono::milliseconds(110);
+        Step(native, runtime);
+    }
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "status").Text() == "stopped",
+          "genuine coordinator retains intent on full stop");
+    runtime.Cancel(observer, "restart");
+    Check(runtime.StartObserverPackage(observer, source, packageRoot, error, false), "coordinator restarts");
+    now += std::chrono::milliseconds(110);
+    Step(native, runtime);
+    Check(Field(goal(), "kind").Text() == "navigate" && Field(goal(), "status").Text() == "stopped",
+          "coordinator restart does not discard the operator's full stop");
 }
 
 void ObserverHeatHints() {
@@ -3282,7 +3350,8 @@ int main(int argc, char** argv) {
     Check(argc == 2
               || (argc == 3
                   && (std::string(argv[1]) == "held-skill-example" || std::string(argv[1]) == "scene-script"
-                      || std::string(argv[1]) == "calibration-example"))
+                      || std::string(argv[1]) == "calibration-example"
+                      || std::string(argv[1]) == "primary-coordinator-entry"))
               || (argc == 4 && std::string(argv[1]) == "jump-attack-example"),
           "scenario required");
     const std::string scenario = argv[1];
@@ -3346,7 +3415,10 @@ int main(int argc, char** argv) {
         ObserverSessions();
     else if (scenario == "observer-heat-hints")
         ObserverHeatHints();
-    else if (scenario == "budgets")
+    else if (scenario == "primary-coordinator-entry") {
+        Check(argc == 3, "Bot package root path required");
+        PrimaryCoordinatorEntry(argv[2]);
+    } else if (scenario == "budgets")
         Budgets();
     else if (scenario == "session-status")
         SessionStatusObservation();

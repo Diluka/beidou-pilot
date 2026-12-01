@@ -1,9 +1,10 @@
-local coordinator = require("primary_coordinator")
+local coordinator = require("primary_coordinator").main
 local executor = string.rep("a", 32)
-local function fixture()
+local function fixture(previous)
     local execution, observed, pending, published
     local context = {
         state = {},
+        previous_observation = previous,
         game = {character = {id = 7}},
         tick = {session_status = function(id)
             assert(id == executor)
@@ -55,6 +56,20 @@ assert(step({kind = "idle", request_id = "two", status = "transaction_unknown"},
 local stopped = step(nil, {status = "cancelled", reason = "stopped", control_released = true})
 assert(stopped.kind == "idle" and stopped.status == "stopped")
 assert(step().status == "stopped")
+local restored_stop = fixture({kind = "navigate", target = "point", generation = 8, status = "stopped"})
+assert(restored_stop().status == "stopped" and restored_stop().kind == "navigate" and restored_stop().target == "point")
+local resume_unknown = fixture({kind = "idle", generation = 9, status = "transaction_unknown",
+    executor_session_id = executor, request_id = "pending"})
+assert(resume_unknown().status == "transaction_unknown")
+local request = {kind = "idle", request_id = "pending"}
+assert(resume_unknown(request, released).status == "waiting_release")
+assert(resume_unknown(request, active).status == "waiting_release")
+assert(resume_unknown(request, released).status == "ready")
+local begin_nav = fixture()
+local nav = {kind = "navigate", request_id = "move-once"}
+assert(begin_nav(nav, released).status == "waiting_release")
+assert(begin_nav(nav, active).status == "waiting_release")
+assert(begin_nav(nav, released).status == "ready")
 local context = {state = {}, tick = {}, game = {}, shared = {
     read = function() end,
     publish = function() return false, "shared_role_unavailable" end,

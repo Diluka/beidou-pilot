@@ -413,7 +413,7 @@ struct TickRuntime::Impl {
         std::vector<std::pair<std::string, std::string>> modules;
         std::string status = "rejected", reason, error;
         std::string finalStatus;
-        Value returnValue, returnReason;
+        Value returnValue, returnReason, lastObservation, previousObservation;
         TickConfig config;
         std::string instanceId;
         std::uint32_t actorId = 0;
@@ -1652,6 +1652,9 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "read");
         Protect(lua);
         lua_setfield(lua, context, "shared");
+        PushValue(lua, session.previousObservation);
+        if (lua_istable(lua, -1)) Protect(lua);
+        lua_setfield(lua, context, "previous_observation");
         // Keep runtime-owned slots behind a context proxy. Script state and
         // caller-supplied payload remain writable across ticks.
         lua_newtable(lua);
@@ -1664,7 +1667,8 @@ struct TickRuntime::Impl {
             [](lua_State* state) -> int {
                 if (lua_type(state, 2) == LUA_TSTRING) {
                     const std::string key = lua_tostring(state, 2);
-                    if (key == "game" || key == "tick" || key == "scene" || key == "shared")
+                    if (key == "game" || key == "tick" || key == "scene" || key == "shared"
+                        || key == "previous_observation")
                         return luaL_error(state, "runtime context slot is read-only");
                 }
                 lua_pushvalue(state, 2);
@@ -1935,8 +1939,10 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
             error = "script_session_exists";
             return false;
         }
-        runtime.sessions.erase(existing);
     }
+    const auto oldIndex = existing == runtime.sessions.end()
+                              ? runtime.sessions.size()
+                              : static_cast<std::size_t>(existing - runtime.sessions.begin());
     auto created = std::make_unique<Impl::Session>(runtime, observer, receivesHeatHints);
     auto& session = *created;
     session.id = scriptId;
@@ -1946,6 +1952,7 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
         session.reason = reason;
         session.error = error;
         session.Close();
+        if (oldIndex + 1 < runtime.sessions.size()) runtime.sessions.pop_back();
         return false;
     };
     if (!ParseTickConfig(source, session.config, error)) return reject("script_load_error");
@@ -1961,6 +1968,12 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     session.instanceId = runtime.observed.instanceId;
     session.actorId = runtime.observed.character.id;
     session.actorKnown = runtime.observed.characterKnown;
+    if (oldIndex + 1 < runtime.sessions.size()) {
+        const auto& old = *runtime.sessions[oldIndex];
+        if (!session.instanceId.empty() && session.actorKnown && session.actorId != 0
+            && old.instanceId == session.instanceId && old.actorKnown && old.actorId == session.actorId)
+            session.lastObservation = session.previousObservation = old.lastObservation;
+    }
     session.generation = runtime.observed.sceneGeneration;
     session.limited = limitMs != 0;
     if (session.limited) session.deadline = runtime.now() + std::chrono::milliseconds(limitMs);
@@ -2008,6 +2021,7 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     session.logs.clear();
     session.logBytes = 0;
     session.status = "running";
+    if (oldIndex + 1 < runtime.sessions.size()) runtime.sessions.erase(runtime.sessions.begin() + oldIndex);
     return true;
 }
 
@@ -2212,6 +2226,7 @@ void TickRuntime::Tick(bool sceneChanged) {
                 }
             }
             if (accepted) {
+                if (session.observer) session.lastObservation = session.returnValue;
                 for (auto& pending : runtime.sharedDraft) {
                     const auto existing =
                         std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),

@@ -3,7 +3,19 @@ local goal = require("lib.primary_goal")
 
 local function main(context)
     local memory = context.state
-    if not memory.primary then memory.primary = goal.new() end
+    if not memory.primary then
+        local previous = context.previous_observation
+        memory.primary = goal.new()
+        if previous then
+            memory.primary.intent = {kind = previous.kind, target = previous.target}
+            memory.primary.generation = previous.generation
+            memory.primary.status = previous.status == "ready" and "waiting_release" or previous.status
+            memory.primary.stopped = previous.status == "stopped"
+            memory.primary.last_outcome = previous.last_outcome
+            memory.executor, memory.intent_owner = previous.executor_session_id, previous.executor_session_id
+            memory.request_id = previous.request_id
+        end
+    end
     local primary = memory.primary
     local fact = context.shared.read("bot.primary_executor")
     if not memory.executor and fact then memory.executor = fact.session_id end
@@ -21,7 +33,11 @@ local function main(context)
             end
             if observed.status == "transaction_unknown" then
                 primary.status = "transaction_unknown"
-            elseif primary.status == "waiting_release" and (observed.kind ~= "idle"
+            elseif primary.status == "transaction_unknown" then
+                -- This report comes from the callback that just cleared the
+                -- now-settled transaction. Its release is not committed yet.
+                primary.status = "waiting_release"
+            elseif primary.status == "waiting_release" and ((request_id == nil and observed.kind ~= "idle")
                 or execution.control_released and not (changed and request_id)) then
                 goal.release_confirmed(primary, primary.generation)
             end
@@ -46,6 +62,7 @@ local function main(context)
     end
     local projection = {
         kind = primary.intent.kind,
+        target = primary.intent.target,
         character_id = context.game.character and context.game.character.id,
         generation = primary.generation,
         status = primary.status,
@@ -58,4 +75,4 @@ local function main(context)
     if reason ~= "shared_role_unavailable" then return "failed", reason end
 end
 
-return main
+return {main = main, context = {}}

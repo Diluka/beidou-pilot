@@ -567,18 +567,50 @@ assert(receipt(quick_idle.id) == nil and idle_calls == idle_before_request)
 coordinator.value.status = "ready"
 death_tick(50.2)
 assert(receipt(quick_idle.id)._ok and idle_calls == idle_before_request)
+local move_handoff = request("quick-move-gated", "move")
+move_handoff.session_id, move_handoff.character_id = ctx.tick.script_id, "7"
+move_handoff.move_kind, move_handoff.target = "map", tostring(ctx.game.world.map_id)
+local original_move_result = io_module.move_result
+io_module.move_result = function(_, id, reason)
+    assert(id == move_handoff.id and reason == "cancelled")
+    return true
+end
+death_tick(50.3, move_handoff)
+assert(receipt(move_handoff.id)._ok and report.request_id == move_handoff.id and report.kind == "navigate")
+assert(ctx.state.primary_move_handoff == move_handoff.id and moves[#moves] == "player_stop")
+coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "navigate", move_handoff.id, "waiting_release"
+death_tick(50.4)
+assert(ctx.state.primary_move_handoff == move_handoff.id, "move cannot enter its action lane during old release")
+coordinator.value.status = "ready"
+death_tick(50.5)
+assert(ctx.state.primary_move_handoff == nil and ctx.state.quick_move.id == move_handoff.id)
+coordinator.value.kind = "idle"
 
 local unknown = request("quick-idle-unresolved-transaction", "stop")
 unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
 unknown.created_ms, unknown.ttl = os.time() * 1000, 16
-revive_status = {dispatched = true, effect = "unknown", feedback_session_id = ctx.tick.script_id}
+revive_status = {input_action = "auto_ap", dispatched = true, effect = "unknown", feedback_session_id = ctx.tick.script_id}
+local old_move_count = #moves
 death_tick(51, unknown)
 assert(receipt(unknown.id) == nil and report.status == "transaction_unknown")
+assert(#moves == old_move_count, "wait without clearing or replaying the old transaction")
 unknown.created_ms = 0
 coordinator.value.request_id = unknown.id
 death_tick(51.1)
 assert(receipt(unknown.id)._reason == "transaction_unknown" and idle_calls == idle_before_request)
 assert(ctx.state.primary_idle_request == unknown, "receipt timeout cannot grant action authority")
+revive_status.effect, revive_status.feedback_session_id = "confirmed", "other-owner"
+death_tick(51.2)
+assert(ctx.state.primary_idle_request._transaction_unknown == "auto_ap" and #moves == old_move_count)
+revive_status.feedback_session_id = ctx.tick.script_id
+coordinator.value.status = "waiting_release"
+death_tick(51.3)
+assert(ctx.state.primary_idle_request == unknown and not ctx.state.primary_idle_request._transaction_unknown)
+assert(#moves > old_move_count and idle_calls == idle_before_request, "confirmed transaction can now release its inputs")
+coordinator.value.status = "ready"
+death_tick(51.4)
+assert(not ctx.state.primary_idle_request and receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite timeout receipt")
 
+io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game
