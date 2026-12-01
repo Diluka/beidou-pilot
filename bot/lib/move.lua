@@ -1333,7 +1333,13 @@ local function step(mover, ctx, world)
             end
         elseif not failure and mover.phase == "launch" then
             if edge.kind == "drop" then
-                if character.on_ground == false or character.y - mover.start_y >= 10 then
+                local height_trigger = character.y - mover.start_y >= 10
+                local still_on_source
+                if height_trigger and character.on_ground == true then
+                    local platform, match = terrain.platform_at(mover.graph, character.x, character.y, 20, true)
+                    still_on_source = platform ~= nil and platform == edge.from and unique_projection(match)
+                end
+                if character.on_ground == false or (height_trigger and not still_on_source) then
                     if character.on_ground == false and mover.launch_x == nil then
                         record_launch(mover, ctx, character, nil, "airborne_observation")
                     end
