@@ -42,23 +42,28 @@ def _coordinator(status: Mapping[str, object]) -> JsonObject | None:
     return None
 
 
-def require_dialog_window(status: Mapping[str, object]) -> None:
-    """Keep an existing dialog click bound to the latest scoped release."""
+def require_interaction_window(status: Mapping[str, object], kind: Literal["quest", "supply"]) -> None:
+    """Only the current leased operation may pass the CLI's resident-script guard."""
     token = os.environ.get(INTERACTION_ENV)
-    if token is None:
-        return
     goal = _coordinator(status)
     if (
-        token != os.environ.get(TOKEN_ENV)
+        not token
+        or not _TOKEN.fullmatch(token)
+        or token != os.environ.get(TOKEN_ENV)
         or status.get("instance_id") != os.environ.get(_INTERACTION_INSTANCE)
         or status.get("run_id") != os.environ.get(_INTERACTION_RUN)
         or goal is None
+        or goal.get("kind") != kind
+        or goal.get("status") != "ready"
+        or goal.get("request_id") != token
         or goal.get("workflow_token") != token
+        or goal.get("controller_session_id") != goal.get("executor_session_id")
         or str(goal.get("character_id")) != os.environ.get(CHARACTER_ENV)
+        or not isinstance(status.get("scene_generation"), int)
         or goal.get("scene_generation") != status.get("scene_generation")
         or status.get("held_keys") != []
     ):
-        raise ClientError("workflow_input_unavailable", "当前任务对话没有可核对的交接，未发送点击。")
+        raise ClientError("workflow_input_unavailable", "当前交互没有可核对的交接，未发送输入。")
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,7 +8,7 @@ from typing import cast
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient
-from .workflow_window import INTERACTION_ENV, require_dialog_window
+from .workflow_window import INTERACTION_ENV, require_interaction_window
 
 
 TASK_DIALOG_PROXY = 9010000
@@ -49,7 +49,7 @@ def click_rect(
     if before_dispatch is not None:
         before_dispatch()
     if INTERACTION_ENV in os.environ:
-        require_dialog_window(BridgeClient(backend.root, backend.name, backend.instance).snapshot())
+        require_interaction_window(BridgeClient(backend.root, backend.name, backend.instance).snapshot(), "quest")
     return backend.desktop([{"action": "click", "x": x, "y": y}, {"action": "wait", "seconds": 0.4}])
 
 
