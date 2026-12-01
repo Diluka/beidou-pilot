@@ -113,7 +113,7 @@ nodes:
   - id: companion-bot.supply-retreat
     kind: scenario
     name: 低补给时撤退或保持保护
-    summary: 从保存路线唯一匹配的路段接续，每图先核验普通门与下一地图；失败时不恢复狩猎或跟随，继续 sustain 并按完整现场选择同图避险，无法核验或明确停止时放键。
+    summary: 从匹配路段接续并逐图核验；失败时独立生存会话继续用药，动态层只在现场完整时选择同图避险。确认抵达目标安全地图后，两会话分别退出并放键，再由补给流程接管。
     aliases: [补给撤退, 路线中段, 补给保护]
     anchors:
       - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}

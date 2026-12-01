@@ -133,10 +133,26 @@ nodes:
       - kind: document
         value: tools/BOT_SUPPLY.md
         description: 补给目标、部分购买和恢复边界。
+  - id: character-care.survival
+    kind: scenario
+    name: 独立维持角色生命和法力
+    summary: 默认 Bot 先启动生存会话，再启动动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
+    aliases: [生存保护, 用药, sustain]
+    anchors:
+      - kind: file
+        value: bot/survival.lua
+        description: 默认 Bot 的独立用药入口。
+      - kind: file
+        value: bot/lib/sustain.lua
+        description: 原有 HP 和 MP 阈值、药品选择及无药处理。
+      - kind: symbol
+        file: cli/beidou_pilot/cli.py
+        value: start_default_bot
+        description: 先受理或复用唯一生存会话，再受理动态会话。
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
-    summary: 生存保护之后依次处理装备安全事务、AP 和 SP；扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
+    summary: 生存会话持有物品槽时，装备、AP 和 SP 让行；空闲时依次处理装备安全事务、AP 和 SP。扫描与等待不抢占动态行为，安全移动或一次性事务接管时才暂停动态层。
     aliases: [常驻加点, resident allocation]
     anchors:
       - kind: file
@@ -227,6 +243,7 @@ relations:
   - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.trade, summary: 实际买卖复用原生普通商店交易与库存、金币确认。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
+  - {from: character-care.survival, type: part_of, to: character-care, summary: 独立用药保护归角色维护。}
   - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
   - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
@@ -251,6 +268,23 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.survival.flow
+    name: 动态脚本异常后继续用药保护
+    summary: 默认 Bot 用不同的 Lua 会话分别执行用药和动态行为，二者可以共享同一角色而各自释放输入。
+    scenario: character-care.survival
+    startsAt: start
+    steps:
+      - {id: start, kind: action, name: 先受理或复用生存会话, summary: 核对同一客户端实例中只有一个活动生存会话。, concept: character-care.survival}
+      - {id: play, kind: action, name: 启动动态会话并独立判断用药, summary: 角色存活且达阈值时提交配置药品，移动和攻击可继续。}
+      - {id: outcome, kind: decision, name: 本次运行发生了什么, summary: 动态异常与主动交接分别处理。}
+      - {id: protect, kind: outcome, name: 动态停止并放键，生存继续, summary: 操作者可重新启动动态层，复用已活动的生存会话。}
+      - {id: stop, kind: outcome, name: 停止保护并释放其用药输入, summary: 确认安全图补给交接、显式停止保护或离开角色后结束。}
+    transitions:
+      - {from: start, to: play}
+      - {from: play, to: outcome}
+      - {from: outcome, to: play, when: 动态与生存均继续运行}
+      - {from: outcome, to: protect, when: 战斗或寻路脚本异常}
+      - {from: outcome, to: stop, when: 安全补给交接或停止保护}
   - id: character-care.resident-equipment.flow
     name: 发现并安全换上明确升级
     summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。

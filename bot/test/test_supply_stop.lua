@@ -1,10 +1,17 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local io_module, supply, idle = require("lib.io"), require("lib.supply"), require("lib.idle")
 local sustain, travel = require("lib.sustain"), require("lib.travel")
+local survival_signal = require("lib.survival_signal")
 local old_sustain, old_idle, old_open, old_load, old_step = sustain.step, idle.step, io.open, travel.load_route, travel.step
+local old_signal_publish = survival_signal.publish
 local old_poll, old_publish, old_event, old_check = io_module.poll, io_module.publish, io_module.event, supply.check
 local plan, route, result, reason, heals, advances, refuge_calls = "", nil, "running", nil, 0, 0, 0
 local events, stops, commands, potion, full = {}, 0, {}, false, false
+local signal_result, signal_error, signal_args = true, nil, nil
+survival_signal.publish = function(root, session_id, map_id, writer_id)
+    signal_args = {root, session_id, map_id, writer_id}
+    return signal_result, signal_error
+end
 io.open = function(path, mode)
     if path == "/test/plan.conf" then return {read=function() return plan end, close=function() end} end
     return old_open(path, mode)
@@ -33,12 +40,13 @@ supply.check = function(_, inventory)
     return full and {status="full", reason="full"}
         or {status="low", reason="low", items={{kind="arrow", quantity=3}}}
 end
-local function start(mode)
+local function start(mode, survival_session_id)
     local player = {status=function() return {slots={item={}},held={}} end,
         stop=function() stops=stops+1; return true end, move=function() end, skill=function() end,
         jump=function(held) assert(held==false) end, pickup=function(held) assert(held==false) end,
         use_item=function() end}
-    return {tick={time=0,script_id="session-1"}, state={bot_root="/test",bot={mode=mode,config={},player=player}},
+    return {tick={time=0,script_id="session-1"}, survival_session_id=survival_session_id,
+        state={bot_root="/test",bot={mode=mode,config={},player=player}},
         scene={terrain={status="available", navigation=dofile("bot/test/fixtures/synthetic.lua").navigation}},
         game={character={id=7,x=50,y=100,on_ground=true,hp=10,max_hp=10,mp=10,max_mp=10},
             world={ready=true,map_id=1,scene_generation=1},scene={},inventory={status="ok",items={}},player=player}}
@@ -100,6 +108,26 @@ ctx.tick.time=2; result="done"
 assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived" and ctx.state.supply_retreat.status=="arrived")
 assert(last("supply/retreat").character_id==7, "arrival must identify the character that retreated")
 
+-- The dynamic session must notify the exact survival sidecar before reporting
+-- supply_handoff. A failed atomic publish keeps both sessions running so the
+-- supervisor cannot enter exclusive shop control early.
+ctx=start("follow", "survival-session"); result,reason="running",nil
+commands={{id="split-arrival",kind="supply",_ok=true}}
+local heals_before_split = heals
+assert(tick(ctx)==nil)
+ctx.tick.time=1; ctx.game.world.map_id=2; ctx.game.world.scene_generation=2; result="done"
+signal_result, signal_error = false, "survival_handoff_publish_failed"
+assert(tick(ctx)==nil and ctx.state.supply_retreat.status=="waiting_survival_handoff")
+assert(last("supply/retreat").result=="handoff_failed" and ctx.state.bot.supply_inflight=="split-arrival")
+assert(signal_args[1]=="/test" and signal_args[2]=="survival-session" and signal_args[3]==2
+    and signal_args[4]=="session-1")
+assert(heals==heals_before_split, "split main must not execute sustain while retreating")
+signal_result, signal_error = true, nil
+ctx.tick.time=2
+assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived")
+assert(last("supply/retreat").survival_session_id=="survival-session")
+
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
+survival_signal.publish = old_signal_publish
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check
 print("supply stop tests passed")

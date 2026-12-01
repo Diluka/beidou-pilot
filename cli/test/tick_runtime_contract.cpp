@@ -1511,7 +1511,7 @@ end)lua"));
           "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item()",
 
           "p.use_item(2147483648)", "p.return_scroll(nil)", "p.return_scroll(2147483648)", "p.jump(1)", "p.revive(1)",
-          "p.stop(1)"}) {
+          "p.stop(1)", "p.stop(nil)", "p.stop('all')", "p.stop('owned', 1)"}) {
         const auto id = "invalid-" + std::to_string(other.Statuses().Elements().size());
         Start(other, id, Source("function main(c) local p=c.game.player; " + std::string(bad) + " end"));
         Step(unsupported, other);
@@ -1839,6 +1839,116 @@ end)lua"));
     Check(!runtime.Start("a", Source("function main() end"), 0, error) && error == "script_session_exists",
           "retained ids cannot silently replace a prior session");
     Check(runtime.Statuses().Elements().size() == 4 && !runtime.Running(), "statuses retain all independent sessions");
+}
+
+void OwnedStopSessions() {
+    SlotBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "survival", Source(R"lua(function main(c)
+      ticks=(ticks or 0)+1
+      assert(c.game.player.use_item(2000000))
+    end)lua"));
+    Start(runtime, "dynamic", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then
+        p.move('right'); p.move('up'); assert(p.skill(1001004)); assert(p.jump()); assert(p.pickup())
+      elseif c.tick.index==2 then
+        p.move('left'); p.move('down'); assert(p.skill(2001004)); assert(p.jump()); assert(p.pickup())
+        local before=p.status()
+        assert(before.slots.attack.input_skill_id==2001004)
+        assert(before.slots.jump.input_action=='jump' and before.slots.pickup.input_action=='pickup')
+        assert(before.slots.item.input_item_id==2000000 and before.slots.item.session_id=='survival')
+        assert(p.stop('owned')); assert(p.stop('owned'))
+        local after=p.status()
+        assert(after.slots.attack.input_action==nil and after.slots.jump.input_action==nil)
+        assert(after.slots.pickup.input_action==nil)
+        assert(after.slots.item.input_item_id==2000000 and after.slots.item.session_id=='survival')
+        return 'done'
+      end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>({"right", "up"})
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].skillId == 1001004
+              && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Jump
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
+              && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Pickup,
+          "independent sessions must commit dynamic directions/action slots beside survival item input");
+    Step(native, runtime);
+    Drain(native, runtime, "dynamic", "completed", "script_returned");
+    Check(native.directions.empty()
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
+              && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Stop
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
+              && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Stop
+              && native.changes.size() == 2,
+          "owned stop must clear both owned axes and action drafts without committing replacements or touching survival");
+    StatusIs(runtime, "survival", "running");
+    auto survivalTicks = Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number();
+
+    Start(runtime, "combat-error", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then p.move('left'); assert(p.skill(3001004))
+      else p.move('right'); assert(p.skill(4001004)); error('combat failed') end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>{"left"}
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].skillId == 3001004,
+          "dynamic combat must own its committed movement and skill");
+    Step(native, runtime);
+    Drain(native, runtime, "combat-error", "cancelled", "script_error");
+    Check(native.directions.empty()
+              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "combat script error must release only combat input and preserve survival item input");
+    StatusIs(runtime, "survival", "running");
+    Check(Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number() > survivalTicks,
+          "survival session must continue advancing while combat terminates");
+    survivalTicks = Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number();
+
+    Start(runtime, "path-error", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then p.move('up')
+      else p.move('down'); error('path failed') end
+    end)lua"));
+    Step(native, runtime);
+    Check(native.directions == std::vector<std::string>{"up"}, "path session must commit its own direction");
+    Step(native, runtime);
+    Drain(native, runtime, "path-error", "cancelled", "script_error");
+    Check(native.directions.empty()
+              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "path script error must release only its direction and leave survival committed");
+    StatusIs(runtime, "survival", "running");
+    Check(Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number() > survivalTicks,
+          "survival session must continue advancing while pathfinding terminates");
+
+    Start(runtime, "global-stop",
+          Source("function main(c) assert(c.game.player.stop()); return 'done' end"));
+    Step(native, runtime);
+    Drain(native, runtime, "global-stop", "completed", "script_returned");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].kind == ActionKind::Stop,
+          "legacy no-argument stop must still clear another session's held action");
+    StatusIs(runtime, "survival", "running");
+    Step(native, runtime);
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+          "survival session must be able to submit again after a global stop");
+
+    runtime.Cancel("survival", "explicit_cancel");
+    Drain(native, runtime, "survival", "cancelled", "explicit_cancel");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].kind == ActionKind::Stop,
+          "explicit cancellation must release the surviving session's held item input");
+
+    Start(runtime, "transaction-draft", Source(R"lua(function main(c)
+      local p=c.game.player
+      assert(p.auto_ap())
+      assert(p.status().slots.transaction.input_action=='auto_ap')
+      assert(p.stop('owned')); assert(p.stop('owned'))
+      assert(p.status().slots.transaction.input_action==nil)
+      return 'done'
+    end)lua"));
+    Step(native, runtime);
+    Drain(native, runtime, "transaction-draft", "completed", "script_returned");
+    Check(native.intents[static_cast<std::size_t>(ActionSlot::Transaction)].kind == ActionKind::Stop,
+          "owned stop must also discard an uncommitted transaction-slot draft");
 }
 
 void ObserverSessions() {
@@ -2882,6 +2992,8 @@ int main(int argc, char** argv) {
         IdleFacts();
     else if (scenario == "sessions")
         Sessions();
+    else if (scenario == "owned-stop-sessions")
+        OwnedStopSessions();
     else if (scenario == "observer-sessions")
         ObserverSessions();
     else if (scenario == "observer-heat-hints")

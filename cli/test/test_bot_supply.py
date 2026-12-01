@@ -2527,7 +2527,7 @@ class BotSupplyContract(unittest.TestCase):
         confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
         self.assertIn("session_id=started_session", source[hunt:confirm])
         self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])
-        cancel = source.index("_cancel_local_session(workbench_name, started_session)", confirm)
+        cancel = source.index("_cancel_local_session(workbench_name, started_session, started_survival)", confirm)
         self.assertLess(start, hunt)
         self.assertLess(hunt, confirm)
         self.assertLess(confirm, cancel)

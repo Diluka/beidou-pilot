@@ -83,14 +83,12 @@ class TickCliContract(unittest.TestCase):
                 self.subTest(reason=reason, released=released),
                 patch(
                     "beidou_pilot.cli.launch_script",
-                    return_value={
-                        "status": "completed",
-                        "script": {
-                            "return_reason": reason,
-                            "control_released": released,
-                        },
-                    },
+                    side_effect=[
+                        {"status": "running", "script_id": "protection"},
+                        {"status": "completed", "script": {"return_reason": reason, "control_released": released}},
+                    ],
                 ),
+                patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
             ):
                 (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
                 if reason == "supply_handoff" and released:
@@ -100,6 +98,26 @@ class TickCliContract(unittest.TestCase):
                     with self.assertRaises(ClientError) as raised:
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
+
+    def test_default_bot_restarts_dynamic_only_after_dynamic_script_error(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import start_default_bot
+
+        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        survival_id = "a" * 32
+        protection = {**tick_state(survival_id), "module_root": r"Z:\opt\beidou-pilot\bot",
+                      "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
+        fault = {**tick_state("b" * 32, stopped=True), "reason": "script_error", "error": "navigation fault",
+                 "module_root": protection["module_root"], "modules": [{"name": "lib.idle", "file": "lib/idle.lua"}]}
+        self.files.state.update(script=fault, scripts=[protection, fault])
+        self.files.publish()
+        with patch("beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "c" * 32}) as start:
+            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
+        start.assert_called_once()
+        self.assertEqual("main.lua", start.call_args.args[1].name)
+        self.assertEqual({"survival_session_id": survival_id}, start.call_args.kwargs["extra_context"])
+        self.assertEqual(survival_id, result["survival_session_id"])
+        self.assertEqual("c" * 32, result["script_id"])
 
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):

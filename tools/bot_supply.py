@@ -366,9 +366,11 @@ def _local_session_released(workbench_name: str, session_id: str) -> bool:
     )
 
 
-def _cancel_local_session(workbench_name: str, session_id: str) -> bool:
+def _cancel_local_session(workbench_name: str, session_id: str, survival_id: str | None = None) -> bool:
     try:
         cli_json(workbench_name, "script", "cancel", "--session", session_id)
+        if survival_id is not None:
+            cli_json(workbench_name, "script", "cancel", "--session", survival_id)
         return _local_session_released(workbench_name, session_id)
     except (SystemExit, OSError, ValueError):
         return False
@@ -2265,13 +2267,17 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             and script.get("status") == "completed"
             and script.get("control_released") is True
         ):
-            break
+            scripts = status.get("scripts")
+            if not isinstance(scripts, list) or any(not isinstance(s, dict) for s in scripts):
+                raise SystemExit("脚本状态不完整；未移动、未购买")
+            active = [s for s in scripts if s.get("status") == "running"]
+            if not active:
+                break
+            if len(active) != 1 or active[0].get("id") != arrived.get("survival_session_id"):
+                raise SystemExit("仍有其他活动脚本；未移动、未购买")
         if time.monotonic() >= deadline:
-            raise SystemExit("低补给会话尚未正常结束并确认放键；未移动、未购买")
+            raise SystemExit("低补给与生存会话尚未全部结束并确认放键；未移动、未购买")
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
-    scripts = status.get("scripts")
-    if not isinstance(scripts, list) or any(not isinstance(s, dict) or s.get("status") == "running" for s in scripts):
-        raise SystemExit("仍有活动脚本或脚本状态不完整；未移动、未购买")
     character = read_character(workbench_name)
     town = character.get("map_id")
     if type(town) is not int or town not in towns:
@@ -2349,6 +2355,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     except FileExistsError as error:
         raise SystemExit("此会话已被处理，禁止重放") from error
     started_session: str | None = None
+    started_survival: str | None = None
     try:
         if outbound:
             (bot_dir / "route.supply.json").write_text(
@@ -2436,7 +2443,11 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
         if any(not isinstance(leg, dict) for leg in legs):
             raise SystemExit("回图路线无效，保持停手")
         if CLIENT_ROOT is not None:
-            started_session = _started_session(cli_json(workbench_name, "script", "start"))
+            started = cli_json(workbench_name, "script", "start")
+            started_session = _started_session(started)
+            survival_id = started.get("survival_session_id")
+            if isinstance(survival_id, str):
+                started_survival = survival_id
             if started_session is None:
                 raise CycleError("补货后启动机器人结果未知；已停止且不会重放", retain_lease=True)
         else:
@@ -2536,7 +2547,7 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             report["restock"] = error.report
         report["status"], report["error"] = "failed", str(error)
         if CLIENT_ROOT is not None and started_session is not None:
-            cancelled = _cancel_local_session(workbench_name, started_session)
+            cancelled = _cancel_local_session(workbench_name, started_session, started_survival)
             report["resume_cancelled"] = cancelled
             receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             raise CycleError(str(error), retain_lease=_retain_resume_lease(error, cancelled)) from error

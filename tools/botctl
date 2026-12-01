@@ -45,6 +45,14 @@ def get_scripts(data):
     return scripts
 
 
+def is_survival_script(script):
+    return (
+        isinstance(script.get("module_root"), str)
+        and script["module_root"].replace("\\", "/").removeprefix("Z:") == "/opt/beidou-pilot/bot"
+        and any(isinstance(module, dict) and module.get("name") == "lib.survival" for module in script.get("modules", []))
+    )
+
+
 def bot_readiness(data, state_path, now_ms):
     queue = state_path.parent / "queue"
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
@@ -69,6 +77,7 @@ def bot_readiness(data, state_path, now_ms):
         and candidate.get("error") is None
         and isinstance(candidate.get("module_root"), str)
         and candidate["module_root"].replace("\\", "/").rstrip("/") in bot_roots
+        and not is_survival_script(candidate)
     ]
     native_bot_running = len(running_bots) == 1
     try:
@@ -294,20 +303,28 @@ def main(argv=None):
     command = command if isinstance(command, dict) else {}
     active = [script for script in scripts if script.get("status") == "running"]
     command_session = command.get("script_id") if command.get("status") == "running" else None
-    if command_session:
-        session = command_session
-    elif len(active) == 1:
-        session = active[0].get("id")
+    protection = [script for script in active if is_survival_script(script)]
+    if protection:
+        other = [script for script in active if not is_survival_script(script)]
+        if len(protection) != 1 or len(other) > 1 or any(
+            script.get("module_root") != protection[0].get("module_root")
+            or not any(isinstance(module, dict) and module.get("name") == "lib.idle" for module in script.get("modules", []))
+            for script in other
+        ):
+            print("活动会话不只包含默认机器人的动态/生存会话；未执行取消", file=sys.stderr)
+            return 1
+        sessions = [script.get("id") for script in (*other, *protection)]
     else:
-        session = None
-    if not session:
-        print("无法唯一确定运行中的 script.id；未执行取消", file=sys.stderr)
+        sessions = [command_session or (active[0].get("id") if len(active) == 1 else None)]
+    if not all(isinstance(session, str) and session for session in sessions):
+        print("无法确定运行中的 script.id；未执行取消", file=sys.stderr)
         return 1
-    cancelled = call("cancel", "--session", str(session))
-    sys.stdout.write(cancelled.stdout)
-    sys.stderr.write(cancelled.stderr)
-    if cancelled.returncode:
-        return cancelled.returncode
+    for session in sessions:
+        cancelled = call("cancel", "--session", session)
+        sys.stdout.write(cancelled.stdout)
+        sys.stderr.write(cancelled.stderr)
+        if cancelled.returncode:
+            return cancelled.returncode
     verify = call("status")
     sys.stdout.write(verify.stdout)
     sys.stderr.write(verify.stderr)
@@ -316,17 +333,15 @@ def main(argv=None):
     try:
         final = read_response(verify.stdout)
         all_scripts = get_scripts(final)
-        matching = [script for script in all_scripts if script.get("id") == session]
-        if len(matching) != 1:
-            raise ValueError("取消后未找到唯一的脚本终态")
-        script = matching[0]
+        for session in sessions:
+            matching = [script for script in all_scripts if script.get("id") == session]
+            if len(matching) != 1:
+                raise ValueError("取消后未找到唯一的脚本终态")
+            if matching[0].get("status") == "running" or matching[0].get("control_released") is not True:
+                raise ValueError("脚本终态或 control_released 未确认")
         final_command = final.get("command")
-        if script.get("status") == "running" or (
-            isinstance(final_command, dict) and final_command.get("status") == "running"
-        ):
-            raise ValueError("脚本仍在运行")
-        if script.get("control_released") is not True:
-            raise ValueError("control_released 未确认为 true")
+        if isinstance(final_command, dict) and final_command.get("status") == "running":
+            raise ValueError("脚本命令仍在运行")
         if final.get("held_keys"):
             raise ValueError("仍有按键处于按下状态")
     except ValueError as error:
