@@ -1444,9 +1444,11 @@ struct NativeShopLifecycleAdmission {
     std::uint32_t shop = 0;
 };
 
-bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
-    if (tickRuntime.Controlling() || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True)
-        return false;
+bool NativeShopLifecycleInputIdle(const MapleControl::State& state, const std::string& token, std::uint32_t character,
+                                  std::uint64_t scene) {
+    const bool allowed =
+        token.empty() ? !tickRuntime.Controlling() : tickRuntime.WorkflowInputIdle(token, character, scene);
+    if (!allowed || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True) return false;
     for (unsigned int key = 0; key < 256; ++key)
         if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
     return true;
@@ -1576,7 +1578,7 @@ bool ValidateNativeShopLifecycle(const BeiDouBridge::NativeShopLifecycle::Reques
     const auto state = CaptureState(native);
     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
         || state.character.id != request.character || request.scene != sceneGeneration
-        || !NativeShopLifecycleInputIdle(state)) {
+        || !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene)) {
         reason = "shop_lifecycle_state_changed";
         return false;
     }
@@ -1686,7 +1688,8 @@ bool ValidateNativeNpcTalk(const BeiDouBridge::NpcTalk::Request& request, Native
     const auto state = CaptureState(native);
     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
         || state.character.id != request.character || request.scene != sceneGeneration || !state.positionKnown
-        || native.user == 0 || !NativeShopLifecycleInputIdle(state)) {
+        || native.user == 0
+        || !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene)) {
         reason = "npc_talk_state_changed";
         return false;
     }
@@ -3300,7 +3303,11 @@ void Tick() {
                         reason = "shop_action_expired";
                         return false;
                     }
-                    if (tickRuntime.Controlling() || !tickAdapter.Released() || request.scene != sceneGeneration) {
+                    const bool inputBusy =
+                        request.workflowToken.empty()
+                            ? tickRuntime.Controlling()
+                            : !tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene);
+                    if (inputBusy || !tickAdapter.Released() || request.scene != sceneGeneration) {
                         reason = "shop_action_busy_or_scene_changed";
                         return false;
                     }
@@ -3316,9 +3323,13 @@ void Tick() {
                     }
                     NativeContext native;
                     const auto state = CaptureState(native);
+                    const bool inputChanged = request.workflowToken.empty()
+                                                  ? tickRuntime.Controlling() || !tickAdapter.Released()
+                                                  : !NativeShopLifecycleInputIdle(state, request.workflowToken,
+                                                                                  request.character, request.scene);
                     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
                         || state.character.id != request.character || request.scene != sceneGeneration
-                        || tickRuntime.Controlling() || !tickAdapter.Released()) {
+                        || inputChanged) {
                         reason = "shop_action_state_changed";
                         return false;
                     }

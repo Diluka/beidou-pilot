@@ -695,7 +695,7 @@ local function useful_empty_slot_item(item)
     return better
 end
 
-local function select_candidate(snapshot, character)
+local function select_candidate(snapshot, character, expected_ref)
     local protected, selected = {}, nil
     for _, item in ipairs(snapshot.items) do
         if item.fingerprint then
@@ -715,7 +715,7 @@ local function select_candidate(snapshot, character)
                     or weapon_category(overall_equipped.item_id) ~= 105
                 local upgrade = linked_safe and (current and current_state == "now" and strictly_dominates(item, current)
                     or not current and useful_empty_slot_item(item))
-                if upgrade then
+                if upgrade and (not expected_ref or item.object_ref == expected_ref) then
                     if not selected or strictly_dominates(item, selected.item)
                         or (not strictly_dominates(selected.item, item) and item.fingerprint < selected.item.fingerprint) then
                         selected = {item = item, current = current}
@@ -821,7 +821,7 @@ local function recover_persistent_fence(ctx, snapshot)
     return disposition("unknown", "equip_result_unknown")
 end
 
-function M.step(ctx, world, observe_only)
+function M.step(ctx, world, observe_only, expected_ref)
     ctx.state.equipment_runtime = ctx.state.equipment_runtime or {}
     local runtime = ctx.state.equipment_runtime
     local now = world.now or 0
@@ -863,7 +863,7 @@ function M.step(ctx, world, observe_only)
     end
 
     local character = world.character
-    local selected, protected = select_candidate(snapshot, character)
+    local selected, protected = select_candidate(snapshot, character, expected_ref)
     local _, persistence_error = sync_persistent(ctx, snapshot, protected, character)
     if persistence_error then return disposition("fault", persistence_error) end
     if not selected then

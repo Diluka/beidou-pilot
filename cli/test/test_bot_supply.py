@@ -1,5 +1,6 @@
 """bot_supply 补给/卖垃圾/装备建议的离线合同。"""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,42 @@ import unittest
 from unittest.mock import patch
 
 from tools import bot_supply
+
+
+WORKFLOW_TOKEN = "a" * 32
+WORKFLOW_CONTROLLER = "c" * 32
+WORKFLOW_SURVIVAL = "d" * 32
+
+
+def workflow_status(*, token=WORKFLOW_TOKEN, controller=WORKFLOW_CONTROLLER, character_id=7):
+    return {
+        "instance_id": "instance-1",
+        "run_id": "run-1",
+        "scene_generation": 17,
+        "held_keys": [],
+        "script": {"id": controller, "status": "running", "control_released": True},
+        "scripts": [
+            {"id": controller, "status": "running", "control_released": True},
+            {"id": WORKFLOW_SURVIVAL, "status": "running", "control_released": True},
+        ],
+        "observers": [
+            {
+                "id": "resident-primary-goal",
+                "status": "running",
+                "return_value": {
+                    "kind": "supply",
+                    "request_id": token,
+                    "workflow_token": token,
+                    "status": "ready",
+                    "executor_session_id": controller,
+                    "controller_session_id": controller,
+                    "scene_generation": 17,
+                    "character_id": character_id,
+                    "workflow_members": {"controller": controller, "survival": WORKFLOW_SURVIVAL},
+                },
+            }
+        ],
+    }
 
 
 STATS = {
@@ -1803,8 +1840,10 @@ class BotSupplyContract(unittest.TestCase):
                 patch.object(bot_supply, "REPO_ROOT", root),
                 patch.object(bot_supply, "cli_json", side_effect=responses) as cli,
                 patch.object(bot_supply, "read_shop", return_value={"open": True, "npc_id": 1011100}),
+                patch.object(bot_supply, "_shop_interaction", return_value=nullcontext()) as interaction,
             ):
                 bot_supply.open_shop("dev/test", 1011100, 100000102)
+            interaction.assert_called_once_with("dev/test")
             self.assertEqual("map_id=100000102\nnpc_id=1011100\n", (bot_dir / "shop_target.conf").read_text())
         self.assertEqual(
             [
@@ -2547,6 +2586,264 @@ class BotSupplyContract(unittest.TestCase):
                     )
         bought.assert_called_once()
 
+    def test_scoped_cycle_uses_exact_handoff_and_resumes_existing_controller(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-91"
+        settings = {
+            "cleanup": None,
+            "towns": [1, 100000101],
+            "safe_map": 1,
+            "max_cost": 5000,
+            "max_count": 100,
+            "equipment_enabled": True,
+            "equipment_max_cost": 2000,
+            "equipment_mesos_reserve": 3000,
+            "equipment_shops": [{"map_id": 1, "npc_id": 1011000, "items": [1302007]}],
+        }
+        events = [
+            {
+                "type": "supply/low",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-1",
+                    "handoff_id": handoff_id,
+                    "reason": "low",
+                    "items": [{"item_id": 2000000, "threshold": 5}],
+                },
+            },
+            {
+                "type": "supply/retreat",
+                "data": {
+                    "session_id": WORKFLOW_CONTROLLER,
+                    "request_id": "low-1",
+                    "result": "arrived",
+                    "map_id": 1,
+                    "goal": 1,
+                    "handoff_mode": "scoped",
+                    "handoff_id": handoff_id,
+                    "character_id": 7,
+                    "scene_generation": 17,
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+
+            def restock(*_args, **_kwargs):
+                self.assertIsNotNone(bot_supply._SCOPED_SUPPLY_WINDOW.get())
+                return {"after": {"safe_to_resume": True}}
+
+            def route(_workbench, start, goal):
+                return {"from": start, "goal": goal, "legs": [{"map": start, "portal": f"to-{goal}"}]}
+
+            fingerprint = "c" * 32
+            reference = f"eq1|instance-1|run-1|7|17|1|3|{fingerprint}|ab"
+            instance = {"slot": 3, "object_ref": reference, "fingerprint": fingerprint}
+            fence = {
+                "status": "confirmed",
+                "purchased_instance": instance,
+                "scene_generation": 17,
+                "destination_slot": -11,
+                "item_id": 1302007,
+            }
+            receipt = bot_dir / "equipment-purchases/done" / f"{handoff_id}.json"
+            marker_path = bot_dir / "workflow-input.conf"
+
+            def purchase(*_args, **_kwargs):
+                self.assertIsNotNone(bot_supply._SCOPED_SUPPLY_WINDOW.get())
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(json.dumps(fence), encoding="utf-8")
+                return {"purchase": fence}
+
+            def inventory(_workbench):
+                closed.assert_called_once()
+                self.assertIn(f"2 supply {WORKFLOW_TOKEN}", marker_path.read_text())
+                self.assertIn(reference, marker_path.read_text())
+                return {
+                    "items": [],
+                    "equipped": [
+                        {
+                            "slot": -11,
+                            "item_id": 1302007,
+                            "equipment": {
+                                "instance_fingerprint": fingerprint,
+                                "object_ref": reference.replace("|1|3|", "|-1|-11|"),
+                            },
+                        }
+                    ],
+                }
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(bot_supply, "supply_config", return_value=settings),
+                patch.object(bot_supply, "cli_json", return_value=workflow_status()) as cli,
+                patch.object(bot_supply, "read_character", side_effect=[{"map_id": 1}, {"map_id": 1}, {"map_id": 1}]),
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}),
+                patch.object(bot_supply, "planned_route", side_effect=route),
+                patch.object(bot_supply, "restock", side_effect=restock),
+                patch.object(bot_supply, "route_payload", return_value=route("container", 1, 2)),
+                patch.object(
+                    bot_supply,
+                    "send_local_bot_command",
+                    return_value=bot_supply.LocalBotCommand("resume", 1, bot_dir / "queue/slot1.cmd"),
+                ) as sent,
+                patch.object(bot_supply, "_local_bot_resumed", return_value=True) as resumed,
+                patch.object(bot_supply, "travel") as travel,
+                patch.object(bot_supply, "open_shop") as opened,
+                patch.object(bot_supply, "close_shop") as closed,
+                patch.object(bot_supply, "purchase_equipment_at_open_shop", side_effect=purchase) as purchased,
+                patch.object(bot_supply, "read_inventory", side_effect=inventory),
+            ):
+                report = bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, True, 0)
+            self.assertEqual("resume_requested", report["status"])
+            self.assertEqual(handoff_id, report["handoff_id"])
+            self.assertEqual(WORKFLOW_CONTROLLER, report["resume_session_id"])
+            self.assertTrue(report["equipment_equip"]["confirmed"])
+            self.assertEqual("resident_equipped", json.loads(receipt.read_text())["status"])
+            sent.assert_called_once_with(
+                "container", "hunt", ttl_seconds=2, session_id=WORKFLOW_CONTROLLER, character_id="7"
+            )
+            resumed.assert_called_once_with("container", WORKFLOW_CONTROLLER)
+            travel.assert_not_called()
+            opened.assert_called_once_with("container", 1011000, 1)
+            purchased.assert_called_once_with("container", handoff_id, 1011000, [1302007], 2000, 3000, True)
+            self.assertFalse(any(call.args[1:3] == ("script", "start") for call in cli.call_args_list))
+            self.assertTrue((bot_dir / f"supply-cycle-{handoff_id}.json").is_file())
+            self.assertFalse((bot_dir / f"supply-cycle-{WORKFLOW_CONTROLLER}.json").exists())
+            marker = (bot_dir / "workflow-input.conf").read_text()
+            self.assertIn(f"1 supply {WORKFLOW_TOKEN} instance-1 {WORKFLOW_CONTROLLER} 7 17 0", marker)
+
+    def test_scoped_cycle_ignores_arrival_for_a_different_handoff(self) -> None:
+        handoff_id = WORKFLOW_CONTROLLER + "-92"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            (bot_dir / "events.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "supply/low",
+                        "data": {
+                            "session_id": WORKFLOW_CONTROLLER,
+                            "request_id": "low-2",
+                            "handoff_id": handoff_id,
+                            "reason": "low",
+                            "items": [{"item_id": 2000000, "threshold": 5}],
+                        },
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "supply/retreat",
+                        "data": {
+                            "session_id": WORKFLOW_CONTROLLER,
+                            "request_id": "low-2",
+                            "result": "arrived",
+                            "map_id": 1,
+                            "goal": 1,
+                            "handoff_mode": "scoped",
+                            "handoff_id": WORKFLOW_CONTROLLER + "-other",
+                            "character_id": 7,
+                            "scene_generation": 17,
+                        },
+                    }
+                )
+                + "\n"
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        bot_supply.SCOPED_SUPPLY_ENV: "1",
+                        bot_supply.SCOPED_SUPPLY_HANDOFF_ENV: handoff_id,
+                        bot_supply.WORKFLOW_CHARACTER_ENV: "7",
+                        "BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN,
+                    },
+                    clear=True,
+                ),
+                patch.object(bot_supply, "CLIENT_ROOT", root),
+                patch.object(
+                    bot_supply,
+                    "supply_config",
+                    return_value={
+                        "cleanup": None,
+                        "towns": [1],
+                        "safe_map": 1,
+                        "max_cost": 1,
+                        "max_count": 1,
+                        "equipment_enabled": False,
+                        "equipment_max_cost": 0,
+                        "equipment_mesos_reserve": 0,
+                        "equipment_shops": [],
+                    },
+                ),
+                patch.object(bot_supply, "cli_json") as cli,
+            ):
+                with self.assertRaisesRegex(SystemExit, "补给交接或撤退到达"):
+                    bot_supply.supply_cycle("container", WORKFLOW_CONTROLLER, False, 0)
+            cli.assert_not_called()
+
+    def test_scoped_shop_interaction_projects_current_scene_before_request(self) -> None:
+        from beidou_pilot.workflow_window import INTERACTION_ENV, WorkflowWindow
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            window = WorkflowWindow.from_status(root, "supply", WORKFLOW_TOKEN, workflow_status())
+            assert window is not None
+            calls = []
+
+            def request(_workbench, *arguments):
+                calls.append(arguments)
+                if arguments[:2] in (("shop", "buy"), ("shop", "sell")):
+                    self.assertEqual(WORKFLOW_TOKEN, os.environ.get(INTERACTION_ENV))
+                    return {"completed": True}
+                return workflow_status()
+
+            def close(_workbench, *arguments):
+                self.assertEqual(("shop", "close"), arguments)
+                self.assertEqual(WORKFLOW_TOKEN, os.environ.get(INTERACTION_ENV))
+                return subprocess.CompletedProcess([], 0, '{"data":{"closed":true}}', "")
+
+            with (
+                patch.dict(os.environ, {"BEIDOU_CONTROL_LEASE_TOKEN": WORKFLOW_TOKEN}, clear=True),
+                patch.object(bot_supply, "cli_json", side_effect=request),
+                patch.object(bot_supply, "workbench", side_effect=close),
+                bot_supply._use_scoped_supply_window(window),
+            ):
+                self.assertEqual({"completed": True}, bot_supply.buy("container", 2000000, 1))
+                self.assertEqual({"completed": True}, bot_supply.sell("container", 4000999, 1))
+                bot_supply.close_shop("container")
+            self.assertEqual(
+                [
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("shop", "buy", "2000000", "--count", "1"),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("shop", "sell", "4000999", "--count", "1"),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                    ("script", "status", "--session", WORKFLOW_CONTROLLER),
+                ],
+                calls,
+            )
+            self.assertTrue(window.path.exists())
+            self.assertNotIn(INTERACTION_ENV, os.environ)
+
     def test_timed_out_pending_hunt_stays_expired_and_retains_unknown_lease(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2668,8 +2965,12 @@ class BotSupplyContract(unittest.TestCase):
         source = Path(bot_supply.__file__).read_text(encoding="utf-8")
         start = source.index('cli_json(workbench_name, "script", "start")')
         hunt = source.index("resume_command = send_local_bot_command(", start)
-        confirm = source.index("_local_bot_resumed(workbench_name, started_session)", hunt)
-        self.assertIn("session_id=started_session", source[hunt:confirm])
+        confirm = source.index("_local_bot_resumed(workbench_name, resume_session)", hunt)
+        self.assertIn("CLIENT_ROOT is not None and workflow_window is None", source[:start])
+        self.assertIn(
+            "resume_session = session_id if workflow_window is not None else started_session", source[start:hunt]
+        )
+        self.assertIn("session_id=resume_session", source[hunt:confirm])
         self.assertIn("character_id=os.environ.get(WORKFLOW_CHARACTER_ENV)", source[hunt:confirm])
         cancel = source.index("_cancel_local_session(workbench_name, started_session, started_survival)", confirm)
         self.assertLess(start, hunt)

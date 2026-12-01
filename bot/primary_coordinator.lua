@@ -1,5 +1,6 @@
 -- @tick.gear 1
 local goal = require("lib.primary_goal")
+local workflow_roles = {"idle", "navigate", "follow", "hunt", "equipment", "ap", "sp"}
 
 local function main(context)
     local memory = context.state
@@ -173,6 +174,42 @@ local function main(context)
     end
     local ok, reason = context.shared.publish("bot.primary_goal", projection, 3000, "role")
     if ok then
+        local workflow = projection.kind == "quest" or projection.kind == "supply"
+        local request = workflow and context.shared.read("bot.workflow_yield")
+        local claim = request and request.session_id == projection.controller_session_id and request.value
+        local token = type(claim) == "table" and claim.token
+        local authorized = type(token) == "string" and #token == 32 and token:match("^[0-9a-f]+$")
+            and (projection.kind == "quest" or projection.kind == "supply") and claim.kind == projection.kind
+            and claim.request_id ~= nil and claim.request_id == projection.request_id
+            and projection.status == "ready" and not projection.growth_window
+            and projection.executor_session_id == projection.controller_session_id
+            and claim.character_id == projection.character_id and claim.scene_generation == scene_generation
+            and type(claim.survival) == "string" and context.tick.control_release_pending == false
+            and not memory.portal and not memory.retiring and released(projection.controller_session_id)
+        local permit
+        if authorized then
+            local survival = context.tick.session_status(claim.survival)
+            if survival and survival.status == "running" and survival.control_released == true then
+                permit = {token = token, controller = projection.controller_session_id, survival = claim.survival}
+                for _, role in ipairs(workflow_roles) do
+                    local id = claim[role]
+                    if id then
+                        if type(id) ~= "string" or not released(id) then permit = nil; break end
+                        permit[role] = id
+                    end
+                end
+            end
+        end
+        local allow_input = permit and claim.allow_input == true
+        if allow_input or memory.workflow_input then
+            local accepted = context.shared.publish("bot.workflow_input", allow_input and permit or false, 500, "scene")
+            if accepted then memory.workflow_input = allow_input == true end
+            if accepted and allow_input then projection.workflow_token = token end
+        end
+        if permit then
+            permit.token = nil
+            projection.workflow_members = permit
+        end
         -- The worker fact stays flat. Managed observer recovery stores the
         -- private structured receipt in its accepted return value instead.
         projection.portal_authority, projection.portal = memory.portal_authority, memory.portal

@@ -189,7 +189,7 @@ nodes:
   - id: script-execution.quest-handoff
     kind: scenario
     name: 明确任务的外部控制权交接
-    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划可执行步骤，仅在需要副作用时持有实例级控制租约。编排器精确取消活动 Lua 并确认所有终态、control_released 与无持键，再按阶段有界运行 travel、NPC 接近、通用 GUI 接取或交付、怪物狩猎、物品拾取及资料可唯一证明的物品使用；关闭窗口并确认真实位移才继续，未知结果持久化且不重放。
+    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划步骤，仅在需要副作用时持有实例级控制租约。与驻留主控交接时撤回旧行为授权，核对场景、旧门户结果与放键，保留无冲突生存；运行既有 travel、NPC 接近、对话、狩猎、拾取和物品使用步骤。交互需要单独的短期授权；授权过期不解除结果未知时的暂停，也不重放。
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
       - kind: symbol
@@ -203,7 +203,11 @@ nodes:
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._ensure_lua_released
-        description: 取消活动脚本并确认终态、所属输入释放和无持键后才允许外部动作。
+        description: 任务窗口只等待精确驻留会话和原生放键；没有驻留主控时保持既有独占路径。
+      - kind: symbol
+        file: cli/beidou_pilot/workflow_window.py
+        value: WorkflowWindow
+        description: 将宿主租约投影为同角色和控制器的暂停状态；仅为当前交互授予有期限的原生放行。
       - kind: file
         value: bot/quest_hunt.lua
         description: 在控制权交接后以 melee、ranged 或已学职业技能攻击当前步骤的精确怪物目标，并按配置观察物品数量。

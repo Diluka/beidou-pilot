@@ -30,6 +30,7 @@ local memory_module = require("lib.memory")
 local metrics_module = require("lib.metrics")
 local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
+local workflow_window = require("lib.workflow_window")
 
 local function main(context)
     local memory = context.state
@@ -53,6 +54,7 @@ local function main(context)
     local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
         and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0)
     local can_delegate_idle = idle_session and can_delegate
+    local scoped_supply = can_delegate_idle and context.survival_session_id and context.shared
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
@@ -119,6 +121,7 @@ local function main(context)
     end
     local metric_call, metrics_sampled
     local heat_projected, heat_target_id
+    local workflow_hold
     local function publish(current_world)
         mark("publish")
         local retreat = memory.supply_retreat
@@ -158,7 +161,7 @@ local function main(context)
             local request = memory.primary_idle_request
             local quick = memory.quick_move
             local trip = quick or binding_authorized and memory.binding_nav
-            local kind = request and "idle" or quick and "navigate"
+            local kind = workflow_hold and workflow_hold.kind or request and "idle" or quick and "navigate"
                 or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
                 or (trip or bot.mode == "travel") and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
@@ -172,8 +175,8 @@ local function main(context)
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
                 delegate_session_id = idle_delegate or nav_delegate or field_delegate,
-                target = trip and trip.target or bot.target,
-                request_id = request and request.id or trip and trip.id
+                target = not workflow_hold and (trip and trip.target or bot.target) or nil,
+                request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
                     or kind == "follow" and memory.follow_request_id or nil,
                 growth_window = growth and growth.window or nil,
                 move_kind = nav_delegate and trip.kind or nil,
@@ -288,7 +291,9 @@ local function main(context)
         local previous = bot.mode
         state_module.transition(bot, "retreat", reason)
         io_module.event(context, "mode", {from = previous, mode = "retreat", reason = reason})
-        memory.supply_retreat = {reason = reason, request_id = request_id, source = source, status = "withdrawing"}
+        local handoff = scoped_supply and (context.tick.script_id .. string.format("-%.0f", context.tick.index)) or nil
+        memory.supply_retreat = {reason = reason, request_id = request_id, source = source, status = "withdrawing",
+            handoff_id = handoff}
         memory.force_publish = true
         return memory.supply_retreat
     end
@@ -439,12 +444,16 @@ local function main(context)
         end
         if command._ok and (retreat or bot.supply_requested)
             and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel" or command.kind == "move") then
-            leave_supply_hold = retreat and retreat.failed and not bot.supply_requested
+            local resume_scoped = retreat and retreat.handoff_id and retreat.status == "arrived" and command.kind == "hunt"
+            leave_supply_hold = retreat and (retreat.failed or resume_scoped) and not bot.supply_requested
                 and retreat_observed and check_supply().status == "full"
             if not leave_supply_hold then command._ok, command._reason = false, "supply_protected" end
         end
-        if command._ok and command.kind == "supply" and memory.quick_move then
-            command._ok, command._reason = false, "move_busy"
+        if command._ok and command.kind == "supply" then
+            if memory.quick_move then command._ok, command._reason = false, "move_busy"
+            elseif retreat and retreat.handoff_id and not retreat.failed then
+                command._ok, command._reason = false, "supply_in_flight"
+            end
         end
         if command._ok and command.kind == "move" then
             if not world.ready or world.map_id == nil or world.scene_generation == nil or character.hp == nil then
@@ -585,7 +594,19 @@ local function main(context)
         end
     end
     if #commands > 0 then memory.force_publish = true end
-    if growth_admission.step(context, world, #commands > 0) then
+    local parked = memory.supply_retreat and memory.supply_retreat.handoff_id
+        and memory.supply_retreat.status == "arrived"
+    local marker
+    if context.shared and context.survival_session_id and not memory.quick_move and not memory.travel
+        and (not memory.supply_retreat or parked) and not bot.supply_requested then
+        marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
+            context.tick.script_id, character.id)
+    end
+    local supply_equipment = context.growth_sessions and parked and marker and marker.kind == "supply"
+        and marker.equipment_ref and marker.scene_generation == world.scene_generation
+        and marker.expires_at > os.time() and marker or nil
+    if supply_equipment then workflow_hold = marker end
+    if growth_admission.step(context, world, #commands > 0 or marker ~= nil and not supply_equipment, supply_equipment) then
         context.game.player.stop("owned")
         return publish(world)
     end
@@ -663,6 +684,41 @@ local function main(context)
         return
     end
 
+    if marker then
+        if memory.workflow_token ~= marker.token then
+            cancel_combat()
+            abort_sweep()
+            if memory.mover then move.stop(memory.mover) end
+            memory.mover, memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil, nil
+            memory.workflow_token = marker.token
+        end
+        workflow_hold = marker
+        if memory.binding_nav then
+            local binding = memory.binding_nav
+            binding.delegate_revoked = true
+            if delegate_released(binding.delegate_session_id) then memory.binding_nav = nil end
+        end
+        context.game.player.stop("owned")
+        if not memory.binding_nav and character.hp and character.hp > 0 then
+            local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
+                character_id = character.id, scene_generation = world.scene_generation,
+                survival = context.survival_session_id,
+                allow_input = not marker.equipment_ref and marker.scene_generation == world.scene_generation
+                    and marker.expires_at > os.time()}
+            for name, id in pairs(behavior_sessions) do claim[name] = id end
+            for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
+            context.shared.publish("bot.workflow_yield", claim, 600, "scene")
+        else
+            context.shared.publish("bot.workflow_yield", false, 600, "scene")
+        end
+        return publish(world)
+    end
+    if memory.workflow_token then
+        memory.workflow_token = nil
+        context.shared.publish("bot.workflow_yield", false, 600, "scene")
+    end
+    if parked then return publish(world) end
+
     local function report_retreat_failure(retreat, reason)
         retreat.failed = reason
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
@@ -686,9 +742,10 @@ local function main(context)
         bot.supply_requested, bot.supply_inflight = nil, request_id
         local low = check_supply()
         if low.status == "low" then
+            local retreat = begin_retreat("command", request_id)
             low.session_id, low.request_id, low.map_id = context.tick.script_id, request_id, world.map_id
+            low.handoff_id = retreat.handoff_id
             io_module.event(context, "supply/low", low)
-            begin_retreat("command", request_id)
             io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
                 request_id = request_id, session_id = context.tick.script_id})
         elseif low.status == "full" or low.status == "not_configured" then
@@ -1003,10 +1060,9 @@ local function main(context)
         if low.status == "low" or low.status == "error" then
             metric_call("observe", context, {ready = false})
             metric_call("target", nil)
-            low.session_id = context.tick.script_id
-            low.map_id = world.map_id
-            io_module.event(context, low.status == "low" and "supply/low" or "supply/error", low)
             local retreat = begin_retreat(low.reason)
+            low.session_id, low.map_id, low.handoff_id = context.tick.script_id, world.map_id, retreat.handoff_id
+            io_module.event(context, low.status == "low" and "supply/low" or "supply/error", low)
             if low.status == "error" then report_retreat_failure(retreat, low.reason) end
         end
     end
@@ -1116,12 +1172,14 @@ local function main(context)
                 local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
                     or (safe_map ~= nil and world.map_id ~= safe_map)
                 local retreat_required = reason == "low" and dangerous_map
-                if memory.supply_guard_reason ~= reason or not memory.supply_guard_at
+                local retreat = retreat_required and begin_retreat(reason, nil, "map_binding") or nil
+                if retreat or memory.supply_guard_reason ~= reason or not memory.supply_guard_at
                     or now - memory.supply_guard_at >= 10 then
                     supply_guard.session_id = context.tick.script_id
                     supply_guard.map_id, supply_guard.goal, supply_guard.safe_map = world.map_id, hunt_map, safe_map
                     if reason == "low" then
                         supply_guard.travel_blocked = "supply_low"
+                        supply_guard.handoff_id = retreat and retreat.handoff_id or nil
                         io_module.event(context, "supply/low", supply_guard)
                         io_module.event(context, "travel/wait", {reason = "supply_low", map_id = world.map_id,
                             goal = hunt_map, safe_map = safe_map, retreat = retreat_required})
@@ -1133,7 +1191,6 @@ local function main(context)
                 if retreat_required then
                     metric_call("observe", context, {ready = false})
                     metric_call("target", nil)
-                    begin_retreat(reason, nil, "map_binding")
                 else
                     supply_blocked = supply_guard
                 end
@@ -1183,6 +1240,24 @@ local function main(context)
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             player.stop("owned")
+            if retreat.handoff_id then
+                local previous = retreat.release_requested
+                retreat.release_requested = true
+                local primary = current_primary()
+                local owner = context.tick.session_status(context.tick.script_id)
+                if not previous or not primary or primary.kind ~= "supply" or primary.status ~= "ready"
+                    or primary.executor_session_id ~= context.tick.script_id or not owner or not owner.control_released
+                    or context.tick.control_release_pending ~= false then return publish(world) end
+                retreat.status, retreat.protection_reason = "arrived", nil
+                state_module.transition(bot, "supply_hold", "arrived")
+                io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
+                    reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
+                    survival_session_id = context.survival_session_id, handoff_mode = "scoped", handoff_id = retreat.handoff_id,
+                    character_id = character.id, scene_generation = world.scene_generation, request_id = retreat.request_id})
+                bot.supply_inflight = nil
+                memory.force_publish = true
+                return publish(world)
+            end
             local growth_drained = growth_admission.retire_for_supply(context)
             local retire = {}
             for kind, id in pairs(behavior_sessions) do
