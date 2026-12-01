@@ -128,8 +128,9 @@ local function stop(s, context, preserve_action, preserve_portal_confirmation)
     end
     local preserve_terminal_landing = preserve_portal_confirmation and s.edge_recovery and s.edge_recovery.terminal
     if not preserve_terminal_landing then s.graph, s.mover = nil, nil end
-    s.path, s.platform_wait, s.blocked, s.portal_settling = nil, nil, nil, nil
+    s.path, s.platform_wait, s.blocked, s.portal_settling, s.reciprocal_settling = nil, nil, nil, nil, nil
     if not preserve_portal_confirmation then
+        s.portal_origin,s.reciprocal_entry=nil,nil
         s.portal_wait, s.rope_portal, s.rope_portal_armed, s.suspended_at, s.generation = nil, nil, nil, nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
     end
@@ -214,6 +215,7 @@ function M.step(s, context, world)
         local paused = math.max(0, now - s.suspended_at)
         if s.started then s.started = s.started + paused end
         if s.portal_wait then s.portal_wait = s.portal_wait + paused end
+        if s.reciprocal_entry then s.reciprocal_settling=now end
         if s.edge_recovery and s.edge_recovery.terminal then
             s.edge_recovery.started = s.edge_recovery.started + paused
             -- Observations across a suspension are not a continuous grounded sample.
@@ -224,12 +226,26 @@ function M.step(s, context, world)
     s.started = s.started or now
     local next_index = leg.next_index or s.index + 1
     local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
+    if s.reciprocal_entry and (s.reciprocal_entry.map~=world.map_id
+        or s.reciprocal_entry.generation~=world.scene_generation
+        or expected~=s.reciprocal_entry.source_map) then
+        s.reciprocal_entry,s.reciprocal_settling=nil,nil
+    end
     if world.map_id ~= leg.map then
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
         if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
             p.stop()
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
+            if s.portal_origin and s.portal_origin.target_map == world.map_id
+                and type(s.portal_origin.generation)=="number" and type(world.scene_generation)=="number"
+                and s.portal_origin.generation ~= world.scene_generation then
+                s.reciprocal_entry = {source_map=s.portal_origin.map,source_name=s.portal_origin.name,
+                    target_name=s.portal_origin.target_name,map=world.map_id,generation=world.scene_generation}
+            else
+                s.reciprocal_entry=nil
+            end
+            s.portal_origin,s.reciprocal_settling=nil,nil
             s.index, s.retries, s.started = next_index, 0, now
             s.graph, s.mover, s.path, s.portal_wait, s.generation, s.blocked = nil, nil, nil, nil, nil, nil
             s.platform_wait, s.rope_portal, s.rope_portal_armed = nil, nil, nil
@@ -325,6 +341,7 @@ function M.step(s, context, world)
         s.graph, s.mover, s.path, s.blocked, s.portal_settling = nil, nil, nil, nil, nil
         s.rope_portal, s.rope_portal_armed = nil, nil
         s.alternate, s.alternatives, s.alternate_index = nil, nil, nil
+        s.portal_origin,s.reciprocal_entry,s.reciprocal_settling=nil,nil,nil
         leg = original
     end
     if not s.graph then
@@ -754,7 +771,7 @@ function M.step(s, context, world)
     end
     if not platform or c.on_ground ~= true then
         p.stop()
-        s.portal_settling = nil
+        s.portal_settling,s.reciprocal_settling = nil,nil
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
             s.platform_wait = nil
@@ -769,19 +786,23 @@ function M.step(s, context, world)
     -- the same activation window instead of immediately reversing direction.
     if platform == target and in_portal_range(c.x, c.y, leg)
         and math.abs(dx) <= (s.portal_settling and 16 or 6) then
-        local matched = false
+        local matched
         for _, portal in ipairs(context.scene.terrain.portals or {}) do
             if portal.type ~= 0 and portal.x and portal.y and in_portal_range(c.x, c.y, portal) then
                 if matched or portal.name ~= leg.portal or portal.x ~= leg.x or portal.y ~= leg.y then
+                    s.reciprocal_settling=nil
                     return try_other_exit("portal_activation_ambiguous")
                 end
-                matched = true
+                matched = portal
             end
         end
         p.stop()
         local actor = context.game.character
         local velocity = actor.physics and actor.physics.velocity or actor.velocity
         local vx = velocity and velocity.x
+        if s.reciprocal_settling and (type(vx)~="number" or math.abs(vx)>=1) then
+            s.reciprocal_settling=nil
+        end
         if (vx == nil or math.abs(vx) >= 1) and not s.portal_settling then
             s.portal_settling = now
             return "running"
@@ -789,11 +810,41 @@ function M.step(s, context, world)
         if s.portal_settling and (now - s.portal_settling < 0.15 or vx and math.abs(vx) >= 1) then
             return "running"
         end
+        local entry=s.reciprocal_entry
+        local reciprocal=entry and not s.retreat and not s.alternate and not s.rope_portal
+            and not s.rope_portal_armed and entry.map==world.map_id and expected==entry.source_map
+            and type(entry.generation)=="number" and type(world.scene_generation)=="number"
+            and entry.generation==world.scene_generation and matched and matched.type==2
+            and matched.malformed==nil and (matched.script==nil or matched.script=="") and matched.name==entry.target_name
+            and matched.target_map_id==entry.source_map and matched.target_name==entry.source_name
+        if reciprocal then
+            if c.on_ground~=true or type(vx)~="number" or math.abs(vx)>=1 then
+                s.reciprocal_settling=nil
+                return "running"
+            end
+            if not s.reciprocal_settling then s.reciprocal_settling=now;return "running" end
+            if now-s.reciprocal_settling<0.9 then return "running" end
+            io_module.event(context,"travel/reciprocal_portal_settled",{source_map=entry.source_map,
+                source_name=entry.source_name,target_name=entry.target_name,map=world.map_id,
+                generation=world.scene_generation,delay=now-s.reciprocal_settling,portal=matched.name})
+            s.reciprocal_entry,s.reciprocal_settling=nil,nil
+        elseif s.reciprocal_settling then
+            s.reciprocal_settling=nil
+        end
         if not p.move("up") then return fail("portal_input_failed") end
+        if matched and matched.malformed==nil and matched.type==2 and (matched.script==nil or matched.script=="")
+            and matched.target_map_id==expected and type(matched.target_name)=="string"
+            and matched.target_name~="" and expected~=world.map_id and not s.retreat
+            and not s.alternate and not s.rope_portal and not s.rope_portal_armed then
+            s.portal_origin={map=world.map_id,generation=world.scene_generation,name=matched.name,
+                target_map=matched.target_map_id,target_name=matched.target_name}
+        else
+            s.portal_origin=nil
+        end
         s.portal_wait, s.portal_settling = now, nil
         return "running"
     end
-    s.portal_settling = nil
+    s.portal_settling,s.reciprocal_settling = nil,nil
     if platform == target then
         if math.abs(dx) < 0.5 then return try_other_exit("portal_outside_range") end
         s.path = nil
