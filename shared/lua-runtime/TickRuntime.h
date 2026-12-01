@@ -80,7 +80,7 @@ public:
     // Managed observer: no deadline or player input API. The id is outside the
     // public command namespace; a terminal observer with the same id is replaced.
     bool StartObserverPackage(const std::string& id, const std::string& source, const std::string& packageRoot,
-                              std::string& error);
+                              std::string& error, bool receivesHeatHints = true);
     // Call every host update after native state/action-completion facts advance.
     // Cadence gates main/core reads only, never lifecycle, input release or drain.
     void Tick(bool sceneChanged = false);
@@ -112,7 +112,8 @@ public:
 
 private:
     bool StartSession(const std::string& id, const std::string& source, std::uint32_t limitMs,
-                      const std::string& packageRoot, bool observer, std::string& error);
+                      const std::string& packageRoot, bool observer, std::string& error,
+                      bool receivesHeatHints = false);
     void CancelSessions(const std::string& reason, bool includeObservers);
 
     struct Impl;
