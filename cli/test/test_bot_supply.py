@@ -232,15 +232,80 @@ class BotSupplyContract(unittest.TestCase):
         self.assertEqual(2000, arrow_facts["stack_max"])
         self.assertTrue(arrow_facts["stack_max_explicit"])
 
-    def test_ammo_requirement_uses_weapon_and_fails_closed(self) -> None:
-        self.assertEqual("bow", bot_supply.ammo_requirement({"job": 312}, [{"slot": -11, "item_id": 1452000}]))
-        self.assertEqual("crossbow", bot_supply.ammo_requirement({"job": 322}, [{"slot": -11, "item_id": 1462000}]))
-        with self.assertRaisesRegex(SystemExit, "未装备弓或弩"):
-            bot_supply.ammo_requirement({"job": 312}, [])
-        with self.assertRaisesRegex(SystemExit, "未装备弓或弩"):
-            bot_supply.ammo_requirement({"job": 312}, [{"slot": -11, "item_id": 1322005}])
-        with self.assertRaisesRegex(SystemExit, "补充式"):
-            bot_supply.ammo_requirement({"job": 412}, [{"slot": -11, "item_id": 1472000}])
+    def test_ammo_requirement_uses_equipped_weapon_not_carried_weapons(self) -> None:
+        for weapon_id, expected in (
+            (1452000, "bow"),
+            (1462000, "crossbow"),
+            (1472000, "throwing_star"),
+            (1492000, "bullet"),
+            (1322005, None),
+        ):
+            with self.subTest(weapon_id=weapon_id):
+                self.assertEqual(
+                    expected,
+                    bot_supply.ammo_requirement([{"slot": -11, "item_id": weapon_id}, {"slot": 1, "item_id": 1452000}]),
+                )
+        self.assertIsNone(bot_supply.ammo_requirement([]))
+        with self.assertRaisesRegex(SystemExit, "观察不唯一"):
+            bot_supply.ammo_requirement([{"slot": -11, "item_id": 1452000}] * 2)
+        with self.assertRaisesRegex(SystemExit, "武器未知"):
+            bot_supply.ammo_requirement([{"slot": -11, "item_id": None}])
+
+    def test_supply_can_plan_potions_for_rechargeable_equipment_without_clearing_resume_gate(self) -> None:
+        character = {
+            "job": None,
+            "level": 12,
+            "hp": 300,
+            "max_hp": 400,
+            "mp": 100,
+            "max_mp": 200,
+            "mesos": 1000,
+            "map_id": 1,
+        }
+        inventory = {"equipped": [{"slot": -11, "item_id": 1472061}], "items": []}
+        shops = {1: {"npc": "shop", "npc_id": 11, "items": {2000002, 2000006, 2070000}}}
+
+        def facts(_workbench: str, item_id: int) -> dict[str, object]:
+            return {
+                "item_id": item_id,
+                "stack_max": 100,
+                "stack_max_explicit": True,
+                "info": {},
+                "recovery": {
+                    "hp": 250 if item_id == 2000002 else 0,
+                    "mp": 150 if item_id == 2000006 else 0,
+                    "hpR": 0,
+                    "mpR": 0,
+                },
+            }
+
+        with (
+            patch.object(bot_supply, "POTION_SHOPS", shops),
+            patch.object(bot_supply, "read_character", return_value=character),
+            patch.object(bot_supply, "read_inventory", return_value=inventory),
+            patch.object(bot_supply, "item_facts", side_effect=facts),
+        ):
+            plan = bot_supply.supply_plan("dev/test")
+            self.assertEqual({"2000002": 400, "2000006": 400}, plan["gaps"])
+            inventory["items"] = [{"item_id": item_id, "quantity": 400} for item_id in (2000002, 2000006)]
+            after = bot_supply.supply_plan("dev/test")
+            self.assertEqual({"2000002": 0, "2000006": 0}, after["gaps"])
+            self.assertEqual("飞镖", after["unfulfilled_ammo"])
+            self.assertFalse(after["complete"])
+            self.assertFalse(after["safe_to_resume"])
+            with (
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(bot_supply, "sell_ready_equipment", return_value={"ready": []}),
+                patch.object(bot_supply, "bot_directory", return_value=Path(directory)),
+                patch.object(bot_supply, "open_shop") as shop,
+            ):
+                supply_config = Path(directory) / "supply.conf"
+                supply_config.write_text("arrow_item=2070000\narrow_low=100\n")
+                report = bot_supply.restock("dev/test")
+                self.assertEqual("partial_unsafe", report["status"])
+                self.assertIn("red_item=2000002", supply_config.read_text())
+                self.assertIn("arrow_item=2070000\narrow_low=100\n", supply_config.read_text())
+                shop.assert_not_called()
 
     def test_junk_protects_quest_and_equipment(self) -> None:
         items = [
@@ -1227,7 +1292,7 @@ class BotSupplyContract(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "角色计划缺少唯一 hunt_map"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
-                with self.assertRaisesRegex(SystemExit, "未确认同一会话的低补给及撤退到达事件"):
+                with self.assertRaisesRegex(SystemExit, "未确认同一会话的补给交接或撤退到达事件"):
                     bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 (bot_dir / "events.jsonl").write_text(
                     json.dumps(
@@ -1266,6 +1331,85 @@ class BotSupplyContract(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "确认放键"):
                         bot_supply.supply_cycle("dev/test", "session1", True, 0)
                 self.assertFalse((bot_dir / "supply-cycle-session1.json").exists())
+
+    def test_cycle_manual_handoff_without_low_watermark_still_proves_identity_and_release(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bot_dir = root / "private/workbenches/dev/test/bot"
+            bot_dir.mkdir(parents=True)
+            (bot_dir / "plan.conf").write_text("hunt_map=2\nsafe_map=1\n")
+            command = {"session_id": "session1", "request_id": "req", "result": "retreat"}
+            arrival = {
+                "session_id": "session1",
+                "request_id": "req",
+                "reason": "manual",
+                "result": "arrived",
+                "character_id": 42,
+                "survival_session_id": "guard",
+                "map_id": 1,
+                "goal": 1,
+            }
+            status = {
+                "script": {
+                    "id": "session1",
+                    "status": "completed",
+                    "return_reason": "supply_handoff",
+                    "control_released": True,
+                },
+                "scripts": [],
+                "held_keys": [],
+            }
+            character = {"map_id": 1, "id": 42, "hp": 99}
+            with (
+                patch.object(bot_supply, "REPO_ROOT", root),
+                patch.object(bot_supply, "cli_json", return_value=status),
+                patch.object(bot_supply, "read_character", return_value=character),
+                patch.object(bot_supply, "planned_route") as route,
+                patch.object(bot_supply, "supply_plan", return_value={"shop_map": 1}) as plan,
+            ):
+                for modifications, keys, current_id, map_id, expected in (
+                    ({"request_id": "other"}, [], 42, 1, "补给交接或撤退到达"),
+                    ({}, ["left"], 42, 1, "确认放键"),
+                    ({}, [], 43, 1, "同一存活角色"),
+                    ({"map_id": 100000102, "goal": 100000102}, [], 42, 100000102, "交接安全地图"),
+                    ({}, [], 42, 1, None),
+                ):
+                    with self.subTest(expected=expected):
+                        events = (("supply/command", command), ("supply/retreat", {**arrival, **modifications}))
+                        (bot_dir / "events.jsonl").write_text(
+                            "".join(json.dumps({"type": kind, "data": data}) + "\n" for kind, data in events)
+                        )
+                        status["held_keys"] = keys
+                        character.update(id=current_id, map_id=map_id)
+                        if expected:
+                            with self.assertRaisesRegex(SystemExit, expected):
+                                bot_supply.supply_cycle("dev/test", "session1", False, 0)
+                            plan.assert_not_called()
+                            route.assert_not_called()
+                        else:
+                            self.assertEqual(1, bot_supply.supply_cycle("dev/test", "session1", False, 0)["town"])
+                            plan.assert_called_once()
+                            route.assert_called_once_with("dev/test", 1, 2)
+                plan.reset_mock()
+                for unrelated in (False, True):
+                    active = {
+                        **status,
+                        "scripts": [{"id": "other" if unrelated else "guard", "status": "running"}],
+                        "held_keys": ["use_item"],
+                    }
+                    with (
+                        self.subTest(unrelated=unrelated),
+                        patch.object(bot_supply, "cli_json", side_effect=[active, status]) as check,
+                        patch.object(bot_supply.time, "sleep"),
+                    ):
+                        if unrelated:
+                            with self.assertRaisesRegex(SystemExit, "其他活动脚本"):
+                                bot_supply.supply_cycle("dev/test", "session1", False, 1)
+                            check.assert_called_once()
+                        else:
+                            self.assertEqual(1, bot_supply.supply_cycle("dev/test", "session1", False, 1)["town"])
+                            self.assertEqual(2, check.call_count)
+                plan.assert_called_once()
 
     def test_cycle_rejects_unreachable_world_map_route_before_start(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

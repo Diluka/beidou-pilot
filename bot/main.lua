@@ -489,10 +489,32 @@ local function main(context)
             begin_retreat("command", request_id)
             io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
                 request_id = request_id, session_id = context.tick.script_id})
-        elseif low.status == "full" then
-            io_module.event(context, "supply/command", {result = "already_full", request_id = request_id,
-                session_id = context.tick.script_id})
-            bot.supply_inflight = nil
+        elseif low.status == "full" or low.status == "not_configured" then
+            local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
+            local text = file and file:read("*a") or ""
+            if file then file:close() end
+            local safe_map, count = nil, 0
+            for line in text:gmatch("[^\r\n]+") do
+                local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+                if key == "safe_map" then
+                    count = count + 1
+                    if value:match("^%d+$") then safe_map = tonumber(value) end
+                end
+            end
+            if count == 1 and safe_map and retreat_observed and type(character.id) == "number"
+                and character.id > 0 and world.map_id == safe_map then
+                local retreat = begin_retreat("manual", request_id)
+                retreat.goal = safe_map
+                retreat.route = (memory.bot_root or "/work/bot") .. "/route.retreat.json"
+                retreat.character_id, retreat.generation = character.id, world.scene_generation
+                io_module.event(context, "supply/command", {result = "retreat", reason = "manual",
+                    request_id = request_id, session_id = context.tick.script_id})
+            else
+                io_module.event(context, "supply/command", {result = low.status == "full" and "already_full" or "error",
+                    reason = low.status == "not_configured" and low.reason or nil, request_id = request_id,
+                    session_id = context.tick.script_id})
+                bot.supply_inflight = nil
+            end
         else
             local retreat = begin_retreat("command", request_id)
             report_retreat_failure(retreat, low.reason)
@@ -965,6 +987,11 @@ local function main(context)
                 if key == "retreat_route" and value ~= "" then retreat.route = value end
             end
             if not retreat.goal then report_retreat_failure(retreat, "safe_map_unavailable") end
+        end
+        if not retreat.failed and retreat.reason == "manual" and (not retreat_observed
+            or world.map_id ~= retreat.goal or world.scene_generation ~= retreat.generation
+            or character.id ~= retreat.character_id) then
+            report_retreat_failure(retreat, "manual_scene_changed")
         end
         if not retreat.failed then
             local goal = retreat.goal

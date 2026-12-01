@@ -221,6 +221,8 @@ AMMO_ITEMS = {
     "bow": {2060000, 2060001},
     "crossbow": {2061000, 2061001},
 }
+AMMO_BY_WEAPON_TYPE = {145: "bow", 146: "crossbow", 147: "throwing_star", 149: "bullet"}
+UNSUPPORTED_RECHARGE_AMMO = {"throwing_star": "飞镖", "bullet": "子弹"}
 
 # etc 类中绝不卖的物品（任务道具/任务卷轴），其余 etc 视为垃圾可卖
 PROTECTED_ETC = {4000003, 4000004, 4000008, 4000010, 4000016, 4030000, 4161001}
@@ -426,6 +428,7 @@ def read_character(workbench_name: str) -> dict[str, int | str | None]:
     if expected is not None and (str(character.get("id")) != expected or str(wallet.get("character_id")) != expected):
         raise SystemExit("当前角色已变化，停止补给编排。")
     return {
+        "id": character.get("id"),
         "level": character.get("level"),
         "job": character.get("job"),
         "hp": character.get("hp"),
@@ -497,32 +500,16 @@ def item_facts(workbench_name: str, item_id: int) -> dict[str, object]:
     }
 
 
-def ammo_requirement(character: dict[str, int | str | None], equipped: list[dict[str, object]]) -> str | None:
-    job = character.get("job")
-    if type(job) is not int:
-        raise SystemExit("职业未知，无法选择弹药")
+def ammo_requirement(equipped: list[dict[str, object]]) -> str | None:
     weapons = [item for item in equipped if item.get("slot") == -11]
     if len(weapons) > 1:
         raise SystemExit("武器槽观察不唯一，无法选择弹药")
     if not weapons:
-        if job // 100 == 3:
-            raise SystemExit("弓箭手当前未装备弓或弩，无法选择兼容弹药")
         return None
     weapon_id = weapons[0].get("item_id")
-    if type(weapon_id) is not int:
+    if type(weapon_id) is not int or weapon_id <= 0:
         raise SystemExit("武器未知，无法选择弹药")
-    weapon_kind = weapon_id // 10000
-    if weapon_kind in (145, 146):
-        if job // 100 != 3:
-            raise SystemExit("职业与弓弩武器不一致，未购买弹药")
-        return "bow" if weapon_kind == 145 else "crossbow"
-    if weapon_kind == 147:
-        raise SystemExit("飞镖属于补充式物品，当前商店交易不支持自动补给")
-    if weapon_kind == 149:
-        raise SystemExit("子弹属于补充式物品，当前商店交易不支持自动补给")
-    if job // 100 == 3:
-        raise SystemExit("弓箭手当前未装备弓或弩，无法选择兼容弹药")
-    return None
+    return AMMO_BY_WEAPON_TYPE.get(weapon_id // 10000)
 
 
 def supply_plan(
@@ -535,6 +522,7 @@ def supply_plan(
     inventory = read_inventory(workbench_name)
     shop_map, shop = nearest_potion_shop(workbench_name, character, inventory, shop_maps, prefer_general=prefer_general)
     selected = shop["selected"]
+    unfulfilled_ammo = shop.get("unfulfilled_ammo")
     items = inventory["items"]
     aggregate: dict[int, dict[str, object]] = {}
     roles: dict[str, dict[str, object]] = {}
@@ -584,8 +572,9 @@ def supply_plan(
         "items": aggregate,
         "gaps": {str(item_id): int(entry["gap"]) for item_id, entry in aggregate.items()},
         "return_scroll": return_scroll,
-        "complete": all(int(entry["gap"]) == 0 for entry in aggregate.values()),
-        "safe_to_resume": all(bool(entry["safe"]) for entry in aggregate.values()),
+        "unfulfilled_ammo": unfulfilled_ammo,
+        "complete": unfulfilled_ammo is None and all(int(entry["gap"]) == 0 for entry in aggregate.values()),
+        "safe_to_resume": unfulfilled_ammo is None and all(bool(entry["safe"]) for entry in aggregate.values()),
     }
 
 
@@ -653,7 +642,8 @@ def nearest_potion_shop(
     equipped = inventory["equipped"]
     if not isinstance(equipped, list):
         raise SystemExit("装备观察无效")
-    ammo_kind = ammo_requirement(character, equipped)
+    ammo_kind = ammo_requirement(equipped)
+    unfulfilled_ammo = UNSUPPORTED_RECHARGE_AMMO.get(ammo_kind) if ammo_kind is not None else None
     facts_cache: dict[int, dict[str, object]] = {}
     best: tuple[int, dict[str, object]] | None = None
     best_rank: tuple[bool, int] | None = None
@@ -692,7 +682,7 @@ def nearest_potion_shop(
                 **facts,
                 "recovery_value": float(recovery[fixed_key]) + maximum * float(recovery[percent_key]) / 100,
             }
-        if ammo_kind is not None:
+        if ammo_kind is not None and ammo_kind in AMMO_ITEMS:
             ammo_candidates = []
             for item_id in sorted(shop_items & AMMO_ITEMS[ammo_kind]):
                 facts = facts_cache.get(item_id)
@@ -723,7 +713,9 @@ def nearest_potion_shop(
             if shop.get("return_scroll_item") == RETURN_SCROLL_ITEM
             else None
         )
-        candidate = dict(shop, selected=selected, return_scroll=return_scroll, legs=legs)
+        candidate = dict(
+            shop, selected=selected, return_scroll=return_scroll, legs=legs, unfulfilled_ammo=unfulfilled_ammo
+        )
         rank = (prefer_general and shop_map not in GENERAL_STORE_MAPS, len(legs))
         if best_rank is None or rank < best_rank:
             best_rank, best = rank, (shop_map, candidate)
@@ -1800,6 +1792,13 @@ def sync_supply_configs(workbench_name: str, plan: dict[str, object]) -> None:
         low = int(aggregate[item_id]["low"])
         supply_lines.extend((f"{prefix}_item={item_id}", f"{prefix}_low={low}"))
     supply_path = bot_dir / "supply.conf"
+    if plan.get("unfulfilled_ammo") and supply_path.is_file():
+        # An HP/MP-only transaction did not establish a replacement ammo policy.
+        supply_lines.extend(
+            line
+            for line in supply_path.read_text(encoding="utf-8").splitlines()
+            if line.partition("=")[0].strip() in {"arrow_item", "arrow_low"}
+        )
     supply_temp = supply_path.with_name(f".{supply_path.name}.{os.getpid()}.tmp")
     supply_temp.write_text("\n".join(supply_lines) + "\n", encoding="utf-8")
     os.replace(supply_temp, supply_path)
@@ -1867,7 +1866,7 @@ def restock(
     ):
         sync_supply_configs(workbench_name, plan)
         report["after"] = plan
-        report["status"] = "complete"
+        report["status"] = "partial_unsafe" if plan.get("unfulfilled_ammo") else "complete"
         return report
     if plan["map_id"] != shop_map:
         travel(workbench_name, shop_map, 240)
@@ -2200,7 +2199,9 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     equipment_shops = cast(list[dict[str, object]], settings["equipment_shops"])
     deadline = time.monotonic() + watch_seconds
     while True:
-        event, arrived = None, None
+        event, arrived, manual = None, None, False
+        lows: dict[str | None, dict[str, object]] = {}
+        commands: set[str] = set()
         for path in (bot_dir / "events.1.jsonl", bot_dir / "events.jsonl"):
             if not path.is_file():
                 continue
@@ -2209,26 +2210,28 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if (
-                    isinstance(entry, dict)
-                    and entry.get("type") == "supply/low"
-                    and isinstance(entry.get("data"), dict)
-                    and entry["data"].get("session_id") == session_id
-                ):
-                    event = entry["data"]
-                elif (
-                    event
-                    and isinstance(entry, dict)
-                    and entry.get("type") == "supply/retreat"
-                    and isinstance(entry.get("data"), dict)
-                    and entry["data"].get("session_id") == session_id
-                    and entry["data"].get("result") == "arrived"
-                ):
-                    arrived = entry["data"]
-        if event and arrived:
+                if not isinstance(entry, dict) or not isinstance(data := entry.get("data"), dict):
+                    continue
+                if data.get("session_id") != session_id:
+                    continue
+                request_id = data.get("request_id")
+                if request_id is not None and not isinstance(request_id, str):
+                    continue
+                kind = entry.get("type")
+                if kind == "supply/low":
+                    lows[request_id] = data
+                elif kind == "supply/command" and request_id and data.get("result") == "retreat":
+                    commands.add(request_id)
+                elif kind == "supply/retreat" and data.get("result") == "arrived":
+                    if data.get("reason") == "manual":
+                        if request_id in commands:
+                            arrived, manual = data, True
+                    elif request_id in lows:
+                        arrived, event, manual = data, lows[request_id], False
+        if arrived and (event or manual):
             break
         state_path = bot_dir / "state.json"
-        if event and state_path.is_file():
+        if (lows or commands) and state_path.is_file():
             try:
                 state = json.loads(state_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
@@ -2241,23 +2244,24 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             ):
                 raise SystemExit(f"撤退失败，bot 保持续航；未购买：{state['last_error']}")
         if time.monotonic() >= deadline:
-            raise SystemExit("未确认同一会话的低补给及撤退到达事件；未移动、未购买")
+            raise SystemExit("未确认同一会话的补给交接或撤退到达事件；未移动、未购买")
         time.sleep(min(1, max(0, deadline - time.monotonic())))
-    if event.get("reason") != "low":
-        raise SystemExit(f"补给观察或配置异常：{event.get('reason')}；未移动、未购买")
-    low_items = event.get("items")
-    if (
-        not isinstance(low_items, list)
-        or not low_items
-        or any(
-            not isinstance(item, dict)
-            or type(item.get("item_id")) is not int
-            or type(item.get("threshold")) is not int
-            or item["threshold"] <= 0
-            for item in low_items
-        )
-    ):
-        raise SystemExit("低补给事件缺少有效阈值；未移动、未购买")
+    if not manual:
+        if event.get("reason") != "low":
+            raise SystemExit(f"补给观察或配置异常：{event.get('reason')}；未移动、未购买")
+        low_items = event.get("items")
+        if (
+            not isinstance(low_items, list)
+            or not low_items
+            or any(
+                not isinstance(item, dict)
+                or type(item.get("item_id")) is not int
+                or type(item.get("threshold")) is not int
+                or item["threshold"] <= 0
+                for item in low_items
+            )
+        ):
+            raise SystemExit("低补给事件缺少有效阈值；未移动、未购买")
     while True:
         status = cli_json(workbench_name, "script", "status", "--session", session_id)
         script = status.get("script")
@@ -2266,22 +2270,36 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
             and script.get("id") == session_id
             and script.get("status") == "completed"
             and script.get("control_released") is True
+            and (not manual or script.get("return_reason") == "supply_handoff")
         ):
             scripts = status.get("scripts")
             if not isinstance(scripts, list) or any(not isinstance(s, dict) for s in scripts):
                 raise SystemExit("脚本状态不完整；未移动、未购买")
             active = [s for s in scripts if s.get("status") == "running"]
-            if not active:
+            if not active and (not manual or status.get("held_keys") == []):
                 break
-            if len(active) != 1 or active[0].get("id") != arrived.get("survival_session_id"):
+            if active and (len(active) != 1 or active[0].get("id") != arrived.get("survival_session_id")):
                 raise SystemExit("仍有其他活动脚本；未移动、未购买")
         if time.monotonic() >= deadline:
-            raise SystemExit("低补给与生存会话尚未全部结束并确认放键；未移动、未购买")
+            raise SystemExit("补给与生存会话尚未全部结束并确认放键；未移动、未购买")
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     character = read_character(workbench_name)
     town = character.get("map_id")
     if type(town) is not int or town not in towns:
         raise SystemExit("角色不在配置的安全城镇；未移动、未购买")
+    if manual:
+        character_id, hp = character.get("id"), character.get("hp")
+        if (
+            type(character_id) is not int
+            or character_id <= 0
+            or arrived.get("character_id") != character_id
+            or type(hp) is not int
+            or hp <= 0
+            or town != settings["safe_map"]
+            or arrived.get("map_id") != town
+            or arrived.get("goal") != town
+        ):
+            raise SystemExit("手动补给未确认同一存活角色仍在交接安全地图；未移动、未购买")
     plan = (
         supply_plan(workbench_name, set(towns), prefer_general=True)
         if cleanup is not None
@@ -2301,9 +2319,10 @@ def supply_cycle(workbench_name: str, session_id: str, apply: bool, watch_second
     if receipt.exists():
         raise SystemExit("此会话已有补给记录；请核对现场，勿重放")
     outbound = planned_route(workbench_name, town, shop_map) if town != shop_map else None
-    planned_route(workbench_name, shop_map, hunt_map) if shop_map != hunt_map else None
+    if not plan.get("unfulfilled_ammo") and shop_map != hunt_map:
+        planned_route(workbench_name, shop_map, hunt_map)
     equipment_stop: dict[str, object] | None = None
-    if equipment_enabled:
+    if equipment_enabled and not plan.get("unfulfilled_ammo"):
         choices: list[tuple[int, int, dict[str, object], dict[str, object] | None]] = []
         for shop in cast(list[dict[str, object]], equipment_shops):
             equipment_map = int(shop["map_id"])

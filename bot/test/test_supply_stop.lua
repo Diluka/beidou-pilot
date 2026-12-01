@@ -127,6 +127,31 @@ ctx.tick.time=2
 assert(tick(ctx)=="done" and last("supply/retreat").result=="arrived")
 assert(last("supply/retreat").survival_session_id=="survival-session")
 
+supply.check = function() return {status="not_configured", reason="not_configured"} end
+plan="safe_map=1\n"; ctx=start("follow")
+commands={{id="first",kind="supply",_ok=true}}
+assert(tick(ctx)=="done")
+assert(last("supply/command").result=="retreat")
+local manual=last("supply/retreat")
+assert(manual.reason=="manual" and manual.request_id=="first" and manual.session_id=="session-1"
+    and manual.character_id==7 and manual.map_id==1 and manual.goal==1)
+plan="safe_map=2\n"; ctx=start("follow")
+commands={{id="outside",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command").result=="error")
+plan="safe_map=1\nsafe_map=1\n"; ctx=start("follow")
+commands={{id="duplicate",kind="supply",_ok=true}}
+assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command").result=="error")
+supply.check = function() return {status="full", reason="full"} end
+plan="safe_map=1\n"; ctx=start("follow")
+commands={{id="full",kind="supply",_ok=true}}
+assert(tick(ctx)=="done" and last("supply/retreat").reason=="manual")
+
+ctx=start("follow", "survival-session")
+commands={{id="full-split",kind="supply",_ok=true}}
+assert(tick(ctx)=="done" and last("supply/retreat").reason=="manual"
+    and last("supply/retreat").survival_session_id=="survival-session")
+assert(signal_args[2]=="survival-session" and signal_args[3]==1)
+
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
 survival_signal.publish = old_signal_publish
 io_module.poll, io_module.publish, io_module.event, supply.check = old_poll, old_publish, old_event, old_check

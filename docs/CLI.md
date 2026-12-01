@@ -396,7 +396,7 @@ GUI 的 `inspect skills` 可选返回 `skill_level_deltas`（技能 ID 到有符
 
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。自动补给只要求 `bot/plan.conf` 的 `hunt_map`/`safe_map`、`bot/supply.conf` 低水位和基础 `bot/config.conf`；安全目的地、受支持商店和往返路线自动推导，不需要逐角色 `bot/supply_host.json` 或 `safe_towns` 白名单。`python3 tools/bot_supply.py supervise dev/NAME` 默认直接执行（`--dry-run` 只预检），持续接管已安全撤退并放键的低补给会话，限额买药和兼容箭矢，再按狩猎绑定请求回图。
 
-单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时提交撤退请求；若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时由其撤退或放键交接；已在配置的安全地图时可以首次补给，不要求手写 `supply.conf`。若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。药水按角色当前上限选择，弹药按武器槽选择，不按职业编号；当前不能自动补充飞镖或子弹，有这类需求时只补可确认的药水，返回未完成原因且不自动回图。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对实际猎图及 `hunt` 模式；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
 
 ## 有限批次
 
