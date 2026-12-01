@@ -22,6 +22,11 @@ public:
     // SetActionIntent and must not alter these directional keys.
     virtual bool SetHeldKeys(const std::vector<std::string>& keys, std::string& error) = 0;
     virtual bool HeldKeysSettled() const = 0;
+
+    // Read-only check of the supported attack's native trajectory to an active object
+    // in the current scene. Unknown is distinct from an unobstructed trajectory.
+    virtual Fact AttackTerrain(std::uint32_t, std::uint32_t, bool, std::int32_t) const { return Fact::Unknown; }
+
     // Stop clears only the action input. Repeating the same input is idempotent;
     // replacing it never overwrites an already-started native action.
     virtual bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) = 0;

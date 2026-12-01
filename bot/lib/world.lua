@@ -64,6 +64,7 @@ function M.observe(ctx)
             skill_points = {"skill_points", "sp"}, sp = {"sp", "skill_points"},
             skills = {"skills"}, skills_complete = {"skills_complete"},
             action_idle = {"action_idle"}, on_ground = {"on_ground"}, on_rope = {"on_rope"},
+            magic_origin_is_caster = {"magic_origin_is_caster"}, attack_profile = {"attack_profile"},
         })
     end
 
@@ -125,6 +126,7 @@ function M.observe(ctx)
                 object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"},
                 x = {"x"}, y = {"y"}, active = {"active"},
                 hp_sequence = {"hp_sequence"}, hp_source = {"hp_source"},
+                attack_rect = {"attack_rect"},
             })
             if monster.hp ~= nil and monster.max_hp ~= nil and monster.max_hp > 0 then
                 mob.hp_percent = monster.hp * 100 / monster.max_hp
