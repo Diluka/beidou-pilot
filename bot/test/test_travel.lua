@@ -529,6 +529,70 @@ world.character={x=0,y=0,on_ground=true};ctx.tick.time=1.7
 travel.step(retry_state,ctx,world);travel.step(retry_state,ctx,world)
 status,reason=travel.step(retry_state,ctx,world)
 assert(status=="failed" and reason=="no_path" and retry_plans==2 and commands[#commands]=="stop")
+-- An exhausted, unsubmitted horizontal runup waits for a unique stable landing;
+-- the real 106010100 incident landed at x=1687 on source, not target [1716,1884].
+do
+    local prior_plan,prior_at,prior_step=terrain.plan,terrain.platform_at,move.step
+    local run_plans,run_steps=0,0
+    terrain.platform_at=function(_,x,_,_,details)
+        local index=x>=1716 and 12 or 13
+        local match={index=index,ambiguous=false,candidates={{index=index,distance=0}}}
+        return details and index or index,details and match or nil
+    end
+    terrain.plan=function() run_plans=run_plans+1;return {{kind="horizontal_jump",from=13,to=12}} end
+    move.step=function(mover)
+        run_steps=run_steps+1
+        mover.last_failure={kind="horizontal_jump",from=13,to=12,phase="directional_runup",
+            detail="runup_airborne",launch_source=nil,jump_submitted=false}
+        return "failed","runup_unavailable"
+    end
+    local function exhaust_at(t)
+        local route=travel.new({{map=106010100,portal="dun00",x=3109,y=128}},105040000)
+        route.graph={model={stand_height=20},platforms={[13]={left=1536,right=1704},[12]={left=1716,right=1884}}}
+        route.mover={edges={{kind="horizontal_jump",from=13,to=12,x=1696,destination=1724}},index=1}
+        route.path=route.mover.edges;route.generation=7;route.edge_retries=4
+        world={ready=true,map_id=106010100,scene_generation=7,character={x=1606,y=-482,on_ground=false}}
+        ctx.tick.time=t
+        assert(travel.step(route,ctx,world)=="running" and route.edge_recovery.terminal and held.x==nil,
+            "exhaustion should release and observe rather than fail on an airborne frame")
+        return route
+    end
+    local exhausted=exhaust_at(40)
+    world.character={x=1687,y=-475,on_ground=true};ctx.tick.time=40.1
+    assert(travel.step(exhausted,ctx,world)=="running" and run_plans==0)
+    ctx.tick.time=40.5;status,reason=travel.step(exhausted,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_plans==0
+        and run_steps==1 and held.x==nil and not held.jump,
+        "stable source landing must fail safely without resubmitting the jump")
+
+    local interrupted=exhaust_at(50)
+    ctx.tick.time=50.1
+    assert(travel.step(interrupted,ctx,world)=="running" and not interrupted.edge_recovery.stable_since)
+    travel.suspend(interrupted,ctx,true)
+    world.character={x=1687,y=-475,on_ground=true};ctx.tick.time=52.1
+    assert(travel.step(interrupted,ctx,world)=="running", "suspended airborne observations cannot establish stability")
+    ctx.tick.time=52.2;world.character.on_ground=false
+    assert(travel.step(interrupted,ctx,world)=="running")
+    ctx.tick.time=52.3;world.character.on_ground=true
+    assert(travel.step(interrupted,ctx,world)=="running")
+    ctx.tick.time=52.5
+    assert(travel.step(interrupted,ctx,world)=="running", "a later airborne update restarts ground stability")
+    ctx.tick.time=52.7;status,reason=travel.step(interrupted,ctx,world)
+    assert(status=="failed" and reason=="runup_interrupted_landed_source" and run_steps==2 and run_plans==0)
+
+    local deadline=exhaust_at(60)
+    ctx.tick.time=61;world.character={x=1724,y=-475,on_ground=true}
+    status,reason=travel.step(deadline,ctx,world)
+    assert(status=="failed" and reason=="runup_landing_unconfirmed" and run_steps==3 and run_plans==0)
+
+    local wrong_scene=exhaust_at(70)
+    ctx.tick.time=70.2;world.scene_generation=8
+    status,reason=travel.step(wrong_scene,ctx,world)
+    assert(status=="failed" and reason=="runup_landing_identity_changed" and run_steps==4 and run_plans==0)
+    terrain.plan,terrain.platform_at,move.step=prior_plan,prior_at,prior_step
+    world={ready=true,map_id=1,scene_generation=1,character={x=0,y=0,on_ground=true}}
+    ctx.tick.time=4
+end
 -- A suspended airborne retry must stop after the bounded observation window.
 retry_state=travel.new({{map=1,portal="out",x=100,y=0}},2)
 retry_state.graph, retry_state.mover, retry_state.generation = graph,{},1
