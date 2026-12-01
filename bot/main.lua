@@ -43,13 +43,18 @@ local function main(context)
     end
 
     local bot = memory.bot
+    local idle_session = context.behavior_sessions and context.behavior_sessions.idle
+    local idle_authorized = false
+    local idle_config = bot.config or defaults
+    local can_delegate_idle = idle_session and idle_config.resident_equipment_enabled == 0
+        and idle_config.resident_ap_enabled == 0 and idle_config.resident_sp_enabled == 0
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
     local function primary_ready(kind, id)
         local coordinator = context.shared.read("bot.primary_goal")
         return coordinator and coordinator.session_id == "resident-primary-goal"
-            and coordinator.value.executor_session_id == context.tick.script_id
+            and (coordinator.value.controller_session_id or coordinator.value.executor_session_id) == context.tick.script_id
             and coordinator.value.request_id == id and coordinator.value.kind == kind
             and coordinator.value.status == "ready"
     end
@@ -124,8 +129,11 @@ local function main(context)
                 or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
                 or bot.mode == "travel" and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
+            local delegate = idle_authorized and kind == "idle" and idle_session or nil
+            if delegate then memory.had_idle_delegate = true end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
+                delegate_session_id = delegate,
                 target = memory.quick_move and memory.quick_move.target or bot.target,
                 request_id = request and request.id or memory.quick_move and memory.quick_move.id,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
@@ -636,6 +644,22 @@ local function main(context)
         memory.force_publish = true
     end
 
+    local function idle_released()
+        if not memory.had_idle_delegate then return true end
+        local worker = context.tick.session_status(idle_session)
+        local observed = context.shared.read("bot.primary_goal")
+        local goal = observed and observed.session_id == "resident-primary-goal" and observed.value
+        if not worker or worker.control_released ~= true or not goal or goal.status ~= "ready"
+            or goal.controller_session_id ~= context.tick.script_id or goal.executor_session_id == idle_session then
+            return false
+        end
+        memory.had_idle_delegate = nil
+        return true
+    end
+    if (bot.mode ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_released() then
+        return publish(world)
+    end
+
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
     -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
     mark("resident")
@@ -1045,6 +1069,7 @@ local function main(context)
     end
 
     if memory.supply_retreat then
+        if not idle_released() then return publish(world) end
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
@@ -1059,6 +1084,13 @@ local function main(context)
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
             player.stop("owned")
+            if idle_session then
+                local status = context.tick.session_status(idle_session)
+                if not status or status.status == "running" or status.control_released ~= true then
+                    context.shared.publish("bot.behavior_retire", {idle = idle_session}, 1000, "role")
+                    return publish(world)
+                end
+            end
             if context.survival_session_id ~= nil then
                 local signaled, signal_error = survival_signal.publish(memory.bot_root or "/work/bot",
                     context.survival_session_id, retreat.goal, context.tick.script_id)
@@ -1263,6 +1295,7 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel) then
+        if not idle_released() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
@@ -1346,7 +1379,16 @@ local function main(context)
         -- Scene transitions can make graph reconstruction and refuge search land
         -- in the same tick. Defer only the fresh idle search; command handling
         -- and stale-route cancellation above still complete immediately.
-        if not defer_idle_refuge then idle.step(context, world, memory.graph, ensure_mover) end
+        if can_delegate_idle then
+            local worker = context.tick.session_status(idle_session)
+            if worker and worker.status == "running" then
+                idle_authorized = true
+            elseif idle_released() and not defer_idle_refuge then
+                idle.step(context, world, memory.graph, ensure_mover)
+            end
+        elseif not defer_idle_refuge then
+            idle.step(context, world, memory.graph, ensure_mover)
+        end
         publish(world)
         return
     end

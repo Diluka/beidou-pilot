@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import IMAGE_BOT_ROOT, is_survival_script
+from .bot_package import IMAGE_BOT_ROOT, is_idle_worker_script, is_survival_script
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -351,6 +351,7 @@ def start_default_bot(
         for index, script in enumerate(scripts)
         if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
         and any(module["name"] == "lib.idle" for module in script.get("modules", []))
+        and not is_idle_worker_script(script, package_root)
     ]
     active = [script for _, script in dynamic if script["status"] == "running" and script["error"] is None]
     if len(active) > 1:
@@ -398,6 +399,16 @@ def start_default_bot(
         if protection["status"] != "running":
             raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
         survival_id = cast(str, protection["script_id"])
+    idle_workers = [
+        script
+        for script in scripts
+        if script["status"] == "running" and script["error"] is None and is_idle_worker_script(script, package_root)
+    ]
+    if len(idle_workers) > 1:
+        raise ClientError("input_busy", "有多个活动待命会话；未选择执行者。")
+    extra_context: JsonObject = {"survival_session_id": survival_id}
+    if idle_workers:
+        extra_context["behavior_sessions"] = {"idle": idle_workers[0]["id"]}
     report = launch_script(
         bridge,
         entry,
@@ -406,7 +417,7 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
-        extra_context={"survival_session_id": survival_id},
+        extra_context=extra_context,
     )
     report["survival_session_id"] = survival_id
     if automatic and report["status"] != "running":

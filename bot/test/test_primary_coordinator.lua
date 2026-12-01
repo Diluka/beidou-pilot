@@ -78,4 +78,40 @@ assert(coordinator(context) == nil)
 context.shared.publish = function() return false, "shared_topic_owned" end
 local status, reason = coordinator(context)
 assert(status == "failed" and reason == "shared_topic_owned")
+
+local worker_id = string.rep("b", 32)
+local worker_status, main_status = {status = "running", control_released = true}, released
+local report = {kind = "idle", delegate_session_id = worker_id}
+local delegated = {state = {}, game = {character = {id = 7}},
+    tick = {scene_generation = 4, session_status = function(id)
+        assert(id == worker_id or id == executor)
+        return id == worker_id and worker_status or main_status
+    end},
+    shared = {read = function() return report and {session_id = executor, value = report} end,
+        publish = function() return true end},
+}
+local first = coordinator(delegated)
+assert(first.status == "waiting_release" and first.executor_session_id == worker_id and first.controller_session_id == executor)
+assert(coordinator(delegated).status == "ready")
+report = {kind = "hunt"}
+worker_status.control_released = false
+assert(coordinator(delegated).status == "waiting_release", "old sidecar never releases and transfers in the same callback")
+assert(coordinator(delegated).status == "waiting_release", "new controller actions wait while the old sidecar holds input")
+worker_status.control_released = true
+local ready = coordinator(delegated)
+assert(ready.status == "ready" and ready.kind == "hunt" and ready.executor_session_id == executor)
+report = {kind = "idle", delegate_session_id = worker_id}
+assert(coordinator(delegated).status == "waiting_release")
+local idle = coordinator(delegated)
+assert(idle.status == "ready" and idle.scene_generation == 4)
+delegated.tick.scene_generation = 5
+local next_scene = coordinator(delegated)
+assert(next_scene.status == "waiting_release" and next_scene.generation > idle.generation)
+assert(coordinator(delegated).scene_generation == 5)
+worker_status = {status = "cancelled", control_released = false}
+assert(coordinator(delegated).status == "waiting_release")
+assert(coordinator(delegated).status == "waiting_release", "a cancelled sidecar may still own unreleased input")
+worker_status.control_released = true
+local fallback = coordinator(delegated)
+assert(fallback.kind == "idle" and fallback.status == "ready" and fallback.executor_session_id == executor)
 print("primary coordinator release gate: ok")

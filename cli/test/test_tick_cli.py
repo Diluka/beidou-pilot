@@ -129,6 +129,37 @@ class TickCliContract(unittest.TestCase):
         self.assertEqual(survival_id, result["survival_session_id"])
         self.assertEqual("c" * 32, result["script_id"])
 
+    def test_default_entry_binds_exact_explicitly_started_idle_worker(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import start_default_bot
+
+        root = r"Z:\opt\beidou-pilot\bot"
+        guard, idle = "a" * 32, "b" * 32
+        protection = {
+            **tick_state(guard),
+            "module_root": root,
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
+        worker = {
+            **tick_state(idle),
+            "module_root": root,
+            "modules": [
+                {"name": "lib.idle", "file": "lib/idle.lua"},
+                {"name": "lib.idle_resident", "file": "lib/idle_resident.lua"},
+            ],
+        }
+        self.files.state.update(script=worker, scripts=[protection, worker])
+        self.files.publish()
+        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        with patch(
+            "beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "c" * 32}
+        ) as start:
+            start_default_bot(backend, self.client, TICK_SOURCE, {})
+        start.assert_called_once()
+        self.assertEqual(
+            {"survival_session_id": guard, "behavior_sessions": {"idle": idle}}, start.call_args.kwargs["extra_context"]
+        )
+
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):
             with (
