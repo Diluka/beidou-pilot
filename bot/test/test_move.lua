@@ -1491,6 +1491,174 @@ assert(step(mover,ctx,world)=="running")
 ctx.tick.time=20
 status,reason=step(mover,ctx,world)
 assert(status=="failed" and reason=="timeout" and mover.last_failure.velocity_y==210)
+-- R51 Perion weapon-shop trace: u563 is stationary; at u577 both
+-- coordinate projections pick the neighbour even while the client reports FH83.
+do
+    local saved_map, saved_generation, saved_scene = world.map_id, world.scene_generation, ctx.scene
+    local navigation = dofile("bot/test/fixtures/map_102000000.lua").navigation
+    local source, wrong = 75, 108 -- same strips, different fixture numbering than the live map
+    navigation.platforms[source].foothold_ids = {83,108,113}
+    navigation.platforms[wrong].foothold_ids = {84}
+    local graph = assert(terrain.build(navigation))
+    world.map_id, world.scene_generation = 102000000, 4
+    local scene = {map_id=world.map_id,scene_generation=4,terrain={navigation=navigation}}
+    local target = terrain.platform_at(graph, 1716, 668.82417582418, 20)
+    assert(terrain.platform_at(graph,734,596,20) == wrong and terrain.platform_at(graph,780,595,20) == wrong
+        and terrain.platform_at(graph,781,595,20) == wrong and terrain.platform_at(graph,780,594,20) == source)
+    local path = assert(terrain.plan(graph, source, target,
+        {speed=125,max_jump_height=77.00625,drop_policy="conservative"}))
+    assert(#path == 1 and path[1].kind == "horizontal_jump" and path[1].from == source)
+    local function sample(update, x, y, native_x, native_y, foothold, speed)
+        world.character = {x=x,y=y,on_ground=true,on_rope=false}
+        game.character = {x=x,y=y,on_ground=true,on_rope=false,native_updates=update,
+            physics={x=native_x,y=native_y,on_ground=true,update_id=update,support_foothold_id=foothold,velocity={x=speed,y=0}}}
+    end
+    local function prepare_sample()
+        mover = move.new(graph)
+        begin(path[1])
+        ctx.scene = scene
+        sample(563,734,596,733.9762414001207,595.692829859338,83,0)
+        direction, action = nil, nil
+    end
+    prepare_sample()
+    assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach"
+        and direction == nil and action == nil, "the current support ID must confirm the planned jump source")
+    sample(577,780,595,781,595,83,125)
+    ctx.tick.time = 0.42
+    assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
+        "u577 remains on FH83 even though both coordinates pick the neighbouring platform")
+    sample(591,834,594,834.3,594,108,125)
+    ctx.tick.time = 0.84
+    assert(step(mover,ctx,world) == "running" and direction == "right" and action == nil,
+        "crossing to another support ID on the same platform preserves the planned edge")
+    sample(592,780,595,781,595,83,125)
+    game.character.physics.update_id = 591
+    status, reason = step(mover,ctx,world)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+        and direction == nil and action == nil, "the grounded approach cannot reuse a stale support ID")
+
+    for _, weaken in ipairs({
+        function(actor) actor.physics = nil end,
+        function(actor) actor.physics.update_id = 562 end,
+        function(actor) actor.physics.on_ground = false end,
+        function(actor) actor.on_ground = nil end,
+        function(actor) actor.x = 733 end,
+        function(actor) actor.on_rope = true end,
+        function(actor) actor.physics.support_foothold_id = nil end,
+        function(actor) actor.physics.support_foothold_id = 0 end,
+        function(actor) actor.physics.support_foothold_id = "83" end,
+        function(actor) actor.physics.support_foothold_id = 999 end,
+        function(actor) actor.physics.support_foothold_id = 84 end,
+        function() ctx.scene = {map_id=world.map_id,scene_generation=4,terrain={navigation={}}} end,
+        function() ctx.scene = {map_id=world.map_id,scene_generation=5,terrain={navigation=navigation}} end,
+        function() ctx.scene = {map_id=102000001,scene_generation=4,terrain={navigation=navigation}} end,
+    }) do
+        prepare_sample()
+        weaken(game.character)
+        status, reason = step(mover,ctx,world)
+        assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+            and direction == nil and action == nil, "missing, stale, invalid or wrong support must not override the display")
+    end
+    for _, foothold in ipairs({false,84}) do
+        prepare_sample()
+        sample(577,780,594,781,595,foothold or nil,125)
+        status, reason = step(mover,ctx,world)
+        if foothold then
+            assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch",
+                "known wrong support rejects even a matching display projection")
+        else
+            assert(status == "running" and mover.phase == "directional_approach",
+                "old observations without a support ID retain successful display validation")
+        end
+        assert(direction == nil and action == nil)
+    end
+    for _, foothold in ipairs({83,84}) do
+        prepare_sample()
+        sample(577,780,594,nil,nil,foothold,125)
+        status, reason = step(mover,ctx,world)
+        if foothold == 83 then
+            assert(status == "running" and mover.phase == "directional_approach",
+                "without native x a matching display may still use the original source check")
+        else
+            assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch",
+                "a known wrong source always rejects, even when the native coordinate is unavailable")
+        end
+        assert(direction == nil and action == nil)
+    end
+    prepare_sample()
+    world.character.on_ground = false
+    assert(step(mover,ctx,world) == "running" and mover.phase == "directional_prepare"
+        and direction == nil and action == nil, "a support ID must not override observed airborne state")
+    move.stop(mover)
+
+    -- Same support, but its observed x is outside a narrower lawful corridor.
+    path[1].directional_launch.corridor_left = 730
+    for _, established in ipairs({false,true}) do
+        prepare_sample()
+        if established then assert(step(mover,ctx,world) == "running" and mover.phase == "directional_approach") end
+        game.character.physics.x = 729
+        status, reason = step(mover,ctx,world)
+        assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "runup_outside_source"
+            and direction == nil and action == nil, "a native point outside the planned corridor must not permit movement")
+    end
+    world.map_id, world.scene_generation, ctx.scene = saved_map, saved_generation, saved_scene
+end
+
+-- Both coordinates can be inside the source corridor while only the display
+-- footpoint is in the launch window. A verified support needs both in range.
+do
+    local saved_map, saved_generation, saved_scene = world.map_id, world.scene_generation, ctx.scene
+    local navigation = {}
+    world.map_id, world.scene_generation = 1, 4
+    ctx.scene = {map_id=1,scene_generation=4,terrain={navigation=navigation}}
+    local graph = {navigation=navigation,foothold_platform={[83]=1},platforms={
+        {left=0,right=120,segments={0,120,0.1,0.1}},
+        {left=145,right=200,segments={145,200,0.1,0.1}},
+        {left=0,right=120,segments={0,120,0,0}},
+    }}
+    local edge = {kind="horizontal_jump",from=1,to=2,x=112,destination=155,rise=0,
+        directional_launch={mode="horizontal_jump",sign=1,direction="right",model_speed=125,model_jump_height=77,
+            source={platform=1,x=112,y=0.1,left=0,right=120},
+            target={platform=2,node=2,x=155,y=0.1,left=145,right=200},
+            launch_x=112,start_x=20,corridor_left=0,corridor_right=120,available_distance=112,runup_distance=92,
+            min_speed=100,window_before=8,window_after=4}}
+    local function sample(time, x, native_x, speed)
+        local update = ctx.tick.index + 1
+        world.character = {x=x,y=0,on_ground=true}
+        game.character = {x=x,y=0,on_ground=true,native_updates=update,
+            physics={x=native_x,y=0.1,on_ground=true,update_id=update,support_foothold_id=83,velocity={x=speed,y=0}}}
+        ctx.tick.time = time
+        return step(mover,ctx,world)
+    end
+    local function prepare_runup()
+        mover = move.new(graph)
+        begin(edge)
+        direction, action = nil, nil
+        assert(sample(0,20,20.65,0) == "running" and mover.phase == "directional_approach")
+        assert(sample(0.03,20,20.65,0) == "running" and mover.phase == "directional_settle")
+        assert(sample(0.06,20,20.65,0) == "running" and mover.phase == "directional_runup")
+    end
+    prepare_runup()
+    assert(sample(0.7,104,103.25,100) == "running" and mover.phase == "directional_runup"
+        and direction == "right" and action == nil, "native before the window must keep running without Jump")
+    assert(sample(0.73,105,104,100) == "running" and mover.phase == "flight" and action == "jump",
+        "submit Jump once both coordinates enter the original window")
+    move.stop(mover)
+
+    prepare_runup()
+    assert(sample(0.82,116,115.95,99) == "running" and mover.phase == "directional_runup" and action == nil)
+    status, reason = sample(0.85,116,116.65,100)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "launch_overshoot"
+        and mover.runup_window_after_effective == 4 and direction == nil and action == nil,
+        "native past the window must release input even if the display is still in range")
+
+    prepare_runup()
+    assert(sample(0.82,116,115.95,99) == "running" and mover.phase == "directional_runup" and action == nil)
+    status, reason = sample(0.85,116,nil,100)
+    assert(status == "failed" and reason == "runup_unavailable" and mover.last_failure.detail == "source_mismatch"
+        and direction == nil and action == nil, "a matching ID cannot override a wrong display if native x is missing")
+    world.map_id, world.scene_generation, ctx.scene = saved_map, saved_generation, saved_scene
+end
 terrain.platform_at = directional_platform_stub
 -- A directional edge without a planner contract fails once and releases input.
 mover=move.new({platforms={{left=-100,right=100,segments={-100,100,0,0}}}})
@@ -1926,9 +2094,9 @@ local function rope_reset(edges)
     assert(move.set_path(mover, edges))
     assert(mover.on_rope == nil and mover.rope_index == nil, "a new path clears rope attachment")
 end
-local function rope_tick(time, x, y, on_ground)
+local function rope_tick(time, x, y, on_ground, on_rope)
     ctx.tick.time = time
-    world.character = {x = x, y = y, on_ground = on_ground}
+    world.character = {x = x, y = y, on_ground = on_ground, on_rope = on_rope}
     return step(mover, ctx, world)
 end
 local status, reason
@@ -2746,6 +2914,133 @@ do
     assert(status=="failed" and reason=="landing_mismatch"
         and direction==nil and action==nil,
         "a latched rope13 top exit must still reject a wrong-platform landing")
+end
+
+-- #703 exact d12207b: the valid Down prehold for P11 -> rope15 can attach
+-- natively at the rope top before the planned y315 node. The mover must keep
+-- the real y275 attachment and climb to the planned node without adding Jump.
+do
+    local graph=assert(terrain.build(dofile("bot/test/fixtures/map_102000000.lua").navigation))
+    local path=assert(terrain.plan(graph,11,1,{speed=125,max_jump_height=77.00625,
+        drop_policy="conservative"}))
+    local edge=path[1]
+    assert(edge.kind=="rope_grab" and edge.rope_index==15 and edge.grab_y==315)
+    mover=move.new(graph);rope_reset(path)
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and mover.phase=="align" and direction=="left")
+    local edge_timeout=mover.edge_timeout
+    game.character.physics.x=499
+    world.character={x=499,y=273,on_ground=true,on_rope=false}
+    assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld
+        and direction=="down" and action==nil)
+    game.character.physics.x=492;game.character.physics.velocity={}
+    status,reason=rope_tick(.1,492,275,false,true)
+    assert(status=="running" and reason==nil and mover.phase=="climb"
+        and mover.index==1 and mover.on_rope==true and mover.rope_index==15
+        and mover.rope_node==nil and mover.edge_timeout==edge_timeout and mover.retries==0
+        and direction=="down" and action==nil,
+        "a proven early native attachment must climb from real y275 without changing its timeout or retry budget")
+    assert(rope_tick(.2,492,295,false,true)=="running" and mover.index==1
+        and direction=="down" and action==nil)
+    assert(rope_tick(.3,492,315,false,true)=="running" and mover.index==2
+        and mover.rope_node==edge.to and direction==nil and action==nil,
+        "the rope grab hands off only after reaching its planned node")
+
+    local function copy_edge(source)
+        local result={}
+        for key,value in pairs(source) do result[key]=value end
+        return result
+    end
+    local function prehold(candidate,candidate_graph,tail)
+        mover=move.new(candidate_graph or graph);rope_reset(tail and {candidate,tail} or {candidate})
+        world.ready,world.map_id,world.scene_generation=true,102000000,3
+        world.character={x=728,y=256,on_ground=true,on_rope=false}
+        game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+        assert(step(mover,ctx,world)=="running" and mover.phase=="align")
+        game.character.physics.x=499
+        world.character={x=499,y=273,on_ground=true,on_rope=false}
+        assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld and direction=="down")
+    end
+    local function rejects_preattach(message,on_rope)
+        status,reason=rope_tick(.1,492,275,false,on_rope)
+        assert(status=="running" and reason==nil and mover.phase=="align"
+            and mover.on_rope==nil and mover.rope_node==nil and direction==nil and action==nil,message)
+    end
+
+    mover=move.new(graph);rope_reset({edge})
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and not mover.rope_drop_preheld)
+    game.character.physics.x=492;game.character.physics.velocity={}
+    rejects_preattach("on_rope without the successful Down prehold is not accepted",true)
+
+    prehold(edge)
+    rejects_preattach("unknown native rope state is not accepted",nil)
+
+    prehold(edge)
+    world.scene_generation=4
+    rejects_preattach("a different scene generation cannot confirm the preheld attachment",true)
+
+    local wrong=copy_edge(edge);wrong.rope_index=14
+    prehold(wrong)
+    rejects_preattach("a different planned rope is not accepted",true)
+
+    local wrong_node=copy_edge(edge);wrong_node.to=edge.to+1
+    prehold(wrong_node)
+    rejects_preattach("grab_y must identify the planned node on the target rope",true)
+
+    local portal_tail={kind="rope_climb",from=edge.to,to=edge.to+1,x=edge.destination,
+        target_y=edge.grab_y-40,rope_index=edge.rope_index,rope_portal=true}
+    prehold(edge,nil,portal_tail)
+    rejects_preattach("rope portal movement is not widened by early attachment",true)
+
+    prehold(edge)
+    graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
+    rejects_preattach("ambiguous rope geometry is not accepted",true)
+    graph.ropes[#graph.ropes]=nil
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    status,reason=rope_tick(.2,492,315,true,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "ground contact cannot complete a preattached climb at the planned height")
+
+    prehold(edge)
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb")
+    graph.ropes[#graph.ropes+1]={index=999,x=492,y1=275,y2=588,platforms={}}
+    status,reason=rope_tick(.2,492,295,false,true)
+    assert(status=="running" and reason==nil and mover.index==1 and mover.rope_node==nil
+        and mover.retries==1 and direction==nil and action==nil,
+        "the target rope must remain unique until the planned node is reached")
+    graph.ropes[#graph.ropes]=nil
+
+    -- #704 exact d091fc8: a completed top-climb path leaves climb_top_exit on
+    -- the reusable mover. A later early Down attachment must not read that
+    -- ordinary rope_climb signal while moving down to its planned grab node.
+    local top_edge={kind="rope_climb",from=edge.to,to=edge.to-1,x=edge.destination,
+        target_y=275,rope_index=edge.rope_index}
+    local top_leave={kind="rope_leave",from=edge.to-1,to=11,x=edge.destination,
+        destination=499,rope_index=edge.rope_index}
+    mover=move.new(graph);rope_reset({top_edge,top_leave})
+    mover.on_rope,mover.rope_index=true,edge.rope_index
+    world.character={x=492,y=315,on_ground=false,on_rope=true}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit and direction=="up")
+    rope_reset(path)
+    world.ready,world.map_id,world.scene_generation=true,102000000,3
+    world.character={x=728,y=256,on_ground=true,on_rope=false}
+    game.character={movement={max_speed=125},physics={x=728,velocity={x=0,y=0}}}
+    assert(step(mover,ctx,world)=="running" and mover.climb_top_exit)
+    game.character.physics.x=499
+    world.character={x=499,y=273,on_ground=true,on_rope=false}
+    assert(step(mover,ctx,world)=="running" and mover.rope_drop_preheld and direction=="down")
+    game.character.physics.x=492;game.character.physics.velocity={}
+    assert(rope_tick(.1,492,275,false,true)=="running" and mover.phase=="climb"
+        and mover.index==1 and not mover.climb_top_exit and direction=="down" and action==nil,
+        "an early Down attachment must not inherit a previous climb's top-exit state")
 end
 -- Direction slots persist independently, and releasing jump must not clear skills.
 do
