@@ -40,6 +40,7 @@
     <ClInclude Include="NativeEquipAction.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeMotion.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeMobHp.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NativeRemoteAttacks.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeDeath.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeSceneTerrain.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\img\ImgResources.h"><Filter>Header Files</Filter></ClInclude>

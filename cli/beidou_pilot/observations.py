@@ -23,6 +23,7 @@ DOMAINS = frozenset({"stage", "scene", "inventory", "character", "quests", "hotk
                      "notifications", "cashshop"})
 # 跨图路线复用只读观察请求通道，但不是普通观察领域：不进入 capabilities，也不能用 observe 读取。
 WORLD_ROUTE = "world-route"
+REMOTE_ATTACKS = "remote-attacks"
 
 
 def client_root() -> Path:
@@ -166,6 +167,15 @@ class NativeObserver:
         report.update(self.metadata(result))
         report["read_seconds"] = round(time.monotonic() - started, 6)
         return report
+
+    def remote_attacks(self, after: int, timeout: float = 3) -> JsonObject:
+        """Read the bounded native remote attack window after this run's cursor."""
+        result, _ = self._read(REMOTE_ATTACKS, timeout, after)
+        assert self.session is not None
+        if (result.get("protocol") != 1 or result.get("domain") != REMOTE_ATTACKS
+                or result.get("run_id") != self.session.run_id):
+            raise ClientError("remote_attacks_identity_changed", "攻击观察响应不属于当前旁观客户端运行。")
+        return result
 
     def route(self, start: int, goal: int, timeout: float = 3) -> JsonObject:
         """查询原生世界地图的跨图路线；no_route 等路线结果按 data.status 返回。"""

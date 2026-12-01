@@ -625,6 +625,53 @@ status,reason=remote_pose(1927.22,657.65,true,-64.87,1.47,.3)
 assert(status=="failed" and reason=="landing_mismatch" and direction==nil,
     "ambiguous target contact remains a failed landing")
 
+-- #712 captured geometry: the character starts on the flat part of platform 19,
+-- then gains more than 10px of y while still grounded on its unique terminal
+-- slope. That slope contact is not flight and must keep the drop moving.
+local slope_drop_graph={platforms={
+    {left=-2070,right=360,segments={-2070,-540,1365,1365,-540,360,1365,1305}},
+    {left=-1360,right=-541,segments={-1360,-726,1198,1198,-726,-541,1198,1357}},
+    {left=-730,right=-700,segments={-730,-700,1218,1218}},
+}}
+local slope_drop={kind="drop",from=2,to=1,x=-549,destination=-506.5,rise=167,
+    provenance="native_drop"}
+local function start_slope_drop(graph)
+    mover=move.new(graph);begin(slope_drop)
+    return remote_pose(-1116,1198,true,125,0,0)
+end
+assert(start_slope_drop(slope_drop_graph)=="running" and direction=="right")
+local slope_platform,slope_match=terrain.platform_at(slope_drop_graph,-712,1210,20,true)
+assert(slope_platform==2 and slope_match.ambiguous and #slope_match.candidates==2
+    and slope_match.candidates[2].distance-slope_match.candidates[1].distance>.001,
+    "the captured source remains uniquely closest despite a floor 8px below")
+status,reason=remote_pose(-712,1210,true,135,116,.3)
+assert(status=="running" and not reason and mover.phase=="launch" and direction=="right"
+    and not mover.airborne and mover.launch_x==nil,
+    "a unique grounded source slope keeps moving after the remote 10px height delta")
+status,reason=remote_pose(-535,1280,false,125,120,.4)
+assert(status=="running" and not reason and mover.phase=="wait" and direction==nil
+    and mover.airborne and mover.launch_x==-535 and mover.launch_source=="airborne_observation",
+    "the first real airborne sample still hands the drop to landing wait")
+
+-- Ambiguous or non-source ground contact still releases conservatively; without
+-- an airborne sample, later target contact cannot be promoted to success.
+local ambiguous_slope_graph={platforms={slope_drop_graph.platforms[1],
+    slope_drop_graph.platforms[2],slope_drop_graph.platforms[3],
+    {left=-1360,right=-541,segments={-1360,-726,1198,1198,-726,-541,1198,1357}}}}
+start_slope_drop(ambiguous_slope_graph)
+assert(remote_pose(-712,1210,true,135,116,.3)=="running"
+    and mover.phase=="wait" and direction==nil and not mover.airborne,
+    "an ambiguous source projection releases instead of assuming ground support")
+start_slope_drop(slope_drop_graph)
+assert(remote_pose(-506.5,1365,true,125,120,.3)=="running"
+    and mover.phase=="wait" and direction==nil and not mover.airborne)
+assert(remote_pose(-506.5,1365,true,0,0,.4)=="running" and mover.phase=="wait",
+    "missed airborne observation on another platform remains unconfirmed")
+start_slope_drop(slope_drop_graph)
+assert(remote_pose(-2500,1210,true,125,120,.3)=="running"
+    and mover.phase=="wait" and direction==nil and not mover.airborne,
+    "unknown grounded projection keeps the conservative release")
+
 mover = move.new(drop_graph)
 begin(natural_drop)
 world.character = {x=-93,y=469,on_ground=true}

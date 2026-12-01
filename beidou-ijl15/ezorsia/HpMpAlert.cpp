@@ -4,6 +4,7 @@
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
 #include "NativeCombatRewards.h"
+#include "NativeRemoteAttacks.h"
 
 namespace {
 constexpr DWORD kSaveGlobalAddr = 0x0049C8E7;
@@ -32,13 +33,18 @@ struct CInPacket {
     bool Loopback;
     int State;
     void* Data;
-    unsigned long Size;
-    unsigned short RawSeq;
-    unsigned short DataLen;
-    unsigned short Unknown;
+    std::uint16_t Size;
+    std::uint16_t RawSeq;
+    std::uint16_t DataLen;
     unsigned int Offset;
     void* Unk;
 };
+
+// V17 receive assembly (0x006EC424) and Decode2 (0x0042470C) operate on
+// word-sized receive/declared lengths; the sequence word is not part of Size.
+static_assert(offsetof(CInPacket, Size) == 0x0C && offsetof(CInPacket, RawSeq) == 0x0E
+                  && offsetof(CInPacket, DataLen) == 0x10 && offsetof(CInPacket, Offset) == 0x14,
+              "V17 receive packet layout requires Win32");
 
 using SendPacket_t = void(__fastcall*)(void* pThis, void* edx, COutPacket* packet);
 static SendPacket_t g_SendPacket = reinterpret_cast<SendPacket_t>(0x0049637B);
@@ -130,6 +136,7 @@ static void __fastcall SaveGlobal_Hook(void* pThis, void* edx) {
 
 using ProcessPacket_t = void(__fastcall*)(void* pThis, void* edx, CInPacket* packet);
 static ProcessPacket_t s_ProcessPacket = reinterpret_cast<ProcessPacket_t>(kProcessPacketAddr);
+static bool s_ReceiveHookInstalled = false;
 
 static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* packet) {
     HandleHpMpAlertPacket(packet);
@@ -139,10 +146,13 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
     BeiDouBridge::NativeChatBroadcast::OnPacket(packet);
     BeiDouBridge::NativeBuffs::OnPacket(packet);
     __try {
-        if (packet && !packet->Loopback && packet->Data && packet->Size >= 40) {
-            const auto* data = static_cast<const unsigned char*>(packet->Data);
-            if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data + 4, packet->Size - 4))
+        if (packet && !packet->Loopback && packet->Data && packet->DataLen >= 2
+            && packet->Size >= 4u + packet->DataLen) {
+            const auto* data = static_cast<const unsigned char*>(packet->Data) + 4;
+            const auto size = packet->DataLen;
+            if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                 BeiDouBridge::NativeCombatRewards::Record(exp);
+            BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -155,5 +165,10 @@ void HookSaveGlobal(bool enable) {
 }
 
 void HookHpMpAlertRecv(bool enable) {
-    Memory::SetHook(enable, reinterpret_cast<void**>(&s_ProcessPacket), ProcessPacket_Hook);
+    if (Memory::SetHook(enable, reinterpret_cast<void**>(&s_ProcessPacket), ProcessPacket_Hook))
+        s_ReceiveHookInstalled = enable;
+}
+
+bool BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled() {
+    return s_ReceiveHookInstalled;
 }
