@@ -1391,7 +1391,7 @@ local function main(context)
                 and memory.mover.edges[memory.mover.index or 1]
             local expected_landing = edge and edge.to == character.platform
                 and (memory.hunt_action == "patrol" or memory.hunt_action == "combat"
-                    and memory.combat and memory.combat.moving == "perch")
+                    and memory.combat and (memory.combat.moving == "perch" or memory.combat.moving == "cross_platform"))
             if memory.hunt_last_platform and memory.hunt_last_platform ~= character.platform and not expected_landing then
                 abort_sweep()
                 if memory.mover and memory.mover.status == "running" then move.stop(memory.mover) end
@@ -1417,7 +1417,7 @@ local function main(context)
         if star_jump then
             mob = star_jump.target
         elseif not priority_drop then
-            mob, perch = combat.select(world, {hunt = true, platform_only = local_only,
+            mob, perch = combat.select(world, {hunt = true, effective_range = true, platform_only = local_only,
                 config = bot.config or defaults, graph = memory.graph, context = context})
         end
         metric_call("target", mob)
@@ -1488,7 +1488,7 @@ local function main(context)
         if mover then
             local status, reason
             if action == "combat" then
-                status, reason = combat.step(context, world, mob, mover, {perch = perch})
+                status, reason = combat.step(context, world, mob, mover, {perch = perch, effective_range = true})
                 if status ~= "failed" then heat_target_id = mob.object_id end
             elseif action == "loot" then
                 memory.hunt_drop = drop
