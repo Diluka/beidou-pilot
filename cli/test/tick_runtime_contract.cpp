@@ -1506,12 +1506,29 @@ end)lua"));
     Step(unsupported, other);
     StatusIs(other, "unsupported", "completed");
     Check(unsupported.requests.empty(), "unsupported inputs have no native side effects");
-    for (const auto& bad :
-         {"p.move('LEFT')", "p.move(1)", "p.skill()", "p.skill(nil, 1)", "p.skill(1, nil)", "p.skill(0)", "p.skill(-1)",
-          "p.skill(2147483648)", "p.skill(1.5)", "p.skill('1')", "p.skill(false)", "p.skill({})", "p.use_item()",
+    for (const auto& bad : {"p.move('LEFT')",
+                            "p.move(1)",
+                            "p.skill()",
+                            "p.skill(nil, 1)",
+                            "p.skill(1, nil)",
+                            "p.skill(0)",
+                            "p.skill(-1)",
+                            "p.skill(2147483648)",
+                            "p.skill(1.5)",
+                            "p.skill('1')",
+                            "p.skill(false)",
+                            "p.skill({})",
+                            "p.use_item()",
 
-          "p.use_item(2147483648)", "p.return_scroll(nil)", "p.return_scroll(2147483648)", "p.jump(1)", "p.revive(1)",
-          "p.stop(1)", "p.stop(nil)", "p.stop('all')", "p.stop('owned', 1)"}) {
+                            "p.use_item(2147483648)",
+                            "p.return_scroll(nil)",
+                            "p.return_scroll(2147483648)",
+                            "p.jump(1)",
+                            "p.revive(1)",
+                            "p.stop(1)",
+                            "p.stop(nil)",
+                            "p.stop('all')",
+                            "p.stop('owned', 1)"}) {
         const auto id = "invalid-" + std::to_string(other.Statuses().Elements().size());
         Start(other, id, Source("function main(c) local p=c.game.player; " + std::string(bad) + " end"));
         Step(unsupported, other);
@@ -1875,13 +1892,14 @@ void OwnedStopSessions() {
           "independent sessions must commit dynamic directions/action slots beside survival item input");
     Step(native, runtime);
     Drain(native, runtime, "dynamic", "completed", "script_returned");
-    Check(native.directions.empty()
-              && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
-              && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Stop
-              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
-              && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Stop
-              && native.changes.size() == 2,
-          "owned stop must clear both owned axes and action drafts without committing replacements or touching survival");
+    Check(
+        native.directions.empty()
+            && native.intents[static_cast<std::size_t>(ActionSlot::Attack)].kind == ActionKind::Stop
+            && native.intents[static_cast<std::size_t>(ActionSlot::Jump)].kind == ActionKind::Stop
+            && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000
+            && native.intents[static_cast<std::size_t>(ActionSlot::Pickup)].kind == ActionKind::Stop
+            && native.changes.size() == 2,
+        "owned stop must clear both owned axes and action drafts without committing replacements or touching survival");
     StatusIs(runtime, "survival", "running");
     auto survivalTicks = Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number();
 
@@ -1914,15 +1932,13 @@ void OwnedStopSessions() {
     Check(native.directions == std::vector<std::string>{"up"}, "path session must commit its own direction");
     Step(native, runtime);
     Drain(native, runtime, "path-error", "cancelled", "script_error");
-    Check(native.directions.empty()
-              && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
+    Check(native.directions.empty() && native.intents[static_cast<std::size_t>(ActionSlot::Item)].itemId == 2000000,
           "path script error must release only its direction and leave survival committed");
     StatusIs(runtime, "survival", "running");
     Check(Field(Field(runtime.CurrentStatus("survival"), "tick"), "index").Number() > survivalTicks,
           "survival session must continue advancing while pathfinding terminates");
 
-    Start(runtime, "global-stop",
-          Source("function main(c) assert(c.game.player.stop()); return 'done' end"));
+    Start(runtime, "global-stop", Source("function main(c) assert(c.game.player.stop()); return 'done' end"));
     Step(native, runtime);
     Drain(native, runtime, "global-stop", "completed", "script_returned");
     Check(native.intents[static_cast<std::size_t>(ActionSlot::Item)].kind == ActionKind::Stop,

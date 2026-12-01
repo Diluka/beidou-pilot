@@ -333,14 +333,20 @@ def start_default_bot(
     package_root = IMAGE_BOT_ROOT
     entry = package_root / "main.lua"
     scripts = state.get("scripts", [])
-    guards = [(index, script) for index, script in enumerate(scripts)
-              if script["status"] == "running" and is_survival_script(script, package_root)]
+    guards = [
+        (index, script)
+        for index, script in enumerate(scripts)
+        if script["status"] == "running" and is_survival_script(script, package_root)
+    ]
     if len(guards) > 1 or any(script["error"] is not None for _, script in guards):
         raise ClientError("bot_survival_unavailable", "生存会话状态冲突或正在结束；请先检查 script status。")
     survival_id = guards[0][1]["id"] if guards else None
-    dynamic = [(index, script) for index, script in enumerate(scripts)
-               if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-               and any(module["name"] == "lib.idle" for module in script.get("modules", []))]
+    dynamic = [
+        (index, script)
+        for index, script in enumerate(scripts)
+        if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
+        and any(module["name"] == "lib.idle" for module in script.get("modules", []))
+    ]
     active = [script for _, script in dynamic if script["status"] == "running" and script["error"] is None]
     if len(active) > 1:
         raise ClientError("input_busy", "有多个活动动态会话；请先检查 script status。")
@@ -357,8 +363,7 @@ def start_default_bot(
             "script_file": str(entry),
             "script": cast(JsonObject, active[0]),
         }
-    if (guards and dynamic and dynamic[-1][0] > guards[0][0]
-            and dynamic[-1][1].get("return_reason") == "supply_handoff"):
+    if guards and dynamic and dynamic[-1][0] > guards[0][0] and dynamic[-1][1].get("return_reason") == "supply_handoff":
         # The retiring guard may still be consuming the safe-town handoff.
         raise ClientError("bot_supply_handoff", "机器人正在交接补给；请先确认生存会话已结束。")
     if automatic:
@@ -377,7 +382,13 @@ def start_default_bot(
         protection_entry = package_root / "survival.lua"
         protection_source, _ = read_strategy_entry(protection_entry)
         protection = launch_script(
-            bridge, protection_entry, protection_source, {}, package_root=package_root, seconds=None, wait_for_start=True,
+            bridge,
+            protection_entry,
+            protection_source,
+            {},
+            package_root=package_root,
+            seconds=None,
+            wait_for_start=True,
         )
         if protection["status"] != "running":
             raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)

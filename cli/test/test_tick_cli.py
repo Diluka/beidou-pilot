@@ -105,13 +105,23 @@ class TickCliContract(unittest.TestCase):
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         survival_id = "a" * 32
-        protection = {**tick_state(survival_id), "module_root": r"Z:\opt\beidou-pilot\bot",
-                      "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}]}
-        fault = {**tick_state("b" * 32, stopped=True), "reason": "script_error", "error": "navigation fault",
-                 "module_root": protection["module_root"], "modules": [{"name": "lib.idle", "file": "lib/idle.lua"}]}
+        protection = {
+            **tick_state(survival_id),
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
+        }
+        fault = {
+            **tick_state("b" * 32, stopped=True),
+            "reason": "script_error",
+            "error": "navigation fault",
+            "module_root": protection["module_root"],
+            "modules": [{"name": "lib.idle", "file": "lib/idle.lua"}],
+        }
         self.files.state.update(script=fault, scripts=[protection, fault])
         self.files.publish()
-        with patch("beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "c" * 32}) as start:
+        with patch(
+            "beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "c" * 32}
+        ) as start:
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
         start.assert_called_once()
         self.assertEqual("main.lua", start.call_args.args[1].name)

@@ -142,11 +142,14 @@ class LuaStrategyContract(unittest.TestCase):
                 patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
                 patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
-                patch.object(BridgeClient, "run_script", side_effect=[
-                    {"status": "running", "script_id": session} for session in (
-                        ("protection", "dynamic") if bot == image_bot else ("standalone",)
-                    )
-                ]) as launch,
+                patch.object(
+                    BridgeClient,
+                    "run_script",
+                    side_effect=[
+                        {"status": "running", "script_id": session}
+                        for session in (("protection", "dynamic") if bot == image_bot else ("standalone",))
+                    ],
+                ) as launch,
             ):
                 code, output = self.cli("script", "start", *arguments)
                 self.assertEqual(0, code, output)
