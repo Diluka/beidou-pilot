@@ -204,6 +204,14 @@ class LoginProfileContract(unittest.TestCase):
             reported = json.loads(output.getvalue())["data"]["bot"]
             self.assertEqual("bot-session", reported["script_id"])
             self.assertEqual("survival-session", reported["survival_session_id"])
+            self.assertEqual(
+                {kind: f"{kind}-session" for kind in ("idle", "navigate", "follow", "hunt")},
+                reported["behavior_sessions"],
+            )
+            self.assertEqual(
+                {kind: f"{kind}-session" for kind in ("equipment", "ap", "sp")},
+                reported["growth_sessions"],
+            )
             self.assertEqual(9, launch.call_count)
             protection_call = launch.call_args_list[0]
             self.assertIsNone(protection_call.kwargs["seconds"])

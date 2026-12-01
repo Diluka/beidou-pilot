@@ -919,8 +919,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
                 "reused": bot.get("reused", False),
                 "survival_session_id": bot["survival_session_id"],
-                **({"behavior_sessions": bot["behavior_sessions"]} if "behavior_sessions" in bot else {}),
-                **({"handoff": bot["handoff"]} if "handoff" in bot else {}),
+                **{key: bot[key] for key in ("behavior_sessions", "growth_sessions", "handoff") if key in bot},
             }
         return opened
     if cmd == "close":
