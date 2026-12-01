@@ -97,6 +97,17 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
     with control(backend, "quick idle"):
         state, _ = quick_observe(backend, instance_id, character_id)
         active = [script for script in state.get("scripts", []) if script["status"] == "running" and not is_survival_script(script)]
+        if not active:
+            # The resident observer survives an executor failure. It can confirm
+            # safe idle without restarting the previous behavior or its mail.
+            for observer in state.get("observers", []):
+                if observer.get("id") != "resident-primary-goal" or observer.get("status") != "running":
+                    continue
+                goal = observer.get("return_value")
+                if (isinstance(goal, dict) and goal.get("kind") == "idle" and goal.get("status") == "ready"
+                        and goal.get("character_id") == character_id and goal.get("executor_session_id") is None):
+                    return {"status": "idle", "message": "机器人已在安全待命。", "request_id": request_id}
+            raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。")
         if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
         publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)

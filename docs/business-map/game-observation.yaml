@@ -41,6 +41,21 @@ nodes:
         file: cli/beidou_pilot/snapshot.py
         value: format_snapshot
         description: 在可读结果中保留未知可见性和不支持的对话状态。
+  - id: game-observation.record-map
+    kind: scenario
+    name: 旁观录制一张地图
+    summary: 由旁观角色记录当前地图已同步的场景和所有远端攻击，分析时再按角色复盘。
+    aliases: [record-map, 旁观打怪, 刷怪复盘]
+    notes: >-
+      采集不裁剪到视窗，也不读取服务端或发送游戏输入。客户端可能只收到范围内的攻击，
+      本端列表完整不等于覆盖整个服务端地图。攻击公告不等于击杀、掉落归属或最终结算。
+    anchors:
+      - kind: file
+        value: cli/beidou_pilot/map_recording.py
+        description: 固定观察实例与地图，保存未裁剪采样、攻击公告及采集缺口。
+      - kind: file
+        value: beidou-ijl15/ezorsia/NativeRemoteAttacks.h
+        description: 从旁观客户端收到的已识别战斗公告提取时间线事件。
   - id: game-observation.capabilities
     kind: operation
     name: 查询当前支持范围
@@ -154,6 +169,8 @@ nodes:
 relations:
   - {from: game-observation.observe, type: part_of, to: game-observation, summary: 原生领域读取属于事实观察。}
   - {from: game-observation.snapshot, type: part_of, to: game-observation, summary: 可决策快照由事实观察组织。}
+  - {from: game-observation.record-map, type: part_of, to: game-observation, summary: 旁观录制从游戏事实形成可复盘的时间线。}
+  - {from: game-observation.record-map, type: constrained_by, to: game-observation.truth, summary: 本端未收到的战斗和实体不伪造为完整事实。}
   - {from: game-observation.capabilities, type: part_of, to: game-observation, summary: 支持声明由观察域对外投影。}
   - {from: game-observation.collect-native, type: part_of, to: game-observation, summary: 各端采集实现同一观察责任。}
   - {from: game-observation.facts, type: part_of, to: game-observation, summary: 原生事实的来源与可用性语义归观察域。}
@@ -184,6 +201,25 @@ relations:
   - {from: game-observation.capabilities, type: constrained_by, to: game-observation.truth, summary: 离线不能将未知原生动作能力写成已支持或不支持。}
   - {from: game-observation.capabilities, type: publishes, to: client-session.cli, summary: 统一入口提供后端领域和动作能力查询。}
 flows:
+  - id: game-observation.record-map.flow
+    name: 录制玩家的打怪过程
+    summary: 旁观同一地图中玩家的真实打法，为改进脚本保存带覆盖说明的地图时间线。
+    scenario: game-observation.record-map
+    startsAt: select
+    steps:
+      - {id: select, kind: action, name: 选择已入图的旁观工作台, summary: 录制当前地图，不需要指定被录制角色。}
+      - {id: ready, kind: decision, name: 能否建立同图采集基线, summary: 确认旁观角色当前地图和原生观测能力。}
+      - {id: rejected, kind: outcome, name: 拒绝无法建立基线的录制, summary: 告知操作者当前客户端或地图为何不可录制。}
+      - {id: sample, kind: action, name: 只读记录地图和攻击公告, summary: 保存全本端列表、远端战斗和已识别缺口。, concept: game-observation.record-map}
+      - {id: keep, kind: decision, name: 是否仍属同一张图且未到期限, summary: 按原运行与场景身份判断是否继续采样。}
+      - {id: finish, kind: outcome, name: 保留时间线和停止原因, summary: 复盘时区分观测到的事件、数据缺口和未知。}
+    transitions:
+      - {from: select, to: ready}
+      - {from: ready, to: sample, when: 有效地图与旁观读取能力已确认}
+      - {from: ready, to: rejected, when: 不满足录制条件}
+      - {from: sample, to: keep}
+      - {from: keep, to: sample, when: 仍可继续采集}
+      - {from: keep, to: finish, when: 到期、中止或场景失效}
   - id: game-observation.snapshot.flow
     name: 获取当前游戏态势
     summary: 从原生取样生成可决策快照，并保留未入图、领域不可用与场景变化的实际结果。

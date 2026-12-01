@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from beidou_pilot.backend import ClientError
 from beidou_pilot.quick_move import quick_idle, quick_move
 
 
@@ -46,7 +47,6 @@ class QuickMoveTests(unittest.TestCase):
              patch("beidou_pilot.quick_move.quick_observe", return_value=(self.state, {})), \
              patch("beidou_pilot.quick_move.NativeObserver", return_value=observer), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            from beidou_pilot.backend import ClientError
             with self.assertRaises(ClientError) as error:
                 quick_move(self.backend, "instance", 7, "map", "200")
             self.assertEqual("cancelled", error.exception.code)
@@ -60,3 +60,25 @@ class QuickMoveTests(unittest.TestCase):
              patch("beidou_pilot.quick_move.quick_observe", return_value=(self.state, {})), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
             self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+
+    def test_missing_executor_requires_independent_coordinator_confirmation(self):
+        goal = {"kind": "idle", "status": "ready", "character_id": 7}
+        observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
+        state = {
+            "scripts": [{"id": "old", "status": "failed", "control_released": True}],
+            "observers": [observer],
+        }
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move.publish_quick_command") as publish:
+            self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+            for changes in (
+                {"status": "waiting_release"}, {"status": "transaction_unknown"}, {"status": "stopped"},
+                {"character_id": 8}, {"executor_session_id": "old"},
+            ):
+                with self.subTest(changes=changes):
+                    observer["return_value"] = goal | changes
+                    with self.assertRaises(ClientError) as error:
+                        quick_idle(self.backend, "instance", 7)
+                    self.assertEqual("idle_not_confirmed", error.exception.code)
+            publish.assert_not_called()

@@ -249,6 +249,10 @@ def parser() -> Parser:
     q.add_argument("name")
     q.add_argument("--seconds", type=float, default=10)
     q.add_argument("--fps", type=int, default=10)
+    q = command("record-map", "只读录制旁观端当前地图的所有已同步场景和攻击", allow_abbrev=False)
+    q.add_argument("name")
+    q.add_argument("--seconds", type=float, default=60)
+    q.add_argument("--interval-ms", type=int, default=50, help="场景取样间隔，25 至 1000 毫秒")
     return p
 
 
@@ -919,6 +923,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             parsed = parser().parse_args([str(v) for v in words])
             if parsed.command == "batch":
                 raise ClientError("usage", "batch不支持嵌套；持续控制请使用tick脚本。", {"index": index})
+            if parsed.command == "record-map":
+                raise ClientError("usage", "record-map 须独立运行，不进入动作批次。", {"index": index})
             if parsed.command == "script" and parsed.action in {"run", "start", "describe"}:
                 raise ClientError(
                     "usage",
@@ -1010,6 +1016,13 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         report = backend.read("record", args.name, "--seconds", str(args.seconds), "--fps", str(args.fps))
         if report["status"] != "completed":
             raise ClientError("record_incomplete", "画面录制未完整结束，保留已有帧与失败记录。", report)
+        return report
+    if cmd == "record-map":
+        from .map_recording import record_map
+
+        report = record_map(backend, args.name, seconds=args.seconds, interval_ms=args.interval_ms)
+        if report["status"] != "completed":
+            raise ClientError("record_map_incomplete", "旁观录制已提前结束，保留已有数据与停止原因。", report)
         return report
     raise ClientError("unknown_command", "未知命令。")
 
@@ -1127,6 +1140,7 @@ def main(argv: list[str] | None = None) -> int:
                 "inspect",
                 "screenshot",
                 "record",
+                "record-map",
                 "hotkeys",
             )
             or (args.command == "bridge" and args.action == "status")
@@ -1142,13 +1156,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "close":
             result = dispatch(backend, args)
         elif (
-            args.command == "quick"
+            args.command in {"quick", "record-map"}
             or args.command == "script"
             and not readonly
             or args.command == "events"
             and args.action == "watch"
         ):
-            # Quick workflows own their short submission lock and long-running workflow lease.
+            # Let bounded watches and long-running workflows handle graceful termination.
             previous_handler = signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
                 result = dispatch(backend, args)
