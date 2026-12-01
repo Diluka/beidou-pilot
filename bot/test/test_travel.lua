@@ -982,7 +982,11 @@ assert(status=="failed" and reason=="rope_portal_timeout" and commands[#commands
 move.new,move.set_path,move.step=original_new,original_set,original_step
 terrain.build,terrain.platform_at,terrain.plan=original_build,original_at,original_plan
 local training_navigation=dofile("bot/test/fixtures/map_104040000.lua")
-ctx.scene.terrain={status="available",navigation=training_navigation}
+local training_portals={
+    {index=7,name="in00",x=958,y=-851,type=3,target_map_id=104040001,target_name="st00"},
+    {index=17,name="east00",x=1625,y=216,type=2,target_map_id=100000000,target_name="west00",script=""},
+}
+ctx.scene.terrain={status="available",navigation=training_navigation,portals=training_portals}
 ctx.game.character={movement={max_speed=125,max_jump_height=77.00625},physics={velocity={x=0,y=0}}}
 world={ready=true,map_id=104040000,scene_generation=1,character={x=1247,y=150,on_ground=true}}
 state=travel.new({{map=104040000,portal="in00",x=958,y=-851}},104040001)
@@ -1003,6 +1007,30 @@ assert(travel.step(state,ctx,world)=="running" and state.portal_wait==7 and comm
 world.map_id=104040001
 status,reason,event=travel.step(state,ctx,world)
 assert(status=="running" and event.kind=="portal/confirmed")
+
+-- The opposite east00 leg must not climb through non-target type3 in00.
+-- The verified x=1143 downjump crosses P19->P18 only after the native geometry
+-- and the ordinary east00 metadata both match the captured training field.
+ctx.game.character={movement={max_speed=125,max_jump_height=75},physics={velocity={x=0,y=0}}}
+world={ready=true,map_id=104040000,scene_generation=2,character={x=1058,y=-695,on_ground=true}}
+state=travel.new({{map=104040000,portal="east00",x=1625,y=216}},100000000)
+ctx.tick.time=8
+status,reason,event=travel.step(state,ctx,world)
+assert(status=="running" and event.kind=="plan" and #state.mover.edges==5
+    and state.mover.edges[1].kind=="drop" and state.mover.edges[1].from==20 and state.mover.edges[1].to==19
+    and state.mover.edges[2].kind=="downjump" and state.mover.edges[2].from==19
+    and state.mover.edges[2].to==18 and state.mover.edges[2].x==1143
+    and state.mover.edges[2].provenance=="verified_route_downjump"
+    and not state.rope_portal and state.mover.edges[#state.mover.edges].to==1,
+    "east00 must avoid the non-target type3 activation band and use only the exact clear downjump alternative")
+do
+    local plan, why = terrain.plan(state.graph, 20, 1, {
+        start_x=1058, goal_x=1625, speed=125, max_jump_height=75, drop_policy="conservative",
+        avoid_rope_portals={{x=958,y=-851}}, verified_downjump={from=19,to=18,x=1143},
+        blocked={["19:18:downjump"]=true},
+    })
+    assert(not plan and why=="no_path", "a failed downjump must not re-enable the unintended hidden portal")
+end
 
 -- Drive the real mover through the captured P25->P27 wrong-platform landing so
 -- travel/edge_failed is verified against production failure metadata, not only mocks.

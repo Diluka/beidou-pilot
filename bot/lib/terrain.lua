@@ -596,6 +596,21 @@ function M.plan(graph, from_index, to_index, options)
     end
 
     local adjacency, edges, shortcut_costs = {}, {}, {}
+    local avoid_rope_portals = options.avoid_rope_portals
+    local rope_node_y = {}
+    if avoid_rope_portals then
+        for _, node in ipairs(graph.rope_nodes) do rope_node_y[node.node] = node.y end
+    end
+    local function crosses_unintended_rope_portal(x, from_y, to_y)
+        if not avoid_rope_portals or not from_y or not to_y or to_y >= from_y then return false end
+        for _, portal in ipairs(avoid_rope_portals) do
+            -- A climb holds Up. Use the same open activation window as travel.
+            if math.abs(x - portal.x) < 25 and from_y > portal.y - 100 and to_y < portal.y + 25 then
+                return true
+            end
+        end
+        return false
+    end
     local edge_kinds = {"walk", "step", "jumpup", "drop", "rope"}
     local tuple_sizes = {walk = 5, step = 5, jumpup = 5, drop = 5, rope = 6}
     local candidate_values = candidates
@@ -671,6 +686,10 @@ function M.plan(graph, from_index, to_index, options)
                         end
                     elseif planned_kind == "rope" then
                         valid = rise ~= 0
+                        local source_y = avoid_rope_portals and valid and height_range(platforms[from], x, x)
+                        if source_y and crosses_unintended_rope_portal(x, source_y, source_y + rise) then
+                            valid = false
+                        end
                     end
                 end
                 local launch
@@ -799,40 +818,49 @@ function M.plan(graph, from_index, to_index, options)
                 local left = math.max(source.left, target.left) + 8
                 local right = math.min(source.right, target.right) - 8
                 if left <= right and target.right - target.left >= model.min_platform_width then
-                    local x = (left + right) / 2
-                    local lo, hi = x - 8, x + 8
-                    local source_top, source_bottom = height_range(source, lo, hi, true)
-                    local target_top, target_bottom = height_range(target, lo, hi, true)
-                    local clear = source_top and target_top and target_top > source_bottom
-                    if clear then
-                        for i, platform in ipairs(platforms) do
-                            if i ~= from and i ~= to then
-                                local top, bottom = height_range(platform, lo, hi)
-                                if top and top <= target_bottom and bottom >= source_top - model.stand_height then
+                    local points={(left+right)/2}
+                    local verified=options.verified_downjump
+                    if verified and verified.from==from and verified.to==to
+                        and finite_number(verified.x) and verified.x>=left and verified.x<=right
+                        and math.abs(verified.x-points[1])>0.001 then
+                        points[#points+1]=verified.x
+                    end
+                    for _,x in ipairs(points) do
+                        local lo, hi = x - 8, x + 8
+                        local source_top, source_bottom = height_range(source, lo, hi, true)
+                        local target_top, target_bottom = height_range(target, lo, hi, true)
+                        local clear = source_top and target_top and target_top > source_bottom
+                        if clear then
+                            for i, platform in ipairs(platforms) do
+                                if i ~= from and i ~= to then
+                                    local top, bottom = height_range(platform, lo, hi)
+                                    if top and top <= target_bottom and bottom >= source_top - model.stand_height then
+                                        clear = false
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if clear then
+                            for i = 1, #graph.walls, 3 do
+                                local wx, top, bottom = graph.walls[i], graph.walls[i+1], graph.walls[i+2]
+                                if wx >= lo - model.wall_margin and wx <= hi + model.wall_margin
+                                    and top <= target_bottom and bottom >= source_top - model.stand_height then
                                     clear = false
                                     break
                                 end
                             end
                         end
-                    end
-                    if clear then
-                        for i = 1, #graph.walls, 3 do
-                            local wx, top, bottom = graph.walls[i], graph.walls[i+1], graph.walls[i+2]
-                            if wx >= lo - model.wall_margin and wx <= hi + model.wall_margin
-                                and top <= target_bottom and bottom >= source_top - model.stand_height then
-                                clear = false
-                                break
-                            end
+                        if clear then
+                            local edge = {kind="downjump", from=from, to=to, x=x, destination=x,
+                                rise=height_range(target, x, x) - height_range(source, x, x),
+                                cost=0.6 + math.abs(platform_x[to] - platform_x[from]) / effective_speed,
+                                provenance=verified and verified.from==from and verified.to==to
+                                    and math.abs(x-verified.x)<0.001 and "verified_route_downjump" or "derived_downjump"}
+                            adjacency[from] = adjacency[from] or {}
+                            adjacency[from][#adjacency[from] + 1] = edge
+                            edges[#edges + 1] = edge
                         end
-                    end
-                    if clear then
-                        local edge = {kind="downjump", from=from, to=to, x=x, destination=x,
-                            rise=height_range(target, x, x) - height_range(source, x, x),
-                            cost=0.6 + math.abs(platform_x[to] - platform_x[from]) / effective_speed,
-                            provenance="derived_downjump"}
-                        adjacency[from] = adjacency[from] or {}
-                        adjacency[from][#adjacency[from] + 1] = edge
-                        edges[#edges + 1] = edge
                     end
                 end
             end
@@ -873,6 +901,9 @@ function M.plan(graph, from_index, to_index, options)
     end
     local function add_edge(edge)
         edge.provenance = edge.provenance or "derived_" .. edge.kind
+        if edge.kind == "rope_climb" and crosses_unintended_rope_portal(edge.x, rope_node_y[edge.from], edge.target_y) then
+            return
+        end
         -- A portal node must be reached by a confirmed rope climb, not a grab
         -- that can attach at an arbitrary height along the rope.
         local target = rope_target_by_node and rope_target_by_node[edge.to]

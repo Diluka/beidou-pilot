@@ -857,7 +857,43 @@ function M.step(s, context, world)
     if not s.path then
         local movement = context.game.character.movement or { max_speed = 125, max_jump_height = 77 }
         local rejections = {}
-        local options = {speed = movement.max_speed, max_jump_height = movement.max_jump_height, blocked = s.blocked or {},
+        local verified_downjump, avoid_rope_portals
+        -- Training I's upper return landing is below a hidden portal on rope 8.
+        -- Climbing past it with Up while leaving for Henesys can re-enter Training II.
+        if world.map_id == 104040000 and expected == 100000000 and not s.retreat and not s.alternate
+            and not s.rope_portal and leg.portal == "east00" and leg.x == 1625 and leg.y == 216 then
+            local doors = context.scene.terrain.portals or {}
+            local matches, confirmed, hidden = 0, false, {}
+            for _, door in ipairs(doors) do
+                if door.name == leg.portal and door.x == leg.x and door.y == leg.y then
+                    matches = matches + 1
+                    confirmed = door.type == 2 and door.target_map_id == expected and door.target_name == "west00"
+                        and (door.script == nil or door.script == "") and door.malformed == nil
+                elseif door.type == 3 and door.malformed == nil
+                    and type(door.x) == "number" and type(door.y) == "number" then
+                    hidden[#hidden + 1] = {x = door.x, y = door.y}
+                end
+            end
+            if matches == 1 and confirmed and #hidden > 0 then
+                avoid_rope_portals = hidden
+                -- The midpoint has the return landing overhead; the eastern end has clear headroom.
+                local function has_flat_span(platform, left, right, y)
+                    for i = 1, #(platform and platform.segments or {}), 4 do
+                        local x1, x2, y1, y2 = table.unpack(platform.segments, i, i + 3)
+                        if x1 <= left and x2 >= right and y1 == y and y2 == y then return true end
+                    end
+                    return false
+                end
+                local source, landing, upper = s.graph.platforms[19], s.graph.platforms[18], s.graph.platforms[20]
+                if has_flat_span(source, 956, 1155, -632) and has_flat_span(upper, 1009, 1120, -687)
+                    and has_flat_span(landing, 1135, 1151, -565) then
+                    verified_downjump = {from = 19, to = 18, x = 1143}
+                end
+            end
+        end
+        local options = {speed = movement.max_speed, max_jump_height = movement.max_jump_height,
+            blocked = s.blocked or {}, verified_downjump=verified_downjump,
+            avoid_rope_portals=avoid_rope_portals,
             target_platforms = other_platforms, start_x = c.x, goal_x = goal_x,
             rope_target = s.rope_portal and {index = s.rope_portal.index, y = leg.y} or nil,
             drop_policy = "conservative", drop_rejections = rejections}
