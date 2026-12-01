@@ -6,6 +6,7 @@ local move = require("lib.move")
 local target = require("lib.target")
 local travel = require("lib.travel")
 local events = require("lib.io")
+local portal = require("lib.behavior_portal")
 local M = {}
 
 function M.main(context)
@@ -14,7 +15,7 @@ function M.main(context)
     local world = world_module.observe(context)
     local scene_generation = world and world.ready and world.scene_generation or nil
     if world and world.character and world.character.hp and world.character.hp <= 0 then scene_generation = nil end
-    return gate.step(context, s.navigate_gate, "navigate", scene_generation, function(goal)
+    local active, status = gate.step(context, s.navigate_gate, "navigate", scene_generation, function(goal)
         local id = goal.request_id
         if not id then return end
         s.navigate_results = s.navigate_results or {}
@@ -57,7 +58,7 @@ function M.main(context)
         if goal.deadline and context.tick.time >= goal.deadline then finish("failed", "move_timeout"); return end
         if request.receipt then
             local receipt = request.receipt
-            if receipt.generation == nil or world.scene_generation == receipt.generation or world.map_id ~= receipt.expected then
+            if world.scene_generation == receipt.scene_generation or world.map_id ~= receipt.expected_map_id then
                 finish("failed", "portal_result_unconfirmed"); return
             end
             request.receipt = nil
@@ -67,6 +68,7 @@ function M.main(context)
         request.scene = scene_generation
         if request.travel then
             local status, reason, event = travel.step(request.travel, context, world)
+            portal.record(context, s, request.travel, goal.controller_session_id, id)
             if event then events.event(context, "travel/" .. event.kind, event) end
             if status == "done" then
                 finish(world.map_id == tonumber(request.target) and "arrived" or "failed", world.map_id ~= tonumber(request.target) and "destination_unconfirmed" or nil)
@@ -110,10 +112,8 @@ function M.main(context)
         local request = s.navigate_request
         if request and request.travel then
             local route = request.travel
-            if route.portal_wait then
-                local leg = route.alternate or route.legs[route.index]
-                local next_index = leg.next_index or route.index + 1
-                request.receipt = {generation = route.generation, expected = route.legs[next_index] and route.legs[next_index].map or route.goal}
+            request.receipt = portal.receipt(route)
+            if request.receipt then
                 route.graph, route.mover, route.path = nil, nil, nil
             else
                 request.interrupted = true
@@ -121,5 +121,6 @@ function M.main(context)
         elseif request then request.interrupted = true end
         s.graph, s.mover = nil, nil
     end)
+    return active, portal.reason(context, status)
 end
 return M

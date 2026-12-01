@@ -1,4 +1,5 @@
 local travel = require("lib.travel")
+local portal = require("lib.behavior_portal")
 local bot_io = require("lib.io")
 local M = {}
 local request_sequence = 0
@@ -40,12 +41,8 @@ function M.pause(memory)
         binding = memory.follow_owner_binding, last_seen = memory.follow_last_seen}
     if not cross or not cross.requested then return handoff end
     local route = cross.travel
-    if route and route.generation and (route.portal_wait or route.rope_portal_armed) then
-        local leg = route.alternate or route.legs[route.index]
-        local next_index = leg.next_index or route.index + 1
-        local expected = route.legs[next_index] and route.legs[next_index].map or route.goal
-        handoff.portal = {source = leg.map, expected = expected, generation = route.generation,
-            deadline = (route.portal_wait or route.started) + 3}
+    handoff.portal = portal.receipt(route)
+    if handoff.portal then
         cross.travel = {legs = route.legs, goal = route.goal, index = route.index, alternate = route.alternate,
             generation = route.generation, portal_wait = route.portal_wait, portal_origin = route.portal_origin,
             rope_portal_armed = route.rope_portal_armed}
@@ -59,13 +56,13 @@ end
 function M.resume(memory, handoff, world, now)
     if handoff.target ~= memory.bot.target or handoff.controller ~= memory.controller
         or handoff.request_id ~= memory.request_id then return true end
-    local portal = handoff.portal
+    local receipt = handoff.portal
     local cross = handoff.cross
-    if portal then
-        if world.scene_generation == portal.generation and world.map_id == portal.source and now < portal.deadline then
+    if receipt then
+        if world.scene_generation == receipt.scene_generation and world.map_id == receipt.source_map_id and now < receipt.deadline then
             return false
         end
-        if world.scene_generation == portal.generation or world.map_id ~= portal.expected then
+        if world.scene_generation == receipt.scene_generation or world.map_id ~= receipt.expected_map_id then
             cross.travel, cross.failed = nil, "portal_result_unconfirmed"
         end
     end

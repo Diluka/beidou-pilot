@@ -16,6 +16,8 @@ local function main(context)
             memory.executor, memory.intent_owner = controller, controller
             if controller and previous.executor_session_id ~= controller then memory.retiring = previous.executor_session_id end
             memory.scene_generation, memory.request_id = previous.scene_generation, previous.request_id
+            memory.portal_authority, memory.portal = previous.portal_authority, previous.portal
+            memory.portal_failed, memory.portal_consumed = previous.portal_failed, previous.portal_consumed
         end
     end
     local primary = memory.primary
@@ -27,6 +29,22 @@ local function main(context)
         if not id then return true end
         local status = context.tick.session_status(id)
         return status and status.control_released == true
+    end
+    local authority = memory.portal_authority
+    if authority and not memory.portal then
+        local status = context.tick.session_status(authority.worker)
+        local value = status and status.accepted_return_reason
+        local function map_id(n) return type(n) == "number" and n >= 0 and n <= 0xFFFFFFFF and n % 1 == 0 end
+        if type(value) == "table" and value.kind == "portal_pending"
+            and value.character_id == authority.character_id and value.controller_session_id == authority.controller
+            and value.request_id == authority.request_id and map_id(value.source_map_id) and map_id(value.expected_map_id)
+            and type(value.deadline) == "number" and value.deadline > 0 and value.deadline < math.huge
+            and type(value.scene_generation) == "number" and value.scene_generation > 0
+            and value.scene_generation == authority.scene_generation and value.source_map_id == authority.map_id
+            and (not memory.portal_consumed or value.deadline ~= memory.portal_consumed.deadline
+                or authority.worker ~= memory.portal_consumed.worker) then
+            memory.portal = value
+        end
     end
     local function retire_delegate()
         memory.retiring = memory.retiring or memory.delegate
@@ -94,6 +112,42 @@ local function main(context)
         -- Without a session ID, first rule out a native release still draining.
         goal.release_confirmed(primary, primary.generation)
     end
+    if primary.status == "stopped" then
+        memory.portal, memory.portal_authority, memory.portal_failed = nil, nil, nil
+    else
+        local portal = memory.portal
+        if portal and authority then
+            local world = context.game.world
+            local actor = context.game.character
+            local fresh = world and world.ready and type(world.scene_generation) == "number"
+                and type(world.map_id) == "number" and actor and actor.id == portal.character_id
+            if fresh and world.scene_generation ~= portal.scene_generation then
+                if world.map_id == portal.expected_map_id then
+                    memory.portal_consumed = {worker = authority.worker, deadline = portal.deadline}
+                    memory.portal = nil
+                else
+                    memory.portal_failed = true
+                end
+            elseif context.tick.time and context.tick.time >= portal.deadline then
+                memory.portal_failed = true
+            end
+            local switched = memory.delegate ~= authority.worker or memory.executor ~= authority.controller
+                or memory.request_id ~= authority.request_id or primary.generation ~= authority.generation
+            if memory.portal_failed then
+                primary.status, primary.last_outcome = "transaction_unknown", "portal_result_unconfirmed"
+            elseif memory.portal and switched then
+                primary.status = "waiting_release"
+            end
+        elseif memory.portal_failed then
+            primary.status, primary.last_outcome = "transaction_unknown", "portal_result_unconfirmed"
+        end
+        if primary.status == "ready" and memory.delegate and not memory.portal then
+            memory.portal_authority = {worker = memory.delegate, controller = memory.executor,
+                request_id = memory.request_id, character_id = context.game.character and context.game.character.id,
+                scene_generation = scene_generation, map_id = context.game.world and context.game.world.map_id,
+                generation = primary.generation}
+        end
+    end
     local projection = {
         kind = primary.intent.kind,
         target = primary.intent.target,
@@ -112,7 +166,13 @@ local function main(context)
             navigation.route_path
     end
     local ok, reason = context.shared.publish("bot.primary_goal", projection, 3000, "role")
-    if ok then return projection end
+    if ok then
+        -- The worker fact stays flat. Managed observer recovery stores the
+        -- private structured receipt in its accepted return value instead.
+        projection.portal_authority, projection.portal = memory.portal_authority, memory.portal
+        projection.portal_failed, projection.portal_consumed = memory.portal_failed, memory.portal_consumed
+        return projection
+    end
     if reason ~= "shared_role_unavailable" then return "failed", reason end
 end
 

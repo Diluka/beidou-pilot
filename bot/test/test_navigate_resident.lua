@@ -18,7 +18,8 @@ package.loaded["lib.travel"] = {load_route = function() return {{map = 1, portal
         assert(s.portal_wait and s.path == nil); s.portal_wait = nil; s.index = 2; return "done"
     end}
 local resident = dofile("bot/lib/navigate_resident.lua")
-local goal = {kind = "navigate", status = "ready", generation = 1, scene_generation = 1, executor_session_id = "worker", character_id = 7, request_id = "a", move_kind = "npc", target = "bob"}
+local goal = {kind = "navigate", status = "ready", generation = 1, scene_generation = 1, executor_session_id = "worker",
+    controller_session_id = "controller", character_id = 7, request_id = "a", move_kind = "npc", target = "bob"}
 local ctx = {state = {}, tick = {script_id = "worker", time = 1, session_status = function() return {control_released = true} end},
  shared = {read = function() return {session_id = "resident-primary-goal", value = goal} end,
  publish = function(_, v) published = v end}, game = {character = {id = 7}, player = {stop = function() return true end}},
@@ -28,10 +29,18 @@ resident.main(ctx); assert(published.status == "arrived")
 mode = "failed"; goal.request_id = "b"; goal.generation = 2
 resident.main(ctx); resident.main(ctx); assert(published.status == "failed" and published.reason == "bad_target")
 goal.request_id = "c"; goal.generation = 3; goal.move_kind = "map"; goal.target = "2"; goal.route_path = "/work/bot/routes/c.json"
-resident.main(ctx); resident.main(ctx); assert(dispatch == 1)
-world = nil; resident.main(ctx)
+resident.main(ctx)
+local _, pending = resident.main(ctx)
+assert(dispatch == 1 and pending.kind == "portal_pending" and pending.source_map_id == 1
+    and pending.expected_map_id == 2 and pending.character_id == 7 and pending.controller_session_id == "controller"
+    and pending.request_id == "c" and pending.deadline == 4)
+world = nil
+local _, retained = resident.main(ctx)
+assert(retained == pending, "unavailable world must preserve the old accepted receipt")
 world = {ready = true, scene_generation = 2, map_id = 2, character = {x = 1, y = 1}}
+ctx.game.world = world
 goal.scene_generation = 2; goal.generation = 4
-resident.main(ctx); assert(dispatch == 1 and published.status == "arrived")
+local _, confirmation = resident.main(ctx)
+assert(dispatch == 1 and published.status == "arrived" and confirmation == nil)
 for _, name in ipairs(imports) do package.loaded[name] = saved[name] end
 print("navigate resident contract ok")

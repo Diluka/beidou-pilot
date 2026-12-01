@@ -415,7 +415,7 @@ struct TickRuntime::Impl {
         std::vector<std::pair<std::string, std::string>> modules;
         std::string status = "rejected", reason, error;
         std::string finalStatus;
-        Value returnValue, returnReason, lastObservation, previousObservation;
+        Value returnValue, returnReason, acceptedReturnReason, lastObservation, previousObservation;
         TickConfig config;
         std::string instanceId;
         std::uint32_t actorId = 0;
@@ -799,7 +799,8 @@ struct TickRuntime::Impl {
                     PushValue(lua, Value::Object({{"status", target->status},
                                                   {"control_released", !runtime.OwnsInput(*target)},
                                                   {"reason", target->reason.empty() ? Value{} : Value(target->reason)},
-                                                  {"return_reason", target->returnReason}}));
+                                                  {"return_reason", target->returnReason},
+                                                  {"accepted_return_reason", target->acceptedReturnReason}}));
                     return 1;
                 }
             }
@@ -2355,7 +2356,10 @@ void TickRuntime::Tick(bool sceneChanged) {
                 }
             }
             if (accepted) {
-                if (session.observer) session.lastObservation = session.returnValue;
+                if (session.observer)
+                    session.lastObservation = session.returnValue;
+                else
+                    session.acceptedReturnReason = session.returnReason;
                 for (auto& pending : runtime.sharedDraft) {
                     const auto existing =
                         std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(),

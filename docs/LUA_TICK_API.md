@@ -112,7 +112,7 @@ end
 
 `context.tick.control_release_pending` 表示本帧仍有原生输入正在释放，或有会话在等待释放后结束；为 `false` 不代表其他活动会话没有输入，也不确认事务结果。
 
-`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
+`context.tick.session_status(id)` 只接受一个 32 位十六进制公开会话 ID，参数无效时抛出 Lua 错误。当前角色及实例身份确知且与目标会话绑定一致时，返回独立复制的 `{status, control_released, reason, return_reason, accepted_return_reason}`（`reason` 为运行时终止原因，`return_reason` 为脚本返回原因，`accepted_return_reason` 只记录最近一次未超限、通过原生回调接收且未返回终态的原因；结束后仍可按同角色、同实例精确读取，但它不代表游戏效果已确认）；未知 ID、观察者会话或身份不可确认时返回 `nil`。不能枚举、控制目标或读取目标私有状态。换图不改变同角色身份；换角色或实例后旧目标不可观察。状态来自原生会话而非本帧尚未提交的草稿，放键等待原生确认；当前会话内读取不代表本帧动作已提交。
 
 ```lua
 local result = context.tick.session_status(executor_id)

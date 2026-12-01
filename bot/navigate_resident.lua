@@ -8,8 +8,8 @@ function main(context)
     if primary and primary.session_id == "resident-primary-goal" and primary.value.kind == "supply"
         and primary.value.controller_session_id == retire.session_id and retire.value.navigate == context.tick.script_id then
         local self = context.tick.session_status(context.tick.script_id)
-        local request = context.state.navigate_request
-        if not active and self and self.control_released == true and not (request and request.receipt) then
+        local portal_pending = type(status) == "table" and status.kind == "portal_pending"
+        if not active and self and self.control_released == true and not portal_pending then
             return "done", "supply_handoff"
         end
     end

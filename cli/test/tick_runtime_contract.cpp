@@ -2669,7 +2669,10 @@ void SessionStatusObservation() {
     NativeBoundary native;
     TickRuntime runtime(native);
     const std::string id = "0123456789abcdef0123456789abcdef";
-    Start(runtime, id, Source("function main(c) c.game.player.move('right') end"));
+    Start(runtime, id, Source(R"lua(function main(c)
+      c.game.player.move('right')
+      return true, {kind='portal_pending', scene_generation=5}
+    end)lua"));
     Start(runtime, "reader", Source(R"lua(function main(c)
       local id = '0123456789abcdef0123456789abcdef'
       assert(not pcall(c.tick.session_status, 'bad'))
@@ -2678,6 +2681,10 @@ void SessionStatusObservation() {
         local initial = c.tick.session_status(id)
         assert(initial and initial.status == 'running' and initial.control_released,
                'uncommitted movement draft must not be treated as native ownership')
+        local reason = initial.accepted_return_reason
+        assert(reason.kind == 'portal_pending' and reason.scene_generation == 5)
+        reason.scene_generation = 99
+        assert(c.tick.session_status(id).accepted_return_reason.scene_generation == 5)
         return
       end
       local s = c.tick.session_status(id)
@@ -2699,6 +2706,7 @@ void SessionStatusObservation() {
     Start(runtime, "verify", Source(R"lua(function main(c)
       local s = c.tick.session_status('0123456789abcdef0123456789abcdef')
       assert(s and s.status == 'cancelled' and s.control_released)
+      assert(s.accepted_return_reason.kind == 'portal_pending', 'accepted reason survives release and cancellation')
       return 'done'
     end)lua"));
     Step(native, runtime);
@@ -2734,12 +2742,16 @@ void SessionStatusObservation() {
 
     native.state.characterKnown = true;
     const std::string failedId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    Start(runtime, failedId, Source("function main(c) return 'failed', 'sample reason' end"));
+    Start(runtime, failedId, Source(R"lua(function main(c)
+      if c.tick.index == 1 then return true, 'accepted earlier' end
+      return 'failed', 'sample reason'
+    end)lua"));
     Step(native, runtime);
-    StatusIs(runtime, failedId, "failed", "script_failed");
+    Drain(native, runtime, failedId, "failed", "script_failed");
     Start(runtime, "reason-reader", Source(R"lua(function main(c)
       local s = c.tick.session_status('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
       assert(s and s.status == 'failed' and s.control_released and s.return_reason == 'sample reason')
+      assert(s.accepted_return_reason == 'accepted earlier')
       return 'done'
     end)lua"));
     Step(native, runtime);
