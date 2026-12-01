@@ -226,6 +226,11 @@ function M.step(s, context, world)
     s.started = s.started or now
     local next_index = leg.next_index or s.index + 1
     local expected = s.legs[next_index] and s.legs[next_index].map or s.goal
+    if s.reciprocal_entry and (s.reciprocal_entry.map~=world.map_id
+        or s.reciprocal_entry.generation~=world.scene_generation
+        or expected~=s.reciprocal_entry.source_map) then
+        s.reciprocal_entry,s.reciprocal_settling=nil,nil
+    end
     if world.map_id ~= leg.map then
         local transitioned = not s.retreat or world.scene_generation ~= s.generation
         if transitioned and (s.portal_wait or s.rope_portal_armed) and world.map_id == expected then
@@ -233,6 +238,7 @@ function M.step(s, context, world)
             context.game.log(string.format("portal %s confirmed, leg %d/%d", tostring(leg.portal), s.index, #s.legs))
             local event = {kind = "portal/confirmed", index = s.index, map = world.map_id, portal = leg.portal}
             if s.portal_origin and s.portal_origin.target_map == world.map_id
+                and type(s.portal_origin.generation)=="number" and type(world.scene_generation)=="number"
                 and s.portal_origin.generation ~= world.scene_generation then
                 s.reciprocal_entry = {source_map=s.portal_origin.map,source_name=s.portal_origin.name,
                     target_name=s.portal_origin.target_name,map=world.map_id,generation=world.scene_generation}
@@ -765,7 +771,7 @@ function M.step(s, context, world)
     end
     if not platform or c.on_ground ~= true then
         p.stop()
-        s.portal_settling = nil
+        s.portal_settling,s.reciprocal_settling = nil,nil
         s.platform_wait = s.platform_wait or now
         if now - s.platform_wait >= 3 then
             s.platform_wait = nil
@@ -784,6 +790,7 @@ function M.step(s, context, world)
         for _, portal in ipairs(context.scene.terrain.portals or {}) do
             if portal.type ~= 0 and portal.x and portal.y and in_portal_range(c.x, c.y, portal) then
                 if matched or portal.name ~= leg.portal or portal.x ~= leg.x or portal.y ~= leg.y then
+                    s.reciprocal_settling=nil
                     return try_other_exit("portal_activation_ambiguous")
                 end
                 matched = portal
@@ -793,6 +800,9 @@ function M.step(s, context, world)
         local actor = context.game.character
         local velocity = actor.physics and actor.physics.velocity or actor.velocity
         local vx = velocity and velocity.x
+        if s.reciprocal_settling and (type(vx)~="number" or math.abs(vx)>=1) then
+            s.reciprocal_settling=nil
+        end
         if (vx == nil or math.abs(vx) >= 1) and not s.portal_settling then
             s.portal_settling = now
             return "running"
@@ -802,9 +812,10 @@ function M.step(s, context, world)
         end
         local entry=s.reciprocal_entry
         local reciprocal=entry and not s.retreat and not s.alternate and not s.rope_portal
-            and not s.rope_portal_armed and entry.map==world.map_id
+            and not s.rope_portal_armed and entry.map==world.map_id and expected==entry.source_map
+            and type(entry.generation)=="number" and type(world.scene_generation)=="number"
             and entry.generation==world.scene_generation and matched and matched.type==2
-            and (matched.script==nil or matched.script=="") and matched.name==entry.target_name
+            and matched.malformed==nil and (matched.script==nil or matched.script=="") and matched.name==entry.target_name
             and matched.target_map_id==entry.source_map and matched.target_name==entry.source_name
         if reciprocal then
             if c.on_ground~=true or type(vx)~="number" or math.abs(vx)>=1 then
@@ -813,10 +824,15 @@ function M.step(s, context, world)
             end
             if not s.reciprocal_settling then s.reciprocal_settling=now;return "running" end
             if now-s.reciprocal_settling<0.9 then return "running" end
+            io_module.event(context,"travel/reciprocal_portal_settled",{source_map=entry.source_map,
+                source_name=entry.source_name,target_name=entry.target_name,map=world.map_id,
+                generation=world.scene_generation,delay=now-s.reciprocal_settling,portal=matched.name})
             s.reciprocal_entry,s.reciprocal_settling=nil,nil
+        elseif s.reciprocal_settling then
+            s.reciprocal_settling=nil
         end
         if not p.move("up") then return fail("portal_input_failed") end
-        if matched and matched.type==2 and (matched.script==nil or matched.script=="")
+        if matched and matched.malformed==nil and matched.type==2 and (matched.script==nil or matched.script=="")
             and matched.target_map_id==expected and type(matched.target_name)=="string"
             and matched.target_name~="" and expected~=world.map_id and not s.retreat
             and not s.alternate and not s.rope_portal and not s.rope_portal_armed then
@@ -828,7 +844,7 @@ function M.step(s, context, world)
         s.portal_wait, s.portal_settling = now, nil
         return "running"
     end
-    s.portal_settling = nil
+    s.portal_settling,s.reciprocal_settling = nil,nil
     if platform == target then
         if math.abs(dx) < 0.5 then return try_other_exit("portal_outside_range") end
         s.path = nil
