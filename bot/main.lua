@@ -892,15 +892,23 @@ local function main(context)
         end
     end
 
+    -- R1c/R1d：自主行为会话收到 controller_state busy 后自行交回租约并放键；
+    -- 主控直接动作前确认它已不是 normal 租约持有者。
+    local function behavior_quiesced(kind, session_id)
+        if not session_id then return true end
+        local worker = context.tick.session_status(session_id)
+        if not worker or worker.status ~= "running" then return true end
+        local holder = arbiter.holder(context)
+        if holder and holder.plugin == "behavior:" .. kind then return false end
+        return worker.control_released == true
+    end
     local function idle_quiesced()
         if not can_delegate_idle then return true end
-        local worker = context.tick.session_status(idle_session)
-        if not worker or worker.status ~= "running" then return true end
-        -- R1c：idle 会话自主激活，收到 controller_state busy 后自行交回租约并放键；
-        -- 主控直接动作前确认它已不是 normal 租约持有者。
-        local holder = arbiter.holder(context)
-        if holder and holder.plugin == "behavior:idle" then return false end
-        return worker.control_released == true
+        return behavior_quiesced("idle", idle_session)
+    end
+    local function hunt_quiesced()
+        if not can_delegate then return true end
+        return behavior_quiesced("hunt", behavior_sessions.hunt)
     end
     if (bot.mode ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_quiesced() then
         return publish(world)
@@ -1071,6 +1079,12 @@ local function main(context)
 
     if bot.mode == "travel" then
         mark("travel")
+        -- 命令触发的召唤/跨图旅行会立刻由主控直接提交移动；自主 hunt 会话需要先
+        -- 收到 mode/field 事实让出仲裁。
+        if not hunt_quiesced() then
+            publish(world)
+            return
+        end
         -- Summon travel: walk /work/bot/route.summon.json written by the bridge,
         -- then switch to follow for the caller that summoned us.
         if not world.ready or not world.map_id then
@@ -1320,7 +1334,9 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        if not idle_quiesced() or not field_released() or not release_binding() then return publish(world) end
+        if not idle_quiesced() or not hunt_quiesced() or not field_released() or not release_binding() then
+            return publish(world)
+        end
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
@@ -1581,7 +1597,7 @@ local function main(context)
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel or memory.binding_nav) then
         -- 回图/避险接管由主控直接执行：先投影 field 窗口，让自主行为插件让出仲裁。
         memory.controller_field = true
-        if not idle_quiesced() or not field_released() then return publish(world) end
+        if not idle_quiesced() or not hunt_quiesced() or not field_released() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
@@ -1667,31 +1683,43 @@ local function main(context)
 
     local field_worker_id = can_delegate and behavior_sessions[bot.mode]
     local field_worker = field_worker_id and context.tick.session_status(field_worker_id)
-    local delegate_hunt = bot.mode == "hunt" and terrain_ready
+    local autonomous_hunt = bot.mode == "hunt" and terrain_ready and can_delegate
         and field_worker and field_worker.status == "running" and not field_worker.error
-    if delegate_hunt or delegate_follow and world.ready then
+    if autonomous_hunt then
+        -- R1d：hunt 会话自主激活；主控只读取该会话发布的投影做指标与热力采样，
+        -- 不再委派 goal 或直接执行狩猎。
+        local fact = context.shared.read("bot.field.hunt")
+        local report = fact and fact.session_id == field_worker_id and fact.value
+        if report then
+            heat_target_id = report.heat_target_id
+            local target
+            for _, mob in ipairs(world.mobs or {}) do
+                if mob.object_id == report.target_id then target = mob; break end
+            end
+            metric_call("target", target)
+            local stuck = report.stuck_revision and tostring(generation) .. ":" .. report.stuck_revision
+            if stuck and memory.field_last_stuck ~= stuck then
+                memory.field_last_stuck = stuck
+                metric_call("event", "stuck", {map_id = world.map_id, platform = report.stuck_platform,
+                    unattributed = true})
+            end
+            if report.error then bot.last_error = report.error end
+        else
+            metric_call("target", nil)
+        end
+        context.game.player.stop("owned")
+        return publish(world)
+    end
+
+    if delegate_follow and world.ready then
         if not memory.field_delegate then context.game.player.stop("owned") end
-        field_authorized = bot.mode
+        field_authorized = "follow"
         local goal = current_primary()
-        local fact = context.shared.read("bot.field." .. bot.mode)
+        local fact = context.shared.read("bot.field.follow")
         local report = fact and fact.session_id == field_worker_id and fact.value
         if goal and goal.status == "ready" and goal.executor_session_id == field_worker_id
             and report and report.generation == goal.generation then
-            heat_target_id = report.heat_target_id
-            if bot.mode == "hunt" then
-                local target
-                for _, mob in ipairs(world.mobs or {}) do
-                    if mob.object_id == report.target_id then target = mob; break end
-                end
-                metric_call("target", target)
-                local stuck = report.stuck_revision and tostring(goal.generation) .. ":" .. report.stuck_revision
-                if stuck and memory.field_last_stuck ~= stuck then
-                    memory.field_last_stuck = stuck
-                    metric_call("event", "stuck", {map_id = world.map_id, platform = report.stuck_platform,
-                        unattributed = true})
-                end
-            end
-            if report.error or bot.mode == "follow" and bot.last_error and bot.last_error:match("^follow_find_") then
+            if report.error or bot.last_error and bot.last_error:match("^follow_find_") then
                 bot.last_error = report.error
             end
         end

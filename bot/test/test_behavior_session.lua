@@ -135,4 +135,27 @@ do
         and events[#events - 1] == "stop" and events[#events] == "exit")
 end
 
+
+-- 自主激活条件（R1c/R1d）：controller_state 的 mode/busy 与 retire 事实决定。
+do
+    local facts = {}
+    local ctx = {tick = {script_id = "worker"}, shared = {read = function(topic)
+        local value = facts[topic]
+        if value == nil then return nil end
+        return {value = value}
+    end}}
+    assert(gate.autonomous_enabled(ctx, "hunt") == false,
+        "missing controller_state must disable autonomy")
+    facts["bot.controller_state"] = {busy = false, mode = "hunt"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == true)
+    assert(gate.autonomous_enabled(ctx, "idle") == false, "mode must match the behavior kind")
+    facts["bot.controller_state"] = {busy = true, mode = "hunt"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == false, "busy controller must disable autonomy")
+    facts["bot.controller_state"] = {busy = false, mode = "hunt"}
+    facts["bot.behavior_retire"] = {hunt = "worker"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == false, "retire fact must disable autonomy")
+    facts["bot.behavior_retire"] = {hunt = "other"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == true)
+end
+
 print("behavior_session: authorization and release ok")
