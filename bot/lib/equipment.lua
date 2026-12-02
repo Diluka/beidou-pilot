@@ -2,6 +2,7 @@
 local memory = require("lib.memory")
 local move = require("lib.move")
 local terrain = require("lib.terrain")
+local growth_action = require("lib.growth_action")
 
 local M = {}
 
@@ -945,7 +946,12 @@ function M.step(ctx, world, observe_only, expected_ref)
     local saved, save_reason = save_store(ctx)
     if not saved then return disposition("fault", save_reason or "memory_save_failed") end
 
-    local accepted, reason = equip(selected.item.object_ref, selected.item.destination_slot)
+    local accepted, reason = growth_action.submit(ctx, "equipment", "equip", "equip", {
+        object_ref = selected.item.object_ref,
+        destination_slot = selected.item.destination_slot,
+    }, function()
+        return equip(selected.item.object_ref, selected.item.destination_slot)
+    end)
     if not accepted then
         state.fence = nil
         store.__dirty = true
@@ -954,6 +960,10 @@ function M.step(ctx, world, observe_only, expected_ref)
             state.fence = fence
             store.__dirty = true
             return disposition("fault", clear_reason or "memory_save_failed")
+        end
+        if reason == "lease_unavailable" then
+            -- 仲裁已启用但没有可用租约：事务未派发，撤掉 fence 后保持等待。
+            return disposition("waiting", reason, true)
         end
         runtime.rejected = intent_key
         return disposition("fault", reason or "equip_rejected")

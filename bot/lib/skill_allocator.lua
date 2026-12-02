@@ -1,5 +1,6 @@
 local template_data = require("skill_templates")
 local receipt = require("lib.growth_receipt")
+local growth_action = require("lib.growth_action")
 local M = {}
 
 local function disposition(status, reason, block, action_owned)
@@ -288,10 +289,21 @@ function M.step(ctx, world, observe_only)
         if not saved then return disposition("fault", reason) end
     end
     ctx.game.player.stop("owned")
-    local ok, reason = skill_up(skill_id)
+    local ok, reason = growth_action.submit(ctx, "sp", "skill_up", "skill_up", {skill_id = skill_id},
+        function()
+            return skill_up(skill_id)
+        end)
     if ok then
         memory.pending = pending
         return disposition("claiming", reason or "skill_up_requested", true, true)
+    end
+    if reason == "lease_unavailable" then
+        -- 仲裁已启用但没有可用租约：不提交事务，撤掉本 tick 的 receipt 后保持等待。
+        if path and not receipt.clear(path) then
+            memory.unknown = pending
+            return disposition("unknown", "receipt_clear_failed")
+        end
+        return disposition("waiting", reason, true)
     end
     if path and (not receipt.rejected(reason) or not receipt.clear(path))
         or tostring(reason):find("unknown", 1, true)

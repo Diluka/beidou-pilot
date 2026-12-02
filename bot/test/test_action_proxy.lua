@@ -162,6 +162,7 @@ local function round(survival_context, controller, seconds)
     survival.step(survival_context)
     local ok, result, reason = arbiter.step(controller)
     assert(ok == true, "controller arbiter step must not fail: " .. tostring(result) .. " " .. tostring(reason))
+    action_executor.flush(controller)
 end
 
 local function drive_to_use(survival_context, controller)
@@ -263,6 +264,7 @@ do
     local function request(value)
         local calls_before = #controller_calls
         local handled = action_executor.consumer(controller, {topic = "action.request", value = value})
+        action_executor.flush(controller)
         return handled, bus.last("action.result").value, #controller_calls - calls_before
     end
 
@@ -300,6 +302,7 @@ do
     local function request(value)
         local calls_before = #controller_calls
         local handled = action_executor.consumer(controller, {topic = "action.request", value = value})
+        action_executor.flush(controller)
         return handled, bus.last("action.result").value, #controller_calls - calls_before
     end
 
@@ -479,6 +482,8 @@ do
         "main consumer chain must call shadow.consumer before action_executor.consumer")
     assert(source:find("arbiter.set_consumer, context, dispatch_consumer", 1, true) ~= nil,
         "main must register the dispatch consumer chain with the arbiter")
+    assert(source:find("action_executor.flush, context", 1, true) ~= nil,
+        "main must flush the deferred action executor queue at tick end")
 end
 
 -- 11) action_client 参数校验：非法插件/租约/物品不发布请求。
@@ -538,6 +543,319 @@ do
     assert(bus.count("decision.release", function(value) return value.request_id == lease end) >= 1,
         "cleared need must release the controller window")
     assert(count_calls(controller_calls, "release") >= 1, "cleared need must release the proxied item slot")
+end
+
+
+-- 9) 养成事务槽（equip/auto_ap/skill_up，T4.2c 切片 2）：持有对应槽租约时由
+--    主控执行；字段类型、槽位声明与租约都在主控边界校验。
+local function new_growth_controller(bus, root)
+    local calls = {equip = 0, auto_ap = 0, skill_up = 0}
+    local player = {
+        equip = function(object_ref, destination)
+            assert(math.type(destination) == "integer",
+                "native equip requires an integer destination slot")
+            calls.equip = calls.equip + 1
+            calls.object_ref, calls.destination = object_ref, destination
+            return true, "equip_dispatched"
+        end,
+        auto_ap = function(...)
+            assert(select("#", ...) == 0, "auto_ap must use the no-argument runtime contract")
+            calls.auto_ap = calls.auto_ap + 1
+            return true, "auto_ap_requested"
+        end,
+        skill_up = function(skill_id)
+            calls.skill_up = calls.skill_up + 1
+            calls.skill_id = skill_id
+            return true, "skill_up_requested"
+        end,
+    }
+    local context = {
+        tick = {time = 0, index = 0},
+        state = {bot_root = root},
+        events = bus,
+        game = {player = player},
+    }
+    arbiter.set_consumer(context, function(ctx, event)
+        if shadow.consumer(ctx, event) then return true end
+        return action_executor.consumer(ctx, event)
+    end)
+    return context, calls
+end
+
+local function grant_lease(bus, controller, plugin, request_id, slots)
+    bus.publish("intent.normal", {
+        plugin = plugin, request_id = request_id, level = "normal", intent = "growth",
+        score = 0.9, exclusive = true, slots = slots, ttl_ms = 10000,
+    })
+    controller.tick.time = controller.tick.time + 0.1
+    controller.tick.index = controller.tick.index + 1
+    local ok, result, reason = arbiter.step(controller)
+    assert(ok == true, "controller arbiter step must not fail: " .. tostring(result) .. " " .. tostring(reason))
+    assert(controller.state.arbiter.holder ~= nil
+        and controller.state.arbiter.holder.request_id == request_id,
+        "test setup must grant the " .. plugin .. " lease")
+end
+
+do
+    local bus = new_bus()
+    local root = ROOT .. "/growth-equip-controller"
+    os.execute("mkdir -p " .. root)
+    local controller, calls = new_growth_controller(bus, root)
+    local lease = "growth:equipment:window-1:equipment-session"
+    grant_lease(bus, controller, "growth:equipment", lease, "equip,move")
+    local function request(value)
+        local before = calls.equip
+        local handled = action_executor.consumer(controller, {topic = "action.request", value = value})
+        action_executor.flush(controller)
+        return handled, bus.last("action.result").value, calls.equip - before
+    end
+
+    local _, result, executed = request({
+        plugin = "growth:equipment", request_id = "action:growth:1:1", lease = lease,
+        slot = "equip", op = "equip", object_ref = "eq1:instance:run:1", destination_slot = -11,
+    })
+    assert(result.accepted == true and executed == 1 and calls.destination == -11,
+        "a matching equip lease must execute the native equip exactly once in the controller session")
+
+    local cases = {
+        {name = "missing lease", value = {plugin = "growth:equipment", request_id = "action:growth:1:2",
+            lease = "", slot = "equip", op = "equip", object_ref = "eq1", destination_slot = -11},
+            reason = "invalid_request"},
+        {name = "mismatched lease", value = {plugin = "growth:equipment", request_id = "action:growth:1:3",
+            lease = "growth:equipment:window-1:other", slot = "equip", op = "equip",
+            object_ref = "eq1", destination_slot = -11}, reason = "lease_invalid"},
+        {name = "empty object_ref", value = {plugin = "growth:equipment", request_id = "action:growth:1:4",
+            lease = lease, slot = "equip", op = "equip", object_ref = "", destination_slot = -11},
+            reason = "invalid_request"},
+        {name = "zero destination slot", value = {plugin = "growth:equipment", request_id = "action:growth:1:5",
+            lease = lease, slot = "equip", op = "equip", object_ref = "eq1", destination_slot = 0},
+            reason = "invalid_request"},
+        {name = "float destination slot", value = {plugin = "growth:equipment", request_id = "action:growth:1:6",
+            lease = lease, slot = "equip", op = "equip", object_ref = "eq1", destination_slot = -11.5},
+            reason = "invalid_request"},
+        {name = "slot op mismatch", value = {plugin = "growth:equipment", request_id = "action:growth:1:7",
+            lease = lease, slot = "move", op = "equip", object_ref = "eq1", destination_slot = -11},
+            reason = "unknown_op"},
+        {name = "unexpected item field", value = {plugin = "growth:equipment", request_id = "action:growth:1:8",
+            lease = lease, slot = "equip", op = "equip", object_ref = "eq1", destination_slot = -11,
+            item = 2000000}, reason = "invalid_request"},
+    }
+    for _, case in ipairs(cases) do
+        local _, case_result, case_executed = request(case.value)
+        assert(case_executed == 0 and case_result.accepted == false and case_result.reason == case.reason,
+            case.name .. " must be rejected with reason " .. case.reason)
+    end
+    assert(calls.equip == 1, "rejected equip requests must never reach the native equip")
+
+    controller.tick.time = controller.tick.time + 11
+    local _, expired_result, expired_executed = request({
+        plugin = "growth:equipment", request_id = "action:growth:1:9", lease = lease,
+        slot = "equip", op = "equip", object_ref = "eq1", destination_slot = -11,
+    })
+    assert(expired_executed == 0 and expired_result.reason == "lease_invalid",
+        "an expired equip lease must not execute")
+
+    local log = event_log(root)
+    assert(count_text(log, '"action/execute"') >= 1
+        and count_text(log, '"accepted":true,"destination_slot":-11') == 1,
+        "the executed equip must be audited exactly once as accepted with its destination slot")
+end
+
+do
+    local bus = new_bus()
+    local root = ROOT .. "/growth-ap-controller"
+    os.execute("mkdir -p " .. root)
+    local controller, calls = new_growth_controller(bus, root)
+    local lease = "growth:ap:window-2:ap-session"
+    grant_lease(bus, controller, "growth:ap", lease, "auto_ap")
+    local function request(value)
+        local before = calls.auto_ap
+        local handled = action_executor.consumer(controller, {topic = "action.request", value = value})
+        action_executor.flush(controller)
+        return handled, bus.last("action.result").value, calls.auto_ap - before
+    end
+    local _, result, executed = request({
+        plugin = "growth:ap", request_id = "action:growth:2:1", lease = lease,
+        slot = "auto_ap", op = "auto_ap",
+    })
+    assert(result.accepted == true and executed == 1,
+        "a matching auto_ap lease must execute the no-argument native call once")
+    local cases = {
+        {name = "item field", value = {plugin = "growth:ap", request_id = "action:growth:2:2",
+            lease = lease, slot = "auto_ap", op = "auto_ap", item = 2000000}, reason = "invalid_request"},
+        {name = "slot op mismatch", value = {plugin = "growth:ap", request_id = "action:growth:2:3",
+            lease = lease, slot = "item", op = "auto_ap"}, reason = "unknown_op"},
+    }
+    for _, case in ipairs(cases) do
+        local _, case_result, case_executed = request(case.value)
+        assert(case_executed == 0 and case_result.accepted == false and case_result.reason == case.reason,
+            case.name .. " must be rejected with reason " .. case.reason)
+    end
+end
+
+do
+    local bus = new_bus()
+    local root = ROOT .. "/growth-sp-controller"
+    os.execute("mkdir -p " .. root)
+    local controller, calls = new_growth_controller(bus, root)
+    local lease = "growth:sp:window-3:sp-session"
+    grant_lease(bus, controller, "growth:sp", lease, "skill_up")
+    local function request(value)
+        local before = calls.skill_up
+        local handled = action_executor.consumer(controller, {topic = "action.request", value = value})
+        action_executor.flush(controller)
+        return handled, bus.last("action.result").value, calls.skill_up - before
+    end
+    local _, result, executed = request({
+        plugin = "growth:sp", request_id = "action:growth:3:1", lease = lease,
+        slot = "skill_up", op = "skill_up", skill_id = 2001005,
+    })
+    assert(result.accepted == true and executed == 1 and calls.skill_id == 2001005,
+        "a matching skill_up lease must execute the native skill up once")
+    local cases = {
+        {name = "zero skill id", value = {plugin = "growth:sp", request_id = "action:growth:3:2",
+            lease = lease, slot = "skill_up", op = "skill_up", skill_id = 0}, reason = "invalid_request"},
+        {name = "missing skill id", value = {plugin = "growth:sp", request_id = "action:growth:3:3",
+            lease = lease, slot = "skill_up", op = "skill_up"}, reason = "invalid_request"},
+        {name = "unexpected skill id on equip slot", value = {plugin = "growth:sp",
+            request_id = "action:growth:3:4", lease = lease, slot = "item", op = "skill_up",
+            skill_id = 2001005}, reason = "unknown_op"},
+    }
+    for _, case in ipairs(cases) do
+        local _, case_result, case_executed = request(case.value)
+        assert(case_executed == 0 and case_result.accepted == false and case_result.reason == case.reason,
+            case.name .. " must be rejected with reason " .. case.reason)
+    end
+end
+
+-- 10) 养成 worker 经代理提交：AP 会话不直接调用 auto_ap，主控收到请求后执行一次。
+do
+    local guard = require("lib.ap_guard")
+    local root = prepare_root("growth-ap-worker")
+    local controller_root = ROOT .. "/growth-ap-worker-controller"
+    os.execute("mkdir -p " .. controller_root)
+    local bus = new_bus()
+    local controller, controller_calls = new_growth_controller(bus, controller_root)
+    local worker_calls = 0
+    local ctx = {
+        tick = {time = 0, index = 0, script_id = "ap-worker-session"},
+        state = {bot_root = root, bot = {config = {}}},
+        events = bus,
+        game = {player = {
+            stop = function() return true end,
+            auto_ap = function() worker_calls = worker_calls + 1; return true, "auto_ap_requested" end,
+        }},
+    }
+    ctx.state.growth_arbiter = {enabled = true, granted = true, request_id = "growth:ap:window:ap-worker-session"}
+    grant_lease(bus, controller, "growth:ap", ctx.state.growth_arbiter.request_id, "auto_ap")
+    local world = {ready = true, now = 0, scene_generation = 1,
+        character = {id = 1, job = 100, ap = 5, strength = 10, dexterity = 4, intelligence = 4, luck = 4}}
+    local result = guard.step(ctx, world)
+    assert(result.action_owned == true and worker_calls == 0,
+        "a proxied AP worker must not call auto_ap in its own session")
+    assert(bus.count("action.request") == 1, "the AP worker must publish exactly one action request")
+    local request = bus.last("action.request").value
+    assert(request.plugin == "growth:ap" and request.slot == "auto_ap" and request.op == "auto_ap"
+        and request.lease == ctx.state.growth_arbiter.request_id,
+        "the AP request must carry the growth plugin id, auto_ap slot and current lease")
+    assert(request.request_id:match("^action:growth:ap:%d+:%d+$") ~= nil,
+        "the growth action request id must use the action:<plugin>:<tick>:<seq> format")
+    controller.tick.time, controller.tick.index = 0.1, 1
+    local ok = arbiter.step(controller)
+    action_executor.flush(controller)
+    assert(ok == true and controller_calls.auto_ap == 1,
+        "the controller must execute the proxied auto_ap exactly once")
+    assert(bus.last("action.result").value.accepted == true, "the controller must accept the AP transaction")
+    local pending = guard.step(ctx, world)
+    assert(pending.block_dynamic == true and pending.reason == "ap_confirmation_pending" and worker_calls == 0,
+        "the AP worker must wait for live observation instead of retrying")
+end
+
+-- 11) 发布失败时回退本地直提并限频记录；租约缺失时不绕过仲裁提交，并撤掉 receipt。
+do
+    local guard = require("lib.ap_guard")
+    local root = prepare_root("growth-ap-degrade")
+    local bus = new_bus()
+    bus.reject_topics["action.request"] = true
+    local worker_calls = 0
+    local ctx = {
+        tick = {time = 0, index = 0, script_id = "ap-degrade-session"},
+        state = {bot_root = root, bot = {config = {}}},
+        events = bus,
+        game = {player = {
+            stop = function() return true end,
+            auto_ap = function() worker_calls = worker_calls + 1; return true, "auto_ap_requested" end,
+        }},
+    }
+    ctx.state.growth_arbiter = {enabled = true, granted = true, request_id = "growth:ap:window:degrade"}
+    local world = {ready = true, now = 0, scene_generation = 1,
+        character = {id = 1, job = 100, ap = 5, strength = 10, dexterity = 4, intelligence = 4, luck = 4}}
+    local result = guard.step(ctx, world)
+    assert(worker_calls == 1 and result.action_owned == true,
+        "a rejected action.request must fall back to local submission")
+    assert(bus.count("action.request") == 0, "the rejected request must not reach the bus")
+    local log = event_log(root)
+    assert(count_text(log, "growth/action_proxy_degrade") == 1,
+        "the publish failure must be recorded once as growth/action_proxy_degrade")
+    assert(log:find("publish_rejected", 1, true) ~= nil, "the degrade event must name the publish failure")
+end
+
+do
+    local guard = require("lib.ap_guard")
+    local root = prepare_root("growth-ap-lease-missing")
+    local bus = new_bus()
+    local worker_calls = 0
+    local ctx = {
+        tick = {time = 0, index = 0, script_id = "ap-lease-missing"},
+        state = {bot_root = root, bot = {config = {}}, growth_receipt_path = ""},
+        events = bus,
+        game = {player = {
+            stop = function() return true end,
+            auto_ap = function() worker_calls = worker_calls + 1; return true, "auto_ap_requested" end,
+        }},
+    }
+    ctx.state.growth_receipt_path = root .. "/growth-ap.receipt.lua"
+    ctx.state.growth_arbiter = {enabled = true, granted = false, request_id = "growth:ap:window:missing"}
+    local world = {ready = true, now = 0, scene_generation = 1,
+        character = {id = 1, job = 100, ap = 5, strength = 10, dexterity = 4, intelligence = 4, luck = 4}}
+    local result = guard.step(ctx, world)
+    assert(worker_calls == 0 and result.block_dynamic == true and result.status == "waiting",
+        "a missing lease must keep the AP worker waiting without local submission")
+    assert(io.open(ctx.state.growth_receipt_path, "r") == nil,
+        "the lease_unavailable path must clear the staged receipt")
+end
+
+-- 12) action_client 本地校验与 enabled 开关：非法字段在发布前拒绝，action_proxy=0 关闭代理。
+do
+    local root = prepare_root("client-validation")
+    local bus = new_bus()
+    local ctx = {tick = {time = 0, index = 0}, state = {bot_root = root}, events = bus}
+    local cases = {
+        {name = "equip missing object ref", fields = {lease = "l", destination_slot = -11}, reason = "invalid_object_ref"},
+        {name = "equip bad destination", fields = {lease = "l", object_ref = "ref", destination_slot = 0},
+            reason = "invalid_destination_slot"},
+        {name = "skill_up bad skill", fields = {lease = "l", skill_id = 0}, reason = "invalid_skill_id"},
+        {name = "auto_ap with item", fields = {lease = "l", item = 2000000}, reason = "invalid_item"},
+        {name = "use_item missing item", fields = {lease = "l"}, reason = "invalid_item"},
+        {name = "missing lease", fields = {object_ref = "ref", destination_slot = -11}, reason = "invalid_lease"},
+    }
+    local slots = {"equip", "equip", "skill_up", "auto_ap", "item", "equip"}
+    local ops = {"equip", "equip", "skill_up", "auto_ap", "use_item", "equip"}
+    for index, case in ipairs(cases) do
+        local request_id, reason = action_client.request(ctx, "growth:test", slots[index], ops[index], case.fields)
+        assert(request_id == nil and reason == case.reason,
+            case.name .. " must be rejected locally with " .. case.reason .. ", got " .. tostring(reason))
+    end
+    local slot_mismatch = select(2, action_client.request(ctx, "growth:test", "item", "auto_ap", {lease = "l"}))
+    assert(slot_mismatch == "unknown_op", "an op must be bound to its declared action slot")
+    assert(bus.count("action.request") == 0, "locally rejected requests must not reach the bus")
+
+    assert(action_client.enabled(ctx, root) == true, "events plus default config must enable the proxy")
+    local disabled_root = prepare_root("client-disabled", "action_proxy=0\n")
+    local disabled = {tick = {time = 0, index = 0}, state = {bot_root = disabled_root}, events = bus}
+    assert(action_client.enabled(disabled, disabled_root) == false, "action_proxy=0 must disable the proxy")
+    local no_events = {tick = {time = 0, index = 0}, state = {bot_root = root}}
+    assert(action_client.enabled(no_events, root) == false, "a missing event bus must disable the proxy")
 end
 
 os.execute("rm -rf " .. ROOT)
