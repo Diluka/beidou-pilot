@@ -11,6 +11,7 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <set>
 #include <utility>
 
@@ -142,6 +143,18 @@ void PushValue(lua_State* lua, const Value& value) {
 
 constexpr std::size_t kSharedFactCount = 32;
 constexpr std::size_t kSharedFactBytes = 1024;
+
+// Cross-session event bus limits. Events are in-memory only; see
+// context.events in docs/LUA_TICK_API.md for the public contract.
+constexpr std::size_t kEventCount = 256;
+constexpr std::size_t kEventValueBytes = kSharedFactBytes;
+constexpr std::size_t kEventTopicBytes = 128;
+constexpr std::size_t kEventDedupeBytes = 128;
+constexpr std::size_t kEventPollBatch = 32;
+constexpr unsigned kEventPollBudget = 8;
+constexpr std::int64_t kEventTtlDefaultMs = 2000;
+constexpr std::int64_t kEventTtlMinMs = 100;
+constexpr std::int64_t kEventTtlMaxMs = 60000;
 
 bool ReadSharedText(lua_State* lua, int index, std::string& text) {
     if (lua_type(lua, index) != LUA_TSTRING) return false;
@@ -426,6 +439,10 @@ struct TickRuntime::Impl {
         std::array<bool, static_cast<std::size_t>(ActionSlot::Count)> actionFence{};
         bool returnScrollRequested = false;
         unsigned trajectoryReads = 0;
+        // Cross-session event bus cursor (last consumed seq, 0 when none) and
+        // per-session acceptance/poll counters projected in the session status.
+        std::uint64_t eventCursor = 0, eventReceived = 0, eventPublished = 0;
+        std::uint64_t eventPollCalls = 0, eventOverBudget = 0;
         WaitSlot waitingSlot = WaitSlot::None;
         std::uint64_t index = 0, overruns = 0;
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
@@ -492,10 +509,23 @@ struct TickRuntime::Impl {
         std::uint64_t generation;
     };
 
-    Impl(TickAdapter& native, Now scheduleNow) : adapter(native), now(std::move(scheduleNow)) {}
+    struct Event {
+        std::uint64_t seq = 0;
+        std::string topic;
+        std::string level;
+        std::string source;
+        std::string dedupe;
+        SharedValue value;
+        Clock::time_point expires;
+        std::int64_t publishedMs = 0;
+    };
+
+    Impl(TickAdapter& native, Now scheduleNow) : adapter(native), now(std::move(scheduleNow)), boot(now()) {}
 
     TickAdapter& adapter;
     Now now;
+    // Wall-clock origin for event published_ms; scheduling time only.
+    Clock::time_point boot;
     std::vector<std::unique_ptr<Session>> sessions;
     State observed;
     bool sampled = false;
@@ -533,6 +563,13 @@ struct TickRuntime::Impl {
     HeatSample heatSample; // Empty key means no uncommitted annotation.
     HeatHint heatHint;     // Null owner means no committed annotation.
     std::vector<SharedFact> sharedFacts, sharedDraft;
+    std::deque<Event> events;
+    // Events published by the session whose main is currently running. Only an
+    // accepted main call commits them; any rejected/terminal call discards them.
+    std::vector<Event> eventDraft;
+    std::uint64_t nextEventSeq = 1;
+    std::uint64_t eventsPublished = 0, eventsDelivered = 0, eventsDropped = 0, eventsExpired = 0,
+                  eventsDedupeRejected = 0;
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
 
@@ -544,7 +581,12 @@ struct TickRuntime::Impl {
                               {"tick", tickTiming.Status()},
                               {"observe", observeTiming.Status()},
                               {"refresh_core", refreshCoreTiming.Status()},
-                              {"lua", luaTiming.Status()}});
+                              {"lua", luaTiming.Status()},
+                              {"events", Value::Object({{"published", eventsPublished},
+                                                        {"delivered", eventsDelivered},
+                                                        {"dropped", eventsDropped},
+                                                        {"expired", eventsExpired},
+                                                        {"dedupe_rejected", eventsDedupeRejected}})}});
     }
 
     static std::size_t PhaseIndex(const std::string& name) {
@@ -913,6 +955,187 @@ struct TickRuntime::Impl {
             lua_pushstring(lua, found->roleScope ? "role" : "scene");
             lua_setfield(lua, -2, "scope");
         }
+        return 1;
+    }
+
+    // Event topics are ASCII identifiers with `.` `_` `-` `:` separators.
+    static bool ValidEventTopic(const char* text, std::size_t length) {
+        if (text == nullptr || length == 0 || length > kEventTopicBytes) return false;
+        return std::all_of(text, text + length, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_'
+                   || c == '-' || c == ':';
+        });
+    }
+
+    static int EventError(lua_State* lua, const char* reason) {
+        lua_pushnil(lua);
+        lua_pushstring(lua, reason);
+        return 2;
+    }
+
+    // Committed events older than their TTL are removed at the start of a host
+    // tick; poll additionally skips events that expire while it is iterating.
+    void PruneEvents(Clock::time_point at) {
+        const auto previous = events.size();
+        events.erase(
+            std::remove_if(events.begin(), events.end(), [&](const Event& event) { return at >= event.expires; }),
+            events.end());
+        eventsExpired += previous - events.size();
+    }
+
+    void CommitEvents(Session& session) {
+        std::size_t committed = 0;
+        for (auto& pending : eventDraft) {
+            events.push_back(std::move(pending));
+            ++committed;
+        }
+        eventDraft.clear();
+        session.eventPublished += committed;
+        eventsPublished += committed;
+        // The bus is bounded; admission already rejects a full bus, so this is
+        // only a defensive bound under concurrent expiries and drafts.
+        while (events.size() > kEventCount) {
+            events.pop_front();
+            ++eventsDropped;
+        }
+    }
+
+    static int PublishEvent(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session) return EventError(lua, "outside_main");
+        const int count = lua_gettop(lua);
+        if (count < 2 || count > 3) return EventError(lua, "invalid_options");
+        std::string topic;
+        if (lua_type(lua, 1) == LUA_TSTRING) {
+            std::size_t length = 0;
+            const char* text = lua_tolstring(lua, 1, &length);
+            if (!ValidEventTopic(text, length)) return EventError(lua, "invalid_topic");
+            topic.assign(text, length);
+        } else {
+            return EventError(lua, "invalid_topic");
+        }
+        std::string level = "normal";
+        std::int64_t ttlMs = kEventTtlDefaultMs;
+        std::string dedupe;
+        if (count == 3) {
+            if (!lua_istable(lua, 3)) return EventError(lua, "invalid_options");
+            lua_pushnil(lua);
+            while (lua_next(lua, 3) != 0) {
+                if (lua_type(lua, -2) != LUA_TSTRING) return EventError(lua, "invalid_options");
+                const std::string key = lua_tostring(lua, -2);
+                if (key == "level") {
+                    if (lua_type(lua, -1) != LUA_TSTRING) return EventError(lua, "invalid_level");
+                    level = lua_tostring(lua, -1);
+                    if (level != "normal" && level != "urgent") return EventError(lua, "invalid_level");
+                } else if (key == "ttl_ms") {
+                    if (!lua_isinteger(lua, -1)) return EventError(lua, "invalid_ttl");
+                    ttlMs = static_cast<std::int64_t>(lua_tointeger(lua, -1));
+                    if (ttlMs < kEventTtlMinMs || ttlMs > kEventTtlMaxMs) return EventError(lua, "invalid_ttl");
+                } else if (key == "dedupe") {
+                    if (lua_type(lua, -1) != LUA_TSTRING) return EventError(lua, "invalid_dedupe");
+                    std::size_t length = 0;
+                    const char* text = lua_tolstring(lua, -1, &length);
+                    if (length > kEventDedupeBytes) return EventError(lua, "invalid_dedupe");
+                    dedupe.assign(text, length);
+                } else {
+                    return EventError(lua, "invalid_options");
+                }
+                lua_pop(lua, 1);
+            }
+        }
+        SharedValue value;
+        value.object = lua_istable(lua, 2);
+        if (value.object) {
+            std::size_t bytes = 2; // Braces, then each key, colon, value and separator.
+            lua_pushnil(lua);
+            while (lua_next(lua, 2) != 0) {
+                std::string key;
+                SharedScalar scalar;
+                if (!ReadSharedText(lua, -2, key) || !ReadSharedScalar(lua, -1, scalar))
+                    return EventError(lua, "invalid_value");
+                bytes += Value(key).Dump().size() + 1 + scalar.EncodedBytes() + !value.fields.empty();
+                if (bytes > kEventValueBytes) return EventError(lua, "event_value_too_large");
+                value.fields.emplace_back(std::move(key), std::move(scalar));
+                lua_pop(lua, 1);
+            }
+        } else {
+            if (lua_type(lua, 2) == LUA_TSTRING && lua_rawlen(lua, 2) > kEventValueBytes)
+                return EventError(lua, "event_value_too_large");
+            if (!ReadSharedScalar(lua, 2, value.scalar)) return EventError(lua, "invalid_value");
+            if (value.scalar.EncodedBytes() > kEventValueBytes) return EventError(lua, "event_value_too_large");
+        }
+        const auto at = runtime.now();
+        if (!dedupe.empty()) {
+            const auto repeated = [&](const Event& event) {
+                return event.topic == topic && event.dedupe == dedupe && at < event.expires;
+            };
+            if (std::any_of(runtime.events.begin(), runtime.events.end(), repeated)
+                || std::any_of(runtime.eventDraft.begin(), runtime.eventDraft.end(), repeated)) {
+                ++runtime.eventsDedupeRejected;
+                return EventError(lua, "dedupe_repeat");
+            }
+        }
+        std::size_t active = runtime.eventDraft.size();
+        for (const auto& event : runtime.events)
+            if (at < event.expires) ++active;
+        if (active >= kEventCount) return EventError(lua, "event_bus_full");
+        Event event;
+        event.seq = runtime.nextEventSeq++;
+        event.topic = std::move(topic);
+        event.level = std::move(level);
+        event.dedupe = std::move(dedupe);
+        event.source = session.id;
+        event.value = std::move(value);
+        event.publishedMs = std::chrono::duration_cast<std::chrono::milliseconds>(at - runtime.boot).count();
+        event.expires = at + std::chrono::milliseconds(ttlMs);
+        runtime.eventDraft.push_back(std::move(event));
+        lua_pushinteger(lua, static_cast<lua_Integer>(runtime.eventDraft.back().seq));
+        return 1;
+    }
+
+    static int PollEvents(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session) return EventError(lua, "outside_main");
+        if (session.eventPollCalls >= kEventPollBudget) {
+            ++session.eventOverBudget;
+            return EventError(lua, "poll_budget_exceeded");
+        }
+        ++session.eventPollCalls;
+        const auto at = runtime.now();
+        lua_createtable(lua, 0, 2);
+        lua_createtable(lua, 0, static_cast<int>(kEventPollBatch));
+        int count = 0;
+        for (const auto& event : runtime.events) {
+            if (event.seq <= session.eventCursor) continue;
+            if (at >= event.expires) {
+                // Expired events advance the cursor so the poll never stalls on them.
+                session.eventCursor = event.seq;
+                continue;
+            }
+            if (count >= static_cast<int>(kEventPollBatch)) break;
+            lua_createtable(lua, 0, 6);
+            lua_pushinteger(lua, static_cast<lua_Integer>(event.seq));
+            lua_setfield(lua, -2, "seq");
+            lua_pushlstring(lua, event.topic.data(), event.topic.size());
+            lua_setfield(lua, -2, "topic");
+            lua_pushlstring(lua, event.level.data(), event.level.size());
+            lua_setfield(lua, -2, "level");
+            event.value.Push(lua);
+            lua_setfield(lua, -2, "value");
+            lua_pushlstring(lua, event.source.data(), event.source.size());
+            lua_setfield(lua, -2, "source");
+            lua_pushinteger(lua, static_cast<lua_Integer>(event.publishedMs));
+            lua_setfield(lua, -2, "published_ms");
+            lua_rawseti(lua, -2, ++count);
+            session.eventCursor = event.seq;
+            ++session.eventReceived;
+            ++runtime.eventsDelivered;
+        }
+        lua_setfield(lua, -2, "events");
+        lua_pushinteger(lua, static_cast<lua_Integer>(session.eventCursor));
+        lua_setfield(lua, -2, "next");
         return 1;
     }
 
@@ -1758,6 +1981,13 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "read");
         Protect(lua);
         lua_setfield(lua, context, "shared");
+        lua_newtable(lua);
+        lua_pushcfunction(lua, PublishEvent);
+        lua_setfield(lua, -2, "publish");
+        lua_pushcfunction(lua, PollEvents);
+        lua_setfield(lua, -2, "poll");
+        Protect(lua);
+        lua_setfield(lua, context, "events");
         PushValue(lua, session.previousObservation);
         if (lua_istable(lua, -1)) Protect(lua);
         lua_setfield(lua, context, "previous_observation");
@@ -1773,7 +2003,7 @@ struct TickRuntime::Impl {
             [](lua_State* state) -> int {
                 if (lua_type(state, 2) == LUA_TSTRING) {
                     const std::string key = lua_tostring(state, 2);
-                    if (key == "game" || key == "tick" || key == "scene" || key == "shared"
+                    if (key == "game" || key == "tick" || key == "scene" || key == "shared" || key == "events"
                         || key == "previous_observation")
                         return luaL_error(state, "runtime context slot is read-only");
                 }
@@ -1991,6 +2221,11 @@ struct TickRuntime::Impl {
                            {"waiting_slot", session.Active() && session.waitingSlot != WaitSlot::None
                                                 ? Value(WaitSlotName(session.waitingSlot))
                                                 : Value{}},
+                           {"events", Value::Object({{"cursor", session.eventCursor},
+                                                     {"poll_calls", session.eventPollCalls},
+                                                     {"over_budget", session.eventOverBudget},
+                                                     {"received", session.eventReceived},
+                                                     {"published", session.eventPublished}})},
                            {"tick", Value::Object({{"index", session.index},
                                                    {"gear", static_cast<int>(session.config.gear)},
                                                    {"time", session.time},
@@ -2071,6 +2306,9 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     auto created = std::make_unique<Impl::Session>(runtime, observer, receivesHeatHints);
     auto& session = *created;
     session.id = scriptId;
+    // Admission starts after the currently committed events: a new session
+    // never replays history from before it joined the runtime.
+    session.eventCursor = runtime.nextEventSeq > 0 ? runtime.nextEventSeq - 1 : 0;
     session.packageRoot = packageRoot;
     runtime.sessions.push_back(std::move(created));
     auto reject = [&](const std::string& reason) {
@@ -2161,6 +2399,7 @@ void TickRuntime::Tick(bool sceneChanged) {
     if (!Running()) return;
     ++runtime.activeFrames;
     Impl::UpdateScope scope(runtime);
+    runtime.PruneEvents(runtime.now());
     {
         ScopedTiming observeTiming(runtime.observeTiming);
         runtime.observed = runtime.adapter.Observe();
@@ -2278,6 +2517,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             const auto before = runtime.draft;
             const auto waitingBefore = session.waitingSlot;
             runtime.current = &session;
+            session.eventPollCalls = 0;
             session.overran = false;
             session.overrunPhase.clear();
             session.started = Clock::now();
@@ -2369,8 +2609,10 @@ void TickRuntime::Tick(bool sceneChanged) {
                     else
                         *existing = std::move(pending);
                 }
+                runtime.CommitEvents(session);
             }
             runtime.sharedDraft.clear();
+            runtime.eventDraft.clear();
             if (cadenceDue && session.config.gear != TickGear::Native) {
                 // Preserve the absolute phase; discard missed intervals, including
                 // time spent inside this main, rather than bursting to catch up.

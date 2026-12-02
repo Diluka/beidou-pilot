@@ -2225,6 +2225,208 @@ void SharedContextBoundaries() {
     StatusIs(runtime, "short-lived", "completed");
 }
 
+void EventBus() {
+    // 1. Cross-session delivery, ordering, source/level/value and projection.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "publisher", Source(R"lua(function main(c)
+      local n = c.tick.index
+      if n == 1 then
+        local first = assert(c.events.publish("test.normal", { count = 8 }, { level = "normal", ttl_ms = 5000 }))
+        local second = assert(c.events.publish("test.urgent", "now", { level = "urgent", ttl_ms = 5000 }))
+        assert(second > first)
+        c.state.first, c.state.second = first, second
+      elseif n == 2 then
+        assert(c.events.publish("test.third", true, { ttl_ms = 5000 }))
+      end
+    end)lua"));
+        Start(runtime, "reader", Source(R"lua(function main(c)
+      local n = c.tick.index
+      if n == 1 then
+        local batch = assert(c.events.poll())
+        assert(#batch.events == 2, "expected 2 events, got " .. #batch.events)
+        local first, second = batch.events[1], batch.events[2]
+        assert(first.seq < second.seq)
+        assert(first.topic == "test.normal" and first.level == "normal")
+        assert(first.value.count == 8 and first.source == "publisher")
+        assert(type(first.published_ms) == "number" and first.published_ms >= 0)
+        assert(second.topic == "test.urgent" and second.level == "urgent" and second.value == "now")
+        assert(batch.next == second.seq)
+      elseif n == 2 then
+        local batch = assert(c.events.poll())
+        assert(#batch.events == 1 and batch.events[1].topic == "test.third")
+        assert(batch.events[1].value == true and batch.events[1].source == "publisher")
+      end
+    end)lua"));
+        Step(native, runtime);
+        Step(native, runtime);
+        StatusIs(runtime, "publisher", "running");
+        StatusIs(runtime, "reader", "running");
+        const auto readerEvents = Field(runtime.CurrentStatus("reader"), "events");
+        Check(Field(readerEvents, "received").Number() == 3 && Field(readerEvents, "published").Number() == 0,
+              "reader projection must count received but not published events");
+        const auto publisherEvents = Field(runtime.CurrentStatus("publisher"), "events");
+        Check(Field(publisherEvents, "published").Number() == 3, "publisher projection must count committed events");
+        const auto profileEvents = Field(runtime.Profile(), "events");
+        Check(Field(profileEvents, "published").Number() == 3 && Field(profileEvents, "delivered").Number() == 3,
+              "runtime profile must aggregate event counters");
+
+        // A session admitted after publication never replays history.
+        Start(runtime, "latecomer", Source(R"lua(function main(c)
+      local batch = assert(c.events.poll())
+      assert(#batch.events == 0, "new session must not receive historical events")
+      return "done"
+    end)lua"));
+        Step(native, runtime);
+        StatusIs(runtime, "latecomer", "completed");
+    }
+
+    // 2. TTL expiry: cleanup at tick start and no delivery after expiry.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "ttl-publisher", Source(R"lua(function main(c)
+      if c.tick.index == 1 then assert(c.events.publish("test.ttl", 1, { ttl_ms = 100 })) end
+    end)lua"));
+        Start(runtime, "ttl-reader", Source(R"lua(function main(c)
+      local batch = assert(c.events.poll())
+      if c.tick.index == 1 then assert(#batch.events == 1) else assert(#batch.events == 0) end
+    end)lua"));
+        Step(native, runtime);
+        now += std::chrono::milliseconds(200);
+        Step(native, runtime);
+        Check(Field(Field(runtime.Profile(), "events"), "expired").Number() >= 1, "expired event must be counted");
+    }
+
+    // 3. Failed/done mains discard their uncommitted drafts.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "failing", Source(R"lua(function main(c)
+      if c.tick.index == 1 then
+        assert(c.events.publish("test.draft", 1))
+        error("boom")
+      end
+    end)lua"));
+        Start(runtime, "finishing", Source(R"lua(function main(c)
+      assert(c.events.publish("test.done", 2))
+      return "done"
+    end)lua"));
+        Start(runtime, "watcher", Source(R"lua(function main(c)
+      if c.tick.index == 1 then
+        local batch = assert(c.events.poll())
+        assert(#batch.events == 0, "unaccepted mains must not commit draft events")
+      end
+    end)lua"));
+        Step(native, runtime);
+        StatusIs(runtime, "failing", "cancelled", "script_error");
+        StatusIs(runtime, "finishing", "completed");
+        Check(Field(Field(runtime.CurrentStatus("failing"), "events"), "published").Number() == 0
+                  && Field(Field(runtime.CurrentStatus("finishing"), "events"), "published").Number() == 0,
+              "discarded drafts must not increment published counters");
+    }
+
+    // 4. Dedupe within TTL, and usable again after TTL expiry.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "dedupe", Source(R"lua(function main(c)
+      local n = c.tick.index
+      if n == 1 then
+        assert(c.events.publish("test.dedupe", 1, { dedupe = "k", ttl_ms = 5000 }))
+        local ok, reason = c.events.publish("test.dedupe", 2, { dedupe = "k", ttl_ms = 5000 })
+        assert(ok == nil and reason == "dedupe_repeat")
+        assert(c.events.publish("test.dedupe", 3, { dedupe = "other", ttl_ms = 5000 }))
+      elseif n == 2 then
+        assert(c.events.publish("test.dedupe", 4, { dedupe = "k", ttl_ms = 5000 }))
+      end
+    end)lua"));
+        Step(native, runtime);
+        Check(Field(Field(runtime.Profile(), "events"), "dedupe_rejected").Number() == 1,
+              "dedupe repeat must be counted");
+        Check(Field(Field(runtime.CurrentStatus("dedupe"), "events"), "published").Number() == 2,
+              "only accepted publishes count");
+        now += std::chrono::milliseconds(6000);
+        Step(native, runtime);
+        Check(Field(Field(runtime.CurrentStatus("dedupe"), "events"), "published").Number() == 3,
+              "dedupe key becomes reusable after the event TTL expires");
+    }
+
+    // 5. Capacity, batch size and poll budget.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "capacity", Source(R"lua(function main(c)
+      if c.tick.index ~= 1 then return end
+      for i = 1, 256 do assert(c.events.publish("test.capacity", i)) end
+      local ok, reason = c.events.publish("test.capacity", 257)
+      assert(ok == nil and reason == "event_bus_full")
+    end)lua"));
+        Step(native, runtime);
+        Check(Field(Field(runtime.CurrentStatus("capacity"), "events"), "published").Number() == 256,
+              "the bus capacity is 256 events");
+    }
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "batch-publisher", Source(R"lua(function main(c)
+      if c.tick.index == 1 then
+        for i = 1, 40 do assert(c.events.publish("test.batch", i)) end
+      end
+    end)lua"));
+        Start(runtime, "batch-reader", Source(R"lua(function main(c)
+      if c.tick.index ~= 1 then return end
+      local first = assert(c.events.poll())
+      assert(#first.events == 32, "poll batch must cap at 32")
+      local second = assert(c.events.poll())
+      assert(#second.events == 8)
+      for _ = 1, 6 do assert(#assert(c.events.poll()).events == 0) end
+      local ok, reason = c.events.poll()
+      assert(ok == nil and reason == "poll_budget_exceeded")
+    end)lua"));
+        Step(native, runtime);
+        const auto reader = Field(runtime.CurrentStatus("batch-reader"), "events");
+        Check(Field(reader, "received").Number() == 40 && Field(reader, "poll_calls").Number() == 8
+                  && Field(reader, "over_budget").Number() == 1,
+              "poll budget and counters must be projected per session");
+    }
+
+    // 6. Invalid arguments are rejected without publishing.
+    {
+        NativeBoundary native;
+        auto now = std::chrono::steady_clock::time_point{};
+        TickRuntime runtime(native, [&] { return now; });
+        Start(runtime, "invalid", Source(R"lua(function main(c)
+      if c.tick.index ~= 1 then return end
+      local ok, reason = c.events.publish("bad topic", 1)
+      assert(ok == nil and reason == "invalid_topic")
+      ok, reason = c.events.publish("test", 1, { level = "fatal" })
+      assert(ok == nil and reason == "invalid_level")
+      ok, reason = c.events.publish("test", 1, { ttl_ms = 99 })
+      assert(ok == nil and reason == "invalid_ttl")
+      ok, reason = c.events.publish("test", string.rep("x", 1025))
+      assert(ok == nil and reason == "event_value_too_large")
+      local big = {}
+      for i = 1, 60 do big["k" .. i] = string.rep("x", 40) end
+      ok, reason = c.events.publish("test", big)
+      assert(ok == nil and reason == "event_value_too_large")
+      ok, reason = c.events.publish("test", { nested = {} })
+      assert(ok == nil and reason == "invalid_value")
+      ok, reason = c.events.publish("test", 1, { unknown = 1 })
+      assert(ok == nil and reason == "invalid_options")
+    end)lua"));
+        Step(native, runtime);
+        StatusIs(runtime, "invalid", "running");
+    }
+}
+
 void OwnedStopSessions() {
     SlotBoundary native;
     TickRuntime runtime(native);
@@ -3690,6 +3892,8 @@ int main(int argc, char** argv) {
         SharedContext();
     else if (scenario == "shared-context-boundaries")
         SharedContextBoundaries();
+    else if (scenario == "event-bus")
+        EventBus();
     else if (scenario == "owned-stop-sessions")
         OwnedStopSessions();
     else if (scenario == "observer-sessions")
