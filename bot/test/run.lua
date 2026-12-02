@@ -366,6 +366,8 @@ end
 dofile("bot/test/test_move.lua")
 dofile("bot/test/test_io.lua")
 dofile("bot/test/test_events.lua")
+dofile("bot/test/test_plugin.lua")
+dofile("bot/test/test_plugin_host.lua")
 dofile("bot/test/test_mob_hp.lua")
 dofile("bot/test/test_target.lua")
 

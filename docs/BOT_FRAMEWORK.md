@@ -155,20 +155,24 @@ function on_preempt(reason) end      -- 保存状态、停止写入
 function on_resume() end             -- 恢复
 ```
 
-公共清单：
+公共清单（镜像公共包 `bot/plugins.conf`，所有角色共用）：
 
 ```text
-# /opt/beidou-pilot/bot/plugins.conf（随镜像）
-plugin.survival=1
-plugin.idle=1
-plugin.navigate=1
-plugin.follow=1
-plugin.hunt=1
-plugin.growth=1
-plugin.supply=1
+# 行式 conf；新增插件只加目录和这里的一行
+plugin.<id>.enabled=1
+plugin.<id>.interval_ms=1000
 ```
 
-新增插件 = 放入插件文件目录 + 清单加一行；主控和其他插件不改。插件故障、参数和内部状态由插件自己负责。
+新增插件 = 放入 `bot/plugins/<id>/main.lua` + 清单加一行；主控和其他插件不改。插件故障、参数和内部状态由插件自己负责。
+
+### 4.1 公共插件主机（T2 实现）
+
+- 入口：`bot/plugins/<id>/main.lua` 定义 `main(context)`，通过 `lib.plugin.run(context, spec)` 接入生命周期。`spec` 可选实现 `describe/load/tick/on_event/on_preempt/on_resume`；缺省回调安全跳过，`tick` 缺省返回 `"running"`。包装器每 tick 只 poll 一次事件总线，`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`/`plugin.resume` 是保留主题，分发给 `on_preempt`/`on_resume`。回调抛错不吞掉，交给 Runtime 结束插件会话。
+- 清单：`bot/plugins.conf` 行式配置，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`；`#` 注释；未知键、非法值或空 id 让整份清单无效。`interval_ms` 当前只解析校验，留给后续调度，T2 不消费。
+- 主机：`bot/lib/plugin_host.lua`；主控在世界观察后调用 `step(context)`（`main.lua` 用 pcall 包裹，内部故障只记事件）。按 id 排序启动 enabled 插件，session id 为 `plugin:<id>:<seq>`；每 tick 用 `context.tick.session_status` 检查。
+- 生命周期与故障：会话非 running 且 `control_released=true`（或会话缺失且启动超过 1s）时计故障，发布 `plugin.fault`（插件、session、status、error），按 1s/2s/4s 退避重启；超过 3 次重启后发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用。输入尚未释放时先等待，不误判故障。
+- 兼容：未注入 `plugin_root` 或 Runtime 未提供 `context.plugins` 时主机 no-op，旧镜像/离线测试行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot`（Wine Z: 根读取源）；`plugin_package_root=Z:\opt\beidou-pilot\bot` 传给 Runtime（桥会先把 CLI 容器包根转成原生路径，`StartPackage` 需要原生根）。
+- 边界：T2 不做权限隔离；约定插件会话不得递归启动/停止其他插件（主控专用，T3/T4 收紧）。主控只负责启动与监督，不替插件执行动作。
 
 ## 5. 仲裁与竞态
 

@@ -4,6 +4,7 @@
 -- @tick.budget_ms 1000
 -- @tick.overrun skip
 local io_module = require("lib.io")
+local plugin_host = require("lib.plugin_host")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -227,6 +228,11 @@ local function main(context)
     end
     mark("world")
     local world, observe_error = world_module.observe(context)
+    -- 公共插件主机：没有注入 plugin_root/context.plugins 时 no-op；内部故障只记事件，不影响主流程。
+    local plugin_ok, plugin_reason = pcall(plugin_host.step, context)
+    if not plugin_ok then
+        io_module.event(context, "plugin_host/error", {reason = tostring(plugin_reason)})
+    end
     if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
         local live = {

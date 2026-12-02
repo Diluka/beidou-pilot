@@ -553,10 +553,18 @@ def start_default_bot(
         growth_sessions[name] = cast(str, worker["script_id"])
         recorded[key] = growth_sessions[name]
         save_behavior_journal()
+    # 公共 Bot 包在容器内的读取路径；插件入口读源用容器路径（Wine Z: 根）。
+    plugin_root = str(IMAGE_BOT_ROOT)
+    # context.plugins.start 由 Runtime 直接转给 StartPackage；桥会先把 CLI 的
+    # 容器包根转成原生 Z: 路径（见 AgentBridge 的 packageRoot 转换），所以这里
+    # 预先生成原生路径，避免插件 require 解析到错误位置。
+    plugin_package_root = "Z:" + plugin_root.replace("/", "\\")
     extra_context: JsonObject = {
         "survival_session_id": survival_id,
         "behavior_sessions": workers,
         "growth_sessions": growth_sessions,
+        "plugin_root": plugin_root,
+        "plugin_package_root": plugin_package_root,
     }
     recorded["controller"] = None
     save_behavior_journal()

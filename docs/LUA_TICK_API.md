@@ -85,6 +85,23 @@ end
 - 游标是会话级的：同一会话内应由一个入口调用 `poll()` 后按主题分发给内部模块，不要让多个消费者各自 `poll()`，否则先调用者会推进游标，其他消费者收不到后续事件。跨插件协作应各自使用独立会话（见框架设计）。
 - `script status` 的每个会话额外提供 `events={cursor, poll_calls, over_budget, received, published}`；运行时 `tick.profile` 增加 `events={published, delivered, dropped, expired, dedupe_rejected}`。
 
+### 插件会话启动与停止（context.plugins）
+
+`context.plugins` 从主控会话延迟创建或停止独立 tick 会话，供插件协作使用。两个函数都只能在该会话的 `main(context)` 调用期间使用；当前不做权限隔离，约定由主控会话使用，插件会话不递归启动/停止其他插件（后续阶段收紧）。
+
+```lua
+-- 主控：排队一个插件会话；在本次宿主 tick 末尾统一创建，下一 tick 开始运行。
+local id, reason = context.plugins.start("plugin:hunt:1", source, "Z:\\opt\\beidou-pilot\\bot")
+assert(id, reason)
+local stopped, stop_reason = context.plugins.stop("plugin:hunt:1", "plugin_stop")
+```
+
+- `start(id, source, package_root)`：成功返回排队中的 `id`（字符串），失败返回 `nil, reason`。`id` 为 1–128 字节 ASCII 字母、数字、`.`、`_`、`-`、`:` 且全局唯一（含现有会话和本次排队）；`source` 非空 UTF-8、最多 1 MiB；`package_root` 可选字符串、最多 512 字节，省略或空表示单文件。`package_root` 与 `StartPackage` 同语义，是原生端可解析的包根（GUI 端为映射后的 `Z:\...` 路径），不是容器路径；CLI 注入的 `plugin_package_root` 已按此生成。创建延迟到宿主 `Tick()` 末尾，不在会话迭代中建立；每 tick 最多排队 16 个，超出返回 `nil, "plugin_start_queue_full"`。
+- 创建失败（编译错误等）不抛 Lua 错误，而是保留 `status="rejected"` 的会话，可经 `context.tick.session_status(id)` 读取 reason/error；重复 id 返回 `nil, "script_session_exists"` 且不创建。新会话的事件游标从接纳时刻开始，不接收历史事件。
+- `stop(id, reason)`：成功排队取消并返回 `true`；`reason` 可选字符串（最多 256 字节），默认 `"plugin_stop"`。目标不存在返回 `nil, "session_not_found"`，停止自身返回 `nil, "cannot_stop_self"`，目标为 observer 返回 `nil, "observer_not_stoppable"`，目标不在运行中返回 `nil, "session_not_running"`；其他参数错误返回 `invalid_id`/`invalid_reason`。取消在宿主 tick 末尾统一生效，终态与所属输入释放按会话状态核对。
+- 错误原因：`outside_main`、`invalid_id`、`invalid_source`、`source_too_large`、`invalid_package_root`、`package_root_too_large`、`script_session_exists`、`plugin_start_queue_full`（stop 另有上述目标错误）。
+- `context.tick.session_status(id)` 除 32 位十六进制公开脚本 ID 外，也接受含 `:` 的插件命名 ID（如 `plugin:hunt:1`），用于查询已创建、被拒绝或已停止的插件会话；observer 会话仍不能通过该接口查询。
+
 ### 目录脚本包与模块装载
 
 tick 入口也可以是一个目录脚本包：`script run/start/describe DIR`，目录内固定以 `main.lua` 为入口，其他 `.lua` 文件按包内相对路径作为模块，由入口用 Lua 原生 `require` 装载。装载器只把包目录交给本会话做模块搜索，不复制或改写模块文件；包内脚本与镜像内置脚本、其他工作台脚本各自独立。
@@ -129,6 +146,7 @@ end
 | `context.previous_observation` | 受管观察者重启时，同 Runtime 中同 ID、明确绑定相同实例和角色的上一会话最后一次被接受回调返回值的只读副本；不存在则为 `nil`。结束、失败、超限或日志写入失败的回调不更新。加载失败后重试仍保留原值；不继承 Lua 状态或动作 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.events` | 只读；客户端进程内跨会话事件总线，`publish/poll` 契约见下文 |
+| `context.plugins` | 只读；主控会话创建/停止独立 tick 插件会话，`start/stop` 契约见下文 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |
 | `context.game` | 只读领域入口及客户端级 `player` 状态机 |

@@ -81,6 +81,8 @@ COPY --chmod=755 tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py
 COPY tools/shop_index.py tools/shop_selection.py /opt/beidou-pilot/tools/
 COPY bot/*.lua /opt/beidou-pilot/bot/
 COPY bot/lib/ /opt/beidou-pilot/bot/lib/
+COPY bot/plugins.conf /opt/beidou-pilot/bot/plugins.conf
+COPY bot/plugins/ /opt/beidou-pilot/bot/plugins/
 COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/
 COPY --from=img-parser-build /libbeidou-img.so /opt/beidou-pilot/lib/libbeidou-img.so
 COPY shared/scripts/ /opt/beidou-pilot/shared/scripts/
