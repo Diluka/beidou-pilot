@@ -71,6 +71,7 @@ local expected = {
         complete = 2,
     },
     arbiter = {
+        holder = 1,
         lease_valid = 4,
         set_consumer = 2,
         stats = 1,

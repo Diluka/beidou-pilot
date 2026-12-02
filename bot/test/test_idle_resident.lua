@@ -11,22 +11,57 @@ package.loaded["lib.move"] = {new = function() return {} end}
 package.loaded["lib.state"] = {new = function() return {config = {}} end}
 package.loaded["lib.idle"] = {step = function(_, world) calls = calls + 1; assert(world.character.platform == 5); return "waiting" end}
 local resident = dofile("bot/lib/idle_resident.lua")
-local goal = {kind = "idle", status = "ready", generation = 1, scene_generation = 2, executor_session_id = "worker", character_id = 7}
+local controller = {busy = false, mode = "idle"}
+local retire = nil
 local ctx = {state = {}, tick = {script_id = "worker", time = 1, session_status = function() return {control_released = true} end},
-    shared = {read = function() return {session_id = "resident-primary-goal", value = goal} end},
+    shared = {read = function(topic)
+        if topic == "bot.controller_state" then return {value = controller} end
+        if topic == "bot.behavior_retire" then return retire and {value = retire} end
+    end},
     game = {character = {id = 7}, player = {stop = function(scope) assert(scope == "owned"); stopped = stopped + 1; return true end}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 10}}}}}
-observed = {ready = true, scene_generation = 2, map_id = 1, character = {x = 2, y = 3}, mobs = {}}
+local function ready_world() return {ready = true, scene_generation = 2, map_id = 1, character = {x = 2, y = 3}, mobs = {}} end
+
+-- 1) controller 声明 idle 且不忙：自主激活并运行。
+observed = ready_world()
 resident.main(ctx)
-assert(calls == 1)
+assert(calls == 1, "idle must run when controller_state says idle and not busy")
+
+-- 2) 世界不可用：撤销并放键；阶段被丢弃，恢复后重新运行。
 observed = nil
 resident.main(ctx)
-assert(stopped == 1 and ctx.state.idle_guard == nil)
-observed = {ready = true, scene_generation = 2, map_id = 1, character = {x = 2, y = 3}, mobs = {}}
+assert(stopped == 1 and calls == 1, "missing world must revoke and stop the idle stage")
 resident.main(ctx)
 assert(calls == 1)
-goal.generation = 2
+observed = ready_world()
 resident.main(ctx)
-assert(calls == 2)
+assert(calls == 2, "fresh world after revoke must reactivate and run")
+
+-- 3) 主控忙碌（如 travel/growth）：撤销；解除后重新激活。
+controller.busy = true
+resident.main(ctx)
+assert(stopped == 2 and calls == 2, "busy controller must revoke the autonomous idle")
+controller.busy = false
+resident.main(ctx)
+assert(calls == 3, "idle must reactivate after the controller clears its window")
+
+-- 4) 主控模式不是 idle（hunt/follow/travel 等由其他插件负责）：不激活。
+controller.mode = "hunt"
+resident.main(ctx)
+assert(stopped == 3 and calls == 3, "non-idle controller mode must revoke the autonomous idle")
+controller.mode = "idle"
+resident.main(ctx)
+assert(calls == 4)
+
+-- 5) 补给交接 retire 指向本会话：撤销并保持禁用。
+retire = {idle = "worker"}
+resident.main(ctx)
+assert(stopped == 4 and calls == 4, "retire fact must revoke the autonomous idle")
+resident.main(ctx)
+assert(calls == 4)
+retire = nil
+resident.main(ctx)
+assert(calls == 5, "idle must reactivate once the retire fact clears")
+
 for _, name in ipairs(imports) do package.loaded[name] = saved[name] end
 print("idle resident contract ok")

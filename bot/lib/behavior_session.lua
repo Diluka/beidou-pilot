@@ -59,4 +59,46 @@ function M.step(context, state, kind, scene_generation, run, exit)
     return true, run(goal)
 end
 
+-- 自主激活门禁（T4.3 R1c）：插件按共享事实自行决定是否 want，不再等待主控
+-- goal 委派。enabled=false 时撤回租约、放键并 exit() 丢弃阶段，enabled=true 时
+-- 用每次重新激活递增的 epoch 生成 request_id，收到 decision.grant 的下一 tick 才
+-- 运行 run()。scene_generation 变化按撤销处理；重新激活时使用新 generation。
+-- 无事件总线或 behavior_arbiter=0 时回退为直接运行（与 step 的回退语义一致）。
+function M.autonomous(context, state, kind, scene_generation, enabled, run, exit)
+    assert(kinds[kind], "invalid behavior kind")
+    if state.active and (not enabled or scene_generation ~= state.generation) then
+        state.active, state.generation = nil, nil
+        local stopped = context.game.player.stop("owned")
+        if stopped == false then state.release_failed = true end
+        state.release_pending = true
+        exit()
+        return false, "revoked"
+    end
+    if state.release_failed then return false, "release_failed" end
+    if state.release_pending then
+        local status = context.tick.session_status(context.tick.script_id)
+        if not status or status.control_released ~= true then return false, "waiting_release" end
+        state.release_pending = nil
+    end
+    if not enabled or scene_generation == nil then return false, "disabled" end
+    local arbiter = context.state and context.state.behavior_arbiter
+    if type(arbiter) == "table" and arbiter.enabled then
+        if not state.active then
+            state.epoch = (state.epoch or 0) + 1
+            state.active, state.generation = true, scene_generation
+        end
+        local request_id = behavior_arbiter.request_id(kind, scene_generation, context.tick.script_id, state.epoch)
+        if arbiter.request_id ~= request_id then
+            arbiter.request_id = request_id
+            arbiter.granted = false
+        end
+        arbiter.want = true
+        arbiter.want_generation = scene_generation
+        if not arbiter.granted then return true, "waiting" end
+    else
+        state.active, state.generation = true, scene_generation
+    end
+    return true, run()
+end
+
 return M

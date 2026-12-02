@@ -6,7 +6,8 @@
 -- 补给后再评估是否改成仲裁租约（见 docs/BOT_FRAMEWORK.md §9.4）。
 --
 -- kind 优先级从高到低：主控停手/恢复类窗口先于普通动态动作；同一 tick 只投影
--- 一个 kind。未命中任何窗口时 busy=false，不写 kind。
+-- 一个 kind。未命中任何窗口时 busy=false，不写 kind。field 表示主控即将在
+-- idle/hunt/follow 模式直接执行行为，供自主行为插件接管前让出仲裁。
 local M = {}
 
 local function busy(kind, state, mode, scene_generation)
@@ -38,6 +39,9 @@ function M.snapshot(state, mode, scene_generation)
         return busy("command", state, mode, scene_generation)
     end
     if state.travel ~= nil or mode == "travel" then return busy("travel", state, mode, scene_generation) end
+    -- field：主控即将在 idle/hunt/follow 模式直接执行行为（例如回图/避险接管），
+    -- 供自主行为插件在接管前让出仲裁。
+    if state.controller_field == true then return busy("field", state, mode, scene_generation) end
     if state.idle_rope_exit ~= nil then return busy("rope_exit", state, mode, scene_generation) end
     if growth_claim(state) then return busy("growth", state, mode, scene_generation) end
     if mode == "recover" then return busy("recover", state, mode, scene_generation) end

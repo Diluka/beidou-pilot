@@ -68,7 +68,7 @@ local function main(context)
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local field_authorized
-    local idle_authorized, binding_authorized = false, false
+    local binding_authorized = false
     local resident_config = bot.config or defaults
     local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
         and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0)
@@ -191,15 +191,13 @@ local function main(context)
                 or (trip or bot.mode == "travel") and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
             local growth = memory.growth_lane and memory.growth_lane.claim
-            local idle_delegate = idle_authorized and kind == "idle" and idle_session or nil
             local nav_delegate = kind == "navigate" and trip and not trip.delegate_revoked and trip.delegate_session_id or nil
             local field_delegate = field_authorized == kind and behavior_sessions[kind] or nil
             if field_delegate then memory.field_delegate = {kind = kind, id = field_delegate, target = bot.target} end
-            if idle_delegate then memory.had_idle_delegate = true end
             if nav_delegate and quick then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
-                delegate_session_id = idle_delegate or nav_delegate or field_delegate,
+                delegate_session_id = nav_delegate or field_delegate,
                 target = not workflow_hold and (trip and trip.target or bot.target) or nil,
                 request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
                     or kind == "follow" and memory.follow_request_id or nil,
@@ -227,6 +225,9 @@ local function main(context)
                     scene_generation = snapshot.scene_generation,
                 })
             end
+            -- controller_field 是单 tick 的接管窗口：发布后清除，下一 tick 由执行分支
+            -- 重新设置（仍在接管时保持 busy）。
+            memory.controller_field = nil
         end
         return io_module.publish(context, current_world, now)
     end
@@ -891,13 +892,17 @@ local function main(context)
         end
     end
 
-    local function idle_released()
-        if not memory.had_idle_delegate then return true end
-        if not delegate_released(idle_session) then return false end
-        memory.had_idle_delegate = nil
-        return true
+    local function idle_quiesced()
+        if not can_delegate_idle then return true end
+        local worker = context.tick.session_status(idle_session)
+        if not worker or worker.status ~= "running" then return true end
+        -- R1c：idle 会话自主激活，收到 controller_state busy 后自行交回租约并放键；
+        -- 主控直接动作前确认它已不是 normal 租约持有者。
+        local holder = arbiter.holder(context)
+        if holder and holder.plugin == "behavior:idle" then return false end
+        return worker.control_released == true
     end
-    if (bot.mode ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_released() then
+    if (bot.mode ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_quiesced() then
         return publish(world)
     end
 
@@ -1315,7 +1320,7 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        if not idle_released() or not field_released() or not release_binding() then return publish(world) end
+        if not idle_quiesced() or not field_released() or not release_binding() then return publish(world) end
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
@@ -1574,7 +1579,9 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel or memory.binding_nav) then
-        if not idle_released() or not field_released() then return publish(world) end
+        -- 回图/避险接管由主控直接执行：先投影 field 窗口，让自主行为插件让出仲裁。
+        memory.controller_field = true
+        if not idle_quiesced() or not field_released() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
@@ -1693,17 +1700,14 @@ local function main(context)
 
     if bot.mode == "idle" and terrain_ready then
         mark("idle")
+        -- R1c：idle 会话自主激活并由仲裁授予动作窗口；主控不再委派、不重复执行。
+        -- 仅当 idle 会话缺席（单会话回退或会话已结束）时由主控直接执行。
+        local idle_worker = can_delegate_idle and context.tick.session_status(idle_session) or nil
+        local idle_absent = not idle_worker or idle_worker.status ~= "running"
         -- Scene transitions can make graph reconstruction and refuge search land
         -- in the same tick. Defer only the fresh idle search; command handling
         -- and stale-route cancellation above still complete immediately.
-        if can_delegate_idle then
-            local worker = context.tick.session_status(idle_session)
-            if worker and worker.status == "running" then
-                idle_authorized = true
-            elseif idle_released() and not defer_idle_refuge then
-                idle.step(context, world, memory.graph, ensure_mover)
-            end
-        elseif not defer_idle_refuge then
+        if idle_absent and not defer_idle_refuge then
             idle.step(context, world, memory.graph, ensure_mover)
         end
         publish(world)
