@@ -55,6 +55,37 @@ def tick_state(script_id: str, *, stopped: bool = False) -> BridgeScript:
     return script
 
 
+HOSTED_MARKERS = {
+    "survival": ["lib.survival"],
+    "idle": ["lib.idle_resident"],
+    "navigate": ["lib.navigate_resident"],
+    "follow": ["lib.follow_resident"],
+    "hunt": ["lib.hunt_resident"],
+    "equipment": ["lib.growth_resident", "lib.equipment"],
+    "ap": ["lib.growth_resident", "lib.ap_guard"],
+    "sp": ["lib.growth_resident", "lib.skill_allocator"],
+}
+
+
+def hosted_script(session_id: str, root: str, modules: list[str]) -> BridgeScript:
+    script = tick_state(session_id)
+    script.update(module_root=root, modules=[{"name": name} for name in modules])
+    return script
+
+
+def controller_script(session_id: str, root: str) -> BridgeScript:
+    return hosted_script(session_id, root, ["lib.idle"])
+
+
+def hosted_scripts(root: str, ids: dict[str, str] | None = None) -> tuple[dict[str, str], list[BridgeScript]]:
+    ids = dict(ids) if ids else {kind: f"{index + 10:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+    scripts = [hosted_script(session_id, root, HOSTED_MARKERS[kind]) for kind, session_id in ids.items()]
+    for kind, script in zip(ids, scripts):
+        if kind in ("equipment", "ap", "sp"):
+            script["return_value"] = {"worker": kind, "status": "waiting"}
+    return ids, scripts
+
+
 class TickCliContract(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -83,19 +114,13 @@ class TickCliContract(unittest.TestCase):
                 self.subTest(reason=reason, released=released),
                 patch(
                     "beidou_pilot.cli.launch_script",
-                    side_effect=[
-                        {"status": "running", "script_id": "protection"},
-                        *[
-                            {"status": "running", "script_id": name}
-                            for name in ("idle", "navigate", "follow", "hunt", "equipment", "ap", "sp")
-                        ],
-                        {"status": "completed", "script": {"return_reason": reason, "control_released": released}},
-                    ],
+                    return_value={
+                        "status": "completed",
+                        "script": {"return_reason": reason, "control_released": released},
+                    },
                 ),
-                patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
             ):
                 (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
-                (self.files.root / "bot-behavior-sessions.json").unlink(missing_ok=True)
                 if reason == "supply_handoff" and released:
                     result = start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(result["handoff"], "supply")
@@ -104,301 +129,89 @@ class TickCliContract(unittest.TestCase):
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
 
-    def test_default_bot_restarts_dynamic_only_after_dynamic_script_error(self) -> None:
+    def test_default_bot_launches_only_controller_and_discovers_hosted_sessions(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
+        root = r"Z:\opt\beidou-pilot\bot"
+        controller_id = "c" * 32
+        hosted, hosted_list = hosted_scripts(root)
+
+        def launch(bridge, entry, source, options, **kwargs):
+            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
+            self.files.publish()
+            return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
+
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        survival_id = "a" * 32
-        protection = {
-            **tick_state(survival_id),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        fault = {
-            **tick_state("b" * 32, stopped=True),
-            "reason": "script_error",
-            "error": "navigation fault",
-            "module_root": protection["module_root"],
-            "modules": [{"name": "lib.idle", "file": "lib/idle.lua"}],
-        }
-        self.files.state.update(script=fault, scripts=[protection, fault])
-        self.files.publish()
-        with (
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-            patch(
-                "beidou_pilot.cli.launch_script",
-                side_effect=[
-                    *[
-                        {"status": "running", "script_id": name}
-                        for name in ("idle", "navigate", "follow", "hunt", "equipment", "ap", "sp")
-                    ],
-                    {"status": "running", "script_id": "c" * 32},
-                ],
-            ) as start,
-        ):
+        with patch("beidou_pilot.cli.launch_script", side_effect=launch) as start:
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual(8, start.call_count)
+        start.assert_called_once()
         self.assertEqual("main.lua", start.call_args.args[1].name)
         self.assertEqual(
-            {
-                "survival_session_id": survival_id,
-                "behavior_sessions": {name: name for name in ("idle", "navigate", "follow", "hunt")},
-                "growth_sessions": {name: name for name in ("equipment", "ap", "sp")},
-                "plugin_root": "/opt/beidou-pilot/bot",
-                "plugin_package_root": r"Z:\opt\beidou-pilot\bot",
-            },
+            {"plugin_root": "/opt/beidou-pilot/bot", "plugin_package_root": root},
             start.call_args.kwargs["extra_context"],
         )
-        self.assertEqual(survival_id, result["survival_session_id"])
-        self.assertEqual("c" * 32, result["script_id"])
-
-    def test_default_entry_binds_exact_explicitly_started_behavior_workers(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        root = r"Z:\opt\beidou-pilot\bot"
-        guard, idle = "a" * 32, "b" * 32
-        protection = {
-            **tick_state(guard),
-            "module_root": root,
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        worker = {
-            **tick_state(idle),
-            "module_root": root,
-            "modules": [
-                {"name": "lib.idle", "file": "lib/idle.lua"},
-                {"name": "lib.idle_resident", "file": "lib/idle_resident.lua"},
-            ],
-        }
-        nav_id = "d" * 32
-        navigation = {
-            **tick_state(nav_id),
-            "module_root": root,
-            "modules": [{"name": "lib.navigate_resident", "file": "lib/navigate_resident.lua"}],
-        }
-        hunt_id, follow_id = "e" * 32, "f" * 32
-        field_workers = [
-            {
-                **tick_state(session_id),
-                "module_root": root,
-                "modules": [{"name": f"lib.{kind}_resident", "file": f"lib/{kind}_resident.lua"}],
-            }
-            for kind, session_id in [("hunt", hunt_id), ("follow", follow_id)]
-        ]
-        growth = [
-            {**tick_state(name), "module_root": root, "modules": [{"name": "lib.growth_resident"}]}
-            for name in ("equipment", "ap", "sp")
-        ]
-        (self.files.root / "bot-behavior-sessions.json").write_text(
-            json.dumps({"growth_" + name: name for name in ("equipment", "ap", "sp")})
-        )
-        self.files.state.update(script=worker, scripts=[protection, worker, navigation, *field_workers, *growth])
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch(
-            "beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "c" * 32}
-        ) as start:
-            start_default_bot(backend, self.client, TICK_SOURCE, {})
-        start.assert_called_once()
+        self.assertEqual(controller_id, result["script_id"])
+        self.assertEqual(hosted["survival"], result["survival_session_id"])
         self.assertEqual(
-            {
-                "survival_session_id": guard,
-                "behavior_sessions": {"idle": idle, "navigate": nav_id, "hunt": hunt_id, "follow": follow_id},
-                "growth_sessions": {name: name for name in ("equipment", "ap", "sp")},
-                "plugin_root": "/opt/beidou-pilot/bot",
-                "plugin_package_root": r"Z:\opt\beidou-pilot\bot",
-            },
-            start.call_args.kwargs["extra_context"],
+            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+            result["behavior_sessions"],
+        )
+        self.assertEqual(
+            {kind: hosted[kind] for kind in ("equipment", "ap", "sp")},
+            result["growth_sessions"],
         )
 
-    def test_behavior_unknown_admission_is_not_replayed(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        protection = {
-            **tick_state("guard"),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        self.files.state.update(scripts=[protection])
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-            patch("beidou_pilot.cli.launch_script", side_effect=ClientError("bridge_timeout", "unknown")) as start,
-        ):
-            with self.assertRaises(ClientError) as first:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-            self.assertEqual("bot_behavior_unknown", first.exception.code)
-            with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_behavior_unknown", raised.exception.code)
-        self.assertEqual(1, start.call_count)
-
-    def test_mandatory_session_unknown_automatic_admission_blocks_manual_start(self) -> None:
+    def test_default_bot_reuses_running_controller_and_discovers_sessions(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
         root = r"Z:\opt\beidou-pilot\bot"
-        existing = [
-            {**tick_state(kind), "module_root": root, "modules": [{"name": marker}]}
-            for kind, marker in [
-                ("guard", "lib.survival"),
-                *[(name, f"lib.{name}_resident") for name in ("idle", "navigate", "follow", "hunt")],
-            ]
-        ]
-        for kind, expected, scripts in (("survival", "survival.lua", []), ("controller", "main.lua", existing)):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=self.files.root) as run_dir:
-                self.files.state.update(scripts=scripts)
-                self.files.publish()
-                backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=Path(run_dir)))
-                if kind == "controller":
-                    growth = [
-                        {**tick_state(name), "module_root": root, "modules": [{"name": "lib.growth_resident"}]}
-                        for name in ("equipment", "ap", "sp")
-                    ]
-                    self.files.state["scripts"] = [*scripts, *growth]
-                    self.files.publish()
-                    (Path(run_dir) / "bot-behavior-sessions.json").write_text(
-                        json.dumps({"growth_" + name: name for name in ("equipment", "ap", "sp")})
-                    )
-                with (
-                    patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-                    patch(
-                        "beidou_pilot.cli.launch_script", side_effect=ClientError("bridge_timeout", "unknown")
-                    ) as start,
-                ):
-                    with self.assertRaises(ClientError) as first:
-                        start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
-                    self.assertEqual("bridge_timeout", first.exception.code)
-                    with self.assertRaises(ClientError) as retry:
-                        start_default_bot(backend, self.client, TICK_SOURCE, {})
-                    self.assertEqual("bot_behavior_unknown", retry.exception.code)
-                    self.assertEqual({"behavior": kind}, retry.exception.details)
-                start.assert_called_once()
-                self.assertEqual(expected, start.call_args.args[1].name)
-
-    def test_behavior_restarts_only_confirmed_released_worker(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        root = r"Z:\opt\beidou-pilot\bot"
-        guard = {**tick_state("guard"), "module_root": root, "modules": [{"name": "lib.survival"}]}
-        workers = [
-            {
-                **tick_state(kind, stopped=(kind == "idle")),
-                "module_root": root,
-                "modules": [{"name": f"lib.{kind}_resident"}],
-            }
-            for kind in ("idle", "navigate", "follow", "hunt")
-        ]
-        growth = [
-            {**tick_state(name), "module_root": root, "modules": [{"name": "lib.growth_resident"}]}
-            for name in ("equipment", "ap", "sp")
-        ]
-        self.files.state.update(scripts=[guard, *workers, *growth])
+        controller_id = "c" * 32
+        ids = {kind: f"{index + 40:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+        _, hosted_list = hosted_scripts(root, ids)
+        self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
         self.files.publish()
-        ids = {kind: kind for kind in ("idle", "navigate", "follow", "hunt")}
-        ids.update({"growth_" + name: name for name in ("equipment", "ap", "sp")})
-        (self.files.root / "bot-behavior-sessions.json").write_text(json.dumps(ids))
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-            patch(
-                "beidou_pilot.cli.launch_script",
-                side_effect=[
-                    {"status": "running", "script_id": "new-idle"},
-                    {"status": "running", "script_id": "main"},
-                ],
-            ) as start,
-        ):
+        with patch("beidou_pilot.cli.launch_script") as start:
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("new-idle", result["behavior_sessions"]["idle"])
-        self.assertEqual(["idle_resident.lua", "main.lua"], [call.args[1].name for call in start.call_args_list])
+        start.assert_not_called()
+        self.assertTrue(result["reused"])
+        self.assertEqual(controller_id, result["script_id"])
+        self.assertEqual(ids["survival"], result["survival_session_id"])
+        self.assertEqual(
+            {kind: ids[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+            result["behavior_sessions"],
+        )
+        self.assertEqual({kind: ids[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
 
-    def test_behavior_journal_failures_stop_before_next_publication(self) -> None:
+    def test_orphan_hosted_sessions_block_new_start(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
-        guard = {
-            **tick_state("guard"),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival"}],
-        }
-        self.files.state.update(scripts=[guard])
+        root = r"Z:\opt\beidou-pilot\bot"
+        orphan_id = "d" * 32
+        self.files.state["scripts"] = [hosted_script(orphan_id, root, ["lib.idle_resident"])]
         self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        replace = os.replace
-        for fail_at in (1, 2):
-            with self.subTest(fail_at=fail_at):
-                journal = self.files.root / "bot-behavior-sessions.json"
-                journal.unlink(missing_ok=True)
-                calls = 0
-
-                def fail_replace(source, target):
-                    nonlocal calls
-                    calls += 1
-                    if calls == fail_at:
-                        raise OSError("disk failure")
-                    return replace(source, target)
-
-                with (
-                    patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-                    patch("beidou_pilot.cli.os.replace", side_effect=fail_replace),
-                    patch(
-                        "beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "idle-id"}
-                    ) as launch,
-                ):
-                    with self.assertRaises(ClientError) as raised:
-                        start_default_bot(backend, self.client, TICK_SOURCE, {})
-                self.assertEqual("bot_behavior_record_failed", raised.exception.code)
-                self.assertEqual(fail_at - 1, launch.call_count)
-                if fail_at == 2:
-                    self.assertEqual({"survival": "guard", "idle": None}, json.loads(journal.read_text()))
-
-    def test_behavior_missing_history_does_not_prove_release(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        protection = {
-            **tick_state("guard"),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        self.files.state.update(scripts=[protection])
-        self.files.publish()
-        (self.files.root / "bot-behavior-sessions.json").write_text(json.dumps({"idle": "old"}))
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.launch_script") as start:
             with self.assertRaises(ClientError) as raised:
                 start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_behavior_unknown", raised.exception.code)
+        self.assertEqual("bot_orphan_sessions", raised.exception.code)
+        self.assertEqual([orphan_id], raised.exception.details["sessions"])
         start.assert_not_called()
 
-    def test_uncertain_worker_start_is_never_replayed(self) -> None:
+    def test_automatic_start_is_not_replayed_after_attempt(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
-        protection = {
-            **tick_state("a" * 32),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        self.files.state.update(scripts=[protection])
-        self.files.publish()
+        (self.files.root / "bot-autostart.attempt").touch()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-            patch("beidou_pilot.cli.launch_script", side_effect=RuntimeError("admission unknown")) as start,
-        ):
-            with self.assertRaises(RuntimeError):
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
+        with patch("beidou_pilot.cli.launch_script") as start:
             with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_behavior_unknown", raised.exception.code)
-        self.assertEqual(1, start.call_count)
+                start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
+        self.assertEqual("bot_autostart_already_attempted", raised.exception.code)
+        start.assert_not_called()
 
     def test_growth_marker_requires_bundled_root(self) -> None:
         from beidou_pilot.bot_package import is_growth_script
@@ -411,121 +224,6 @@ class TickCliContract(unittest.TestCase):
         self.assertTrue(is_growth_script(worker))
         worker["module_root"] = "/work/scripts"
         self.assertFalse(is_growth_script(worker))
-
-    def test_existing_growth_worker_is_not_replayed(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        worker = {
-            **tick_state("d" * 32),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
-        }
-        protection = {
-            **tick_state("a" * 32),
-            "module_root": worker["module_root"],
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        behavior = [
-            {**tick_state(name), "module_root": worker["module_root"], "modules": [{"name": f"lib.{name}_resident"}]}
-            for name in ("idle", "navigate", "follow", "hunt")
-        ]
-        self.files.state.update(scripts=[protection, worker, *behavior])
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script") as start:
-            with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_behavior_unknown", raised.exception.code)
-        start.assert_not_called()
-
-    def test_rebinds_persisted_live_worker_ids(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        ids = {name: name for name in ("equipment", "ap", "sp")}
-        (self.files.root / "bot-growth-start.attempt").touch()
-        (self.files.root / "bot-growth-sessions.json").write_text(json.dumps(ids))
-        root = r"Z:\opt\beidou-pilot\bot"
-        workers = [
-            {
-                **tick_state(value),
-                "module_root": root,
-                "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
-            }
-            for value in ids.values()
-        ]
-        protection = {
-            **tick_state("guard"),
-            "module_root": root,
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        behavior = [
-            {**tick_state(name), "module_root": root, "modules": [{"name": f"lib.{name}_resident"}]}
-            for name in ("idle", "navigate", "follow", "hunt")
-        ]
-        self.files.state.update(scripts=[protection, *workers, *behavior])
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "main"}) as start:
-            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual(ids, result["growth_sessions"])
-        self.assertEqual(ids, start.call_args.kwargs["extra_context"]["growth_sessions"])
-        start.assert_called_once()
-
-    def test_restarts_workers_only_after_clean_supply_handoff(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        ids = {name: name for name in ("equipment", "ap", "sp")}
-        (self.files.root / "bot-growth-start.attempt").touch()
-        mapping = self.files.root / "bot-growth-sessions.json"
-        mapping.write_text(json.dumps(ids))
-        root = r"Z:\opt\beidou-pilot\bot"
-        workers = [
-            {
-                **tick_state(value),
-                "status": "completed",
-                "module_root": root,
-                "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
-                "return_reason": "supply_handoff",
-                "control_released": True,
-            }
-            for value in ids.values()
-        ]
-        guard = {
-            **tick_state("guard"),
-            "module_root": root,
-            "modules": [{"name": "lib.survival", "file": "lib/survival.lua"}],
-        }
-        workers[0]["control_released"] = False
-        behavior = [
-            {**tick_state(name), "module_root": root, "modules": [{"name": f"lib.{name}_resident"}]}
-            for name in ("idle", "navigate", "follow", "hunt")
-        ]
-        self.files.state.update(scripts=[guard, *workers, *behavior])
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script") as start:
-            with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_behavior_unknown", raised.exception.code)
-        start.assert_not_called()
-        self.assertEqual(ids, json.loads(mapping.read_text()))
-        workers[0]["control_released"] = True
-        self.files.publish()
-        fresh = {name: "fresh-" + name for name in ids}
-        with (
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=("function main() end", {})),
-            patch(
-                "beidou_pilot.cli.launch_script",
-                side_effect=[{"status": "running", "script_id": value} for value in (*fresh.values(), "main")],
-            ) as start,
-        ):
-            self.assertEqual(fresh, start_default_bot(backend, self.client, TICK_SOURCE, {})["growth_sessions"])
-        self.assertEqual(4, start.call_count)
-        journal = json.loads((self.files.root / "bot-behavior-sessions.json").read_text())
-        self.assertEqual(fresh, {name: journal["growth_" + name] for name in fresh})
 
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):
@@ -1269,49 +967,44 @@ class LegacyPluginManifestContract(unittest.TestCase):
         self.files.publish()
         self.client = BridgeClient(self.files.root)
 
-    def test_default_bot_starts_legacy_sessions_from_manifest_order_and_entries(self) -> None:
+    def test_default_bot_discovers_hosted_sessions_from_manifest_roles(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import LegacyBotPlugin, start_default_bot
 
         plugins = [
-            LegacyBotPlugin("sp", "growth", "sp", "custom-sp.lua", 5),
-            LegacyBotPlugin("survival", "survival", None, "custom-survival.lua", 10),
-            LegacyBotPlugin("hunt", "behavior", "hunt", "custom-hunt.lua", 20),
-            LegacyBotPlugin("idle", "behavior", "idle", "custom-idle.lua", 21),
-            LegacyBotPlugin("navigate", "behavior", "navigate", "custom-navigate.lua", 22),
-            LegacyBotPlugin("follow", "behavior", "follow", "custom-follow.lua", 23),
-            LegacyBotPlugin("equipment", "growth", "equipment", "custom-equipment.lua", 30),
-            LegacyBotPlugin("ap", "growth", "ap", "custom-ap.lua", 31),
+            LegacyBotPlugin("survival", "survival", None, "survival.lua", 10),
+            LegacyBotPlugin("idle", "behavior", "idle", "idle_resident.lua", 20),
+            LegacyBotPlugin("navigate", "behavior", "navigate", "navigate_resident.lua", 21),
+            LegacyBotPlugin("follow", "behavior", "follow", "follow_resident.lua", 22),
+            LegacyBotPlugin("hunt", "behavior", "hunt", "hunt_resident.lua", 23),
+            LegacyBotPlugin("equipment", "growth", "equipment", "equipment_resident.lua", 30),
+            LegacyBotPlugin("ap", "growth", "ap", "ap_resident.lua", 31),
+            LegacyBotPlugin("sp", "growth", "sp", "sp_resident.lua", 32),
         ]
+        root = r"Z:\opt\beidou-pilot\bot"
+        controller_id = "c" * 32
+        hosted = {kind: f"{index + 70:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+        _, hosted_list = hosted_scripts(root, hosted)
+
+        def launch(bridge, entry, source, options, **kwargs):
+            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
+            self.files.publish()
+            return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
+
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with (
             patch("beidou_pilot.cli.read_bot_plugins", return_value=plugins),
-            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
-            patch(
-                "beidou_pilot.cli.launch_script",
-                side_effect=[{"status": "running", "script_id": f"s{index}"} for index in range(9)],
-            ) as start,
+            patch("beidou_pilot.cli.launch_script", side_effect=launch) as start,
         ):
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
+        start.assert_called_once()
+        self.assertEqual("main.lua", start.call_args.args[1].name)
+        self.assertEqual(hosted["survival"], result["survival_session_id"])
         self.assertEqual(
-            [
-                "custom-sp.lua",
-                "custom-survival.lua",
-                "custom-hunt.lua",
-                "custom-idle.lua",
-                "custom-navigate.lua",
-                "custom-follow.lua",
-                "custom-equipment.lua",
-                "custom-ap.lua",
-                "main.lua",
-            ],
-            [call.args[1].name for call in start.call_args_list],
+            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+            result["behavior_sessions"],
         )
-        extra = start.call_args.kwargs["extra_context"]
-        self.assertEqual("s1", extra["survival_session_id"])
-        self.assertEqual({"hunt": "s2", "idle": "s3", "navigate": "s4", "follow": "s5"}, extra["behavior_sessions"])
-        self.assertEqual({"sp": "s0", "equipment": "s6", "ap": "s7"}, extra["growth_sessions"])
-        self.assertEqual("s1", result["survival_session_id"])
+        self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
 
     def test_bot_plugin_manifest_missing_falls_back_to_builtin_defaults(self) -> None:
         from beidou_pilot.cli import DEFAULT_LEGACY_BOT_PLUGINS, read_bot_plugins

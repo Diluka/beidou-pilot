@@ -148,6 +148,8 @@ class LoginProfileContract(unittest.TestCase):
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli._await_hosted_sessions",
+                return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}}),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
             patch.object(BridgeClient, "run_script") as launch,
@@ -184,18 +186,8 @@ class LoginProfileContract(unittest.TestCase):
             ):
                 (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
             launch.side_effect = [
-                {"status": "running", "script_id": session_id, **{key: state[key] for key in ("instance_id", "run_id")}}
-                for session_id in (
-                    "survival-session",
-                    "idle-session",
-                    "navigate-session",
-                    "follow-session",
-                    "hunt-session",
-                    "equipment-session",
-                    "ap-session",
-                    "sp-session",
-                    "bot-session",
-                )
+                {"status": "running", "script_id": "bot-session",
+                 **{key: state[key] for key in ("instance_id", "run_id")}}
             ]
             output = io.StringIO()
             with redirect_stdout(output):
@@ -203,19 +195,12 @@ class LoginProfileContract(unittest.TestCase):
             open_game_mock.assert_called()
             reported = json.loads(output.getvalue())["data"]["bot"]
             self.assertEqual("bot-session", reported["script_id"])
-            self.assertEqual("survival-session", reported["survival_session_id"])
-            self.assertEqual(
-                {kind: f"{kind}-session" for kind in ("idle", "navigate", "follow", "hunt")},
-                reported["behavior_sessions"],
-            )
-            self.assertEqual(
-                {kind: f"{kind}-session" for kind in ("equipment", "ap", "sp")},
-                reported["growth_sessions"],
-            )
-            self.assertEqual(9, launch.call_count)
-            protection_call = launch.call_args_list[0]
-            self.assertIsNone(protection_call.kwargs["seconds"])
-            self.assertIn('["survival_session_id"]="survival-session"', launch.call_args.kwargs["code"])
+            self.assertIsNone(reported["survival_session_id"])
+            self.assertEqual({}, reported["behavior_sessions"])
+            self.assertEqual({}, reported["growth_sessions"])
+            self.assertEqual(1, launch.call_count)
+            self.assertIn('"plugin_root"', launch.call_args.kwargs["code"])
+            self.assertNotIn("survival_session_id", launch.call_args.kwargs["code"])
             self.assertIsNone(launch.call_args.kwargs["seconds"])
             self.assertTrue(launch.call_args.kwargs["wait_for_start"])
             self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
@@ -243,7 +228,7 @@ class LoginProfileContract(unittest.TestCase):
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
             self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
-            self.assertEqual(9, launch.call_count)
+            self.assertEqual(1, launch.call_count)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
@@ -320,25 +305,15 @@ class LoginProfileContract(unittest.TestCase):
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch("beidou_pilot.cli._await_hosted_sessions",
+                return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}}),
             patch.object(Backend, "desktop") as desktop,
             patch.object(BridgeClient, "login_action") as select,
             patch.object(
                 BridgeClient,
                 "run_script",
-                side_effect=[
-                    {"status": "running", "script_id": session_id, "instance_id": state["instance_id"], "run_id": run}
-                    for session_id in (
-                        "survival-session",
-                        "idle-session",
-                        "navigate-session",
-                        "follow-session",
-                        "hunt-session",
-                        "equipment-session",
-                        "ap-session",
-                        "sp-session",
-                        "bot-session",
-                    )
-                ],
+                return_value={"status": "running", "script_id": "bot-session",
+                              "instance_id": state["instance_id"], "run_id": run},
             ) as launch,
             redirect_stdout(output),
         ):
@@ -375,7 +350,7 @@ class LoginProfileContract(unittest.TestCase):
         self.assertTrue((run_dir / "bot-autostart.attempt").is_file())
         desktop.assert_not_called()
         select.assert_not_called()
-        self.assertEqual(9, launch.call_count)
+        self.assertEqual(1, launch.call_count)
 
     def test_open_with_only_transient_stage_reports_stops_at_deadline(self) -> None:
         backend = Backend(self.root)

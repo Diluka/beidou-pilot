@@ -8,7 +8,7 @@ local LEGACY_ROOT = "bot/test/fixtures/plugin-root-legacy"
 local LEGACY_INVALID_ROOT = "bot/test/fixtures/plugin-root-legacy-invalid"
 
 local function harness(root)
-    local started, published, statuses = {}, {}, {}
+    local started, published, statuses, facts = {}, {}, {}, {}
     local context = {
         tick = {
             time = 0,
@@ -33,7 +33,14 @@ local function harness(root)
             end,
             stop = function() return true end,
         },
+        shared = {
+            publish = function(topic, value, ttl, scope)
+                facts[#facts + 1] = { topic = topic, value = value, ttl = ttl, scope = scope }
+                return true
+            end,
+        },
     }
+    context.facts = facts
     return context, started, published, statuses
 end
 
@@ -58,7 +65,8 @@ assert(ok == false and reason == "plugin_root_unavailable", "missing plugin_root
 -- 2. 清单解析与排序：只启动 enabled 插件，session id 稳定且按 id 排序。
 local context, started, published, statuses = harness(VALID_ROOT)
 assert(step_at(context, 0) == true)
-assert(#started == 1 and started[1].id == "plugin:alpha:1", "enabled plugins start in id order")
+assert(#started == 1 and started[1].id:match("^%x+$") ~= nil and #started[1].id == 32,
+    "enabled plugins start with a 32-hex session id")
 assert(started[1].package_root == "Z:\\opt\\beidou-pilot\\bot", "package root is forwarded to Runtime")
 assert(started[1].source:find('return "running"', 1, true) ~= nil, "plugin source is read from its entry")
 assert(#published == 0, "healthy startup publishes no fault events")
@@ -67,20 +75,21 @@ assert(step_at(context, 1) == true and #started == 1, "running plugin is not res
 -- 3. 崩溃后 fault + 退避重启；连续故障达到上限后 disabled。
 local ctx, starts, events, statuses2 = harness(VALID_ROOT)
 step_at(ctx, 0)
-statuses2["plugin:alpha:1"] = { status = "failed", error = "boom", control_released = true }
+local alpha1 = starts[1].id
+statuses2[alpha1] = { status = "failed", error = "boom", control_released = true }
 step_at(ctx, 0.6)
 assert(by_topic(events, "plugin.fault")[1].reason == "boom", "session failure publishes plugin.fault")
 step_at(ctx, 1.6)
-assert(starts[2] and starts[2].id == "plugin:alpha:2", "first backoff restarts after 1s")
-statuses2["plugin:alpha:2"] = { status = "failed", error = "boom2", control_released = true }
+assert(starts[2] and starts[2].id ~= alpha1, "first backoff restarts after 1s")
+statuses2[starts[2].id] = { status = "failed", error = "boom2", control_released = true }
 step_at(ctx, 2.2)
 step_at(ctx, 4.2)
-assert(starts[3] and starts[3].id == "plugin:alpha:3", "second backoff restarts after 2s")
-statuses2["plugin:alpha:3"] = { status = "failed", error = "boom3", control_released = true }
+assert(starts[3], "second backoff restarts after 2s")
+statuses2[starts[3].id] = { status = "failed", error = "boom3", control_released = true }
 step_at(ctx, 4.8)
 step_at(ctx, 8.8)
-assert(starts[4] and starts[4].id == "plugin:alpha:4", "third backoff restarts after 4s")
-statuses2["plugin:alpha:4"] = { status = "failed", error = "boom4", control_released = true }
+assert(starts[4], "third backoff restarts after 4s")
+statuses2[starts[4].id] = { status = "failed", error = "boom4", control_released = true }
 step_at(ctx, 9.4)
 local disabled = by_topic(events, "plugin.disabled")
 assert(#disabled == 1 and disabled[1].plugin == "alpha", "exhausted restarts disable the plugin")
@@ -88,12 +97,13 @@ step_at(ctx, 30)
 assert(#starts == 4, "disabled plugin is not restarted")
 
 -- 4. 会话结束但输入尚未释放时先等待，确认放键后才计故障。
-local ctx2, _, events2, statuses3 = harness(VALID_ROOT)
+local ctx2, starts2, events2, statuses3 = harness(VALID_ROOT)
 step_at(ctx2, 0)
-statuses3["plugin:alpha:1"] = { status = "failed", error = "drain", control_released = false }
+local alpha_drain = starts2[1].id
+statuses3[alpha_drain] = { status = "failed", error = "drain", control_released = false }
 step_at(ctx2, 0.6)
 assert(#by_topic(events2, "plugin.fault") == 0, "unreleased session is not treated as fault yet")
-statuses3["plugin:alpha:1"].control_released = true
+statuses3[alpha_drain].control_released = true
 step_at(ctx2, 0.7)
 assert(#by_topic(events2, "plugin.fault") == 1, "released failed session counts as fault")
 
@@ -123,15 +133,37 @@ assert(by_topic(events5, "plugin.fault")[1].reason:find("start exploded", 1, tru
 step_at(ctx5, 1)
 assert(#by_topic(events5, "plugin.fault") == 2, "start failures follow the same backoff")
 
--- 8. legacy 条目跳过：主控不启动、不监控、不发 fault/invalid；非 legacy 照常。
+-- 8. legacy 条目（survival/behavior/growth）由插件主机启动与监督：启动顺序、
+--    会话事实发布、故障退避重启与 handoff done 预期退出。
 local ctx6, starts6, events6, statuses6 = harness(LEGACY_ROOT)
 assert(step_at(ctx6, 0) == true)
-assert(#starts6 == 1 and starts6[1].id == "plugin:alpha:1", "legacy entries must not be started by the host")
-assert(#by_topic(events6, "plugin.invalid") == 0 and #by_topic(events6, "plugin.fault") == 0,
-    "legacy entries must not publish fault or invalid events")
-statuses6["plugin:alpha:1"] = { status = "running", error = nil, control_released = false }
+assert(#starts6 == 2 and starts6[1].id:match("^%x+$") ~= nil and starts6[1].id ~= starts6[2].id,
+    "enabled legacy entries start in manifest order")
+assert(starts6[1].source:find("return \"running\"", 1, true) ~= nil,
+    "legacy entry source is read from the package root")
+assert(#by_topic(events6, "plugin.invalid") == 0 and #by_topic(events6, "plugin.fault") == 0)
+local sessions6
+for _, fact in ipairs(ctx6.facts) do
+    if fact.topic == "bot.sessions" then sessions6 = fact.value end
+end
+local survival6 = starts6[1].id
+assert(sessions6 and sessions6.managed == "1" and sessions6.survival == survival6,
+    "the host publishes discovered legacy session ids")
+statuses6[survival6] = { status = "running", error = nil, control_released = false }
 step_at(ctx6, 1)
-assert(#starts6 == 1, "legacy skip must not change non-legacy supervision")
+assert(#starts6 == 2, "healthy legacy sessions are not restarted")
+statuses6[survival6] = { status = "failed", error = "survival fault", control_released = true }
+step_at(ctx6, 1.6)
+assert(by_topic(events6, "plugin.fault")[1].plugin == "survival", "legacy session fault publishes plugin.fault")
+step_at(ctx6, 2.6)
+assert(#starts6 == 3, "legacy fault restarts with backoff")
+statuses6[starts6[3].id] = { status = "completed", return_value = "done",
+    return_reason = "supply_handoff", control_released = true }
+step_at(ctx6, 3.2)
+assert(by_topic(events6, "plugin.done")[1].plugin == "survival",
+    "expected handoff exit publishes plugin.done")
+step_at(ctx6, 5.2)
+assert(#starts6 == 3, "expected handoff exit must not be restarted")
 
 -- 9. 非法 legacy 清单（behavior 缺 kind）：整份无效，不启动任何插件并退避禁用。
 local ctx7, starts7, events7 = harness(LEGACY_INVALID_ROOT)

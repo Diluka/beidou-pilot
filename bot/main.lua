@@ -69,6 +69,18 @@ local function main(context)
     end
 
     local bot = memory.bot
+    -- T4.3 R3：插件主机把清单会话身份发布为 bot.sessions 事实；主控据此发现
+    -- Runtime 会话，覆盖迁移期 CLI 的 extra_context 注入（显式自部署无该事实时
+    -- 仍回退旧字段）。
+    local session_fact = context.shared and context.shared.read("bot.sessions")
+    local hosted_sessions = session_fact and session_fact.value
+    if type(hosted_sessions) == "table" and hosted_sessions.managed == "1" then
+        context.behavior_sessions = {idle = hosted_sessions.idle, navigate = hosted_sessions.navigate,
+            follow = hosted_sessions.follow, hunt = hosted_sessions.hunt}
+        context.growth_sessions = {equipment = hosted_sessions.equipment, ap = hosted_sessions.ap,
+            sp = hosted_sessions.sp}
+        context.survival_session_id = hosted_sessions.survival
+    end
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local binding_authorized = false
