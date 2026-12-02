@@ -1,69 +1,14 @@
--- Gate only: callers own the behavior and must discard its stage on revoke.
--- Contract: one state per resident session, fresh stage per generation. The
--- coordinator must publish scene_generation and bind the executor before ready. The
--- caller supplies the currently observed scene_generation, never a remembered scene.
--- step(context, state, kind, scene_generation, run, exit) invokes run(goal) only while
--- authorized; exit() disposes the stage and must not send actions. A revoked
--- generation cannot be resumed, including after a transient missing fact.
--- T4.2b: after the shared-fact authorization, a session with lib.behavior_arbiter
--- enabled must also hold the controller's normal lease (decision.grant) for its
--- current request_id; until then it reports true, "waiting" and submits no actions.
+-- 自主激活门禁（T4.3 R1c/R1f）：调用方按共享事实自行决定 want；本模块只维护
+-- 租约状态与放键确认，不读 goal 委派。撤销时调用方负责丢弃自己的阶段。
 local behavior_arbiter = require("lib.behavior_arbiter")
 local M = {}
 local kinds = {hunt = true, follow = true, navigate = true, idle = true}
-
-function M.step(context, state, kind, scene_generation, run, exit)
-    assert(kinds[kind], "invalid behavior kind")
-    local fact = context.shared.read("bot.primary_goal")
-    local goal = fact and fact.session_id == "resident-primary-goal" and fact.value
-    local generation = type(goal) == "table" and goal.generation
-    local valid = goal and type(generation) == "number" and generation >= 0
-        and generation % 1 == 0 and goal.status == "ready" and goal.kind == kind
-        and context.tick.script_id ~= nil and goal.executor_session_id == context.tick.script_id
-        and context.game.character and context.game.character.id ~= nil
-        and goal.character_id == context.game.character.id
-        and scene_generation ~= nil and goal.scene_generation == scene_generation
-
-    if state.active and (not valid or generation ~= state.active) then
-        local old = state.active
-        state.active = nil
-        state.retired = old
-        local stopped = context.game.player.stop("owned")
-        if stopped == false then state.release_failed = true end
-        state.release_pending = true
-        exit()
-        return false, "revoked"
-    end
-    if state.release_failed then return false, "release_failed" end
-    if state.release_pending then
-        local status = context.tick.session_status(context.tick.script_id)
-        if not status or status.control_released ~= true then return false, "waiting_release" end
-        state.release_pending = nil
-    end
-    if not valid then return false, "unauthorized" end
-    if state.retired and generation <= state.retired then return false, "retired" end
-    local arbiter = context.state and context.state.behavior_arbiter
-    if type(arbiter) == "table" and arbiter.enabled then
-        local request_id = behavior_arbiter.request_id(kind, generation, context.tick.script_id, arbiter.epoch or 0)
-        if arbiter.request_id ~= request_id then
-            arbiter.request_id = request_id
-            arbiter.granted = false
-        end
-        arbiter.want = true
-        arbiter.want_generation = generation
-        state.active = generation
-        if not arbiter.granted then return true, "waiting" end
-        return true, run(goal)
-    end
-    state.active = generation
-    return true, run(goal)
-end
 
 -- 自主激活门禁（T4.3 R1c）：插件按共享事实自行决定是否 want，不再等待主控
 -- goal 委派。enabled=false 时撤回租约、放键并 exit() 丢弃阶段，enabled=true 时
 -- 用每次重新激活递增的 epoch 生成 request_id，收到 decision.grant 的下一 tick 才
 -- 运行 run()。scene_generation 变化按撤销处理；重新激活时使用新 generation。
--- 无事件总线或 behavior_arbiter=0 时回退为直接运行（与 step 的回退语义一致）。
+-- 无事件总线或 behavior_arbiter=0 时回退为直接运行。
 function M.autonomous(context, state, kind, scene_generation, enabled, run, exit)
     assert(kinds[kind], "invalid behavior kind")
     if state.active and (not enabled or scene_generation ~= state.generation) then
@@ -86,6 +31,12 @@ function M.autonomous(context, state, kind, scene_generation, enabled, run, exit
         if not state.active then
             state.epoch = (state.epoch or 0) + 1
             state.active, state.generation = true, scene_generation
+            state.arbiter_epoch = arbiter.epoch
+        elseif arbiter.epoch ~= state.arbiter_epoch then
+            -- 授权等待超时的恢复由 behavior_arbiter 递增 epoch 并交回旧 id；门禁
+            -- 这里同步换新 request_id，避免拿刚撤回的同名租约继续续期。
+            state.arbiter_epoch = arbiter.epoch
+            state.epoch = (state.epoch or 0) + 1
         end
         local request_id = behavior_arbiter.request_id(kind, scene_generation, context.tick.script_id, state.epoch)
         if arbiter.request_id ~= request_id then

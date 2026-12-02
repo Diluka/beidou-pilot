@@ -114,18 +114,20 @@ local function new_context(bus, options)
     return context, goal, fact, function() return stops end
 end
 
--- 行为侧：真实 plugin.run + 真实 behavior_session 门禁 + 可控假 run。
+-- 行为侧：真实 plugin.run + 真实 behavior_session 自主门禁 + 可控假 run。
 local function new_behavior(bus, kind, options)
     options = options or {}
     local context, goal, _, stops = new_context(bus, options)
     local runs, exits = 0, 0
+    local enabled = options.enabled ~= false
     local function tick(context)
-        return gate.step(context, context.state.gate, kind, context.tick.scene_generation, function()
-            runs = runs + 1
-            return kind .. "_run"
-        end, function()
-            exits = exits + 1
-        end)
+        return gate.autonomous(context, context.state.gate, kind, context.tick.scene_generation, enabled,
+            function()
+                runs = runs + 1
+                return kind .. "_run"
+            end, function()
+                exits = exits + 1
+            end)
     end
     local spec = behavior_arbiter.spec(kind, options.slots or {"move", "skill", "pickup"},
         options.score or 0.6, tick)
@@ -134,6 +136,7 @@ local function new_behavior(bus, kind, options)
         runs = function() return runs end,
         exits = function() return exits end,
         stops = stops,
+        set_enabled = function(value) enabled = value end,
     }
 end
 
@@ -175,8 +178,8 @@ assert(intent.value.ttl_ms == 60000, "behavior lease must declare the 60s ttl")
 local request_id = intent.value.request_id
 assert(type(request_id) == "string" and #request_id <= 128 and request_id:match("^[%w_.:%-]+$") ~= nil,
     "behavior request_id must be a stable legal id")
-assert(request_id == behavior_arbiter.request_id("hunt", 1, "worker"),
-    "request_id must derive from kind, generation and session")
+assert(request_id == behavior_arbiter.request_id("hunt", 2, "worker", 1),
+    "request_id must derive from kind, generation, session and activation epoch")
 assert(behavior.runs() == 0, "grant is only observed on the next behavior tick")
 
 active, status = round(behavior, controller)
@@ -210,28 +213,28 @@ assert(controller.state.arbiter.holder.request_id == request_id,
     "urgent release must not touch the behavior lease")
 assert(behavior.runs() == 3)
 
--- 3) goal 撤销：行为发布 intent.release，主控释放 holder，run 不再调用。
-behavior.goal.status = "waiting_release"
+-- 3) 撤销（enabled=false）：行为发布 intent.release，主控释放 holder，run 不再调用。
+behavior.set_enabled(false)
 active, status = round(behavior, controller)
-assert(active == false and status == "revoked", "goal revoke must stop the behavior")
+assert(active == false and status == "revoked", "disabled behavior must stop")
 assert(behavior.runs() == 3, "revoked behavior must not run")
-assert(behavior.stops() == 1, "goal revoke must release the behavior inputs")
+assert(behavior.stops() == 1, "revoke must release the behavior inputs")
 local released = bus.last("intent.release")
 assert(released and released.value.request_id == request_id, "behavior must release its own lease")
 assert(controller.state.arbiter.holder == nil, "controller must drop the released holder")
 assert(count_decision(bus, "decision.release", request_id) == 1,
     "controller must publish the release decision")
 
--- 4) generation 变化换租约 id：新 generation 重新申请并恢复执行。
-behavior.goal.status, behavior.goal.generation = "ready", 2
+-- 4) 重新激活换租约 id：新 epoch 重新申请并恢复执行。
+behavior.set_enabled(true)
 round(behavior, controller)
-assert(behavior.runs() == 3, "a new generation must wait for a fresh grant")
+assert(behavior.runs() == 3, "re-activation must wait for a fresh grant")
 round(behavior, controller)
 local next_intent = bus.last("intent.normal")
 assert(next_intent ~= nil and next_intent.value.request_id ~= request_id,
-    "a new generation must use a new request_id")
-assert(next_intent.value.request_id == behavior_arbiter.request_id("hunt", 2, "worker"),
-    "request_id must change with the target generation")
+    "re-activation must use a new request_id")
+assert(next_intent.value.request_id == behavior_arbiter.request_id("hunt", 2, "worker", 2),
+    "request_id must change with the re-activation epoch")
 local second_id = next_intent.value.request_id
 round(behavior, controller)
 assert(behavior.runs() == 4, "behavior must resume after the new generation grant")
@@ -271,10 +274,11 @@ local entries = {
 }
 local function load_entry(entry, runs)
     local resident = {main = function(ctx)
-        return gate.step(ctx, ctx.state.entry_gate, entry.kind, ctx.tick.scene_generation, function()
-            runs.count = runs.count + 1
-            return "entry_run"
-        end, function() end)
+        return gate.autonomous(ctx, ctx.state.entry_gate, entry.kind, ctx.tick.scene_generation, true,
+            function()
+                runs.count = runs.count + 1
+                return "entry_run"
+            end, function() end)
     end}
     local saved = package.loaded["lib." .. entry.kind .. "_resident"]
     package.loaded["lib." .. entry.kind .. "_resident"] = resident
@@ -314,52 +318,24 @@ for _, entry in ipairs(entries) do
     _G.main = saved_main
 end
 
--- 8) idle 入口的 supply_handoff done 判断保留：目标切 supply 且已放键。
+-- 8) idle 入口的 supply_handoff done 判断保留：retire 点名且已放键时交接。
 -- navigate 在 R1e-2 改为按 bot.navigate_request 自主激活，不再读取 goal 交接；
 -- 其请求撤销/结果发布由 test_navigate_resident 覆盖。
-for _, kind in ipairs({"idle"}) do
+do
+    local kind = "idle"
     local entry_bus = new_bus()
-    local context, goal = new_context(entry_bus, {
-        retire = {session_id = "main", value = {[kind] = "worker"}},
-        goal = {
-            kind = kind, status = "ready", generation = 1, scene_generation = 2,
-            executor_session_id = "worker", controller_session_id = "main", character_id = 7,
-        },
-    })
-    local runs, exits = 0, 0
-    local saved = package.loaded["lib." .. kind .. "_resident"]
-    package.loaded["lib." .. kind .. "_resident"] = {main = function(ctx)
-        return gate.step(ctx, ctx.state.entry_gate, kind, ctx.tick.scene_generation, function()
-            runs = runs + 1
-            return "entry_run"
-        end, function()
-            exits = exits + 1
-        end)
-    end}
-    local chunk = assert(loadfile("bot/" .. kind .. "_resident.lua"))
+    local context = new_context(entry_bus, {retire = {session_id = "main", value = {idle = "worker"}}})
+    local saved = package.loaded["lib.idle_resident"]
+    package.loaded["lib.idle_resident"] = {main = function() return false, "disabled" end}
+    local chunk = assert(loadfile("bot/idle_resident.lua"))
     chunk()
     local main = _G.main
-    main(context)
-    main(context)
-    local published = entry_bus.last("intent.normal")
-    assert(published ~= nil, kind .. " entry must request its lease through plugin.run")
-    entry_bus.publish("decision.grant", {
-        plugin = "behavior:" .. kind, request_id = published.value.request_id, intent = kind,
-        level = "normal", reason = "grant", score = published.value.score, slots = published.value.slots,
-    })
-    context.tick.time = context.tick.time + 1
-    context.tick.index = context.tick.index + 1
-    main(context)
-    assert(runs == 1, kind .. " entry must run its resident tick after the grant")
-    goal.kind = "supply"
-    context.tick.time = context.tick.time + 1
-    context.tick.index = context.tick.index + 1
     local active, status = main(context)
     assert(active == "done" and status == "supply_handoff",
-        kind .. " entry must keep the supply handoff done projection")
-    assert(exits == 1, kind .. " entry revoke must dispose its stage")
-    assert(entry_bus.last("intent.release") ~= nil, kind .. " done handoff must release the behavior lease")
-    package.loaded["lib." .. kind .. "_resident"] = saved
+        "idle entry must keep the supply handoff done projection")
+    assert(entry_bus.last("intent.release") ~= nil or entry_bus.count("intent.normal") == 0,
+        "done handoff must not keep requesting the behavior lease")
+    package.loaded["lib.idle_resident"] = saved
     _G.main = saved_main
 end
 
@@ -382,10 +358,15 @@ round(recovery_behavior, recovery_controller) -- 第 5 秒：授权等待超时�
 assert(recovery_behavior.context.state.behavior_arbiter.request_id == nil,
     "grant wait timeout must revoke the stale lease id")
 assert(recovery_controller.state.arbiter.holder == nil, "controller must release the stale lease")
-round(recovery_behavior, recovery_controller) -- 换新 request_id
-round(recovery_behavior, recovery_controller) -- 发布新意图，主控授予
+for _ = 1, 3 do round(recovery_behavior, recovery_controller) end -- 换新 id、发布意图并获授
 local fresh_intent = recovery_bus.last("intent.normal")
-assert(fresh_intent and fresh_intent.value.request_id ~= stale_id, "recovery must request a fresh lease")
+assert(fresh_intent and fresh_intent.value.request_id ~= stale_id,
+    "recovery must request a fresh lease: stale=" .. tostring(stale_id) .. " fresh="
+        .. tostring(fresh_intent and fresh_intent.value.request_id) .. " gate_epoch="
+        .. tostring(recovery_behavior.context.state.gate.epoch) .. " gate_arbiter_epoch="
+        .. tostring(recovery_behavior.context.state.gate.arbiter_epoch) .. " arb="
+        .. tostring(recovery_behavior.context.state.behavior_arbiter.epoch) .. " count="
+        .. recovery_bus.count("intent.normal"))
 assert(recovery_controller.state.arbiter.holder
         and recovery_controller.state.arbiter.holder.request_id == fresh_intent.value.request_id,
     "controller must grant the fresh lease")

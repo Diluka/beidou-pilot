@@ -46,6 +46,9 @@ end
 
 -- 主控动作状态事实（R1a）的共享事实 TTL；每 tick 重发一次做租约式续期。
 local CONTROLLER_STATE_TTL_MS = 1000
+-- R1f/R1b：获得应用窗口并已应用命令发布 command.<kind> 总线事件（浅层标量）。
+-- status/revive 等只读或生命优先命令不在事件范围内。
+local COMMAND_EVENT_KINDS = {hunt = true, follow = true, stay = true, stop = true, move = true, supply = true}
 
 local function main(context)
     local memory = context.state
@@ -81,9 +84,18 @@ local function main(context)
         local goal = coordinator and coordinator.session_id == "resident-primary-goal" and coordinator.value
         if goal and (goal.controller_session_id or goal.executor_session_id) == context.tick.script_id then return goal end
     end
-    local function primary_ready(kind, id)
-        local goal = current_primary()
-        return goal and goal.request_id == id and goal.kind == kind and goal.status == "ready"
+    -- R1f：stop/stay 回执不再依赖 coordinator goal 代际；直接确认旧行为会话已
+    -- 放键、仲裁器没有其它行为 holder（idle 接管是目标状态）。
+    local function idle_release_confirmed()
+        if context.tick and context.tick.control_release_pending == true then return false end
+        local holder = arbiter.holder(context)
+        if holder and type(holder.plugin) == "string" and holder.plugin:match("^behavior:")
+            and holder.plugin ~= "behavior:idle" then return false end
+        for _, id in pairs(behavior_sessions) do
+            local worker = context.tick.session_status(id)
+            if worker and worker.status == "running" and worker.control_released ~= true then return false end
+        end
+        return true
     end
     -- R1e-2：导航结果由 navigate 会话按请求 id 发布，主控只按 id 取结果。
     local function navigation_result(trip)
@@ -513,6 +525,26 @@ local function main(context)
         memory.force_publish = true
     end
 
+    -- R1f/R1b：命令获得应用窗口并应用成功后发布恰好一条 command.<kind> 总线事件，
+    -- 同时写 command/event 审计；被拒绝、superseded/expired 的命令不发布。
+    local function publish_command_event(command)
+        if not COMMAND_EVENT_KINDS[command.kind] then return end
+        local value = {
+            kind = command.kind,
+            request_id = tostring(command.id),
+            source = command.source ~= nil and tostring(command.source) or "host",
+            issued_at = now,
+            ttl = tonumber(command.ttl) or 0,
+        }
+        if command.target ~= nil then value.target = tostring(command.target) end
+        local api = context.events
+        if type(api) ~= "table" or type(api.publish) ~= "function" then return end
+        local called, seq = pcall(api.publish, "command." .. command.kind, value, {level = "normal"})
+        if called and seq ~= nil then
+            io_module.event(context, "command/event", value)
+        end
+    end
+
     for _, command in ipairs(commands) do
         local previous_mode, previous_target = bot.mode, bot.target
         local deferred, leave_supply_hold
@@ -683,6 +715,7 @@ local function main(context)
                 end
             end
         end
+        if not deferred and command._ok then publish_command_event(command) end
         -- T7：外部意图命令的应用/拒绝结果已确定，立即释放外部窗口；complete 之前
         -- intake.step 会持续返回该命令，早退路径下一 tick 重新插入，不会重复应用。
         if not deferred and command._intake_request_id then intake.complete(context, command) end
@@ -706,7 +739,7 @@ local function main(context)
     end
     if memory.primary_idle_request then
         local request = memory.primary_idle_request
-        local confirmed = primary_ready("idle", request.id)
+        local confirmed = idle_release_confirmed()
         local expired = idle_expired(request)
         if confirmed or expired then
             local ok = confirmed == true and not expired
@@ -751,7 +784,7 @@ local function main(context)
         if bot.mode ~= "idle" then
             memory.primary_idle_release = nil
         else
-            if primary_ready("idle", nil) then memory.primary_idle_release = nil
+            if idle_release_confirmed() then memory.primary_idle_release = nil
             else context.game.player.stop("owned") end
             return publish(world)
         end

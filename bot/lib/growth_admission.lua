@@ -24,7 +24,7 @@ function M.step(ctx, world, preempt, workflow)
         and world.ready and world.character and world.character.id == goal.character_id
         and world.character.hp and world.character.hp > 0
         and not state.bot.supply_requested and not state.bot.supply_inflight
-        and not state.revive_pending and not state.primary_idle_request and not state.primary_move_handoff
+        and not state.revive_pending and not state.primary_idle_request
         and not state.primary_idle_release and not state.quick_move and not state.binding_nav and not state.travel
     local claim = lane.claim
     if claim then
