@@ -1,9 +1,10 @@
 local io_module = require("lib.io")
 local M = {}
 
-function M.step(ctx, world)
+-- action_player 可选：仲裁授权时由调用方传入门禁后的 player 代理，缺省直接提交。
+function M.step(ctx, world, action_player)
     local character = world.character
-    local player = ctx.game.player
+    local player = action_player or ctx.game.player
     if not character or character.hp == nil then
         player.use_item(nil)
         return true, "observation_unavailable"
