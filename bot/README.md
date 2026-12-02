@@ -22,6 +22,7 @@
 | `lib.action_client` | `request(context, plugin_id, slot, op, fields)`、`enabled(context, bot_root)`；生成 request_id 并发布 `action.request` |
 | `lib.action_executor` | `consumer(context, event)`、`flush(context)`；主控侧校验租约并在 tick 收尾执行 `action.request` |
 | `lib.growth_action` | `submit(context, worker, slot, op, fields, native)`；养成事务的代理门禁与本地回退 |
+| `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态事实（R1a） |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
@@ -48,6 +49,7 @@
 - 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只登记 legacy 条目；`plugins/example` 是非 legacy 演示插件，默认不启用。
 - 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
 - 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。意图声明动作槽（当前词表 `item`/`move`/`skill`/`pickup`，空槽为 wildcard），`state.holder`（一般/排他，唯一）与 `state.urgent`（紧急，唯一）在槽集不相交时可共存；urgent 只在槽冲突时抢占 holder，持有期间与之冲突的一般候选等待、其余正常仲裁。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`（wildcard）。同一 `request_id` 的重发是租约续期，刷新窗口 TTL 且不重复 grant。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。决策只发事件；`item`/`equip`/`auto_ap`/`skill_up` 槽动作已改由动作代理执行；逐帧行为槽由唯一租约持有者在自己的会话提交（T4.2c 切片范围见 `docs/BOT_FRAMEWORK.md` §9.3.4）。
+- 主控动作状态（T4.3 R1a）：主控在 tick 收尾发布共享事实 `bot.controller_state`（`busy/kind/mode/scene_generation`，TTL 1s），kind 覆盖 `dead`/`revive`/`retreat`/`quick_move`/`command`/`travel`/`rope_exit`/`growth`/`recover`；kind 或模式变化时写 `controller/state` 审计。当前只提供事实，供 R1c 起行为插件自主激活前判断主控是否正在动作，不改变现有调度与动作路径。
 - 动作代理（T4.2c）：插件经 `lib.action_client.request` 发布 `action.request`，主控 consumer 链（`action_executor.consumer`，之后是 T7 的 `intake.consumer`）用 `lib.arbiter.lease_valid(context, plugin, request_id, slot)` 校验当前 holder/urgent 租约后在自己的会话执行，回 `action.result`（value=`{plugin, request_id, slot, op, accepted, reason?}`）并写 io 审计 `action/execute`。执行器先把请求排队，主控在 tick 收尾（所有 `player.stop("owned")` 清理之后）统一执行，避免主控自己的停止逻辑清掉刚写入的动作草稿。已代理槽位：`item`（切片 1，`use_item` 带 int32 item、`release_item` 安全放槽免租约）、`equip`（切片 2，带 opaque `object_ref` 与 `-51..-1` 的 `destination_slot`）、`auto_ap`（切片 2，无参数）、`skill_up`（切片 2，带正 int32 `skill_id`）。除 `release_item` 外都必须持有匹配且未过期的同名槽租约；slot 与 op 绑定，非法 plugin/request_id/字段类型/槽位声明或租约不匹配时 accepted=false（`invalid_request`/`unknown_op`/`lease_invalid`）且不执行。事件值仍是浅层标量；请求只在真正动作时发布，不逐 tick 发。角色配置 `action_proxy=0` 回退本地直提；生存侧代理启用时 grant 5 秒不可用、授权 6 秒超时或请求发布失败会切回本地直接提交并限频记 `survival/action_proxy_degrade`（transitional）。结果事件只做审计/失败日志，不驱动状态机。逐帧行为槽（`move`/`skill`/`pickup`）保持由唯一租约持有者在自己的会话提交（范围见 `docs/BOT_FRAMEWORK.md` §9.3.4）。
 
 ## 只读 V17 攻击范围查询
@@ -467,7 +469,7 @@ resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 30 modules
+bot smoke ok: 31 modules
 ```
 
 ## 测试辅助脚本

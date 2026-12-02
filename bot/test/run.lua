@@ -55,6 +55,9 @@ local expected = {
     growth_action = {
         submit = 6,
     },
+    controller_state = {
+        snapshot = 3,
+    },
     action_executor = {
         consumer = 2,
         flush = 1,
@@ -414,6 +417,7 @@ dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_action_proxy.lua")
+dofile("bot/test/test_controller_state.lua")
 dofile("bot/test/test_intake.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
