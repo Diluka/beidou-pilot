@@ -7,6 +7,7 @@ local io_module = require("lib.io")
 local plugin_host = require("lib.plugin_host")
 local arbiter = require("lib.arbiter")
 local shadow = require("lib.shadow_arbiter")
+local action_executor = require("lib.action_executor")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -35,6 +36,13 @@ local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
 
+-- 主控事件消费者链：仲裁器是唯一 poll 入口，未由影子 consumer 处理的
+-- action.request 交给动作代理执行器（T4.2c item 槽单一写者）。
+local function dispatch_consumer(context, event)
+    if shadow.consumer(context, event) then return true end
+    return action_executor.consumer(context, event)
+end
+
 local function main(context)
     local memory = context.state
     if not memory.bot then
@@ -46,9 +54,9 @@ local function main(context)
         memory.last_poll = nil
         memory.force_publish = true
         io_module.event(context, "mode", {mode = "recover", reason = memory.bot.last_error})
-        -- 影子意图总线 consumer 只注册一次；arbiter 每 tick poll 时回调。
+        -- 主控事件 consumer 链只注册一次；arbiter 每 tick poll 时回调。
         if type(arbiter.set_consumer) == "function" then
-            pcall(arbiter.set_consumer, context, shadow.consumer)
+            pcall(arbiter.set_consumer, context, dispatch_consumer)
         end
     end
 

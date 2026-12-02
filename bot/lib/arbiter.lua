@@ -635,6 +635,33 @@ function M.set_consumer(context, consumer)
     return true
 end
 
+-- 动作代理租约校验（T4.2c）：只读查询当前 holder/urgent 是否仍把
+-- plugin+request_id+slot 授权给调用方。槽集为空是 wildcard；过期但尚未被本轮
+-- 仲裁清理的窗口同样视为失效，避免消费者在越界窗口内提交动作。
+local function record_holds(record, plugin, request_id, slot, now)
+    if not record or record.plugin ~= plugin or record.request_id ~= request_id then return false end
+    if record.expires_at and now >= record.expires_at then return false end
+    if #record.slots == 0 then return true end
+    for _, name in ipairs(record.slots) do
+        if name == slot then return true end
+    end
+    return false
+end
+
+function M.lease_valid(context, plugin, request_id, slot)
+    local state = context and context.state and context.state.arbiter
+    if type(state) ~= "table" then return false, "state_unavailable" end
+    if not valid_id(plugin) or not valid_id(request_id) or not valid_id(slot) then
+        return false, "invalid_request"
+    end
+    local now = now_of(context)
+    if record_holds(state.holder, plugin, request_id, slot, now)
+        or record_holds(state.urgent, plugin, request_id, slot, now) then
+        return true
+    end
+    return false, "lease_invalid"
+end
+
 function M.stats(context)
     local state = context and context.state and context.state.arbiter
     if not state then return nil end

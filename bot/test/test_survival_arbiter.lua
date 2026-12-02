@@ -122,7 +122,8 @@ local function prepare_root(name, extra)
     local root = ROOT .. "/" .. name
     os.execute("mkdir -p " .. root)
     local file = assert(io.open(root .. "/config.conf", "w"))
-    file:write("hp_item=2000000\nmp_item=2000001\n" .. (extra or ""))
+    -- 本用例覆盖 T4.2b 的本地直提路径；动作代理由 test_action_proxy.lua 覆盖。
+    file:write("hp_item=2000000\nmp_item=2000001\naction_proxy=0\n" .. (extra or ""))
     file:close()
     return root
 end
