@@ -80,6 +80,9 @@ def controller_script(session_id: str, root: str) -> BridgeScript:
 def hosted_scripts(root: str, ids: dict[str, str] | None = None) -> tuple[dict[str, str], list[BridgeScript]]:
     ids = dict(ids) if ids else {kind: f"{index + 10:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
     scripts = [hosted_script(session_id, root, HOSTED_MARKERS[kind]) for kind, session_id in ids.items()]
+    for kind, script in zip(ids, scripts):
+        if kind in ("equipment", "ap", "sp"):
+            script["return_value"] = {"worker": kind, "status": "waiting"}
     return ids, scripts
 
 

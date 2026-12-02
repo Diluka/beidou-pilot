@@ -484,22 +484,21 @@ HOSTED_SESSION_POLL_SECONDS = 0.1
 
 
 def _growth_worker(script: JsonObject, package_root: Path) -> str | None:
-    """按模块标记区分三个成长会话；入口文件不是模块，无法靠文件名区分。"""
+    """区分三个成长会话：它们的模块集合相同，按 tick 返回值里的 worker 字段识别。"""
     if not is_growth_script(script, package_root):
         return None
-    names = {module.get("name") for module in script.get("modules", [])}
-    if "lib.ap_guard" in names:
-        return "ap"
-    if "lib.skill_allocator" in names:
-        return "sp"
-    return "equipment"
+    value = script.get("return_value")
+    if isinstance(value, dict) and value.get("worker") in GROWTH_KINDS:
+        return cast(str, value["worker"])
+    return None
 
 
 def _hosted_session_ids(scripts: list[JsonObject], package_root: Path) -> dict[str, str]:
     """从 Runtime 会话状态发现主控插件主机启动的清单会话。
 
     T4.3 R3 起会话由插件主机启动，id 是原生取消协议要求的 32 位十六进制，
-    不再携带清单 id；CLI 按模块标记识别 survival/behavior/growth 角色。
+    不再携带清单 id；CLI 按模块标记识别 survival/behavior，成长会话按 tick
+    返回值的 worker 字段识别（三个成长会话模块集合相同）。
     """
     found: dict[str, str] = {}
     for script in scripts:
