@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -321,6 +322,162 @@ def launch_script(
     return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
 
 
+@dataclass(frozen=True)
+class LegacyBotPlugin:
+    """公共插件清单中的 legacy 条目；迁移期由 CLI 启动现有会话。"""
+
+    id: str
+    role: str
+    kind: str | None
+    entry: str
+    order: int
+
+
+GROWTH_KINDS = ("equipment", "ap", "sp")
+LEGACY_ROLES = frozenset(("survival", "behavior", "growth"))
+MAX_BOT_PLUGIN_ENTRY = 256
+MAX_BOT_PLUGIN_ORDER = 1_000_000
+MAX_BOT_PLUGIN_INTERVAL_MS = 600_000
+
+DEFAULT_LEGACY_BOT_PLUGINS: tuple[LegacyBotPlugin, ...] = (
+    LegacyBotPlugin("survival", "survival", None, "survival.lua", 10),
+    LegacyBotPlugin("idle", "behavior", "idle", "idle_resident.lua", 20),
+    LegacyBotPlugin("navigate", "behavior", "navigate", "navigate_resident.lua", 21),
+    LegacyBotPlugin("follow", "behavior", "follow", "follow_resident.lua", 22),
+    LegacyBotPlugin("hunt", "behavior", "hunt", "hunt_resident.lua", 23),
+    LegacyBotPlugin("equipment", "growth", "equipment", "equipment_resident.lua", 30),
+    LegacyBotPlugin("ap", "growth", "ap", "ap_resident.lua", 31),
+    LegacyBotPlugin("sp", "growth", "sp", "sp_resident.lua", 32),
+)
+
+
+def _positive_int(text: str) -> int | None:
+    if not text.isascii() or not text.isdigit():
+        return None
+    value = int(text)
+    return value if value > 0 else None
+
+
+def _bot_plugin_manifest_error(message: str, details: JsonObject | None = None) -> ClientError:
+    return ClientError("bot_plugin_manifest_invalid", message, details or {})
+
+
+def _parse_bot_plugins(text: str) -> list[LegacyBotPlugin]:
+    """解析公共插件清单；返回按 order 排序的启用 legacy 条目。"""
+    entries: dict[str, dict[str, object]] = {}
+    order_ids: list[str] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        key, separator, raw_value = trimmed.partition("=")
+        match = re.fullmatch(r"plugin\.([A-Za-z0-9_-]+)\.([a-z_]+)", key.strip()) if separator else None
+        if match is None:
+            raise _bot_plugin_manifest_error(f"插件清单第 {number} 行格式无效。", {"line": number})
+        plugin_id, field = match.group(1), match.group(2)
+        value = raw_value.strip()
+        entry = entries.get(plugin_id)
+        if entry is None:
+            entry = {"enabled": "0", "legacy": "0"}
+            entries[plugin_id] = entry
+            order_ids.append(plugin_id)
+        if field in ("enabled", "legacy"):
+            if value not in ("0", "1"):
+                raise _bot_plugin_manifest_error(
+                    f"插件 {plugin_id} 的 {field} 只接受 0 或 1。", {"line": number, "plugin": plugin_id}
+                )
+            entry[field] = value
+        elif field == "interval_ms":
+            parsed = _positive_int(value)
+            if parsed is None or parsed > MAX_BOT_PLUGIN_INTERVAL_MS:
+                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 interval_ms 无效。", {"line": number})
+            entry[field] = parsed
+        elif field == "role":
+            if value not in LEGACY_ROLES:
+                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 role 无效。", {"line": number})
+            entry[field] = value
+        elif field == "kind":
+            if not value:
+                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 kind 为空。", {"line": number})
+            entry[field] = value
+        elif field == "entry":
+            entry[field] = value
+        elif field == "order":
+            parsed = _positive_int(value)
+            if parsed is None or parsed > MAX_BOT_PLUGIN_ORDER:
+                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 order 须为正整数。", {"line": number})
+            entry[field] = parsed
+        else:
+            raise _bot_plugin_manifest_error(
+                f"插件清单第 {number} 行含未知字段：{field}。", {"line": number, "plugin": plugin_id}
+            )
+
+    legacy: list[LegacyBotPlugin] = []
+    for plugin_id in order_ids:
+        entry = entries[plugin_id]
+        if entry["legacy"] == "1":
+            role = entry.get("role")
+            kind = entry.get("kind")
+            entry_path = entry.get("entry")
+            order = entry.get("order")
+            if not isinstance(role, str):
+                raise _bot_plugin_manifest_error(f"legacy 插件 {plugin_id} 缺少 role。", {"plugin": plugin_id})
+            if role == "survival":
+                if kind is not None:
+                    raise _bot_plugin_manifest_error(
+                        f"legacy survival 插件 {plugin_id} 不应带 kind。", {"plugin": plugin_id}
+                    )
+            else:
+                valid_kinds = BEHAVIOR_WORKERS if role == "behavior" else GROWTH_KINDS
+                if not isinstance(kind, str) or kind not in valid_kinds:
+                    raise _bot_plugin_manifest_error(
+                        f"legacy 插件 {plugin_id} 的 kind 缺失或无效。", {"plugin": plugin_id}
+                    )
+            if (
+                not isinstance(entry_path, str)
+                or not entry_path
+                or len(entry_path) > MAX_BOT_PLUGIN_ENTRY
+                or entry_path.startswith(("/", "\\"))
+                or ".." in entry_path
+            ):
+                raise _bot_plugin_manifest_error(
+                    f"legacy 插件 {plugin_id} 的 entry 须为非空包内相对路径。", {"plugin": plugin_id}
+                )
+            if not isinstance(order, int):
+                raise _bot_plugin_manifest_error(f"legacy 插件 {plugin_id} 缺少 order。", {"plugin": plugin_id})
+            if entry["enabled"] == "1":
+                legacy.append(LegacyBotPlugin(plugin_id, role, cast(str | None, kind), entry_path, order))
+        elif any(field in entry for field in ("role", "kind", "entry", "order")):
+            raise _bot_plugin_manifest_error(
+                f"非 legacy 插件 {plugin_id} 不应声明 legacy 字段。", {"plugin": plugin_id}
+            )
+
+    survival = [plugin for plugin in legacy if plugin.role == "survival"]
+    if len(survival) != 1:
+        raise _bot_plugin_manifest_error("启用的 legacy 清单必须恰好包含一个 survival 条目。", {})
+    behavior = [plugin for plugin in legacy if plugin.role == "behavior"]
+    growth = [plugin for plugin in legacy if plugin.role == "growth"]
+    if {plugin.kind for plugin in behavior} != set(BEHAVIOR_WORKERS) or len(behavior) != len(BEHAVIOR_WORKERS):
+        raise _bot_plugin_manifest_error("启用的 legacy 清单缺少完整 behavior 条目集合。", {})
+    if {plugin.kind for plugin in growth} != set(GROWTH_KINDS) or len(growth) != len(GROWTH_KINDS):
+        raise _bot_plugin_manifest_error("启用的 legacy 清单缺少完整 growth 条目集合。", {})
+    return sorted(legacy, key=lambda plugin: (plugin.order, plugin.id))
+
+
+def read_bot_plugins(root: Path | None = None) -> list[LegacyBotPlugin]:
+    """读取镜像公共插件清单；文件缺失（旧镜像）回退内置默认，存在但非法报错。"""
+    manifest = (IMAGE_BOT_ROOT if root is None else root) / "plugins.conf"
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return list(DEFAULT_LEGACY_BOT_PLUGINS)
+    except OSError as error:
+        raise ClientError(
+            "bot_plugin_manifest_unavailable", f"无法读取公共插件清单：{manifest}。", {"path": str(manifest)}
+        ) from error
+    return _parse_bot_plugins(text)
+
+
 def start_default_bot(
     backend: Backend,
     bridge: "BridgeClient",
@@ -333,6 +490,7 @@ def start_default_bot(
     """启动镜像公共机器人包；调用方持有客户端输入锁直到受理。"""
     if seconds is not None and not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
         raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
+    legacy_plugins = read_bot_plugins()
     state = bridge.snapshot()
     package_root = IMAGE_BOT_ROOT
     entry = package_root / "main.lua"
@@ -437,54 +595,7 @@ def start_default_bot(
 
     require_previous_release("controller", None)
     require_previous_release("survival", survival_id)
-    if survival_id is None:
-        protection_entry = package_root / "survival.lua"
-        protection_source, _ = read_strategy_entry(protection_entry)
-        recorded["survival"] = None
-        save_behavior_journal()
-        protection = launch_script(
-            bridge,
-            protection_entry,
-            protection_source,
-            {},
-            package_root=package_root,
-            seconds=None,
-            wait_for_start=True,
-        )
-        if protection["status"] != "running":
-            raise ClientError("bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection)
-        survival_id = cast(str, protection["script_id"])
-    recorded["survival"] = survival_id
-    for kind in BEHAVIOR_WORKERS:
-        require_previous_release(kind, workers.get(kind))
-        if kind in workers:
-            recorded[kind] = workers[kind]
-            continue
-        prior = [script for script in scripts if behavior_worker(script, package_root) == kind]
-        if any(script["status"] == "running" or script.get("control_released") is not True for script in prior):
-            raise ClientError("bot_behavior_unknown", "行为会话尚未确认结束并放键；未重发。", {"behavior": kind})
-        worker_entry = package_root / f"{kind}_resident.lua"
-        worker_source, _ = read_strategy_entry(worker_entry)
-        recorded[kind] = None
-        save_behavior_journal()
-        try:
-            worker = launch_script(
-                bridge, worker_entry, worker_source, {}, package_root=package_root, seconds=None, wait_for_start=True
-            )
-        except ClientError as error:
-            raise ClientError(
-                "bot_behavior_unknown",
-                "行为会话启动未确认；已停止批次，不自动重发。",
-                {"behavior": kind, "cause": error.code, "details": error.details},
-            ) from error
-        if worker["status"] != "running":
-            raise ClientError(
-                "bot_behavior_unknown", "行为会话未确认受理；未继续启动。", {"behavior": kind, "result": worker}
-            )
-        workers[kind] = cast(str, worker["script_id"])
-        recorded[kind] = workers[kind]
-        save_behavior_journal()
-    growth_names = ("equipment", "ap", "sp")
+    growth_names = tuple(cast(str, plugin.kind) for plugin in legacy_plugins if plugin.role == "growth")
     growth_sessions: dict[str, str] = {}
     growth_observed = [script for script in scripts if is_growth_script(script, package_root)]
     legacy_attempt = backend.runtime.run_dir / "bot-growth-start.attempt"
@@ -519,40 +630,105 @@ def start_default_bot(
             None,
         )
         require_previous_release(key, current["id"] if current else None)
-    for name in growth_names:
-        key = "growth_" + name
-        previous = recorded.get(key)
-        current = next(
-            (
-                script
-                for script in growth_observed
-                if script["id"] == previous and script["status"] == "running" and script["error"] is None
-            ),
-            None,
-        )
-        require_previous_release(key, current["id"] if current else None)
-        if current:
-            growth_sessions[name] = current["id"]
-            continue
-        worker_entry = package_root / f"{name}_resident.lua"
-        worker_source, _ = read_strategy_entry(worker_entry)
-        recorded[key] = None
-        save_behavior_journal()
-        try:
-            worker = launch_script(
-                bridge, worker_entry, worker_source, {}, package_root=package_root, seconds=None, wait_for_start=True
+    for plugin in legacy_plugins:
+        if plugin.role == "survival":
+            if survival_id is None:
+                protection_entry = package_root / plugin.entry
+                protection_source, _ = read_strategy_entry(protection_entry)
+                recorded["survival"] = None
+                save_behavior_journal()
+                protection = launch_script(
+                    bridge,
+                    protection_entry,
+                    protection_source,
+                    {},
+                    package_root=package_root,
+                    seconds=None,
+                    wait_for_start=True,
+                )
+                if protection["status"] != "running":
+                    raise ClientError(
+                        "bot_survival_unavailable", "生存会话未进入运行状态，未启动动态会话。", protection
+                    )
+                survival_id = cast(str, protection["script_id"])
+            recorded["survival"] = survival_id
+        elif plugin.role == "behavior":
+            kind = cast(str, plugin.kind)
+            require_previous_release(kind, workers.get(kind))
+            if kind in workers:
+                recorded[kind] = workers[kind]
+                continue
+            prior = [script for script in scripts if behavior_worker(script, package_root) == kind]
+            if any(script["status"] == "running" or script.get("control_released") is not True for script in prior):
+                raise ClientError("bot_behavior_unknown", "行为会话尚未确认结束并放键；未重发。", {"behavior": kind})
+            worker_entry = package_root / plugin.entry
+            worker_source, _ = read_strategy_entry(worker_entry)
+            recorded[kind] = None
+            save_behavior_journal()
+            try:
+                worker = launch_script(
+                    bridge,
+                    worker_entry,
+                    worker_source,
+                    {},
+                    package_root=package_root,
+                    seconds=None,
+                    wait_for_start=True,
+                )
+            except ClientError as error:
+                raise ClientError(
+                    "bot_behavior_unknown",
+                    "行为会话启动未确认；已停止批次，不自动重发。",
+                    {"behavior": kind, "cause": error.code, "details": error.details},
+                ) from error
+            if worker["status"] != "running":
+                raise ClientError(
+                    "bot_behavior_unknown", "行为会话未确认受理；未继续启动。", {"behavior": kind, "result": worker}
+                )
+            workers[kind] = cast(str, worker["script_id"])
+            recorded[kind] = workers[kind]
+            save_behavior_journal()
+        else:
+            name = cast(str, plugin.kind)
+            key = "growth_" + name
+            previous = recorded.get(key)
+            current = next(
+                (
+                    script
+                    for script in growth_observed
+                    if script["id"] == previous and script["status"] == "running" and script["error"] is None
+                ),
+                None,
             )
-        except ClientError as error:
-            raise ClientError(
-                "bot_behavior_unknown", "养成会话启动未确认；未继续启动。", {"behavior": key, "cause": error.code}
-            ) from error
-        if worker["status"] != "running":
-            raise ClientError(
-                "bot_behavior_unknown", "养成会话未确认受理；未继续启动。", {"behavior": key, "result": worker}
-            )
-        growth_sessions[name] = cast(str, worker["script_id"])
-        recorded[key] = growth_sessions[name]
-        save_behavior_journal()
+            require_previous_release(key, current["id"] if current else None)
+            if current:
+                growth_sessions[name] = current["id"]
+                continue
+            worker_entry = package_root / plugin.entry
+            worker_source, _ = read_strategy_entry(worker_entry)
+            recorded[key] = None
+            save_behavior_journal()
+            try:
+                worker = launch_script(
+                    bridge,
+                    worker_entry,
+                    worker_source,
+                    {},
+                    package_root=package_root,
+                    seconds=None,
+                    wait_for_start=True,
+                )
+            except ClientError as error:
+                raise ClientError(
+                    "bot_behavior_unknown", "养成会话启动未确认；未继续启动。", {"behavior": key, "cause": error.code}
+                ) from error
+            if worker["status"] != "running":
+                raise ClientError(
+                    "bot_behavior_unknown", "养成会话未确认受理；未继续启动。", {"behavior": key, "result": worker}
+                )
+            growth_sessions[name] = cast(str, worker["script_id"])
+            recorded[key] = growth_sessions[name]
+            save_behavior_journal()
     # 公共 Bot 包在容器内的读取路径；插件入口读源用容器路径（Wine Z: 根）。
     plugin_root = str(IMAGE_BOT_ROOT)
     # context.plugins.start 由 Runtime 直接转给 StartPackage；桥会先把 CLI 的

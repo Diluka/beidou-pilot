@@ -4,6 +4,8 @@ local plugin_host = require("lib.plugin_host")
 local VALID_ROOT = "bot/test/fixtures/plugin-root"
 local MISSING_ROOT = "bot/test/fixtures/plugin-root-missing"
 local INVALID_ROOT = "bot/test/fixtures/plugin-root-invalid"
+local LEGACY_ROOT = "bot/test/fixtures/plugin-root-legacy"
+local LEGACY_INVALID_ROOT = "bot/test/fixtures/plugin-root-legacy-invalid"
 
 local function harness(root)
     local started, published, statuses = {}, {}, {}
@@ -120,5 +122,23 @@ assert(by_topic(events5, "plugin.fault")[1].reason:find("start exploded", 1, tru
     "start error is converted to plugin.fault")
 step_at(ctx5, 1)
 assert(#by_topic(events5, "plugin.fault") == 2, "start failures follow the same backoff")
+
+-- 8. legacy 条目跳过：主控不启动、不监控、不发 fault/invalid；非 legacy 照常。
+local ctx6, starts6, events6, statuses6 = harness(LEGACY_ROOT)
+assert(step_at(ctx6, 0) == true)
+assert(#starts6 == 1 and starts6[1].id == "plugin:alpha:1", "legacy entries must not be started by the host")
+assert(#by_topic(events6, "plugin.invalid") == 0 and #by_topic(events6, "plugin.fault") == 0,
+    "legacy entries must not publish fault or invalid events")
+statuses6["plugin:alpha:1"] = { status = "running", error = nil, control_released = false }
+step_at(ctx6, 1)
+assert(#starts6 == 1, "legacy skip must not change non-legacy supervision")
+
+-- 9. 非法 legacy 清单（behavior 缺 kind）：整份无效，不启动任何插件并退避禁用。
+local ctx7, starts7, events7 = harness(LEGACY_INVALID_ROOT)
+for _, now in ipairs({ 0, 1, 3, 7 }) do step_at(ctx7, now) end
+assert(#starts7 == 0, "invalid legacy manifest never starts plugins")
+local invalid7 = by_topic(events7, "plugin.invalid")
+assert(#invalid7 == 4 and invalid7[1].plugin == "manifest", "invalid legacy manifest is reported")
+assert(by_topic(events7, "plugin.disabled")[1].plugin == "manifest", "invalid legacy manifest disables after retries")
 
 print("plugin host tests passed")
