@@ -12,6 +12,11 @@ local MAX_SOURCE_BYTES = 1024 * 1024
 local VERIFY_DELAY = 0.5
 local EVENT_TTL_MS = 2000
 local MAX_INTERVAL_MS = 600000
+local MAX_ENTRY_BYTES = 256
+local MAX_ORDER = 1000000
+local LEGACY_ROLES = {survival = true, behavior = true, growth = true}
+local BEHAVIOR_KINDS = {idle = true, navigate = true, follow = true, hunt = true}
+local GROWTH_KINDS = {equipment = true, ap = true, sp = true}
 
 local function emit(context, topic, payload)
     local api = context.events
@@ -45,10 +50,27 @@ local function read_plugin_text(context, relative)
     return nil, reason
 end
 
--- 行式清单：plugin.<id>.enabled=0|1、plugin.<id>.interval_ms=正整数。
--- 注释行以 # 开头；未知键、非法值或空 id 让整份清单无效。
+local function valid_entry(value)
+    if type(value) ~= "string" or value == "" or #value > MAX_ENTRY_BYTES then return false end
+    local first = value:sub(1, 1)
+    if first == "/" or first == "\\" then return false end
+    return value:find("%.%.", 1) == nil
+end
+
+-- 行式清单：plugin.<id>.enabled/legacy/role/kind/entry/order/interval_ms。
+-- legacy 条目登记由 CLI 启动的现有会话，主控插件主机跳过；非 legacy 条目
+-- 保持 T2 语义（入口 plugins/<id>/main.lua，主控启动）。
 local function parse_manifest(text)
     local entries, order = {}, {}
+    local function current(id)
+        local entry = entries[id]
+        if not entry then
+            entry = {id = id, enabled = false, legacy = false, interval_ms = 1000}
+            entries[id] = entry
+            order[#order + 1] = id
+        end
+        return entry
+    end
     for line in text:gmatch("[^\r\n]+") do
         local trimmed = line:match("^%s*(.-)%s*$")
         if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
@@ -56,24 +78,51 @@ local function parse_manifest(text)
             if not key then return nil, "invalid_line" end
             local id, field = key:match("^plugin%.([%w_-]+)%.([%w_]+)$")
             if not id or id == "" then return nil, "invalid_key" end
-            local entry = entries[id]
-            if not entry then
-                entry = {id = id, enabled = false, interval_ms = 1000}
-                entries[id] = entry
-                order[#order + 1] = id
-            end
-            if field == "enabled" then
-                if value ~= "0" and value ~= "1" then return nil, "invalid_enabled:" .. id end
-                entry.enabled = value == "1"
+            local entry = current(id)
+            if field == "enabled" or field == "legacy" then
+                if value ~= "0" and value ~= "1" then return nil, "invalid_" .. field .. ":" .. id end
+                entry[field] = value == "1"
             elseif field == "interval_ms" then
                 local parsed = tonumber(value)
                 if not parsed or parsed % 1 ~= 0 or parsed < 1 or parsed > MAX_INTERVAL_MS then
                     return nil, "invalid_interval:" .. id
                 end
                 entry.interval_ms = parsed
+            elseif field == "role" then
+                if not LEGACY_ROLES[value] then return nil, "invalid_role:" .. id end
+                entry.role = value
+            elseif field == "kind" then
+                if value == "" then return nil, "invalid_kind:" .. id end
+                entry.kind = value
+            elseif field == "entry" then
+                entry.entry = value
+            elseif field == "order" then
+                local parsed = tonumber(value)
+                if not parsed or parsed % 1 ~= 0 or parsed < 1 or parsed > MAX_ORDER then
+                    return nil, "invalid_order:" .. id
+                end
+                entry.order = parsed
             else
                 return nil, "unknown_field:" .. field
             end
+        end
+    end
+    for id, entry in pairs(entries) do
+        if entry.legacy then
+            if entry.role == nil then return nil, "missing_role:" .. id end
+            if not valid_entry(entry.entry) then return nil, "invalid_entry:" .. id end
+            if entry.order == nil then return nil, "missing_order:" .. id end
+            if entry.role == "behavior" then
+                if entry.kind == nil then return nil, "missing_kind:" .. id end
+                if not BEHAVIOR_KINDS[entry.kind] then return nil, "invalid_kind:" .. id end
+            elseif entry.role == "growth" then
+                if entry.kind == nil then return nil, "missing_kind:" .. id end
+                if not GROWTH_KINDS[entry.kind] then return nil, "invalid_kind:" .. id end
+            elseif entry.role == "survival" and entry.kind ~= nil then
+                return nil, "unexpected_kind:" .. id
+            end
+        elseif entry.role ~= nil or entry.kind ~= nil or entry.entry ~= nil or entry.order ~= nil then
+            return nil, "unexpected_legacy_field:" .. id
         end
     end
     table.sort(order)
@@ -213,7 +262,8 @@ local function step_impl(context, deps)
     if not manifest then return false, nil end
     for _, id in ipairs(manifest.order) do
         local spec = manifest.entries[id]
-        if spec.enabled then
+        -- legacy 条目由 CLI 负责启动与监督，主控插件主机不重复启动、不监控。
+        if spec.enabled and not spec.legacy then
             local entry = host.plugins[id]
             if not entry then
                 entry = {

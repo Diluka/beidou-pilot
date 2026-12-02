@@ -1255,3 +1255,122 @@ class TickCliContract(unittest.TestCase):
             self.client.run_script(code=TICK_SOURCE, package_root="relative/path")
         self.assertEqual("invalid_bridge_options", invalid.exception.code)
         self.assertFalse((self.files.directory / "scripts").exists())
+
+
+class LegacyPluginManifestContract(unittest.TestCase):
+    """公共插件清单驱动现有会话启动（T4.1）。"""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.files = BridgeFiles(Path(temporary.name))
+        self.enterContext(patch.dict(os.environ, self.files.environment))
+        self.files.state.update(script=None, scripts=[])
+        self.files.publish()
+        self.client = BridgeClient(self.files.root)
+
+    def test_default_bot_starts_legacy_sessions_from_manifest_order_and_entries(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import LegacyBotPlugin, start_default_bot
+
+        plugins = [
+            LegacyBotPlugin("sp", "growth", "sp", "custom-sp.lua", 5),
+            LegacyBotPlugin("survival", "survival", None, "custom-survival.lua", 10),
+            LegacyBotPlugin("hunt", "behavior", "hunt", "custom-hunt.lua", 20),
+            LegacyBotPlugin("idle", "behavior", "idle", "custom-idle.lua", 21),
+            LegacyBotPlugin("navigate", "behavior", "navigate", "custom-navigate.lua", 22),
+            LegacyBotPlugin("follow", "behavior", "follow", "custom-follow.lua", 23),
+            LegacyBotPlugin("equipment", "growth", "equipment", "custom-equipment.lua", 30),
+            LegacyBotPlugin("ap", "growth", "ap", "custom-ap.lua", 31),
+        ]
+        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        with (
+            patch("beidou_pilot.cli.read_bot_plugins", return_value=plugins),
+            patch("beidou_pilot.cli.read_strategy_entry", return_value=(TICK_SOURCE, None)),
+            patch(
+                "beidou_pilot.cli.launch_script",
+                side_effect=[{"status": "running", "script_id": f"s{index}"} for index in range(9)],
+            ) as start,
+        ):
+            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
+        self.assertEqual(
+            [
+                "custom-sp.lua",
+                "custom-survival.lua",
+                "custom-hunt.lua",
+                "custom-idle.lua",
+                "custom-navigate.lua",
+                "custom-follow.lua",
+                "custom-equipment.lua",
+                "custom-ap.lua",
+                "main.lua",
+            ],
+            [call.args[1].name for call in start.call_args_list],
+        )
+        extra = start.call_args.kwargs["extra_context"]
+        self.assertEqual("s1", extra["survival_session_id"])
+        self.assertEqual({"hunt": "s2", "idle": "s3", "navigate": "s4", "follow": "s5"}, extra["behavior_sessions"])
+        self.assertEqual({"sp": "s0", "equipment": "s6", "ap": "s7"}, extra["growth_sessions"])
+        self.assertEqual("s1", result["survival_session_id"])
+
+    def test_bot_plugin_manifest_missing_falls_back_to_builtin_defaults(self) -> None:
+        from beidou_pilot.cli import DEFAULT_LEGACY_BOT_PLUGINS, read_bot_plugins
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(list(DEFAULT_LEGACY_BOT_PLUGINS), read_bot_plugins(Path(directory)))
+        self.assertEqual(
+            [(plugin.role, plugin.kind, plugin.entry, plugin.order) for plugin in DEFAULT_LEGACY_BOT_PLUGINS],
+            [(plugin.role, plugin.kind, plugin.entry, plugin.order) for plugin in read_bot_plugins(Path("bot"))],
+        )
+
+    def test_bot_plugin_manifest_invalid_is_rejected(self) -> None:
+        from beidou_pilot.cli import read_bot_plugins
+
+        cases = {
+            "空清单": "",
+            "非法 enabled": "plugin.alpha.enabled=maybe\n",
+            "未知字段": "plugin.alpha.enabled=1\nplugin.alpha.bogus=1\n",
+            "legacy 缺 kind": (
+                "plugin.survival.enabled=1\n"
+                "plugin.survival.legacy=1\n"
+                "plugin.survival.role=survival\n"
+                "plugin.survival.entry=survival.lua\n"
+                "plugin.survival.order=10\n"
+                "plugin.idle.enabled=1\n"
+                "plugin.idle.legacy=1\n"
+                "plugin.idle.role=behavior\n"
+                "plugin.idle.entry=idle_resident.lua\n"
+                "plugin.idle.order=20\n"
+            ),
+            "非 legacy 带 legacy 字段": "plugin.alpha.enabled=1\nplugin.alpha.order=10\n",
+            "entry 越界": (
+                "plugin.survival.enabled=1\n"
+                "plugin.survival.legacy=1\n"
+                "plugin.survival.role=survival\n"
+                "plugin.survival.entry=../survival.lua\n"
+                "plugin.survival.order=10\n"
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "plugins.conf").write_text(text, encoding="utf-8")
+                with self.assertRaises(ClientError) as raised:
+                    read_bot_plugins(Path(directory))
+                self.assertEqual("bot_plugin_manifest_invalid", raised.exception.code)
+
+    def test_invalid_manifest_aborts_before_starting_any_session(self) -> None:
+        from types import SimpleNamespace
+        from beidou_pilot.cli import start_default_bot
+
+        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        with (
+            patch(
+                "beidou_pilot.cli.read_bot_plugins",
+                side_effect=ClientError("bot_plugin_manifest_invalid", "bad manifest"),
+            ),
+            patch("beidou_pilot.cli.launch_script") as start,
+        ):
+            with self.assertRaises(ClientError) as raised:
+                start_default_bot(backend, self.client, TICK_SOURCE, {})
+        self.assertEqual("bot_plugin_manifest_invalid", raised.exception.code)
+        start.assert_not_called()

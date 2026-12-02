@@ -37,11 +37,12 @@
 
 镜像公共包包含 `plugins.conf` 与 `plugins/<id>/main.lua`；主控启动后由 `lib/plugin_host.lua` 读取清单、读取插件入口源码，并通过 Runtime 的 `context.plugins.start` 拉起独立 tick 会话。新增插件只需要添加目录并在公共清单加一行，不需要改主控或其他插件。
 
-- 清单：行式 conf，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`，`#` 注释；未知键、非法值或空 id 使整份清单无效。`interval_ms` 当前只解析校验，留给后续调度。
+- 清单字段：`plugin.<id>.enabled=0|1`、`legacy=0|1`、`role=survival|behavior|growth`、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数，越小越先）、`interval_ms`（非 legacy 插件保留）。未知键、非法值或缺必填使整份清单无效。
+- legacy 条目：当前 8 个现有会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）在迁移期登记为 legacy，由 CLI 按 `order` 启动；主控插件主机跳过 legacy 条目，不重复启动、不监控、不发故障事件。非 legacy 插件仍使用 `plugins/<id>/main.lua` 由主控启动。
 - 入口：`plugins/<id>/main.lua` 定义 `main(context)`，用 `lib.plugin.run(context, spec)` 接入生命周期（`describe/load/tick/on_event/on_preempt/on_resume`，缺省回调跳过）。`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`、`plugin.resume` 保留给准入钩子。回调抛错由 Runtime 结束会话，主机按故障处理。
 - 主机：主控在世界观察后调用 `lib.plugin_host.step(context)`，session id 为 `plugin:<id>:<seq>`，每 tick 用 `context.tick.session_status` 检查。会话失败/结束且已放键时发布 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
 - 兼容：未注入 `plugin_root` 或 Runtime 没有 `context.plugins` 时 no-op，旧镜像、离线测试和未启用插件的角色行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot` 读取源，`plugin_package_root=Z:\opt\beidou-pilot\bot` 作为 Runtime 包根（桥先转换 CLI 容器包根为原生路径）。
-- 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只保留注释，`plugins/example` 仅作演示；启用它需要在清单写 `plugin.example.enabled=1`。
+- 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只登记 legacy 条目；`plugins/example` 是非 legacy 演示插件，默认不启用。
 - 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
 - 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；urgent 到达即抢占并冻结一般仲裁；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。T3 只发决策，实际动作仍由插件会话提交；动作槽单一写者在 T4 收敛。
 
