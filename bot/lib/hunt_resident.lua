@@ -29,8 +29,10 @@ local function run(frame, world, ensure_mover)
     return report
 end
 
+-- T4.3 R1d：hunt 会话自主激活，激活条件由 controller_state 投影给出，不再等待
+-- 主控 goal 委派；主控只读取本会话发布的 bot.field.hunt 投影做指标与热力采样。
 function M.main(context)
-    return resident.entry(context, "hunt", run)
+    return resident.autonomous_entry(context, "hunt", run)
 end
 
 return M

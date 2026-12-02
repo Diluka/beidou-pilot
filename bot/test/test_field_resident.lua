@@ -34,4 +34,42 @@ goal.executor_session_id = "another-hunter"
 assert(not field.main(ctx, "hunt", step) and projections == 1)
 goal.executor_session_id = "hunter"
 assert(field.main(ctx, "hunt", step) and projections == 2)
+
+-- 自主激活：controller_state 决定是否运行，retire 时以 done 交接；主控不再委派 hunt。
+do
+    local controller = {busy = false, mode = "hunt"}
+    local retire
+    local runs, projections = 0, 0
+    local ctx2 = {state = {}, tick = {time = 1, script_id = "autohunter", session_status = function()
+        return {control_released = true}
+    end}, shared = {read = function(topic)
+        if topic == "bot.controller_state" then return {value = controller} end
+        if topic == "bot.behavior_retire" then return retire and {value = retire} end
+    end, publish = function(topic, value)
+        assert(topic == "bot.field.hunt" and value.generation == nil)
+        projections = projections + 1
+    end}, game = {world = {ready = true, map_id = fixture.map_id, scene_generation = 3},
+        character = {id = 7, hp = 30, x = 20, y = 100}, player = {stop = function() return true end}},
+        scene = {terrain = {status = "available", navigation = fixture.navigation}}}
+    local auto_step = function(frame) assert(frame.state ~= ctx2.state); runs = runs + 1 end
+    assert(field.autonomous_entry(ctx2, "hunt", auto_step) == true and runs == 1 and projections == 1)
+    controller.busy = true
+    assert(not field.autonomous_entry(ctx2, "hunt", auto_step) and projections == 1)
+    controller.busy = false
+    retire = {hunt = "autohunter"}
+    local active, status = field.autonomous_entry(ctx2, "hunt", auto_step)
+    assert(active == "done" and status == "supply_handoff" and not ctx2.state.field_phase)
+end
+
+do
+    local file = assert(io.open("bot/main.lua", "r"))
+    local source = file:read("*a")
+    file:close()
+    assert(source:find("bot.field.hunt", 1, true) ~= nil,
+        "main must read the autonomous hunt projection")
+    assert(source:find("delegate_hunt", 1, true) == nil, "main must not delegate hunt goals")
+    assert(source:find('field_authorized = "follow"', 1, true) ~= nil,
+        "only follow keeps goal delegation")
+end
+
 print("field resident contract ok")
