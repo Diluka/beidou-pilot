@@ -58,14 +58,25 @@ function M.main(context)
         scene_generation = nil
     end
     local request, invalid_reason = read_request(context)
+    local now = tonumber(context.tick and context.tick.time) or 0
     if invalid_reason then
-        local now = tonumber(context.tick and context.tick.time) or 0
         if not state.navigate_invalid_at or now - state.navigate_invalid_at >= 1 then
             state.navigate_invalid_at = now
             events.event(context, "navigate/request_invalid", {reason = invalid_reason})
         end
     else
         state.navigate_invalid_at = nil
+    end
+    if request then
+        state.navigate_last_request = request
+        state.navigate_missing_at = nil
+    elseif state.navigate_last_request and state.navigate_last_request.id ~= state.navigate_finished_id then
+        -- 跳图加载或宿主抖动可能让主控发布中断超过事实 TTL；短时间内沿用最近
+        -- 请求保持租约与 travel 进度，避免在传送途中撤销后从新地图重放失败。
+        state.navigate_missing_at = state.navigate_missing_at or now
+        if now - state.navigate_missing_at < 5 then
+            request = state.navigate_last_request
+        end
     end
     local finished = request ~= nil and state.navigate_finished_id == request.id
     local enabled = request ~= nil and not finished
@@ -76,6 +87,8 @@ function M.main(context)
         local function finish(status, reason)
             context.game.player.stop("owned")
             state.navigate_finished_id = id
+            state.navigate_last_request = nil
+            state.navigate_missing_at = nil
             state.navigate_request = nil
             state.graph, state.mover = nil, nil
             events.event(context, "navigate/result", {
@@ -123,10 +136,18 @@ function M.main(context)
                     return finish("failed", "route_unavailable")
                 end
                 local legs, route_goal = travel.load_route(path)
-                if not legs or route_goal ~= destination or not legs[1] or legs[1].map ~= world.map_id then
+                if not legs or route_goal ~= destination then
                     return finish("failed", "route_unavailable")
                 end
+                -- 事实短暂过期后重新激活时，角色可能已经走到后续地图；按当前地图
+                -- 找到对应航点继续，而不是要求从第一条航点重新开始。
+                local leg_index
+                for index, leg in ipairs(legs) do
+                    if leg.map == world.map_id then leg_index = index; break end
+                end
+                if not leg_index then return finish("failed", "route_unavailable") end
                 request_state.travel = travel.new(legs, route_goal)
+                request_state.travel.index = leg_index
             elseif request.kind == "npc" or request.kind == "point" then
                 state.bot = state.bot or {}
                 state.bot.target = request.kind .. ":" .. tostring(request.target)

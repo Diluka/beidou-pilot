@@ -206,7 +206,7 @@ local function main(context)
                     character_id = navigate_trip.character_id,
                     nav_generation = navigate_trip.nav_generation,
                 }
-                context.shared.publish("bot.navigate_request", navigate_request, 1000, "role")
+                context.shared.publish("bot.navigate_request", navigate_request, 2000, "role")
                 if memory.navigate_audit_id ~= navigate_trip.id then
                     memory.navigate_audit_id = navigate_trip.id
                     io_module.event(context, "navigate/request", navigate_request)
@@ -735,6 +735,12 @@ local function main(context)
             -- R1e-2：navigate 会话按 bot.navigate_request 自主激活执行；主控只等结果。
             local result = navigation_result(quick_move)
             if result then
+                if result.status == "failed" then
+                    io_module.event(context, "navigate/failed", {
+                        request_id = result.request_id, reason = result.reason,
+                        map_id = world.map_id, target = quick_move.target,
+                    })
+                end
                 finish_quick_move(result.status == "failed" and (result.reason or "target_unavailable") or nil)
             end
             publish(world)

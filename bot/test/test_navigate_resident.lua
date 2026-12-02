@@ -19,23 +19,36 @@ package.loaded["lib.target"] = {step = function(c, _, nav, kind, target)
     return mode, "bad_target"
 end}
 package.loaded["lib.io"] = {event = function() end}
+local route_maps, route_goal = {1, 2}, 2
 package.loaded["lib.travel"] = {
     load_route = function(path)
         if type(path) ~= "string" or path:find("outside", 1, true) then return nil end
-        return {{map = legs_first_map, portal = "p"}}, 2
+        local legs = {}
+        for index, map_id in ipairs(route_maps) do
+            legs[index] = {map = map_id, portal = "p" .. index}
+        end
+        return legs, route_goal
     end,
     new = function(legs, goal) return {legs = legs, goal = goal, index = 1} end,
     step = function(s, _, w)
-        if w.map_id == 1 then
-            dispatched = dispatched + 1
-            s.portal_wait = 1
-            s.generation = w.scene_generation
-            return "running"
+        local leg = s.legs[s.index]
+        if w.map_id == leg.map then
+            if s.legs[s.index + 1] then
+                dispatched = dispatched + 1
+                s.portal_wait = 1
+                s.generation = w.scene_generation
+                return "running"
+            end
+            s.portal_wait = nil
+            s.index = s.index + 1
+            return "done"
         end
+        -- 已跨到下一张图，继续从新的当前航点前进或收尾。
         assert(s.portal_wait and s.path == nil)
         s.portal_wait = nil
-        s.index = 2
-        return "done"
+        s.index = s.index + 1
+        if not s.legs[s.index + 1] then return "done" end
+        return "running"
     end,
 }
 local resident = dofile("bot/lib/navigate_resident.lua")
@@ -175,6 +188,68 @@ world = {ready = true, scene_generation = 4, map_id = 1, character = {x = 1, y =
 resident.main(context(state))
 result = last_result()
 assert(result.request_id == "f" and result.status == "failed" and result.reason == "scene_changed")
+
+-- 9) 请求事实短暂缺失：5 秒内沿用最近请求保持租约与 travel，超过后撤销。
+do
+    local saved_results = published
+    published = {}
+    world = {ready = true, scene_generation = 1, map_id = 1, character = {x = 1, y = 1}}
+    local grace_state = {}
+    local grace_request = {id = "grace", kind = "map", target = "2",
+        route_path = "/work/bot/routes/grace.json", nav_generation = 8, deadline = 100, character_id = 7}
+    request = grace_request
+    local grace_ctx = context(grace_state)
+    grace_ctx.tick.time = 1
+    assert(resident.main(grace_ctx) == true)
+    request = nil
+    grace_ctx.tick.time = 2
+    assert(resident.main(grace_ctx) == true and last_result() == nil
+        and grace_state.navigate_request ~= nil, "short request gap must keep lease and travel")
+    request = grace_request
+    grace_ctx.tick.time = 3
+    assert(resident.main(grace_ctx) == true)
+    request = nil
+    grace_ctx.tick.time = 9
+    assert(resident.main(grace_ctx) == true, "first missing tick starts the grace window")
+    grace_ctx.tick.time = 16
+    assert(resident.main(grace_ctx) == false, "expired request gap must revoke the lease")
+    request = nil
+    published = saved_results
+end
+
+-- 10) 请求事实恢复后按当前地图的后续航点继续，而不是从第一条航点重放失败。
+do
+    local saved_results = published
+    published = {}
+    route_maps, route_goal = {1, 2, 3}, 3
+    world = {ready = true, scene_generation = 1, map_id = 1, character = {x = 1, y = 1}}
+    local resume_state = {}
+    local resume_request = {id = "resume", kind = "map", target = "3",
+        route_path = "/work/bot/routes/resume.json", nav_generation = 9, deadline = 100, character_id = 7}
+    request = resume_request
+    local resume_ctx = context(resume_state)
+    resume_ctx.tick.time = 1
+    assert(resident.main(resume_ctx) == true)
+    request = nil
+    resume_ctx.tick.time = 8
+    assert(resident.main(resume_ctx) == true, "first missing tick keeps the grace window")
+    resume_ctx.tick.time = 14
+    assert(resident.main(resume_ctx) == false)
+    world = {ready = true, scene_generation = 2, map_id = 2, character = {x = 1, y = 1}}
+    request = resume_request
+    resume_ctx.tick.time = 15
+    assert(resident.main(resume_ctx) == true)
+    assert(resume_state.navigate_request and resume_state.navigate_request.travel
+        and resume_state.navigate_request.travel.index == 2, "route resume must continue from the current map leg")
+    world = {ready = true, scene_generation = 3, map_id = 3, character = {x = 1, y = 1}}
+    resume_ctx.tick.time = 16
+    assert(resident.main(resume_ctx) == true)
+    local result = last_result()
+    assert(result ~= nil and result.request_id == "resume" and result.status == "arrived")
+    route_maps, route_goal = {1, 2}, 2
+    request = nil
+    published = saved_results
+end
 
 -- 9) 主控接线：发布导航请求事实、按 id 消费结果，不再委派 navigate goal。
 do
