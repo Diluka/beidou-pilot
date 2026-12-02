@@ -49,10 +49,15 @@ local expected = {
         consume = 3,
     },
     action_client = {
+        enabled = 2,
         request = 5,
+    },
+    growth_action = {
+        submit = 6,
     },
     action_executor = {
         consumer = 2,
+        flush = 1,
     },
     intake = {
         eligible = 2,

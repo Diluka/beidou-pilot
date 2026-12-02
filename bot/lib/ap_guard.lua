@@ -1,5 +1,6 @@
 local template_data = require("skill_templates")
 local receipt = require("lib.growth_receipt")
+local growth_action = require("lib.growth_action")
 local M = {}
 local stat_fields = {"strength", "dexterity", "intelligence", "luck"}
 
@@ -134,8 +135,16 @@ function M.step(ctx, world, observe_only)
         if not saved then return {status = "fault", reason = reason} end
     end
     ctx.game.player.stop("owned")
-    local ok, reason = auto_ap()
+    local ok, reason = growth_action.submit(ctx, "ap", "auto_ap", "auto_ap", nil, auto_ap)
     if not ok then
+        if reason == "lease_unavailable" then
+            -- 仲裁已启用但没有可用租约：不提交事务，撤掉本 tick 的 receipt 后保持等待。
+            if state.growth_receipt_path and not receipt.clear(state.growth_receipt_path) then
+                memory.unknown = candidate
+                return {status = "unknown", block_dynamic = false, reason = "receipt_clear_failed"}
+            end
+            return {status = "waiting", block_dynamic = true, reason = reason}
+        end
         if state.growth_receipt_path and (not receipt.rejected(reason) or not receipt.clear(state.growth_receipt_path)) then
             memory.unknown = candidate
             return {status = "unknown", block_dynamic = false, reason = reason or "auto_ap_unknown"}

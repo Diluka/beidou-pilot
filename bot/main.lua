@@ -38,7 +38,7 @@ local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
 
 -- 主控事件消费者链：仲裁器是唯一 poll 入口，未由影子 consumer 处理的
--- action.request 交给动作代理执行器（T4.2c item 槽单一写者），最后交给
+-- action.request 交给动作代理执行器（T4.2c 事务槽单一写者），最后交给
 -- 外部意图入口消费 external 裁决（T7）。
 local function dispatch_consumer(context, event)
     if shadow.consumer(context, event) then return true end
@@ -142,6 +142,12 @@ local function main(context)
     local workflow_hold
     local function publish(current_world)
         mark("publish")
+        -- T4.2c 动作代理在 tick 收尾统一执行：本会话稍早的 player.stop("owned")
+        -- 会清掉刚写入的动作草稿，所以必须等全部清理逻辑结束后再提交。
+        local flush_ok, flush_reason = pcall(action_executor.flush, context)
+        if not flush_ok then
+            io_module.event(context, "action_executor/error", {reason = tostring(flush_reason)})
+        end
         -- T4.2a 影子意图：旁路记录实际状态与仲裁对照，不参与生产调度、不动作。
         local shadow_ok, shadow_reason = pcall(shadow.step, context, {
             mode = bot.mode,
