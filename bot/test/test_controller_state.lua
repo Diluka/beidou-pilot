@@ -39,7 +39,10 @@ end
 assert(is_busy(controller.snapshot({travel = {}}, "follow", 1), "travel"))
 assert(is_busy(controller.snapshot({}, "travel", 1), "travel"))
 
--- 8) 绳出口、成长窗口与恢复窗口。
+-- 8) 主控行为接管、绳出口、成长窗口与恢复窗口。
+assert(is_busy(controller.snapshot({controller_field = true}, "idle", 1), "field"))
+assert(is_busy(controller.snapshot({controller_field = true, travel = {}}, "travel", 1), "travel"),
+    "travel window takes priority over the generic field window")
 assert(is_busy(controller.snapshot({idle_rope_exit = {}}, "idle", 1), "rope_exit"))
 assert(is_busy(controller.snapshot({growth_lane = {claim = {window = 1}}}, "idle", 1), "growth"))
 assert(controller.snapshot({growth_lane = {}}, "idle", 1).busy == false)

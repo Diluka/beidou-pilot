@@ -686,6 +686,15 @@ function M.lease_valid(context, plugin, request_id, slot)
     return false, "lease_invalid"
 end
 
+-- 当前 normal/exclusive 持有窗口的只读投影（T4.3 R1c）：供主控在直接动作前
+-- 确认行为插件已让出仲裁。不返回内部记录引用；没有持有者时返回 nil。
+function M.holder(context)
+    local state = context and context.state and context.state.arbiter
+    if type(state) ~= "table" or type(state.holder) ~= "table" then return nil end
+    local holder = state.holder
+    return {plugin = holder.plugin, request_id = holder.request_id, slots = slots_text(holder.slots)}
+end
+
 function M.stats(context)
     local state = context and context.state and context.state.arbiter
     if not state then return nil end

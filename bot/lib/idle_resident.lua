@@ -12,7 +12,17 @@ function M.main(context)
     memory.idle_gate = memory.idle_gate or {}
     local world = world_module.observe(context)
     local generation = world and world.ready and world.scene_generation or nil
-    return gate.step(context, memory.idle_gate, "idle", generation, function()
+    -- R1c：idle 会话自主激活。主控不再委派 idle goal；会话读取消 controller_state
+    -- 的 mode/busy 与交接 retire 事实决定是否申请租约，收到仲裁 grant 后运行。
+    local controller_fact = context.shared and context.shared.read("bot.controller_state")
+    local controller = controller_fact and controller_fact.value
+    local busy = type(controller) == "table" and controller.busy == true
+    local controller_mode = type(controller) == "table" and controller.mode or nil
+    local retire_fact = context.shared and context.shared.read("bot.behavior_retire")
+    local retiring = type(retire_fact) == "table" and type(retire_fact.value) == "table"
+        and retire_fact.value.idle == context.tick.script_id
+    local enabled = not busy and not retiring and controller_mode == "idle"
+    return gate.autonomous(context, memory.idle_gate, "idle", generation, enabled, function()
         if not memory.bot then
             memory.bot_root = context.bot_root or "/work/bot"
             state_module.bot_root = memory.bot_root
