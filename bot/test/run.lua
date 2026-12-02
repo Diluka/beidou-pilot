@@ -58,6 +58,10 @@ local expected = {
     controller_state = {
         snapshot = 3,
     },
+    domain_channel = {
+        poll = 1,
+        publish = 2,
+    },
     action_executor = {
         consumer = 2,
         flush = 1,
@@ -421,6 +425,7 @@ dofile("bot/test/test_action_proxy.lua")
 dofile("bot/test/test_controller_state.lua")
 dofile("bot/test/test_intake.lua")
 dofile("bot/test/test_command_events.lua")
+dofile("bot/test/test_domain_channel.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")
