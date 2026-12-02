@@ -483,23 +483,41 @@ HOSTED_SESSION_WAIT_SECONDS = 5.0
 HOSTED_SESSION_POLL_SECONDS = 0.1
 
 
-def _hosted_session_ids(scripts: list[JsonObject]) -> dict[str, str]:
-    """发现主控插件主机启动的清单会话。
+def _growth_worker(script: JsonObject, package_root: Path) -> str | None:
+    """按模块标记区分三个成长会话；入口文件不是模块，无法靠文件名区分。"""
+    if not is_growth_script(script, package_root):
+        return None
+    names = {module.get("name") for module in script.get("modules", [])}
+    if "lib.ap_guard" in names:
+        return "ap"
+    if "lib.skill_allocator" in names:
+        return "sp"
+    return "equipment"
 
-    T4.3 R3 起的会话发现契约：插件主机用 "plugin:<清单 id>:<序号>" 作为会话 id，
-    CLI/主控从 Runtime 会话状态读取，不再通过 extra_context 注入。
+
+def _hosted_session_ids(scripts: list[JsonObject], package_root: Path) -> dict[str, str]:
+    """从 Runtime 会话状态发现主控插件主机启动的清单会话。
+
+    T4.3 R3 起会话由插件主机启动，id 是原生取消协议要求的 32 位十六进制，
+    不再携带清单 id；CLI 按模块标记识别 survival/behavior/growth 角色。
     """
     found: dict[str, str] = {}
     for script in scripts:
-        script_id = script.get("id")
-        if not isinstance(script_id, str):
+        session_id = script.get("id")
+        if not isinstance(session_id, str) or script.get("status") != "running":
             continue
-        parts = script_id.split(":")
-        if len(parts) != 3 or parts[0] != "plugin" or not parts[1] or not parts[2].isdigit():
+        if script.get("error") is not None:
             continue
-        if script.get("status") != "running" or script.get("error") is not None:
+        if is_survival_script(script, package_root):
+            found.setdefault("survival", session_id)
             continue
-        found.setdefault(parts[1], script_id)
+        kind = behavior_worker(script, package_root)
+        if kind is not None:
+            found.setdefault(kind, session_id)
+            continue
+        worker = _growth_worker(script, package_root)
+        if worker is not None:
+            found.setdefault(worker, session_id)
     return found
 
 
@@ -508,7 +526,7 @@ def _hosted_session_report(legacy_plugins: list[LegacyBotPlugin], found: dict[st
     growth: dict[str, str] = {}
     survival_id: str | None = None
     for plugin in legacy_plugins:
-        session_id = found.get(plugin.id)
+        session_id = found.get("survival" if plugin.role == "survival" else plugin.kind)
         if session_id is None:
             continue
         if plugin.role == "survival":
@@ -526,13 +544,14 @@ def _await_hosted_sessions(
     legacy_plugins: list[LegacyBotPlugin],
     *,
     seconds: float = HOSTED_SESSION_WAIT_SECONDS,
+    package_root: Path = IMAGE_BOT_ROOT,
 ) -> JsonObject:
-    expected = {plugin.id for plugin in legacy_plugins}
+    expected = {"survival" if plugin.role == "survival" else plugin.kind for plugin in legacy_plugins}
     deadline = time.monotonic() + seconds
-    found = _hosted_session_ids(scripts)
+    found = _hosted_session_ids(scripts, package_root)
     while not expected.issubset(found) and time.monotonic() < deadline:
         time.sleep(HOSTED_SESSION_POLL_SECONDS)
-        found = _hosted_session_ids(bridge.snapshot().get("scripts", []))
+        found = _hosted_session_ids(bridge.snapshot().get("scripts", []), package_root)
     return _hosted_session_report(legacy_plugins, found)
 
 
@@ -565,7 +584,7 @@ def start_default_bot(
     if len(bots) > 1:
         raise ClientError("input_busy", "动态主控数量冲突；请先检查 script status。")
     if bots:
-        hosted = _await_hosted_sessions(bridge, scripts, legacy_plugins)
+        hosted = _await_hosted_sessions(bridge, scripts, legacy_plugins, package_root=package_root)
         return {
             "status": "running",
             "reused": True,
@@ -619,7 +638,11 @@ def start_default_bot(
         extra_context={"plugin_root": plugin_root, "plugin_package_root": plugin_package_root},
     )
     if report.get("status") == "running":
-        report.update(_await_hosted_sessions(bridge, bridge.snapshot().get("scripts", []), legacy_plugins))
+        report.update(
+            _await_hosted_sessions(
+                bridge, bridge.snapshot().get("scripts", []), legacy_plugins, package_root=package_root
+            )
+        )
         report["growth_status"] = "running"
     if automatic and report["status"] != "running":
         completed = report.get("script")

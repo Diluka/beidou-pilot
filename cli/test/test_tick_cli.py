@@ -55,14 +55,32 @@ def tick_state(script_id: str, *, stopped: bool = False) -> BridgeScript:
     return script
 
 
-def hosted_script(session_id: str, root: str, module: str = "lib.plugin") -> BridgeScript:
+HOSTED_MARKERS = {
+    "survival": ["lib.survival"],
+    "idle": ["lib.idle_resident"],
+    "navigate": ["lib.navigate_resident"],
+    "follow": ["lib.follow_resident"],
+    "hunt": ["lib.hunt_resident"],
+    "equipment": ["lib.growth_resident", "lib.equipment"],
+    "ap": ["lib.growth_resident", "lib.ap_guard"],
+    "sp": ["lib.growth_resident", "lib.skill_allocator"],
+}
+
+
+def hosted_script(session_id: str, root: str, modules: list[str]) -> BridgeScript:
     script = tick_state(session_id)
-    script.update(module_root=root, modules=[{"name": module}])
+    script.update(module_root=root, modules=[{"name": name} for name in modules])
     return script
 
 
 def controller_script(session_id: str, root: str) -> BridgeScript:
-    return hosted_script(session_id, root, "lib.idle")
+    return hosted_script(session_id, root, ["lib.idle"])
+
+
+def hosted_scripts(root: str, ids: dict[str, str] | None = None) -> tuple[dict[str, str], list[BridgeScript]]:
+    ids = dict(ids) if ids else {kind: f"{index + 10:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+    scripts = [hosted_script(session_id, root, HOSTED_MARKERS[kind]) for kind, session_id in ids.items()]
+    return ids, scripts
 
 
 class TickCliContract(unittest.TestCase):
@@ -114,22 +132,10 @@ class TickCliContract(unittest.TestCase):
 
         root = r"Z:\opt\beidou-pilot\bot"
         controller_id = "c" * 32
-        hosted = {
-            "survival": "plugin:survival:1",
-            "idle": "plugin:idle:1",
-            "navigate": "plugin:navigate:1",
-            "follow": "plugin:follow:1",
-            "hunt": "plugin:hunt:1",
-            "equipment": "plugin:equipment:1",
-            "ap": "plugin:ap:1",
-            "sp": "plugin:sp:1",
-        }
+        hosted, hosted_list = hosted_scripts(root)
 
         def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [
-                controller_script(controller_id, root),
-                *[hosted_script(session_id, root) for session_id in hosted.values()],
-            ]
+            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
             self.files.publish()
             return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
 
@@ -159,20 +165,9 @@ class TickCliContract(unittest.TestCase):
 
         root = r"Z:\opt\beidou-pilot\bot"
         controller_id = "c" * 32
-        hosted = {
-            "survival": "plugin:survival:1",
-            "idle": "plugin:idle:4",
-            "navigate": "plugin:navigate:4",
-            "follow": "plugin:follow:4",
-            "hunt": "plugin:hunt:4",
-            "equipment": "plugin:equipment:4",
-            "ap": "plugin:ap:4",
-            "sp": "plugin:sp:4",
-        }
-        self.files.state["scripts"] = [
-            controller_script(controller_id, root),
-            *[hosted_script(session_id, root) for session_id in hosted.values()],
-        ]
+        ids = {kind: f"{index + 40:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+        _, hosted_list = hosted_scripts(root, ids)
+        self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.launch_script") as start:
@@ -180,25 +175,27 @@ class TickCliContract(unittest.TestCase):
         start.assert_not_called()
         self.assertTrue(result["reused"])
         self.assertEqual(controller_id, result["script_id"])
-        self.assertEqual(hosted["survival"], result["survival_session_id"])
+        self.assertEqual(ids["survival"], result["survival_session_id"])
         self.assertEqual(
-            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+            {kind: ids[kind] for kind in ("idle", "navigate", "follow", "hunt")},
             result["behavior_sessions"],
         )
+        self.assertEqual({kind: ids[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
 
     def test_orphan_hosted_sessions_block_new_start(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
         root = r"Z:\opt\beidou-pilot\bot"
-        self.files.state["scripts"] = [hosted_script("plugin:idle:1", root, "lib.idle_resident")]
+        orphan_id = "d" * 32
+        self.files.state["scripts"] = [hosted_script(orphan_id, root, ["lib.idle_resident"])]
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.launch_script") as start:
             with self.assertRaises(ClientError) as raised:
                 start_default_bot(backend, self.client, TICK_SOURCE, {})
         self.assertEqual("bot_orphan_sessions", raised.exception.code)
-        self.assertEqual(["plugin:idle:1"], raised.exception.details["sessions"])
+        self.assertEqual([orphan_id], raised.exception.details["sessions"])
         start.assert_not_called()
 
     def test_automatic_start_is_not_replayed_after_attempt(self) -> None:
@@ -983,22 +980,11 @@ class LegacyPluginManifestContract(unittest.TestCase):
         ]
         root = r"Z:\opt\beidou-pilot\bot"
         controller_id = "c" * 32
-        hosted = [
-            "plugin:survival:1",
-            "plugin:idle:2",
-            "plugin:navigate:3",
-            "plugin:follow:4",
-            "plugin:hunt:5",
-            "plugin:equipment:6",
-            "plugin:ap:7",
-            "plugin:sp:8",
-        ]
+        hosted = {kind: f"{index + 70:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
+        _, hosted_list = hosted_scripts(root, hosted)
 
         def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [
-                controller_script(controller_id, root),
-                *[hosted_script(session_id, root) for session_id in hosted],
-            ]
+            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
             self.files.publish()
             return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
 
@@ -1010,12 +996,12 @@ class LegacyPluginManifestContract(unittest.TestCase):
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
         start.assert_called_once()
         self.assertEqual("main.lua", start.call_args.args[1].name)
-        self.assertEqual(hosted[0], result["survival_session_id"])
+        self.assertEqual(hosted["survival"], result["survival_session_id"])
         self.assertEqual(
-            {"idle": hosted[1], "navigate": hosted[2], "follow": hosted[3], "hunt": hosted[4]},
+            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
             result["behavior_sessions"],
         )
-        self.assertEqual({"equipment": hosted[5], "ap": hosted[6], "sp": hosted[7]}, result["growth_sessions"])
+        self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
 
     def test_bot_plugin_manifest_missing_falls_back_to_builtin_defaults(self) -> None:
         from beidou_pilot.cli import DEFAULT_LEGACY_BOT_PLUGINS, read_bot_plugins

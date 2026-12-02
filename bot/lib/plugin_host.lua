@@ -2,8 +2,9 @@
 -- context.plugins.start/stop 启动并监督独立插件会话。
 --
 -- T4.3 R3：清单 legacy 条目也由插件主机启动与监督（T4.1 时由 CLI 启动）。
--- 启动 id 固定为 "plugin:<清单 id>:<序号>"，主控据此从 bot.sessions 事实发现会话；
--- 正常交接结束（return_value=done 或 return_reason=supply_handoff）不重启。
+-- 会话 id 是 32 位十六进制（原生取消协议要求），主控从 bot.sessions 事实发现
+-- 会话映射；外部 CLI/botctl 按模块标记从 Runtime 会话状态发现。正常交接结束
+-- （return_value=done 或 return_reason=supply_handoff）不重启。
 -- 兼容旧路径：没有注入 context.plugin_root 或 Runtime 未提供 context.plugins
 -- 时整个主机 no-op。插件故障只发布事件并按退避重启，超过上限后禁用；
 -- 任何内部异常都不向主控抛出。
@@ -248,6 +249,29 @@ local function check_plugin(context, deps, entry, now)
         status.error or status.reason or status.status or "session_ended", status)
 end
 
+local function hex8(value)
+    local text = string.format("%x", value & 0xffffffff)
+    return string.rep("0", 8 - #text) .. text
+end
+
+local function fnv1a(text, seed)
+    local hash = seed & 0xffffffff
+    for index = 1, #text do
+        hash = ((hash ~ text:byte(index)) * 16777619) & 0xffffffff
+    end
+    return hash
+end
+
+-- 原生桥的取消协议只接受 32 位十六进制脚本 id；会话 id 由清单 id + 序号
+-- 确定性散列生成，重启得到新 id。
+local function session_id_for(id, sequence)
+    local text = id .. ":" .. tostring(sequence)
+    return hex8(fnv1a(text, 2166136261))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x9e3779b9))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x85ebca6b))
+        .. hex8(fnv1a(text, 2166136261 ~ 0xc2b2ae35))
+end
+
 local function start_plugin(context, host, root, entry, now)
     if entry.disabled or entry.finished or entry.session_id or now < entry.next_at then return end
     local relative = entry.legacy and ("/" .. entry.entry) or ("/plugins/" .. entry.id .. "/main.lua")
@@ -257,7 +281,7 @@ local function start_plugin(context, host, root, entry, now)
         return
     end
     host.seq = host.seq + 1
-    local session_id = "plugin:" .. entry.id .. ":" .. host.seq
+    local session_id = session_id_for(entry.id, host.seq)
     local ok, started, start_reason = pcall(context.plugins.start, session_id, source, context.plugin_package_root)
     if not ok then
         start_reason, started = tostring(started), nil
