@@ -65,4 +65,46 @@ local minimal = {
 }
 assert(plugin.run(minimal, {}) == "running", "missing optional callbacks are skipped")
 
+
+-- 意图事件值必须是事件总线可编码的浅层标量：动作槽表编码为逗号分隔字符串，
+-- 发布失败的 seq 必须通过 last_intent_error 暴露，而不是静默当作成功。
+local wired = {}
+local scalar_bus = {
+    publish = function(topic, value, options)
+        for key, field in pairs(value) do
+            assert(type(field) == "boolean" or type(field) == "number" or type(field) == "string",
+                "intent payload field must be scalar: " .. tostring(key))
+        end
+        wired[#wired + 1] = { topic = topic, value = value, options = options }
+        return #wired
+    end,
+    poll = function() return { events = {}, next = 0 } end,
+}
+local slot_context = { state = {}, events = scalar_bus }
+local slot_spec = {
+    intents = function()
+        return { level = "normal", intent = "hunt", slots = { "move_x", "attack" } }
+    end,
+    tick = function() return "running" end,
+}
+assert(plugin.run(slot_context, slot_spec) == "running")
+assert(#wired == 1 and wired[1].topic == "intent.normal", "declared intent must be published")
+assert(wired[1].value.slots == "move_x,attack", "slots must be encoded as a comma separated string")
+
+local rejected_context = {
+    state = {},
+    events = {
+        publish = function() return nil, "invalid_value" end,
+        poll = function() return { events = {}, next = 0 } end,
+    },
+}
+local rejected_spec = {
+    intent_interval_ms = 0,
+    intents = function() return { intent = "hunt" } end,
+    tick = function() return "running" end,
+}
+assert(plugin.run(rejected_context, rejected_spec) == "running")
+assert(rejected_context.state.plugin.last_intent_error == "publish_rejected:invalid_value",
+    "rejected intent publishes must be visible as last_intent_error")
+
 print("plugin wrapper tests passed")

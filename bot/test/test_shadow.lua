@@ -17,6 +17,11 @@ local function new_context()
         events = {published = {}, seq = 0},
     }
     ctx.events.publish = function(topic, value, options)
+        -- 与真实 Runtime 一致：事件值只支持浅层标量，嵌套表会让发布失败。
+        for key, field in pairs(value) do
+            assert(type(field) == "boolean" or type(field) == "number" or type(field) == "string",
+                "shadow payload field must be scalar: " .. tostring(key))
+        end
         ctx.events.seq = ctx.events.seq + 1
         ctx.events.published[#ctx.events.published + 1] = {
             seq = ctx.events.seq,

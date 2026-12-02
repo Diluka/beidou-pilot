@@ -112,7 +112,7 @@ local function intent_payload(state, intent, tick)
         score = intent.score,
         exclusive = intent.exclusive == true,
         preemptible = true,
-        slots = {},
+        -- 事件值只支持浅层标量；影子意图不需要动作槽，省略该字段。
     }
 end
 

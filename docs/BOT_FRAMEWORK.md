@@ -229,7 +229,7 @@ sequenceDiagram
 
 当前实现位于 `bot/lib/arbiter.lua`，主控在 `lib.plugin_host.step` 之后调用 `arbiter.step(context)`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），`plugin.*` 等事件交给注册消费者或审计，其他主控模块不得再 poll。
 
-- 意图事件（插件 → 主控）：`intent.normal`/`intent.urgent`，value=`{plugin, request_id, level, intent, score, exclusive, preemptible, slots, ttl_ms}`；`intent.release` 的 value=`{request_id}` 释放自己持有的窗口。非法意图忽略并计数，相同 `request_id` 去重。插件包装器默认每 1s 重发意图（`spec.intent_interval_ms` 可覆盖，0 为每 tick），事件总线容量按未过期事件计数，逐 tick 发布会挤占批量与容量。
+- 意图事件（插件 → 主控）：`intent.normal`/`intent.urgent`，value=`{plugin, request_id, level, intent, score, exclusive, preemptible, slots, ttl_ms}`；事件值只支持布尔/有限数字/字符串的浅层对象，`slots` 在线格式中是逗号分隔的槽名字符串（空则省略），仲裁器解码成槽表，非法槽名整条忽略；`intent.release` 的 value=`{request_id}` 释放自己持有的窗口。非法意图忽略并计数，相同 `request_id` 去重。插件包装器默认每 1s 重发意图（`spec.intent_interval_ms` 可覆盖，0 为每 tick），事件总线容量按未过期事件计数，逐 tick 发布会挤占批量与容量。
 - 裁决事件（主控 → 插件）：`decision.grant`/`decision.yield`/`decision.preempt`/`decision.release`，payload=`{plugin, request_id, intent, level, reason, score}`；`level` 为 `normal|urgent|external`。
 - 一般冲突：按评分降序、`request_id` 升序稳定排序；等待中的意图按老化加分（每 tick `AGING_WEIGHT=0.25`）。新意图有效分超过持有者 `PREEMPT_MARGIN=0.1` 才让位：先 `decision.yield` 旧持有者，再 `decision.grant` 新持有者。
 - 紧急：urgent 意图到达即 `decision.preempt` 当前持有者并冻结一般仲裁；第二个 urgent 忽略；释放或到期后恢复一般仲裁。urgent 不能被 urgent 抢占。

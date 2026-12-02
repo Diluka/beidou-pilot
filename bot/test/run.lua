@@ -39,7 +39,7 @@ local expected = {
         ranged_risk = 3,
     },
     sustain = {
-        step = 2,
+        step = 3,
     },
     survival = {
         step = 1,
@@ -376,6 +376,7 @@ dofile("bot/test/test_target.lua")
 dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_survival.lua")
+dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")

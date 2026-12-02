@@ -38,6 +38,19 @@ local function decision_handler(spec, name)
     return type(spec[name]) == "function" and spec[name] or nil
 end
 
+-- 事件值只支持布尔/有限数字/字符串的浅层对象，动作槽列表因此编码为逗号
+-- 分隔字符串；非法槽名直接丢弃，避免整条意图发布失败。
+local function encode_slots(slots)
+    if type(slots) ~= "table" then return nil end
+    local names = {}
+    for _, slot in ipairs(slots) do
+        if type(slot) ~= "string" or not slot:match("^[%w_.:%-]+$") then return nil end
+        names[#names + 1] = slot
+    end
+    if #names == 0 then return nil end
+    return table.concat(names, ",")
+end
+
 -- 每 tick 发布的意图：spec.intents(context, meta) 可返回单意图或意图数组。
 -- request_id 自动生成，包含插件 id/会话 tick/递增序号，保证会话内唯一。
 local function publish_intents(context, spec, memory, api)
@@ -80,12 +93,18 @@ local function publish_intents(context, spec, memory, api)
                 score = rank,
                 exclusive = (item.exclusive == true) or (spec.exclusive == true),
                 preemptible = (item.preemptible ~= false) and (spec.preemptible ~= false),
-                slots = type(slots) == "table" and slots or {},
+                slots = encode_slots(slots),
                 ttl_ms = ttl_ms,
             }
-            local published, error_reason = pcall(api.publish, "intent." .. level, payload,
+            local called, seq, error_reason = pcall(api.publish, "intent." .. level, payload,
                 { level = level, ttl_ms = DECISION_TTL_MS })
-            if not published then memory.last_intent_error = "publish_failed:" .. tostring(error_reason) end
+            if not called then
+                memory.last_intent_error = "publish_failed:" .. tostring(seq)
+            elseif seq == nil then
+                memory.last_intent_error = "publish_rejected:" .. tostring(error_reason)
+            else
+                memory.last_intent_error = nil
+            end
         end
     end
 end

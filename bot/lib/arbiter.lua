@@ -107,8 +107,19 @@ local function validate_intent(raw, expected_level)
     end
     if raw.exclusive ~= nil and type(raw.exclusive) ~= "boolean" then return nil, "invalid_exclusive" end
     if raw.preemptible ~= nil and type(raw.preemptible) ~= "boolean" then return nil, "invalid_preemptible" end
+    -- 事件总线值只支持浅层标量，插件包装器把动作槽编码为逗号分隔字符串；
+    -- 直接注入（测试/内部调用）仍接受字符串表。
     local slots = raw.slots
-    if slots ~= nil then
+    if type(slots) == "string" then
+        local parsed = {}
+        if slots ~= "" then
+            for name in slots:gmatch("[^,]+") do
+                if not valid_id(name) then return nil, "invalid_slots" end
+                parsed[#parsed + 1] = name
+            end
+        end
+        slots = parsed
+    elseif slots ~= nil then
         if type(slots) ~= "table" then return nil, "invalid_slots" end
         for _, slot in ipairs(slots) do
             if not valid_id(slot) then return nil, "invalid_slots" end
