@@ -2427,7 +2427,6 @@ void EventBus() {
     }
 }
 
-
 void PluginSessions() {
     NativeBoundary native;
     auto now = std::chrono::steady_clock::time_point{};
