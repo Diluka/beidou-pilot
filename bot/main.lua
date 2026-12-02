@@ -137,6 +137,10 @@ local function main(context)
     local resident_config = bot.config or defaults
     local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
         and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0)
+    -- R1f-2b-2：插件主机托管运行时由清单会话负责行为执行；会话故障由插件主机
+    -- 重启，主控不再直连执行 idle/hunt/follow 回退。显式单会话自部署（无清单
+    -- 主机注入）保留原回退路径。
+    local hosted_runtime = context.plugin_root ~= nil
     local can_delegate_idle = idle_session and can_delegate
     local scoped_supply = can_delegate_idle and context.survival_session_id and context.shared
     local now = context.tick.time
@@ -246,24 +250,6 @@ local function main(context)
             local key = map_heat.context(context, config, memory.graph)
             if key then context.game.heat_sample(key, heat_target_id) end
         end
-        if context.shared and current_world.ready then
-            local request = memory.primary_idle_request
-            local quick = memory.quick_move
-            local trip = quick or binding_authorized and memory.binding_nav
-            local kind = workflow_hold and workflow_hold.kind or request and "idle" or quick and "navigate"
-                or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
-                or (trip or bot.mode == "travel") and "navigate"
-                or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
-            local growth = memory.growth_lane and memory.growth_lane.claim
-            context.shared.publish("bot.primary_executor", {
-                kind = kind,
-                target = not workflow_hold and (trip and trip.target or bot.target) or nil,
-                request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
-                    or kind == "follow" and memory.follow_request_id or nil,
-                growth_window = growth and growth.window or nil,
-                status = request and request._transaction_unknown and "transaction_unknown" or nil,
-            }, 3000, "role")
-        end
         -- R1e-2：导航请求事实。quick move 与地图绑定回图由 navigate 会话自主
         -- 激活执行；主控只发布请求、按 id 消费结果，不再委派 goal。请求事实与
         -- 世界观察解耦：跳图加载期间也持续续期，避免 navigate 会话因事实过期撤销。
@@ -309,6 +295,8 @@ local function main(context)
         -- R2：主控当前控制者/窗口事实。成长 admission 等消费方改为读取它，先在
         -- 保持行为等价的前提下减少对 coordinator goal 代际的依赖。
         if context.shared then
+            -- R1f-2b-2：协调者观察者直接消费本事实，不再有 bot.primary_executor 委派；
+            -- 世界未就绪时不提供 executor kind，让协调者保持等待。
             local controller_context = {
                 controller_session_id = context.tick.script_id,
                 mode = bot.mode,
@@ -319,6 +307,21 @@ local function main(context)
                 status = memory.primary_idle_request and memory.primary_idle_request._transaction_unknown
                     and "transaction_unknown" or "ready",
             }
+            if current_world and current_world.ready then
+                local request = memory.primary_idle_request
+                local quick = memory.quick_move
+                local trip = quick or binding_authorized and memory.binding_nav
+                local kind = workflow_hold and workflow_hold.kind or request and "idle" or quick and "navigate"
+                    or (bot.mode == "retreat" or bot.mode == "supply_hold") and "supply"
+                    or (trip or bot.mode == "travel") and "navigate"
+                    or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
+                controller_context.kind = kind
+                local target = not workflow_hold and (trip and trip.target or bot.target) or nil
+                if type(target) == "string" and target ~= "" then controller_context.target = target end
+                local request_id = workflow_hold and workflow_hold.token or request and request.id
+                    or trip and trip.id or kind == "follow" and memory.follow_request_id or nil
+                if request_id ~= nil then controller_context.request_id = tostring(request_id) end
+            end
             local controller_character = current_world and current_world.character
             if controller_character and type(controller_character.id) == "number"
                 and controller_character.id > 0 then
@@ -328,6 +331,7 @@ local function main(context)
             local controller_context_signature = tostring(controller_context.mode) .. "|"
                 .. tostring(controller_context.status) .. "|" .. tostring(controller_context.growth_window)
                 .. "|" .. tostring(controller_context.growth_supply_token)
+                .. "|" .. tostring(controller_context.kind) .. "|" .. tostring(controller_context.request_id)
             if memory.controller_context_signature ~= controller_context_signature then
                 memory.controller_context_signature = controller_context_signature
                 io_module.event(context, "controller/context", controller_context)
@@ -1894,7 +1898,7 @@ local function main(context)
         -- Scene transitions can make graph reconstruction and refuge search land
         -- in the same tick. Defer only the fresh idle search; command handling
         -- and stale-route cancellation above still complete immediately.
-        if idle_absent and not defer_idle_refuge then
+        if idle_absent and not hosted_runtime and not defer_idle_refuge then
             idle.step(context, world, memory.graph, ensure_mover)
         end
         publish(world)
@@ -1902,13 +1906,23 @@ local function main(context)
     end
 
     if bot.mode == "hunt" then
-        if terrain_ready then
+        if hosted_runtime then
+            -- 插件主机托管时行为会话负责执行；会话缺席的窗口由主机重启，主控只在
+            -- 本 tick 停手等待，不直接接替狩猎。
+            cancel_combat()
+            context.game.player.stop("owned")
+        elseif terrain_ready then
             mark("hunt")
             heat_target_id = hunt_phase.step(context, world, ensure_mover, abort_sweep, cancel_combat, metric_call)
         else cancel_combat() end
     elseif terrain_ready then
         if bot.mode == "follow" then mark("follow") end
-        follow_phase.step(context, world, ensure_mover, tolerance)
+        local direct_follow = not hosted_runtime or navigate.selector(bot.target) ~= nil
+        if direct_follow then
+            follow_phase.step(context, world, ensure_mover, tolerance)
+        else
+            context.game.player.stop("owned")
+        end
     end
     publish(world)
 end
