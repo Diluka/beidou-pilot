@@ -81,7 +81,8 @@ do
 end
 
 
--- 自主激活条件（R1c/R1d）：controller_state 的 mode/busy 与 retire 事实决定。
+-- 自主激活条件（R1f-2）：bot.command_state 的当前命令与 kind 一致，且
+-- controller_state 不忙、retire 事实未点名。
 do
     local facts = {}
     local ctx = {tick = {script_id = "worker"}, shared = {read = function(topic)
@@ -90,17 +91,31 @@ do
         return {value = value}
     end}}
     assert(gate.autonomous_enabled(ctx, "hunt") == false,
-        "missing controller_state must disable autonomy")
-    facts["bot.controller_state"] = {busy = false, mode = "hunt"}
-    assert(gate.autonomous_enabled(ctx, "hunt") == true)
-    assert(gate.autonomous_enabled(ctx, "idle") == false, "mode must match the behavior kind")
-    facts["bot.controller_state"] = {busy = true, mode = "hunt"}
+        "missing command_state must disable autonomy")
+    facts["bot.command_state"] = {kind = "hunt"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == false,
+        "missing controller_state must keep autonomy disabled")
+    facts["bot.controller_state"] = {busy = false, mode = "idle"}
+    assert(gate.autonomous_enabled(ctx, "hunt") == true, "command kind drives activation, not mode")
+    assert(gate.autonomous_enabled(ctx, "idle") == false, "command kind must match the behavior kind")
+    facts["bot.controller_state"] = {busy = true, mode = "idle"}
     assert(gate.autonomous_enabled(ctx, "hunt") == false, "busy controller must disable autonomy")
-    facts["bot.controller_state"] = {busy = false, mode = "hunt"}
+    facts["bot.controller_state"] = {busy = false, mode = "idle"}
     facts["bot.behavior_retire"] = {hunt = "worker"}
     assert(gate.autonomous_enabled(ctx, "hunt") == false, "retire fact must disable autonomy")
     facts["bot.behavior_retire"] = {hunt = "other"}
     assert(gate.autonomous_enabled(ctx, "hunt") == true)
+end
+
+-- 主控接线：持久命令事实与变化审计由 main 发布。
+do
+    local file = assert(io.open("bot/main.lua", "r"))
+    local source = file:read("*a")
+    file:close()
+    assert(source:find('"bot.command_state"', 1, true) ~= nil,
+        "main must publish the persistent command state fact")
+    assert(source:find('"command/state"', 1, true) ~= nil,
+        "main must audit command state changes")
 end
 
 print("behavior_session: authorization and release ok")

@@ -52,16 +52,19 @@ function M.autonomous(context, state, kind, scene_generation, enabled, run, exit
     return true, run()
 end
 
--- 自主门禁的默认激活条件（R1c/R1d）：controller_state 的 mode 与 kind 一致且不忙，
--- 且没有被 bot.behavior_retire 点名交接。事实缺失（旧镜像或主控未发布）时返回
--- false，保持保守禁用。
+-- 自主门禁的默认激活条件（R1f-2）：bot.command_state 的当前行为命令与 kind
+-- 一致，且 controller_state 不忙、没有被 bot.behavior_retire 点名交接。事实
+-- 缺失（旧镜像或主控未发布）时返回 false，保持保守禁用。
 function M.autonomous_enabled(context, kind)
     if type(context) ~= "table" or not kinds[kind] then return false end
     local shared = context.shared
     if type(shared) ~= "table" or type(shared.read) ~= "function" then return false end
-    local fact = shared.read("bot.controller_state")
-    local controller = fact and fact.value
-    if type(controller) ~= "table" or controller.busy == true or controller.mode ~= kind then
+    local command_fact = shared.read("bot.command_state")
+    local command = command_fact and command_fact.value
+    if type(command) ~= "table" or command.kind ~= kind then return false end
+    local controller_fact = shared.read("bot.controller_state")
+    local controller = controller_fact and controller_fact.value
+    if type(controller) ~= "table" or controller.busy == true then
         return false
     end
     local retire = shared.read("bot.behavior_retire")

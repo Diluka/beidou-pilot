@@ -36,7 +36,7 @@ package.loaded["lib.follow_phase"] = saved_phase
 package.loaded["lib.follow_crossmap"] = saved_crossmap
 package.loaded["lib.behavior_portal"] = saved_portal
 
-local controller, retire
+local controller, command, retire
 
 local function context(state)
     return {
@@ -45,6 +45,7 @@ local function context(state)
         shared = {
             read = function(topic)
                 if topic == "bot.controller_state" then return controller and {value = controller} end
+                if topic == "bot.command_state" then return command and {value = command} end
                 if topic == "bot.behavior_retire" then return retire and {value = retire} end
             end,
         },
@@ -56,8 +57,8 @@ local function latest()
     return calls[#calls]
 end
 
--- 1) 没有 controller_state 事实：保守禁用，不激活。
-controller, retire = nil, nil
+-- 1) 没有 controller/command 事实：保守禁用，不激活。
+controller, command, retire = nil, nil, nil
 local ctx = context()
 assert(follow.main(ctx) == false and latest().enabled == false and latest().request.target == nil,
     "missing controller fact must keep follow disabled")
@@ -65,6 +66,7 @@ assert(latest().kind == "follow", "follow must keep its behavior kind")
 
 -- 2) follow 模式且不忙、目标是玩家名：自主激活并把目标交给行为阶段。
 controller = {busy = false, mode = "follow", target = "Alice", scene_generation = 3}
+command = {kind = "follow"}
 ctx = context()
 assert(follow.main(ctx) == true and latest().enabled == true and latest().request.target == "Alice",
     "follow must activate from mode and target")
@@ -73,10 +75,11 @@ assert(follow.main(ctx) == true and latest().enabled == true and latest().reques
 controller.busy = true
 assert(follow.main(context()) == false and latest().enabled == false)
 controller.busy = false
-controller.mode = "idle"
+command.kind = "idle"
 assert(follow.main(context()) == false and latest().enabled == false)
 
 -- 4) selector 目标（npc:/portal:/point:）仍由主控直接导航，会话不激活。
+command.kind = "follow"
 controller.mode = "follow"
 for _, target in ipairs({"npc:Bob", "portal:up", "point:1,2"}) do
     controller.target = target
