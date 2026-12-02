@@ -1,0 +1,547 @@
+-- 主控仲裁决策层：收集插件意图，按评分/紧急/排他/外部切换给出裁决。
+-- 只做决策与裁决事件，不提交角色动作；动作提交单一写者在 T4 收敛。
+-- 主控内每 tick 只能有一个事件总线 poll 入口（本模块），其他模块通过消费者回调接收事件。
+local events = require("lib.events")
+local M = {}
+
+local DEFAULT_INTENT_TTL_MS = 5000
+local EXCLUSIVE_TTL_MS = 10000
+local EXTERNAL_TTL_MS = 5000
+local DECISION_TTL_MS = 2000
+local MAX_DECISIONS = 8
+local PREEMPT_MARGIN = 0.1
+local AGING_WEIGHT = 0.25
+local MAX_AUDIT = 32
+
+local function finite_number(value)
+    return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function valid_id(value, limit)
+    if type(value) ~= "string" then return false end
+    local length = #value
+    return length > 0 and length <= (limit or 128) and value:match("^[%w_.:%-]+$") ~= nil
+end
+
+local function now_of(context, deps)
+    if deps and deps.now ~= nil then return deps.now end
+    local time = context.tick and context.tick.time
+    return finite_number(time) and time or 0
+end
+
+local function tick_of(context)
+    local index = context.tick and context.tick.index
+    return type(index) == "number" and index or 0
+end
+
+local function ensure_state(context)
+    if type(context) ~= "table" or type(context.state) ~= "table" then return nil end
+    local state = context.state.arbiter
+    if type(state) ~= "table" then
+        state = {
+            seq = 0,
+            tick = nil,
+            intents = {},
+            holder = nil,
+            urgent = nil,
+            external_pending = nil,
+            decisions = 0,
+            over_budget = 0,
+            stats = {
+                granted = 0,
+                yielded = 0,
+                preempted = 0,
+                released = 0,
+                ignored = 0,
+                duplicates = 0,
+                decisions = 0,
+                over_budget = 0,
+                pending = 0,
+            },
+            audit = {},
+            consumer = nil,
+        }
+        context.state.arbiter = state
+    end
+    return state
+end
+
+local function audit(state, entry)
+    if type(entry) ~= "table" then return end
+    entry.at = entry.at or os.clock()
+    state.audit[#state.audit + 1] = entry
+    if #state.audit > MAX_AUDIT then table.remove(state.audit, 1) end
+end
+
+local function validate_intent(raw, expected_level)
+    if type(raw) ~= "table" then return nil, "not_table" end
+    if not valid_id(raw.plugin) then return nil, "invalid_plugin" end
+    if not valid_id(raw.request_id) then return nil, "invalid_request_id" end
+    local intent = raw.intent
+    if not valid_id(intent) then return nil, "invalid_intent" end
+    local level = raw.level or expected_level
+    if level ~= "normal" and level ~= "urgent" then return nil, "invalid_level" end
+    if expected_level and level ~= expected_level then return nil, "level_mismatch" end
+    local score = raw.score
+    if score == nil then
+        score = 0
+    elseif not finite_number(score) then
+        return nil, "invalid_score"
+    end
+    local ttl_ms = raw.ttl_ms
+    if ttl_ms ~= nil then
+        if type(ttl_ms) ~= "number" or ttl_ms % 1 ~= 0 or ttl_ms < 100 or ttl_ms > 60000 then
+            return nil, "invalid_ttl"
+        end
+    end
+    if raw.exclusive ~= nil and type(raw.exclusive) ~= "boolean" then return nil, "invalid_exclusive" end
+    if raw.preemptible ~= nil and type(raw.preemptible) ~= "boolean" then return nil, "invalid_preemptible" end
+    local slots = raw.slots
+    if slots ~= nil then
+        if type(slots) ~= "table" then return nil, "invalid_slots" end
+        for _, slot in ipairs(slots) do
+            if not valid_id(slot) then return nil, "invalid_slots" end
+        end
+    end
+    return {
+        plugin = raw.plugin,
+        request_id = raw.request_id,
+        level = level,
+        intent = intent,
+        score = score,
+        exclusive = raw.exclusive == true,
+        preemptible = raw.preemptible ~= false,
+        slots = slots or {},
+        ttl_ms = ttl_ms or DEFAULT_INTENT_TTL_MS,
+    }
+end
+
+local function publish(context, deps, state, kind, payload, level, force)
+    if not force and state.decisions >= MAX_DECISIONS then
+        state.over_budget = state.over_budget + 1
+        state.stats.over_budget = state.over_budget
+        return false
+    end
+    state.decisions = state.decisions + 1
+    state.stats.decisions = state.stats.decisions + 1
+    local ok = false
+    local api = context.events
+    local opts = { level = level or "normal", ttl_ms = DECISION_TTL_MS }
+    if deps and type(deps.publish) == "function" then
+        local called, result = pcall(deps.publish, context, "decision." .. kind, payload, opts)
+        ok = called and result ~= nil
+    elseif type(api) == "table" and type(api.publish) == "function" then
+        local called, result = pcall(api.publish, "decision." .. kind, payload, opts)
+        ok = called and result ~= nil
+    end
+    payload.at = type(context.tick) == "table" and context.tick.time or nil
+    if ok then
+        if kind == "grant" then
+            state.stats.granted = state.stats.granted + 1
+        elseif kind == "yield" then
+            state.stats.yielded = state.stats.yielded + 1
+        elseif kind == "preempt" then
+            state.stats.preempted = state.stats.preempted + 1
+        elseif kind == "release" then
+            state.stats.released = state.stats.released + 1
+        end
+        local log_ok, io_module = pcall(require, "lib.io")
+        if log_ok and io_module and type(io_module.event) == "function" then
+            pcall(io_module.event, context, "arbiter/" .. kind, payload)
+        end
+    end
+    audit(state, {kind = kind, plugin = payload.plugin, request_id = payload.request_id, level = payload.level})
+    return ok
+end
+
+local function expires_at(intent, now)
+    return now + intent.ttl_ms / 1000
+end
+
+local function effective_score(intent, tick)
+    local waited = tick - (intent.created_tick or tick)
+    if waited < 0 then waited = 0 end
+    return intent.score + AGING_WEIGHT * waited
+end
+
+local function choose_best(state, tick)
+    local best, best_score
+    for _, intent in pairs(state.intents) do
+        local score = effective_score(intent, tick)
+        if best == nil or score > best_score or (score == best_score and intent.request_id < best.request_id) then
+            best, best_score = intent, score
+        end
+    end
+    return best
+end
+
+local function grant(state, context, deps, intent, level, reason, exclusive, force, now)
+    now = now or intent.created_at or 0
+    local ttl = intent.ttl_ms or DEFAULT_INTENT_TTL_MS
+    local expires = now + ttl / 1000
+    if exclusive or intent.exclusive then
+        expires = now + math.min(ttl, EXCLUSIVE_TTL_MS) / 1000
+    end
+    state.holder = {
+        plugin = intent.plugin,
+        request_id = intent.request_id,
+        level = level or intent.level,
+        intent = intent.intent,
+        score = intent.score,
+        exclusive = exclusive == true or intent.exclusive == true,
+        preemptible = intent.preemptible,
+        slots = intent.slots,
+        granted_at = now,
+        expires_at = expires,
+    }
+    publish(context, deps, state, "grant", {
+        plugin = intent.plugin,
+        request_id = intent.request_id,
+        intent = intent.intent,
+        level = level or intent.level,
+        reason = reason,
+        score = intent.score,
+    }, (level == "urgent" or level == "external") and "urgent" or "normal", force)
+end
+
+local function release_holder(state, context, deps, reason, force)
+    local holder = state.holder
+    if not holder then return false end
+    state.holder = nil
+    publish(context, deps, state, "release", {
+        plugin = holder.plugin,
+        request_id = holder.request_id,
+        intent = holder.intent,
+        level = holder.level,
+        reason = reason,
+    }, holder.level == "urgent" and "urgent" or "normal", force)
+    return true
+end
+
+local function expire_pending(state, now)
+    local removed = false
+    for request_id, intent in pairs(state.intents) do
+        if now >= expires_at(intent, intent.created_at or 0) then
+            state.intents[request_id] = nil
+            removed = true
+            state.stats.ignored = state.stats.ignored + 1
+        end
+    end
+    return removed
+end
+
+local function handle_release(state, request_id, now)
+    if type(request_id) ~= "string" or request_id == "" then return false end
+    local released = false
+    if state.intents[request_id] then
+        state.intents[request_id] = nil
+        released = true
+    end
+    if state.holder and state.holder.request_id == request_id then
+        state.release_requested = true
+        released = true
+    end
+    if state.urgent and state.urgent.request_id == request_id then
+        state.urgent_release = true
+        released = true
+    end
+    if state.external_pending and state.external_pending.request_id == request_id then
+        state.external_pending = nil
+        released = true
+    end
+    return released
+end
+
+local function execute_external(state, context, deps, now)
+    local request = state.external_pending
+    if not request then return false end
+    state.external_pending = nil
+    if state.holder then
+        publish(context, deps, state, "preempt", {
+            plugin = state.holder.plugin,
+            request_id = state.holder.request_id,
+            intent = state.holder.intent,
+            level = state.holder.level,
+            reason = "external",
+        }, "urgent", true)
+        state.holder = nil
+    end
+    local intent = {
+        plugin = request.plugin or "external",
+        request_id = request.request_id,
+        level = "external",
+        intent = request.intent,
+        score = request.score or 0,
+        exclusive = true,
+        preemptible = false,
+        slots = request.slots or {},
+        ttl_ms = request.ttl_ms or EXTERNAL_TTL_MS,
+        created_at = now,
+        created_tick = tick_of(context),
+        create_now = now,
+    }
+    grant(state, context, deps, intent, "external", "external", true, true, now)
+    return true
+end
+
+local function collect_intent(state, intent, now, tick)
+    if state.intents[intent.request_id] or (state.holder and state.holder.request_id == intent.request_id)
+        or (state.urgent and state.urgent.request_id == intent.request_id) then
+        state.stats.duplicates = state.stats.duplicates + 1
+        return false
+    end
+    intent.created_at = now
+    intent.created_tick = tick
+    intent.create_now = now
+    state.intents[intent.request_id] = intent
+    return true
+end
+
+local function arbitrate(state, context, deps, now, tick)
+    -- 1) 清理过期意图。
+    expire_pending(state, now)
+    -- 2) 释放请求与持有者 TTL。
+    if state.holder and state.holder.expires_at and now >= state.holder.expires_at then
+        release_holder(state, context, deps, "ttl", true)
+    end
+    if state.urgent and state.urgent.expires_at and now >= state.urgent.expires_at then
+        local urgent = state.urgent
+        state.urgent = nil
+        publish(context, deps, state, "release", {
+            plugin = urgent.plugin,
+            request_id = urgent.request_id,
+            intent = urgent.intent,
+            level = "urgent",
+            reason = "ttl",
+        }, "urgent", true)
+    end
+    -- 3) 收尾显式 release 请求。
+    if state.urgent_release then
+        state.urgent_release = nil
+        local urgent = state.urgent
+        state.urgent = nil
+        if urgent then
+            publish(context, deps, state, "release", {
+                plugin = urgent.plugin,
+                request_id = urgent.request_id,
+                intent = urgent.intent,
+                level = "urgent",
+                reason = "released",
+            }, "urgent", true)
+        end
+    end
+    if state.release_requested then
+        state.release_requested = nil
+        release_holder(state, context, deps, "released", true)
+    end
+    -- 4) 紧急授予：到达即抢占；已有 urgent 时忽略后续 urgent。
+    if state.pending_urgent then
+        local urgent = state.pending_urgent
+        state.pending_urgent = nil
+        if not state.urgent then
+            if state.holder then
+                publish(context, deps, state, "preempt", {
+                    plugin = state.holder.plugin,
+                    request_id = state.holder.request_id,
+                    intent = state.holder.intent,
+                    level = state.holder.level,
+                    reason = "urgent",
+                }, "urgent", true)
+                state.holder = nil
+            end
+            urgent.granted_at = now
+            urgent.expires_at = expires_at(urgent, now)
+            state.urgent = urgent
+            publish(context, deps, state, "grant", {
+                plugin = urgent.plugin,
+                request_id = urgent.request_id,
+                intent = urgent.intent,
+                level = "urgent",
+                reason = "urgent",
+                score = urgent.score,
+            }, "urgent", true)
+        else
+            state.stats.ignored = state.stats.ignored + 1
+        end
+    end
+    -- 5) 紧急持有期间冻结一般仲裁与外部切换（外部请求只保留最新一条）。
+    if state.urgent then return end
+    -- 6) 外部 latest-only 请求优先。
+    if state.external_pending then
+        execute_external(state, context, deps, now)
+        return
+    end
+    -- 7) 一般仲裁。
+    if state.holder then
+        if state.holder.level == "external" then return end
+        if state.holder.exclusive then return end
+        local best = choose_best(state, tick)
+        if not best then return end
+        if not state.holder.preemptible then return end
+        if effective_score(best, tick) <= state.holder.score + PREEMPT_MARGIN then return end
+        if state.decisions + 2 > MAX_DECISIONS then
+            state.over_budget = state.over_budget + 1
+            state.stats.over_budget = state.over_budget
+            return
+        end
+        local previous = state.holder
+        publish(context, deps, state, "yield", {
+            plugin = previous.plugin,
+            request_id = previous.request_id,
+            intent = previous.intent,
+            level = previous.level,
+            reason = "preempt",
+            score = previous.score,
+        }, previous.level == "urgent" and "urgent" or "normal", true)
+        state.intents[best.request_id] = nil
+        grant(state, context, deps, best, best.level, "preempt", false, true, now)
+        return
+    end
+    local best = choose_best(state, tick)
+    if not best then return end
+    if state.decisions + 1 > MAX_DECISIONS then
+        state.over_budget = state.over_budget + 1
+        state.stats.over_budget = state.over_budget
+        return
+    end
+    state.intents[best.request_id] = nil
+    grant(state, context, deps, best, best.level, "grant", false, false, now)
+end
+
+local function step_impl(context, deps)
+    local state = ensure_state(context)
+    if not state then return false, "state_unavailable" end
+    local now = now_of(context, deps)
+    local tick = tick_of(context)
+    if state.tick ~= tick then
+        state.tick = tick
+        state.decisions = 0
+    end
+    state.stats.pending = 0
+    local api = context.events
+    local poll_error
+    if type(api) == "table" and type(api.poll) == "function" then
+        local received = {}
+        local batch, reason = events.drain(context, nil, function(event)
+            received[#received + 1] = event
+            return true
+        end)
+        if type(batch) ~= "table" then
+            poll_error = reason or "poll_failed"
+        end
+        for _, event in ipairs(received) do
+            local topic = event.topic
+            if topic == "intent.normal" or topic == "intent.urgent" then
+                local expected = topic == "intent.normal" and "normal" or "urgent"
+                local intent, error_reason = validate_intent(event.value, expected)
+                if intent then
+                    if expected == "urgent" then
+                        if state.urgent or state.pending_urgent then
+                            state.stats.ignored = state.stats.ignored + 1
+                        else
+                            state.pending_urgent = intent
+                        end
+                    else
+                        collect_intent(state, intent, now, tick)
+                    end
+                else
+                    state.stats.ignored = state.stats.ignored + 1
+                    audit(state, {kind = "ignored_intent", reason = error_reason, topic = topic})
+                end
+            elseif topic == "intent.release" then
+                local value = event.value
+                local request_id = type(value) == "table" and value.request_id or nil
+                if type(request_id) == "string" and request_id ~= "" then
+                    if state.urgent and state.urgent.request_id == request_id then
+                        state.urgent_release = true
+                    else
+                        handle_release(state, request_id, now)
+                    end
+                end
+            else
+                local consumer = state.consumer
+                if type(consumer) == "function" then
+                    pcall(consumer, context, event)
+                elseif deps and type(deps.on_event) == "function" then
+                    pcall(deps.on_event, context, event)
+                end
+                audit(state, {kind = "event", topic = topic, source = event.source})
+            end
+        end
+    end
+    arbitrate(state, context, deps, now, tick)
+    local pending = 0
+    for _ in pairs(state.intents) do pending = pending + 1 end
+    state.stats.pending = pending
+    if poll_error then return false, poll_error end
+    return true, nil
+end
+
+function M.step(context, deps)
+    local ok, result, reason = pcall(step_impl, context, deps)
+    if not ok then return false, tostring(result) end
+    return result, reason
+end
+
+function M.submit_external(context, request, deps)
+    local ok, result, reason = pcall(function()
+        local state = ensure_state(context)
+        if not state then return false, "state_unavailable" end
+        if type(request) ~= "table" then return false, "invalid_request" end
+        if not valid_id(request.intent) then return false, "invalid_intent" end
+        if request.request_id ~= nil and not valid_id(request.request_id) then
+            return false, "invalid_request_id"
+        end
+        if request.ttl_ms ~= nil then
+            if type(request.ttl_ms) ~= "number" or request.ttl_ms % 1 ~= 0
+                or request.ttl_ms < 100 or request.ttl_ms > 60000 then
+                return false, "invalid_ttl"
+            end
+        end
+        local now = now_of(context, deps)
+        state.seq = state.seq + 1
+        local intent = {
+            plugin = request.plugin or "external",
+            request_id = request.request_id or "external:" .. state.seq,
+            intent = request.intent,
+            score = request.score or 0,
+            ttl_ms = request.ttl_ms or EXTERNAL_TTL_MS,
+            slots = {},
+        }
+        if state.urgent then
+            state.external_pending = intent
+            return true, "queued_urgent"
+        end
+        state.external_pending = intent
+        if state.holder then
+            publish(context, deps, state, "preempt", {
+                plugin = state.holder.plugin,
+                request_id = state.holder.request_id,
+                intent = state.holder.intent,
+                level = state.holder.level,
+                reason = "external",
+            }, "urgent", true)
+            state.holder = nil
+        end
+        execute_external(state, context, deps, now)
+        return true, nil
+    end)
+    if not ok then return false, tostring(result) end
+    return result, reason
+end
+
+function M.set_consumer(context, consumer)
+    local state = ensure_state(context)
+    if not state then return false end
+    if consumer ~= nil and type(consumer) ~= "function" then return false end
+    state.consumer = consumer
+    return true
+end
+
+function M.stats(context)
+    local state = context and context.state and context.state.arbiter
+    if not state then return nil end
+    return state.stats
+end
+
+return M
