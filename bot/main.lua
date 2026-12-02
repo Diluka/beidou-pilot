@@ -67,7 +67,6 @@ local function main(context)
     local bot = memory.bot
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
-    local field_authorized
     local binding_authorized = false
     local resident_config = bot.config or defaults
     local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
@@ -192,12 +191,10 @@ local function main(context)
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
             local growth = memory.growth_lane and memory.growth_lane.claim
             local nav_delegate = kind == "navigate" and trip and not trip.delegate_revoked and trip.delegate_session_id or nil
-            local field_delegate = field_authorized == kind and behavior_sessions[kind] or nil
-            if field_delegate then memory.field_delegate = {kind = kind, id = field_delegate, target = bot.target} end
             if nav_delegate and quick then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
-                delegate_session_id = nav_delegate or field_delegate,
+                delegate_session_id = nav_delegate,
                 target = not workflow_hold and (trip and trip.target or bot.target) or nil,
                 request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
                     or kind == "follow" and memory.follow_request_id or nil,
@@ -216,12 +213,14 @@ local function main(context)
                 current_world and current_world.scene_generation)
             context.shared.publish("bot.controller_state", snapshot, CONTROLLER_STATE_TTL_MS, "role")
             local signature = (snapshot.busy and snapshot.kind or "idle") .. "|" .. tostring(snapshot.mode)
+                .. "|" .. tostring(snapshot.target)
             if memory.controller_signature ~= signature then
                 memory.controller_signature = signature
                 io_module.event(context, "controller/state", {
                     busy = snapshot.busy,
                     kind = snapshot.kind,
                     mode = snapshot.mode,
+                    target = snapshot.target,
                     scene_generation = snapshot.scene_generation,
                 })
             end
@@ -872,27 +871,7 @@ local function main(context)
         memory.force_publish = true
     end
 
-    local function field_released()
-        local previous = memory.field_delegate
-        if not previous then return true end
-        if not delegate_released(previous.id) then return false end
-        memory.field_delegate = nil
-        return true
-    end
-    local previous_field = memory.field_delegate
-    if previous_field then
-        local worker = context.tick.session_status(previous_field.id)
-        local field_operational = can_delegate and worker and worker.status == "running" and not worker.error
-            and previous_field.kind == bot.mode and previous_field.target == bot.target and not memory.supply_retreat
-        if not field_operational and not field_released() then return publish(world) end
-        if worker and worker.status ~= "running" and previous_field.kind == bot.mode and previous_field.target == bot.target then
-            state_module.transition(bot, "idle", "behavior_session_ended")
-            bot.target, memory.travel_suspended = nil, true
-            return publish(world)
-        end
-    end
-
-    -- R1c/R1d：自主行为会话收到 controller_state busy 后自行交回租约并放键；
+    -- R1c/R1d/R1e：自主行为会话收到 controller_state busy 后自行交回租约并放键；
     -- 主控直接动作前确认它已不是 normal 租约持有者。
     local function behavior_quiesced(kind, session_id)
         if not session_id then return true end
@@ -909,6 +888,10 @@ local function main(context)
     local function hunt_quiesced()
         if not can_delegate then return true end
         return behavior_quiesced("hunt", behavior_sessions.hunt)
+    end
+    local function follow_quiesced()
+        if not can_delegate then return true end
+        return behavior_quiesced("follow", behavior_sessions.follow)
     end
     if (bot.mode ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_quiesced() then
         return publish(world)
@@ -1069,19 +1052,19 @@ local function main(context)
     end
 
     local follow_worker = can_delegate and behavior_sessions.follow and context.tick.session_status(behavior_sessions.follow)
-    local delegate_follow = bot.mode == "follow" and navigate.selector(bot.target) == nil
+    local follow_autonomous = bot.mode == "follow" and navigate.selector(bot.target) == nil
         and follow_worker and follow_worker.status == "running" and not follow_worker.error
     if bot.mode == "follow" then mark("follow") end
-    if not delegate_follow and follow_crossmap.step(context, world) then
+    if not follow_autonomous and follow_crossmap.step(context, world) then
         publish(world)
         return
     end
 
     if bot.mode == "travel" then
         mark("travel")
-        -- 命令触发的召唤/跨图旅行会立刻由主控直接提交移动；自主 hunt 会话需要先
-        -- 收到 mode/field 事实让出仲裁。
-        if not hunt_quiesced() then
+        -- 命令触发的召唤/跨图旅行会立刻由主控直接提交移动；自主 hunt/follow 会话
+        -- 需要先收到 mode/busy 事实让出仲裁。
+        if not hunt_quiesced() or not follow_quiesced() then
             publish(world)
             return
         end
@@ -1334,7 +1317,7 @@ local function main(context)
     end
 
     if memory.supply_retreat then
-        if not idle_quiesced() or not hunt_quiesced() or not field_released() or not release_binding() then
+        if not idle_quiesced() or not hunt_quiesced() or not follow_quiesced() or not release_binding() then
             return publish(world)
         end
         mark("travel")
@@ -1597,7 +1580,7 @@ local function main(context)
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel or memory.binding_nav) then
         -- 回图/避险接管由主控直接执行：先投影 field 窗口，让自主行为插件让出仲裁。
         memory.controller_field = true
-        if not idle_quiesced() or not hunt_quiesced() or not field_released() then return publish(world) end
+        if not idle_quiesced() or not hunt_quiesced() or not follow_quiesced() then return publish(world) end
         local refuge = memory.idle_guard and memory.idle_guard.refuge
         if bot.mode == "idle" and world.map_id ~= hunt_map and not memory.travel
             and refuge and refuge.kind == "rope" and memory.mover and memory.mover.on_rope == true then
@@ -1711,18 +1694,12 @@ local function main(context)
         return publish(world)
     end
 
-    if delegate_follow and world.ready then
-        if not memory.field_delegate then context.game.player.stop("owned") end
-        field_authorized = "follow"
-        local goal = current_primary()
+    if follow_autonomous and world.ready then
+        -- R1e：follow 会话按 controller_state 自主激活并自行提交动作；主控只读取
+        -- 会话投影维护错误状态，不再委派 goal 或直接执行玩家跟随。
         local fact = context.shared.read("bot.field.follow")
-        local report = fact and fact.session_id == field_worker_id and fact.value
-        if goal and goal.status == "ready" and goal.executor_session_id == field_worker_id
-            and report and report.generation == goal.generation then
-            if report.error or bot.last_error and bot.last_error:match("^follow_find_") then
-                bot.last_error = report.error
-            end
-        end
+        local report = fact and fact.session_id == behavior_sessions.follow and fact.value
+        if report and report.error then bot.last_error = report.error end
         return publish(world)
     end
 

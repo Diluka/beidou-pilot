@@ -8,6 +8,9 @@
 -- kind 优先级从高到低：主控停手/恢复类窗口先于普通动态动作；同一 tick 只投影
 -- 一个 kind。未命中任何窗口时 busy=false，不写 kind。field 表示主控即将在
 -- idle/hunt/follow 模式直接执行行为，供自主行为插件接管前让出仲裁。
+--
+-- R1e：投影追加主控当前 mode 的目标（`target`），作为派生 mode 的目标事实；
+-- 自主 follow 会话据此确认跟随对象，目标切换由插件侧撤销并重新激活。
 local M = {}
 
 local function busy(kind, state, mode, scene_generation)
@@ -26,8 +29,7 @@ end
 
 -- state 是主控 memory；mode 是主控模式；scene_generation 可省略。
 -- 返回只含布尔/有限数字/字符串的浅层表，可直接作为共享事实值。
-function M.snapshot(state, mode, scene_generation)
-    if type(state) ~= "table" then state = {} end
+local function project(state, mode, scene_generation)
     if mode == "dead" then return busy("dead", state, mode, scene_generation) end
     if state.revive_pending ~= nil then return busy("revive", state, mode, scene_generation) end
     if state.supply_retreat ~= nil or mode == "retreat" or mode == "supply_hold" then
@@ -46,6 +48,15 @@ function M.snapshot(state, mode, scene_generation)
     if growth_claim(state) then return busy("growth", state, mode, scene_generation) end
     if mode == "recover" then return busy("recover", state, mode, scene_generation) end
     return {busy = false, mode = mode, scene_generation = scene_generation}
+end
+
+function M.snapshot(state, mode, scene_generation)
+    if type(state) ~= "table" then state = {} end
+    local snapshot = project(state, mode, scene_generation)
+    local bot = state.bot
+    local target = type(bot) == "table" and bot.target
+    if type(target) == "string" and target ~= "" then snapshot.target = target end
+    return snapshot
 end
 
 return M

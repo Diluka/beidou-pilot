@@ -15,9 +15,10 @@ local function leave(context, memory, hooks)
     memory.field_phase = nil
 end
 
--- 委派与自主激活共用的执行体：goal 为 nil 时按自主激活运行，目标与 request_id
--- 由插件自己维护；report 只在委派路径带 generation 供主控核对。
-local function run_tick(context, kind, step, hooks, goal, generation)
+-- 委派与自主激活共用的执行体：goal 为 nil 时按自主激活运行；request 是插件
+-- 自己维护的自主目标（R1e follow 用 target 标识跟随对象），report 只在委派
+-- 路径带 generation 供主控核对。
+local function run_tick(context, kind, step, hooks, goal, generation, request)
     local memory = context.state
     local phase = memory.field_phase
     if not phase then
@@ -28,6 +29,8 @@ local function run_tick(context, kind, step, hooks, goal, generation)
     end
     if goal then
         phase.bot.target, phase.controller, phase.request_id = goal.target, goal.controller_session_id, goal.request_id
+    elseif request then
+        phase.bot.target, phase.controller, phase.request_id = request.target, request.controller, request.request_id
     else
         phase.bot.target, phase.controller, phase.request_id = nil, nil, nil
     end
@@ -95,12 +98,12 @@ end
 
 -- 自主激活：是否运行由 lib.behavior_session.autonomous_enabled 读取
 -- bot.controller_state / bot.behavior_retire 决定，不再等待主控 goal 委派。
-function M.autonomous_main(context, kind, step, hooks, enabled)
+function M.autonomous_main(context, kind, step, hooks, enabled, request)
     local memory = context.state
     memory.field_gate = memory.field_gate or {}
     local generation = generation_of(context)
     return gate.autonomous(context, memory.field_gate, kind, generation, enabled, function()
-        return run_tick(context, kind, step, hooks, nil, generation)
+        return run_tick(context, kind, step, hooks, nil, generation, request)
     end, function() leave(context, memory, hooks) end)
 end
 
