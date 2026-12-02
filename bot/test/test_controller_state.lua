@@ -48,14 +48,22 @@ assert(is_busy(controller.snapshot({growth_lane = {claim = {window = 1}}}, "idle
 assert(controller.snapshot({growth_lane = {}}, "idle", 1).busy == false)
 assert(is_busy(controller.snapshot({}, "recover", 1), "recover"))
 
--- 9) 返回值是浅层标量，可直接发布为共享事实。
+-- 9) R1e：派生 mode 的目标投影（follow 插件据此确认跟随对象）。
+assert(controller.snapshot({bot = {target = "Alice"}}, "follow", 7).target == "Alice")
+assert(controller.snapshot({bot = {target = "npc:Bob"}}, "follow", 7).target == "npc:Bob")
+assert(controller.snapshot({bot = {target = "Alice"}, supply_retreat = {}}, "retreat", 7).target == "Alice",
+    "busy windows keep the mode target")
+assert(controller.snapshot({bot = {target = ""}}, "follow", 7).target == nil)
+assert(controller.snapshot({}, "idle", 7).target == nil)
+
+-- 10) 返回值是浅层标量，可直接发布为共享事实。
 local snapshot = controller.snapshot({supply_retreat = {}}, "retreat", 3)
 for key, value in pairs(snapshot) do
     assert(type(value) == "boolean" or type(value) == "number" or type(value) == "string",
         "controller state field must be scalar: " .. tostring(key))
 end
 
--- 10) main 接线：发布 bot.controller_state 事实并在变化时写 controller/state 审计。
+-- 11) main 接线：发布 bot.controller_state 事实并在变化时写 controller/state 审计。
 do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
