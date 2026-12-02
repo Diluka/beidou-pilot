@@ -12,7 +12,7 @@ local function fixture(previous)
         end},
         shared = {
             read = function(topic)
-                assert(topic == "bot.primary_executor")
+                assert(topic == "bot.controller_context")
                 return observed and {session_id = executor, value = observed}
             end,
             publish = function(topic, value, ttl, scope)
@@ -122,7 +122,7 @@ local function portal_case()
         tick = {time = 10, scene_generation = 4, session_status = function(id)
             return id == worker_id and worker or controller
         end}, shared = {read = function(topic)
-            if topic == "bot.primary_executor" then return {session_id = executor, value = intent} end
+            if topic == "bot.controller_context" then return {session_id = executor, value = intent} end
         end, publish = function(_, value)
             for _, scalar in pairs(value) do assert(type(scalar) ~= "table", "shared facts are flat") end
             return true
@@ -236,4 +236,21 @@ assert(coordinator(growing).status == "waiting_release")
 local restored = coordinator(growing)
 assert(restored.status == "ready" and restored.executor_session_id == worker_id and not restored.growth_window
     and restored.generation > allowed.generation)
+-- R1f-2b-2：主控不再发布 bot.primary_executor 委派 fact，协调者直接观察
+-- controller_context。
+do
+    local main_file = assert(io.open("bot/main.lua", "r"))
+    local main_source = main_file:read("*a")
+    main_file:close()
+    assert(main_source:find('"bot.primary_executor"', 1, true) == nil,
+        "main must not publish the legacy executor delegation fact")
+    assert(main_source:find('"bot.controller_context"', 1, true) ~= nil,
+        "main must publish the controller context fact")
+    local coordinator_file = assert(io.open("bot/primary_coordinator.lua", "r"))
+    local coordinator_source = coordinator_file:read("*a")
+    coordinator_file:close()
+    assert(coordinator_source:find('"bot.controller_context"', 1, true) ~= nil,
+        "the coordinator must observe the controller context fact")
+end
+
 print("primary coordinator release, growth and workflow gates: ok")

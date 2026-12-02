@@ -2917,7 +2917,7 @@ void PrimaryCoordinatorEntry(const std::string& packageRoot) {
     Check(Field(goal(), "kind").Text() == "idle" && Field(goal(), "status").Text() == "ready",
           "genuine coordinator starts in non-empty idle");
     Start(runtime, actor, Source(R"lua(function main(c)
-        assert(c.shared.publish('bot.primary_executor', {kind='navigate', target='point'}, 3000, 'role'))
+        assert(c.shared.publish('bot.controller_context', {kind='navigate', target='point'}, 3000, 'role'))
         assert(c.game.player.move('right'))
     end)lua"));
     now += std::chrono::milliseconds(110);

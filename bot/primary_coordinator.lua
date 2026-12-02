@@ -25,7 +25,10 @@ local function main(context)
         end
     end
     local primary = memory.primary
-    local fact = context.shared.read("bot.primary_executor")
+    -- R1f-2b-2：协调者直接观察主控的 controller_context 事实，不再消费
+    -- bot.primary_executor 委派 fact；世界未就绪（无 kind）时视为暂无执行者输入。
+    local fact = context.shared.read("bot.controller_context")
+    if fact and (type(fact.value) ~= "table" or type(fact.value.kind) ~= "string") then fact = nil end
     if not memory.executor and fact then memory.executor = fact.session_id end
     local executor = memory.executor
     local scene_generation = context.tick.scene_generation

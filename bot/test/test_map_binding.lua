@@ -67,7 +67,7 @@ ctx.shared = {read = function(topic)
         map_id = ctx.game.world.map_id, scene_generation = ctx.game.world.scene_generation}} end
 end, publish = function(topic, value)
     if topic == "bot.navigate_request" then nav_request = value end
-    if topic == "bot.primary_executor" then published = value end
+    if topic == "bot.controller_context" then published = value end
     return true
 end}
 ctx.state.bot.config = {resident_equipment_enabled = 0, resident_ap_enabled = 0, resident_sp_enabled = 0}

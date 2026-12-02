@@ -547,7 +547,7 @@ ctx.shared = {
         if topic == "bot.navigate_result" then return navigation_fact end
     end,
     publish = function(topic, value)
-        if topic == "bot.primary_executor" then report = value end
+        if topic == "bot.controller_context" then report = value end
         return true
     end,
 }
@@ -596,3 +596,17 @@ assert(receipt(unknown.id)._reason == "transaction_unknown", "late success canno
 io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game
+
+-- R1f-2b-2：插件主机托管运行时不再由主控直接接替 idle/hunt/follow；显式单会话
+-- 自部署仍保留原回退路径。
+do
+    local main_file = assert(io.open("bot/main.lua", "r"))
+    local source = main_file:read("*a")
+    main_file:close()
+    assert(source:find("local hosted_runtime = context.plugin_root ~= nil", 1, true) ~= nil,
+        "main must detect the hosted runtime")
+    assert(source:find("idle_absent and not hosted_runtime", 1, true) ~= nil,
+        "hosted idle must not fall back to direct execution")
+    assert(source:find("if hosted_runtime then", 1, true) ~= nil,
+        "hosted hunt must not fall back to direct execution")
+end
