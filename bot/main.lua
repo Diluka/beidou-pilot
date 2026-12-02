@@ -6,7 +6,6 @@
 local io_module = require("lib.io")
 local plugin_host = require("lib.plugin_host")
 local arbiter = require("lib.arbiter")
-local shadow = require("lib.shadow_arbiter")
 local action_executor = require("lib.action_executor")
 local intake = require("lib.intake")
 local state_module = require("lib.state")
@@ -37,11 +36,9 @@ local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
 
--- 主控事件消费者链：仲裁器是唯一 poll 入口，未由影子 consumer 处理的
--- action.request 交给动作代理执行器（T4.2c 事务槽单一写者），最后交给
--- 外部意图入口消费 external 裁决（T7）。
+-- 主控事件消费者链：仲裁器是唯一 poll 入口，action.request 交给动作代理执行器
+-- （T4.2c 事务槽单一写者），其他事件交给外部意图入口消费 external 裁决（T7）。
 local function dispatch_consumer(context, event)
-    if shadow.consumer(context, event) then return true end
     if action_executor.consumer(context, event) then return true end
     return intake.consumer(context, event)
 end
@@ -147,20 +144,6 @@ local function main(context)
         local flush_ok, flush_reason = pcall(action_executor.flush, context)
         if not flush_ok then
             io_module.event(context, "action_executor/error", {reason = tostring(flush_reason)})
-        end
-        -- T4.2a 影子意图：旁路记录实际状态与仲裁对照，不参与生产调度、不动作。
-        local shadow_ok, shadow_reason = pcall(shadow.step, context, {
-            mode = bot.mode,
-            target = bot.target,
-            hp = current_world and current_world.character and current_world.character.hp,
-            max_hp = current_world and current_world.character and current_world.character.max_hp,
-            low_supply = memory.supply_retreat ~= nil or bot.supply_requested ~= nil,
-            retreating = bot.mode == "retreat",
-            growth_takeover = memory.growth_lane ~= nil and memory.growth_lane.claim ~= nil,
-            dead = bot.mode == "dead",
-        })
-        if not shadow_ok then
-            io_module.event(context, "shadow/error", {reason = tostring(shadow_reason)})
         end
         local retreat = memory.supply_retreat
         if retreat and retreat.failed then bot.last_error = "supply_retreat_" .. retreat.failed end

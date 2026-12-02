@@ -364,33 +364,4 @@ do
         and release.reason == "ttl" and release.slots == "item",
         "urgent is released with slots after the renewed lease expires")
 end
-
--- 7) 影子通道复用同一裁决逻辑且保持隔离：影子侧的续期不影响生产持有者。
-do
-    local ctx = new_context()
-    advance(ctx)
-    inject(ctx, "intent.normal", intent("hunt", "p1", 1))
-    step(ctx)
-    assert(ctx.state.arbiter.holder.request_id == "p1")
-    local production_grants = count_decision(ctx, "decision.grant", "p1")
-
-    advance(ctx)
-    local shadow_intent = intent("shadow:idle", "shadow:r1", 1, { ttl_ms = 2000 })
-    inject(ctx, "intent.shadow", shadow_intent)
-    step(ctx)
-    assert(ctx.state.arbiter.shadow.holder.request_id == "shadow:r1",
-        "shadow channel grants its own holder")
-
-    advance(ctx)
-    inject(ctx, "intent.shadow", intent("shadow:idle", "shadow:r1", 1, { ttl_ms = 2000 }))
-    step(ctx)
-    assert(count_decision(ctx, "decision.shadow.grant", "shadow:r1") == 1,
-        "shadow renewal must not republish a grant")
-    assert(ctx.state.arbiter.shadow.stats.renewed == 1)
-    assert(ctx.state.arbiter.stats.renewed == 0, "shadow renewal must not touch production stats")
-    assert(ctx.state.arbiter.holder.request_id == "p1"
-        and count_decision(ctx, "decision.grant", "p1") == production_grants,
-        "shadow renewal must not touch the production holder")
-end
-
 print("arbiter slot lease tests passed")
