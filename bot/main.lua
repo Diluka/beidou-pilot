@@ -1216,11 +1216,6 @@ local function main(context)
     local kind, name
     if bot.mode == "follow" and not memory.supply_retreat then kind, name = navigate.selector(bot.target) end
 
-    if supply_blocked then
-        publish(world)
-        return
-    end
-
     mark("terrain")
     local terrain_ready = world.ready and terrain_scene and terrain_scene.status == "available"
         and memory.graph and memory.graph_generation == generation
@@ -1491,6 +1486,10 @@ local function main(context)
         memory.travel, memory.travel_failed, memory.travel_plan = nil, nil, plan_text
     end
     if (bot.mode ~= "hunt" and bot.mode ~= "idle") or not hunt_map or memory.travel_suspended then
+        if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
+        memory.travel_failed = nil
+    elseif supply_blocked then
+        -- 补给计划不可用时不自动回狩猎图；继续执行 idle 自保。
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         memory.travel_failed = nil
     elseif world.ready and world.map_id and (world.map_id ~= hunt_map or memory.travel or memory.binding_nav) then
