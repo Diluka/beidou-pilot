@@ -151,18 +151,15 @@ class LuaStrategyContract(unittest.TestCase):
                 self.subTest(arguments=arguments),
                 patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
                 patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+                patch(
+                    "beidou_pilot.cli._await_hosted_sessions",
+                    return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}},
+                ),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
                 patch.object(
                     BridgeClient,
                     "run_script",
-                    side_effect=[
-                        {"status": "running", "script_id": session}
-                        for session in (
-                            ("protection", "idle", "navigate", "follow", "hunt", "equipment", "ap", "sp", "dynamic")
-                            if bot == image_bot
-                            else ("standalone",)
-                        )
-                    ],
+                    return_value={"status": "running", "script_id": "dynamic"},
                 ) as launch,
             ):
                 code, output = self.cli("script", "start", *arguments)
@@ -170,13 +167,12 @@ class LuaStrategyContract(unittest.TestCase):
                 report = json.loads(output)["data"]
                 self.assertEqual(str(bot / "main.lua"), report["script_file"])
                 if bot == image_bot:
-                    self.assertEqual("protection", report["survival_session_id"])
-                    self.assertIsNone(launch.call_args_list[0].kwargs["seconds"])
-                    self.assertEqual(9, launch.call_count)
-                    self.assertEqual(
-                        {name: name for name in ("idle", "navigate", "follow", "hunt")}, report["behavior_sessions"]
-                    )
-                    (Path(self.files.runtime["run_dir"]) / "bot-behavior-sessions.json").unlink()
+                    self.assertIsNone(report["survival_session_id"])
+                    launch.assert_called_once()
+                    self.assertEqual({}, report["behavior_sessions"])
+                    self.assertEqual({}, report["growth_sessions"])
+                    self.assertIn('"plugin_root"', launch.call_args.kwargs["code"])
+                    self.assertNotIn("survival_session_id", launch.call_args.kwargs["code"])
                 else:
                     self.assertNotIn("survival_session_id", report)
                     launch.assert_called_once()

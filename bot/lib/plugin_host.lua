@@ -1,9 +1,12 @@
 -- 公共插件主机：读取镜像公共清单 bot/plugins.conf，通过 Runtime 的
 -- context.plugins.start/stop 启动并监督独立插件会话。
 --
+-- T4.3 R3：清单 legacy 条目也由插件主机启动与监督（T4.1 时由 CLI 启动）。
+-- 启动 id 固定为 "plugin:<清单 id>:<序号>"，主控据此从 bot.sessions 事实发现会话；
+-- 正常交接结束（return_value=done 或 return_reason=supply_handoff）不重启。
 -- 兼容旧路径：没有注入 context.plugin_root 或 Runtime 未提供 context.plugins
--- 时整个主机 no-op，不改变旧主控行为。插件故障只发布事件并按退避重启，
--- 超过上限后禁用；任何内部异常都不向主控抛出。
+-- 时整个主机 no-op。插件故障只发布事件并按退避重启，超过上限后禁用；
+-- 任何内部异常都不向主控抛出。
 local M = {}
 
 local MAX_RESTARTS = 3
@@ -58,7 +61,7 @@ local function valid_entry(value)
 end
 
 -- 行式清单：plugin.<id>.enabled/legacy/role/kind/entry/order/interval_ms。
--- legacy 条目登记由 CLI 启动的现有会话，主控插件主机跳过；非 legacy 条目
+-- legacy 条目（survival/behavior/growth）与非 legacy 插件都由插件主机启动监督；
 -- 保持 T2 语义（入口 plugins/<id>/main.lua，主控启动）。
 local function parse_manifest(text)
     local entries, order = {}, {}
@@ -125,7 +128,13 @@ local function parse_manifest(text)
             return nil, "unexpected_legacy_field:" .. id
         end
     end
-    table.sort(order)
+    -- 启动顺序：显式 order 优先（legacy 条目必填），其余按 id 稳定排序。
+    table.sort(order, function(left, right)
+        local left_order = entries[left].order or math.huge
+        local right_order = entries[right].order or math.huge
+        if left_order ~= right_order then return left_order < right_order end
+        return left < right
+    end)
     return {entries = entries, order = order}
 end
 
@@ -223,13 +232,26 @@ local function check_plugin(context, deps, entry, now)
     if status.status == "running" and status.error == nil then return end
     -- 会话已结束但输入释放还在收尾时先等待，只有确认 control_released 才计故障。
     if status.status ~= "running" and status.control_released ~= true then return end
+    -- 正常交接结束（handoff done）是预期退出：不重启、不计故障。
+    if status.return_value == "done" or status.return_reason == "supply_handoff" then
+        local previous = entry.session_id
+        entry.session_id, entry.finished = nil, true
+        emit(context, "plugin.done", {
+            plugin = entry.id,
+            id = entry.id,
+            session_id = previous,
+            reason = status.return_reason or "done",
+        })
+        return
+    end
     record_failure(context, entry, now, "plugin.fault",
         status.error or status.reason or status.status or "session_ended", status)
 end
 
 local function start_plugin(context, host, root, entry, now)
-    if entry.disabled or entry.session_id or now < entry.next_at then return end
-    local source, reason = read_plugin_text(context, "/plugins/" .. entry.id .. "/main.lua")
+    if entry.disabled or entry.finished or entry.session_id or now < entry.next_at then return end
+    local relative = entry.legacy and ("/" .. entry.entry) or ("/plugins/" .. entry.id .. "/main.lua")
+    local source, reason = read_plugin_text(context, relative)
     if not source then
         record_failure(context, entry, now, "plugin.invalid", reason or "source_unavailable")
         return
@@ -262,8 +284,7 @@ local function step_impl(context, deps)
     if not manifest then return false, nil end
     for _, id in ipairs(manifest.order) do
         local spec = manifest.entries[id]
-        -- legacy 条目由 CLI 负责启动与监督，主控插件主机不重复启动、不监控。
-        if spec.enabled and not spec.legacy then
+        if spec.enabled then
             local entry = host.plugins[id]
             if not entry then
                 entry = {
@@ -275,6 +296,10 @@ local function step_impl(context, deps)
                     started_at = 0,
                     verify_at = 0,
                     interval_ms = spec.interval_ms,
+                    legacy = spec.legacy,
+                    role = spec.role,
+                    kind = spec.kind,
+                    entry = spec.entry,
                 }
                 host.plugins[id] = entry
             end
@@ -282,7 +307,33 @@ local function step_impl(context, deps)
             start_plugin(context, host, root, entry, now)
         end
     end
+    M.publish_sessions(context, host, manifest)
     return true
+end
+
+-- T4.3 R3：把插件主机启动/监督的会话身份发布为共享事实，主控与 CLI 从 Runtime
+-- 事实发现会话，不再依赖 extra_context 注入。host 条目含清单 role/kind，
+-- survival/behavior/growth 以角色键发布，其余以清单 id 发布。
+function M.publish_sessions(context, host, manifest)
+    local shared = context.shared
+    if type(shared) ~= "table" or type(shared.publish) ~= "function" then return false end
+    local sessions = {managed = "1"}
+    local any = false
+    for _, id in ipairs(manifest.order) do
+        local entry = host.plugins[id]
+        if entry and entry.session_id then
+            local key = entry.id
+            if entry.role == "survival" then key = "survival"
+            elseif entry.role == "behavior" or entry.role == "growth" then key = entry.kind end
+            if type(key) == "string" and key ~= "" then
+                sessions[key] = entry.session_id
+                any = true
+            end
+        end
+    end
+    if not any then return false end
+    local ok = pcall(shared.publish, "bot.sessions", sessions, 1000, "role")
+    return ok
 end
 
 -- 每 tick 调用一次；不阻塞、不抛出，内部错误转成 (false, reason) 由主控记录。
