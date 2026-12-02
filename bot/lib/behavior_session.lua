@@ -5,6 +5,10 @@
 -- step(context, state, kind, scene_generation, run, exit) invokes run(goal) only while
 -- authorized; exit() disposes the stage and must not send actions. A revoked
 -- generation cannot be resumed, including after a transient missing fact.
+-- T4.2b: after the shared-fact authorization, a session with lib.behavior_arbiter
+-- enabled must also hold the controller's normal lease (decision.grant) for its
+-- current request_id; until then it reports true, "waiting" and submits no actions.
+local behavior_arbiter = require("lib.behavior_arbiter")
 local M = {}
 local kinds = {hunt = true, follow = true, navigate = true, idle = true}
 
@@ -38,6 +42,19 @@ function M.step(context, state, kind, scene_generation, run, exit)
     end
     if not valid then return false, "unauthorized" end
     if state.retired and generation <= state.retired then return false, "retired" end
+    local arbiter = context.state and context.state.behavior_arbiter
+    if type(arbiter) == "table" and arbiter.enabled then
+        local request_id = behavior_arbiter.request_id(kind, generation, context.tick.script_id, arbiter.epoch or 0)
+        if arbiter.request_id ~= request_id then
+            arbiter.request_id = request_id
+            arbiter.granted = false
+        end
+        arbiter.want = true
+        arbiter.want_generation = generation
+        state.active = generation
+        if not arbiter.granted then return true, "waiting" end
+        return true, run(goal)
+    end
     state.active = generation
     return true, run(goal)
 end

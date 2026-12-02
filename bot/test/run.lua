@@ -48,6 +48,10 @@ local expected = {
         publish = 4,
         consume = 3,
     },
+    behavior_arbiter = {
+        spec = 4,
+        request_id = 4,
+    },
     scheduler = {
         new = 0,
         run = 6,
@@ -400,6 +404,7 @@ dofile("bot/test/test_safe_spot.lua")
 dofile("bot/test/test_primary_goal.lua")
 dofile("bot/test/test_primary_coordinator.lua")
 dofile("bot/test/test_behavior_session.lua")
+dofile("bot/test/test_behavior_arbiter.lua")
 dofile("bot/test/test_idle_resident.lua")
 dofile("bot/test/test_navigate_resident.lua")
 dofile("bot/test/test_field_resident.lua")
