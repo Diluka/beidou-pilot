@@ -925,7 +925,9 @@ run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
 run_root="$state/$run_id"
 container_root="/work/runtime/$instance/$run_id"
 mkdir -p "$run_root"
-install -m 600 "$account" "$run_root/account.json"
+jq -ce 'if type == "object" then .password //= "123456" else error("account.json must be an object") end' \
+    "$account" >"$run_root/account.json" ||
+    fail account_config_invalid 'account.json 必须是有效的 JSON 对象。'
 profile_args=()
 if [ "$command" = login ]; then profile_args=(--mode account); fi
 identity=$(docker run --rm --network none --user "$(id -u):$(id -g)" \

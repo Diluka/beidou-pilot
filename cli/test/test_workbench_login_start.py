@@ -148,6 +148,21 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         execution = next(c for c in state['calls'] if c[0] == 'exec')
         self.assertIn('open', execution)
 
+    def test_missing_password_uses_default_in_runtime_snapshot(self):
+        self.prepare()
+        account_path = self.workbench / 'account.json'
+        account = json.loads(account_path.read_text())
+        del account['password']
+        account_path.write_text(json.dumps(account))
+
+        result = self.invoke('login', '--accept-terms')
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        record = json.loads((self.workbench / 'runtime/default/host.json').read_text())
+        snapshot = self.workbench / 'runtime/default' / record['run_id'] / 'account.json'
+        self.assertEqual('123456', json.loads(snapshot.read_text())['password'])
+        self.assertEqual(0o600, snapshot.stat().st_mode & 0o777)
+        self.assertNotIn('password', json.loads(account_path.read_text()))
+
     def test_rebuild_keeps_running_instance_when_target_bridge_ci_fails(self):
         self.prepare(cid=True)
         opened = self.invoke('open')
