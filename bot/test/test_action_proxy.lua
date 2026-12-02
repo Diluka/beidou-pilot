@@ -6,7 +6,6 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 -- 租约失效、release 免租约、非法请求、回退开关、发布失败/主控缺席降级与结果审计。
 
 local arbiter = require("lib.arbiter")
-local shadow = require("lib.shadow_arbiter")
 local action_client = require("lib.action_client")
 local action_executor = require("lib.action_executor")
 local survival = require("lib.survival")
@@ -146,7 +145,6 @@ local function new_controller(bus, root)
         game = {player = player},
     }
     arbiter.set_consumer(context, function(ctx, event)
-        if shadow.consumer(ctx, event) then return true end
         return action_executor.consumer(ctx, event)
     end)
     return context, calls
@@ -471,15 +469,14 @@ do
         "rejected results must not change the degrade state machine")
 end
 
--- 10) 主控接线：main.lua 的 consumer 链先影子、后动作执行器，且注册 dispatch 闭包。
+-- 10) 主控接线：main.lua 的 consumer 链交给动作执行器；影子通道已随 T4.2a 退役。
 do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
     file:close()
-    local shadow_at = source:find("shadow.consumer(context, event)", 1, true)
     local executor_at = source:find("action_executor.consumer(context, event)", 1, true)
-    assert(shadow_at ~= nil and executor_at ~= nil and shadow_at < executor_at,
-        "main consumer chain must call shadow.consumer before action_executor.consumer")
+    assert(executor_at ~= nil, "main consumer chain must call action_executor.consumer")
+    assert(source:find("shadow", 1, true) == nil, "main must not reference the retired shadow channel")
     assert(source:find("arbiter.set_consumer, context, dispatch_consumer", 1, true) ~= nil,
         "main must register the dispatch consumer chain with the arbiter")
     assert(source:find("action_executor.flush, context", 1, true) ~= nil,
@@ -576,7 +573,6 @@ local function new_growth_controller(bus, root)
         game = {player = player},
     }
     arbiter.set_consumer(context, function(ctx, event)
-        if shadow.consumer(ctx, event) then return true end
         return action_executor.consumer(ctx, event)
     end)
     return context, calls

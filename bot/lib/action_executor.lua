@@ -2,8 +2,8 @@
 -- 租约后在自己的会话提交对应动作槽，实现动作槽单一写者。
 --
 -- 拓扑：主控每 tick 只有一个事件总线 poll 入口（lib.arbiter），主控在
--- arbiter.set_consumer 注册的 consumer 链里依次交给影子 consumer、动作执行器和
--- 外部意图入口。执行结果发布 `action.result` 供插件审计，并写 io 审计事件
+-- arbiter.set_consumer 注册的 consumer 链里先交给动作执行器，再交给外部意图入口。
+-- 执行结果发布 `action.result` 供插件审计，并写 io 审计事件
 -- `action/execute`；结果事件只是回执，不授予动作权限，真正的动作写者仍是主控。
 --
 -- 已代理：item（use_item/release_item，切片 1）、equip/auto_ap/skill_up（养成

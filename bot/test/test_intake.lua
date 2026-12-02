@@ -6,7 +6,6 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 -- 回退开关与 main 接线。
 
 local arbiter = require("lib.arbiter")
-local shadow = require("lib.shadow_arbiter")
 local action_executor = require("lib.action_executor")
 local io_module = require("lib.io")
 
@@ -100,7 +99,6 @@ local function new_context(name)
         events = new_bus(),
     }
     arbiter.set_consumer(context, function(ctx, event)
-        if shadow.consumer(ctx, event) then return true end
         if action_executor.consumer(ctx, event) then return true end
         return intake.consumer(ctx, event)
     end)
@@ -381,17 +379,16 @@ do
         "unknown source is still rejected by io")
 end
 
--- 11) main 接线：consumer 链顺序 shadow -> action_executor -> intake，submit/step/
---     complete 调用与回退分支、早退保护都存在。
+-- 11) main 接线：consumer 链顺序 action_executor -> intake（影子通道已退役），
+--     submit/step/complete 调用与回退分支、早退保护都存在。
 do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
     file:close()
-    local shadow_at = source:find("shadow.consumer(context, event)", 1, true)
     local executor_at = source:find("action_executor.consumer(context, event)", 1, true)
     local intake_at = source:find("return intake.consumer(context, event)", 1, true)
-    assert(shadow_at and executor_at and intake_at and shadow_at < executor_at and executor_at < intake_at,
-        "main consumer chain must be shadow -> action_executor -> intake")
+    assert(executor_at and intake_at and executor_at < intake_at,
+        "main consumer chain must be action_executor -> intake")
     assert(source:find("intake.submit(context, command)", 1, true) ~= nil, "main must submit eligible commands")
     assert(source:find("intake.step(context)", 1, true) ~= nil, "main must reinsert granted commands")
     assert(source:find("intake.complete(context, command)", 1, true) ~= nil, "main must complete after applying")
