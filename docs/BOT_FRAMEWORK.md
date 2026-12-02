@@ -225,6 +225,21 @@ sequenceDiagram
 
 主控是唯一动作提交者：插件发意图，主控提交动作。这样输入槽所有权、取消/放键和排他窗口的交接集中在主控，避免插件跨会话争抢。紧急插件的执行也通过主控提交（主控授予窗口后代理提交），保持单一写者。
 
+### 5.5 仲裁器实现契约（T3）
+
+当前实现位于 `bot/lib/arbiter.lua`，主控在 `lib.plugin_host.step` 之后调用 `arbiter.step(context)`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），`plugin.*` 等事件交给注册消费者或审计，其他主控模块不得再 poll。
+
+- 意图事件（插件 → 主控）：`intent.normal`/`intent.urgent`，value=`{plugin, request_id, level, intent, score, exclusive, preemptible, slots, ttl_ms}`；`intent.release` 的 value=`{request_id}` 释放自己持有的窗口。非法意图忽略并计数，相同 `request_id` 去重。插件包装器默认每 1s 重发意图（`spec.intent_interval_ms` 可覆盖，0 为每 tick），事件总线容量按未过期事件计数，逐 tick 发布会挤占批量与容量。
+- 裁决事件（主控 → 插件）：`decision.grant`/`decision.yield`/`decision.preempt`/`decision.release`，payload=`{plugin, request_id, intent, level, reason, score}`；`level` 为 `normal|urgent|external`。
+- 一般冲突：按评分降序、`request_id` 升序稳定排序；等待中的意图按老化加分（每 tick `AGING_WEIGHT=0.25`）。新意图有效分超过持有者 `PREEMPT_MARGIN=0.1` 才让位：先 `decision.yield` 旧持有者，再 `decision.grant` 新持有者。
+- 紧急：urgent 意图到达即 `decision.preempt` 当前持有者并冻结一般仲裁；第二个 urgent 忽略；释放或到期后恢复一般仲裁。urgent 不能被 urgent 抢占。
+- 排他：`exclusive=true` 的窗口拒绝一般意图抢占；urgent 仍可抢占；窗口 TTL 到期 `decision.release`，被抢占后不恢复旧窗口。
+- 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。被抢占者不恢复旧状态。
+- 常量：意图 TTL 5000ms、排他窗口 10000ms、外部窗口 5000ms、裁决事件 TTL 2000ms，均可用 `ttl_ms`（100–60000）覆盖；每 tick 最多 8 个裁决，urgent/external 与释放可越过上限并计 `over_budget`。
+- 失败语义：内部不抛异常，`M.step` 自身用 pcall 包装；主控接入失败只写 `arbiter/error` 事件。裁决事件用于审计与插件响应，不表示游戏动作已执行。
+
+动作边界：T3 只保证任一时刻至多一个 normal/exclusive 持有者，并把决策事件发给插件；实际动作仍由插件在自己会话提交。跨会话动作代理与单一写者收敛在 T4 迁移时完成（5.4 的长期目标）。
+
 ## 6. 配置与自适应
 
 - 插件启用和静态默认参数：公共 `plugins.conf`。

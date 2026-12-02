@@ -42,6 +42,8 @@
 - 主机：主控在世界观察后调用 `lib.plugin_host.step(context)`，session id 为 `plugin:<id>:<seq>`，每 tick 用 `context.tick.session_status` 检查。会话失败/结束且已放键时发布 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
 - 兼容：未注入 `plugin_root` 或 Runtime 没有 `context.plugins` 时 no-op，旧镜像、离线测试和未启用插件的角色行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot` 读取源，`plugin_package_root=Z:\opt\beidou-pilot\bot` 作为 Runtime 包根（桥先转换 CLI 容器包根为原生路径）。
 - 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只保留注释，`plugins/example` 仅作演示；启用它需要在清单写 `plugin.example.enabled=1`。
+- 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
+- 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；urgent 到达即抢占并冻结一般仲裁；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。T3 只发决策，实际动作仍由插件会话提交；动作槽单一写者在 T4 收敛。
 
 ## 只读 V17 攻击范围查询
 

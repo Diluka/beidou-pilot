@@ -5,6 +5,7 @@
 -- @tick.overrun skip
 local io_module = require("lib.io")
 local plugin_host = require("lib.plugin_host")
+local arbiter = require("lib.arbiter")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -232,6 +233,13 @@ local function main(context)
     local plugin_ok, plugin_reason = pcall(plugin_host.step, context)
     if not plugin_ok then
         io_module.event(context, "plugin_host/error", {reason = tostring(plugin_reason)})
+    end
+    -- 主控仲裁决策层：每 tick 单入口 poll 事件总线；无事件/插件时 no-op。
+    local arbiter_ok, arbiter_result, arbiter_reason = pcall(arbiter.step, context)
+    if not arbiter_ok then
+        io_module.event(context, "arbiter/error", {reason = tostring(arbiter_result)})
+    elseif arbiter_result == false then
+        io_module.event(context, "arbiter/error", {reason = tostring(arbiter_reason or "unknown")})
     end
     if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
