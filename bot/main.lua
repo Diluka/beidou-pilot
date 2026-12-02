@@ -228,6 +228,33 @@ local function main(context)
                 memory.navigate_audit_id = nil
             end
         end
+        -- R2：主控当前控制者/窗口事实。成长 admission 等消费方改为读取它，先在
+        -- 保持行为等价的前提下减少对 coordinator goal 代际的依赖。
+        if context.shared then
+            local controller_context = {
+                controller_session_id = context.tick.script_id,
+                mode = bot.mode,
+                scene_generation = current_world and current_world.scene_generation or nil,
+                growth_window = memory.growth_lane and memory.growth_lane.claim
+                    and memory.growth_lane.claim.window or nil,
+                growth_supply_token = workflow_hold and workflow_hold.token or nil,
+                status = memory.primary_idle_request and memory.primary_idle_request._transaction_unknown
+                    and "transaction_unknown" or "ready",
+            }
+            local controller_character = current_world and current_world.character
+            if controller_character and type(controller_character.id) == "number"
+                and controller_character.id > 0 then
+                controller_context.character_id = controller_character.id
+            end
+            context.shared.publish("bot.controller_context", controller_context, CONTROLLER_STATE_TTL_MS, "role")
+            local controller_context_signature = tostring(controller_context.mode) .. "|"
+                .. tostring(controller_context.status) .. "|" .. tostring(controller_context.growth_window)
+                .. "|" .. tostring(controller_context.growth_supply_token)
+            if memory.controller_context_signature ~= controller_context_signature then
+                memory.controller_context_signature = controller_context_signature
+                io_module.event(context, "controller/context", controller_context)
+            end
+        end
         -- R1a：把主控在行为委派之外直接操作的窗口投影成共享事实，供行为插件
         -- 自主激活前判断“主控是否正在动作”。本切片只发布事实与变化审计，不改
         -- 现有动作路径；R1c 起由行为插件消费（见 docs/BOT_FRAMEWORK.md §9.4）。

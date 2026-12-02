@@ -1,5 +1,7 @@
 -- The default Bot owns grants, not growth decisions. Each brief window names
 -- one worker; its old inputs must drain before the main behavior resumes.
+-- T4.3 R2：窗口依据读取主控直接发布的 bot.controller_context；窗口串本身唯一，
+-- 不再依赖 coordinator goal 代际。supply equip 交接仍读主控发布的窗口 token。
 local M = {}
 local workers = {"equipment", "ap", "sp"}
 local enabled = {equipment = "resident_equipment_enabled", ap = "resident_ap_enabled", sp = "resident_sp_enabled"}
@@ -14,14 +16,21 @@ function M.step(ctx, world, preempt, workflow)
         lane = {cursor = 0, sequence = 0, next_at = now + 1}
         state.growth_lane = lane
     end
-    local fact = ctx.shared.read("bot.primary_goal")
-    local goal = fact and fact.session_id == "resident-primary-goal" and fact.value
+    local control_fact = ctx.shared.read("bot.controller_context")
+    local control = control_fact and control_fact.value
+    -- supply 收货许可仍以 coordinator goal 的 workflow_token 为界（R4 再迁）；
+    -- 普通成长窗口只用主控直接事实，不读 coordinator goal。
+    local goal
+    if workflow then
+        local goal_fact = ctx.shared.read("bot.primary_goal")
+        goal = goal_fact and goal_fact.session_id == "resident-primary-goal" and goal_fact.value
+    end
     local scope = workflow and goal and goal.kind == "supply" and goal.request_id == workflow.token
         and not goal.workflow_token and workflow.equipment_ref
-    local safe = not preempt and goal and goal.controller_session_id == tick.script_id
+    local safe = not preempt and control and control.controller_session_id == tick.script_id
         and (scope or not workflow and not state.supply_retreat
-            and (goal.kind == "idle" or goal.kind == "hunt" or goal.kind == "follow"))
-        and world.ready and world.character and world.character.id == goal.character_id
+            and (control.mode == "idle" or control.mode == "hunt" or control.mode == "follow"))
+        and world.ready and world.character and world.character.id == control.character_id
         and world.character.hp and world.character.hp > 0
         and not state.bot.supply_requested and not state.bot.supply_inflight
         and not state.revive_pending and not state.primary_idle_request
@@ -31,29 +40,29 @@ function M.step(ctx, world, preempt, workflow)
         local observed = ctx.shared.read("bot.growth." .. claim.worker)
         local report = observed and observed.session_id == claim.session_id and observed.value
         local worker = tick.session_status(claim.session_id)
-        local ready = safe and goal.status == "ready" and goal.growth_window == claim.window
-            and goal.executor_session_id == tick.script_id and goal.scene_generation == scene
+        local ready = safe and control.status == "ready" and control.growth_window == claim.window
+            and control.scene_generation == scene
         if not safe or not worker or worker.status ~= "running" or not state.bot.config
             or state.bot.config[enabled[claim.worker]] == 0 or claim.scene_generation ~= scene or now >= lane.deadline
             or claim.equipment_ref ~= (scope or nil)
-            or goal.status == "transaction_unknown" or claim.generation and (not ready or goal.generation ~= claim.generation)
+            or control.status ~= "ready" or claim.granted and not ready
             or report and report.window == claim.window and not report.blocking then
             if not lane.revoked then lane.revoked = true; ctx.shared.publish("bot.growth_admission", false, 500, "role"); return true end
         end
         if lane.revoked then
             ctx.shared.publish("bot.growth_admission", false, 500, "role")
-            if not claim.generation or worker and worker.control_released == true then
+            if not claim.granted or worker and worker.control_released == true then
                 lane.claim, lane.revoked, lane.next_at = nil, nil, now + 1
                 return false
             end
         elseif ready then
-            if claim.generation then ctx.shared.publish("bot.growth_admission", claim, 500, "role")
+            if claim.granted then ctx.shared.publish("bot.growth_admission", claim, 500, "role")
             else
                 local status = ctx.game.player.status()
                 if status and #status.held == 0 and status.slots.transaction.input_action == nil
                     and not tick.control_release_pending and report and report.demand == true
-                    and report.character_id == goal.character_id and report.scene_generation == scene then
-                    claim.generation = goal.generation
+                    and report.character_id == control.character_id and report.scene_generation == scene then
+                    claim.granted = true
                     if scope then lane.last_equipment_token = workflow.token end
                     lane.deadline = now + (claim.worker == "equipment" and 6 or 2.5)
                     ctx.shared.publish("bot.growth_admission", claim, 500, "role")
@@ -62,7 +71,7 @@ function M.step(ctx, world, preempt, workflow)
         end
         return true
     end
-    if not safe or goal.status ~= "ready" or goal.growth_window or now < lane.next_at
+    if not safe or control.status ~= "ready" or control.growth_window or now < lane.next_at
         or scope and lane.last_equipment_token == workflow.token then return false end
     for _ = 1, #workers do
         lane.cursor = lane.cursor % #workers + 1
@@ -73,7 +82,7 @@ function M.step(ctx, world, preempt, workflow)
         local report = observed and observed.session_id == id and observed.value
         if (not scope or name == "equipment") and state.bot.config[enabled[name]] ~= 0
             and worker and worker.status == "running" and report and report.demand == true
-            and report.character_id == goal.character_id and report.scene_generation == scene then
+            and report.character_id == control.character_id and report.scene_generation == scene then
             lane.sequence = lane.sequence + 1
             lane.claim = {worker = name, session_id = id, window = tick.script_id .. ":" .. lane.sequence,
                 scene_generation = scene, equipment_ref = scope or nil,

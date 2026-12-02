@@ -1,7 +1,7 @@
 local admission = require("lib.growth_admission")
-local goal = {kind = "hunt", status = "ready", controller_session_id = "main", executor_session_id = "hunter",
-    character_id = 7, generation = 4, scene_generation = 5}
-local facts = {["bot.primary_goal"] = {session_id = "resident-primary-goal", value = goal}}
+local control = {mode = "hunt", status = "ready", controller_session_id = "main",
+    character_id = 7, scene_generation = 5}
+local facts = {["bot.controller_context"] = {value = control}}
 local engine = {held = {}, slots = {transaction = {}}}
 local ap = {status = "running", control_released = true}
 local sp = {status = "running", control_released = true}
@@ -41,13 +41,13 @@ request.scene_generation = 5
 assert(admission.step(ctx, world) and not facts["bot.growth_admission"], "request must first withdraw the hunter")
 local window = ctx.state.growth_lane.claim.window
 assert(admission.step(ctx, world) and not facts["bot.growth_admission"])
-goal.executor_session_id, goal.growth_window, goal.generation = "main", window, 5
+control.controller_session_id, control.growth_window = "main", window
 engine.held = {"left"}
 assert(admission.step(ctx, world) and not facts["bot.growth_admission"], "actual key release gates the grant")
 engine.held = {}
 assert(admission.step(ctx, world))
 local grant = facts["bot.growth_admission"].value
-assert(grant.worker == "ap" and grant.session_id == "side-ap" and grant.generation == 5 and grant.window == window)
+assert(grant.worker == "ap" and grant.session_id == "side-ap" and grant.granted == true and grant.window == window)
 facts["bot.growth.ap"] = {session_id = "another-session", value = {window = grant.window, blocking = false}}
 ctx.tick.time = 3.1
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == grant)
@@ -60,24 +60,24 @@ assert(admission.step(ctx, world), "release confirmation cannot be inferred from
 ap.control_released = true
 ctx.tick.time = 3.4
 assert(not admission.step(ctx, world) and ctx.state.growth_lane.claim == nil)
-goal.growth_window, goal.executor_session_id = nil, "hunter"
+control.growth_window = nil
 ctx.tick.time = 4.5
 facts["bot.growth.sp"] = {session_id = "side-sp", value = {demand = false, character_id = 7, scene_generation = 5}}
 assert(not admission.step(ctx, world), "explicitly empty demand must allow long-running hunt")
 facts["bot.growth.sp"].value.demand = true
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == false)
-goal.growth_window, goal.executor_session_id, goal.generation = ctx.state.growth_lane.claim.window, "main", 6
+control.growth_window, control.controller_session_id = ctx.state.growth_lane.claim.window, "main"
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value.worker == "sp")
 sp.status = "cancelled"
 ctx.tick.time = 4.6
 assert(admission.step(ctx, world) and facts["bot.growth_admission"].value == false)
 ctx.tick.time = 4.7
 assert(not admission.step(ctx, world))
-goal.growth_window, goal.executor_session_id = nil, "hunter"
+control.growth_window = nil
 ctx.tick.time = 6
 facts["bot.growth.ap"] = {session_id = "side-ap", value = request}
 assert(admission.step(ctx, world))
-goal.growth_window, goal.executor_session_id, goal.generation = ctx.state.growth_lane.claim.window, "main", 7
+control.growth_window, control.controller_session_id = ctx.state.growth_lane.claim.window, "main"
 assert(admission.step(ctx, world, true) and facts["bot.growth_admission"].value == false,
     "operator or supply preemption must beat a not-yet-granted window")
 assert(not admission.step(ctx, world), "an ungranted window never owned input")
@@ -93,19 +93,37 @@ ctx.state.supply_retreat = {status = "arrived"}
 ctx.tick.time = 8
 facts["bot.growth.equipment"] = {session_id = "side-equipment", value = request}
 local scope = {token = "lease", equipment_ref = "eq1|purchased", expires_at = os.time() + 20}
-goal.kind, goal.growth_window, goal.request_id = "supply", nil, scope.token
-goal.workflow_token = scope.token
+local supply_goal = {kind = "supply", status = "ready", controller_session_id = "main",
+    character_id = 7, scene_generation = 5, request_id = scope.token, workflow_token = scope.token}
+facts["bot.primary_goal"] = {session_id = "resident-primary-goal", value = supply_goal}
+control.mode, control.growth_window = "supply_hold", nil
 assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
-goal.workflow_token = nil
+assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
+supply_goal.workflow_token = nil
 assert(admission.step(ctx, world, false, scope))
-goal.growth_window, goal.generation = ctx.state.growth_lane.claim.window, 8
+control.growth_window = ctx.state.growth_lane.claim.window
 assert(admission.step(ctx, world, false, scope))
 local equipment = facts["bot.growth_admission"].value
 assert(equipment.worker == "equipment" and equipment.equipment_ref == scope.equipment_ref
     and equipment.workflow_token == scope.token and equipment.workflow_deadline == scope.expires_at)
 assert(admission.step(ctx, world, true) and facts["bot.growth_admission"].value == false)
 assert(not admission.step(ctx, world, true))
-goal.growth_window = nil
+control.growth_window = nil
 ctx.tick.time = 10
 assert(not admission.step(ctx, world, false, scope), "a scoped receipt cannot obtain a second equip grant")
+do
+    local file = assert(io.open("bot/main.lua", "r"))
+    local source = file:read("*a")
+    file:close()
+    assert(source:find('"bot.controller_context"', 1, true) ~= nil,
+        "main must publish the controller context fact")
+    assert(source:find('"controller/context"', 1, true) ~= nil,
+        "main must audit controller context changes")
+    local admission_file = assert(io.open("bot/lib/growth_admission.lua", "r"))
+    local admission_source = admission_file:read("*a")
+    admission_file:close()
+    assert(admission_source:find('read("bot.controller_context")', 1, true) ~= nil,
+        "growth admission must read the controller context fact")
+end
+
 print("independent growth admission and release: ok")
