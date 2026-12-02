@@ -12,10 +12,12 @@ package.loaded["lib.state"] = {new = function() return {config = {}} end}
 package.loaded["lib.idle"] = {step = function(_, world) calls = calls + 1; assert(world.character.platform == 5); return "waiting" end}
 local resident = dofile("bot/lib/idle_resident.lua")
 local controller = {busy = false, mode = "idle"}
+local command = {kind = "idle"}
 local retire = nil
 local ctx = {state = {}, tick = {script_id = "worker", time = 1, session_status = function() return {control_released = true} end},
     shared = {read = function(topic)
         if topic == "bot.controller_state" then return {value = controller} end
+        if topic == "bot.command_state" then return {value = command} end
         if topic == "bot.behavior_retire" then return retire and {value = retire} end
     end},
     game = {character = {id = 7}, player = {stop = function(scope) assert(scope == "owned"); stopped = stopped + 1; return true end}},
@@ -45,11 +47,11 @@ controller.busy = false
 resident.main(ctx)
 assert(calls == 3, "idle must reactivate after the controller clears its window")
 
--- 4) 主控模式不是 idle（hunt/follow/travel 等由其他插件负责）：不激活。
-controller.mode = "hunt"
+-- 4) 当前命令不是 idle（hunt/follow 等由其他插件负责）：不激活。
+command.kind = "hunt"
 resident.main(ctx)
-assert(stopped == 3 and calls == 3, "non-idle controller mode must revoke the autonomous idle")
-controller.mode = "idle"
+assert(stopped == 3 and calls == 3, "non-idle command must revoke the autonomous idle")
+command.kind = "idle"
 resident.main(ctx)
 assert(calls == 4)
 

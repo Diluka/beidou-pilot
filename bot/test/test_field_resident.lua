@@ -17,12 +17,14 @@ end
 -- 自主激活：controller_state 决定是否运行，retire 时以 done 交接；主控不再委派 hunt。
 do
     local controller = {busy = false, mode = "hunt"}
+    local command = {kind = "hunt"}
     local retire
     local runs, projections = 0, 0
     local ctx2 = {state = {}, tick = {time = 1, script_id = "autohunter", session_status = function()
         return {control_released = true}
     end}, shared = {read = function(topic)
         if topic == "bot.controller_state" then return {value = controller} end
+        if topic == "bot.command_state" then return {value = command} end
         if topic == "bot.behavior_retire" then return retire and {value = retire} end
     end, publish = function(topic, value)
         assert(topic == "bot.field.hunt" and value.generation == nil)

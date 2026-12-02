@@ -81,6 +81,29 @@ local function main(context)
             sp = hosted_sessions.sp}
         context.survival_session_id = hosted_sessions.survival
     end
+    -- T4.3 R1f-2：行为激活改由框架持久命令事实驱动。主控把“当前行为命令”
+    -- 维护在这里并发布 bot.command_state；行为插件不再从 controller_state.mode
+    -- 推导激活条件。mode 仍作为派生投影保留给 state/ops，删除在 R1f-2 后续切片。
+    if type(memory.behavior) ~= "table" then
+        memory.behavior = {kind = "idle", issued_at_ms = os.time() * 1000}
+    end
+    local behavior = memory.behavior
+    local function set_behavior(kind, target, command)
+        local request_id = command and command.id or nil
+        if behavior.kind == kind and behavior.target == target and behavior.request_id == request_id then return end
+        behavior.kind, behavior.target = kind, target
+        behavior.request_id = request_id
+        behavior.source = command and command.source or (kind == "idle" and "system" or "main")
+        behavior.issued_at_ms = os.time() * 1000
+        memory.force_publish = true
+    end
+    local function transition_mode(mode, reason)
+        local ok = state_module.transition(bot, mode, reason)
+        if mode == "idle" then set_behavior("idle", nil)
+        elseif mode == "hunt" then set_behavior("hunt", nil)
+        elseif mode == "follow" then set_behavior("follow", bot.target) end
+        return ok
+    end
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local binding_authorized = false
@@ -145,7 +168,7 @@ local function main(context)
         local released, release_reason = context.game.player.stop("owned")
         reason = reason or (not released and (release_reason or "player_stop_failed") or nil)
         memory.travel, memory.navigation = nil, nil
-        state_module.transition(bot, "idle", reason or "arrived")
+        transition_mode("idle", reason or "arrived")
         if context.shared then memory.primary_idle_release = true end
         bot.target, bot.path, bot.last_error = nil, nil, reason
         memory.force_publish = true
@@ -238,6 +261,22 @@ local function main(context)
                 end
             else
                 memory.navigate_audit_id = nil
+            end
+        end
+        if context.shared then
+            local command_state = {
+                kind = behavior.kind,
+                issued_at_ms = behavior.issued_at_ms,
+            }
+            if behavior.target then command_state.target = behavior.target end
+            if behavior.request_id then command_state.request_id = behavior.request_id end
+            if behavior.source then command_state.source = behavior.source end
+            context.shared.publish("bot.command_state", command_state, CONTROLLER_STATE_TTL_MS, "role")
+            local command_signature = tostring(behavior.kind) .. "|" .. tostring(behavior.target) .. "|"
+                .. tostring(behavior.request_id)
+            if memory.command_state_signature ~= command_signature then
+                memory.command_state_signature = command_signature
+                io_module.event(context, "command/state", command_state)
             end
         end
         -- R2：主控当前控制者/窗口事实。成长 admission 等消费方改为读取它，先在
@@ -417,7 +456,7 @@ local function main(context)
         memory.path_target, memory.navigation = nil, nil
         local previous, target = bot.mode, bot.target
         bot.target, bot.path = nil, nil
-        state_module.transition(bot, "retreat", reason)
+        transition_mode("retreat", reason)
         io_module.event(context, "mode", {from = previous, mode = "retreat", reason = reason})
         local handoff = scoped_supply and (context.tick.script_id .. string.format("-%.0f", context.tick.index)) or nil
         memory.supply_retreat = {reason = reason, request_id = request_id, source = source, status = "withdrawing",
@@ -453,7 +492,7 @@ local function main(context)
         memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
         memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
         memory.travel_suspended = true
-        state_module.transition(bot, "dead", "hp_zero")
+        transition_mode("dead", "hp_zero")
         io_module.event(context, "mode", {from = previous, mode = "dead", reason = "hp_zero"})
         memory.force_publish = true
     end
@@ -574,7 +613,7 @@ local function main(context)
     end
     if bot.mode == "dead" and world.ready and character.hp and character.hp > 0
         and character.id and world.map_id and character.x and character.y then
-        state_module.transition(bot, "recover", "revived")
+        transition_mode("recover", "revived")
         io_module.event(context, "mode", {from = "dead", mode = "recover", reason = "revived"})
         memory.force_publish = true
     end
@@ -682,6 +721,10 @@ local function main(context)
             if command._ok then
                 bot.last_command = command.kind
                 if command.kind ~= "status" then bot.last_error = nil end
+                if command.kind == "follow" then set_behavior("follow", command.target, command)
+                elseif command.kind == "hunt" then set_behavior("hunt", nil, command)
+                elseif command.kind == "stop" or command.kind == "stay" then set_behavior("idle", nil, command)
+                elseif command.kind == "move" then set_behavior("idle", nil, command) end
                 if command.kind == "stop" or command.kind == "stay" then
                     if memory.revive_pending then memory.revive_pending.cancelled = true end
                     memory.travel_suspended = true
@@ -697,12 +740,12 @@ local function main(context)
                         retreat.cancelled = true
                         retreat.status, retreat.protection_reason = "stopped", "operator_stopped"
                         bot.target = nil
-                        state_module.transition(bot, "supply_hold", "operator_stopped")
+                        transition_mode("supply_hold", "operator_stopped")
                     end
                 elseif leave_supply_hold then
                     memory.supply_retreat, memory.travel_suspended, memory.idle_rope_exit = nil, nil, nil
                     if retreat.resume_kind and not retreat.failed then
-                        state_module.transition(bot, retreat.resume_kind, "supply_completed")
+                        transition_mode(retreat.resume_kind, "supply_completed")
                         if retreat.resume_kind == "follow" then
                             bot.target = retreat.resume_target
                             memory.follow_crossmap_defer, memory.follow_request_id = true, command.id
@@ -884,7 +927,7 @@ local function main(context)
         if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
         local previous = bot.mode
         if previous ~= "supply_hold" then
-            state_module.transition(bot, "supply_hold", reason)
+            transition_mode("supply_hold", reason)
             io_module.event(context, "mode", {from = previous, mode = "supply_hold", reason = reason})
         end
         retreat.status, retreat.protection_reason = retreat.cancelled and "stopped" or "holding", reason
@@ -1093,7 +1136,7 @@ local function main(context)
             if memory.supply_retreat then
                 memory.supply_retreat.status, memory.supply_retreat.protection_reason = "holding", exit_reason
             else
-                state_module.transition(bot, "idle", exit_reason)
+                transition_mode("idle", exit_reason)
                 bot.last_error = exit_reason
             end
             memory.follow_crossmap_defer = nil
@@ -1180,7 +1223,7 @@ local function main(context)
             if not legs or not legs[1] or legs[1].map ~= world.map_id then
                 bot.last_error = "summon_route_unavailable"
                 local previous = bot.mode
-                state_module.transition(bot, "idle", bot.last_error)
+                transition_mode("idle", bot.last_error)
                 io_module.event(context, "mode", {from = previous, mode = "idle", reason = bot.last_error})
                 memory.force_publish = true
                 publish(world)
@@ -1194,7 +1237,7 @@ local function main(context)
             travel.stop(memory.travel, context)
             memory.travel = nil
             local target = bot.target
-            state_module.transition(bot, "follow", "summon_arrived")
+            transition_mode("follow", "summon_arrived")
             bot.target = target
             io_module.event(context, "mode", {from = "travel", mode = "follow", reason = "summon_arrived"})
             local result_file = io.open((memory.bot_root or "/work/bot") .. "/summon-result.txt", "w")
@@ -1205,7 +1248,7 @@ local function main(context)
             memory.travel = nil
             local error_reason = tostring(reason or "travel_failed")
             local previous = bot.mode
-            state_module.transition(bot, "idle", "summon_" .. error_reason)
+            transition_mode("idle", "summon_" .. error_reason)
             bot.last_error = "summon_" .. error_reason
             io_module.event(context, "mode", {from = previous, mode = "idle", reason = bot.last_error})
             local result_file = io.open((memory.bot_root or "/work/bot") .. "/summon-result.txt", "w")
@@ -1276,7 +1319,7 @@ local function main(context)
     if bot.mode == "recover" and world.ready and terrain_scene and terrain_scene.status == "available"
         and memory.graph and memory.graph_generation == generation then
         local previous = bot.mode
-        state_module.transition(bot, "idle", "recovered")
+        transition_mode("idle", "recovered")
         io_module.event(context, "mode", {from = previous, mode = "idle", reason = "terrain_ready"})
     end
 
@@ -1415,7 +1458,7 @@ local function main(context)
                     or primary.executor_session_id ~= context.tick.script_id or not owner or not owner.control_released
                     or context.tick.control_release_pending ~= false then return publish(world) end
                 retreat.status, retreat.protection_reason = "arrived", nil
-                state_module.transition(bot, "supply_hold", "arrived")
+                transition_mode("supply_hold", "arrived")
                 io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                     reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
                     survival_session_id = context.survival_session_id, handoff_mode = "scoped", handoff_id = retreat.handoff_id,
@@ -1616,7 +1659,7 @@ local function main(context)
                 else finish_quick_move(reason or "target_unavailable") end
             else
                 if memory.mover then move.stop(memory.mover) end
-                state_module.transition(bot, "idle", reason)
+                transition_mode("idle", reason)
                 io_module.event(context, "mode", {from = "follow", mode = "idle", reason = reason})
                 memory.navigation, memory.force_publish = nil, true
             end
