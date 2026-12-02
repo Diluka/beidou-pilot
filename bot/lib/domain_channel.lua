@@ -51,6 +51,15 @@ local function enabled(context)
     return gate.enabled
 end
 
+-- Windows/Wine 下未关闭的文件句柄会让同目录 rename/remove 返回 EACCES；
+-- 槽位存在性检查必须读后立刻关闭（真机验收发现，离线 POSIX 测试不复现）。
+local function exists(path)
+    local file = io.open(path, "rb")
+    if not file then return false end
+    file:close()
+    return true
+end
+
 local function read_text(path)
     local file = io.open(path, "rb")
     if not file then return nil end
@@ -61,7 +70,7 @@ local function read_text(path)
 end
 
 local function remove(path)
-    if io.open(path, "rb") then os.remove(path) end
+    if exists(path) then os.remove(path) end
 end
 
 local function write_atomic(path, text)
@@ -71,7 +80,7 @@ local function write_atomic(path, text)
     local written = file:write(text)
     local closed = file:close()
     if not written or not closed then os.remove(temporary); return false end
-    if io.open(path, "rb") then os.remove(path) end
+    if exists(path) then os.remove(path) end
     return os.rename(temporary, path) and true or false
 end
 
@@ -176,16 +185,15 @@ function M.poll(context)
         local path = directory .. "/slot" .. slot .. ".assignment"
         local processing = path .. ".processing"
         local target = processing
-        if not io.open(processing, "rb") then
-            target = path
-            if io.open(path, "rb") and not os.rename(path, processing) then
+        if not exists(processing) then
+            if exists(path) and not os.rename(path, processing) then
                 last_error = "claim_failed"
                 target = nil
             else
                 target = processing
             end
         end
-        if target and io.open(target, "rb") then
+        if target and exists(target) then
             local ok, reason = handle_path(context, target)
             if ok then processed = processed + 1 else last_error = reason end
         end
@@ -235,7 +243,7 @@ function M.publish(context, envelope)
     local text = table.concat(lines, "\n") .. "\n"
     for slot = 1, OUTBOX_SLOTS do
         local path = directory .. "/slot" .. slot .. ".event"
-        if not io.open(path, "rb") then
+        if not exists(path) then
             if not write_atomic(path, text) then
                 audit(context, "domain/channel_error", {reason = "outbox_write_failed", slot = slot})
                 return true, value

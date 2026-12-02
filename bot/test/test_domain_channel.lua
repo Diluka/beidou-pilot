@@ -1,5 +1,8 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
+-- Windows/Wine 下未关闭句柄会锁住槽位文件导致 rename 失败，该行为由开发服真机
+-- 验收覆盖；本离线契约测试运行在 POSIX，不验证句柄锁。
+--
 -- T6 域协调器接口契约：事件带 bot/域标识，外部 domain.assignment 输入作为一般
 -- 总线事件进入本地仲裁；不实现协调策略，也不直接操作动作槽。覆盖开关默认关闭、
 -- 槽位入站/出站、非法 envelope 拒绝、发布失败重试、两 bot 通道模拟与 main 接线。
