@@ -308,7 +308,7 @@ T4 分三段推进，迁移期间不新增模块/功能：
 
 legacy 条目则由 CLI 负责启动与监督，主控插件主机跳过 legacy 条目（不重复启动、不监控、不发故障事件）；非 legacy 插件继续按 T2 语义由主控启动。
 
-当前进度（2026-12-02）：T4.1 清单驱动启动已落地；T4.2a 影子对照已完成切换前证据收集，并在 T4.2c 切片 2 后退役；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者已交付切片 1（`item` 槽动作经主控代理：survival 授权期间只发布 `action.request`，主控用 `lib.arbiter.lease_valid` 校验 holder/urgent 租约后在自己的会话执行 `player.use_item` 并回 `action.result`；`action_proxy=0` 回退本地直提，主控缺席/请求发布失败时降级为本地直提并记 `survival/action_proxy_degrade`；离线契约测试 `bot/test/test_action_proxy.lua` 覆盖完整链路、租约失效/过期、release 免租约、非法请求、回退与降级、持续需求下的租约续期与结果看门狗；开发服真实客户端验证了 survival 的 `action/execute` 全部 accepted、lease 与 grant 匹配、行为猎怪租约持续不受影响、无 `survival/action_rejected`/`action_proxy_degrade`），其余槽位仍有各会话自行提交，T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。T7 统一外部意图入口已落地（`bot/lib/intake.lua`）：CLI/Web(host 邮箱)/游戏内聊天指令按 `source` 与 id 前缀识别后进入同一条容量 1 的 latest-only 序列，新意图发布 `intent.external`，经仲裁器外部通道强制切换（被抢占者不恢复），紧急事件持有期间只保留最新一条、结束后执行；granted 命令沿用主控 `pending_receipts` 按应用结果 done/rejected，superseded/expired 由 Intake 直接写 rejected 并记 `intake/*` 审计；`external_intake=0` 或无 `context.events` 时回退旧立即路径；离线契约测试 `bot/test/test_intake.lua` 覆盖完整链路、latest-only、urgent 不打断、强制切换、来源识别、TTL 过期、回退与 main 接线；开发服真实客户端验证了 `status` 立即回执、`stay` 经 Intake 提交/授予/应用、同批双命令旧命令 `rejected=superseded` 且最新命令生效、外部 `stop` 抢占 behavior:hunt holder 后行为恢复、生存 urgent 不受外部影响。T4.3 退役规划已写入 §9.3（2026-12-02）：事实基线、退役判定标准、职责与目标归属、动作单写者范围修订建议和 R0–R5 分批。R0 的成长事务槽部分已交付：动作代理扩展到 `equip`/`auto_ap`/`skill_up`，`lib.growth_action` 在 `growth_arbiter` 租约与 `action_proxy` 启用时把养成最终事务交给主控执行，租约缺失不绕过仲裁、请求发布失败才回退本地直提并限频记 `growth/action_proxy_degrade`；离线契约测试覆盖事务槽执行与校验、AP worker 代理提交、等待观察、发布失败回退与 receipt 清理。R0 的影子通道退役已完成（`intent.shadow`/`state.arbiter.shadow`/`lib.shadow_arbiter.lua` 与对应测试删除，生产 consumer 链只保留动作执行器与 Intake）；动作单写者范围与单会话自部署形态仍待维护者确认。
+当前进度（2026-12-02）：T4.1 清单驱动启动已落地；T4.2a 影子对照已完成切换前证据收集，并在 T4.2c 切片 2 后退役；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者已交付切片 1（`item` 槽动作经主控代理：survival 授权期间只发布 `action.request`，主控用 `lib.arbiter.lease_valid` 校验 holder/urgent 租约后在自己的会话执行 `player.use_item` 并回 `action.result`；`action_proxy=0` 回退本地直提，主控缺席/请求发布失败时降级为本地直提并记 `survival/action_proxy_degrade`；离线契约测试 `bot/test/test_action_proxy.lua` 覆盖完整链路、租约失效/过期、release 免租约、非法请求、回退与降级、持续需求下的租约续期与结果看门狗；开发服真实客户端验证了 survival 的 `action/execute` 全部 accepted、lease 与 grant 匹配、行为猎怪租约持续不受影响、无 `survival/action_rejected`/`action_proxy_degrade`），其余槽位仍有各会话自行提交，T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。T7 统一外部意图入口已落地（`bot/lib/intake.lua`）：CLI/Web(host 邮箱)/游戏内聊天指令按 `source` 与 id 前缀识别后进入同一条容量 1 的 latest-only 序列，新意图发布 `intent.external`，经仲裁器外部通道强制切换（被抢占者不恢复），紧急事件持有期间只保留最新一条、结束后执行；granted 命令沿用主控 `pending_receipts` 按应用结果 done/rejected，superseded/expired 由 Intake 直接写 rejected 并记 `intake/*` 审计；`external_intake=0` 或无 `context.events` 时回退旧立即路径；离线契约测试 `bot/test/test_intake.lua` 覆盖完整链路、latest-only、urgent 不打断、强制切换、来源识别、TTL 过期、回退与 main 接线；开发服真实客户端验证了 `status` 立即回执、`stay` 经 Intake 提交/授予/应用、同批双命令旧命令 `rejected=superseded` 且最新命令生效、外部 `stop` 抢占 behavior:hunt holder 后行为恢复、生存 urgent 不受外部影响。T4.3 退役规划已写入 §9.3（2026-12-02）：事实基线、退役判定标准、职责与目标归属、动作单写者范围修订建议和 R0–R5 分批。R0 的成长事务槽部分已交付：动作代理扩展到 `equip`/`auto_ap`/`skill_up`，`lib.growth_action` 在 `growth_arbiter` 租约与 `action_proxy` 启用时把养成最终事务交给主控执行，租约缺失不绕过仲裁、请求发布失败才回退本地直提并限频记 `growth/action_proxy_degrade`；离线契约测试覆盖事务槽执行与校验、AP worker 代理提交、等待观察、发布失败回退与 receipt 清理。R0 的影子通道退役已完成（`intent.shadow`/`state.arbiter.shadow`/`lib.shadow_arbiter.lua` 与对应测试删除，生产 consumer 链只保留动作执行器与 Intake）；R1 详细设计与子切片见 §9.4，其中 R1a 主控动作状态事实已交付（`lib.controller_state` + `bot.controller_state` 共享事实 + `controller/state` 审计，不改现有调度）；动作单写者范围与单会话自部署形态仍待维护者确认。
 
 ### 9.3 T4.3 退役规划（2026-12-02）
 
@@ -358,7 +358,7 @@ T4.3 完成需同时满足：
 #### 9.3.5 分批实施
 
 - **R0 事务代理收尾（先做）**：动作代理扩展到 `equip`/`auto_ap`/`skill_up` 三个事务槽；三个养成 worker 的最终提交改为 `action.request`，主控校验对应槽租约后执行并回 `action.result`，仍以世界观察确认效果。删除影子通道及其测试。验收：离线契约（协议、租约、回退、无重放）+ 开发服真机（成长窗口打开、主控执行、观察确认）。事务槽部分与影子通道退役均已于 2026-12-02 交付（PR #764、本轮清理）。
-- **R1 行为插件自主化**：四个行为插件从“等待主控 `bot.primary_executor` 委派的 worker”改为自主意图发布者；外部命令（hunt/follow/stay/move 等）改为总线事件由对应插件消费；主控删除 mode/委派决策与直接行为执行回退。默认 idle 由 idle 插件承担，评分与互斥规则写在插件内。验收：离线插件契约（意图、评分、抢占、撤销、handoff）+ 真机（命令切换、紧急共存、会话重启恢复、handoff）。
+- **R1 行为插件自主化**：四个行为插件从“等待主控 `bot.primary_executor` 委派的 worker”改为自主意图发布者；外部命令（hunt/follow/stay/move 等）改为总线事件由对应插件消费；主控删除 mode/委派决策与直接行为执行回退。默认 idle 由 idle 插件承担，评分与互斥规则写在插件内。拆分为 R1a–R1f 子切片，设计、前置约束与验收见 §9.4；R1a 已交付。
 - **R2 主控业务收口**：删除命令应用/mode 状态机/回执逐条转发、growth admission 选择、resident 调度；回执、`transaction_unknown` 与外部意图应用边界收口到 Intake、仲裁和动作代理；主目标代际由协调者观察者驱动。
 - **R3 启动所有权与监督移交**：清单 legacy 条目改为插件主机启动；补齐启动顺序、预期退出（handoff `done` 不重启）、故障重启与会话身份发现（主控/CLI 从 Runtime 会话状态读取，不再 `extra_context` 注入）；CLI 简化为启动主控会话；`botctl`、`bot status`、`bot stop`、`tools/bot_supply.py`、`quick_move` 与 `open` 自动启动适配会话发现。
 - **R4 补给迁移**：与 #746 的新设计一起，supply 插件接管低水位检测、撤退、交接与供给事务；删除主控补给逻辑与 `lib/supply.lua` 的旧编排。
@@ -379,6 +379,44 @@ T4.3 完成需同时满足：
 3. 行为插件自主化后的默认模式与命令优先级：现有“外部命令唯一模式 + 计划默认”如何映射到插件评分与互斥规则。
 4. 启动所有权移交会改变 `bot start`/`open` 的返回字段（`survival_session_id`、`behavior_sessions`、`growth_sessions`）；需要决定先兼容读取主控发布的事实，还是一次性改调用方。
 5. supply 插件与 #746 新设计的接口边界（低水位来源、撤退决策归属、交接协议）。
+
+### 9.4 R1 行为插件自主化设计（2026-12-02）
+
+R1 是 T4.3 的核心改造：行为插件从“主控委派的执行者”变为“自主意图发布者”。本节记录目标契约、实现约束与子切片；状态为设计基线，未实现部分不代表当前能力。
+
+#### 9.4.1 现状链路与目标差
+
+现状：外部命令由 Intake 交给主控应用 → 主控按 `bot.mode` 与目标发布 `bot.primary_executor` → 原生观察者 `primary_coordinator` 维护 generation/交接并发布 `bot.primary_goal` → 行为会话（idle/navigate/follow/hunt）在 goal 与 `behavior_arbiter` 租约都满足后执行自己的 resident。主控决定“谁在什么时候做什么”，插件只执行。
+
+目标：命令到达后由对应插件消费（`command.<kind>` 事件），插件根据世界观察与命令事实自行决定激活、评分和所需槽位并发布 `intent.normal`；仲裁授予后由插件执行；主控不再设置或委派 mode，也不再直接执行行为。主控保留：世界观察投影、事件总线唯一 poll/consumer 链、Intake、动作代理执行、安全放键与 handoff 释放、指标与持久化。
+
+#### 9.4.2 前置约束（实现前调查结论）
+
+主控在行为委派之外仍会直接操作角色，且这些路径不经过仲裁：
+
+1. 补给撤退与到达/等待：`begin_retreat`、`travel.step`、回城卷轴、撤退中 idle 避险；
+2. quick move、召唤 travel、navigate 委派交接；
+3. idle 绳出口、场景切换清理、命令应用后的停手/放键清理、死亡与复活等待；
+4. 成长窗口前后的停手与让行、supply handoff。
+
+这些窗口目前靠 `bot.behavior_retire` 与 goal generation 让行为会话停止，但仲裁器并不知道“主控正在动作”。如果行为插件直接自主激活，会在上述窗口与主控同时写动作（典型：召唤 travel 时 idle 插件拿到 `move/skill/pickup` 租约开始找安全点）。因此 R1 必须先把主控动作窗口显式化，再让插件自主激活；R4 迁移补给后再评估是否把该窗口换成仲裁租约。
+
+#### 9.4.3 子切片
+
+- **R1a 主控动作状态事实（已交付）**：主控每 tick 发布 `bot.controller_state` 共享事实（`busy`、`kind`、`mode`、`scene_generation`，TTL 1s），kind 覆盖 `dead/revive/retreat/quick_move/command/travel/rope_exit/growth/recover`；kind 或模式变化写 `controller/state` 审计。只加事实与契约测试，不改动作路径。行为插件后续只读该事实。
+- **R1b 命令事件化**：Intake 在命令获得应用窗口后发布 `command.<kind>`（hunt/follow/stay/stop/move/supply），value 为浅层标量（`kind/target/request_id/source/issued_at/ttl`）。过渡期插件只读事件、主控继续应用并回执；契约测试保证每条 granted 命令恰好一条事件，superseded/expired 不发应用事件。
+- **R1c idle 自主激活（首个垂直切片）**：idle 插件在 `bot.controller_state.busy=false` 时自行发布 normal 意图（score 0.5、`move,skill,pickup`），自己维护观察与目标 generation；主控删除 idle 的 `bot.primary_executor` 委派与 idle goal 需求，保留由仲裁 holder 推导的 mode 投影供 supply/travel 触发；`stop/stay` 回执改为“仲裁释放 + 会话 `control_released`”确认，保持现有 `primary_idle_request` 的安全语义。
+- **R1d hunt 自主激活**：hunt 消费 `command.hunt` 与计划事实，自行发布 0.6 意图；主控删除 hunt 委派与直接 `hunt_phase` 执行；supply/travel 触发读取派生 mode。
+- **R1e follow/navigate 自主激活**：follow 消费 `command.follow` 并自行发布 0.7 意图；navigate 消费 `command.move`/quick move 事实并自行发布 0.8 意图；主控删除对应的委派与交接发布。
+- **R1f 收尾**：删除 `mode` 状态机、`bot.primary_executor` 委派、行为直接执行回退与 `behavior_session` 的 goal 门禁；保留派生 mode 投影与安全放键/handoff 释放；`bot.behavior_retire` 由控制器状态事实与仲裁释放替代。
+
+每个子切片：离线契约测试 + 开发服真机机制验收（命令切换、抢占与共存、handoff、会话重启恢复）；迁移期保留角色级回退开关 `behavior_autonomy=0` 回到旧委派路径，R1f 后删除。
+
+#### 9.4.4 待确认项
+
+1. R1a 采用共享事实还是直接把主控动作窗口接入仲裁租约（本设计推荐共享事实：不改动作路径、可等价验收；R4 后再评估租约）。
+2. R1c 起 `stop/stay` 回执的确认点从 goal generation 改为“仲裁释放 + 会话放键”是否可以接受（用户可见行为应保持：回执仍为 done/rejected，只是内部等待对象变化）。
+3. 单会话自部署形态（§9.3.7 第 2 条）影响 R1f 回退路径的删除方式。
 
 ## 10. 任务分解
 

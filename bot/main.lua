@@ -35,6 +35,7 @@ local metrics_module = require("lib.metrics")
 local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
+local controller_state = require("lib.controller_state")
 
 -- 主控事件消费者链：仲裁器是唯一 poll 入口，action.request 交给动作代理执行器
 -- （T4.2c 事务槽单一写者），其他事件交给外部意图入口消费 external 裁决（T7）。
@@ -42,6 +43,9 @@ local function dispatch_consumer(context, event)
     if action_executor.consumer(context, event) then return true end
     return intake.consumer(context, event)
 end
+
+-- 主控动作状态事实（R1a）的共享事实 TTL；每 tick 重发一次做租约式续期。
+local CONTROLLER_STATE_TTL_MS = 1000
 
 local function main(context)
     local memory = context.state
@@ -205,6 +209,24 @@ local function main(context)
                 route_path = nav_delegate and trip.path or nil,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
             }, 3000, "role")
+        end
+        -- R1a：把主控在行为委派之外直接操作的窗口投影成共享事实，供行为插件
+        -- 自主激活前判断“主控是否正在动作”。本切片只发布事实与变化审计，不改
+        -- 现有动作路径；R1c 起由行为插件消费（见 docs/BOT_FRAMEWORK.md §9.4）。
+        if context.shared then
+            local snapshot = controller_state.snapshot(memory, bot.mode,
+                current_world and current_world.scene_generation)
+            context.shared.publish("bot.controller_state", snapshot, CONTROLLER_STATE_TTL_MS, "role")
+            local signature = (snapshot.busy and snapshot.kind or "idle") .. "|" .. tostring(snapshot.mode)
+            if memory.controller_signature ~= signature then
+                memory.controller_signature = signature
+                io_module.event(context, "controller/state", {
+                    busy = snapshot.busy,
+                    kind = snapshot.kind,
+                    mode = snapshot.mode,
+                    scene_generation = snapshot.scene_generation,
+                })
+            end
         end
         return io_module.publish(context, current_world, now)
     end
