@@ -110,9 +110,23 @@ flowchart TB
 | 紧急意图 | `intent.urgent.survival` | 插件 → 仲裁器 |
 | 裁决 | `decision.grant`、`decision.yield`、`decision.preempt`、`decision.resume` | 仲裁器 → 插件 |
 | 结果 | `action.accepted`、`action.unknown`、`action.confirmed`、`plugin.fault` | 动作层/插件 → 总线 |
+| 外部意图 | `intent.external`（`source=cli/web/chat/domain/llm`，带 actor/seq/priority） | Intake → 主控仲裁 |
 | 外部 | `cli.command`、`plan.updated`、`domain.assignment`（TBD） | 外部桥 → 总线 |
 
 每 tick 分两阶段：事实与意图收集（插件只读、只发意图）→ 仲裁与提交（主控唯一写动作）。事件带 `seq/tick/source/level`；同一 tick 意图去重；派发轮次有上限，防事件风暴。
+
+### 3.4 统一外部意图入口（Intake）
+
+CLI、游戏内聊天指令、Web 控制台快捷指令当前都已落到 Bot 邮箱队列，但来源、身份、顺序和优先级语义没有统一：原生聊天桥写 `source=host`，CLI 写 `source=cli`，Web 经 `workbench` CLI 子进程后再写队列，三者无法区分来源，也无法比较操作者身份。
+
+统一为同一意图序列：
+
+- 三源适配器只做翻译：CLI adapter、chat adapter（原生桥/聊天桥）、Web adapter（Web 后端），统一写入 Intake。
+- 统一意图字段：`id/request_id`、`source=cli|web|chat|domain|llm(TBD)`、`actor`（操作者/发件人）、`kind/target/args`、`ttl`、`created_ms`、`character_id/session_id`、`priority`。
+- Intake 分配全局到达序号，做身份、TTL、重复校验；主控会话读取后发布 `intent.external` 事件到总线，再进入一般/紧急仲裁。
+- 来源语义：游戏内聊天指令属于游戏内交互，不计入外部决策，但同样进入统一序列并保留 `source=chat`；CLI 与 Web 快捷指令属于外部决策入口。运维类命令（open/close/status/script start 等）不进意图序列，仍走 CLI 宿主控制面。
+- 来源优先级与冲突规则（待确认）：例如游戏内 owner 指令 > CLI/Web 操作者指令 > 插件默认；安全紧急事件由插件发布，优先于所有外部意图。
+- 当前载体可以先用扩展后的 Bot 邮箱协议承载统一字段，后续再评估独立 Intake 进程；原生桥的聊天路径从“直接写邮箱”改为“写统一入口”，保留现有回复机制。
 
 ## 4. 插件契约
 
@@ -246,3 +260,4 @@ sequenceDiagram
 | T4 现有模块插件化迁移 | 现有模块包装为插件，行为等价，主控删硬编码 | T3 | 现有离线测试回归；实机机制验证 |
 | T5 公共配置与自适应基础 | 插件默认参数、运行时观察调整、角色配置依赖降低 | T4 | 同代码多角色可运行；不依赖逐角色配置 |
 | T6 域协调器接口预留 | 跨 bot 事件通道、域标识、外部 assignment 输入 | T3 | 契约测试；不实现协调策略 |
+| T7 统一外部意图入口 | 三源适配器、统一字段/seq/优先级、Intake 校验、来源透传 | T1 | 离线契约测试；三源写入同一序列可核对；游戏内指令 `source=chat` 可区分 |
