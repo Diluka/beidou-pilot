@@ -110,7 +110,7 @@ flowchart TB
 | 紧急意图 | `intent.urgent.survival` | 插件 → 仲裁器 |
 | 裁决 | `decision.grant`、`decision.yield`、`decision.preempt`、`decision.resume` | 仲裁器 → 插件 |
 | 结果 | `action.accepted`、`action.unknown`、`action.confirmed`、`plugin.fault` | 动作层/插件 → 总线 |
-| 外部意图 | `intent.external`（`source=cli/web/chat/domain/llm`，带 actor/seq/priority） | Intake → 主控仲裁 |
+| 外部意图 | `intent.external`（`source=cli/web/chat`，latest-only、到达即强制切换） | Intake → 主控仲裁 |
 | 外部 | `cli.command`、`plan.updated`、`domain.assignment`（TBD） | 外部桥 → 总线 |
 
 每 tick 分两阶段：事实与意图收集（插件只读、只发意图）→ 仲裁与提交（主控唯一写动作）。事件带 `seq/tick/source/level`；同一 tick 意图去重；派发轮次有上限，防事件风暴。
@@ -125,7 +125,10 @@ CLI、游戏内聊天指令、Web 控制台快捷指令当前都已落到 Bot �
 - 统一意图字段：`id/request_id`、`source=cli|web|chat|domain|llm(TBD)`、`actor`（操作者/发件人）、`kind/target/args`、`ttl`、`created_ms`、`character_id/session_id`、`priority`。
 - Intake 分配全局到达序号，做身份、TTL、重复校验；主控会话读取后发布 `intent.external` 事件到总线，再进入一般/紧急仲裁。
 - 来源语义：游戏内聊天指令属于游戏内交互，不计入外部决策，但同样进入统一序列并保留 `source=chat`；CLI 与 Web 快捷指令属于外部决策入口。运维类命令（open/close/status/script start 等）不进意图序列，仍走 CLI 宿主控制面。
-- 来源优先级与冲突规则（待确认）：例如游戏内 owner 指令 > CLI/Web 操作者指令 > 插件默认；安全紧急事件由插件发布，优先于所有外部意图。
+- **当前阶段（调试优先）：Intake 容量为 1，只保留最新一条外部意图。** 新意图到达即强制切换当前正在进行的 normal/exclusive 活动，不排队、不插队、不恢复旧意图；被覆盖的旧意图回执标记 `superseded`。三源同权，不区分来源优先级。
+- **不设 owner 概念。** bot 不属于任何人，任何人的游戏内指令都会尝试执行；`actor` 字段只用于审计、回执和调试定位，不做授权门槛，也不决定优先级。
+- 紧急事件执行期间是否允许外部强制切换待确认（建议保留最新一条等待紧急结束，避免调试指令打断生存处理）。
+- 后续再研究排队、插队、恢复与来源优先级；当前保持强制切换能力方便调试。
 - 当前载体可以先用扩展后的 Bot 邮箱协议承载统一字段，后续再评估独立 Intake 进程；原生桥的聊天路径从“直接写邮箱”改为“写统一入口”，保留现有回复机制。
 
 ## 4. 插件契约
@@ -256,8 +259,8 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | T1 事件总线与契约 | 跨会话事件发布/订阅、序号/来源/等级、去重与轮次上限、审计事件 | 无 | 离线契约测试；插件会话间事件顺序可核对 |
 | T2 插件接口与加载器 | describe/load/tick/on_event/on_preempt/on_resume；公共 plugins.conf；插件会话生命周期 | T1 | 新增插件只改清单即可加载；插件崩溃自动隔离/重启 |
-| T3 主控仲裁器 | 一般意图评分排序、紧急抢占、排他窗口、动作槽单一提交、裁决事件 | T2 | 离线场景：一般冲突切换、紧急抢占、排他窗口中断后不恢复旧状态 |
+| T3 主控仲裁器 | 一般意图评分排序、紧急抢占、排他窗口、外部意图强制切换通道、动作槽单一提交、裁决事件 | T2 | 离线场景：一般冲突切换、紧急抢占、排他窗口中断后不恢复旧状态、外部最新意图强制切换 |
 | T4 现有模块插件化迁移 | 现有模块包装为插件，行为等价，主控删硬编码 | T3 | 现有离线测试回归；实机机制验证 |
 | T5 公共配置与自适应基础 | 插件默认参数、运行时观察调整、角色配置依赖降低 | T4 | 同代码多角色可运行；不依赖逐角色配置 |
 | T6 域协调器接口预留 | 跨 bot 事件通道、域标识、外部 assignment 输入 | T3 | 契约测试；不实现协调策略 |
-| T7 统一外部意图入口 | 三源适配器、统一字段/seq/优先级、Intake 校验、来源透传 | T1 | 离线契约测试；三源写入同一序列可核对；游戏内指令 `source=chat` 可区分 |
+| T7 统一外部意图入口 | 三源适配器、统一字段、latest-only 单槽、强制切换、来源标记与审计 | T1 | 离线契约测试；三源写入同一序列可核对；新指令强制切换、旧回执 superseded；不设 owner |
