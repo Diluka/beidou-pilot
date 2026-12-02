@@ -294,7 +294,7 @@ T4 分三段推进，迁移期间不新增模块/功能：
 
 legacy 条目则由 CLI 负责启动与监督，主控插件主机跳过 legacy 条目（不重复启动、不监控、不发故障事件）；非 legacy 插件继续按 T2 语义由主控启动。
 
-当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，真实客户端待验），supply 待切；T4.2c 动作单写者与 T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。
+当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者与 T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。
 
 ## 10. 任务分解
 
