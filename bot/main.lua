@@ -1582,14 +1582,32 @@ local function main(context)
             if result then
                 if result.status == "failed" then
                     bot.last_error, memory.travel_failed = result.reason or "travel_failed", true
+                    io_module.event(context, "navigate/failed", {
+                        request_id = result.request_id, reason = result.reason,
+                        map_id = world.map_id, goal = hunt_map,
+                    })
                 elseif world.map_id ~= hunt_map then
                     bot.last_error, memory.travel_failed = "destination_unconfirmed", true
+                    io_module.event(context, "navigate/failed", {
+                        request_id = result.request_id, reason = "destination_unconfirmed",
+                        map_id = world.map_id, goal = hunt_map,
+                    })
                 end
                 release_binding()
                 return publish(world)
             end
             if nav_worker and nav_worker.status == "running" and not nav_worker.error then
-                -- R1e-2：navigate 会话自主激活并跨图；主控等待结果。
+                -- R1e-2：navigate 会话自主激活并跨图；主控等待结果。会话运行但长期
+                -- 无结果（错过请求事实/卡住）时按超时降级，避免无人值守无限等待。
+                if binding.started and now - binding.started >= 120 then
+                    bot.last_error, memory.travel_failed = "navigate_timeout", true
+                    io_module.event(context, "navigate/failed", {
+                        request_id = binding.id, reason = "navigate_timeout",
+                        map_id = world.map_id, goal = hunt_map,
+                    })
+                    release_binding()
+                    return publish(world)
+                end
                 binding_authorized = true
                 return publish(world)
             end
@@ -1626,7 +1644,8 @@ local function main(context)
                     memory.binding_nav = {id = context.tick.script_id .. "-bound-" .. memory.binding_counter,
                         kind = "bound", target = tostring(goal), path = route_path,
                         map_id = world.map_id, generation = world.scene_generation,
-                        character_id = character.id, nav_generation = memory.navigate_seq}
+                        character_id = character.id, nav_generation = memory.navigate_seq,
+                        started = now}
                     binding_authorized = true
                 else memory.travel = travel.new(legs, goal) end
                 io_module.event(context, "travel/start", {map_id = world.map_id, goal = goal})

@@ -17,23 +17,30 @@ local M = {}
 
 local kinds = {map = true, bound = true, npc = true, point = true}
 
--- 只读取并校验主控请求；未知/不完整请求按缺失处理，保守不激活。
-local function request_of(context)
-    if type(context) ~= "table" or type(context.shared) ~= "table" then return nil end
+-- 只读取并校验主控请求；未知/不完整请求按缺失处理，保守不激活，并给出原因
+-- 供限频审计（避免请求事实结构变化时静默卡住）。
+local function read_request(context)
+    if type(context) ~= "table" or type(context.shared) ~= "table" then return nil, "shared_unavailable" end
     local fact = context.shared.read("bot.navigate_request")
     local request = fact and fact.value
-    if type(request) ~= "table" then return nil end
-    if type(request.id) ~= "string" or request.id == "" then return nil end
-    if type(request.nav_generation) ~= "number" or request.nav_generation % 1 ~= 0 then return nil end
-    if not kinds[request.kind] then return nil end
-    if request.target == nil then return nil end
-    if request.kind ~= "bound" and type(request.deadline) ~= "number" then return nil end
+    if type(request) ~= "table" then return nil, nil end
+    if type(request.id) ~= "string" or request.id == "" then return nil, "invalid_id" end
+    if type(request.nav_generation) ~= "number" or request.nav_generation % 1 ~= 0 then
+        return nil, "invalid_nav_generation"
+    end
+    if not kinds[request.kind] then return nil, "invalid_kind" end
+    if request.target == nil then return nil, "missing_target" end
+    if request.kind ~= "bound" and type(request.deadline) ~= "number" then
+        return nil, "missing_deadline"
+    end
     local character = context.game and context.game.character
     if type(request.character_id) == "number"
-        and (not character or character.id ~= request.character_id) then return nil end
+        and (not character or character.id ~= request.character_id) then
+        return nil, "character_mismatch"
+    end
     local retire = context.shared.read("bot.behavior_retire")
     if type(retire) == "table" and type(retire.value) == "table"
-        and retire.value.navigate == context.tick.script_id then return nil end
+        and retire.value.navigate == context.tick.script_id then return nil, "retired" end
     return request
 end
 
@@ -50,7 +57,16 @@ function M.main(context)
     if world and world.character and world.character.hp and world.character.hp <= 0 then
         scene_generation = nil
     end
-    local request = request_of(context)
+    local request, invalid_reason = read_request(context)
+    if invalid_reason then
+        local now = tonumber(context.tick and context.tick.time) or 0
+        if not state.navigate_invalid_at or now - state.navigate_invalid_at >= 1 then
+            state.navigate_invalid_at = now
+            events.event(context, "navigate/request_invalid", {reason = invalid_reason})
+        end
+    else
+        state.navigate_invalid_at = nil
+    end
     local finished = request ~= nil and state.navigate_finished_id == request.id
     local enabled = request ~= nil and not finished
     local generation = request and request.nav_generation or 0
@@ -62,6 +78,14 @@ function M.main(context)
             state.navigate_finished_id = id
             state.navigate_request = nil
             state.graph, state.mover = nil, nil
+            events.event(context, "navigate/result", {
+                request_id = id,
+                kind = request.kind,
+                status = status,
+                reason = reason,
+                map_id = world and world.map_id or nil,
+                scene_generation = scene_generation,
+            })
             context.shared.publish("bot.navigate_result", {
                 request_id = id,
                 kind = request.kind,
