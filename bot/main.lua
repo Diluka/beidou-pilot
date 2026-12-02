@@ -36,6 +36,7 @@ local map_heat = require("lib.map_heat")
 local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
 local controller_state = require("lib.controller_state")
+local domain_channel = require("lib.domain_channel")
 
 -- 主控事件消费者链：仲裁器是唯一 poll 入口，action.request 交给动作代理执行器
 -- （T4.2c 事务槽单一写者），其他事件交给外部意图入口消费 external 裁决（T7）。
@@ -296,6 +297,20 @@ local function main(context)
     local plugin_ok, plugin_reason = pcall(plugin_host.step, context)
     if not plugin_ok then
         io_module.event(context, "plugin_host/error", {reason = tostring(plugin_reason)})
+    end
+    -- T6：域协调器接口预留。外部桥写入的有界 domain.assignment 槽位文件按一般
+    -- 总线事件发布（含 bot/域标识），主控不据此直接操作动作槽，本地仲裁机制不变。
+    local domain_ok, domain_processed, domain_reason = pcall(domain_channel.poll, context)
+    if not domain_ok then domain_reason = tostring(domain_processed) end
+    if domain_ok and domain_reason == "disabled" then domain_reason = nil end
+    if domain_reason then
+        if memory.domain_error_reason ~= domain_reason or not memory.domain_error_at
+            or now - memory.domain_error_at >= 10 then
+            memory.domain_error_reason, memory.domain_error_at = domain_reason, now
+            io_module.event(context, "domain/channel_error", {reason = domain_reason})
+        end
+    else
+        memory.domain_error_reason, memory.domain_error_at = nil, nil
     end
     -- 主控仲裁决策层：每 tick 单入口 poll 事件总线；无事件/插件时 no-op。
     local arbiter_ok, arbiter_result, arbiter_reason = pcall(arbiter.step, context)

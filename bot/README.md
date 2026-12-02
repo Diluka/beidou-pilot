@@ -23,6 +23,7 @@
 | `lib.action_executor` | `consumer(context, event)`、`flush(context)`；主控侧校验租约并在 tick 收尾执行 `action.request` |
 | `lib.growth_action` | `submit(context, worker, slot, op, fields, native)`；养成事务的代理门禁与本地回退 |
 | `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与派生 mode/目标事实（R1a/R1e） |
+| `lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
@@ -469,7 +470,7 @@ resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 31 modules
+bot smoke ok: 32 modules
 ```
 
 ## 测试辅助脚本
