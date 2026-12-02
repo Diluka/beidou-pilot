@@ -132,17 +132,15 @@ local function new_worker(name, options)
     end
     local window = options.window or "controller:30"
     local goal = {
-        kind = "idle", status = "ready", generation = 9, character_id = 7,
-        executor_session_id = "controller", controller_session_id = "controller",
-        growth_window = window, scene_generation = 5,
+        mode = "idle", status = "ready", character_id = 7,
+        controller_session_id = "controller", growth_window = window, scene_generation = 5,
     }
     local facts = {
-        ["bot.primary_goal"] = {session_id = "resident-primary-goal", value = goal},
+        ["bot.controller_context"] = {value = goal},
     }
     if options.admission ~= false then
         facts["bot.growth_admission"] = {session_id = "controller", value = {
-            worker = name, window = window, generation = 9, session_id = "this-" .. name,
-            scene_generation = 5,
+            worker = name, window = window, session_id = "this-" .. name, scene_generation = 5,
         }}
     end
     local report
@@ -465,10 +463,9 @@ do
     local admission = require("lib.growth_admission")
     local published
     local facts = {
-        ["bot.primary_goal"] = {session_id = "resident-primary-goal", value = {
-            kind = "idle", status = "ready", growth_window = "main:1", generation = 1,
-            executor_session_id = "main", controller_session_id = "main", character_id = 7,
-            scene_generation = 5,
+        ["bot.controller_context"] = {value = {
+            mode = "idle", status = "ready", growth_window = "main:1",
+            controller_session_id = "main", character_id = 7, scene_generation = 5,
         }},
         ["bot.growth.ap"] = {session_id = "side-ap", value = {
             window = "main:1", blocking = true, demand = true, character_id = 7, scene_generation = 5,
@@ -480,7 +477,7 @@ do
             bot = {config = {resident_ap_enabled = 1}},
             growth_lane = {claim = {
                 worker = "ap", session_id = "side-ap", window = "main:1",
-                scene_generation = 5, generation = 1,
+                scene_generation = 5,
             }, deadline = 5},
         },
         tick = {script_id = "main", time = 0, scene_generation = 5,

@@ -29,15 +29,15 @@ local world_module = require("lib.world")
 local observe = world_module.observe
 world.character.id = 7
 world_module.observe = function() return world end
-local primary = {session_id = "resident-primary-goal", value = {
-    kind = "idle", status = "ready", generation = 9, character_id = 7, executor_session_id = "controller",
-    controller_session_id = "controller", growth_window = "controller:30", scene_generation = 5,
+local control = {value = {
+    mode = "idle", status = "ready", character_id = 7, controller_session_id = "controller",
+    growth_window = "controller:30", scene_generation = 5,
 }}
 local grant = {session_id = "controller", value = {
-    worker = "ap", window = "controller:30", generation = 9, session_id = "this-ap", scene_generation = 5,
+    worker = "ap", window = "controller:30", session_id = "this-ap", scene_generation = 5,
 }}
 local owner = {status = "running", control_released = false}
-local facts = {["bot.primary_goal"] = primary}
+local facts = {["bot.controller_context"] = control}
 local resident = {
     state = {bot = {config = {resident_ap_enabled = 1}}}, game = ctx.game,
     tick = {script_id = "this-ap", scene_generation = 5, session_status = function(id)
@@ -66,15 +66,15 @@ grant.value.session_id = "other-ap"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
 grant.value.session_id, grant.value.scene_generation = "this-ap", 6
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-grant.value.scene_generation, primary.value.generation = 5, 10
+grant.value.scene_generation, control.value.scene_generation = 5, 6
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-primary.value.generation, primary.value.kind = 9, "supply"
+control.value.scene_generation, control.value.mode = 5, "supply_hold"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-primary.value.kind, primary.value.growth_window = "idle", "different-window"
+control.value.mode, control.value.growth_window = "idle", "different-window"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-primary.value.growth_window, primary.value.executor_session_id = "controller:30", "old-idle"
+control.value.growth_window, control.value.controller_session_id = "controller:30", "old-idle"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-primary.value.executor_session_id = "controller"
+control.value.controller_session_id = "controller"
 local report = runner.main(resident, "ap")
 assert(report.window == "controller:30" and report.reason == "checked" and report.demand == nil and calls == 3)
 facts["bot.growth_admission"] = nil
@@ -117,12 +117,12 @@ local function inject(topic, value)
 end
 
 local gate_facts = {
-    ["bot.primary_goal"] = {session_id = "resident-primary-goal", value = {
-        kind = "idle", status = "ready", generation = 11, character_id = 7, executor_session_id = "controller",
-        controller_session_id = "controller", growth_window = "controller:40", scene_generation = 5,
+    ["bot.controller_context"] = {value = {
+        mode = "idle", status = "ready", character_id = 7, controller_session_id = "controller",
+        growth_window = "controller:40", scene_generation = 5,
     }},
     ["bot.growth_admission"] = {session_id = "controller", value = {
-        worker = "ap", window = "controller:40", generation = 11, session_id = "gate-ap", scene_generation = 5,
+        worker = "ap", window = "controller:40", session_id = "gate-ap", scene_generation = 5,
     }},
 }
 local gate_report

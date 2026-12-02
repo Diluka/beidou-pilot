@@ -55,26 +55,36 @@ end
 
 local active_primary = {idle = true, hunt = true, follow = true}
 
+-- T4.3 R2：admission 依据主控直接发布的 bot.controller_context；窗口串唯一，
+-- 不再依赖 coordinator goal 代际。
 local function admission(ctx, world, worker)
     local fact = ctx.shared.read("bot.growth_admission")
-    local primary = ctx.shared.read("bot.primary_goal")
-    if not fact or not primary then return nil, "admission_unavailable" end
-    local goal, grant = primary.value, fact.value
-    if type(goal) ~= "table" or type(grant) ~= "table" or primary.session_id ~= "resident-primary-goal"
-        or goal.status ~= "ready" or goal.controller_session_id ~= fact.session_id
-        or goal.executor_session_id ~= fact.session_id or not world.character or world.character.id ~= goal.character_id
-        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id or goal.scene_generation ~= ctx.tick.scene_generation
-        or grant.scene_generation ~= ctx.tick.scene_generation or grant.generation ~= goal.generation
-        or type(grant.window) ~= "string" or grant.window ~= goal.growth_window then
+    local control_fact = ctx.shared.read("bot.controller_context")
+    if not fact or not control_fact then return nil, "admission_unavailable" end
+    local control, grant = control_fact.value, fact.value
+    if type(control) ~= "table" or type(grant) ~= "table"
+        or control.status ~= "ready" or control.controller_session_id ~= fact.session_id
+        or not world.character or world.character.id ~= control.character_id
+        or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id
+        or control.scene_generation ~= ctx.tick.scene_generation
+        or grant.scene_generation ~= ctx.tick.scene_generation
+        or type(grant.window) ~= "string" or grant.window ~= control.growth_window then
         return nil, "admission_denied"
     end
     local controller = ctx.tick.session_status(fact.session_id)
     if not controller or controller.status ~= "running" or controller.control_released ~= true then
         return nil, "controller_release_pending"
     end
-    if not (active_primary[goal.kind] and grant.equipment_ref == nil or goal.kind == "supply" and worker == "equipment"
-        and type(grant.equipment_ref) == "string" and not goal.workflow_token and goal.request_id == grant.workflow_token
-        and type(grant.workflow_deadline) == "number" and os.time() < grant.workflow_deadline) then
+    -- supply 收货许可仍以 coordinator goal 的 workflow_token 为界（R4 再迁）。
+    local supply_scope = false
+    if control.mode == "supply_hold" and worker == "equipment" and type(grant.equipment_ref) == "string" then
+        local goal_fact = ctx.shared.read("bot.primary_goal")
+        local goal = goal_fact and goal_fact.session_id == "resident-primary-goal" and goal_fact.value
+        supply_scope = type(goal) == "table" and goal.kind == "supply" and not goal.workflow_token
+            and goal.request_id == grant.workflow_token
+            and type(grant.workflow_deadline) == "number" and os.time() < grant.workflow_deadline
+    end
+    if not (active_primary[control.mode] and grant.equipment_ref == nil or supply_scope) then
         return nil, "admission_denied"
     end
     return grant.window, nil, grant.equipment_ref
