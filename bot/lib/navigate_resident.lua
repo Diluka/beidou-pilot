@@ -184,8 +184,8 @@ function M.main(context)
             portal.record(context, state, request_state.travel, context.tick.script_id, id)
             if event then events.event(context, "travel/" .. event.kind, event) end
             if status == "done" then
-                local arrived = world.map_id == tonumber(tostring(request.target))
-                return finish(arrived and "arrived" or "failed", arrived and nil or "destination_unconfirmed")
+                if world.map_id == tonumber(tostring(request.target)) then return finish("arrived") end
+                return finish("failed", "destination_unconfirmed")
             elseif status == "failed" then
                 return finish("failed", reason or "travel_failed")
             end

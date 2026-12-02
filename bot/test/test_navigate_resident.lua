@@ -131,7 +131,8 @@ world = {ready = true, scene_generation = 2, map_id = 2, character = {x = 1, y =
 active, status = resident.main(context(state))
 result = last_result()
 assert(active == true and status == "finished" and result.request_id == "c"
-    and result.status == "arrived" and result.map_id == 2 and result.scene_generation == 2)
+    and result.status == "arrived" and result.reason == nil
+    and result.map_id == 2 and result.scene_generation == 2)
 request = nil
 resident.main(context(state))
 
