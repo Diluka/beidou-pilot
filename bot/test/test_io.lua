@@ -190,12 +190,19 @@ files["/work/bot/checkpoint.conf"] = nil
 assert(state_module.new().last_error == "checkpoint_invalid_or_missing")
 assert(state_module.apply(state, {kind = "follow", target = "12"}))
 assert(state.mode == "follow" and state.target == "12")
+assert(state.phase == nil and state.behavior_kind == "follow",
+    "behavior commands must not write the business phase")
 assert(state_module.apply(state, {kind = "status"}) and state.mode == "follow")
 assert(state_module.apply(state, {kind = "hunt"}) and state.mode == "hunt" and state.target == nil)
+assert(state.phase == nil and state.behavior_kind == "hunt", "hunt is projected from the behavior kind")
+assert(state_module.apply(state, {kind = "move", move_kind = "map", target = "3"})
+    and state.mode == "travel" and state.phase == "travel" and state.behavior_kind == "idle",
+    "quick move keeps its business phase while the behavior command stays idle")
 assert(state_module.apply(state, {kind = "follow", target = "12"}) and state.mode == "follow" and state.target == "12")
 local stopped = 0
 state.player = {stop = function() stopped = stopped + 1; return true end}
 assert(state_module.apply(state, {kind = "stay"}) and state.mode == "idle" and stopped == 1)
+assert(state.phase == nil and state.behavior_kind == "idle", "stay clears phase and projects idle")
 assert(state_module.apply(state, {kind = "stop"}) and state.mode == "idle" and state.target == nil and stopped == 2)
 assert(not state_module.transition(state, "invalid", "test"))
 assert(state_module.transition(state, "dead", "test") and state.mode == "dead")
@@ -331,17 +338,35 @@ local fake_modules = {
     },
     ["lib.state"] = {
         new = function() error("unexpected state initialization") end,
+        project_mode = function(state)
+            state.mode = state.phase or state.behavior_kind or "idle"
+            return state.mode
+        end,
         apply = function(state, command)
             if command.kind == "follow" then
-                state.mode, state.target = "follow", command.target
+                state.phase, state.behavior_kind, state.target, state.mode = nil, "follow", command.target, "follow"
             elseif command.kind == "hunt" then
-                state.mode, state.target = "hunt", nil
+                state.phase, state.behavior_kind, state.target, state.mode = nil, "hunt", nil, "hunt"
+            elseif command.kind == "move" then
+                local follow = command.move_kind ~= "map"
+                state.phase, state.behavior_kind = follow and "follow" or "travel", "idle"
+                state.target = follow and (command.move_kind .. ":" .. command.target) or nil
+                state.mode = state.phase
+            elseif command.kind == "travel" then
+                state.phase, state.target, state.mode = "travel", command.target, "travel"
+            elseif command.kind == "stop" or command.kind == "stay" then
+                state.phase, state.behavior_kind, state.target, state.mode = nil, "idle", nil, "idle"
             else
                 state.mode = command.kind
             end
             return true
         end,
         transition = function(state, mode)
+            if mode == "idle" or mode == "hunt" or mode == "follow" then
+                state.phase, state.behavior_kind = nil, mode
+            else
+                state.phase = mode
+            end
             state.mode = mode
             return true
         end,
@@ -522,7 +547,7 @@ assert(recovery_context.state.mover == nil, "recovery must not require or create
 follow_action = nil
 recovery_context.state.bot.mode, recovery_context.tick.time, calls = "follow", 20.1, {}
 environment.__test_main(recovery_context)
-assert(table.concat(calls, ",") == "observe,sustain,follow,publish")
+assert(table.concat(calls, ",") == "observe,sustain,follow,publish", table.concat(calls, ","))
 assert(recovery_context.state.mover == nil and recovery_context.state.mover_attempt_generation == nil,
     "no follow action must not create a mover")
 
