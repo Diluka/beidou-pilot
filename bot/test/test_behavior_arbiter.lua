@@ -314,8 +314,10 @@ for _, entry in ipairs(entries) do
     _G.main = saved_main
 end
 
--- 8) idle/navigate 入口的 supply_handoff done 判断保留：目标切 supply 且已放键。
-for _, kind in ipairs({"idle", "navigate"}) do
+-- 8) idle 入口的 supply_handoff done 判断保留：目标切 supply 且已放键。
+-- navigate 在 R1e-2 改为按 bot.navigate_request 自主激活，不再读取 goal 交接；
+-- 其请求撤销/结果发布由 test_navigate_resident 覆盖。
+for _, kind in ipairs({"idle"}) do
     local entry_bus = new_bus()
     local context, goal = new_context(entry_bus, {
         retire = {session_id = "main", value = {[kind] = "worker"}},
