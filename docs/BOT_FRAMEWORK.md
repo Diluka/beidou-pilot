@@ -237,6 +237,7 @@ sequenceDiagram
 - 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。被抢占者不恢复旧状态。
 - 常量：意图 TTL 5000ms、排他窗口 10000ms、外部窗口 5000ms、裁决事件 TTL 2000ms，均可用 `ttl_ms`（100–60000）覆盖；每 tick 最多 8 个裁决，urgent/external 与释放可越过上限并计 `over_budget`。
 - 失败语义：内部不抛异常，`M.step` 自身用 pcall 包装；主控接入失败只写 `arbiter/error` 事件。裁决事件用于审计与插件响应，不表示游戏动作已执行。
+- **影子通道（T4.2a）**：`intent.shadow`（value.level=`normal|urgent`）进入独立影子状态（`state.arbiter.shadow` 下的 intents/holder/urgent/decisions），按与生产相同的评分/aging/urgent/TTL/每 tick 上限规则产出 `decision.shadow.grant/yield/preempt/release`；影子决策只交给通过 `arbiter.set_consumer` 注册的 consumer，不写生产 `arbiter/*` 审计。影子通道不读写生产 `state.holder/intents/urgent/decisions`，生产意图也不进入影子通道；`intent.release` 按 `request_id` 的 `shadow:` 前缀路由到影子通道。插件侧不得订阅 `decision.shadow.*`，影子决策不驱动生产动作。
 
 动作边界：T3 只保证任一时刻至多一个 normal/exclusive 持有者，并把决策事件发给插件；实际动作仍由插件在自己会话提交。跨会话动作代理与单一写者收敛在 T4 迁移时完成（5.4 的长期目标）。
 
@@ -280,6 +281,12 @@ T4 分三段推进，迁移期间不新增模块/功能：
 - **T4.1 清单驱动现有会话启动。** 公共 `bot/plugins.conf` 登记现有 8 个会话为 legacy 条目（survival、idle/navigate/follow/hunt、equipment/ap/sp），CLI `start_default_bot` 读取镜像清单并按 `order` 启动，替代硬编码元组；默认清单的会话集合、启动顺序、`extra_context` 与迁移前一致。清单字段：`plugin.<id>.enabled`（0/1）、`legacy`（0/1）、`role`（survival/behavior/growth）、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数）、`interval_ms`（非 legacy 插件保留）。清单缺失（旧镜像）回退 CLI 内置默认列表；清单存在但非法或缺少完整 legacy 集合时报错，不启动半组会话。
 - **T4.2 业务插件化与动作单写者。** 逐个把 legacy 会话迁为普通插件（主控启动/仲裁），收敛跨会话动作单一提交；动作单写者从 T3 决策层边界推进到实际提交路径。迁移期间不新增模块/功能。
 - **T4.3 legacy.controller 退役。** 现有模块全部迁移后删除 `legacy.controller` 过渡插件，主控不再承载业务调度；清单中的 legacy 条目一并移除。
+
+### 9.2 T4.2 子阶段
+
+- **T4.2a 影子对照（本阶段）。** 主控在 `publish` 旁路调用 `bot/lib/shadow_arbiter.lua`：按当前实际状态（模式/目标/HP/补给撤退/养成接管/死亡）发布 `intent.shadow`（value.level=`normal|urgent`），由仲裁器的独立影子通道产出 `decision.shadow.*` 并经 `arbiter.set_consumer` 交给影子 consumer；只写 `arbiter/shadow` 对照事件与差异标记。影子通道使用独立状态与决策主题，不改生产 `state.holder/intents/urgent/decisions`，不产生生产 `decision.*`；不调用动作、不改模式/输入/旧状态、不参与生产调度。意图默认 1s 节流、urgent 只在状态转换时发布，旧镜像无 `context.events` 时 no-op。用途是在切换前用真实信号收集影子与实际调度的差异证据。
+- **T4.2b 按模块切换。** 按差异证据逐个把 legacy 会话切为真插件（生存→紧急意图、行为→一般意图、养成/补给→窗口申请），每切一个模块补契约测试并保留回退开关；切换期间旧调度与插件调度不得同时提交动作。
+- **T4.2c 动作单写者收敛。** 把跨会话动作提交收口到主控/授权窗口，插件只发意图并接收决策；完成 T4.3 前置条件。
 
 legacy 条目则由 CLI 负责启动与监督，主控插件主机跳过 legacy 条目（不重复启动、不监控、不发故障事件）；非 legacy 插件继续按 T2 语义由主控启动。
 

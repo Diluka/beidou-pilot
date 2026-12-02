@@ -6,6 +6,7 @@
 local io_module = require("lib.io")
 local plugin_host = require("lib.plugin_host")
 local arbiter = require("lib.arbiter")
+local shadow = require("lib.shadow_arbiter")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -45,6 +46,10 @@ local function main(context)
         memory.last_poll = nil
         memory.force_publish = true
         io_module.event(context, "mode", {mode = "recover", reason = memory.bot.last_error})
+        -- 影子意图总线 consumer 只注册一次；arbiter 每 tick poll 时回调。
+        if type(arbiter.set_consumer) == "function" then
+            pcall(arbiter.set_consumer, context, shadow.consumer)
+        end
     end
 
     local bot = memory.bot
@@ -126,6 +131,20 @@ local function main(context)
     local workflow_hold
     local function publish(current_world)
         mark("publish")
+        -- T4.2a 影子意图：旁路记录实际状态与仲裁对照，不参与生产调度、不动作。
+        local shadow_ok, shadow_reason = pcall(shadow.step, context, {
+            mode = bot.mode,
+            target = bot.target,
+            hp = current_world and current_world.character and current_world.character.hp,
+            max_hp = current_world and current_world.character and current_world.character.max_hp,
+            low_supply = memory.supply_retreat ~= nil or bot.supply_requested ~= nil,
+            retreating = bot.mode == "retreat",
+            growth_takeover = memory.growth_lane ~= nil and memory.growth_lane.claim ~= nil,
+            dead = bot.mode == "dead",
+        })
+        if not shadow_ok then
+            io_module.event(context, "shadow/error", {reason = tostring(shadow_reason)})
+        end
         local retreat = memory.supply_retreat
         if retreat and retreat.failed then bot.last_error = "supply_retreat_" .. retreat.failed end
         if memory.metrics and not metrics_sampled then
