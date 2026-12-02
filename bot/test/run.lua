@@ -120,6 +120,7 @@ local expected = {
     state = {
         new = 0,
         apply = 2,
+        project_mode = 1,
         transition = 3,
     },
     world = {

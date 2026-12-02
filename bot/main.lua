@@ -84,26 +84,53 @@ local function main(context)
     -- T4.3 R1f-2：行为激活改由框架持久命令事实驱动。主控把“当前行为命令”
     -- 维护在这里并发布 bot.command_state；行为插件不再从 controller_state.mode
     -- 推导激活条件。mode 仍作为派生投影保留给 state/ops，删除在 R1f-2 后续切片。
-    if type(memory.behavior) ~= "table" then
-        memory.behavior = {kind = "idle", issued_at_ms = os.time() * 1000}
+    -- 兼容旧 state（单会话自部署/checkpoint/测试夹具）直接写 mode：只有外部
+    -- 写入使 mode 与上一 tick 投影不同时才采纳；生产运行时 mode 由本函数投影，
+    -- 两者始终一致。
+    local previous_projection = bot.phase or bot.behavior_kind or "idle"
+    if bot.mode ~= nil and bot.mode ~= previous_projection then
+        if bot.mode == "idle" or bot.mode == "hunt" or bot.mode == "follow" then
+            bot.phase, bot.behavior_kind = nil, bot.mode
+        else
+            bot.phase = bot.mode
+        end
     end
+    if bot.behavior_kind == nil then bot.behavior_kind = "idle" end
+    if type(memory.behavior) ~= "table" then
+        memory.behavior = {kind = bot.behavior_kind or "idle", issued_at_ms = os.time() * 1000}
+    end
+    if bot.phase == nil and bot.mode == "recover" then bot.phase = "recover" end
     local behavior = memory.behavior
+    if bot.phase == nil and bot.behavior_kind and bot.behavior_kind ~= behavior.kind then
+        -- 兼容旧单会话入口/测试夹具直接写 mode 的初始化。
+        behavior.kind = bot.behavior_kind
+    end
+    -- R1f-2b：mode 是由业务阶段（bot.phase）与命令行为事实派生的投影；行为命令
+    -- 不再直接写 mode 状态机。业务代码暂时继续读派生 mode，删除留到 R2。
+    local function project_mode()
+        bot.behavior_kind = behavior.kind
+        bot.mode = bot.phase or behavior.kind or "idle"
+    end
     local function set_behavior(kind, target, command)
         local request_id = command and command.id or nil
-        if behavior.kind == kind and behavior.target == target and behavior.request_id == request_id then return end
+        if behavior.kind == kind and behavior.target == target and behavior.request_id == request_id then
+            project_mode()
+            return
+        end
         behavior.kind, behavior.target = kind, target
         behavior.request_id = request_id
         behavior.source = command and command.source or (kind == "idle" and "system" or "main")
         behavior.issued_at_ms = os.time() * 1000
+        project_mode()
         memory.force_publish = true
     end
     local function transition_mode(mode, reason)
         local ok = state_module.transition(bot, mode, reason)
-        if mode == "idle" then set_behavior("idle", nil)
-        elseif mode == "hunt" then set_behavior("hunt", nil)
-        elseif mode == "follow" then set_behavior("follow", bot.target) end
+        behavior.kind = bot.behavior_kind or behavior.kind
+        project_mode()
         return ok
     end
+    project_mode()
     local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local binding_authorized = false
@@ -712,7 +739,7 @@ local function main(context)
         if not deferred then
             if command._ok and command.kind ~= "revive" then
                 command._ok, command._reason = state_module.apply(bot, command)
-                if previous_mode == "dead" then bot.mode = "dead" end
+                if previous_mode == "dead" then bot.phase, bot.mode = "dead", "dead" end
             end
             if not command._ok then bot.last_error = command._reason end
             if command._ok and command.kind == "follow" then
@@ -725,6 +752,7 @@ local function main(context)
                 elseif command.kind == "hunt" then set_behavior("hunt", nil, command)
                 elseif command.kind == "stop" or command.kind == "stay" then set_behavior("idle", nil, command)
                 elseif command.kind == "move" then set_behavior("idle", nil, command) end
+                project_mode()
                 if command.kind == "stop" or command.kind == "stay" then
                     if memory.revive_pending then memory.revive_pending.cancelled = true end
                     memory.travel_suspended = true
