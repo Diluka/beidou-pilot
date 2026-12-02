@@ -59,6 +59,32 @@ if fact then assert(fact.value.low and fact.value.count == 8 and fact.session_id
 - 只有成功且未丢弃的回调变更才可见；会话结束、取消或失败时由运行时撤掉其事实。`scene` 事实不跨场景，`role` 事实只在角色身份连续可确认时保留。离开所绑定的角色或身份不可确认时不交换旧数据。
 - `read(topic)` 返回独立快照 `{value=..., session_id=..., scope=...}` 或 `nil`。修改快照不影响别人；在新事实尚未提交、过期、场景或角色不匹配时不能读到该事实。共享事实不落盘，也不作为动作执行或结果确认。
 
+### 同一客户端进程内的事件总线
+
+`context.events` 是同一客户端进程内、跨 tick 会话共享的事件总线，只用于模块协作，不落盘、不跨进程、不授予动作权限。两个函数都只能在该会话的 `main(context)` 调用期间使用。
+
+```lua
+-- 发布会话：草稿只在本次 main 被接受时提交。
+local seq, reason = context.events.publish("bot.supply.low", { item = 2000002, count = 0 },
+    { level = "urgent", ttl_ms = 2000, dedupe = "supply-low-2000002" })
+assert(seq, reason)
+-- 其他会话按自己的节奏轮询，每次最多 32 条。
+local batch, poll_reason = context.events.poll()
+if batch then
+    for _, event in ipairs(batch.events) do
+        assert(event.seq and event.topic and event.source and event.published_ms ~= nil)
+    end
+    if #batch.events > 0 then assert(batch.next == batch.events[#batch.events].seq) end
+end
+```
+
+- `publish(topic, value, options)` 成功返回事件序号（整数），失败返回 `nil, reason`。主题名为 1–128 字节 ASCII 字母、数字、`.`、`_`、`-`、`:`；`value` 取值域与共享事实相同（布尔、有限数字、UTF-8 字符串，或只含上述标量的浅层字符串键对象），编码不超过 1024 字节。`options` 可省略，只接受 `level`（`normal`/`urgent`，默认 `normal`）、`ttl_ms`（整数 100–60000，默认 2000）和 `dedupe`（字符串不超过 128 字节）；未知选项或类型错误返回 `nil, reason`。错误原因包括 `invalid_topic/invalid_level/invalid_ttl/invalid_dedupe/invalid_value/event_value_too_large/dedupe_repeat/event_bus_full/outside_main/invalid_options`。
+- 发布先进入本会话草稿；只有本次 `main` 被接受（不是错误、超限丢弃或 `failed`/`done` 等终态）才提交。未提交的草稿事件不会投递，事件序号可能留下空号。`dedupe` 在同一主题和键的有效期内重复发布返回 `nil, "dedupe_repeat"`，不再新增事件。
+- `poll()` 成功返回 `{events = {...}, next = seq}`，失败返回 `nil, reason`。每次最多 32 条、按 `seq` 升序，并跳过已过期事件推进游标；每个会话有独立游标，会话从接纳时刻开始，不接收历史事件。每会话每次 `main` 最多 poll 8 次，超出返回 `nil, "poll_budget_exceeded"`。事件项为 `{seq, topic, level, value, source, published_ms}`；`source` 是发布会话 ID，`published_ms` 是客户端运行时钟的毫秒数，只用于排序和调试，不对应游戏时间或墙钟。
+- 事件 TTL 在宿主 tick 开头统一清理，总线容量 256 条，满时返回 `event_bus_full`；过期、丢弃与去重计数见 `tick.profile.events`。事件不进入 `state.json`、不写文件，不作为动作受理或游戏效果确认。
+- 游标是会话级的：同一会话内应由一个入口调用 `poll()` 后按主题分发给内部模块，不要让多个消费者各自 `poll()`，否则先调用者会推进游标，其他消费者收不到后续事件。跨插件协作应各自使用独立会话（见框架设计）。
+- `script status` 的每个会话额外提供 `events={cursor, poll_calls, over_budget, received, published}`；运行时 `tick.profile` 增加 `events={published, delivered, dropped, expired, dedupe_rejected}`。
+
 ### 目录脚本包与模块装载
 
 tick 入口也可以是一个目录脚本包：`script run/start/describe DIR`，目录内固定以 `main.lua` 为入口，其他 `.lua` 文件按包内相对路径作为模块，由入口用 Lua 原生 `require` 装载。装载器只把包目录交给本会话做模块搜索，不复制或改写模块文件；包内脚本与镜像内置脚本、其他工作台脚本各自独立。
@@ -102,6 +128,7 @@ end
 | `context.state` | 脚本自有可写表，跨 tick 保留，不解释、不序列化、不落盘 |
 | `context.previous_observation` | 受管观察者重启时，同 Runtime 中同 ID、明确绑定相同实例和角色的上一会话最后一次被接受回调返回值的只读副本；不存在则为 `nil`。结束、失败、超限或日志写入失败的回调不更新。加载失败后重试仍保留原值；不继承 Lua 状态或动作 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
+| `context.events` | 只读；客户端进程内跨会话事件总线，`publish/poll` 契约见下文 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |
 | `context.game` | 只读领域入口及客户端级 `player` 状态机 |
@@ -123,7 +150,7 @@ end
 
 ### 性能观测
 
-原生桥顶层 `tick_profile` 及会话状态的 `tick.profile` 是同一份 **runtime 生命周期聚合**，不是 Lua `context.tick` 的字段，也不表示该会话独占成本。`host_tick_calls` 包含全部宿主调用和空闲早退，`active_frames` 为实际处理帧，`reentrant_tick_calls` 为重入早退。`tick/observe/refresh_core/lua` 各含 `samples/total_us/max_us`：分别计完整 Tick、宿主快照复制、核心领域刷新及 `main` 调用，单位微秒。Lua 项含调用过程中绑定与惰性领域读取，不含初始化或回调后的动作提交。子阶段已包含在完整 Tick 中，不能相加。排除 Start 初始化、宿主原有 Capture 及桥状态发布；空闲不会为了计时新增领域采集。降频时 `observe` 仍随活动宿主帧推进，`refresh_core` 只计有到期消费者的稳定帧，`lua` 只计实际入口调用，不能直接拿不同分母的均值相减作为净耗时。
+原生桥顶层 `tick_profile` 及会话状态的 `tick.profile` 是同一份 **runtime 生命周期聚合**，不是 Lua `context.tick` 的字段，也不表示该会话独占成本。`host_tick_calls` 包含全部宿主调用和空闲早退，`active_frames` 为实际处理帧，`reentrant_tick_calls` 为重入早退。`tick/observe/refresh_core/lua` 各含 `samples/total_us/max_us`：分别计完整 Tick、宿主快照复制、核心领域刷新及 `main` 调用，单位微秒。Lua 项含调用过程中绑定与惰性领域读取，不含初始化或回调后的动作提交。子阶段已包含在完整 Tick 中，不能相加。排除 Start 初始化、宿主原有 Capture 及桥状态发布；空闲不会为了计时新增领域采集。降频时 `observe` 仍随活动宿主帧推进，`refresh_core` 只计有到期消费者的稳定帧，`lua` 只计实际入口调用，不能直接拿不同分母的均值相减作为净耗时。`tick.profile.events` 另外给出跨会话事件总线的 `published/delivered/dropped/expired/dedupe_rejected` 计数，与 Lua 时间分开。
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
 

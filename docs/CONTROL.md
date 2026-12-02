@@ -58,7 +58,7 @@ Lua 发布仍使用原有单行 `script` 操作和 UTF-8 源码文件。目录�
 
 `cancel_script` 只停止对应 `script.id` 并确认其输入释放，不全局放键；旧桥不提供 `scripts` 能力时直接返回 `bridge_tick_unsupported`，不回退到其他引擎。
 
-`state.json` 保留 `script`（最新接纳会话）及稳定的旧字段，新增 `scripts` 数组，每项沿用 `id/status/reason/error/resumes/budget_yields/last_resume_us/max_resume_us` 并携带 `mode="tick"` 和会话级 `control_released`。tick 额外有 `tick={index,time,delta,scene_generation,overrun,overruns,budget_ms,overrun_policy,abort_commit}` 与客户端共享 `player` 操作快照；目录脚本包会话另有 `module_root`（本端原生包根）和 `modules`（实际装载模块的 `name/file` 列表），单文件会话没有这两个字段。包会话的模块缺失、编译或运行错误带来源模块与行号，错误保留 Lua traceback。`player` 只区分当前输入槽和已开始的原生动作，不暴露 `input_settled/control_released`；Lua 直接返回 done，由 Runtime 确认停止所属持续输入（持键路径包含真实释放），槽空不表示停止已确认。原始 `command` 只反映最近命令，不代表所有会话；CLI 等待按 `scriptId` 定位自己的会话。
+`state.json` 保留 `script`（最新接纳会话）及稳定的旧字段，新增 `scripts` 数组，每项沿用 `id/status/reason/error/resumes/budget_yields/last_resume_us/max_resume_us` 并携带 `mode="tick"` 和会话级 `control_released`；tick 会话另有 `events={cursor,poll_calls,over_budget,received,published}`，只投影进程内事件总线游标与计数。tick 额外有 `tick={index,time,delta,scene_generation,overrun,overruns,budget_ms,overrun_policy,abort_commit}` 与客户端共享 `player` 操作快照；`tick_profile` 增加 `events={published,delivered,dropped,expired,dedupe_rejected}` 聚合；跨会话事件总线只在客户端进程内，不写入 `state.json`，契约见 [tick API](LUA_TICK_API.md#同一客户端进程内的事件总线)；目录脚本包会话另有 `module_root`（本端原生包根）和 `modules`（实际装载模块的 `name/file` 列表），单文件会话没有这两个字段。包会话的模块缺失、编译或运行错误带来源模块与行号，错误保留 Lua traceback。`player` 只区分当前输入槽和已开始的原生动作，不暴露 `input_settled/control_released`；Lua 直接返回 done，由 Runtime 确认停止所属持续输入（持键路径包含真实释放），槽空不表示停止已确认。原始 `command` 只反映最近命令，不代表所有会话；CLI 等待按 `scriptId` 定位自己的会话。
 
 完成或取消的释放判断使用该会话的 `control_released`，不要求全局 `held_keys=[]`；全局仍可能包含其他会话的合法持键。`stop`/`bridge stop` 才要求全部会话停止及全局输入释放。
 

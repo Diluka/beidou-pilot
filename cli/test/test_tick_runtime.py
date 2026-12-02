@@ -173,6 +173,9 @@ end
     def test_shared_facts_enforce_bounds_and_discard_stale_or_failed_writes(self) -> None:
         self.run_contract("shared-context-boundaries")
 
+    def test_cross_session_event_bus_orders_events_and_discards_unaccepted_drafts(self) -> None:
+        self.run_contract("event-bus")
+
     def test_owned_stop_and_dynamic_errors_preserve_survival_session_input(self) -> None:
         self.run_contract("owned-stop-sessions")
 
