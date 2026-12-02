@@ -27,6 +27,24 @@ local function valid_id(value, limit)
     return length > 0 and length <= (limit or 128) and value:match("^[%w_.:%-]+$") ~= nil
 end
 
+-- 动作槽冲突判定：空槽集是 wildcard（与任何槽冲突，保持旧单持有者语义），
+-- 否则两个槽集求交集，非空即冲突。
+local function slots_conflict(left, right)
+    if #left == 0 or #right == 0 then return true end
+    for _, name in ipairs(left) do
+        for _, other in ipairs(right) do
+            if name == other then return true end
+        end
+    end
+    return false
+end
+
+-- 裁决 payload 的 slots 线格式与意图事件一致：逗号分隔字符串，wildcard 显式为空串。
+local function slots_text(slots)
+    if type(slots) ~= "table" or #slots == 0 then return "" end
+    return table.concat(slots, ",")
+end
+
 local function now_of(context, deps)
     if deps and deps.now ~= nil then return deps.now end
     local time = context.tick and context.tick.time
@@ -53,6 +71,7 @@ local function new_channel()
             released = 0,
             ignored = 0,
             duplicates = 0,
+            renewed = 0,
             decisions = 0,
             over_budget = 0,
             pending = 0,
@@ -190,15 +209,29 @@ local function effective_score(intent, tick)
     return intent.score + AGING_WEIGHT * waited
 end
 
-local function choose_best(state, tick)
+local function choose_best(state, tick, blocked_slots)
     local best, best_score
     for _, intent in pairs(state.intents) do
-        local score = effective_score(intent, tick)
-        if best == nil or score > best_score or (score == best_score and intent.request_id < best.request_id) then
-            best, best_score = intent, score
+        -- urgent 持有期间，与之槽冲突的候选保持等待，不参与本轮排序。
+        if not blocked_slots or not slots_conflict(intent.slots, blocked_slots) then
+            local score = effective_score(intent, tick)
+            if best == nil or score > best_score or (score == best_score and intent.request_id < best.request_id) then
+                best, best_score = intent, score
+            end
         end
     end
     return best
+end
+
+-- 同一 request_id 的意图视为租约续期：刷新到期时间，不重复发布 grant。
+-- 意图事件 TTL（总线清理）与这里的持有窗口 TTL 是两回事。
+local function renew_lease(state, record, intent, now, exclusive_cap)
+    if not record or record.request_id ~= intent.request_id then return false end
+    local ttl = intent.ttl_ms or DEFAULT_INTENT_TTL_MS
+    if exclusive_cap and record.exclusive then ttl = math.min(ttl, EXCLUSIVE_TTL_MS) end
+    record.expires_at = now + ttl / 1000
+    state.stats.renewed = state.stats.renewed + 1
+    return true
 end
 
 local function grant(state, context, deps, intent, level, reason, exclusive, force, now, opts)
@@ -227,6 +260,7 @@ local function grant(state, context, deps, intent, level, reason, exclusive, for
         level = level or intent.level,
         reason = reason,
         score = intent.score,
+        slots = slots_text(intent.slots),
     }, (level == "urgent" or level == "external") and "urgent" or "normal", force, opts)
 end
 
@@ -240,6 +274,7 @@ local function release_holder(state, context, deps, reason, force, opts)
         intent = holder.intent,
         level = holder.level,
         reason = reason,
+        slots = slots_text(holder.slots),
     }, holder.level == "urgent" and "urgent" or "normal", force, opts)
     return true
 end
@@ -289,6 +324,7 @@ local function execute_external(state, context, deps, now, opts)
             intent = state.holder.intent,
             level = state.holder.level,
             reason = "external",
+            slots = slots_text(state.holder.slots),
         }, "urgent", true, opts)
         state.holder = nil
     end
@@ -323,6 +359,25 @@ local function collect_intent(state, intent, now, tick)
     return true
 end
 
+-- 收下一条意图（生产与影子通道共用）：urgent 立即排队，已有 urgent 时忽略；
+-- normal 进入候选。request_id 与当前 holder/urgent 相同则续租，不重复授予。
+local function intake_intent(state, intent, now, tick)
+    if intent.level == "urgent" then
+        if state.urgent and renew_lease(state, state.urgent, intent, now, false) then
+            return
+        end
+        if state.urgent or state.pending_urgent then
+            state.stats.ignored = state.stats.ignored + 1
+        else
+            state.pending_urgent = intent
+        end
+        return
+    end
+    if not renew_lease(state, state.holder, intent, now, true) then
+        collect_intent(state, intent, now, tick)
+    end
+end
+
 local function arbitrate(state, context, deps, now, tick, opts)
     -- 1) 清理过期意图。
     expire_pending(state, now)
@@ -339,6 +394,7 @@ local function arbitrate(state, context, deps, now, tick, opts)
             intent = urgent.intent,
             level = "urgent",
             reason = "ttl",
+            slots = slots_text(urgent.slots),
         }, "urgent", true, opts)
     end
     -- 3) 收尾显式 release 请求。
@@ -353,6 +409,7 @@ local function arbitrate(state, context, deps, now, tick, opts)
                 intent = urgent.intent,
                 level = "urgent",
                 reason = "released",
+                slots = slots_text(urgent.slots),
             }, "urgent", true, opts)
         end
     end
@@ -360,18 +417,20 @@ local function arbitrate(state, context, deps, now, tick, opts)
         state.release_requested = nil
         release_holder(state, context, deps, "released", true, opts)
     end
-    -- 4) 紧急授予：到达即抢占；已有 urgent 时忽略后续 urgent。
+    -- 4) 紧急授予：已有 urgent 时忽略后续 urgent；与当前 holder 槽冲突才抢占，
+    --    槽不相交时保留 holder，二者共存。
     if state.pending_urgent then
         local urgent = state.pending_urgent
         state.pending_urgent = nil
         if not state.urgent then
-            if state.holder then
+            if state.holder and slots_conflict(state.holder.slots, urgent.slots) then
                 publish(context, deps, state, "preempt", {
                     plugin = state.holder.plugin,
                     request_id = state.holder.request_id,
                     intent = state.holder.intent,
                     level = state.holder.level,
                     reason = "urgent",
+                    slots = slots_text(state.holder.slots),
                 }, "urgent", true, opts)
                 state.holder = nil
             end
@@ -385,23 +444,24 @@ local function arbitrate(state, context, deps, now, tick, opts)
                 level = "urgent",
                 reason = "urgent",
                 score = urgent.score,
+                slots = slots_text(urgent.slots),
             }, "urgent", true, opts)
         else
             state.stats.ignored = state.stats.ignored + 1
         end
     end
-    -- 5) 紧急持有期间冻结一般仲裁与外部切换（外部请求只保留最新一条）。
-    if state.urgent then return end
-    -- 6) 外部 latest-only 请求优先。
-    if state.external_pending then
+    -- 5) 外部 latest-only 请求优先；external 是 wildcard，与 urgent 冲突，urgent 期间只保留最新一条。
+    if state.external_pending and not state.urgent then
         execute_external(state, context, deps, now, opts)
         return
     end
-    -- 7) 一般仲裁。
+    -- 6) 一般仲裁：urgent 持有期间继续，但与之槽冲突的候选保持等待（不授予、不丢弃），
+    --    抢占后授予的新 holder 也只会是与 urgent 槽不相交的候选。
+    local blocked_slots = state.urgent and state.urgent.slots or nil
     if state.holder then
         if state.holder.level == "external" then return end
         if state.holder.exclusive then return end
-        local best = choose_best(state, tick)
+        local best = choose_best(state, tick, blocked_slots)
         if not best then return end
         if not state.holder.preemptible then return end
         if effective_score(best, tick) <= state.holder.score + PREEMPT_MARGIN then return end
@@ -418,12 +478,13 @@ local function arbitrate(state, context, deps, now, tick, opts)
             level = previous.level,
             reason = "preempt",
             score = previous.score,
+            slots = slots_text(previous.slots),
         }, previous.level == "urgent" and "urgent" or "normal", true, opts)
         state.intents[best.request_id] = nil
         grant(state, context, deps, best, best.level, "preempt", false, true, now, opts)
         return
     end
-    local best = choose_best(state, tick)
+    local best = choose_best(state, tick, blocked_slots)
     if not best then return end
     if state.decisions + 1 > MAX_DECISIONS then
         state.over_budget = state.over_budget + 1
@@ -463,15 +524,7 @@ local function step_impl(context, deps)
                 local expected = topic == "intent.normal" and "normal" or "urgent"
                 local intent, error_reason = validate_intent(event.value, expected)
                 if intent then
-                    if expected == "urgent" then
-                        if state.urgent or state.pending_urgent then
-                            state.stats.ignored = state.stats.ignored + 1
-                        else
-                            state.pending_urgent = intent
-                        end
-                    else
-                        collect_intent(state, intent, now, tick)
-                    end
+                    intake_intent(state, intent, now, tick)
                 else
                     state.stats.ignored = state.stats.ignored + 1
                     audit(state, {kind = "ignored_intent", reason = error_reason, topic = topic})
@@ -481,15 +534,7 @@ local function step_impl(context, deps)
                 local shadow = state.shadow
                 local intent, error_reason = validate_intent(event.value, nil)
                 if intent then
-                    if intent.level == "urgent" then
-                        if shadow.urgent or shadow.pending_urgent then
-                            shadow.stats.ignored = shadow.stats.ignored + 1
-                        else
-                            shadow.pending_urgent = intent
-                        end
-                    else
-                        collect_intent(shadow, intent, now, tick)
-                    end
+                    intake_intent(shadow, intent, now, tick)
                 else
                     shadow.stats.ignored = shadow.stats.ignored + 1
                     audit(shadow, {kind = "ignored_intent", reason = error_reason, topic = topic})
@@ -571,6 +616,7 @@ function M.submit_external(context, request, deps)
                 intent = state.holder.intent,
                 level = state.holder.level,
                 reason = "external",
+                slots = slots_text(state.holder.slots),
             }, "urgent", true, PRODUCTION_OPTS)
             state.holder = nil
         end
