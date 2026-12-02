@@ -31,7 +31,7 @@ state = {quick_move = {}, primary_idle_request = {}, travel = {}}
 assert(is_busy(controller.snapshot(state, "travel", 1), "quick_move"))
 
 -- 6) 命令应用/放键确认窗口。
-for _, field in ipairs({"primary_idle_request", "primary_move_handoff", "primary_idle_release"}) do
+for _, field in ipairs({"primary_idle_request", "primary_idle_release"}) do
     assert(is_busy(controller.snapshot({[field] = {}}, "idle", 1), "command"), field)
 end
 

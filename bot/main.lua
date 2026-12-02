@@ -85,27 +85,17 @@ local function main(context)
         local goal = current_primary()
         return goal and goal.request_id == id and goal.kind == kind and goal.status == "ready"
     end
-    local function delegate_released(id)
-        local worker = context.tick.session_status(id)
-        local goal = current_primary()
-        return worker and worker.control_released == true and goal and goal.status == "ready"
-            and goal.executor_session_id ~= id
-    end
+    -- R1e-2：导航结果由 navigate 会话按请求 id 发布，主控只按 id 取结果。
     local function navigation_result(trip)
-        local goal = current_primary()
         local fact = context.shared.read("bot.navigate_result")
-        local result = fact and fact.session_id == trip.delegate_session_id and fact.value
-        if goal and goal.status == "ready" and goal.executor_session_id == trip.delegate_session_id
-            and goal.request_id == trip.id and result and result.request_id == trip.id
-            and result.generation == goal.generation and (result.status == "arrived" or result.status == "failed") then
+        local result = fact and fact.value
+        if type(result) == "table" and result.request_id == trip.id
+            and (result.status == "arrived" or result.status == "failed") then
             return result
         end
     end
     local function release_binding()
-        local trip = memory.binding_nav
-        if not trip then return true end
-        trip.delegate_revoked = true
-        if not delegate_released(trip.delegate_session_id) then return false end
+        if memory.binding_nav == nil then return true end
         memory.binding_nav = nil
         return true
     end
@@ -116,7 +106,7 @@ local function main(context)
     local function report_quick_move(reason)
         local request = memory.quick_move
         if not request then return end
-        memory.quick_move, memory.primary_move_handoff = nil, nil
+        memory.quick_move = nil
         if not io_module.move_result(context, request.id, reason) then
             io_module.event(context, "error", {reason = "move_result_write_failed", id = request.id})
         end
@@ -190,20 +180,40 @@ local function main(context)
                 or (trip or bot.mode == "travel") and "navigate"
                 or (bot.mode == "hunt" or bot.mode == "follow") and bot.mode or "idle"
             local growth = memory.growth_lane and memory.growth_lane.claim
-            local nav_delegate = kind == "navigate" and trip and not trip.delegate_revoked and trip.delegate_session_id or nil
-            if nav_delegate and quick then memory.nav_delegate_to_release = nav_delegate end
             context.shared.publish("bot.primary_executor", {
                 kind = kind,
-                delegate_session_id = nav_delegate,
                 target = not workflow_hold and (trip and trip.target or bot.target) or nil,
                 request_id = workflow_hold and workflow_hold.token or request and request.id or trip and trip.id
                     or kind == "follow" and memory.follow_request_id or nil,
                 growth_window = growth and growth.window or nil,
-                move_kind = nav_delegate and trip.kind or nil,
-                deadline = nav_delegate and trip.deadline or nil,
-                route_path = nav_delegate and trip.path or nil,
                 status = request and request._transaction_unknown and "transaction_unknown" or nil,
             }, 3000, "role")
+        end
+        -- R1e-2：导航请求事实。quick move 与地图绑定回图由 navigate 会话自主
+        -- 激活执行；主控只发布请求、按 id 消费结果，不再委派 goal。请求事实与
+        -- 世界观察解耦：跳图加载期间也持续续期，避免 navigate 会话因事实过期撤销。
+        if context.shared then
+            local navigate_trip = memory.quick_move or memory.binding_nav
+            if navigate_trip then
+                local navigate_request = {
+                    id = navigate_trip.id,
+                    kind = navigate_trip.kind,
+                    target = tostring(navigate_trip.target),
+                    route_path = navigate_trip.path,
+                    deadline = navigate_trip.deadline,
+                    map_id = navigate_trip.map_id,
+                    scene_generation = navigate_trip.generation,
+                    character_id = navigate_trip.character_id,
+                    nav_generation = navigate_trip.nav_generation,
+                }
+                context.shared.publish("bot.navigate_request", navigate_request, 1000, "role")
+                if memory.navigate_audit_id ~= navigate_trip.id then
+                    memory.navigate_audit_id = navigate_trip.id
+                    io_module.event(context, "navigate/request", navigate_request)
+                end
+            else
+                memory.navigate_audit_id = nil
+            end
         end
         -- R1a：把主控在行为委派之外直接操作的窗口投影成共享事实，供行为插件
         -- 自主激活前判断“主控是否正在动作”。本切片只发布事实与变化审计，不改
@@ -623,16 +633,12 @@ local function main(context)
                 or bot.mode ~= previous_mode or bot.target ~= previous_target) then
                 report_quick_move("cancelled")
                 if command.kind == "move" then
+                    memory.navigate_seq = (memory.navigate_seq or 0) + 1
                     memory.quick_move = {id = command.id, kind = command.move_kind, target = command.target,
                         path = command.route_path, deadline = now + 240, character_id = character.id,
-                        generation = world.scene_generation, map_id = world.map_id}
-                    local candidate = can_delegate and behavior_sessions.navigate
-                    local worker = candidate and context.tick.session_status(candidate)
-                    if worker and worker.status == "running" and not memory.binding_nav then
-                        memory.quick_move.delegate_session_id = candidate
-                    end
+                        generation = world.scene_generation, map_id = world.map_id,
+                        nav_generation = memory.navigate_seq}
                     memory.travel_suspended = true
-                    if context.shared then memory.primary_move_handoff = command.id end
                 end
                 local refuge = memory.idle_guard and memory.idle_guard.refuge
                 local on_idle_rope = previous_mode == "idle" and refuge and refuge.kind == "rope"
@@ -710,53 +716,30 @@ local function main(context)
         else context.game.player.stop("owned") end
         return publish(world)
     end
-    if memory.binding_nav and (memory.binding_nav.delegate_revoked or memory.quick_move or memory.supply_retreat
+    if memory.binding_nav and (memory.quick_move or memory.supply_retreat
         or bot.supply_requested or memory.travel_suspended or (bot.mode ~= "hunt" and bot.mode ~= "idle")) then
-        if not release_binding() then return publish(world) end
-    end
-    if memory.primary_move_handoff then
-        if now >= memory.quick_move.deadline then
-            if memory.quick_move.delegate_session_id then
-                memory.quick_move.delegate_revoked, memory.quick_move.delegate_result = true, "move_release_unconfirmed"
-                memory.primary_move_handoff = nil
-            else finish_quick_move("move_release_unconfirmed") end
-        elseif primary_ready("navigate", memory.primary_move_handoff) then memory.primary_move_handoff = nil
-        else context.game.player.stop("owned") end
-        return publish(world)
+        release_binding()
     end
     local quick_move = memory.quick_move
     if quick_move then
         local reason = now >= quick_move.deadline and "move_timeout"
             or world.ready and character.id ~= quick_move.character_id and "character_changed"
-            or quick_move.kind ~= "map" and world.ready and (world.map_id ~= quick_move.map_id
-                or world.scene_generation ~= quick_move.generation) and "scene_changed"
-        local delegate = quick_move.delegate_session_id
-        if delegate then
-            if not quick_move.delegate_revoked then
-                local worker = context.tick.session_status(delegate)
-                local result = navigation_result(quick_move)
-                if reason or worker and worker.status ~= "running" then
-                    quick_move.delegate_revoked = true
-                    quick_move.delegate_result = reason or "navigate_session_ended"
-                elseif result then
-                    quick_move.delegate_revoked = true
-                    quick_move.delegate_result = result.status == "failed" and (result.reason or "target_unavailable") or nil
-                end
-            end
-            if quick_move.delegate_revoked and delegate_released(delegate) then
-                memory.nav_delegate_to_release = nil
-                finish_quick_move(quick_move.delegate_result)
-            end
-            return publish(world)
-        elseif reason then
+        if reason then
             finish_quick_move(reason)
             publish(world)
             return
         end
-    end
-    if memory.nav_delegate_to_release then
-        if not delegate_released(memory.nav_delegate_to_release) then return publish(world) end
-        memory.nav_delegate_to_release = nil
+        local nav_id = can_delegate and behavior_sessions.navigate
+        local nav_worker = nav_id and context.tick.session_status(nav_id)
+        if nav_worker and nav_worker.status == "running" and not nav_worker.error then
+            -- R1e-2：navigate 会话按 bot.navigate_request 自主激活执行；主控只等结果。
+            local result = navigation_result(quick_move)
+            if result then
+                finish_quick_move(result.status == "failed" and (result.reason or "target_unavailable") or nil)
+            end
+            publish(world)
+            return
+        end
     end
     if memory.primary_idle_release then
         if bot.mode ~= "idle" then
@@ -781,11 +764,7 @@ local function main(context)
             memory.workflow_token = marker.token
         end
         workflow_hold = marker
-        if memory.binding_nav then
-            local binding = memory.binding_nav
-            binding.delegate_revoked = true
-            if delegate_released(binding.delegate_session_id) then memory.binding_nav = nil end
-        end
+        if memory.binding_nav then release_binding() end
         context.game.player.stop("owned")
         if not memory.binding_nav and character.hp and character.hp > 0 then
             local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
@@ -1566,7 +1545,7 @@ local function main(context)
     end
     route_path = route_path or (memory.bot_root or "/work/bot") .. "/route.json"
     if memory.travel_plan ~= plan_text then
-        if not release_binding() then return publish(world) end
+        release_binding()
         if memory.travel then travel.stop(memory.travel, context) end
         memory.travel, memory.travel_failed, memory.travel_plan = nil, nil, plan_text
     end
@@ -1600,16 +1579,33 @@ local function main(context)
         local nav_worker = nav_id and context.tick.session_status(nav_id)
         if binding then
             local result = navigation_result(binding)
-            local reason = result and result.status == "failed" and (result.reason or "travel_failed")
-                or nav_worker and nav_worker.status ~= "running" and "navigate_session_ended" or nil
-            if reason or result then
-                if reason then
-                    bot.last_error, memory.travel_failed = reason, true
+            if result then
+                if result.status == "failed" then
+                    bot.last_error, memory.travel_failed = result.reason or "travel_failed", true
                 elseif world.map_id ~= hunt_map then
                     bot.last_error, memory.travel_failed = "destination_unconfirmed", true
                 end
                 release_binding()
-            else binding_authorized = true end
+                return publish(world)
+            end
+            if nav_worker and nav_worker.status == "running" and not nav_worker.error then
+                -- R1e-2：navigate 会话自主激活并跨图；主控等待结果。
+                binding_authorized = true
+                return publish(world)
+            end
+            -- navigate 会话缺席：主控直接接管同一请求。
+            local legs, goal = travel.load_route(binding.path)
+            release_binding()
+            if legs and goal == hunt_map and legs[1] and legs[1].map == world.map_id then
+                memory.travel = travel.new(legs, goal)
+                io_module.event(context, "travel/start", {map_id = world.map_id, goal = goal})
+            else
+                abort_sweep()
+                if memory.mover then move.stop(memory.mover); memory.mover = nil end
+                memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
+                context.game.player.stop("owned")
+                bot.last_error, memory.travel_failed = "route_unavailable", true
+            end
             return publish(world)
         end
         if not memory.travel and not memory.travel_failed and not terrain_ready then
@@ -1626,8 +1622,11 @@ local function main(context)
                 memory.hunt_action, memory.hunt_drop, memory.hunt_patrol = nil, nil, nil
                 if nav_worker and nav_worker.status == "running" and not nav_worker.error then
                     memory.binding_counter = (memory.binding_counter or 0) + 1
+                    memory.navigate_seq = (memory.navigate_seq or 0) + 1
                     memory.binding_nav = {id = context.tick.script_id .. "-bound-" .. memory.binding_counter,
-                        kind = "bound", target = tostring(goal), path = route_path, delegate_session_id = nav_id}
+                        kind = "bound", target = tostring(goal), path = route_path,
+                        map_id = world.map_id, generation = world.scene_generation,
+                        character_id = character.id, nav_generation = memory.navigate_seq}
                     binding_authorized = true
                 else memory.travel = travel.new(legs, goal) end
                 io_module.event(context, "travel/start", {map_id = world.map_id, goal = goal})

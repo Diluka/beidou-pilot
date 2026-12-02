@@ -561,7 +561,7 @@ blocked_move.session_id, blocked_move.character_id = ctx.tick.script_id, "7"
 blocked_move.move_kind, blocked_move.target = "map", tostring(ctx.game.world.map_id)
 ctx.state.bot.supply_inflight = "test-supply"
 death_tick(49.5, blocked_move)
-assert(receipt(blocked_move.id)._reason == "supply_busy" and not ctx.state.primary_move_handoff)
+assert(receipt(blocked_move.id)._reason == "supply_busy" and not ctx.state.quick_move)
 ctx.state.bot.supply_inflight = nil
 local idle_before_request = idle_calls
 coordinator = {session_id = "resident-primary-goal", value = {kind = "idle", status = "ready",
@@ -575,32 +575,8 @@ assert(receipt(quick_idle.id) == nil and idle_calls == idle_before_request)
 coordinator.value.status = "ready"
 death_tick(50.2)
 assert(receipt(quick_idle.id)._ok and idle_calls == idle_before_request)
-local move_handoff = request("quick-move-gated", "move")
-move_handoff.session_id, move_handoff.character_id = ctx.tick.script_id, "7"
-move_handoff.move_kind, move_handoff.target = "map", tostring(ctx.game.world.map_id)
-local original_move_result = io_module.move_result
-io_module.move_result = function(_, id, reason)
-    assert(id == move_handoff.id and reason == "move_timeout")
-    return true
-end
-death_tick(50.3, move_handoff)
-assert(receipt(move_handoff.id)._ok and report.request_id == move_handoff.id and report.kind == "navigate")
-assert(ctx.state.primary_move_handoff == move_handoff.id and moves[#moves] == "player_stop")
-coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "navigate", move_handoff.id, "waiting_release"
-death_tick(50.4)
-assert(ctx.state.primary_move_handoff == move_handoff.id, "move cannot enter its action lane during old release")
-coordinator.value.status = "ready"
-death_tick(50.5)
-assert(ctx.state.primary_move_handoff == nil and ctx.state.quick_move.id == move_handoff.id)
-ctx.state.quick_move.deadline = 50.55
-death_tick(50.6)
-assert(not ctx.state.quick_move and ctx.state.primary_idle_release)
-coordinator.value.kind, coordinator.value.request_id, coordinator.value.status = "idle", nil, "waiting_release"
-death_tick(50.7)
-assert(ctx.state.primary_idle_release and idle_calls == idle_before_request, "a navigation terminal cannot bypass the idle release gate")
-coordinator.value.status = "ready"
-death_tick(50.8)
-assert(not ctx.state.primary_idle_release and idle_calls == idle_before_request)
+-- R1e-2 起 quick move 的等待/结果消费由 navigate 会话自主执行，
+-- 主控交接门禁与 primary_move_handoff 已删除；对应语义在下方 remote-navigation 段验证。
 
 local unknown = request("quick-idle-unresolved-transaction", "stop")
 unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
@@ -627,41 +603,38 @@ coordinator.value.status = "ready"
 death_tick(51.4)
 assert(not ctx.state.primary_idle_request and receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite timeout receipt")
 
--- The mailbox controller never repeats the worker's command and only acknowledges
--- its correlated outcome after revocation and native release have both settled.
+-- R1e-2：navigate 会话运行时主控只发布请求并等待结果，不再委派 goal 或做交接门禁。
 ctx.state.bot.config.resident_equipment_enabled = 0
 ctx.behavior_sessions = {navigate = "nav-worker"}
 local worker = {status = "running", control_released = false}
 ctx.tick.session_status = function(id) assert(id == "nav-worker"); return worker end
 local remote_move = request("remote-navigation", "move")
 remote_move.session_id, remote_move.character_id = ctx.tick.script_id, "7"
-remote_move.move_kind, remote_move.target = "map", tostring(ctx.game.world.map_id)
-local finished = 0
+remote_move.move_kind, remote_move.target = "map", tostring(ctx.game.world.map_id + 1)
+local finished, navigation_request = 0, nil
+local original_move_result = io_module.move_result
 io_module.move_result = function(_, id, reason)
-    assert(id == remote_move.id and reason == nil)
+    assert(id == remote_move.id and reason == "target_unavailable")
     finished = finished + 1
     return true
 end
+ctx.shared.publish = function(topic, value)
+    if topic == "bot.primary_executor" then report = value
+    elseif topic == "bot.navigate_request" then navigation_request = value end
+    return true
+end
 death_tick(52, remote_move)
-assert(report.delegate_session_id == "nav-worker" and report.request_id == remote_move.id and report.move_kind == "map")
-coordinator.value = {kind = "navigate", status = "ready", controller_session_id = ctx.tick.script_id,
-    executor_session_id = "nav-worker", request_id = remote_move.id, generation = 23}
+assert(finished == 0 and navigation_request ~= nil and navigation_request.id == remote_move.id
+    and navigation_request.kind == "map" and navigation_request.target == tostring(ctx.game.world.map_id + 1)
+    and ctx.state.quick_move ~= nil and report.delegate_session_id == nil,
+    "main must publish a navigate request and wait for the autonomous session")
 death_tick(52.1)
-assert(not ctx.state.primary_move_handoff)
-navigation_fact = {session_id = "other", value = {request_id = remote_move.id, status = "arrived", generation = 23}}
+assert(finished == 0 and ctx.state.quick_move, "running navigate session must own the move")
+navigation_fact = {value = {request_id = "unrelated", status = "arrived"}}
 death_tick(52.2)
-assert(finished == 0 and report.delegate_session_id == "nav-worker")
-navigation_fact.session_id, navigation_fact.value.generation = "nav-worker", 22
+assert(finished == 0 and ctx.state.quick_move, "an unrelated request id is not a move result")
+navigation_fact.value = {request_id = remote_move.id, status = "failed", reason = "target_unavailable"}
 death_tick(52.3)
-assert(finished == 0 and report.delegate_session_id == "nav-worker", "an unrelated generation is not a move result")
-navigation_fact.value.generation = 23
-death_tick(52.4)
-assert(finished == 0 and report.delegate_session_id == nil)
-coordinator.value.executor_session_id = ctx.tick.script_id
-death_tick(52.5)
-assert(finished == 0, "coordinator reassignment is not native release")
-worker.control_released = true
-death_tick(52.6)
 assert(finished == 1 and not ctx.state.quick_move and report.kind == "idle")
 
 io_module.move_result = original_move_result

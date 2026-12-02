@@ -36,8 +36,7 @@ local function project(state, mode, scene_generation)
         return busy("retreat", state, mode, scene_generation)
     end
     if state.quick_move ~= nil then return busy("quick_move", state, mode, scene_generation) end
-    if state.primary_idle_request ~= nil or state.primary_move_handoff ~= nil
-        or state.primary_idle_release ~= nil then
+    if state.primary_idle_request ~= nil or state.primary_idle_release ~= nil then
         return busy("command", state, mode, scene_generation)
     end
     if state.travel ~= nil or mode == "travel" then return busy("travel", state, mode, scene_generation) end
