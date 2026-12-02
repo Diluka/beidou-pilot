@@ -13,6 +13,10 @@ local PREEMPT_MARGIN = 0.1
 local AGING_WEIGHT = 0.25
 local MAX_AUDIT = 32
 
+-- 生产/影子通道的事件与审计前缀；影子通道不写生产审计。
+local PRODUCTION_OPTS = {topic_prefix = "decision.", audit_prefix = "arbiter/"}
+local SHADOW_OPTS = {topic_prefix = "decision.shadow.", audit_prefix = nil}
+
 local function finite_number(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
@@ -34,34 +38,41 @@ local function tick_of(context)
     return type(index) == "number" and index or 0
 end
 
+local function new_channel()
+    return {
+        intents = {},
+        holder = nil,
+        urgent = nil,
+        external_pending = nil,
+        decisions = 0,
+        over_budget = 0,
+        stats = {
+            granted = 0,
+            yielded = 0,
+            preempted = 0,
+            released = 0,
+            ignored = 0,
+            duplicates = 0,
+            decisions = 0,
+            over_budget = 0,
+            pending = 0,
+        },
+        audit = {},
+    }
+end
+
 local function ensure_state(context)
     if type(context) ~= "table" or type(context.state) ~= "table" then return nil end
     local state = context.state.arbiter
     if type(state) ~= "table" then
-        state = {
-            seq = 0,
-            tick = nil,
-            intents = {},
-            holder = nil,
-            urgent = nil,
-            external_pending = nil,
-            decisions = 0,
-            over_budget = 0,
-            stats = {
-                granted = 0,
-                yielded = 0,
-                preempted = 0,
-                released = 0,
-                ignored = 0,
-                duplicates = 0,
-                decisions = 0,
-                over_budget = 0,
-                pending = 0,
-            },
-            audit = {},
-            consumer = nil,
-        }
+        state = new_channel()
+        state.seq = 0
+        state.tick = nil
+        state.consumer = nil
+        state.shadow = new_channel()
         context.state.arbiter = state
+    elseif type(state.shadow) ~= "table" then
+        state.shadow = new_channel()
     end
     return state
 end
@@ -116,7 +127,7 @@ local function validate_intent(raw, expected_level)
     }
 end
 
-local function publish(context, deps, state, kind, payload, level, force)
+local function publish(context, deps, state, kind, payload, level, force, opts)
     if not force and state.decisions >= MAX_DECISIONS then
         state.over_budget = state.over_budget + 1
         state.stats.over_budget = state.over_budget
@@ -124,14 +135,16 @@ local function publish(context, deps, state, kind, payload, level, force)
     end
     state.decisions = state.decisions + 1
     state.stats.decisions = state.stats.decisions + 1
+    opts = opts or PRODUCTION_OPTS
+    local topic = (opts.topic_prefix or "decision.") .. kind
     local ok = false
     local api = context.events
-    local opts = { level = level or "normal", ttl_ms = DECISION_TTL_MS }
+    local event_options = { level = level or "normal", ttl_ms = DECISION_TTL_MS }
     if deps and type(deps.publish) == "function" then
-        local called, result = pcall(deps.publish, context, "decision." .. kind, payload, opts)
+        local called, result = pcall(deps.publish, context, topic, payload, event_options)
         ok = called and result ~= nil
     elseif type(api) == "table" and type(api.publish) == "function" then
-        local called, result = pcall(api.publish, "decision." .. kind, payload, opts)
+        local called, result = pcall(api.publish, topic, payload, event_options)
         ok = called and result ~= nil
     end
     payload.at = type(context.tick) == "table" and context.tick.time or nil
@@ -145,9 +158,11 @@ local function publish(context, deps, state, kind, payload, level, force)
         elseif kind == "release" then
             state.stats.released = state.stats.released + 1
         end
-        local log_ok, io_module = pcall(require, "lib.io")
-        if log_ok and io_module and type(io_module.event) == "function" then
-            pcall(io_module.event, context, "arbiter/" .. kind, payload)
+        if opts.audit_prefix then
+            local log_ok, io_module = pcall(require, "lib.io")
+            if log_ok and io_module and type(io_module.event) == "function" then
+                pcall(io_module.event, context, opts.audit_prefix .. kind, payload)
+            end
         end
     end
     audit(state, {kind = kind, plugin = payload.plugin, request_id = payload.request_id, level = payload.level})
@@ -175,7 +190,7 @@ local function choose_best(state, tick)
     return best
 end
 
-local function grant(state, context, deps, intent, level, reason, exclusive, force, now)
+local function grant(state, context, deps, intent, level, reason, exclusive, force, now, opts)
     now = now or intent.created_at or 0
     local ttl = intent.ttl_ms or DEFAULT_INTENT_TTL_MS
     local expires = now + ttl / 1000
@@ -201,10 +216,10 @@ local function grant(state, context, deps, intent, level, reason, exclusive, for
         level = level or intent.level,
         reason = reason,
         score = intent.score,
-    }, (level == "urgent" or level == "external") and "urgent" or "normal", force)
+    }, (level == "urgent" or level == "external") and "urgent" or "normal", force, opts)
 end
 
-local function release_holder(state, context, deps, reason, force)
+local function release_holder(state, context, deps, reason, force, opts)
     local holder = state.holder
     if not holder then return false end
     state.holder = nil
@@ -214,7 +229,7 @@ local function release_holder(state, context, deps, reason, force)
         intent = holder.intent,
         level = holder.level,
         reason = reason,
-    }, holder.level == "urgent" and "urgent" or "normal", force)
+    }, holder.level == "urgent" and "urgent" or "normal", force, opts)
     return true
 end
 
@@ -252,7 +267,7 @@ local function handle_release(state, request_id, now)
     return released
 end
 
-local function execute_external(state, context, deps, now)
+local function execute_external(state, context, deps, now, opts)
     local request = state.external_pending
     if not request then return false end
     state.external_pending = nil
@@ -263,7 +278,7 @@ local function execute_external(state, context, deps, now)
             intent = state.holder.intent,
             level = state.holder.level,
             reason = "external",
-        }, "urgent", true)
+        }, "urgent", true, opts)
         state.holder = nil
     end
     local intent = {
@@ -280,7 +295,7 @@ local function execute_external(state, context, deps, now)
         created_tick = tick_of(context),
         create_now = now,
     }
-    grant(state, context, deps, intent, "external", "external", true, true, now)
+    grant(state, context, deps, intent, "external", "external", true, true, now, opts)
     return true
 end
 
@@ -297,12 +312,12 @@ local function collect_intent(state, intent, now, tick)
     return true
 end
 
-local function arbitrate(state, context, deps, now, tick)
+local function arbitrate(state, context, deps, now, tick, opts)
     -- 1) 清理过期意图。
     expire_pending(state, now)
     -- 2) 释放请求与持有者 TTL。
     if state.holder and state.holder.expires_at and now >= state.holder.expires_at then
-        release_holder(state, context, deps, "ttl", true)
+        release_holder(state, context, deps, "ttl", true, opts)
     end
     if state.urgent and state.urgent.expires_at and now >= state.urgent.expires_at then
         local urgent = state.urgent
@@ -313,7 +328,7 @@ local function arbitrate(state, context, deps, now, tick)
             intent = urgent.intent,
             level = "urgent",
             reason = "ttl",
-        }, "urgent", true)
+        }, "urgent", true, opts)
     end
     -- 3) 收尾显式 release 请求。
     if state.urgent_release then
@@ -327,12 +342,12 @@ local function arbitrate(state, context, deps, now, tick)
                 intent = urgent.intent,
                 level = "urgent",
                 reason = "released",
-            }, "urgent", true)
+            }, "urgent", true, opts)
         end
     end
     if state.release_requested then
         state.release_requested = nil
-        release_holder(state, context, deps, "released", true)
+        release_holder(state, context, deps, "released", true, opts)
     end
     -- 4) 紧急授予：到达即抢占；已有 urgent 时忽略后续 urgent。
     if state.pending_urgent then
@@ -346,7 +361,7 @@ local function arbitrate(state, context, deps, now, tick)
                     intent = state.holder.intent,
                     level = state.holder.level,
                     reason = "urgent",
-                }, "urgent", true)
+                }, "urgent", true, opts)
                 state.holder = nil
             end
             urgent.granted_at = now
@@ -359,7 +374,7 @@ local function arbitrate(state, context, deps, now, tick)
                 level = "urgent",
                 reason = "urgent",
                 score = urgent.score,
-            }, "urgent", true)
+            }, "urgent", true, opts)
         else
             state.stats.ignored = state.stats.ignored + 1
         end
@@ -368,7 +383,7 @@ local function arbitrate(state, context, deps, now, tick)
     if state.urgent then return end
     -- 6) 外部 latest-only 请求优先。
     if state.external_pending then
-        execute_external(state, context, deps, now)
+        execute_external(state, context, deps, now, opts)
         return
     end
     -- 7) 一般仲裁。
@@ -392,9 +407,9 @@ local function arbitrate(state, context, deps, now, tick)
             level = previous.level,
             reason = "preempt",
             score = previous.score,
-        }, previous.level == "urgent" and "urgent" or "normal", true)
+        }, previous.level == "urgent" and "urgent" or "normal", true, opts)
         state.intents[best.request_id] = nil
-        grant(state, context, deps, best, best.level, "preempt", false, true, now)
+        grant(state, context, deps, best, best.level, "preempt", false, true, now, opts)
         return
     end
     local best = choose_best(state, tick)
@@ -405,7 +420,7 @@ local function arbitrate(state, context, deps, now, tick)
         return
     end
     state.intents[best.request_id] = nil
-    grant(state, context, deps, best, best.level, "grant", false, false, now)
+    grant(state, context, deps, best, best.level, "grant", false, false, now, opts)
 end
 
 local function step_impl(context, deps)
@@ -416,8 +431,10 @@ local function step_impl(context, deps)
     if state.tick ~= tick then
         state.tick = tick
         state.decisions = 0
+        state.shadow.decisions = 0
     end
     state.stats.pending = 0
+    state.shadow.stats.pending = 0
     local api = context.events
     local poll_error
     if type(api) == "table" and type(api.poll) == "function" then
@@ -448,14 +465,33 @@ local function step_impl(context, deps)
                     state.stats.ignored = state.stats.ignored + 1
                     audit(state, {kind = "ignored_intent", reason = error_reason, topic = topic})
                 end
+            elseif topic == "intent.shadow" then
+                -- 影子通道：独立评分/紧急/TTL 状态，不进入任何生产字段。
+                local shadow = state.shadow
+                local intent, error_reason = validate_intent(event.value, nil)
+                if intent then
+                    if intent.level == "urgent" then
+                        if shadow.urgent or shadow.pending_urgent then
+                            shadow.stats.ignored = shadow.stats.ignored + 1
+                        else
+                            shadow.pending_urgent = intent
+                        end
+                    else
+                        collect_intent(shadow, intent, now, tick)
+                    end
+                else
+                    shadow.stats.ignored = shadow.stats.ignored + 1
+                    audit(shadow, {kind = "ignored_intent", reason = error_reason, topic = topic})
+                end
             elseif topic == "intent.release" then
                 local value = event.value
                 local request_id = type(value) == "table" and value.request_id or nil
                 if type(request_id) == "string" and request_id ~= "" then
-                    if state.urgent and state.urgent.request_id == request_id then
-                        state.urgent_release = true
+                    local target = request_id:sub(1, 7) == "shadow:" and state.shadow or state
+                    if target.urgent and target.urgent.request_id == request_id then
+                        target.urgent_release = true
                     else
-                        handle_release(state, request_id, now)
+                        handle_release(target, request_id, now)
                     end
                 end
             else
@@ -469,10 +505,14 @@ local function step_impl(context, deps)
             end
         end
     end
-    arbitrate(state, context, deps, now, tick)
+    arbitrate(state, context, deps, now, tick, PRODUCTION_OPTS)
+    arbitrate(state.shadow, context, deps, now, tick, SHADOW_OPTS)
     local pending = 0
     for _ in pairs(state.intents) do pending = pending + 1 end
     state.stats.pending = pending
+    local shadow_pending = 0
+    for _ in pairs(state.shadow.intents) do shadow_pending = shadow_pending + 1 end
+    state.shadow.stats.pending = shadow_pending
     if poll_error then return false, poll_error end
     return true, nil
 end
@@ -520,10 +560,10 @@ function M.submit_external(context, request, deps)
                 intent = state.holder.intent,
                 level = state.holder.level,
                 reason = "external",
-            }, "urgent", true)
+            }, "urgent", true, PRODUCTION_OPTS)
             state.holder = nil
         end
-        execute_external(state, context, deps, now)
+        execute_external(state, context, deps, now, PRODUCTION_OPTS)
         return true, nil
     end)
     if not ok then return false, tostring(result) end
