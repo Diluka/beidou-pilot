@@ -4,6 +4,7 @@ local scheduler = require("lib.scheduler")
 local character_state = require("lib.state")
 local memory_store = require("lib.memory")
 local receipt = require("lib.growth_receipt")
+local growth_arbiter = require("lib.growth_arbiter")
 local world_module = require("lib.world")
 local modules = {
     equipment = require("lib.equipment"),
@@ -110,16 +111,28 @@ function M.main(ctx, worker)
         window, reason = nil, retiring and "supply_handoff" or "disabled"
     end
     local enabled = not retiring and state.bot.config[config_keys[worker]] ~= 0
+    -- T4.2b：有效 admission 窗口还要先持有主控 normal 排他租约，收到 grant 的下一
+    -- tick 才提交事务；窗口结束/撤销/禁用时 want=false，由 growth_arbiter 交回租约。
+    -- admission 值（worker 名）与窗口字符串是两回事：M.step 比较前者，租约 key 用后者。
+    local admitted = window ~= nil and window ~= state.finished_growth_window
+    growth_arbiter.window(ctx, worker, admitted and window or nil)
+    -- Pending/unknown receipt 继续只观察原状态机，不受租约门禁阻塞。
+    local claiming = admitted and not has_receipt(state, worker) and growth_arbiter.pending(ctx)
     if worker == "equipment" then
         local equipment = state.equipment_runtime
-        if not window and equipment and equipment.mover then
+        if (not window or claiming) and equipment and equipment.mover then
             ctx.game.player.stop("owned")
             modules.equipment.interrupt(ctx)
         end
         if enabled and world.ready and not state.store then state.store = memory_store.load(state.store_path, world.now) end
     end
-    local result, detail, blocking, ran = M.step(ctx, world, worker,
-        window and window ~= state.finished_growth_window and worker or nil, equipment_ref)
+    local result, detail, blocking, ran
+    if claiming then
+        -- 未授权不提交事务；报告 blocking 让控制器 growth_admission 保留 claim。
+        result, detail, blocking, ran = "claiming", "arbiter_pending", true, false
+    else
+        result, detail, blocking, ran = M.step(ctx, world, worker, admitted and worker or nil, equipment_ref)
+    end
     if window and ran and not blocking then state.finished_growth_window = window end
     if detail == "admission_unavailable" then detail = reason or detail end
     if retiring then

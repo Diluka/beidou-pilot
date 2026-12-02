@@ -71,6 +71,8 @@ assert(result.status == "known" or result.status == "partial" or result.status =
 
 四个行为会话的最终动作提交同样接入主控一般意图（T4.2b）：`lib.behavior_session` 在共享事实授权之后增加门禁，会话按固定 `request_id`（kind、目标 generation、会话 ID）发布 `intent.normal`（`ttl_ms=60000`，持有期间每 1s 重发同一 ID 续租），收到 `decision.grant` 的下一 tick 才执行本会话原有的 `lib/*_resident.main`；等待授权期间返回 `true,"waiting"`、不提交动作，撤销、放键与 `bot.behavior_retire` 交接语义不变。动作槽按动作类别声明：idle/follow/hunt 占 `move,skill,pickup`，navigate 只占 `move`，与生存的 `item` 槽不相交，因此紧急用药不会打断行为移动；过渡期评分为 idle 0.5、hunt 0.6、follow 0.7、navigate 0.8，后续按现场调整。被 `decision.preempt`/`decision.yield` 时清空授权并用 `player.stop("owned")` 释放本会话输入；目标撤销、行为结束或 `done` 交接时主动 `intent.release` 交回窗口。若 5 秒内没有收到授权（例如本会话连续超限 skip 错过 `decision.grant`），撤回旧租约、换新 `request_id` 重新申请并记 `behavior/arbiter_recover`，避免“持有租约但不动作”的无人值守卡死。角色配置 `behavior_arbiter=0` 或 Runtime 无 `context.events` 时四个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。
 
+三个养成会话（equipment、ap、sp）的最终事务提交接入主控 normal 排他窗口（T4.2b）：`lib.growth_resident` 在算出有效 admission 窗口后，除原共享事实检查外还要持有主控动作槽租约；`lib.growth_arbiter` 按 `request_id`（worker、admission window、会话 ID，恢复时附加 epoch）发布 `intent.normal`（`exclusive=true`、`ttl_ms=10000`、每 1s 重发续租），收到 `decision.grant` 的下一 tick 才调用原 `M.step` 提交换装/加点，仍保留 scheduler、原生 item 槽与事务 fence 检查、report 字段和 `finished_growth_window` 语义。动作槽按事务类别声明：equipment 占 `equip,move`，ap 占 `auto_ap`，sp 占 `skill_up`；equipment 的 `move` 与行为会话冲突（排他等待），与生存的 `item` 槽不相交，因此紧急用药可与养成窗口共存。等待授权期间不调用 worker step、返回 `claiming/arbiter_pending` 且 `blocking=true`，让控制器 `growth_admission` 保留 claim（否则报告 window 非 blocking 会被当作事务已结束而撤销）；equipment 等待期间还会 `player.stop("owned")` 并中断本会话 mover。窗口结束/撤销/禁用、`supply_handoff` retiring 或 resolution 完成后 `want=false` 并主动 `intent.release` 交回窗口；被 `decision.preempt`/`decision.yield` 时清授权并释放本会话输入。若 5 秒内没有收到授权，撤回旧租约、递增 epoch 换新 `request_id` 重新申请并记 `growth/arbiter_recover`。角色配置 `growth_arbiter=0` 或 Runtime 无 `context.events` 时三个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。本次只覆盖养成事务的最终提交；supply 自身的撤退/补给动作仍由 legacy 主控与外部工具执行，supply 重设计保持 #746/T4.3 延后。
+
 `main.lua` 每 tick 先观察世界和角色事实，再运行常驻 scheduler，只有常驻层未接管时才进入动态模式。装备、AP 与 SP 守护在空闲态最多每 `1s` 进入一次；安全移动或事务等待确认时以 `0.2s` 复查。上次 disposition 会在节流窗口内缓存，所以活动事务接管后，动态层不会在下一 tick 抢回动作槽。拆分会话下固定优先级为 `独立 survival item 槽 > equipment > AP > SP > dynamic mode`；显式单会话部署仍为 `sustain > equipment > AP > SP > dynamic mode`。拆分养成会话先用原算法只读检查候选；只有绑定当前角色、场景和精确会话的需求才能申请动作窗口。没有余点或没有可执行候选时，检查本身不暂停动态层。授权后仍重新核验输入和原生事务门禁，保留定位安全平台、稳定锚点和等待换装确认的原流程。
 
 `lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
@@ -449,7 +451,7 @@ bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 1
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok
@@ -459,7 +461,7 @@ resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 23 modules
+bot smoke ok: 25 modules
 ```
 
 ## 测试辅助脚本

@@ -52,6 +52,12 @@ local expected = {
         spec = 4,
         request_id = 4,
     },
+    growth_arbiter = {
+        spec = 3,
+        window = 3,
+        pending = 1,
+        request_id = 4,
+    },
     scheduler = {
         new = 0,
         run = 6,
@@ -386,6 +392,7 @@ dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")
 dofile("bot/test/test_growth_admission.lua")
+dofile("bot/test/test_growth_arbiter.lua")
 dofile("bot/test/test_potion_concurrency.lua")
 dofile("bot/test/test_ap_guard.lua")
 dofile("bot/test/test_skill_templates.lua")
