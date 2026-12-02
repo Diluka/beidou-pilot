@@ -48,6 +48,19 @@ local expected = {
         publish = 4,
         consume = 3,
     },
+    action_client = {
+        request = 5,
+    },
+    action_executor = {
+        consumer = 2,
+    },
+    arbiter = {
+        lease_valid = 4,
+        set_consumer = 2,
+        stats = 1,
+        step = 2,
+        submit_external = 3,
+    },
     behavior_arbiter = {
         spec = 4,
         request_id = 4,
@@ -388,6 +401,7 @@ dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_survival_arbiter.lua")
+dofile("bot/test/test_action_proxy.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")

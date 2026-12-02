@@ -19,6 +19,8 @@
 | `lib.sustain` | `step(ctx, world)` |
 | `lib.survival` | `step(context)`；只投影 HP/MP、背包和补给交接所需的当前地图身份 |
 | `lib.survival_signal` | `publish(root, session_id, map_id, writer_id)`、`consume(root, session_id, map_id)` |
+| `lib.action_client` | `request(context, plugin_id, slot, op, fields)`；生成 request_id 并发布 `action.request` |
+| `lib.action_executor` | `consumer(context, event)`；主控侧校验租约并执行 `action.request` |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
 | `lib.resident` | `step(ctx, world)` |
@@ -45,7 +47,8 @@
 - 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只登记 legacy 条目；`plugins/example` 是非 legacy 演示插件，默认不启用。
 - 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
 - 影子对照（T4.2a）：主控在 `publish` 旁路调用 `lib.shadow_arbiter.lua`，按实际状态发布 `intent.shadow`，经仲裁器独立影子通道产出 `decision.shadow.*` 并由 `arbiter.set_consumer` 交给影子 consumer；只写 `arbiter/shadow` 审计与差异标记，影子状态/决策与生产隔离（不触碰生产 holder/intents/decisions），不改动作/状态、不参与调度；无 `context.events` 的旧路径 no-op。
-- 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。意图声明动作槽（当前词表 `item`/`move`/`skill`/`pickup`，空槽为 wildcard），`state.holder`（一般/排他，唯一）与 `state.urgent`（紧急，唯一）在槽集不相交时可共存；urgent 只在槽冲突时抢占 holder，持有期间与之冲突的一般候选等待、其余正常仲裁。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`（wildcard）。同一 `request_id` 的重发是租约续期，刷新窗口 TTL 且不重复 grant。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。决策只发事件，实际动作仍由插件会话提交；跨会话动作单一写者在 T4.2c 收敛。
+- 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。意图声明动作槽（当前词表 `item`/`move`/`skill`/`pickup`，空槽为 wildcard），`state.holder`（一般/排他，唯一）与 `state.urgent`（紧急，唯一）在槽集不相交时可共存；urgent 只在槽冲突时抢占 holder，持有期间与之冲突的一般候选等待、其余正常仲裁。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`（wildcard）。同一 `request_id` 的重发是租约续期，刷新窗口 TTL 且不重复 grant。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。决策只发事件；`item` 槽动作已改由动作代理执行，其余槽位仍由插件会话自行提交（T4.2c 分切片收敛）。
+- 动作代理（T4.2c 切片 1，`item` 槽）：插件经 `lib.action_client.request` 发布 `action.request`（value=`{plugin, request_id, lease, slot, op, item?, reason?}`），主控 consumer 链（先 `shadow_arbiter.consumer`、未处理再 `action_executor.consumer`）用 `lib.arbiter.lease_valid(context, plugin, request_id, slot)` 校验当前 holder/urgent 租约后在自己的会话执行 `player.use_item(item)` / `use_item(nil)`，回 `action.result`（value=`{plugin, request_id, slot, op, accepted, reason?}`）并写 io 审计 `action/execute`。`use_item` 必须持有匹配且未过期的租约，`release_item` 是安全放槽不要求租约；非法 plugin/request_id/slot/op 或租约不匹配时 accepted=false（`invalid_request`/`unknown_op`/`lease_invalid`）且不执行。事件值仍是浅层标量；请求只在真正用药/释放时发布，不逐 tick 发。角色配置 `action_proxy=0` 回退本地直提；代理启用时 grant 5 秒不可用、授权 6 秒超时或请求发布失败会切回本地直接提交并限频记 `survival/action_proxy_degrade`（transitional）。结果事件只做审计/失败日志，不改变生存状态机。
 
 ## 只读 V17 攻击范围查询
 
@@ -67,7 +70,7 @@ assert(result.status == "known" or result.status == "partial" or result.status =
 
 ## 常驻装备、AP 与 SP
 
-镜像默认 Bot 由 CLI 先启动或复用 `survival.lua` 和四个独立行为会话（idle、navigate、follow、hunt），再启动唯一的 `main.lua` 指令主控。任一行为会话受理未知时停止启动，不重发。旧装备、AP 或 SP 常驻事务仍启用的配置保留原动态执行路径，待养成会话拆分后一同切换。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。T4.2b 起 item 槽用药接入主控仲裁：确实出现消耗动作时发布 `intent.urgent`，收到主控 `decision.grant` 后才提交 `use_item(id)`；释放类 `use_item(nil)` 不受门禁，需求解除后主动 `intent.release` 交回窗口。申请后 5 秒无裁决、已获授权超过 6 秒无主控消息时自动降级为直接提交并记 `survival/arbiter_degrade`，需求解除后自动恢复仲裁路径；角色配置 `survival_arbiter=0` 可整体回退旧路径，缺省启用。动态入口由 CLI 注入内部字段 `context.survival_session_id`；该字段存在时，`lib.resident` 不再执行第二遍 sustain，但仍用本会话观察挡住 HP/MP/背包未知，并在原生 item 槽或 `held` 显示用药尚未释放时让装备/AP/SP 养成事务让行，follow／hunt／travel 等动态动作可继续使用其他槽。显式自部署包未注入该字段时仍按旧单会话合同运行 sustain，便于单次部署和离线测试。
+镜像默认 Bot 由 CLI 先启动或复用 `survival.lua` 和四个独立行为会话（idle、navigate、follow、hunt），再启动唯一的 `main.lua` 指令主控。任一行为会话受理未知时停止启动，不重发。旧装备、AP 或 SP 常驻事务仍启用的配置保留原动态执行路径，待养成会话拆分后一同切换。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。T4.2b 起 item 槽用药接入主控仲裁：确实出现消耗动作时发布 `intent.urgent`，收到主控 `decision.grant` 后才提交动作；释放类 `use_item(nil)` 不受门禁，需求解除后主动 `intent.release` 交回窗口。申请后 5 秒无裁决、已获授权超过 6 秒无主控消息时自动降级为直接提交并记 `survival/arbiter_degrade`，需求解除后自动恢复仲裁路径；角色配置 `survival_arbiter=0` 可整体回退旧路径，缺省启用。T4.2c 起授权期间的动作改由主控代理提交（item 槽单一写者切片）：生存会话只发布 `action.request`（`use_item` 带 item 与当前 grant 租约，`release_item` 负责安全放槽），主控校验租约后在自己的会话执行 `player.use_item`，生存会话不再直接调用；`action.result` 只做审计/失败日志（失败限频写 `survival/action_rejected`）。角色配置 `action_proxy=0` 可回退本地直提，缺省启用；请求发布失败、主控缺席（`action.result` 2 秒未回）或授权超时降级时切回本地直提并限频记 `survival/action_proxy_degrade`（transitional）。代理模式在授权期间用同一 `request_id` 重发 `intent.urgent` 续租，避免 5 秒 TTL 释放造成 `lease_invalid` 抖动；本地直提回退路径不续租，保持 T4.2b 语义。动态入口由 CLI 注入内部字段 `context.survival_session_id`；该字段存在时，`lib.resident` 不再执行第二遍 sustain，但仍用本会话观察挡住 HP/MP/背包未知，并在原生 item 槽或 `held` 显示用药尚未释放时让装备/AP/SP 养成事务让行，follow／hunt／travel 等动态动作可继续使用其他槽。显式自部署包未注入该字段时仍按旧单会话合同运行 sustain，便于单次部署和离线测试。
 
 四个行为会话的最终动作提交同样接入主控一般意图（T4.2b）：`lib.behavior_session` 在共享事实授权之后增加门禁，会话按固定 `request_id`（kind、目标 generation、会话 ID）发布 `intent.normal`（`ttl_ms=60000`，持有期间每 1s 重发同一 ID 续租），收到 `decision.grant` 的下一 tick 才执行本会话原有的 `lib/*_resident.main`；等待授权期间返回 `true,"waiting"`、不提交动作，撤销、放键与 `bot.behavior_retire` 交接语义不变。动作槽按动作类别声明：idle/follow/hunt 占 `move,skill,pickup`，navigate 只占 `move`，与生存的 `item` 槽不相交，因此紧急用药不会打断行为移动；过渡期评分为 idle 0.5、hunt 0.6、follow 0.7、navigate 0.8，后续按现场调整。被 `decision.preempt`/`decision.yield` 时清空授权并用 `player.stop("owned")` 释放本会话输入；目标撤销、行为结束或 `done` 交接时主动 `intent.release` 交回窗口。若 5 秒内没有收到授权（例如本会话连续超限 skip 错过 `decision.grant`），撤回旧租约、换新 `request_id` 重新申请并记 `behavior/arbiter_recover`，避免“持有租约但不动作”的无人值守卡死。角色配置 `behavior_arbiter=0` 或 Runtime 无 `context.events` 时四个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。
 
@@ -451,17 +454,18 @@ bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 1
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。动作代理用例用生存会话与主控会话共享假总线、真实 `lib.arbiter` + `lib.action_executor`，覆盖 item 槽动作经主控执行的完整链路、租约不匹配/未授予/过期不执行、`release_item` 免租约、非法 op/slot/request_id 拒绝、`action_proxy=0` 回退、请求发布失败与主控缺席的降级及限频审计。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok
 survival sidecar tests passed
+action proxy tests passed
 scheduler tests passed
 resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 25 modules
+bot smoke ok: 28 modules
 ```
 
 ## 测试辅助脚本

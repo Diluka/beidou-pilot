@@ -149,6 +149,10 @@ function M.run(context, spec)
                 if type(spec.on_preempt) == "function" then spec.on_preempt(context, event.value) end
             elseif topic == "plugin.resume" then
                 if type(spec.on_resume) == "function" then spec.on_resume(context) end
+            elseif topic == "action.result" then
+                if type(spec.on_action_result) == "function" then
+                    spec.on_action_result(context, event.value)
+                end
             elseif allowed[topic] and type(spec.on_event) == "function" then
                 spec.on_event(context, event)
             end

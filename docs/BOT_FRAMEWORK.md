@@ -225,6 +225,17 @@ sequenceDiagram
 
 主控是唯一动作提交者：插件发意图，主控提交动作。这样输入槽所有权、取消/放键和排他窗口的交接集中在主控，避免插件跨会话争抢。紧急插件的执行也通过主控提交（主控授予窗口后代理提交），保持单一写者。
 
+**T4.2c 切片 1（item 槽动作代理，已实现）**：survival 的用药/释放不再由生存会话直接提交，而是经动作代理事件由主控校验租约后在自己的会话执行。当前只有 `item` 槽走代理；`move/skill/pickup/equip/auto_ap/skill_up` 以及 behavior/growth 会话仍各自提交，后续切片迁移。
+
+- `action.request`（插件 → 主控）：value=`{plugin, request_id, lease, slot, op, item?, reason?}`。`request_id`/`lease` 为字符串；`slot="item"`；`op` ∈ `use_item|release_item`；`use_item` 带 int32 `item`，`release_item` 不带 item。`request_id` 形如 `action:<plugin>:<tick>:<seq>`，合法字符集 `^[%w_.:%-]+$`、不超过 128 字节。插件侧助手 `lib.action_client.request(context, plugin_id, slot, op, fields)` 负责生成 request_id 并发布，成功返回 request_id。事件值仍是浅层标量。
+- `action.result`（主控 → 插件）：value=`{plugin, request_id, slot, op, accepted, reason?}`，`accepted` 布尔。只用于审计与失败日志，不授予动作权限、不驱动状态机；插件侧由 `lib.plugin.run` 交给 `spec.on_action_result(context, value)`。
+- 主控前置校验：plugin/request_id 合法、slot/op 在允许集合、`use_item` 的 item 为 int32、lease 合法；除 `release_item`（安全放槽，不要求租约）外必须通过 `lib.arbiter.lease_valid(context, plugin, request_id, slot)`：当前 holder 或 urgent 的 plugin 匹配、`request_id == lease`、槽集含 slot 或 wildcard，且窗口未过期。校验失败发布 `action.result` accepted=false（reason 为 `invalid_request|unknown_op|lease_invalid`），不执行动作；原生调用拒绝时 accepted=false 并带原因。
+- 主控执行：`context.game.player.use_item(item)` / `use_item(nil)`，随后发布 `action.result`，并写 io 审计事件 `action/execute`（plugin/request_id/lease/slot/op/item/accepted/reason），不重复发到总线。
+- 分发拓扑：主控每 tick 仍只有一个事件总线 poll 入口（仲裁器）；`arbiter.set_consumer` 注册的 consumer 链先 `lib.shadow_arbiter.consumer`，未处理再交 `lib.action_executor.consumer`。插件侧结果事件随 `lib.plugin.run` 的单次 poll 一起消费。
+- 回退与降级（transitional）：角色配置 `action_proxy=0` 回退 T4.2b 的本地直提路径；grant 5 秒不可用、授权 6 秒超时、请求发布失败或 `action.result` 2 秒未回（主控缺席/执行器未接线）时切回本地直接提交，并记 `survival/action_proxy_degrade`（限频）。代理正常时不本地提交；降级/让行前尽力用免租约的 `release_item` 撤回主控会话里的物品意图。
+- 代理模式的租约活性：survival 在授权期间用同一 `request_id` 重发 `intent.urgent` 续租（主控刷新 urgent TTL、不重复 grant），避免 5 秒 TTL 释放造成 `lease_invalid` 抖动；代理模式无法从裁决事件观察续期，因此以自身续租发布更新授权活性时间，主控真实缺席由 `action.result` 看门狗兜底。本地直提回退路径不续租，保持 T4.2b 语义。
+- 当前边界：代理写入落在主控会话，主控 main 原有的动态输入收尾（`p.use_item(nil)`）仍是同一会话内的非代理写入，survival 每 0.2s 重发会恢复；它与其余自提交槽位一样是后续切片收敛的对象。
+
 ### 5.5 仲裁器实现契约（T3，T4.2b 起含动作槽与租约）
 
 当前实现位于 `bot/lib/arbiter.lua`，主控在 `lib.plugin_host.step` 之后调用 `arbiter.step(context)`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），`plugin.*` 等事件交给注册消费者或审计，其他主控模块不得再 poll。
@@ -241,9 +252,10 @@ sequenceDiagram
 - 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。外部意图是 wildcard，与 urgent 冲突、不参与槽共存。被抢占者不恢复旧状态。
 - 常量：意图 TTL 5000ms、排他窗口 10000ms、外部窗口 5000ms、裁决事件 TTL 2000ms，均可用 `ttl_ms`（100–60000）覆盖；每 tick 最多 8 个裁决，urgent/external 与释放可越过上限并计 `over_budget`。
 - 失败语义：内部不抛异常，`M.step` 自身用 pcall 包装；主控接入失败只写 `arbiter/error` 事件。裁决事件用于审计与插件响应，不表示游戏动作已执行。
+- 动作代理租约查询（T4.2c）：`M.lease_valid(context, plugin, request_id, slot)` 只读返回当前 holder/urgent 是否仍把 plugin+request_id+slot 授权给调用方（空槽集是 wildcard）；过期但尚未被本轮仲裁清理的窗口立即失效。只读查询，不修改裁决状态。
 - **影子通道（T4.2a）**：`intent.shadow`（value.level=`normal|urgent`）进入独立影子状态（`state.arbiter.shadow` 下的 intents/holder/urgent/decisions），复用与生产相同的评分/aging/urgent/槽/TTL/每 tick 上限规则产出 `decision.shadow.grant/yield/preempt/release`；影子意图没有 slots（wildcard），影子决策只交给通过 `arbiter.set_consumer` 注册的 consumer，不写生产 `arbiter/*` 审计。影子通道不读写生产 `state.holder/intents/urgent/decisions`，生产意图也不进入影子通道；`intent.release` 按 `request_id` 的 `shadow:` 前缀路由到影子通道。插件侧不得订阅 `decision.shadow.*`，影子决策不驱动生产动作。
 
-动作边界：任一时刻至多一个 normal/exclusive 持有者与一个 urgent 持有者，二者槽集不相交；决策事件只发给插件，实际动作仍由插件在自己会话提交。跨会话动作代理与单一写者收敛在 T4.2c 完成（5.4 的长期目标）。
+动作边界：任一时刻至多一个 normal/exclusive 持有者与一个 urgent 持有者，二者槽集不相交；决策事件只发给插件。T4.2c 切片 1 起 `item` 槽动作由主控动作代理（§5.4）执行，其他槽位仍由插件在自己会话提交；跨会话动作单一写者随 T4.2c 后续切片逐步收敛。
 
 ## 6. 配置与自适应
 
@@ -290,11 +302,11 @@ T4 分三段推进，迁移期间不新增模块/功能：
 
 - **T4.2a 影子对照（本阶段）。** 主控在 `publish` 旁路调用 `bot/lib/shadow_arbiter.lua`：按当前实际状态（模式/目标/HP/补给撤退/养成接管/死亡）发布 `intent.shadow`（value.level=`normal|urgent`），由仲裁器的独立影子通道产出 `decision.shadow.*` 并经 `arbiter.set_consumer` 交给影子 consumer；只写 `arbiter/shadow` 对照事件与差异标记。影子通道使用独立状态与决策主题，不改生产 `state.holder/intents/urgent/decisions`，不产生生产 `decision.*`；不调用动作、不改模式/输入/旧状态、不参与生产调度。意图默认 1s 节流、urgent 只在状态转换时发布，旧镜像无 `context.events` 时 no-op。用途是在切换前用真实信号收集影子与实际调度的差异证据。
 - **T4.2b 按模块切换。** 按差异证据逐个把 legacy 会话切为真插件（生存→紧急意图、行为→一般意图、养成/补给→窗口申请），每切一个模块补契约测试并保留回退开关；切换期间旧调度与插件调度不得同时提交动作。
-- **T4.2c 动作单写者收敛。** 把跨会话动作提交收口到主控/授权窗口，插件只发意图并接收决策；完成 T4.3 前置条件。
+- **T4.2c 动作单写者收敛。** 把跨会话动作提交收口到主控/授权窗口，插件只发意图并接收决策；完成 T4.3 前置条件。按槽位分切片推进，切片 1（`item` 槽）已实现：survival 的 `use_item/release_item` 经事件协议交给主控校验租约后执行（协议与边界见 §5.4），其余槽位与 behavior/growth 模块待后续切片。
 
 legacy 条目则由 CLI 负责启动与监督，主控插件主机跳过 legacy 条目（不重复启动、不监控、不发故障事件）；非 legacy 插件继续按 T2 语义由主控启动。
 
-当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者与 T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。
+当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者已交付切片 1（`item` 槽动作经主控代理：survival 授权期间只发布 `action.request`，主控用 `lib.arbiter.lease_valid` 校验 holder/urgent 租约后在自己的会话执行 `player.use_item` 并回 `action.result`；`action_proxy=0` 回退本地直提，主控缺席/请求发布失败时降级为本地直提并记 `survival/action_proxy_degrade`；离线契约测试 `bot/test/test_action_proxy.lua` 覆盖完整链路、租约失效/过期、release 免租约、非法请求、回退与降级、持续需求下的租约续期与结果看门狗，真实客户端验收待补），其余槽位仍有各会话自行提交，T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。
 
 ## 10. 任务分解
 
