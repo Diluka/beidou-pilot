@@ -1,6 +1,6 @@
 # CI 与合并验收
 
-[CI 工作流](../.github/workflows/ci.yml) 在 PR 创建、重新打开或更新提交时运行，也在提交进入 `main` 后运行。每次运行包含以下独立检查：
+[CI 工作流](../.github/workflows/ci.yml) 在 PR 创建、重新打开或更新提交时运行，也在提交进入 `main` 后运行；两者都保留 `workflow_dispatch` 手动触发，可在 PR 事件异常时对指定分支重跑（检查结果照常关联到该分支当前提交）。每次运行包含以下独立检查：
 
 | 检查名称 | 执行内容 |
 | --- | --- |
@@ -8,7 +8,7 @@
 | `Web console` | Ubuntu 24.04、Node 24 与 pnpm 11.29.0，运行 Web 单测、ESLint、TypeScript、Next.js production build，并构建控制台镜像 |
 | `GUI image build` | Ubuntu 24.04，使用 `docker/gui/Dockerfile` 和占位桥工件构建包含 CLI、Lua 与 GUI 运行环境的镜像 |
 
-客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。Python 测试只使用标准库；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。Web 检查使用锁文件冻结依赖并构建 Next.js standalone 产物和多阶段 Docker 镜像。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
+[代码格式检查](../.github/workflows/format.yml) 同样在 PR 更新与 `main` 推送时运行，并支持 `workflow_dispatch` 手动触发。客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。Python 测试只使用标准库；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。Web 检查使用锁文件冻结依赖并构建 Next.js standalone 产物和多阶段 Docker 镜像。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
 
 [Windows 桥工作流](../.github/workflows/agent-bridge.yml) 另在 PR、`main` 推送和手动触发时执行 `Windows bridge build`。它在 Windows 2022 / VS2022 中从固定 Detours 源码构建 x86 库及桥 DLL，并上传含来源清单、日志和许可证的 `maple-agent-bridge-win32` 工件。构建与下载说明见[桥构建文档](../beidou-ijl15/docs/agent-bridge-build.md)。
 
