@@ -45,7 +45,7 @@
 - 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只登记 legacy 条目；`plugins/example` 是非 legacy 演示插件，默认不启用。
 - 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
 - 影子对照（T4.2a）：主控在 `publish` 旁路调用 `lib.shadow_arbiter.lua`，按实际状态发布 `intent.shadow`，经仲裁器独立影子通道产出 `decision.shadow.*` 并由 `arbiter.set_consumer` 交给影子 consumer；只写 `arbiter/shadow` 审计与差异标记，影子状态/决策与生产隔离（不触碰生产 holder/intents/decisions），不改动作/状态、不参与调度；无 `context.events` 的旧路径 no-op。
-- 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；urgent 到达即抢占并冻结一般仲裁；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。T3 只发决策，实际动作仍由插件会话提交；动作槽单一写者在 T4 收敛。
+- 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。意图声明动作槽（当前词表 `item`/`move`/`skill`/`pickup`，空槽为 wildcard），`state.holder`（一般/排他，唯一）与 `state.urgent`（紧急，唯一）在槽集不相交时可共存；urgent 只在槽冲突时抢占 holder，持有期间与之冲突的一般候选等待、其余正常仲裁。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`（wildcard）。同一 `request_id` 的重发是租约续期，刷新窗口 TTL 且不重复 grant。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。决策只发事件，实际动作仍由插件会话提交；跨会话动作单一写者在 T4.2c 收敛。
 
 ## 只读 V17 攻击范围查询
 

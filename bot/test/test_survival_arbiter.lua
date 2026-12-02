@@ -143,6 +143,7 @@ assert(context.state.survival_arbiter.want == true, "blocked consumption must be
 local urgent = last_event(bus, "intent.urgent", "survival")
 assert(urgent ~= nil and urgent.value.level == "urgent" and urgent.value.intent == "sustain",
     "urgent intent must identify the survival plugin and its intent")
+assert(urgent.value.slots == "item", "survival urgent intent declares the item slot")
 inject(bus, "decision.grant", {
     plugin = "survival", request_id = urgent.value.request_id, intent = "sustain",
     level = "urgent", reason = "urgent",

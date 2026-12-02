@@ -140,7 +140,7 @@ function describe()
   return {
     id = "hunt",
     level = "normal",          -- normal | urgent | exclusive
-    slots = {"move_x", "attack"}, -- 需要的动作槽
+    slots = {"move", "skill"}, -- 需要的动作槽（词表见 5.5）
     preemptible = true,        -- 紧急事件到来时是否可让行
     events = {"world.tick", "inventory.changed"},
     -- 评分在插件内部；主控只读取并排序
@@ -208,10 +208,10 @@ sequenceDiagram
 
 生存类事件（死亡、低血、危险地形）由对应插件发布 `intent.urgent.*`：
 
-1. 主控立即冻结一般仲裁，记录当前执行者与动作槽状态。
-2. 通知当前插件 `decision.preempt`，要求保存状态并释放动作。
-3. 授予紧急插件执行窗口；期间一般意图排队。
-4. 紧急插件完成/失败/超时后，主控释放锁，按原队列恢复。
+1. 主控记录当前执行者与动作槽状态；紧急槽与一般持有者冲突时先让其让行，槽不相交时两者共存。
+2. 通知冲突的当前插件 `decision.preempt`，要求保存状态并释放动作。
+3. 授予紧急插件执行窗口；与之动作槽冲突的一般意图排队，其余继续仲裁。
+4. 紧急插件完成/失败/超时后，主控释放紧急窗口，等待中的意图重新参与全量仲裁。
 
 防护：紧急事件不能嵌套抢占（同一锁重入需显式声明）；紧急插件超时自动释放并发布 `plugin.fault`。排他窗口可以被紧急事件抢占；被中断的插件不恢复旧状态，只按现场重新决策，已发出且结果未知的原生动作不重放。
 
@@ -225,21 +225,25 @@ sequenceDiagram
 
 主控是唯一动作提交者：插件发意图，主控提交动作。这样输入槽所有权、取消/放键和排他窗口的交接集中在主控，避免插件跨会话争抢。紧急插件的执行也通过主控提交（主控授予窗口后代理提交），保持单一写者。
 
-### 5.5 仲裁器实现契约（T3）
+### 5.5 仲裁器实现契约（T3，T4.2b 起含动作槽与租约）
 
 当前实现位于 `bot/lib/arbiter.lua`，主控在 `lib.plugin_host.step` 之后调用 `arbiter.step(context)`。主控每 tick 只有一个事件总线 poll 入口（仲裁器），`plugin.*` 等事件交给注册消费者或审计，其他主控模块不得再 poll。
 
+- 动作槽（slots）：插件声明完成动作所需的槽，主控据此判断两个持有窗口能否共存。当前词表：`item`（消耗品/卷轴）、`move`（移动/跳跃）、`skill`（技能/普攻）、`pickup`（拾取）；后续按动作类别扩展。槽名只做冲突分组，不含动作参数，主控也不据此提交动作。
+- 槽冲突：`slots` 为空或省略是 wildcard，与任何槽集冲突（保持旧单持有者语义）；否则两个槽集求交集，非空即冲突。
 - 意图事件（插件 → 主控）：`intent.normal`/`intent.urgent`，value=`{plugin, request_id, level, intent, score, exclusive, preemptible, slots, ttl_ms}`；事件值只支持布尔/有限数字/字符串的浅层对象，`slots` 在线格式中是逗号分隔的槽名字符串（空则省略），仲裁器解码成槽表，非法槽名整条忽略；`intent.release` 的 value=`{request_id}` 释放自己持有的窗口。非法意图忽略并计数，相同 `request_id` 去重。插件包装器默认每 1s 重发意图（`spec.intent_interval_ms` 可覆盖，0 为每 tick），事件总线容量按未过期事件计数，逐 tick 发布会挤占批量与容量。
-- 裁决事件（主控 → 插件）：`decision.grant`/`decision.yield`/`decision.preempt`/`decision.release`，payload=`{plugin, request_id, intent, level, reason, score}`；`level` 为 `normal|urgent|external`。
+- 裁决事件（主控 → 插件）：`decision.grant`/`decision.yield`/`decision.preempt`/`decision.release`，payload=`{plugin, request_id, intent, level, reason, score, slots}`；`level` 为 `normal|urgent|external`；`slots` 是逗号分隔字符串，wildcard 显式为空字符串 `""`（供审计与调试，不驱动插件动作）。
+- 持有窗口：`state.holder` 是唯一的 normal/exclusive 持有者，`state.urgent` 是唯一的紧急持有者；两者可同时存在，当且仅当槽集不相交。
 - 一般冲突：按评分降序、`request_id` 升序稳定排序；等待中的意图按老化加分（每 tick `AGING_WEIGHT=0.25`）。新意图有效分超过持有者 `PREEMPT_MARGIN=0.1` 才让位：先 `decision.yield` 旧持有者，再 `decision.grant` 新持有者。
-- 紧急：urgent 意图到达即 `decision.preempt` 当前持有者并冻结一般仲裁；第二个 urgent 忽略；释放或到期后恢复一般仲裁。urgent 不能被 urgent 抢占。
+- 紧急：urgent 意图到达时，已有 urgent 则忽略；否则与当前 holder 槽冲突时先 `decision.preempt` 抢占 holder 再授予 urgent，槽不相交时保留 holder 并同时授予 urgent。urgent 持有期间不整体冻结一般仲裁：与之槽冲突的候选保持等待（不授予、不丢弃），不相交的候选可正常授予或抢占，且抢占后授予的新 holder 也只会与 urgent 不相交；urgent 释放或到期后恢复全量一般仲裁。urgent 不能被 urgent 抢占。
+- 租约续期：意图的 `request_id` 是持有窗口的租约标识。收到 `request_id` 与当前 holder（或 urgent）相同的意图时，按该意图的 `ttl_ms` 刷新对应 `expires_at`，不发布重复 grant（计入 `arbiter.stats.renewed`）。行为插件用固定 `request_id` + 1s 重发即可在长动作期间持续续租；停止续期后窗口按 TTL 释放。注意意图事件 TTL（事件总线清理，插件发布时 2000ms）与持有窗口 TTL（意图 `ttl_ms`，默认 5000ms）是两回事。
 - 排他：`exclusive=true` 的窗口拒绝一般意图抢占；urgent 仍可抢占；窗口 TTL 到期 `decision.release`，被抢占后不恢复旧窗口。
-- 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。被抢占者不恢复旧状态。
+- 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。外部意图是 wildcard，与 urgent 冲突、不参与槽共存。被抢占者不恢复旧状态。
 - 常量：意图 TTL 5000ms、排他窗口 10000ms、外部窗口 5000ms、裁决事件 TTL 2000ms，均可用 `ttl_ms`（100–60000）覆盖；每 tick 最多 8 个裁决，urgent/external 与释放可越过上限并计 `over_budget`。
 - 失败语义：内部不抛异常，`M.step` 自身用 pcall 包装；主控接入失败只写 `arbiter/error` 事件。裁决事件用于审计与插件响应，不表示游戏动作已执行。
-- **影子通道（T4.2a）**：`intent.shadow`（value.level=`normal|urgent`）进入独立影子状态（`state.arbiter.shadow` 下的 intents/holder/urgent/decisions），按与生产相同的评分/aging/urgent/TTL/每 tick 上限规则产出 `decision.shadow.grant/yield/preempt/release`；影子决策只交给通过 `arbiter.set_consumer` 注册的 consumer，不写生产 `arbiter/*` 审计。影子通道不读写生产 `state.holder/intents/urgent/decisions`，生产意图也不进入影子通道；`intent.release` 按 `request_id` 的 `shadow:` 前缀路由到影子通道。插件侧不得订阅 `decision.shadow.*`，影子决策不驱动生产动作。
+- **影子通道（T4.2a）**：`intent.shadow`（value.level=`normal|urgent`）进入独立影子状态（`state.arbiter.shadow` 下的 intents/holder/urgent/decisions），复用与生产相同的评分/aging/urgent/槽/TTL/每 tick 上限规则产出 `decision.shadow.grant/yield/preempt/release`；影子意图没有 slots（wildcard），影子决策只交给通过 `arbiter.set_consumer` 注册的 consumer，不写生产 `arbiter/*` 审计。影子通道不读写生产 `state.holder/intents/urgent/decisions`，生产意图也不进入影子通道；`intent.release` 按 `request_id` 的 `shadow:` 前缀路由到影子通道。插件侧不得订阅 `decision.shadow.*`，影子决策不驱动生产动作。
 
-动作边界：T3 只保证任一时刻至多一个 normal/exclusive 持有者，并把决策事件发给插件；实际动作仍由插件在自己会话提交。跨会话动作代理与单一写者收敛在 T4 迁移时完成（5.4 的长期目标）。
+动作边界：任一时刻至多一个 normal/exclusive 持有者与一个 urgent 持有者，二者槽集不相交；决策事件只发给插件，实际动作仍由插件在自己会话提交。跨会话动作代理与单一写者收敛在 T4.2c 完成（5.4 的长期目标）。
 
 ## 6. 配置与自适应
 

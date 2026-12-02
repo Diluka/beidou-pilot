@@ -196,6 +196,8 @@ end
 local spec = {
     id = PLUGIN_ID,
     level = "urgent",
+    -- 紧急用药只占 item 槽：与一般持有者的 move/skill/pickup 槽可共存。
+    slots = {"item"},
     intent_interval_ms = INTENT_INTERVAL_MS,
     ttl_ms = INTENT_TTL_MS,
     intents = function(context)
