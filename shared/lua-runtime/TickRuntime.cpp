@@ -156,11 +156,17 @@ constexpr std::int64_t kEventTtlDefaultMs = 2000;
 constexpr std::int64_t kEventTtlMinMs = 100;
 constexpr std::int64_t kEventTtlMaxMs = 60000;
 
-bool ReadSharedText(lua_State* lua, int index, std::string& text) {
-    if (lua_type(lua, index) != LUA_TSTRING) return false;
-    std::size_t length = 0;
-    const auto* bytes = reinterpret_cast<const unsigned char*>(lua_tolstring(lua, index, &length));
-    if (length > kSharedFactBytes) return false;
+// Plugin session admission limits (context.plugins). See docs/LUA_TICK_API.md.
+constexpr std::size_t kPluginIdBytes = 128;
+constexpr std::size_t kPluginSourceBytes = 1024 * 1024;
+constexpr std::size_t kPluginPackageRootBytes = 512;
+constexpr std::size_t kPluginStopReasonBytes = 256;
+constexpr unsigned kPluginStartPerTick = 16;
+constexpr std::size_t kPluginRejectedLimit = 32;
+
+bool ValidUtf8Bytes(const char* text, std::size_t length) {
+    if (text == nullptr) return false;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(text);
     for (std::size_t i = 0; i < length;) {
         const auto first = bytes[i++];
         if (first < 0x80) continue;
@@ -174,6 +180,15 @@ bool ReadSharedText(lua_State* lua, int index, std::string& text) {
         for (std::size_t j = 0; j < extra; ++j)
             if ((bytes[i++] & 0xC0) != 0x80) return false;
     }
+    return true;
+}
+
+bool ReadSharedText(lua_State* lua, int index, std::string& text) {
+    if (lua_type(lua, index) != LUA_TSTRING) return false;
+    std::size_t length = 0;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(lua_tolstring(lua, index, &length));
+    if (length > kSharedFactBytes) return false;
+    if (!ValidUtf8Bytes(reinterpret_cast<const char*>(bytes), length)) return false;
     text.assign(reinterpret_cast<const char*>(bytes), length);
     return true;
 }
@@ -415,6 +430,9 @@ struct TickRuntime::Impl {
 
         Impl& runtime;
         const bool observer, receivesHeatHints;
+        // Plugin sessions are admitted through context.plugins; their rejected
+        // diagnostics share a bounded retention window.
+        bool plugin = false;
         lua_State* lua = nullptr;
         int main = LUA_NOREF;
         int context = LUA_NOREF;
@@ -570,6 +588,15 @@ struct TickRuntime::Impl {
     std::uint64_t nextEventSeq = 1;
     std::uint64_t eventsPublished = 0, eventsDelivered = 0, eventsDropped = 0, eventsExpired = 0,
                   eventsDedupeRejected = 0;
+
+    // Plugin session starts requested from main(); created after the Lua frame
+    // ends so the sessions container is never mutated while it is iterated.
+    struct PendingPluginStart {
+        std::string id, source, packageRoot;
+    };
+
+    std::vector<PendingPluginStart> pendingPluginStarts;
+    unsigned pluginStartsThisTick = 0;
     std::uint64_t hostTickCalls = 0, activeFrames = 0, reentrantTickCalls = 0;
     Timing tickTiming, observeTiming, refreshCoreTiming, luaTiming;
 
@@ -830,10 +857,17 @@ struct TickRuntime::Impl {
             return luaL_error(lua, "session_status expects one session id");
         std::size_t length = 0;
         const char* id = lua_tolstring(lua, 1, &length);
-        if (length != 32 || !std::all_of(id, id + length, [](char c) {
-                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-            }))
-            return luaL_error(lua, "invalid session id");
+        const bool publicId = length == 32 && std::all_of(id, id + length, [](char c) {
+                                  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                              });
+        // Plugin ids use a namespaced form (for example `plugin:hunt:1`) so a
+        // host can inspect an admitted or rejected plugin session.
+        const bool pluginId = length > 0 && length <= kPluginIdBytes && std::find(id, id + length, ':') != id + length
+                              && std::all_of(id, id + length, [](char c) {
+                                     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                                            || c == '.' || c == '_' || c == '-' || c == ':';
+                                 });
+        if (!publicId && !pluginId) return luaL_error(lua, "invalid session id");
         if (runtime.current == &caller && !caller.instanceId.empty() && runtime.SameSharedRole(caller)) {
             for (const auto& target : runtime.sessions) {
                 if (!target->observer && target->id == std::string(id, length) && !target->instanceId.empty()
@@ -1136,6 +1170,88 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "events");
         lua_pushinteger(lua, static_cast<lua_Integer>(session.eventCursor));
         lua_setfield(lua, -2, "next");
+        return 1;
+    }
+
+    // Plugin ids share the event topic character set: ASCII identifiers with
+    // `.` `_` `-` `:` separators.
+    static bool ValidPluginId(const char* text, std::size_t length) {
+        if (text == nullptr || length == 0 || length > kPluginIdBytes) return false;
+        return std::all_of(text, text + length, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_'
+                   || c == '-' || c == ':';
+        });
+    }
+
+    static int PluginError(lua_State* lua, const char* reason) {
+        lua_pushnil(lua);
+        lua_pushstring(lua, reason);
+        return 2;
+    }
+
+    // Queue a plugin session for delayed admission at the end of this host tick.
+    static int StartPluginSession(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session) return PluginError(lua, "outside_main");
+        if (lua_gettop(lua) < 2 || lua_gettop(lua) > 3) return PluginError(lua, "invalid_options");
+        std::size_t idLength = 0;
+        const char* id = lua_type(lua, 1) == LUA_TSTRING ? lua_tolstring(lua, 1, &idLength) : nullptr;
+        if (!ValidPluginId(id, idLength)) return PluginError(lua, "invalid_id");
+        if (lua_type(lua, 2) != LUA_TSTRING) return PluginError(lua, "invalid_source");
+        std::size_t sourceLength = 0;
+        const char* source = lua_tolstring(lua, 2, &sourceLength);
+        if (sourceLength == 0 || !ValidUtf8Bytes(source, sourceLength)) return PluginError(lua, "invalid_source");
+        if (sourceLength > kPluginSourceBytes) return PluginError(lua, "source_too_large");
+        std::string packageRoot;
+        if (lua_gettop(lua) == 3 && !lua_isnil(lua, 3)) {
+            if (lua_type(lua, 3) != LUA_TSTRING) return PluginError(lua, "invalid_package_root");
+            std::size_t length = 0;
+            const char* text = lua_tolstring(lua, 3, &length);
+            if (length > kPluginPackageRootBytes) return PluginError(lua, "package_root_too_large");
+            packageRoot.assign(text, length);
+        }
+        const std::string scriptId(id, idLength);
+        for (const auto& existing : runtime.sessions)
+            if (existing->id == scriptId) return PluginError(lua, "script_session_exists");
+        for (const auto& pending : runtime.pendingPluginStarts)
+            if (pending.id == scriptId) return PluginError(lua, "script_session_exists");
+        if (runtime.pluginStartsThisTick >= kPluginStartPerTick) return PluginError(lua, "plugin_start_queue_full");
+        ++runtime.pluginStartsThisTick;
+        runtime.pendingPluginStarts.push_back({scriptId, std::string(source, sourceLength), std::move(packageRoot)});
+        lua_pushlstring(lua, scriptId.data(), scriptId.size());
+        return 1;
+    }
+
+    static int StopPluginSession(lua_State* lua) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        if (runtime.current != &session) return PluginError(lua, "outside_main");
+        if (lua_gettop(lua) < 1 || lua_gettop(lua) > 2) return PluginError(lua, "invalid_options");
+        std::size_t idLength = 0;
+        const char* id = lua_type(lua, 1) == LUA_TSTRING ? lua_tolstring(lua, 1, &idLength) : nullptr;
+        if (!ValidPluginId(id, idLength)) return PluginError(lua, "invalid_id");
+        std::string reason = "plugin_stop";
+        if (lua_gettop(lua) == 2 && !lua_isnil(lua, 2)) {
+            if (lua_type(lua, 2) != LUA_TSTRING) return PluginError(lua, "invalid_reason");
+            std::size_t length = 0;
+            const char* text = lua_tolstring(lua, 2, &length);
+            if (length > kPluginStopReasonBytes) return PluginError(lua, "invalid_reason");
+            if (length != 0) reason.assign(text, length);
+        }
+        const std::string scriptId(id, idLength);
+        Session* target = nullptr;
+        for (auto& candidate : runtime.sessions)
+            if (candidate->id == scriptId) {
+                target = candidate.get();
+                break;
+            }
+        if (target == nullptr) return PluginError(lua, "session_not_found");
+        if (target == &session) return PluginError(lua, "cannot_stop_self");
+        if (target->observer) return PluginError(lua, "observer_not_stoppable");
+        if (target->status != "running") return PluginError(lua, "session_not_running");
+        runtime.cancellations.emplace_back(scriptId, reason);
+        lua_pushboolean(lua, 1);
         return 1;
     }
 
@@ -1988,6 +2104,13 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "poll");
         Protect(lua);
         lua_setfield(lua, context, "events");
+        lua_newtable(lua);
+        lua_pushcfunction(lua, StartPluginSession);
+        lua_setfield(lua, -2, "start");
+        lua_pushcfunction(lua, StopPluginSession);
+        lua_setfield(lua, -2, "stop");
+        Protect(lua);
+        lua_setfield(lua, context, "plugins");
         PushValue(lua, session.previousObservation);
         if (lua_istable(lua, -1)) Protect(lua);
         lua_setfield(lua, context, "previous_observation");
@@ -2004,7 +2127,7 @@ struct TickRuntime::Impl {
                 if (lua_type(state, 2) == LUA_TSTRING) {
                     const std::string key = lua_tostring(state, 2);
                     if (key == "game" || key == "tick" || key == "scene" || key == "shared" || key == "events"
-                        || key == "previous_observation")
+                        || key == "plugins" || key == "previous_observation")
                         return luaL_error(state, "runtime context slot is read-only");
                 }
                 lua_pushvalue(state, 2);
@@ -2275,14 +2398,15 @@ bool TickRuntime::StartObserverPackage(const std::string& id, const std::string&
 
 bool TickRuntime::StartSession(const std::string& scriptId, const std::string& source, std::uint32_t limitMs,
                                const std::string& packageRoot, bool observer, std::string& error,
-                               bool receivesHeatHints) {
+                               bool receivesHeatHints, bool allowBusy, bool plugin) {
     auto& runtime = *impl;
     error.clear();
-    if (runtime.updating) {
+    if (runtime.updating && !allowBusy) {
         error = "tick_runtime_busy";
         return false;
     }
-    Impl::UpdateScope scope(runtime);
+    std::unique_ptr<Impl::UpdateScope> scope;
+    if (!allowBusy) scope = std::make_unique<Impl::UpdateScope>(runtime);
     if (scriptId.empty()) {
         error = "script_id_required";
         return false;
@@ -2306,6 +2430,7 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     auto created = std::make_unique<Impl::Session>(runtime, observer, receivesHeatHints);
     auto& session = *created;
     session.id = scriptId;
+    session.plugin = plugin;
     // Admission starts after the currently committed events: a new session
     // never replays history from before it joined the runtime.
     session.eventCursor = runtime.nextEventSeq > 0 ? runtime.nextEventSeq - 1 : 0;
@@ -2399,6 +2524,7 @@ void TickRuntime::Tick(bool sceneChanged) {
     if (!Running()) return;
     ++runtime.activeFrames;
     Impl::UpdateScope scope(runtime);
+    runtime.pluginStartsThisTick = 0;
     runtime.PruneEvents(runtime.now());
     {
         ScopedTiming observeTiming(runtime.observeTiming);
@@ -2652,6 +2778,31 @@ void TickRuntime::Tick(bool sceneChanged) {
     runtime.DrainCancellations();
     for (const auto& ending : endings) runtime.Finish(*ending.session, ending.status, ending.reason);
     if (controlling) runtime.Poll();
+    // Plugin sessions are admitted only after the session loop has finished:
+    // iterating containers stay stable while Lua frames run.
+    if (!runtime.pendingPluginStarts.empty()) {
+        auto pending = std::move(runtime.pendingPluginStarts);
+        runtime.pendingPluginStarts.clear();
+        for (auto& request : pending) {
+            const bool exists = std::any_of(runtime.sessions.begin(), runtime.sessions.end(),
+                                            [&](const auto& item) { return item->id == request.id; });
+            if (exists) continue;
+            std::string ignored;
+            StartSession(request.id, request.source, 0, request.packageRoot, false, ignored, false, true, true);
+        }
+    }
+    // Keep recent rejected admissions observable for plugin diagnostics without
+    // growing the session list forever.
+    std::size_t rejected = std::count_if(runtime.sessions.begin(), runtime.sessions.end(),
+                                         [](const auto& item) { return item->plugin && item->status == "rejected"; });
+    for (auto it = runtime.sessions.begin(); it != runtime.sessions.end() && rejected > kPluginRejectedLimit;) {
+        if ((*it)->plugin && (*it)->status == "rejected") {
+            it = runtime.sessions.erase(it);
+            --rejected;
+        } else {
+            ++it;
+        }
+    }
 }
 
 void TickRuntime::Cancel(const std::string& scriptId, const std::string& reason) {

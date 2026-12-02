@@ -145,6 +145,8 @@ class TickCliContract(unittest.TestCase):
                 "survival_session_id": survival_id,
                 "behavior_sessions": {name: name for name in ("idle", "navigate", "follow", "hunt")},
                 "growth_sessions": {name: name for name in ("equipment", "ap", "sp")},
+                "plugin_root": "/opt/beidou-pilot/bot",
+                "plugin_package_root": r"Z:\opt\beidou-pilot\bot",
             },
             start.call_args.kwargs["extra_context"],
         )
@@ -205,6 +207,8 @@ class TickCliContract(unittest.TestCase):
                 "survival_session_id": guard,
                 "behavior_sessions": {"idle": idle, "navigate": nav_id, "hunt": hunt_id, "follow": follow_id},
                 "growth_sessions": {name: name for name in ("equipment", "ap", "sp")},
+                "plugin_root": "/opt/beidou-pilot/bot",
+                "plugin_package_root": r"Z:\opt\beidou-pilot\bot",
             },
             start.call_args.kwargs["extra_context"],
         )

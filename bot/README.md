@@ -33,6 +33,16 @@
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
 
+## 公共插件主机
+
+镜像公共包包含 `plugins.conf` 与 `plugins/<id>/main.lua`；主控启动后由 `lib/plugin_host.lua` 读取清单、读取插件入口源码，并通过 Runtime 的 `context.plugins.start` 拉起独立 tick 会话。新增插件只需要添加目录并在公共清单加一行，不需要改主控或其他插件。
+
+- 清单：行式 conf，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`，`#` 注释；未知键、非法值或空 id 使整份清单无效。`interval_ms` 当前只解析校验，留给后续调度。
+- 入口：`plugins/<id>/main.lua` 定义 `main(context)`，用 `lib.plugin.run(context, spec)` 接入生命周期（`describe/load/tick/on_event/on_preempt/on_resume`，缺省回调跳过）。`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`、`plugin.resume` 保留给准入钩子。回调抛错由 Runtime 结束会话，主机按故障处理。
+- 主机：主控在世界观察后调用 `lib.plugin_host.step(context)`，session id 为 `plugin:<id>:<seq>`，每 tick 用 `context.tick.session_status` 检查。会话失败/结束且已放键时发布 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
+- 兼容：未注入 `plugin_root` 或 Runtime 没有 `context.plugins` 时 no-op，旧镜像、离线测试和未启用插件的角色行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot` 读取源，`plugin_package_root=Z:\opt\beidou-pilot\bot` 作为 Runtime 包根（桥先转换 CLI 容器包根为原生路径）。
+- 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单只保留注释，`plugins/example` 仅作演示；启用它需要在清单写 `plugin.example.enabled=1`。
+
 ## 只读 V17 攻击范围查询
 
 ```lua

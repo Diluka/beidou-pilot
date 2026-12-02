@@ -119,9 +119,12 @@ public:
     Value Profile() const;
 
 private:
+    // allowBusy is set only for plugin sessions admitted at the tail of a host
+    // tick, where the caller already holds an UpdateScope. Failed admissions are
+    // retained as rejected sessions (public ids keep their existing behavior).
     bool StartSession(const std::string& id, const std::string& source, std::uint32_t limitMs,
-                      const std::string& packageRoot, bool observer, std::string& error,
-                      bool receivesHeatHints = false);
+                      const std::string& packageRoot, bool observer, std::string& error, bool receivesHeatHints = false,
+                      bool allowBusy = false, bool plugin = false);
     void CancelSessions(const std::string& reason, bool includeObservers);
 
     struct Impl;

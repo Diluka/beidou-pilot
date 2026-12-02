@@ -2427,6 +2427,95 @@ void EventBus() {
     }
 }
 
+
+void PluginSessions() {
+    NativeBoundary native;
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+
+    Start(runtime, "host", Source(R"lua(function main(c)
+  local n = c.tick.index
+  if n == 1 then
+    assert(c.events.publish("test.before_plugin", 1))
+    local id, reason = c.plugins.start("plugin:echo:1", [[function main(c)
+      local batch = assert(c.events.poll())
+      assert(#batch.events == 0, "plugin must not replay pre-admission events")
+      c.state.n = (c.state.n or 0) + 1
+    end]], nil)
+    assert(id == "plugin:echo:1", tostring(reason))
+  elseif n == 2 then
+    local st = c.tick.session_status("plugin:echo:1")
+    assert(st and st.status == "running", "host must observe the admitted plugin")
+    local id, reason = c.plugins.start("plugin:echo:1", "function main(c) end", nil)
+    assert(id == nil and reason == "script_session_exists", tostring(reason))
+    local bad, bad_reason = c.plugins.start("bad id", "function main(c) end")
+    assert(bad == nil and bad_reason == "invalid_id", tostring(bad_reason))
+    local source, source_reason = c.plugins.start("plugin:badarg:1", 5)
+    assert(source == nil and source_reason == "invalid_source", tostring(source_reason))
+    local empty, empty_reason = c.plugins.start("plugin:badarg:2", "")
+    assert(empty == nil and empty_reason == "invalid_source", tostring(empty_reason))
+    local root, root_reason = c.plugins.start("plugin:badarg:3", "function main(c) end", 7)
+    assert(root == nil and root_reason == "invalid_package_root", tostring(root_reason))
+    local self, self_reason = c.plugins.stop("host", "x")
+    assert(self == nil and self_reason == "cannot_stop_self", tostring(self_reason))
+    local missing, missing_reason = c.plugins.stop("plugin:missing:1")
+    assert(missing == nil and missing_reason == "session_not_found", tostring(missing_reason))
+    local observer, observer_reason = c.plugins.stop("plugin:observer")
+    assert(observer == nil and observer_reason == "observer_not_stoppable", tostring(observer_reason))
+  elseif n == 3 then
+    local id, reason = c.plugins.start("plugin:broken:1", "this is not lua")
+    assert(id == "plugin:broken:1", tostring(reason))
+  elseif n == 4 then
+    for i = 1, 17 do
+      local id, reason = c.plugins.start("plugin:cap:" .. i, "function main(c) end")
+      if i == 17 then
+        assert(id == nil and reason == "plugin_start_queue_full", tostring(reason))
+      else
+        assert(id, tostring(reason))
+      end
+    end
+  elseif n == 5 then
+    local ok, reason = c.plugins.stop("plugin:echo:1", "plugin_stop")
+    assert(ok == true, tostring(reason))
+  end
+end)lua"));
+    {
+        std::string error;
+        Check(runtime.StartObserverPackage("plugin:observer", "function main(c) end", ".", error),
+              "observer admission failed: " + error);
+    }
+
+    // Tick 1: the host queues the plugin; delayed admission happens at tick tail.
+    Step(native, runtime);
+    StatusIs(runtime, "host", "running");
+    StatusIs(runtime, "plugin:echo:1", "running");
+
+    // Tick 2: the host validates duplicate/argument/self/observer refusal paths;
+    // the plugin runs and sees no pre-admission event.
+    Step(native, runtime);
+    StatusIs(runtime, "host", "running");
+    StatusIs(runtime, "plugin:echo:1", "running");
+
+    // Tick 3: an uncompilable plugin is admitted as a rejected session.
+    Step(native, runtime);
+    StatusIs(runtime, "plugin:broken:1", "rejected");
+    Check(Field(runtime.CurrentStatus("plugin:broken:1"), "error").Type() == Value::Kind::String,
+          "rejected plugin must project its compile error");
+
+    // Tick 4: the per-tick admission cap admits 16 and rejects the 17th.
+    Step(native, runtime);
+    StatusIs(runtime, "plugin:cap:1", "running");
+    StatusIs(runtime, "plugin:cap:16", "running");
+    Check(runtime.CurrentStatus("plugin:cap:17").Type() == Value::Kind::Null,
+          "the 17th pending start must not create a session");
+
+    // Tick 5: host stops the plugin; cancellation releases control at tick tail.
+    Step(native, runtime);
+    StatusIs(runtime, "plugin:echo:1", "cancelled", "plugin_stop");
+    Check(Field(runtime.CurrentStatus("plugin:echo:1"), "control_released").Boolean(),
+          "stopped plugin must report released control");
+}
+
 void OwnedStopSessions() {
     SlotBoundary native;
     TickRuntime runtime(native);
@@ -3894,6 +3983,8 @@ int main(int argc, char** argv) {
         SharedContextBoundaries();
     else if (scenario == "event-bus")
         EventBus();
+    else if (scenario == "plugin-sessions")
+        PluginSessions();
     else if (scenario == "owned-stop-sessions")
         OwnedStopSessions();
     else if (scenario == "observer-sessions")

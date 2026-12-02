@@ -176,6 +176,9 @@ end
     def test_cross_session_event_bus_orders_events_and_discards_unaccepted_drafts(self) -> None:
         self.run_contract("event-bus")
 
+    def test_plugin_sessions_start_stop_and_rejections(self) -> None:
+        self.run_contract("plugin-sessions")
+
     def test_owned_stop_and_dynamic_errors_preserve_survival_session_input(self) -> None:
         self.run_contract("owned-stop-sessions")
 
