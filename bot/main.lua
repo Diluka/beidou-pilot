@@ -8,6 +8,7 @@ local plugin_host = require("lib.plugin_host")
 local arbiter = require("lib.arbiter")
 local shadow = require("lib.shadow_arbiter")
 local action_executor = require("lib.action_executor")
+local intake = require("lib.intake")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -37,10 +38,12 @@ local survival_signal = require("lib.survival_signal")
 local workflow_window = require("lib.workflow_window")
 
 -- 主控事件消费者链：仲裁器是唯一 poll 入口，未由影子 consumer 处理的
--- action.request 交给动作代理执行器（T4.2c item 槽单一写者）。
+-- action.request 交给动作代理执行器（T4.2c item 槽单一写者），最后交给
+-- 外部意图入口消费 external 裁决（T7）。
 local function dispatch_consumer(context, event)
     if shadow.consumer(context, event) then return true end
-    return action_executor.consumer(context, event)
+    if action_executor.consumer(context, event) then return true end
+    return intake.consumer(context, event)
 end
 
 local function main(context)
@@ -380,6 +383,24 @@ local function main(context)
             io_module.event(context, "error", {reason = bot.last_error})
         end
     end
+    -- T7 统一外部意图入口：可执行命令进入 latest-only 外部意图序列，由仲裁器
+    -- external 通道强制切换；status 只读与 revive 生命优先保持旧立即路径
+    -- （优先级边界见 docs/BOT_FRAMEWORK.md §3.4）。external_intake=0 或 Runtime
+    -- 无事件总线时整段跳过，全部命令走旧立即路径。
+    local intake_granted
+    if intake.enabled(context) then
+        local immediate = {}
+        for _, command in ipairs(commands) do
+            if intake.eligible(context, command) then
+                if not intake.submit(context, command) then immediate[#immediate + 1] = command end
+            else
+                immediate[#immediate + 1] = command
+            end
+        end
+        commands = immediate
+        intake_granted = intake.step(context)
+        if intake_granted then table.insert(commands, 1, intake_granted) end
+    end
     local function finish_idle_receipt(request, ok, reason)
         if request._receipt_reported then return end
         request._receipt_reported = true
@@ -421,10 +442,15 @@ local function main(context)
         if outcome_known then
             idle_request._transaction_unknown = nil
             memory.primary_idle_request = nil
-            table.insert(commands, 1, idle_request)
+            -- 外部意图命令可能已由 intake.step 插回 commands 前端，避免同一命令重复入列。
+            if idle_request ~= intake_granted then table.insert(commands, 1, idle_request) end
         else
+            -- 外部意图命令不在这里收口：下一 tick intake.step 会再次返回，写回执
+            -- 丢弃会同时造成回执冲突与 intent 状态悬挂；其余命令保持旧立即拒绝语义。
             for _, command in ipairs(commands) do
-                if not command._skip_receipt then finish_idle_receipt(command, false, "transaction_unknown") end
+                if not command._skip_receipt and not command._intake_request_id then
+                    finish_idle_receipt(command, false, "transaction_unknown")
+                end
             end
             if idle_expired(idle_request) then finish_idle_receipt(idle_request, false, "transaction_unknown") end
             return publish(world)
@@ -640,6 +666,9 @@ local function main(context)
                 end
             end
         end
+        -- T7：外部意图命令的应用/拒绝结果已确定，立即释放外部窗口；complete 之前
+        -- intake.step 会持续返回该命令，早退路径下一 tick 重新插入，不会重复应用。
+        if not deferred and command._intake_request_id then intake.complete(context, command) end
     end
     if #commands > 0 then memory.force_publish = true end
     local parked = memory.supply_retreat and memory.supply_retreat.handoff_id

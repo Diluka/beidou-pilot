@@ -54,6 +54,14 @@ local expected = {
     action_executor = {
         consumer = 2,
     },
+    intake = {
+        eligible = 2,
+        enabled = 1,
+        submit = 2,
+        consumer = 2,
+        step = 1,
+        complete = 2,
+    },
     arbiter = {
         lease_valid = 4,
         set_consumer = 2,
@@ -402,6 +410,7 @@ dofile("bot/test/test_sustain.lua")
 dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_action_proxy.lua")
+dofile("bot/test/test_intake.lua")
 dofile("bot/test/test_scheduler.lua")
 dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")

@@ -274,6 +274,7 @@ local function release_holder(state, context, deps, reason, force, opts)
         intent = holder.intent,
         level = holder.level,
         reason = reason,
+        score = holder.score,
         slots = slots_text(holder.slots),
     }, holder.level == "urgent" and "urgent" or "normal", force, opts)
     return true
@@ -324,6 +325,7 @@ local function execute_external(state, context, deps, now, opts)
             intent = state.holder.intent,
             level = state.holder.level,
             reason = "external",
+            score = state.holder.score,
             slots = slots_text(state.holder.slots),
         }, "urgent", true, opts)
         state.holder = nil
@@ -344,6 +346,70 @@ local function execute_external(state, context, deps, now, opts)
     }
     grant(state, context, deps, intent, "external", "external", true, true, now, opts)
     return true
+end
+
+-- 外部意图请求规范化：submit_external 与 intent.external 事件共用。事件路径允许
+-- ttl_ms=0 表示不额外覆盖外部窗口默认 TTL；直调路径保持原有 ttl 校验。
+local function external_request(raw, allow_default_ttl)
+    if type(raw) ~= "table" then return nil, "not_table" end
+    if raw.plugin ~= nil and not valid_id(raw.plugin) then return nil, "invalid_plugin" end
+    if not valid_id(raw.intent) then return nil, "invalid_intent" end
+    if raw.request_id ~= nil and not valid_id(raw.request_id) then return nil, "invalid_request_id" end
+    local ttl_ms = raw.ttl_ms
+    if ttl_ms == 0 and allow_default_ttl then
+        ttl_ms = nil
+    elseif ttl_ms ~= nil then
+        if type(ttl_ms) ~= "number" or ttl_ms % 1 ~= 0 or ttl_ms < 100 or ttl_ms > 60000 then
+            return nil, "invalid_ttl"
+        end
+    end
+    local score = raw.score
+    if score == nil then
+        score = 0
+    elseif not finite_number(score) then
+        return nil, "invalid_score"
+    end
+    return {
+        plugin = raw.plugin or "external",
+        request_id = raw.request_id,
+        intent = raw.intent,
+        score = score,
+        ttl_ms = ttl_ms,
+    }
+end
+
+-- 外部意图的持有窗口记录（wildcard 槽集，被抢占后不恢复）。
+local function external_intent(request)
+    return {
+        plugin = request.plugin or "external",
+        request_id = request.request_id,
+        intent = request.intent,
+        score = request.score or 0,
+        ttl_ms = request.ttl_ms or EXTERNAL_TTL_MS,
+        slots = {},
+    }
+end
+
+-- 外部 latest-only 排队（submit_external 直调路径）：urgent 持有期间只保留最新
+-- 一条；否则立即抢占当前 normal/exclusive holder 并授予 external。
+-- intent.external 事件路径由 arbitrate 统一执行，保证一次 poll 批量多条只认最后一条。
+local function queue_external(state, context, deps, request, now, opts)
+    state.external_pending = external_intent(request)
+    if state.urgent then return true, "queued_urgent" end
+    if state.holder then
+        publish(context, deps, state, "preempt", {
+            plugin = state.holder.plugin,
+            request_id = state.holder.request_id,
+            intent = state.holder.intent,
+            level = state.holder.level,
+            reason = "external",
+            score = state.holder.score,
+            slots = slots_text(state.holder.slots),
+        }, "urgent", true, opts)
+        state.holder = nil
+    end
+    execute_external(state, context, deps, now, opts)
+    return true, nil
 end
 
 local function collect_intent(state, intent, now, tick)
@@ -430,6 +496,7 @@ local function arbitrate(state, context, deps, now, tick, opts)
                     intent = state.holder.intent,
                     level = state.holder.level,
                     reason = "urgent",
+                    score = state.holder.score,
                     slots = slots_text(state.holder.slots),
                 }, "urgent", true, opts)
                 state.holder = nil
@@ -550,6 +617,17 @@ local function step_impl(context, deps)
                         handle_release(target, request_id, now)
                     end
                 end
+            elseif topic == "intent.external" then
+                -- 统一外部意图入口（T7）：一次 poll 批量多条时仅最后一条生效；
+                -- 这里只排队，由本次 arbitrate 统一执行，urgent 持有期间保留 pending。
+                local request, error_reason = external_request(event.value, true)
+                if request == nil or type(request.request_id) ~= "string" then
+                    state.stats.ignored = state.stats.ignored + 1
+                    audit(state, {kind = "ignored_external", reason = error_reason or "invalid_request_id",
+                        topic = topic})
+                else
+                    state.external_pending = external_intent(request)
+                end
             else
                 local consumer = state.consumer
                 if type(consumer) == "function" then
@@ -583,45 +661,14 @@ function M.submit_external(context, request, deps)
     local ok, result, reason = pcall(function()
         local state = ensure_state(context)
         if not state then return false, "state_unavailable" end
-        if type(request) ~= "table" then return false, "invalid_request" end
-        if not valid_id(request.intent) then return false, "invalid_intent" end
-        if request.request_id ~= nil and not valid_id(request.request_id) then
-            return false, "invalid_request_id"
-        end
-        if request.ttl_ms ~= nil then
-            if type(request.ttl_ms) ~= "number" or request.ttl_ms % 1 ~= 0
-                or request.ttl_ms < 100 or request.ttl_ms > 60000 then
-                return false, "invalid_ttl"
-            end
+        local normalized, error_reason = external_request(request)
+        if not normalized then
+            return false, error_reason == "not_table" and "invalid_request" or error_reason
         end
         local now = now_of(context, deps)
         state.seq = state.seq + 1
-        local intent = {
-            plugin = request.plugin or "external",
-            request_id = request.request_id or "external:" .. state.seq,
-            intent = request.intent,
-            score = request.score or 0,
-            ttl_ms = request.ttl_ms or EXTERNAL_TTL_MS,
-            slots = {},
-        }
-        if state.urgent then
-            state.external_pending = intent
-            return true, "queued_urgent"
-        end
-        state.external_pending = intent
-        if state.holder then
-            publish(context, deps, state, "preempt", {
-                plugin = state.holder.plugin,
-                request_id = state.holder.request_id,
-                intent = state.holder.intent,
-                level = state.holder.level,
-                reason = "external",
-                slots = slots_text(state.holder.slots),
-            }, "urgent", true, PRODUCTION_OPTS)
-            state.holder = nil
-        end
-        execute_external(state, context, deps, now, PRODUCTION_OPTS)
-        return true, nil
+        normalized.request_id = normalized.request_id or "external:" .. state.seq
+        return queue_external(state, context, deps, normalized, now, PRODUCTION_OPTS)
     end)
     if not ok then return false, tostring(result) end
     return result, reason
