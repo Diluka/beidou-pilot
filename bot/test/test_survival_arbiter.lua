@@ -11,6 +11,11 @@ os.execute("rm -rf " .. ROOT)
 local function new_bus()
     local bus = {events = {}, cursor = 0, next_seq = 0}
     function bus.publish(topic, value, options)
+        -- 与真实 Runtime 一致：事件值只支持浅层标量，嵌套表会让发布失败。
+        for key, field in pairs(value) do
+            assert(type(field) == "boolean" or type(field) == "number" or type(field) == "string",
+                "arbitration payload field must be scalar: " .. tostring(key))
+        end
         bus.next_seq = bus.next_seq + 1
         bus.events[#bus.events + 1] = {
             seq = bus.next_seq,

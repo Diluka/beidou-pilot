@@ -329,6 +329,25 @@ do
     assert(picked and picked.value.intent == "idle", "single intent table must be published")
 end
 
+
+-- 事件值只支持浅层标量：插件包装器把动作槽编码为逗号分隔字符串，仲裁器解码。
+do
+    local ctx = new_context()
+    advance(ctx)
+    inject(ctx, "intent.normal", intent("slots", "s1", 1, { slots = "move_x,attack" }))
+    step(ctx)
+    local holder = ctx.state.arbiter.holder
+    assert(holder and holder.plugin == "slots", "comma separated slots intent must be granted")
+    assert(#holder.slots == 2 and holder.slots[1] == "move_x" and holder.slots[2] == "attack",
+        "comma separated slots must be decoded into a slot list")
+
+    local invalid = new_context()
+    advance(invalid)
+    inject(invalid, "intent.normal", intent("slots", "s2", 1, { slots = "move x" }))
+    step(invalid)
+    assert(invalid.state.arbiter.holder == nil, "invalid slot names must be ignored")
+end
+
 print("arbiter tests passed")
 
 -- 8) 意图发布默认节流：默认 1s 内不重复发布，spec.intent_interval_ms 可覆盖。
