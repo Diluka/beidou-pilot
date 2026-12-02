@@ -116,21 +116,19 @@ flowchart TB
 
 每 tick 分两阶段：事实与意图收集（插件只读、只发意图）→ 仲裁与提交（主控唯一写动作）。事件带 `seq/tick/source/level`；同一 tick 意图去重；派发轮次有上限，防事件风暴。
 
-### 3.4 统一外部意图入口（Intake）
+### 3.4 统一外部意图入口（Intake，T7 已实现）
 
-CLI、游戏内聊天指令、Web 控制台快捷指令当前都已落到 Bot 邮箱队列，但来源、身份、顺序和优先级语义没有统一：原生聊天桥写 `source=host`，CLI 写 `source=cli`，Web 经 `workbench` CLI 子进程后再写队列，三者无法区分来源，也无法比较操作者身份。
+CLI、游戏内聊天指令、Web 控制台快捷指令都先落到 Bot 邮箱队列，由主控内的 Intake（`bot/lib/intake.lua`）读取并统一为同一条 latest-only 意图序列，再经仲裁器外部通道强制切换。当前载体仍是扩展后的 Bot 邮箱协议；独立 Intake 进程、`actor` 身份与跨 bot 编排留后续。
 
-统一为同一意图序列：
-
-- 三源适配器只做翻译：CLI adapter、chat adapter（原生桥/聊天桥）、Web adapter（Web 后端），统一写入 Intake。
-- 统一意图字段：`id/request_id`、`source=cli|web|chat|domain|llm(TBD)`、`actor`（操作者/发件人）、`kind/target/args`、`ttl`、`created_ms`、`character_id/session_id`、`priority`。
-- Intake 分配全局到达序号，做身份、TTL、重复校验；主控会话读取后发布 `intent.external` 事件到总线，再进入一般/紧急仲裁。
-- 来源语义：游戏内聊天指令属于游戏内交互，不计入外部决策，但同样进入统一序列并保留 `source=chat`；CLI 与 Web 快捷指令属于外部决策入口。运维类命令（open/close/status/script start 等）不进意图序列，仍走 CLI 宿主控制面。
-- **当前阶段（调试优先）：Intake 容量为 1，只保留最新一条外部意图。** 新意图到达即强制切换当前正在进行的 normal/exclusive 活动，不排队、不插队、不恢复旧意图；被覆盖的旧意图回执标记 `superseded`。三源同权，不区分来源优先级。
-- **不设 owner 概念。** bot 不属于任何人，任何人的游戏内指令都会尝试执行；`actor` 字段只用于审计、回执和调试定位，不做授权门槛，也不决定优先级。
-- **紧急事件执行期间不打断**：外部意图只保留最新一条，等紧急处理结束后执行；结束后按最新意图强制切换。生存优先于调试便利。
-- 后续再研究排队、插队、恢复与来源优先级；当前保持强制切换能力方便调试。
-- 当前载体可以先用扩展后的 Bot 邮箱协议承载统一字段，后续再评估独立 Intake 进程；原生桥的聊天路径从“直接写邮箱”改为“写统一入口”，保留现有回复机制。
+- 三源适配器只做翻译：CLI（`cli/beidou_pilot/quick_mailbox.py`，写 `source=cli`）、聊天（原生桥 `WriteBotCommand`，写 `source=host`，命令 id 前缀 `chat_`/`revive_`）、Web 控制台与 `tools/botctl`（当前共用 host 适配器，写 `source=host`）。邮箱 `source` 白名单为 `host|cli|web|chat`，`web`/`chat` 预留给后续独立适配器。
+- 来源识别（三源同权，只用于审计与回执定位）：id 匹配 `^chat_`/`^revive_` → `chat`；否则 `source=cli` → `cli`、`source=web` → `web`、`source=host` → `host`。`actor` 字段只保留位置，当前邮箱协议不携带操作者；不设 owner，不做身份门槛，来源也不决定优先级。
+- 命令分类与优先级边界：`kind=status`（只读）与 `kind=revive`（生命优先，含其取消/事务未知/复活等待流程）不进意图序列，保持主控旧立即路径；其余 `_ok=true` 的 `hunt/follow/travel/move/supply/stop/stay` 进入 Intake；`_ok=false` 的非法命令继续保持立即路径以返回原有拒绝回执。
+- 容量 1（latest-only）：Intake 状态在 `context.state.intake`，按全局到达序号分配 `request_id=external:<seq>`，只在真正提交时发布一次 `intent.external`（value 为浅层标量 `plugin/request_id/intent/score/ttl_ms`）。新意图到达即覆盖旧意图：排队中的旧意图与已授予但未应用完的旧命令都写 `rejected=superseded` 回执并记 `intake/superseded`，不排队、不插队、不恢复。
+- 外部仲裁：仲裁器每 tick 的 poll 处理 `intent.external`，同一批多条只认最后一条；无紧急事件时立即抢占当前 normal/exclusive holder 并授予 external（被抢占者不恢复旧状态）；紧急（urgent）持有期间只保留最新一条 pending，不打断紧急处理，紧急结束后执行。grant/preempt/release payload 带 `plugin=external`、`request_id`、`intent`、`level=external`、`score`、`slots`（wildcard 空串），与 `M.submit_external` 的既有直调契约一致。
+- TTL 与回执：`command.ttl>0` 的排队意图超时后撤销——发布 `intent.release`、写 `rejected=expired`、记 `intake/preempt`；`ttl=0` 不过期。granted 命令沿用主控 `pending_receipts`，由应用结果决定 `done/rejected`（`intake/apply`）；主控在应用/拒绝结果确定后调用 `intake.complete` 发布 `intent.release`。外部意图在紧急期间可能延迟，`tools/botctl send` 的 3 秒回执等待可能超时；超时不代表未执行，先按命令 ID 查回执与状态，不重发。
+- 审计：`intake/submit`、`intake/superseded`、`intake/grant`、`intake/apply`、`intake/preempt` 写 `events.jsonl`，字段只用标量。
+- 回退：`config.conf` 的 `external_intake=0`（按会话缓存一次，运行中改配置需重启 Bot）或 Runtime 未提供 `context.events` 时 Intake 禁用，主控全部命令走旧立即路径。
+- 后续再研究排队、插队、恢复、来源优先级与独立 Intake 进程；运维类命令（open/close/status/script start 等）仍走 CLI 宿主控制面，不进意图序列。
 
 ## 4. 插件契约
 
@@ -243,13 +241,14 @@ sequenceDiagram
 - 动作槽（slots）：插件声明完成动作所需的槽，主控据此判断两个持有窗口能否共存。当前词表：`item`（消耗品/卷轴）、`move`（移动/跳跃）、`skill`（技能/普攻）、`pickup`（拾取）、`equip`（换装事务）、`auto_ap`（AP 加点）、`skill_up`（SP 加点）；后续按动作类别扩展。槽名只做冲突分组，不含动作参数，主控也不据此提交动作。
 - 槽冲突：`slots` 为空或省略是 wildcard，与任何槽集冲突（保持旧单持有者语义）；否则两个槽集求交集，非空即冲突。
 - 意图事件（插件 → 主控）：`intent.normal`/`intent.urgent`，value=`{plugin, request_id, level, intent, score, exclusive, preemptible, slots, ttl_ms}`；事件值只支持布尔/有限数字/字符串的浅层对象，`slots` 在线格式中是逗号分隔的槽名字符串（空则省略），仲裁器解码成槽表，非法槽名整条忽略；`intent.release` 的 value=`{request_id}` 释放自己持有的窗口。非法意图忽略并计数，相同 `request_id` 去重。插件包装器默认每 1s 重发意图（`spec.intent_interval_ms` 可覆盖，0 为每 tick），事件总线容量按未过期事件计数，逐 tick 发布会挤占批量与容量。
+- 外部意图事件（T7，Intake → 主控）：`intent.external`，value=`{plugin="external", request_id, intent, score, ttl_ms}`；`ttl_ms=0` 表示沿用外部窗口默认 TTL，事件自身 TTL 用 2000ms。Intake 只在提交时发布一次，不逐 tick 重发；仲裁器同一 tick poll 批量多条时只认最后一条（latest-only），无 urgent 时抢占 normal/exclusive holder 并授予 external，urgent 持有期间只保留最新 pending 并在紧急结束后执行。与 `M.submit_external` 共用请求校验与排队/执行逻辑，直调行为不变。
 - 裁决事件（主控 → 插件）：`decision.grant`/`decision.yield`/`decision.preempt`/`decision.release`，payload=`{plugin, request_id, intent, level, reason, score, slots}`；`level` 为 `normal|urgent|external`；`slots` 是逗号分隔字符串，wildcard 显式为空字符串 `""`（供审计与调试，不驱动插件动作）。
 - 持有窗口：`state.holder` 是唯一的 normal/exclusive 持有者，`state.urgent` 是唯一的紧急持有者；两者可同时存在，当且仅当槽集不相交。
 - 一般冲突：按评分降序、`request_id` 升序稳定排序；等待中的意图按老化加分（每 tick `AGING_WEIGHT=0.25`）。新意图有效分超过持有者 `PREEMPT_MARGIN=0.1` 才让位：先 `decision.yield` 旧持有者，再 `decision.grant` 新持有者。
 - 紧急：urgent 意图到达时，已有 urgent 则忽略；否则与当前 holder 槽冲突时先 `decision.preempt` 抢占 holder 再授予 urgent，槽不相交时保留 holder 并同时授予 urgent。urgent 持有期间不整体冻结一般仲裁：与之槽冲突的候选保持等待（不授予、不丢弃），不相交的候选可正常授予或抢占，且抢占后授予的新 holder 也只会与 urgent 不相交；urgent 释放或到期后恢复全量一般仲裁。urgent 不能被 urgent 抢占。
 - 租约续期：意图的 `request_id` 是持有窗口的租约标识。收到 `request_id` 与当前 holder（或 urgent）相同的意图时，按该意图的 `ttl_ms` 刷新对应 `expires_at`，不发布重复 grant（计入 `arbiter.stats.renewed`）。行为插件用固定 `request_id` + 1s 重发即可在长动作期间持续续租；停止续期后窗口按 TTL 释放。注意意图事件 TTL（事件总线清理，插件发布时 2000ms）与持有窗口 TTL（意图 `ttl_ms`，默认 5000ms）是两回事。
 - 排他：`exclusive=true` 的窗口拒绝一般意图抢占；urgent 仍可抢占；窗口 TTL 到期 `decision.release`，被抢占后不恢复旧窗口。
-- 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。外部意图是 wildcard，与 urgent 冲突、不参与槽共存。被抢占者不恢复旧状态。
+- 外部强制切换：`M.submit_external(context, request)` 采用 latest-only 语义，立即抢占 normal/exclusive；urgent 持有期间只保留最新一条，urgent 结束后执行。外部意图是 wildcard，与 urgent 冲突、不参与槽共存。被抢占者不恢复旧状态。T7 起 Intake 通过 `intent.external` 主题复用同一通道（见上一条），直调接口保留。
 - 常量：意图 TTL 5000ms、排他窗口 10000ms、外部窗口 5000ms、裁决事件 TTL 2000ms，均可用 `ttl_ms`（100–60000）覆盖；每 tick 最多 8 个裁决，urgent/external 与释放可越过上限并计 `over_budget`。
 - 失败语义：内部不抛异常，`M.step` 自身用 pcall 包装；主控接入失败只写 `arbiter/error` 事件。裁决事件用于审计与插件响应，不表示游戏动作已执行。
 - 动作代理租约查询（T4.2c）：`M.lease_valid(context, plugin, request_id, slot)` 只读返回当前 holder/urgent 是否仍把 plugin+request_id+slot 授权给调用方（空槽集是 wildcard）；过期但尚未被本轮仲裁清理的窗口立即失效。只读查询，不修改裁决状态。
@@ -306,7 +305,7 @@ T4 分三段推进，迁移期间不新增模块/功能：
 
 legacy 条目则由 CLI 负责启动与监督，主控插件主机跳过 legacy 条目（不重复启动、不监控、不发故障事件）；非 legacy 插件继续按 T2 语义由主控启动。
 
-当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者已交付切片 1（`item` 槽动作经主控代理：survival 授权期间只发布 `action.request`，主控用 `lib.arbiter.lease_valid` 校验 holder/urgent 租约后在自己的会话执行 `player.use_item` 并回 `action.result`；`action_proxy=0` 回退本地直提，主控缺席/请求发布失败时降级为本地直提并记 `survival/action_proxy_degrade`；离线契约测试 `bot/test/test_action_proxy.lua` 覆盖完整链路、租约失效/过期、release 免租约、非法请求、回退与降级、持续需求下的租约续期与结果看门狗；开发服真实客户端验证了 survival 的 `action/execute` 全部 accepted、lease 与 grant 匹配、行为猎怪租约持续不受影响、无 `survival/action_rejected`/`action_proxy_degrade`），其余槽位仍有各会话自行提交，T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。
+当前进度（2026-12-02）：T4.1 清单驱动启动、T4.2a 影子对照已落地；T4.2b 已完成 survival 模块切换（紧急意图 + `survival_arbiter` 回退开关，开发服真实客户端验证了授权/释放循环）与 idle/navigate/follow/hunt 行为会话切换（一般意图 + 动作槽裁决 + 同 `request_id` 租约续期 + 5 秒授权等待自恢复 + `behavior_arbiter` 回退开关；离线契约测试覆盖请求/授权/续租/抢占/撤销/回退，开发服真实客户端验证行为租约持续续租、生存 `item` 紧急用药与行为移动租约共存不抢占、停止后租约释放），以及 growth（equipment/ap/sp）成长事务切换（admission 窗口之后再申请 normal 排他动作槽租约，`equip/move`、`auto_ap`、`skill_up`；等待授权期间不提交事务且报告 `claiming/arbiter_pending + blocking` 以保留控制器 claim，窗口撤销/结束释放租约，5 秒授权等待自恢复与 `growth_arbiter` 回退开关；离线契约测试覆盖未授权不提交、grant 后提交、续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退，开发服真实客户端验证了行为租约在成长窗口打开时释放、`growth:ap` 排他窗口执行 auto_ap 后释放、行为恢复新租约且无 recover/degrade/错误），supply 待切；T4.2c 动作单写者已交付切片 1（`item` 槽动作经主控代理：survival 授权期间只发布 `action.request`，主控用 `lib.arbiter.lease_valid` 校验 holder/urgent 租约后在自己的会话执行 `player.use_item` 并回 `action.result`；`action_proxy=0` 回退本地直提，主控缺席/请求发布失败时降级为本地直提并记 `survival/action_proxy_degrade`；离线契约测试 `bot/test/test_action_proxy.lua` 覆盖完整链路、租约失效/过期、release 免租约、非法请求、回退与降级、持续需求下的租约续期与结果看门狗；开发服真实客户端验证了 survival 的 `action/execute` 全部 accepted、lease 与 grant 匹配、行为猎怪租约持续不受影响、无 `survival/action_rejected`/`action_proxy_degrade`），其余槽位仍有各会话自行提交，T4.3 退役未开始。真实客户端验收发现事件值只支持浅层标量，`slots` 表会让意图发布失败；现以逗号分隔字符串作为线格式（见 §5.5）。T7 统一外部意图入口已落地（`bot/lib/intake.lua`）：CLI/Web(host 邮箱)/游戏内聊天指令按 `source` 与 id 前缀识别后进入同一条容量 1 的 latest-only 序列，新意图发布 `intent.external`，经仲裁器外部通道强制切换（被抢占者不恢复），紧急事件持有期间只保留最新一条、结束后执行；granted 命令沿用主控 `pending_receipts` 按应用结果 done/rejected，superseded/expired 由 Intake 直接写 rejected 并记 `intake/*` 审计；`external_intake=0` 或无 `context.events` 时回退旧立即路径；离线契约测试 `bot/test/test_intake.lua` 覆盖完整链路、latest-only、urgent 不打断、强制切换、来源识别、TTL 过期、回退与 main 接线。
 
 ## 10. 任务分解
 

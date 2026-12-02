@@ -228,7 +228,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 
 ## 指令、状态与事件
 
-把每条命令写入 `/work/bot/queue/slotN.cmd`（N 为 1 至 8），每行一个 `key=value` 字段。`id/kind/ttl/source` 必填，正 TTL 还需 `created_ms`（Unix 毫秒），`target` 可选；`kind` 仅支持 `follow`、`hunt`、`stay`、`status`、`stop`，`source` 为 `host` 或 `cli`。例如：
+把每条命令写入 `/work/bot/queue/slotN.cmd`（N 为 1 至 8），每行一个 `key=value` 字段。`id/kind/ttl/source` 必填，正 TTL 还需 `created_ms`（Unix 毫秒），`target` 可选；`kind` 支持 `hunt`、`follow`、`travel`、`move`、`supply`、`stop`、`stay`、`status`、`revive`（`move` 另需 `move_kind`/`target`/`session_id`/`character_id`），`source` 为 `host`、`cli`、`web` 或 `chat`。例如：
 
 ```text
 id=c1
@@ -238,7 +238,9 @@ created_ms=1760000000000
 source=host
 ```
 
-宿主先把完整内容写入临时文件，选取空槽后 rename 到槽位；单一写入者避免槽位竞争。脚本约每 0.5 秒按槽号扫描，以 rename 领取为 `.processing`。Windows 下覆盖已有 state 的 rename 失败后会删除旧文件再重试，因此更新存在短暂无文件窗口，不保证严格原子替换。命令处理后写入 `queue/done/<id>`（内容 `ok`）或 `queue/rejected/<id>`（内容 `rejected=<reason>`）；重复 ID 不会再次执行，最近 100 个 ID 会留在会话内去重。`ttl=0` 不过期；正 TTL 从命令内 `created_ms` 起计时，过期命令写入拒绝回执。`status` 立即发布状态。
+宿主先把完整内容写入临时文件，选取空槽后 rename 到槽位；单一写入者避免槽位竞争。脚本约每 0.5 秒按槽号扫描，以 rename 领取为 `.processing`。Windows 下覆盖已有 state 的 rename 失败后会删除旧文件再重试，因此更新存在短暂无文件窗口，不保证严格原子替换。命令处理后写入 `queue/done/<id>`（内容 `ok`）或 `queue/rejected/<id>`（内容 `rejected=<reason>`）；重复 ID 不会再次执行，最近 100 个 ID 会留在会话内去重。`ttl=0` 不过期；正 TTL 从命令内 `created_ms` 起计时，过期命令写入拒绝回执。
+
+来源只用于审计与回执定位，不决定优先级（不设 owner，三源同权）：命令 id 以 `chat_`/`revive_` 开头的是原生聊天桥写入的聊天指令（游戏内交互，来源记为 `chat`）；其余按 `source` 记为 `cli`（命令库 CLI）或 `host`（当前 Web 控制台与 `tools/botctl` 共用 host 适配器）；`web`/`chat` 留给后续独立适配器。`kind=status` 与 `kind=revive` 保持立即处理（优先级边界：状态只读、复活生命优先），其余合法业务命令进入统一外部意图入口（T7）：同一时刻只保留最新一条，新命令强制切换当前 normal/exclusive 行为，被覆盖的旧命令回执 `rejected=superseded`，排队超时回执 `rejected=expired`。紧急事件（生存）持有期间命令不打断，只保留最新一条，紧急结束后执行，因此回执可能晚于 3 秒。角色配置 `external_intake=0` 或 Runtime 无事件总线时回退旧的逐条立即处理。
 
 follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代次变化，或 owner 的期望位置移动达到 `stop_distance` 时重算路径，同平台内的小幅位置变化继续复用路径。自然场景中 owner 与 bot 位于不同平台且路径规划返回 `no_path` 时，跟随不能保证接近目标；原 headless dev 冒烟在修复后仍观察到 `follow/wait: owner_platform_unreachable`；headless 已退役，跨平台跟随效果按当前 GUI 场景观察。
 
@@ -301,7 +303,7 @@ tools/botctl stop dev/NAME
 
 `install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 启动镜像公共 Bot，不主动进入 `hunt` 或 `follow`；重复启动时复用已运行的主控，不另开第二组。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示主控、四个行为会话、生存会话和只读 observers 的运行状态与终态。如果要显式运行未启用拆分的工作台副本，使用 `script start bot --continuous`，其单会话入口保留原 sustain。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
 
-`send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
+`send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。外部意图被后续命令覆盖时回执为 `rejected=superseded`，紧急事件期间等待会延后到紧急结束。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
 
 配置键及状态/事件字段见上方“默认值”“指令、状态与事件”。常见故障：
 
@@ -454,7 +456,7 @@ bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 1
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。动作代理用例用生存会话与主控会话共享假总线、真实 `lib.arbiter` + `lib.action_executor`，覆盖 item 槽动作经主控执行的完整链路、租约不匹配/未授予/过期不执行、`release_item` 免租约、非法 op/slot/request_id 拒绝、`action_proxy=0` 回退、请求发布失败与主控缺席的降级及限频审计。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；常驻层继续检查显式单会话的 `sustain > equipment > AP > SP > dynamic` 兼容优先级，以及拆分会话的观察门和 item 槽养成让行。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。动作代理用例用生存会话与主控会话共享假总线、真实 `lib.arbiter` + `lib.action_executor`，覆盖 item 槽动作经主控执行的完整链路、租约不匹配/未授予/过期不执行、`release_item` 免租约、非法 op/slot/request_id 拒绝、`action_proxy=0` 回退、请求发布失败与主控缺席的降级及限频审计。统一外部意图入口用例用真实 `lib.arbiter` 模拟主控外部通道、假总线校验事件 payload 只含标量，覆盖 latest-only 覆盖回执、紧急事件不打断、强制切换、来源识别、TTL 过期、`external_intake=0`/无事件总线回退、邮箱来源白名单与 main 接线。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok
