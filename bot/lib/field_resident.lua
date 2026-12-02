@@ -1,7 +1,6 @@
--- Match the goal before running any strategy. Each authorization creates a
--- private phase; retirement discards that phase, never another worker's inputs.
--- T4.3 R1d: M.autonomous_entry lets a resident decide activation from
--- controller_state instead of waiting for the controller's goal delegation.
+-- Field resident（hunt/follow）自主执行体（T4.3 R1d/R1f）：是否运行由调用方
+-- 读取 bot.controller_state / bot.behavior_retire 后决定，run_tick 不再读取
+-- bot.primary_goal 委派。每次授权创建私有阶段，撤销时只丢弃本会话阶段。
 local gate = require("lib.behavior_session")
 local state = require("lib.state")
 local world_module = require("lib.world")
@@ -15,10 +14,8 @@ local function leave(context, memory, hooks)
     memory.field_phase = nil
 end
 
--- 委派与自主激活共用的执行体：goal 为 nil 时按自主激活运行；request 是插件
--- 自己维护的自主目标（R1e follow 用 target 标识跟随对象），report 只在委派
--- 路径带 generation 供主控核对。
-local function run_tick(context, kind, step, hooks, goal, generation, request)
+-- request 是插件自己维护的自主目标（R1e follow 用 target 标识跟随对象）。
+local function run_tick(context, kind, step, hooks, request, generation)
     local memory = context.state
     local phase = memory.field_phase
     if not phase then
@@ -27,9 +24,7 @@ local function run_tick(context, kind, step, hooks, goal, generation, request)
         phase.bot.mode, phase.bot.player = kind, context.game.player
         memory.field_phase = phase
     end
-    if goal then
-        phase.bot.target, phase.controller, phase.request_id = goal.target, goal.controller_session_id, goal.request_id
-    elseif request then
+    if request then
         phase.bot.target, phase.controller, phase.request_id = request.target, request.controller, request.request_id
     else
         phase.bot.target, phase.controller, phase.request_id = nil, nil, nil
@@ -38,7 +33,6 @@ local function run_tick(context, kind, step, hooks, goal, generation, request)
     local world = world_module.observe(frame)
     local function report(result)
         result = result or {}
-        if goal then result.generation = goal.generation end
         result.error = phase.bot.last_error
         context.shared.publish("bot.field." .. kind, result, 1000, "role")
         return "running"
@@ -87,15 +81,6 @@ local function retired(context, kind)
         and retire.value[kind] == context.tick.script_id
 end
 
-function M.main(context, kind, step, hooks)
-    local memory = context.state
-    memory.field_gate = memory.field_gate or {}
-    local generation = generation_of(context)
-    return gate.step(context, memory.field_gate, kind, generation, function(goal)
-        return run_tick(context, kind, step, hooks, goal, generation)
-    end, function() leave(context, memory, hooks) end)
-end
-
 -- 自主激活：是否运行由 lib.behavior_session.autonomous_enabled 读取
 -- bot.controller_state / bot.behavior_retire 决定，不再等待主控 goal 委派。
 function M.autonomous_main(context, kind, step, hooks, enabled, request)
@@ -103,20 +88,8 @@ function M.autonomous_main(context, kind, step, hooks, enabled, request)
     memory.field_gate = memory.field_gate or {}
     local generation = generation_of(context)
     return gate.autonomous(context, memory.field_gate, kind, generation, enabled, function()
-        return run_tick(context, kind, step, hooks, nil, generation, request)
+        return run_tick(context, kind, step, hooks, request, generation)
     end, function() leave(context, memory, hooks) end)
-end
-
-function M.entry(context, kind, step, hooks)
-    local active, status = M.main(context, kind, step, hooks)
-    local retire = context.shared.read("bot.behavior_retire")
-    local primary = retire and context.shared.read("bot.primary_goal")
-    if primary and primary.session_id == "resident-primary-goal" and primary.value.kind == "supply"
-        and primary.value.controller_session_id == retire.session_id and retire.value[kind] == context.tick.script_id then
-        local self = context.tick.session_status(context.tick.script_id)
-        if not active and self and self.control_released == true then return "done", "supply_handoff" end
-    end
-    return active, status
 end
 
 function M.autonomous_entry(context, kind, step, hooks)

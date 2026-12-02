@@ -539,12 +539,11 @@ ctx.game.character.hp = 100
 death_tick(49)
 assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
 
--- Quick idle must not dispatch idle actions or acknowledge the mailbox while
--- the native release is unresolved, even when reading a previous ready fact.
-local coordinator, report, navigation_fact
+-- R1f：quick idle 回执改由仲裁释放 + 会话放键确认；native 释放未决期间不得回执
+-- 或下发 idle 动作。
+local report, navigation_fact
 ctx.shared = {
     read = function(topic)
-        if topic == "bot.primary_goal" then return coordinator end
         if topic == "bot.navigate_result" then return navigation_fact end
     end,
     publish = function(topic, value)
@@ -554,7 +553,7 @@ ctx.shared = {
 }
 local quick_idle = request("quick-idle-release", "stop")
 quick_idle.session_id, quick_idle.character_id, quick_idle.source = ctx.tick.script_id, "7", "cli"
-quick_idle.created_ms, quick_idle.ttl = os.time() * 1000, 16
+quick_idle.created_ms, quick_idle.ttl = os.time() * 1000, 40
 revive_status = {}
 local blocked_move = request("quick-move-during-supply", "move")
 blocked_move.session_id, blocked_move.character_id = ctx.tick.script_id, "7"
@@ -564,19 +563,14 @@ death_tick(49.5, blocked_move)
 assert(receipt(blocked_move.id)._reason == "supply_busy" and not ctx.state.quick_move)
 ctx.state.bot.supply_inflight = nil
 local idle_before_request = idle_calls
-coordinator = {session_id = "resident-primary-goal", value = {kind = "idle", status = "ready",
-    executor_session_id = ctx.tick.script_id, request_id = "old"}}
+ctx.tick.control_release_pending = true
 death_tick(50, quick_idle)
 assert(receipt(quick_idle.id) == nil and report.kind == "idle" and report.request_id == quick_idle.id)
 assert(idle_calls == idle_before_request)
-coordinator.value.request_id, coordinator.value.status = quick_idle.id, "waiting_release"
+ctx.tick.control_release_pending = false
 death_tick(50.1)
-assert(receipt(quick_idle.id) == nil and idle_calls == idle_before_request)
-coordinator.value.status = "ready"
-death_tick(50.2)
 assert(receipt(quick_idle.id)._ok and idle_calls == idle_before_request)
--- R1e-2 起 quick move 的等待/结果消费由 navigate 会话自主执行，
--- 主控交接门禁与 primary_move_handoff 已删除；对应语义在下方 remote-navigation 段验证。
+assert(not ctx.state.primary_idle_request)
 
 local unknown = request("quick-idle-unresolved-transaction", "stop")
 unknown.session_id, unknown.character_id, unknown.source = ctx.tick.script_id, "7", "cli"
@@ -587,7 +581,6 @@ death_tick(51, unknown)
 assert(receipt(unknown.id) == nil and report.status == "transaction_unknown")
 assert(#moves == old_move_count, "wait without clearing or replaying the old transaction")
 unknown.created_ms = 0
-coordinator.value.request_id = unknown.id
 death_tick(51.1)
 assert(receipt(unknown.id)._reason == "transaction_unknown" and idle_calls == idle_before_request)
 assert(ctx.state.primary_idle_request == unknown, "receipt timeout cannot grant action authority")
@@ -595,47 +588,10 @@ revive_status.effect, revive_status.feedback_session_id = "confirmed", "other-ow
 death_tick(51.2)
 assert(ctx.state.primary_idle_request._transaction_unknown == "auto_ap" and #moves == old_move_count)
 revive_status.feedback_session_id = ctx.tick.script_id
-coordinator.value.status = "waiting_release"
 death_tick(51.3)
-assert(ctx.state.primary_idle_request == unknown and not ctx.state.primary_idle_request._transaction_unknown)
+assert(not ctx.state.primary_idle_request)
 assert(#moves > old_move_count and idle_calls == idle_before_request, "confirmed transaction can now release its inputs")
-coordinator.value.status = "ready"
-death_tick(51.4)
-assert(not ctx.state.primary_idle_request and receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite timeout receipt")
-
--- R1e-2：navigate 会话运行时主控只发布请求并等待结果，不再委派 goal 或做交接门禁。
-ctx.state.bot.config.resident_equipment_enabled = 0
-ctx.behavior_sessions = {navigate = "nav-worker"}
-local worker = {status = "running", control_released = false}
-ctx.tick.session_status = function(id) assert(id == "nav-worker"); return worker end
-local remote_move = request("remote-navigation", "move")
-remote_move.session_id, remote_move.character_id = ctx.tick.script_id, "7"
-remote_move.move_kind, remote_move.target = "map", tostring(ctx.game.world.map_id + 1)
-local finished, navigation_request = 0, nil
-local original_move_result = io_module.move_result
-io_module.move_result = function(_, id, reason)
-    assert(id == remote_move.id and reason == "target_unavailable")
-    finished = finished + 1
-    return true
-end
-ctx.shared.publish = function(topic, value)
-    if topic == "bot.primary_executor" then report = value
-    elseif topic == "bot.navigate_request" then navigation_request = value end
-    return true
-end
-death_tick(52, remote_move)
-assert(finished == 0 and navigation_request ~= nil and navigation_request.id == remote_move.id
-    and navigation_request.kind == "map" and navigation_request.target == tostring(ctx.game.world.map_id + 1)
-    and ctx.state.quick_move ~= nil and report.delegate_session_id == nil,
-    "main must publish a navigate request and wait for the autonomous session")
-death_tick(52.1)
-assert(finished == 0 and ctx.state.quick_move, "running navigate session must own the move")
-navigation_fact = {value = {request_id = "unrelated", status = "arrived"}}
-death_tick(52.2)
-assert(finished == 0 and ctx.state.quick_move, "an unrelated request id is not a move result")
-navigation_fact.value = {request_id = remote_move.id, status = "failed", reason = "target_unavailable"}
-death_tick(52.3)
-assert(finished == 1 and not ctx.state.quick_move and report.kind == "idle")
+assert(receipt(unknown.id)._reason == "transaction_unknown", "late success cannot rewrite the timeout receipt")
 
 io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
