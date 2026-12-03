@@ -24,7 +24,7 @@ local ARRIVAL_TOLERANCE = 12
 local EDGE_TOLERANCE = 12
 local NO_PROGRESS_TICKS = 20
 local MAX_ATTEMPTS = 3
-local MAX_REPLANS = 6
+local MAX_REPLANS = 12
 local TASK_LOST_MS = 2000
 local STATE_INTERVAL = 0
 local AVOID_TTL = 60
@@ -329,6 +329,16 @@ local function m2_edge_step(state, env, character, graph, edge)
             if arrived(state, character, character.platform, state.goal_platform) then
                 finish(state, env, "arrived")
                 return false
+            end
+            local goal_x = params_goal_x(state)
+            if character.platform == state.goal_platform and goal_x ~= nil then
+                -- 最后一条边落在目标平台但离目标点还有距离：直接补一段终点走，
+                -- 不把“路线已用完”当成一次失败重规划。
+                state.plan = {{kind = "walk", from = character.platform, to = character.platform,
+                    x = character.x, destination = goal_x}}
+                state.edge_index, state.edge_state = 1, {started_at = env.now,
+                    last_x = character.x, no_progress = 0}
+                return true
             end
             return replan(state, env, "plan_exhausted")
         end
