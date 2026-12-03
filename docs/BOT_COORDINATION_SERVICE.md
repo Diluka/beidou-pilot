@@ -132,7 +132,7 @@ workbench = dev/BotB
 
 ### 4.2 Bot 本地配置
 
-Bot 的 `/work/bot/config.conf` 新增三个键，默认值在 `bot/defaults.lua`：
+本节是协调服务尚未实现的**设计预留**，不属于当前公开配置契约：`bot/defaults.lua` 当前不包含下列键，实现该服务时才登记，并同步 `bot/README.md`、`docs/PHASE1.md` 与 `bot/test/test_config_contract.lua`。当前 T6 只预留 `config.conf` 的 `domain_channel` 通道开关（见 `docs/BOT_FRAMEWORK.md` §8），它不是协调服务配置。以下是协调服务实现时的键名与取值草案：
 
 ```ini
 coordination=auto
@@ -140,12 +140,12 @@ coord_band_margin=20
 coord_entry_timeout_s=30
 ```
 
-- `coordination=auto` 是默认值：Bot 始终可以独立运行；存在有效 Assignment 时临时进入协调行为，没有文件、快照非法或租约到期时恢复现有自由 hunt。
+- `coordination=auto` 是设计默认值：Bot 始终可以独立运行；存在有效 Assignment 时临时进入协调行为，没有文件、快照非法或租约到期时恢复现有自由 hunt。
 - `coordination=off` 完全忽略 `coord.conf`，不发布协调申请，用于明确禁止该 Bot 被附件接管。
 - 只接受 `auto` 或 `off`；v1 不提供“协调器缺失就 idle”的 required 模式。协调器是增强附件，不是 Bot 的可用性依赖。
 - `coord_band_margin` 取 0～100 像素，用于选择区间内锚点和判断已经进入分区；区间过窄时自动缩小到可用宽度的四分之一。
 - `coord_entry_timeout_s` 取 5～120 秒；进入区间超时后报告 `coord_band_unreachable` 并拒绝该 Assignment。协调约束立即撤销，Bot 下一 tick 回到 Standalone；同一语义键不重复尝试，直到 Assignment、场景或地形代次变化。
-- 配置在脚本启动时读取，v1 不支持运行中热更新。
+- 设计上配置在脚本启动时读取，v1 不支持运行中热更新；当前版本没有读取这些键。
 
 ## 5. 文件协议
 

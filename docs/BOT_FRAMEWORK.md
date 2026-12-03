@@ -166,7 +166,7 @@ plugin.<id>.interval_ms=1000
 ### 4.1 公共插件主机（T2 实现）
 
 - 入口：`bot/plugins/<id>/main.lua` 定义 `main(context)`，通过 `lib.plugin.run(context, spec)` 接入生命周期。`spec` 可选实现 `describe/load/tick/on_event/on_preempt/on_resume`；缺省回调安全跳过，`tick` 缺省返回 `"running"`。包装器每 tick 只 poll 一次事件总线，`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`/`plugin.resume` 是保留主题，分发给 `on_preempt`/`on_resume`。回调抛错不吞掉，交给 Runtime 结束插件会话。
-- 清单：`bot/plugins.conf` 行式配置，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`；`#` 注释；未知键、非法值或空 id 让整份清单无效。`interval_ms` 当前只解析校验，留给后续调度，T2 不消费。
+- 清单：`bot/plugins.conf` 行式配置，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`；`#` 注释；未知键、非法值或空 id 让整份清单无效。`interval_ms` 当前只解析校验，不参与调度消费，留给后续调度切片。
 - 主机：`bot/lib/plugin_host.lua`；主控在世界观察后调用 `step(context)`（`main.lua` 用 pcall 包裹，内部故障只记事件）。按清单 `order`（无 order 的非 legacy 插件按 id）启动 enabled 插件，session id 为 32 位十六进制（原生取消协议要求）；每 tick 用 `context.tick.session_status` 检查。
 - 生命周期与故障：会话非 running 且 `control_released=true`（或会话缺失且启动超过 1s）时计故障，发布 `plugin.fault`（插件、session、status、error），按 1s/2s/4s 退避重启；超过 3 次重启后发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用。输入尚未释放时先等待，不误判故障。
 - 兼容：未注入 `plugin_root` 或 Runtime 未提供 `context.plugins` 时主机 no-op，旧镜像/离线测试行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot`（Wine Z: 根读取源）；`plugin_package_root=Z:\opt\beidou-pilot\bot` 传给 Runtime（桥会先把 CLI 容器包根转成原生路径，`StartPackage` 需要原生根）。
@@ -298,7 +298,7 @@ sequenceDiagram
 
 T4 分三段推进，迁移期间不新增模块/功能：
 
-- **T4.1 清单驱动现有会话启动。** 公共 `bot/plugins.conf` 登记现有 8 个会话为 legacy 条目（survival、idle/navigate/follow/hunt、equipment/ap/sp），启动从 CLI 硬编码元组改为读镜像清单；T4.1 时由 CLI `start_default_bot` 按 `order` 启动，R3 起改由主控插件主机启动并发布 `bot.sessions` 事实。默认清单的会话集合与启动顺序与迁移前一致。清单字段：`plugin.<id>.enabled`（0/1）、`legacy`（0/1）、`role`（survival/behavior/growth）、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数）、`interval_ms`（非 legacy 插件保留）。R5-1 起 CLI 不再解析清单、不再内置默认列表：业务会话由主控插件主机按清单启动，CLI 只从 Runtime 会话状态按模块标记发现并回填；清单缺失/非法由插件主机的 `plugin.invalid`/`plugin.disabled` 事件体现，`bot_plugin_manifest_invalid` 错误码退役。
+- **T4.1 清单驱动现有会话启动。** 公共 `bot/plugins.conf` 登记现有 8 个会话为 legacy 条目（survival、idle/navigate/follow/hunt、equipment/ap/sp），启动从 CLI 硬编码元组改为读镜像清单；T4.1 时由 CLI `start_default_bot` 按 `order` 启动，R3 起改由主控插件主机启动并发布 `bot.sessions` 事实。默认清单的会话集合与启动顺序与迁移前一致。清单字段：`plugin.<id>.enabled`（0/1）、`legacy`（0/1）、`role`（survival/behavior/growth）、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数）、`interval_ms`（非 legacy 插件保留；当前只解析校验，不参与调度消费）。R5-1 起 CLI 不再解析清单、不再内置默认列表：业务会话由主控插件主机按清单启动，CLI 只从 Runtime 会话状态按模块标记发现并回填；清单缺失/非法由插件主机的 `plugin.invalid`/`plugin.disabled` 事件体现，`bot_plugin_manifest_invalid` 错误码退役。
 - **T4.2 业务插件化与动作单写者。** 逐个把 legacy 会话迁为普通插件（主控启动/仲裁），收敛跨会话动作单一提交；动作单写者从 T3 决策层边界推进到实际提交路径。迁移期间不新增模块/功能。
 - **T4.3 legacy.controller 退役。** 现有模块全部迁移后，主控会话不再承载业务调度，CLI 不再启动与记录业务会话，清单中的 legacy 字段随路径删除。迁移期没有独立的 `legacy.controller` 插件文件，退役对象是 `bot/main.lua` 内的业务代码加 CLI legacy 启动路径；判定标准、职责归属与分批见 §9.3。
 

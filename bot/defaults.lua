@@ -1,4 +1,6 @@
 return {
+    owner_name = "", -- 跨图跟随 owner 显示名；空表示按当前跟随目标解析
+    owner_character_id = 0, -- 跨图跟随 owner 角色 ID；0 表示未配置
     attack_skill_id = 0,
     attack_mode = "melee", -- melee|ranged|skill
     attack_range = 110, -- 远程基础射程（弓/弩），远程箭加成另计
@@ -20,6 +22,13 @@ return {
     idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
     map_heat_enabled = 1, -- 1: collect standing and target-platform observations
+    memory_enabled = 0, -- 1: 旧 bot 命名空间模式/位置 reconcile 与 memory/repair
+    action_proxy = 1, -- 1: item/equip/auto_ap/skill_up 由主控代理提交；0: 本地直提
+    survival_arbiter = 1, -- 1: 生存 item 槽意图仲裁；0: 旧本地直提路径
+    behavior_arbiter = 1, -- 1: idle/navigate/follow/hunt 意图仲裁；0: 直接运行旧路径
+    growth_arbiter = 1, -- 1: equipment/ap/sp 成长事务意图仲裁；0: 旧本地直提路径
+    external_intake = 1, -- 1: CLI/Web/聊天命令经统一外部意图入口；0: 逐条立即处理
+    domain_channel = 0, -- 1: 启用域通道（T6 预留）；0: 关闭
     resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护
