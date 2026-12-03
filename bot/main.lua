@@ -294,6 +294,7 @@ local function main(context)
             -- 世界未就绪时不提供 executor kind，让协调者保持等待。
             local controller_context = {
                 controller_session_id = context.tick.script_id,
+                phase = bot.phase,
                 scene_generation = current_world and current_world.scene_generation or nil,
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
