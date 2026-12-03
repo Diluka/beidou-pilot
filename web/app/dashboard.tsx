@@ -161,6 +161,7 @@ export default function Dashboard() {
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
+  const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
@@ -177,6 +178,7 @@ export default function Dashboard() {
     .sort()
     .join(",");
   const pendingAction = pendingActions[selectedId];
+  const idleMessage = idleFeedback[selectedId];
   const moveActive = job?.moveAccepted === true && job.status === "running";
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
@@ -359,6 +361,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setIdleFeedback({});
     setCheckVersion(true);
     setSkipCi(false);
     environmentRef.current = "live";
@@ -373,13 +376,19 @@ export default function Dashboard() {
     submittingRoles.current.add(roleId);
     setPendingActions((current) => ({ ...current, [roleId]: interrupt ? "interrupting" : "submitting" }));
     setError("");
+    setIdleFeedback((current) => ({ ...current, [roleId]: "" }));
     try {
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      setJobs((current) => ({ ...current, [response.job.role]: response.job }));
+      if (response.interrupt) {
+        if (response.job.status !== "succeeded") throw new Error(response.job.resultMessage || "未确认机器人停止，请检查当前任务状态。");
+        setIdleFeedback((current) => ({ ...current, [roleId]: response.job.resultMessage ?? "机器人已停止当前任务。" }));
+      } else {
+        setJobs((current) => ({ ...current, [response.job.role]: response.job }));
+      }
     } catch (requestError) {
       setError(message(requestError));
     } finally {
@@ -540,7 +549,13 @@ export default function Dashboard() {
                   <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
                     run={(kind, target) =>
                       void submitAction({ action: "move", kind, target, ...characterIdentity })} />
-                  {pendingAction && <p className="hint" role="status">正在提交移动…</p>}
+                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交移动…"}</p>}
+                  <div className="shortcut-actions">
+                    <button disabled={!availability.idle} onClick={() => {
+                      if (characterIdentity) void submitAction({ action: "idle", ...characterIdentity });
+                    }}>停止</button>
+                  </div>
+                  {idleMessage && <p className="hint" role="status">{idleMessage}</p>}
                 </div>
               ) : <p className="hint">入图并确认当前角色后，可选择当前地图的 NPC、玩家或平台移动。</p>}
             </section>

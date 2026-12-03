@@ -69,6 +69,7 @@ test("快捷指令只保留当前地图参照物移动，并在角色确认就�
   assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 7_000\)/);
   assert.match(dashboard, /botReady: botAvailability\.enabled/);
   assert.match(dashboard, /<MoveForm disabled=\{!availability\.move\}/);
+  assert.match(dashboard, />停止</);
   assert.match(dashboard, /\{botAvailability\.message\}/);
   assert.doesNotMatch(dashboard, /action: "bot"/);
   assert.doesNotMatch(dashboard, /QuestPicker|following|跟随/);
