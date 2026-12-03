@@ -26,11 +26,9 @@ CATEGORY_TAB_ROW_OFFSET = 33
 SUBCATEGORY_ROW_OFFSET = 64
 # 已校准分类（其他）的子分类链接中心；其他分类在运行时沿子分类行扫描。
 SUBCATEGORY_CENTERS = {5: (32, 90, 135, 171, 204, 234, 262)}
-# 页码行在商品页内的纵向偏移与单页码格宽度；页码格以商品页中心为基准横向排布。
-PAGER_ROW_OFFSET = 419
-PAGER_CELL_WIDTH = 17
-# 页码格最多翻页步数，限制单次定位的点击量与等待时间。
-PAGER_MAX_STEPS = 24
+# 商品页支持 PageUp/PageDown 翻页；单次定位最多翻页次数，限制等待时间。
+VK_PAGE_DOWN = 0x22
+PAGE_MAX_STEPS = 24
 # 候选 SN 上限：同一 ItemId 可能有多个过期时长或性别版本，逐个核对当前页。
 MAX_CANDIDATES = 6
 
@@ -166,19 +164,50 @@ def _capacity(backend: Backend, inventory_type: int) -> int:
     return value
 
 
-def _wait(backend: Backend, predicate, *, timeout: float, interval: float = 0.05) -> JsonObject:
+# 进入/退出商城和服务器回包期间，原版观察通道可能短暂繁忙或超时；这些错误按暂时性处理。
+_TRANSIENT_OBSERVATION_ERRORS = {
+    "native_observation_timeout",
+    "native_observation_busy",
+    "native_observation_not_ready",
+    "native_observation_unavailable",
+    "native_observation_invalid",
+    "observation_unavailable",
+}
+
+
+def _observe_retry(backend: Backend, *, timeout: float = 5.0) -> JsonObject:
     until = time.monotonic() + timeout
     while True:
-        state = _observe(backend)
-        if predicate(state):
+        try:
+            return _observe(backend)
+        except ClientError as error:
+            if error.code not in _TRANSIENT_OBSERVATION_ERRORS or time.monotonic() >= until:
+                raise
+            time.sleep(0.05)
+
+
+def _wait(backend: Backend, predicate, *, timeout: float, interval: float = 0.05) -> JsonObject:
+    until = time.monotonic() + timeout
+    last_error: ClientError | None = None
+    while True:
+        try:
+            state = _observe(backend)
+        except ClientError as error:
+            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
+                raise
+            state = None
+            last_error = error
+        if state is not None and predicate(state):
             return state
         if time.monotonic() >= until:
+            if last_error is not None and state is None:
+                raise last_error
             raise ClientError("cashshop_not_confirmed", "现金商城页面未出现预期变化，未自动重放。", {"cashshop": state})
         time.sleep(interval)
 
 
 def _open_if_needed(backend: Backend, *, timeout: float) -> tuple[JsonObject, bool]:
-    state = _observe(backend)
+    state = _observe_retry(backend)
     if _count(state, "grid_count") == 1:
         return state, False
     if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
@@ -264,35 +293,27 @@ def _matching_item(state: JsonObject, sn: int, item_id: int | None) -> JsonObjec
 
 
 def _find_item(backend: Backend, sn: int, item_id: int | None) -> tuple[JsonObject, JsonObject]:
-    state = _observe(backend)
+    state = _observe_retry(backend)
     item = _matching_item(state, sn, item_id)
     if item is not None:
         return state, item
-    left, top = _origin(state, "grid")
-    center_x, page_y = left + 206, top + PAGER_ROW_OFFSET
-    _click(backend, center_x, page_y)
-    state = _wait(backend, lambda current: _page(current) is not None, timeout=3.0)
     start = _page(state)
     if start is None:
         raise ClientError("cashshop_page_unavailable", "现金商城页码观察不可用。", {"cashshop": state})
-    item = _matching_item(state, sn, item_id)
-    if item is not None:
-        return state, item
-    for direction in (1, -1):
-        last = _page(state)
-        for step in range(1, PAGER_MAX_STEPS + 1):
-            x = center_x + direction * PAGER_CELL_WIDTH * step
-            if not left + 6 <= x <= left + 406:
-                break
-            _click(backend, x, page_y)
-            state = _wait(backend, lambda current: _page(current) is not None, timeout=2.0)
-            item = _matching_item(state, sn, item_id)
-            if item is not None:
-                return state, item
-            page = _page(state)
-            if page is None or page == last:
-                break
-            last = page
+    # 商品页支持 Page_Down 翻页并循环；回到起始页即表示已覆盖全部页。
+    visited = {start}
+    for _ in range(PAGE_MAX_STEPS):
+        win32_input.cashshop_key(backend, VK_PAGE_DOWN)
+        state = _wait(backend, lambda current: _page(current) is not None, timeout=2.0)
+        item = _matching_item(state, sn, item_id)
+        if item is not None:
+            return state, item
+        page = _page(state)
+        if page is None:
+            raise ClientError("cashshop_page_unavailable", "现金商城页码观察不可用。", {"cashshop": state})
+        if page in visited:
+            break
+        visited.add(page)
     raise ClientError(
         "cashshop_item_not_found",
         "目标商品不在当前分类页内，未购买。",
@@ -345,7 +366,15 @@ def _dismiss_notice(backend: Backend, *, timeout: float = 5.0, wait: float = 0.0
     """关闭服务器提示窗；wait 为等待提示窗出现的宽限时间。"""
     until_appear = time.monotonic() + wait
     while True:
-        state = _observe(backend)
+        try:
+            state = _observe(backend)
+        except ClientError as error:
+            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
+                raise
+            if time.monotonic() >= until_appear:
+                return True
+            time.sleep(0.05)
+            continue
         if _count(state, "notice_count") == 1:
             break
         if time.monotonic() >= until_appear:
@@ -359,8 +388,12 @@ def _dismiss_notice(backend: Backend, *, timeout: float = 5.0, wait: float = 0.0
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         time.sleep(0.05)
-        if _count(_observe(backend), "notice_count") == 0:
-            return True
+        try:
+            if _count(_observe(backend), "notice_count") == 0:
+                return True
+        except ClientError as error:
+            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
+                raise
     return False
 
 
@@ -368,15 +401,23 @@ def _settle_purchase(backend: Backend, *, credit_before: int, timeout: float = 1
     """等待点券余额变化；这是与服务器回包对应的成交证据，不把确认点击本身当成交。"""
     until = time.monotonic() + timeout
     while True:
-        state = _observe(backend)
-        credit, _, _ = _balances(state)
-        if credit != credit_before:
-            return state, credit
+        try:
+            state = _observe(backend)
+        except ClientError as error:
+            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
+                raise
+            state = None
+        if state is not None:
+            credit, _, _ = _balances(state)
+            if credit != credit_before:
+                return state, credit
         if time.monotonic() >= until:
             _dismiss_notice(backend, timeout=2.0, wait=1.0)
-            raise ClientError("cashshop_purchase_not_confirmed",
-                              "确认点击后点券余额未变化，成交未确认，未自动重试。",
-                              {"credit_before": credit_before, "cashshop": _observe(backend)})
+            raise ClientError(
+                "cashshop_purchase_not_confirmed",
+                "确认点击后点券余额未变化，成交未确认，未自动重试。",
+                {"credit_before": credit_before},
+            )
         time.sleep(0.1)
 
 
@@ -405,7 +446,7 @@ def open_shop(backend: Backend, *, timeout: float = 20.0) -> JsonObject:
 
 def close_shop(backend: Backend, *, timeout: float = 20.0) -> JsonObject:
     """点击商城 EXIT（Return to Game）并确认回到游戏场景。"""
-    state = _observe(backend)
+    state = _observe_retry(backend)
     if _count(state, "grid_count") == 0:
         return {"closed": True, "already_closed": True, "cashshop": state}
     if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
@@ -418,7 +459,13 @@ def close_shop(backend: Backend, *, timeout: float = 20.0) -> JsonObject:
     bridge = _bridge(backend)
     until = time.monotonic() + timeout
     while True:
-        snapshot = bridge.snapshot()
+        try:
+            snapshot = bridge.snapshot()
+        except ClientError as error:
+            if error.code not in {"stale_bridge_state", "bridge_unavailable"} or time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+            continue
         if snapshot.get("ready") is True:
             return {
                 "closed": True,
@@ -476,6 +523,15 @@ def _catalog_candidates(backend: Backend, item_id: int) -> list[JsonObject]:
     return candidates[:MAX_CANDIDATES]
 
 
+def expansion_price(sn: int | None) -> int:
+    if sn is None:
+        return 0
+    for item_id, expansion_sn, price, _ in EXPANSIONS.values():
+        if expansion_sn == sn:
+            return price
+    return 0
+
+
 def _plan_blockers(state: JsonObject, price: int, *, capacity_type: int | None) -> list[str]:
     blockers: list[str] = []
     if _count(state, "grid_count") != 1:
@@ -492,7 +548,7 @@ def _plan_blockers(state: JsonObject, price: int, *, capacity_type: int | None) 
 
 
 def _dry_run(backend: Backend, *, sn: int | None, item_id: int | None, capacity_type: int | None) -> JsonObject:
-    state = _observe(backend)
+    state = _observe_retry(backend)
     requested: JsonObject = {"sn": sn, "item_id": item_id}
     if capacity_type is not None:
         requested["type"] = capacity_type
@@ -505,7 +561,7 @@ def _dry_run(backend: Backend, *, sn: int | None, item_id: int | None, capacity_
             "blockers": ["cashshop_closed"],
             "cashshop": state,
         }
-    price = 0
+    price = expansion_price(sn)
     visible: JsonObject | None = None
     if sn is not None:
         entries = (state.get("grid") or {}).get("items") if isinstance(state.get("grid"), dict) else None
@@ -552,6 +608,15 @@ def _purchase(
     state = _select_category(backend, category)
     state = _select_subcategory(backend, category, subcategory)
     state, item = _find_item(backend, sn, item_id)
+    # 分类/子分类/翻页点击后给客户端留出命中区域刷新时间，再确认目标仍在当前页。
+    time.sleep(0.25)
+    state = _observe_retry(backend)
+    confirmed = _matching_item(state, sn, item_id)
+    if confirmed is None:
+        raise ClientError(
+            "cashshop_item_not_found", "目标商品在点击前不再位于当前页，未购买。", {"sn": sn, "item_id": item_id}
+        )
+    item = confirmed
     observed_item_id = item.get("item_id_candidate")
     if type(observed_item_id) is not int:
         raise ClientError("cashshop_item_unverified", "目标商品缺少 ItemId 观察，未购买。", {"item": item})

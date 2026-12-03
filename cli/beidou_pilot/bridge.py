@@ -704,8 +704,6 @@ class BridgeClient:
                 or (action == "key" and (
                     type(key) is not int or not 0 <= key <= 255 or type(down) is not int or down not in (0, 1)))):
             raise ClientError("invalid_win32_input_request", "Win32 输入请求参数或等待时间无效。")
-        if cash_shop and action != "click":
-            raise ClientError("invalid_win32_input_request", "现金商城只接受点击请求。")
         state = self.snapshot()
         character = state.get("character")
         character_usable = (isinstance(character, dict) and type(character.get("id")) is int

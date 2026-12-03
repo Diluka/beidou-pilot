@@ -2145,9 +2145,9 @@ bool TickWin32Input() {
                 // 现金商城会移除场景角色，state.ready 为 false；商城内点击只要求同一原生进程、
                 // 同一场景代次与角色，并确认商城窗口仍在活动窗口表中且无脚本或按键占用。
                 bool cashShopReady = false;
-                if (!mapReady && claimed.action == Action::Click && !state.ready && state.characterKnown
-                    && state.character.id == claimed.character && claimed.scene == sceneGeneration && !native.loginStage
-                    && !tickRuntime.Controlling() && tickAdapter.Released()) {
+                if (!mapReady && !state.ready && state.characterKnown && state.character.id == claimed.character
+                    && claimed.scene == sceneGeneration && !native.loginStage && !tickRuntime.Controlling()
+                    && tickAdapter.Released()) {
                     bool keysIdle = true;
                     for (unsigned int key = 0; key < 256; ++key)
                         if (nativeKeys.Held(key) || nativeKeys.Owned(key)) {

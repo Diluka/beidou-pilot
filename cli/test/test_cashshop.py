@@ -265,6 +265,7 @@ class PurchaseTransactionTest(unittest.TestCase):
             patch.object(cashshop, "_select_category", return_value=state()),
             patch.object(cashshop, "_select_subcategory", return_value=state()),
             patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_observe", return_value=state()),
             patch.object(cashshop, "_capacity", return_value=24),
             patch.object(cashshop, "_balances", return_value=(100, 0, 0)),
             patch.object(cashshop, "_click", side_effect=lambda backend, x, y: clicks.append((x, y))),
