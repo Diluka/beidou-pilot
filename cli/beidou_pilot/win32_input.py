@@ -31,6 +31,19 @@ def click_root(backend: Backend, root_x: int, root_y: int, *, timeout: float = 2
     return click_game(backend, root_x - origin_x, root_y - origin_y, timeout=timeout)
 
 
+def cashshop_click(backend: Backend, x: int, y: int, *, timeout: float = 2.0) -> JsonObject:
+    """按游戏客户区坐标点击现金商城；调用前确认商城窗口在场。"""
+    if type(x) is not int or type(y) is not int or not 0 <= x <= 8191 or not 0 <= y <= 8191:
+        raise ClientError("invalid_win32_click", "游戏内点击坐标无效。", {"x": x, "y": y})
+    state = cast(JsonObject, backend.read("cashshop"))
+    if (state.get("grid_count") != 1 and state.get("modal_count") != 1
+            and state.get("notice_count") != 1):
+        raise ClientError("cashshop_window_unavailable", "现金商城窗口不在场，未发送点击。",
+                          {"cashshop": state})
+    return BridgeClient(backend.root, backend.name, backend.instance).win32_input(
+        "click", x=x, y=y, timeout=timeout, cash_shop=True)
+
+
 def key(backend: Backend, vk: int, *, timeout: float = 2.0) -> JsonObject:
     """按下并释放一个游戏内按键，走客户端键盘消息。"""
     if type(vk) is not int or not 0 <= vk <= 255:

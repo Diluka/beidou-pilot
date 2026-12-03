@@ -291,17 +291,17 @@ def require_input_idle(bridge: "BridgeClient", instance_id: str, run_id: str) ->
 
 
 
-def _cleanup_script_center_files(directory: Path, now_ms: int) -> None:
-    """有界清除已过期的脚本中心结果和临时文件，绝不触碰 action claim。"""
+def _cleanup_request_files(directory: Path, now_ms: int, base: str) -> None:
+    """有界清除指定请求族的过期结果和临时文件，绝不触碰 action claim。"""
     removed = 0
     with os.scandir(directory) as entries:
         for scanned, entry in enumerate(entries, start=1):
             if scanned > 256 or removed >= 64:
                 break
             name = entry.name
-            result = name.startswith("script-center-result-") and name.endswith(".json")
+            result = name.startswith(base + "result-") and name.endswith(".json")
             temporary = (
-                name.startswith("script-center-result-") or name.startswith("script-center-action-")
+                name.startswith(base + "result-") or name.startswith(base + "action-")
             ) and name.endswith(".tmp")
             if not result and not temporary:
                 continue
@@ -538,7 +538,7 @@ class BridgeClient:
             raise ClientError("invalid_script_center_request", "脚本中心请求参数或等待时间无效。")
         cleanup_now_ms = int(time.time() * 1000)
         try:
-            _cleanup_script_center_files(self.directory, cleanup_now_ms)
+            _cleanup_request_files(self.directory, cleanup_now_ms, "script-center-")
         except OSError as error:
             raise ClientError("script_center_cleanup_failed", "无法清理过期的脚本中心结果，未发布新请求。",
                               {"reason": str(error)}) from error
@@ -614,9 +614,86 @@ class BridgeClient:
                                   {"script_center_result": "unknown", **identity})
             time.sleep(0.02)
 
+    def cashshop_open(self, *, timeout: float = 2.0) -> JsonObject:
+        """发布一次绑定当前场景与角色的进入现金商城请求；未知结果不自动重放。"""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ClientError("invalid_cashshop_request", "现金商城请求等待时间无效。")
+        cleanup_now_ms = int(time.time() * 1000)
+        try:
+            _cleanup_request_files(self.directory, cleanup_now_ms, "cashshop-")
+        except OSError as error:
+            raise ClientError("cashshop_cleanup_failed", "无法清理过期的现金商城结果，未发布新请求。",
+                              {"reason": str(error)}) from error
+        state = self.snapshot()
+        character = state.get("character")
+        if (state.get("ready") is not True or not isinstance(character, dict)
+                or type(character.get("id")) is not int or character["id"] <= 0):
+            raise ClientError("character_unavailable", "角色状态不可用于提交现金商城请求。")
+        request_id = uuid.uuid4().hex
+        request_now_ms = int(time.time() * 1000)
+        deadline_ms = request_now_ms + max(1, math.ceil(timeout * 1000))
+        require_workflow_character(character["id"])
+        fields = [state["instance_id"], state["run_id"], state["pid"], request_id, deadline_ms,
+                  state["scene_generation"], character["id"]]
+        line = "1 " + " ".join(map(str, fields)) + "\n"
+        temporary = self.directory / ("cashshop-action-" + request_id + ".tmp")
+        request_path = self.directory / "cashshop-action.txt"
+        result_path = self.directory / ("cashshop-result-" + request_id + ".json")
+        try:
+            with temporary.open("x", encoding="ascii") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, request_path)
+            _fsync_directory(self.directory)
+        except FileExistsError as error:
+            raise ClientError("cashshop_pending", "上一次现金商城请求尚未被原生桥消费，未发布新请求。",
+                              {"reason": str(error)}) from error
+        except OSError as error:
+            raise ClientError("cashshop_publish_failed", "现金商城请求发布结果未知，未自动重放。",
+                              {"request_id": request_id, "reason": str(error)}) from error
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        identity: JsonObject = {
+            "request_id": request_id, "instance_id": state["instance_id"], "run_id": state["run_id"],
+            "pid": state["pid"], "deadline_ms": deadline_ms, "scene_generation": state["scene_generation"],
+            "character_id": character["id"], "action": "open",
+        }
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                raw: object = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict) and raw.get("request_id") == request_id:
+                valid = (raw.get("protocol") == 1 and all(raw.get(key) == value for key, value in identity.items())
+                         and raw.get("status") in {"sent", "rejected", "unknown"}
+                         and isinstance(raw.get("reason"), str))
+                if valid:
+                    try:
+                        result_path.unlink(missing_ok=True)
+                        _fsync_directory(self.directory)
+                    except OSError:
+                        pass
+                if valid and raw["status"] == "sent":
+                    return identity
+                if valid and raw["status"] == "rejected":
+                    raise ClientError("cashshop_rejected", "原生桥明确拒绝了现金商城请求，未发送。",
+                                      {**identity, "reason": raw["reason"]})
+                if valid:
+                    raise ClientError("cashshop_not_confirmed", "现金商城请求结果未知，未自动重放。",
+                                      {"cashshop_result": "unknown", **identity, "reason": raw["reason"]})
+            if time.monotonic() >= until:
+                raise ClientError("cashshop_not_confirmed", "未确认现金商城请求是否已发送，未自动重放。",
+                                  {"cashshop_result": "unknown", **identity})
+            time.sleep(0.02)
+
     def win32_input(
         self, action: str, *, x: int | None = None, y: int | None = None, key: int | None = None,
-        down: int | None = None, timeout: float = 2.0,
+        down: int | None = None, timeout: float = 2.0, cash_shop: bool = False,
     ) -> JsonObject:
         """发布一次绑定当前场景与角色的 Win32 输入请求；未知结果不自动重放。"""
         if action not in {"click", "key"}:
@@ -627,10 +704,15 @@ class BridgeClient:
                 or (action == "key" and (
                     type(key) is not int or not 0 <= key <= 255 or type(down) is not int or down not in (0, 1)))):
             raise ClientError("invalid_win32_input_request", "Win32 输入请求参数或等待时间无效。")
+        if cash_shop and action != "click":
+            raise ClientError("invalid_win32_input_request", "现金商城只接受点击请求。")
         state = self.snapshot()
         character = state.get("character")
-        if (state.get("ready") is not True or not isinstance(character, dict)
-                or type(character.get("id")) is not int or character["id"] <= 0):
+        character_usable = (isinstance(character, dict) and type(character.get("id")) is int
+                            and character["id"] > 0)
+        # 现金商城会移除场景角色，ready 为 false；调用方必须先用商城观察确认窗口在场。
+        if not (state.get("ready") is True and character_usable) and not (
+                cash_shop and state.get("ready") is False and character_usable):
             raise ClientError("character_unavailable", "角色状态不可用于提交 Win32 输入请求。")
         request_id = uuid.uuid4().hex
         request_now_ms = int(time.time() * 1000)

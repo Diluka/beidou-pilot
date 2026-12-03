@@ -1,4 +1,5 @@
-"""脱敏的商城观察与禁止输入测试。"""
+"""现金商城购买事务的离线合同测试；全部输入经 mock，不连接客户端。"""
+
 import unittest
 from unittest.mock import Mock, patch
 
@@ -6,51 +7,334 @@ from beidou_pilot import cashshop
 from beidou_pilot.errors import ClientError
 
 
-def sample():
-    return {"grid_count": 1, "modal_count": 0, "modal": None,
-            "grid": {"address": "fixture-grid", "nx_credit": 40000, "maple_point": 0, "nx_prepaid": 0,
-                     "balance_checksums_valid": True, "category_candidate": 5, "subcategory_candidate": 2,
-                     "page_zero_candidate": 2,
-                     "items": [{"slot": 3, "control_id_candidate": 2009, "sn_candidate": 50200093,
-                                "item_id_candidate": 9111000, "price_candidate": 6400,
-                                "secure_value_checksum_valid": True, "address": "fixture-item"}]}}
+def layout():
+    return {
+        "grid": {"left": 515, "top": 155},
+        "tabs": {"left": 512, "top": 77},
+        "bottom": {"left": 494, "top": 590},
+    }
 
 
-class CashShopTest(unittest.TestCase):
-    def test_dry_run_is_blocked_without_input(self):
-        with patch.object(cashshop, "read_cashshop", return_value=sample()):
-            result = cashshop.expand(Mock(), "equip", 1, True)
-        self.assertFalse(result["input_dispatched"])
-        self.assertEqual(result["candidate_matches"][0]["control_id_candidate"], 2009)
-        self.assertIn("atomic_click_unavailable", result["blockers"])
+def buttons():
+    return [
+        {"control_id": 2000, "layout_x": 80, "layout_y": 55, "width": 37, "height": 19, "enabled": True},
+        {"control_id": 2009, "layout_x": 286, "layout_y": 136, "width": 37, "height": 19, "enabled": True},
+        {"control_id": 1003, "layout_x": 378, "layout_y": 15, "width": 168, "height": 49, "enabled": True},
+    ]
 
-    def test_nondry_run_never_dispatches(self):
-        backend = Mock()
-        with patch.object(cashshop, "read_cashshop", return_value=sample()):
-            with self.assertRaises(ClientError) as caught:
-                cashshop.expand(backend, "equip", 1, False)
-        self.assertEqual(caught.exception.code, "cashshop_unverified")
-        backend.desktop.assert_not_called()
 
-    def test_wrong_product_and_existing_modal_are_blocked(self):
-        state = sample()
-        state["grid"]["items"][0]["sn_candidate"] = 50200092
-        state["modal_count"] = 1
-        state["modal"] = {"count": 1, "items": [{"sn_candidate": 50200092}]}
-        with patch.object(cashshop, "read_cashshop", return_value=state):
-            result = cashshop.expand(Mock(), "equip", 1, True)
-        self.assertIn("candidate_not_unique", result["blockers"])
-        self.assertIn("modal_present_or_unknown", result["blockers"])
+def item(slot=0, price=6400, sn=50200093, item_id=9111000):
+    return {
+        "slot": slot,
+        "sn_candidate": sn,
+        "item_id_candidate": item_id,
+        "price_candidate": price,
+        "secure_value_checksum_valid": True,
+        "control_id_candidate": 2000 + slot * 3,
+    }
 
-    def test_missing_modal_is_unknown(self):
-        state = sample()
-        del state["modal"]
-        with patch.object(cashshop, "read_cashshop", return_value=state):
-            result = cashshop.expand(Mock(), "equip", 1, True)
-        self.assertIn("modal_present_or_unknown", result["blockers"])
 
-    def test_count_is_bounded_before_observation(self):
-        with patch.object(cashshop, "read_cashshop") as read:
+def state(
+    *,
+    grid=True,
+    category=5,
+    subcategory=2,
+    page=2,
+    items=None,
+    modal=None,
+    notice=None,
+    nx_credit=40000,
+    category_tab=None,
+):
+    grid_entries = items if items is not None else [item()]
+    report = {
+        "source": "client-native-cashshop",
+        "readonly": True,
+        "grid_count": 1 if grid else 0,
+        "modal_count": 1 if modal is not None else 0,
+        "notice_count": 1 if notice is not None else 0,
+        "bottom_count": 1 if grid else 0,
+        "layout": layout(),
+        "grid": None,
+        "modal": modal,
+        "notice": notice,
+        "bottom": {
+            "address": "fixture-bottom",
+            "window": {"game_rect": {"left": 494, "top": 590, "right": 1039, "bottom": 646}, "buttons": buttons()},
+        },
+    }
+    if grid:
+        report["grid"] = {
+            "address": "fixture-grid",
+            "parent": "fixture-parent",
+            "window": {"game_rect": {"left": 515, "top": 155, "right": 927, "bottom": 585}, "buttons": buttons()},
+            "nx_credit": nx_credit,
+            "maple_point": 0,
+            "nx_prepaid": 0,
+            "balance_checksums_valid": True,
+            "category_candidate": category_tab if category_tab is not None else category,
+            "subcategory_candidate": subcategory,
+            "page_zero_candidate": page,
+            "items": grid_entries,
+        }
+    return report
+
+
+def modal(sn=50200093, item_id=9111000, price=6400):
+    return {
+        "address": "fixture-modal",
+        "active_cwnd": True,
+        "window": {
+            "game_rect": {"left": 497, "top": 262, "right": 783, "bottom": 458},
+            "buttons": [
+                {"control_id": 1, "layout_x": 157, "layout_y": 159, "width": 47, "height": 19},
+                {"control_id": 2, "layout_x": 207, "layout_y": 159, "width": 47, "height": 19},
+            ],
+        },
+        "count": 1,
+        "items": [
+            {
+                "sn_candidate": sn,
+                "item_id_candidate": item_id,
+                "price_candidate": price,
+                "secure_value_checksum_valid": True,
+            }
+        ],
+    }
+
+
+def notice():
+    return {
+        "address": "fixture-notice",
+        "window": {
+            "game_rect": {"left": 507, "top": 302, "right": 1013, "bottom": 418},
+            "buttons": [{"control_id": 1, "layout_x": 205, "layout_y": 86, "width": 47, "height": 19}],
+        },
+    }
+
+
+class DeriveCategoryTest(unittest.TestCase):
+    def test_sn_prefix_is_category_and_subcategory(self):
+        self.assertEqual(cashshop._derive_category(50200093), (5, 2))
+        self.assertEqual(cashshop._derive_category(10002043), (1, 0))
+
+    def test_out_of_range_is_rejected(self):
+        for sn in (0, -1, 80000000):
             with self.assertRaises(ClientError):
-                cashshop.expand(Mock(), "equip", 2, False)
-        read.assert_not_called()
+                cashshop._derive_category(sn)
+
+
+class MatchingItemTest(unittest.TestCase):
+    def test_unique_match_requires_both_identity_fields(self):
+        report = state(items=[item(sn=50200093, item_id=9111000)])
+        self.assertIsNotNone(cashshop._matching_item(report, 50200093, 9111000))
+        self.assertIsNone(cashshop._matching_item(report, 50200093, 9112000))
+        self.assertIsNotNone(cashshop._matching_item(report, 50200093, None))
+
+    def test_duplicate_slot_is_not_unique(self):
+        report = state(items=[item(), item()])
+        self.assertIsNone(cashshop._matching_item(report, 50200093, 9111000))
+
+
+class ExitButtonTest(unittest.TestCase):
+    def test_exit_button_uses_drawn_bottom_origin(self):
+        self.assertEqual(cashshop._exit_button(Mock(), state()), (494 + 378 + 84, 590 + 15 + 24))
+
+    def test_missing_exit_button_is_rejected(self):
+        report = state()
+        report["bottom"]["window"]["buttons"] = []
+        with self.assertRaises(ClientError):
+            cashshop._exit_button(Mock(), report)
+
+
+class DryRunTest(unittest.TestCase):
+    def test_closed_shop_reports_plan_without_input(self):
+        with (
+            patch.object(cashshop, "_observe", return_value=state(grid=False)),
+            patch.object(cashshop, "_click") as click,
+        ):
+            result = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False)
+        click.assert_not_called()
+        self.assertFalse(result["input_dispatched"])
+        self.assertEqual(result["state"], "cashshop_closed")
+        self.assertIn("cashshop_closed", result["blockers"])
+
+    def test_visible_target_reports_no_blockers(self):
+        with (
+            patch.object(cashshop, "_observe", return_value=state()),
+            patch.object(cashshop, "_capacity", return_value=24),
+        ):
+            result = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False)
+        self.assertFalse(result["input_dispatched"])
+        self.assertEqual(result["target"]["sn"], 50200093)
+        self.assertEqual(result["blockers"], [])
+
+    def test_insufficient_cash_is_reported(self):
+        with patch.object(cashshop, "_observe", return_value=state(nx_credit=100)):
+            result = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False)
+        self.assertIn("insufficient_cash", result["blockers"])
+
+
+class PurchaseTransactionTest(unittest.TestCase):
+    def test_happy_path_records_confirm_and_verifies_deltas(self):
+        clicks: list[tuple[int, int]] = []
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_wait_modal", return_value=(state(modal=modal()), modal())),
+            patch.object(cashshop, "_wait", return_value=state()),
+            patch.object(cashshop, "_dismiss_notice", return_value=True),
+            patch.object(cashshop, "_observe", return_value=state(nx_credit=33600)),
+            patch.object(cashshop, "_capacity", side_effect=[24, 32]),
+            patch.object(cashshop, "_balances", side_effect=[(40000, 0, 0)] * 3 + [(33600, 0, 0)] * 2),
+            patch.object(cashshop, "close_shop") as close,
+            patch.object(cashshop, "_click", side_effect=lambda backend, x, y: clicks.append((x, y))),
+        ):
+            result = cashshop.expand(Mock(), "equip", dry_run=False, keep_open=False)
+        self.assertEqual(result["status"], "purchased")
+        self.assertEqual(result["cash"], {"before": 40000, "after": 33600})
+        self.assertEqual(result["capacity"], {"inventory_type": 1, "before": 24, "after": 32})
+        self.assertTrue(result["closed"])
+        close.assert_called_once()
+        # 购买按钮 (515+80+18, 155+55+9) 与确认按钮 (497+157+23, 262+159+9)
+        self.assertEqual(clicks[0], (613, 219))
+        self.assertEqual(clicks[1], (677, 430))
+
+    def test_balance_mismatch_is_not_confirmed(self):
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_wait_modal", return_value=(state(modal=modal()), modal())),
+            patch.object(cashshop, "_wait", return_value=state()),
+            patch.object(cashshop, "_observe", return_value=state(nx_credit=39990)),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_balances", side_effect=[(40000, 0, 0)] * 3 + [(39990, 0, 0)] * 2),
+            patch.object(cashshop, "_click"),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_not_confirmed")
+
+    def test_non_credit_currency_change_is_rejected(self):
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_wait_modal", return_value=(state(modal=modal()), modal())),
+            patch.object(cashshop, "_observe", return_value=state()),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_balances", side_effect=[(40000, 0, 0)] * 3 + [(33600, 100, 0)] * 2),
+            patch.object(cashshop, "_click"),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_payment_mismatch")
+
+    def test_unchanged_credit_waits_then_reports_unknown(self):
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_wait_modal", return_value=(state(modal=modal()), modal())),
+            patch.object(cashshop, "_observe", return_value=state()),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_balances", return_value=(40000, 0, 0)),
+            patch.object(cashshop, "_settle_purchase", return_value=(state(), 40000)),
+            patch.object(cashshop, "_dismiss_notice", return_value=True),
+            patch.object(cashshop, "_click"),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_not_confirmed")
+
+    def test_insufficient_cash_is_blocked_before_buy_click(self):
+        clicks: list[tuple[int, int]] = []
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_balances", return_value=(100, 0, 0)),
+            patch.object(cashshop, "_click", side_effect=lambda backend, x, y: clicks.append((x, y))),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_insufficient_cash")
+        self.assertEqual(clicks, [])
+
+    def test_modal_mismatch_cancels_and_never_confirms(self):
+        clicks: list[tuple[int, int]] = []
+        wrong = modal(sn=50200092)
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_balances", return_value=(40000, 0, 0)),
+            patch.object(cashshop, "_observe", return_value=state(modal=wrong)),
+            patch.object(cashshop, "_wait_modal", side_effect=[ClientError("unused", "unused")]),
+            patch.object(cashshop, "_click", side_effect=lambda backend, x, y: clicks.append((x, y))),
+        ):
+            with self.assertRaises(ClientError):
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(clicks, [(613, 219)])
+
+    def test_notice_failure_reports_after_purchase(self):
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(state(), True)),
+            patch.object(cashshop, "_require_clean", return_value=state()["grid"]),
+            patch.object(cashshop, "_select_category", return_value=state()),
+            patch.object(cashshop, "_select_subcategory", return_value=state()),
+            patch.object(cashshop, "_find_item", return_value=(state(), item())),
+            patch.object(cashshop, "_wait_modal", return_value=(state(modal=modal()), modal())),
+            patch.object(cashshop, "_wait", return_value=state()),
+            patch.object(cashshop, "_observe", return_value=state(nx_credit=33600)),
+            patch.object(cashshop, "_capacity", side_effect=[24, 32]),
+            patch.object(cashshop, "_balances", side_effect=[(40000, 0, 0)] * 3 + [(33600, 0, 0)] * 2),
+            patch.object(cashshop, "_dismiss_notice", return_value=False),
+            patch.object(cashshop, "_click"),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_notice_not_dismissed")
+
+
+class BuyTargetTest(unittest.TestCase):
+    def test_item_dry_run_uses_first_catalog_candidate(self):
+        candidates = [{"sn": 50200093, "item_id": 9111000, "price": 6400, "on_sale": True}]
+        with (
+            patch.object(cashshop, "_catalog_candidates", return_value=candidates),
+            patch.object(cashshop, "_dry_run", return_value={"dry_run": True}) as dry,
+        ):
+            result = cashshop.buy(Mock(), sn=None, item=9111000, dry_run=True, keep_open=False)
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(dry.call_args.kwargs["sn"], 50200093)
+
+    def test_unknown_item_is_rejected_without_input(self):
+        with patch.object(cashshop, "_catalog_candidates", return_value=[]), patch.object(cashshop, "_click") as click:
+            with self.assertRaises(ClientError) as caught:
+                cashshop.buy(Mock(), sn=None, item=1234567, dry_run=False, keep_open=False)
+        self.assertEqual(caught.exception.code, "cashshop_item_not_found")
+        click.assert_not_called()
+
+    def test_sn_and_item_are_mutually_exclusive(self):
+        with self.assertRaises(ClientError):
+            cashshop.buy(Mock(), sn=50200093, item=9111000, dry_run=True, keep_open=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

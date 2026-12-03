@@ -374,11 +374,19 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
-| `cashshop read` | 只读商城余额、页码、当前页商品索引及确认窗候选；购买输入尚未开放 |
+| `cashshop read` | 只读商城商品页、三种点券余额、页码、商品与确认窗/提示窗候选 |
+| `cashshop open`、`cashshop close` | 原生进入现金商城；或点击商城 EXIT（Return to Game）退出并确认角色回到游戏场景 |
+| `cashshop expand --type equip\|use\|setup\|etc` | 已校验的点券购买扩容事务；核对点券差额与对应背包栏位 +8 |
+| `cashshop buy --sn SN`、`cashshop buy --item ITEM_ID` | 已校验的任意商品点券购买；只核对点券差额与窗口状态 |
+| `cashshop ... --dry-run` | 只读预检，不发送任何商城输入 |
 | `screenshot [NAME]`、`record NAME` | 当前窗口截图或有界逐帧记录，不发游戏输入 |
 | `record-map NAME` | 只读录制旁观角色当前地图的所有已同步场景和远端攻击；见[旁观录制地图](#旁观录制地图) |
 
-`cashshop read` 提供运行时商城窗口、三种点券余额、商品和确认窗候选数据；未识别到商品窗口时不能推断商城一定关闭。`cashshop expand --type equip|use|setup|etc --dry-run` 仅匹配当前页商品候选，不是完整购买就绪检查；无 `--dry-run` 时仍拒绝购买，不发送输入。商城观察与桌面输入尚不在同一原子校验边界，外部输入、窗口激活和遮挡无法充分排除。背包扩容手工成交不代表 CLI 自动交易已通过验收。
+`cashshop read` 提供运行时商品页、三种点券余额、当前分类/子分类/页码、本页商品身份候选、确认窗与提示窗候选，以及商城窗口的绘制原点；未识别到商品窗口时不能推断商城一定关闭。`cashshop open` 绑定当前 `instance_id/run_id/native PID/scene_generation/character`，在游戏线程重新核对角色空闲后发送一次进入现金商城请求（`ENTER_CASHSHOP`），只有观察到商品页才返回 `opened`；结果未知返回 `cashshop_not_confirmed`，不自动重放。`cashshop close` 只点击商城底部条上的 EXIT（Return to Game，control 1003）并确认商品页消失、原生桥重新报告角色回到可操作场景；它不等于关闭客户端进程。
+
+`cashshop expand`/`cashshop buy` 是已校验的一次性购买事务，任何一步验证失败都停手且不重放：先确认商品页在场、无确认窗/提示窗、余额校验通过；再按 SN 前缀确定分类页签与子分类（SN 前十进制位为分类号、随后两位为子分类号），用校准的页签/子分类位置和页码格点击定位到含目标 SN 的页；购买按钮位置由原生观察到的商品页绘制原点和该槽位按钮矩形算出。点击购买后必须等到唯一确认窗，且确认窗内的商品地址、SN、ItemId、售价与校验和一致才点击“确定”；不一致时点击“取消”并报告 `cashshop_modal_mismatch`。确认后以点券余额恰好减少商品售价、另两种余额不变作为成交证据；`expand` 还要核对目标背包栏位恰好 +8。购买后如出现服务器提示窗，用该窗口自己的确认按钮关闭；随后默认点击 EXIT 退出商城回到游戏（`--keep-open` 保留商城）。点券余额变化不符、栏位未增加或确认窗后状态不明时返回对应错误且不重试。
+
+商城 UI 的点击位置来自本客户端构建的校准布局（分类页签中心、子分类行、页码格宽度、商品页绘制原点），每次点击后都会用原生观察的状态变化复核；客户端版本、分辨率或商城布局变化会导致页面不变化并 fail-closed，不会盲点继续。购买确认窗默认支付方式在该客户端为点券，CLI 在后验中同时核对信用卡与抵用券余额未变化，不保证其他支付方式。商城购买依赖具体客户端构建的布局校准，尚未在常驻服验收；手工成交不代表 CLI 自动交易已通过验收。
 
 `talk TARGET` 从当前完整快照选择唯一 NPC，并发布绑定 `instance_id/run_id/native PID/scene_generation/character/deadline/NPC object/template/坐标` 的一次性原生请求。游戏更新线程与普通商店串行，重验角色空闲、阻塞窗口、NPC 对象池、引用身份、坐标和距离后调用原版 NPC 交互函数；明确拒绝表示未调用，可以由操作者重新读取现场后重试。调用边界后的异常、结果文件丢失或超时只作为 unknown，CLI 仅观察实际窗口，不发送桌面双击也不自动重放。打开后优先以实际 `npc_id` 或已核验代理关系确认目标。当前自定义顶层窗口白名单仅包含 Duyi `9010009` 的“冒险岛上门服务/寄包裹”：CLI 在调用前保存完整 UI window baseline；只有 native transport 明确 `sent`、实例/run/原生 PID/场景/角色仍与请求一致，且恰有一个 baseline 中不存在的新 `instance_ref` 同时取得 focus 与 keyboard handler，并精确匹配 `290×541`、vtable 序列 `0xafd0c4/0xafd078/0xafd074`、按钮 control ID 至少包含 `2000/2030/2031/2032` 时，才返回 `status=npc_window_opened` 及原始 window descriptor。运行时地址与 `instance_ref` 只用于本次 baseline/focus 关联，不作为稳定白名单。其他 NPC、已有窗口、额外新 modal、未聚焦窗口、无键盘处理者、指纹不符或 transport unknown 均不作成功确认。transport 已 `sent` 后读取 dialog/shop/ui/bridge snapshot 的任一 `ClientError` 统一转为 `talk_not_confirmed`、`talk_result=unknown`，并携带请求、观察错误与已见候选；不会再次调用 NPC 或发送桌面输入。对话页内的 next/select/yes/no/close 继续按当前窗口按钮处理。普通对话关闭后是否恢复输入必须以实际位移核对，`held_keys=[]` 不能单独证明恢复；尚未复现关闭后冻结时不增加猜测性的原生关闭路径。
 

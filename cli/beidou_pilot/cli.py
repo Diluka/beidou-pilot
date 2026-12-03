@@ -122,11 +122,13 @@ def parser() -> Parser:
     result.add_argument("--instance-id", required=True, help="提交时的原生实例身份")
     command("status", "当前客户端阶段与角色，不启动、不输入")
     command("capabilities", "读取原生动作能力与静态观察支持范围，不启动客户端")
-    q = command("cashshop", "只读现金商城及扩容预检；购买尚未验证", allow_abbrev=False)
-    q.add_argument("action", choices=["read", "expand"])
+    q = command("cashshop", "现金商城观察、原生进出与已校验的点击购买", allow_abbrev=False)
+    q.add_argument("action", choices=["read", "open", "close", "expand", "buy"])
     q.add_argument("--type", choices=["equip", "use", "setup", "etc"])
-    q.add_argument("--count", type=int, default=1)
+    q.add_argument("--sn", type=int, help="商品 SN（可在当前页商城观察或服务端资料中查到）")
+    q.add_argument("--item", type=int, help="商品 ItemId，按本客户端商品资料解析候选 SN")
     q.add_argument("--dry-run", action="store_true")
+    q.add_argument("--keep-open", action="store_true", help="购买成功后不点击 EXIT 退出商城")
     q = command("world-map", "只读查询原生世界地图的跨图路线，不控制客户端")
     actions = q.add_subparsers(dest="world_map_action", required=True, parser_class=Parser)
     route = actions.add_parser("route", parents=[common], allow_abbrev=False)
@@ -674,7 +676,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         cmd in {"dialog", "ui", "shop", "cashshop", "notifications"}
         and args.action == "read"
         or cmd == "cashshop"
-        and args.action == "expand"
+        and args.action in {"expand", "buy"}
         and args.dry_run
         or cmd == "ui"
         and args.action == "input-status"
@@ -704,12 +706,28 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from . import cashshop
 
         if args.action == "read":
-            if args.type is not None or args.count != 1 or args.dry_run:
-                raise ClientError("usage", "cashshop read 不接收扩容选项。")
+            if args.type is not None or args.sn is not None or args.item is not None or args.dry_run:
+                raise ClientError("usage", "cashshop read 不接收购买或类型选项。")
             return cashshop.read_cashshop(backend)
-        if args.type is None:
-            raise ClientError("usage", "cashshop expand 必须指定 --type。")
-        return cashshop.expand(backend, args.type, args.count, args.dry_run)
+        if args.action == "open":
+            if args.type is not None or args.sn is not None or args.item is not None:
+                raise ClientError("usage", "cashshop open 不接收购买选项。")
+            return cashshop.open_shop(backend)
+        if args.action == "close":
+            if args.type is not None or args.sn is not None or args.item is not None:
+                raise ClientError("usage", "cashshop close 不接收购买选项。")
+            return cashshop.close_shop(backend)
+        if args.sn is not None and args.item is not None:
+            raise ClientError("usage", "--sn 与 --item 只能指定一项。")
+        if args.dry_run and args.keep_open:
+            raise ClientError("usage", "cashshop --dry-run 不接收 --keep-open。")
+        if args.action == "expand":
+            if args.type is None or args.sn is not None or args.item is not None:
+                raise ClientError("usage", "cashshop expand 必须且只能指定 --type。")
+            return cashshop.expand(backend, args.type, dry_run=args.dry_run, keep_open=args.keep_open)
+        if args.type is not None:
+            raise ClientError("usage", "cashshop buy 不接收 --type。")
+        return cashshop.buy(backend, sn=args.sn, item=args.item, dry_run=args.dry_run, keep_open=args.keep_open)
     if cmd == "status":
         return status(backend)
     if cmd == "capabilities":
