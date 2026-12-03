@@ -72,12 +72,16 @@ local function finish(state, env, status, reason)
         event(env, protocol.result_topic("combat"), value)
         event(env, "combat.result", value)
     end
+    state.finished_task_id = task_id
     state.task_id, state.target_id, state.status = nil, nil, nil
     state.phase, state.attacks, state.engaged = "idle", 0, false
     state.pending_facing, state.last_state_at = nil, nil
 end
 
 local function accept_task(state, fact, env)
+    if state.finished_task_id and state.finished_task_id ~= fact.task_id then
+        state.finished_task_id = nil
+    end
     if state.task_id and state.task_id ~= fact.task_id then
         finish(state, env, "cancelled", "superseded")
     end
@@ -169,6 +173,10 @@ local function tick(state, env)
         return true
     end
     if not task then return true end
+    if state.finished_task_id and task.task_id == state.finished_task_id then
+        release_skill(env)
+        return true
+    end
     if task.task_id ~= state.task_id then accept_task(state, task, env) end
     if not state.task_id then return true end
     local world = env.observe()
@@ -192,7 +200,7 @@ local function tick(state, env)
         finish(state, env, "cleared", "target_dead")
         return true
     end
-    local character = env.character()
+    local character = world.character
     if type(character) ~= "table" or type(character.hp) ~= "number" or character.hp <= 0 then
         finish(state, env, "failed", "character_unavailable")
         return true

@@ -26,7 +26,7 @@ local function fake_env()
         world = {
             ready = true,
             monsters_complete = true,
-            character = {x = 10, y = 0},
+            character = {x = 10, y = 0, hp = 100, max_hp = 100},
             mobs = {{object_id = 7, x = 40, y = 0, active = true,
                 attack_rect = {left = 20, right = 60, top = -40, bottom = 40}}},
         },
@@ -128,7 +128,7 @@ end
 
 -- 4) HP 低于下限：unsafe，不提交攻击。
 env, state = fake_env(), {}
-env.raw_character.hp = 20
+env.world.character.hp = 20
 set_task(env, {hp_floor = 0.5})
 combat_executor.step(state, env)
 result = results(env)[1]
