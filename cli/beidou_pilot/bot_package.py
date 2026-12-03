@@ -10,11 +10,35 @@ if TYPE_CHECKING:
 
 
 IMAGE_BOT_ROOT = Path("/opt/beidou-pilot/bot")
+AGENT_SESSIONS = {
+    "scheduler": ("agent_scheduler.lua", "lib.agent.scheduler"),
+    "movement": ("agent_movement.lua", "lib.movement.executor"),
+    "combat": ("agent_combat.lua", "lib.combat_executor"),
+}
+
+
+
+def default_bot_entry(package: Path = IMAGE_BOT_ROOT) -> Path:
+    agent_entry = package / "agent_main.lua"
+    if agent_entry.is_file():
+        return agent_entry
+    return package / "main.lua"
 
 
 def _bundled_marker(script: BridgeScript, name: str, root: Path) -> bool:
     return script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == root.as_posix() and any(
         module["name"] == name for module in script.get("modules", [])
+    )
+
+
+def is_agent_manager(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
+    return _bundled_marker(script, "lib.agent.manager", package_root)
+
+
+def is_agent_executor(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
+    return any(
+        _bundled_marker(script, name, package_root)
+        for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor")
     )
 
 
@@ -49,4 +73,5 @@ def is_bot_sidecar(script: BridgeScript) -> bool:
         or is_growth_script(script)
         or behavior_worker(script) is not None
         or is_plugin_sidecar(script)
+        or is_agent_executor(script)
     )

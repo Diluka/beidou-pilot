@@ -86,3 +86,28 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
   }
   return null;
 }
+
+export type MoveTargetOption = { kind: "platform" | "npc" | "player"; target: string; label: string };
+export type MoveTargets = { mapId: number; options: MoveTargetOption[] };
+
+export function parseMoveTargets(payload: unknown): MoveTargets | null {
+  const outer = record(payload);
+  if (!outer || typeof outer.map_id !== "number" || !Array.isArray(outer.platforms)) return null;
+  const options: MoveTargetOption[] = [];
+  function add(list: unknown, kind: MoveTargetOption["kind"], key: string) {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const entry = record(item);
+      if (!entry) continue;
+      const label = typeof entry.label === "string" ? entry.label : null;
+      const target = key === "platform" ? entry.index : entry.name;
+      if (label && (typeof target === "string" || typeof target === "number")) {
+        options.push({ kind, target: String(target), label });
+      }
+    }
+  }
+  add(outer.npcs, "npc", "name");
+  add(outer.players, "player", "name");
+  add(outer.platforms, "platform", "platform");
+  return { mapId: outer.map_id, options };
+}

@@ -2,7 +2,7 @@ import { parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
-import { parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
+import { parseMoveTargets, parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
 
 export interface ProcessStep {
   program: string;
@@ -47,10 +47,21 @@ async function botReadiness(role: WorkbenchRole): Promise<BotReadiness> {
   }
 }
 
+async function moveTargets(role: WorkbenchRole) {
+  try {
+    const result = await runText(botctlProgram(), ["targets", role.id], 5_000);
+    if (result.code !== 0) return null;
+    return parseMoveTargets(JSON.parse(result.stdout));
+  } catch {
+    return null;
+  }
+}
+
 export async function workbenchStatus(role: WorkbenchRole) {
-  const [result, bot] = await Promise.all([
+  const [result, bot, targets] = await Promise.all([
     runText(workbenchProgram(), [role.id, "status"], 20_000),
     botReadiness(role),
+    moveTargets(role),
   ]);
   let payload: unknown = null;
   try {
@@ -58,7 +69,7 @@ export async function workbenchStatus(role: WorkbenchRole) {
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
-  return { code: result.code, stderr: result.stderr, payload, bot, quick: quickContext(payload) };
+  return { code: result.code, stderr: result.stderr, payload, bot, quick: quickContext(payload), targets };
 }
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {

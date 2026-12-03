@@ -2,36 +2,49 @@
 
 import { useState } from "react";
 import type { MoveKind } from "@/lib/contracts";
+import type { MoveTargets } from "@/lib/quick-actions";
 
-const destinations: { kind: MoveKind; label: string; placeholder: string }[] = [
-  { kind: "map", label: "地图", placeholder: "输入地图 ID" },
-  { kind: "npc", label: "NPC", placeholder: "输入同图 NPC 名称或 ID" },
-  { kind: "point", label: "地点", placeholder: "输入同图已配置地点名" },
-];
-
-export default function MoveForm({ disabled, run }: { disabled: boolean; run: (kind: MoveKind, target: string) => void }) {
-  const [destination, setDestination] = useState(destinations[0]);
-  const [target, setTarget] = useState("");
-  const valid = destination.kind === "map" ? /^[0-9]{1,9}$/.test(target.trim()) && Number(target) > 0 : Boolean(target.trim());
+export default function MoveForm({ disabled, targets, run }: {
+  disabled: boolean;
+  targets: MoveTargets | null;
+  run: (kind: MoveKind, target: string) => void;
+}) {
+  const [selected, setSelected] = useState("");
+  const options = targets?.options ?? [];
+  const first = options.length > 0 ? `${options[0].kind}:${options[0].target}` : "";
+  const value = options.some((option) => `${option.kind}:${option.target}` === selected) ? selected : first;
+  const current = options.find((option) => `${option.kind}:${option.target}` === value) ?? null;
 
   return (
     <form className="move-form" onSubmit={(event) => {
       event.preventDefault();
-      if (!disabled && valid) run(destination.kind, target.trim());
+      if (!disabled && current) run(current.kind, current.target);
     }}>
-      <select aria-label="目的地类型" value={destination.kind} disabled={disabled} onChange={(event) => {
-        const selected = destinations.find(({ kind }) => kind === event.target.value);
-        if (selected) {
-          setDestination(selected);
-          setTarget("");
-        }
-      }}>
-        {destinations.map(({ kind, label }) => <option key={kind} value={kind}>{label}</option>)}
+      <select aria-label="目的地" value={value} disabled={disabled || !targets}
+        onChange={(event) => setSelected(event.target.value)}>
+        {!targets && <option value="">等待当前地图对象发布…</option>}
+        {targets && options.length === 0 && <option value="">当前地图没有可选对象</option>}
+        {targets && options.length > 0 && (
+          <>
+            <optgroup label="NPC">
+              {options.filter((option) => option.kind === "npc").map((option) => (
+                <option key={`npc:${option.target}`} value={`npc:${option.target}`}>{option.label}</option>
+              ))}
+            </optgroup>
+            <optgroup label="玩家">
+              {options.filter((option) => option.kind === "player").map((option) => (
+                <option key={`player:${option.target}`} value={`player:${option.target}`}>{option.label}</option>
+              ))}
+            </optgroup>
+            <optgroup label="平台">
+              {options.filter((option) => option.kind === "platform").map((option) => (
+                <option key={`platform:${option.target}`} value={`platform:${option.target}`}>{option.label}</option>
+              ))}
+            </optgroup>
+          </>
+        )}
       </select>
-      <input aria-label="移动目的地" placeholder={destination.placeholder} value={target} disabled={disabled}
-        maxLength={destination.kind === "map" ? 9 : 64} inputMode={destination.kind === "map" ? "numeric" : "text"}
-        onChange={(event) => setTarget(event.target.value)} />
-      <button disabled={disabled || !valid}>前往</button>
+      <button disabled={disabled || !current}>前往</button>
     </form>
   );
 }

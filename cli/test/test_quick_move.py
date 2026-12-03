@@ -34,7 +34,7 @@ class QuickMoveTests(unittest.TestCase):
         self.assertTrue(result["request_id"])
 
     def test_map_route_and_cancelled_terminal(self):
-        self.backend.read = lambda engine: {"map_id": 100, "map_checksum_valid": True, "instance_id": "instance"} if engine == "observe" else {}
+        self.backend.read = lambda engine: {"map_id": 100, "map_checksum_valid": True, "instance_id": "instance", "native_values_valid": True, "character": {"id": 7}} if engine == "observe" else {}
         observer = SimpleNamespace(route=lambda start, goal: {"status": "ok", "legs": [
             {"from": 100, "portal": "east", "portal_at": [[42, 5]], "to": 200}]})
         def publish(queue, kind, request_id, *args, **kwargs):
@@ -51,6 +51,37 @@ class QuickMoveTests(unittest.TestCase):
                 quick_move(self.backend, "instance", 7, "map", "200")
             self.assertEqual("cancelled", error.exception.code)
             self.assertTrue(error.exception.details["request_id"])
+
+    def test_agent_move_rejects_changed_map_or_identity_before_publish(self):
+        state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                              "modules": [{"name": "lib.agent.manager"}]}]}
+        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
+        observed = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7},
+                    "map_id": 100, "map_checksum_valid": True}
+        for changed in ({"map_id": 101}, {"character": {"id": 8}}, {"map_checksum_valid": False}):
+            with self.subTest(changed=changed), \
+                 patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+                 patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+                 patch("beidou_pilot.quick_move.publish_quick_command") as publish:
+                observations = iter([observed, observed | changed])
+                self.backend.read = lambda _: next(observations)
+                with self.assertRaises(ClientError):
+                    quick_move(self.backend, "instance", 7, "npc", "guide")
+                publish.assert_not_called()
+
+    def test_agent_move_missing_target_group(self):
+        state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                              "modules": [{"name": "lib.agent.manager"}]}]}
+        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100}))
+        self.backend.read = lambda _: {"instance_id": "instance", "native_values_valid": True,
+                                       "character": {"id": 7}, "map_id": 100, "map_checksum_valid": True}
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move.publish_quick_command") as publish:
+            with self.assertRaises(ClientError) as error:
+                quick_move(self.backend, "instance", 7, "npc", "guide")
+            self.assertEqual("targets_invalid", error.exception.code)
+            publish.assert_not_called()
 
     def test_plugin_driver_session_is_sidecar(self):
         from beidou_pilot.bot_package import is_bot_sidecar

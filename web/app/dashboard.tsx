@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { quickActionAvailability, type QuickContext } from "@/lib/quick-actions";
+import { quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import MoveForm from "./move-form";
 import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
@@ -46,7 +46,15 @@ type LoadedStatus = {
   value: unknown;
   bot: BotReadiness;
   quick: QuickContext | null;
+  targets: MoveTargets | null;
 };
+
+function moveTargets(value: unknown): MoveTargets | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const target = value as { mapId?: unknown; options?: unknown };
+  if (typeof target.mapId !== "number" || !Array.isArray(target.options)) return null;
+  return target as MoveTargets;
+}
 
 type SelectedStatus = LoadedStatus & {
   roleId: string;
@@ -70,6 +78,7 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
     const body = (await response.json()) as {
       bot?: BotReadiness;
       quick?: QuickContext | null;
+      targets?: unknown;
       error?: { message?: string };
     };
     if (
@@ -77,11 +86,12 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
       (body.bot.ready === true || body.bot.ready === false || body.bot.ready === null) &&
       (body.bot.reason === null || typeof body.bot.reason === "string")
     ) {
-      return { value: body, bot: body.bot, quick: body.quick ?? null };
+      return { value: body, bot: body.bot, quick: body.quick ?? null, targets: moveTargets((body as { targets?: unknown }).targets) };
     }
     return {
       value: body,
       quick: body.quick ?? null,
+      targets: moveTargets((body as { targets?: unknown }).targets),
       bot: {
         ready: null,
         reason: response.ok ? "状态响应缺少有效的机器人就绪结果。" : body.error?.message || `状态刷新失败（${response.status}）。`,
@@ -89,7 +99,8 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
     };
   } catch (requestError) {
     const reason = message(requestError);
-    return { value: { ok: false, error: reason }, quick: null, bot: { ready: null, reason: `状态刷新失败：${reason}` } };
+    return { value: { ok: false, error: reason }, quick: null, targets: null,
+      bot: { ready: null, reason: `状态刷新失败：${reason}` } };
   }
 }
 
@@ -559,8 +570,9 @@ export default function Dashboard() {
               {idleMessage && <p className="hint" role="status">{idleMessage}</p>}
               {quick && characterIdentity ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
-                  <MoveForm disabled={!availability.move} run={(kind, target) =>
-                    void submitAction({ action: "move", kind, target, ...characterIdentity })} />
+                  <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
+                    run={(kind, target) =>
+                      void submitAction({ action: "move", kind, target, ...characterIdentity })} />
                   <QuestPicker endpoint={endpoint} identity={characterIdentity} disabled={!availability.quest}
                     run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
                     runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />

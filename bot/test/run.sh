@@ -15,3 +15,4 @@ mkdir -p "$BUILD_DIR"
 
 cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/run.lua
+"$BUILD_DIR/lua" bot/test/agent_manager.lua

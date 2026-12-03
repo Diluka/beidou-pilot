@@ -59,6 +59,7 @@ end
 
 local function goal_event_value(goal, state, reason)
     local value = {goal_id = goal.id, kind = goal.spec.kind or "unknown", state = state}
+    if type(goal.spec.request_id) == "string" then value.request_id = goal.spec.request_id end
     if reason ~= nil then value.reason = tostring(reason) end
     local target = goal.spec.target
     if type(target) == "table" then
