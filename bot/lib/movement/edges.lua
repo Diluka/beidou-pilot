@@ -1,4 +1,4 @@
--- movement 的 M2/M3 边执行：跳/落/下跳，以及绳的抓取/攀爬/离开。
+-- movement 的 M2/M3/M4 边执行：跳/落/下跳、绳与传送门户。
 --
 -- 只负责把一条边执行完并报告 done/failed；目标规划、失败重试/临时不可达、
 -- 中断恢复由 lib.agent 层的 movement 执行体负责。输入只使用 move 槽。
@@ -113,7 +113,8 @@ function M.new(edge, graph, character, now, options)
             node = options.rope_node,
         },
     }
-    if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab" then
+    if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab"
+        or edge.kind == "portal" then
         state.phase = "align"
     elseif JUMP_KINDS[edge.kind] then
         setup_jump(state, character, now)
@@ -573,7 +574,72 @@ local function step_rope_leave(state, now, character, player, _velocity)
     return fail(state, player, "invalid_phase")
 end
 
-function M.step(state, now, character, player, velocity)
+
+local function step_portal(state, now, character, player, _velocity, await_vertical, world)
+    local edge = state.edge
+    if type(world) ~= "table" or world.ready ~= true or world.map_id ~= edge.map_id
+        or type(world.scene_generation) ~= "number" then
+        return fail(state, player, "scene_changed")
+    end
+    if state.portal_generation == nil then state.portal_generation = world.scene_generation end
+    if world.scene_generation ~= state.portal_generation then return fail(state, player, "scene_changed") end
+    local platform = character.on_ground == true
+        and terrain.platform_at(state.graph, character.x, character.y, 20) or nil
+    if state.phase == "align" then
+        if character.on_ground ~= true or platform ~= edge.from then
+            return fail(state, player, "landing_mismatch")
+        end
+        if math.abs(character.x - edge.x) <= 12 then
+            release(player)
+            state.phase, state.phase_at = "settle", now
+            return "running"
+        end
+        if now - state.started_at > 10 + 2 * math.abs(edge.x - character.x) / 100 then
+            return fail(state, player, "timeout")
+        end
+        if not player.move(character.x < edge.x and "right" or "left") then
+            return fail(state, player, "move_rejected")
+        end
+        return "running"
+    end
+    if state.phase == "settle" then
+        release(player)
+        if character.on_ground ~= true or platform ~= edge.from then
+            return fail(state, player, "landing_mismatch")
+        end
+        if math.abs(character.x - edge.x) > 16 then
+            state.phase, state.phase_at = "align", now
+            return "running"
+        end
+        if now - state.phase_at < 0.15 then return "running" end
+        if await_vertical and not await_vertical() then return "running" end
+        if not player.move("up", "protected") then return fail(state, player, "move_rejected") end
+        state.phase, state.phase_at = "press", now
+        return "running"
+    end
+    if state.phase == "press" then
+        release(player)
+        state.phase, state.phase_at = "wait", now
+        return "running"
+    end
+    if state.phase == "wait" then
+        release(player)
+        local dx, dy = character.x - edge.destination, character.y - edge.target_y
+        local radius = finite(edge.landing_radius) and edge.landing_radius or 40
+        if character.on_ground == true and platform == edge.to
+            and dx * dx + dy * dy <= radius * radius then
+            return done(state, player)
+        end
+        local timeout = finite(edge.timeout) and edge.timeout or 3
+        if now - state.phase_at >= timeout then
+            return fail(state, player, "portal_landing_mismatch")
+        end
+        return "running"
+    end
+    return fail(state, player, "invalid_phase")
+end
+
+function M.step(state, now, character, player, velocity, await_vertical, world)
     if type(state) ~= "table" or state.phase == "failed" then return "failed", state and state.reason end
     if state.phase == "done" then return "done" end
     if type(character) ~= "table" or not finite(character.x) or not finite(character.y) then
@@ -587,6 +653,7 @@ function M.step(state, now, character, player, velocity)
     if kind == "rope_grab" then return step_rope_grab(state, now, character, player, velocity) end
     if kind == "rope_climb" then return step_rope_climb(state, now, character, player, velocity) end
     if kind == "rope_leave" then return step_rope_leave(state, now, character, player, velocity) end
+    if kind == "portal" then return step_portal(state, now, character, player, velocity, await_vertical, world) end
     return fail(state, player, "unsupported_edge")
 end
 

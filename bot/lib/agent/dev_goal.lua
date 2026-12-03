@@ -28,6 +28,7 @@ function M.parse(text)
     end
     target.tolerance = tonumber(values.tolerance) or 12
     target.stay_after_arrival = values.stay_after_arrival == "1"
+    if values.block and values.block ~= "" then target.block = values.block end
     return {id = id, spec = {kind = "navigate", target = target}}
 end
 

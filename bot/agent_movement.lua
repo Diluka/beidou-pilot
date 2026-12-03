@@ -29,6 +29,9 @@ local function env_of(context)
             local physics = context.game.character and context.game.character.physics
             return physics and physics.velocity and physics.velocity.x
         end,
+        await_vertical = function()
+            return not context.tick or not context.tick.await_slot or context.tick.await_slot("move_y")
+        end,
         observe = function() return world_module.observe(context) end,
         scene = function() return context.scene end,
         read = function(topic) return context.shared.read(topic) end,

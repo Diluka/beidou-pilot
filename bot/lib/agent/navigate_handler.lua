@@ -23,6 +23,7 @@ function M.start(goal, _now)
         tolerance = tonumber(target.tolerance) or 12,
         stay_after_arrival = target.stay_after_arrival == true,
     }
+    if type(target.block) == "string" and target.block ~= "" then params.block = target.block end
     return {{
         executor = "movement",
         slots = {"move"},
