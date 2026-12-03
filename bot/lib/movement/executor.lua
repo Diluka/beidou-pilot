@@ -1,0 +1,384 @@
+-- movement 执行体（P2 M1/M2 第一版）：同图 A→B 的闭环导航。
+--
+-- 只持有 move 槽，只写移动输入；规划与重规划调用 lib.terrain 纯函数，
+-- 执行体负责目标解析、执行位置、观测、偏差/失败恢复和终态上报。
+-- 跨会话只通过 env.read/publish/event 读写扁平标量，不直接调用调度会话。
+local protocol = require("lib.agent.protocol")
+local terrain = require("lib.terrain")
+
+local M = {}
+
+local SUPPORTED_EDGES = {walk = true, step = true}
+local ARRIVAL_TOLERANCE = 12
+local EDGE_TOLERANCE = 12
+local NO_PROGRESS_TICKS = 20
+local MAX_ATTEMPTS = 3
+local MAX_REPLANS = 6
+local TASK_LOST_MS = 2000
+local STATE_INTERVAL = 0
+
+local function scalar(value)
+    local kind = type(value)
+    return kind == "boolean" or kind == "number" or kind == "string"
+end
+
+local function flat(value)
+    if type(value) ~= "table" then return false end
+    for key, item in pairs(value) do
+        if type(key) ~= "string" or not scalar(item) then return false end
+    end
+    return true
+end
+
+local function event(env, topic, value, options)
+    if type(env.event) ~= "function" or not flat(value) then return end
+    env.event(topic, value, options or {level = "normal", ttl_ms = protocol.RESULT_TTL_MS})
+end
+
+local function publish(env, topic, value, ttl_ms)
+    if type(env.publish) ~= "function" or not flat(value) then return end
+    env.publish(topic, value, ttl_ms or protocol.STATE_TTL_MS)
+end
+
+local function player(env)
+    return env.player
+end
+
+local function release_move(env)
+    local api = player(env)
+    if not api then return end
+    api.move(nil, "x")
+end
+
+local function release_owned(env)
+    local api = player(env)
+    if not api then return end
+    if type(api.stop) == "function" then
+        api.stop("owned")
+    else
+        api.move(nil, "x")
+    end
+end
+
+local function state_value(state, phase, reason)
+    local value = {
+        task_id = state.task_id,
+        executor = "movement",
+        phase = phase or state.phase or "idle",
+        x = state.x,
+        y = state.y,
+        platform = state.platform,
+        attempts = state.attempts or 0,
+        replans = state.replans or 0,
+    }
+    if reason ~= nil then value.reason = tostring(reason) end
+    return value
+end
+
+local function publish_state(state, env, phase, reason)
+    state.phase = phase or state.phase
+    if not state.task_id then return end
+    if STATE_INTERVAL > 0 and state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
+    state.last_state_at = env.now
+    publish(env, protocol.state_topic("movement"), state_value(state, phase, reason), protocol.STATE_TTL_MS)
+end
+
+local function finish(state, env, status, reason)
+    local task_id = state.task_id
+    release_owned(env)
+    if task_id then
+        local value = {
+            task_id = task_id,
+            executor = "movement",
+            status = status,
+            reason = reason or "",
+            x = state.x,
+            y = state.y,
+        }
+        event(env, protocol.result_topic("movement"), value)
+        event(env, "movement.result", value)
+    end
+    state.task_id, state.params, state.task_map_id = nil, nil, nil
+    state.phase, state.plan, state.edge_index, state.edge_state = "idle", nil, nil, nil
+    state.attempts, state.replans, state.graph, state.graph_generation = 0, 0, nil, nil
+    state.task_missing_since, state.last_x, state.no_progress = nil, nil, 0
+    state.result_sent = true
+end
+
+local function accept_task(state, fact, env)
+    if state.task_id and state.task_id ~= fact.task_id then
+        finish(state, env, "cancelled", "superseded")
+    end
+    state.task_id = fact.task_id
+    state.params = {
+        goal_kind = fact.goal_kind,
+        x = tonumber(fact.x),
+        y = tonumber(fact.y),
+        platform = tonumber(fact.platform),
+        tolerance = tonumber(fact.tolerance) or ARRIVAL_TOLERANCE,
+        stay_after_arrival = fact.stay_after_arrival == true,
+    }
+    state.task_map_id = nil
+    state.phase = "starting"
+    state.plan, state.edge_index, state.edge_state = nil, nil, nil
+    state.attempts, state.replans = 0, 0
+    state.graph, state.graph_generation = nil, nil
+    state.task_missing_since, state.last_x, state.no_progress = nil, nil, 0
+    state.last_state_at = nil
+    state.avoid = state.avoid or {}
+    publish(env, protocol.ack_topic("movement"), {
+        task_id = state.task_id,
+        executor = "movement",
+        session_id = tostring(env.script_id or ""),
+        state = "running",
+    }, protocol.ACK_TTL_MS)
+    event(env, "movement.accept", {task_id = state.task_id, goal_kind = state.params.goal_kind})
+    return true
+end
+
+local function read_task(env)
+    local fact = env.read(protocol.task_topic("movement"))
+    if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
+    local value = fact.value
+    if value.executor ~= "movement" or type(value.task_id) ~= "string" then return nil end
+    return {fact = fact, value = value}
+end
+
+local function read_control(env)
+    local fact = env.read(protocol.control_topic("movement"))
+    if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
+    return fact.value
+end
+
+local function ensure_graph(state, world, scene)
+    local navigation = scene and scene.terrain and scene.terrain.navigation
+    if not navigation then return nil, "terrain_unavailable" end
+    if state.graph and state.graph_generation == world.scene_generation then return state.graph end
+    local graph, reason = terrain.build(navigation)
+    if not graph then return nil, reason or "terrain_invalid" end
+    state.graph, state.graph_generation = graph, world.scene_generation
+    state.plan, state.edge_index, state.edge_state = nil, nil, nil
+    return graph
+end
+
+local function target_platform(graph, params)
+    if params.goal_kind == "platform" then
+        if type(params.platform) ~= "number" or not graph.platforms[params.platform] then
+            return nil, "target_platform_unknown"
+        end
+        return params.platform
+    end
+    if type(params.x) ~= "number" or type(params.y) ~= "number" then return nil, "invalid_target" end
+    local platform = terrain.platform_at(graph, params.x, params.y, graph.model.stand_height)
+    if not platform then return nil, "target_platform_unknown" end
+    return platform
+end
+
+local function params_goal_x(state)
+    if type(state.params.x) == "number" then return state.params.x end
+    return nil
+end
+
+local function arrived(state, character, platform, goal_platform)
+    if character.platform ~= goal_platform then return false end
+    local goal_x = params_goal_x(state)
+    if goal_x == nil then return false end
+    return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
+end
+
+local function plan_from(state, graph, character, goal_platform, env)
+    local goal_x = params_goal_x(state)
+    if goal_x == nil and character.platform == goal_platform then
+        return false, "target_x_missing"
+    end
+    if goal_x == nil then
+        -- 平台目标未给落点：以目标平台中心作为落点，并记录到本次任务。
+        local graph_platform = graph.platforms[goal_platform]
+        goal_x = graph_platform and (graph_platform.left + graph_platform.right) / 2 or nil
+        if goal_x == nil then return false, "target_x_missing" end
+        state.params.x = goal_x
+    end
+    if character.platform == goal_platform then
+        if math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false then
+            return true
+        end
+        state.plan = {{kind = "walk", from = character.platform, to = character.platform, x = character.x,
+            destination = goal_x}}
+        state.edge_index, state.edge_state = 1, {started_at = env.now, last_x = character.x, no_progress = 0}
+        return true, "planned"
+    end
+    local edges, reason = terrain.plan(graph, character.platform, goal_platform, {blocked = state.avoid})
+    if not edges then return false, reason or "no_path" end
+    if #edges == 0 then return false, "no_path" end
+    for _, edge in ipairs(edges) do
+        if not SUPPORTED_EDGES[edge.kind] then
+            return false, "unsupported_edge:" .. tostring(edge.kind)
+        end
+    end
+    state.plan, state.edge_index = edges, 1
+    state.edge_state = {started_at = env.now, last_x = character.x, no_progress = 0}
+    return true, "planned"
+end
+
+local function replan(state, env, reason)
+    release_move(env)
+    state.replans = state.replans + 1
+    if state.replans > MAX_REPLANS then
+        finish(state, env, "blocked", "replan_limit")
+        return false
+    end
+    state.plan, state.edge_index, state.edge_state = nil, nil, nil
+    publish_state(state, env, "replanning", reason)
+    return true
+end
+
+local function edge_step(state, env, world, character, graph)
+    local plan = state.plan
+    local edge = plan and plan[state.edge_index]
+    if not edge then return replan(state, env, "plan_exhausted") end
+    if character.platform ~= edge.from then
+        -- 实际平台与当前边起点不符：先按实际位置重规划，不把这条边判死。
+        return replan(state, env, "platform_changed")
+    end
+    local destination = edge.destination
+    if type(destination) ~= "number" then destination = params_goal_x(state) end
+    if type(destination) ~= "number" then return replan(state, env, "destination_missing") end
+    local delta = destination - character.x
+    local tolerance = state.edge_index == #plan and state.params.tolerance or EDGE_TOLERANCE
+    local edge_state = state.edge_state or {started_at = env.now, last_x = character.x, no_progress = 0}
+    state.edge_state = edge_state
+    if math.abs(delta) <= tolerance then
+        release_move(env)
+        if state.edge_index < #plan then
+            state.edge_index = state.edge_index + 1
+            state.edge_state = {started_at = env.now, last_x = character.x, no_progress = 0}
+            return true
+        end
+        if arrived(state, character, character.platform, state.goal_platform) then
+            finish(state, env, "arrived")
+            return false
+        end
+        return replan(state, env, "edge_done_not_arrived")
+    end
+    local api = player(env)
+    if not api then return false end
+    local direction = delta > 0 and "right" or "left"
+    local ok, reason = api.move(direction)
+    if not ok then return replan(state, env, reason or "move_rejected") end
+    if math.abs(character.x - edge_state.last_x) < 1 then
+        edge_state.no_progress = edge_state.no_progress + 1
+    else
+        edge_state.last_x, edge_state.no_progress = character.x, 0
+    end
+    if edge_state.no_progress >= NO_PROGRESS_TICKS then
+        state.attempts = state.attempts + 1
+        if state.attempts >= MAX_ATTEMPTS then
+            finish(state, env, "blocked", "no_progress")
+            return false
+        end
+        release_move(env)
+        return replan(state, env, "no_progress")
+    end
+    return true
+end
+
+local function tick(state, env)
+    local task = read_task(env)
+    local control = read_control(env)
+    if control and control.action == "cancel" and control.task_id == state.task_id then
+        finish(state, env, "cancelled", "goal_cancelled")
+        return true
+    end
+    if control and control.action == "pause" and control.task_id == state.task_id then
+        release_move(env)
+        publish_state(state, env, "paused", "control_pause")
+        return true
+    end
+    if task then
+        if task.value.task_id ~= state.task_id then accept_task(state, task.value, env) end
+        state.task_missing_since = nil
+    elseif state.task_id then
+        state.task_missing_since = state.task_missing_since or env.now
+        if env.now - state.task_missing_since > TASK_LOST_MS / 1000 then
+            finish(state, env, "cancelled", "task_lost")
+            return true
+        end
+        release_move(env)
+        publish_state(state, env, "waiting_task", "task_missing")
+        return true
+    else
+        return true
+    end
+    if not state.task_id then return true end
+    local world = env.observe()
+    if type(world) ~= "table" or not world.ready or not world.character or not world.map_id
+        or type(world.scene_generation) ~= "number" then
+        release_move(env)
+        publish_state(state, env, "waiting_observation", "world_unavailable")
+        return true
+    end
+    local scene = env.scene()
+    if type(scene) ~= "table" or not scene.terrain or scene.terrain.status ~= "available" then
+        release_move(env)
+        publish_state(state, env, "waiting_observation", "terrain_unavailable")
+        return true
+    end
+    if state.task_map_id == nil then
+        state.task_map_id = world.map_id
+    elseif world.map_id ~= state.task_map_id then
+        finish(state, env, "failed", "map_changed")
+        return true
+    end
+    local graph, graph_reason = ensure_graph(state, world, scene)
+    if not graph then
+        release_move(env)
+        publish_state(state, env, "waiting_observation", graph_reason)
+        return true
+    end
+    local character = world.character
+    if character.hp ~= nil and character.hp <= 0 then
+        finish(state, env, "blocked", "character_dead")
+        return true
+    end
+    character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    if not character.platform then
+        release_move(env)
+        publish_state(state, env, "waiting_observation", "character_platform_unknown")
+        return true
+    end
+    state.x, state.y, state.platform = character.x, character.y, character.platform
+    local goal_platform, target_reason = target_platform(graph, state.params)
+    if not goal_platform then
+        finish(state, env, "blocked", target_reason)
+        return true
+    end
+    state.goal_platform = goal_platform
+    if arrived(state, character, character.platform, goal_platform) then
+        finish(state, env, "arrived")
+        return true
+    end
+    if not state.plan then
+        local planned, reason = plan_from(state, graph, character, goal_platform, env)
+        if not planned then
+            finish(state, env, "blocked", reason)
+            return true
+        end
+        if reason == "planned" then publish_state(state, env, "executing", "plan") end
+    end
+    if not edge_step(state, env, world, character, graph) then return true end
+    publish_state(state, env, "executing")
+    return true
+end
+
+function M.step(state, env)
+    if type(state) ~= "table" or type(env) ~= "table" then return false, "invalid_context" end
+    env.now = tonumber(env.now) or 0
+    local ok, result = pcall(tick, state, env)
+    if not ok then
+        finish(state, env, "failed", "runtime_error")
+        return false, tostring(result)
+    end
+    return true
+end
+
+return M
