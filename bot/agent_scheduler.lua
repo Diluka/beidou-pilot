@@ -124,6 +124,7 @@ function main(context)
         return "done"
     end
     local agent, dev = ensure_state(context)
+    local state = context.state
     local now = tonumber(context.tick and context.tick.time) or 0
     -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
     local request = read_shared(context, REQUEST_TOPIC)
