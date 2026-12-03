@@ -25,6 +25,7 @@ local growth_admission = require("lib.growth_admission")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply_controller = require("lib.supply_controller")
+local supply_plan = require("lib.supply_plan")
 local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
@@ -949,17 +950,8 @@ local function main(context)
             io_module.event(context, "supply/command", {result = "retreat", reason = low.reason,
                 request_id = request_id, session_id = context.tick.script_id})
         elseif low.status == "full" or low.status == "not_configured" then
-            local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
-            local text = file and file:read("*a") or ""
-            if file then file:close() end
-            local safe_map, count = nil, 0
-            for line in text:gmatch("[^\r\n]+") do
-                local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
-                if key == "safe_map" then
-                    count = count + 1
-                    if value:match("^%d+$") then safe_map = tonumber(value) end
-                end
-            end
+            local plan = supply_plan.read(memory.bot_root or "/work/bot")
+            local safe_map, count = plan.safe_map, plan.safe_map_count
             if count == 1 and safe_map and retreat_observed and type(character.id) == "number"
                 and character.id > 0 and world.map_id == safe_map then
                 local retreat = begin_retreat("manual", request_id)
@@ -1367,15 +1359,8 @@ local function main(context)
     local supply_blocked
     if current_mode() == "idle" and not memory.supply_retreat and not memory.travel and not memory.binding_nav
         and not memory.travel_suspended and world.ready and world.map_id then
-        local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
-        local plan = file and file:read("*a") or ""
-        if file then file:close() end
-        local hunt_map, safe_map
-        for line in plan:gmatch("[^\r\n]+") do
-            local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
-            if key == "hunt_map" and value:match("^%d+$") then hunt_map = tonumber(value) end
-            if key == "safe_map" and value:match("^%d+$") then safe_map = tonumber(value) end
-        end
+        local plan = supply_plan.read(memory.bot_root or "/work/bot")
+        local hunt_map, safe_map = plan.hunt_map, plan.safe_map
         if hunt_map or safe_map then
             local supply_guard = check_supply()
             local guard = supply_controller.map_binding_guard(supply_guard, hunt_map, safe_map,
@@ -1514,15 +1499,9 @@ local function main(context)
             return "done", "supply_handoff"
         end
         if not retreat.failed and not retreat.route then
-            retreat.route = (memory.bot_root or "/work/bot") .. "/route.retreat.json"
-            local file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
-            local text = file and file:read("*a") or ""
-            if file then file:close() end
-            for line in text:gmatch("[^\r\n]+") do
-                local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
-                if key == "safe_map" and value:match("^%d+$") then retreat.goal = tonumber(value) end
-                if key == "retreat_route" and value ~= "" then retreat.route = value end
-            end
+            local plan = supply_plan.read(memory.bot_root or "/work/bot")
+            retreat.route = plan.retreat_route
+            if plan.safe_map then retreat.goal = plan.safe_map end
             if not retreat.goal then report_retreat_failure(retreat, "safe_map_unavailable") end
         end
         if not retreat.failed and retreat.reason == "manual" and (not retreat_observed
@@ -1670,16 +1649,8 @@ local function main(context)
 
     mark("travel")
     -- idle 和 hunt 均遵循地图绑定；显式 stop/stay 保持暂停。
-    local plan_file = io.open((memory.bot_root or "/work/bot") .. "/plan.conf", "r")
-    local plan_text = plan_file and plan_file:read("*a") or ""
-    if plan_file then plan_file:close() end
-    local hunt_map, route_path
-    for line in plan_text:gmatch("[^\r\n]+") do
-        local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
-        if key == "hunt_map" and value:match("^%d+$") then hunt_map = tonumber(value) end
-        if key == "route" and value ~= "" then route_path = value end
-    end
-    route_path = route_path or (memory.bot_root or "/work/bot") .. "/route.json"
+    local plan = supply_plan.read(memory.bot_root or "/work/bot")
+    local plan_text, hunt_map, route_path = plan.text, plan.hunt_map, plan.route
     if memory.travel_plan ~= plan_text then
         release_binding()
         if memory.travel then travel.stop(memory.travel, context) end
