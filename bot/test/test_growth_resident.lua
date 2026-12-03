@@ -35,6 +35,7 @@ local control = {value = {
 }}
 local grant = {session_id = "controller", value = {
     worker = "ap", window = "controller:30", session_id = "this-ap", scene_generation = 5,
+    controller_session_id = "controller",
 }}
 local owner = {status = "running", control_released = false}
 local facts = {["bot.controller_context"] = control}
@@ -123,6 +124,7 @@ local gate_facts = {
     }},
     ["bot.growth_admission"] = {session_id = "controller", value = {
         worker = "ap", window = "controller:40", session_id = "gate-ap", scene_generation = 5,
+        controller_session_id = "controller",
     }},
 }
 local gate_report

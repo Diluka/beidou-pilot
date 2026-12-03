@@ -141,6 +141,7 @@ local function new_worker(name, options)
     if options.admission ~= false then
         facts["bot.growth_admission"] = {session_id = "controller", value = {
             worker = name, window = window, session_id = "this-" .. name, scene_generation = 5,
+            controller_session_id = "controller",
         }}
     end
     local report

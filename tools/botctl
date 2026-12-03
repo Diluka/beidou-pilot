@@ -83,6 +83,11 @@ def bot_readiness(data, state_path, now_ms):
         and not has_bundled_module(candidate, "lib.survival")
         and not has_bundled_module(candidate, "lib.growth_resident")
         and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
+        # R2：主控插件主机启动的非 legacy 调度会话不算另一个 Bot。
+        and not (
+            has_bundled_module(candidate, "lib.growth_admission")
+            and not has_bundled_module(candidate, "lib.plugin_host")
+        )
     ]
     native_bot_running = len(running_bots) == 1
     try:
@@ -370,9 +375,20 @@ def main(argv=None):
     protection = [script for script in active if has_bundled_module(script, "lib.survival")]
     behavior = [script for script in active if any(has_bundled_module(script, name) for name in BEHAVIOR_MODULES)]
     growth = [script for script in active if has_bundled_module(script, "lib.growth_resident")]
+    plugins = [
+        script
+        for script in active
+        if has_bundled_module(script, "lib.growth_admission")
+        and not has_bundled_module(script, "lib.plugin_host")
+    ]
     if protection:
         other = [
-            script for script in active if script not in protection and script not in behavior and script not in growth
+            script
+            for script in active
+            if script not in protection
+            and script not in behavior
+            and script not in growth
+            and script not in plugins
         ]
         if (
             len(protection) != 1
@@ -389,7 +405,7 @@ def main(argv=None):
         ):
             print("活动会话不只包含默认机器人的动态/常驻会话；未执行取消", file=sys.stderr)
             return 1
-        sessions = [script.get("id") for script in (*other, *behavior, *growth, *protection)]
+        sessions = [script.get("id") for script in (*other, *behavior, *growth, *protection, *plugins)]
     else:
         sessions = [command_session or (active[0].get("id") if len(active) == 1 else None)]
     if not all(isinstance(session, str) and session for session in sessions):

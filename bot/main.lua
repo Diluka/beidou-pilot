@@ -304,9 +304,23 @@ local function main(context)
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
                 growth_supply_token = workflow_hold and workflow_hold.token or nil,
+                growth_blocked = memory.growth_blocked and 1 or 0,
                 status = memory.primary_idle_request and memory.primary_idle_request._transaction_unknown
                     and "transaction_unknown" or "ready",
             }
+            local growth_workflow = memory.growth_workflow
+            if type(growth_workflow) == "table" then
+                if growth_workflow.token then controller_context.growth_workflow_token = growth_workflow.token end
+                if growth_workflow.equipment_ref then
+                    controller_context.growth_workflow_equipment_ref = growth_workflow.equipment_ref
+                end
+                if growth_workflow.expires_at then
+                    controller_context.growth_workflow_expires_at = growth_workflow.expires_at
+                end
+                if growth_workflow.scene_generation then
+                    controller_context.growth_workflow_scene_generation = growth_workflow.scene_generation
+                end
+            end
             if current_world and current_world.ready then
                 local request = memory.primary_idle_request
                 local quick = memory.quick_move
@@ -332,6 +346,8 @@ local function main(context)
                 .. tostring(controller_context.status) .. "|" .. tostring(controller_context.growth_window)
                 .. "|" .. tostring(controller_context.growth_supply_token)
                 .. "|" .. tostring(controller_context.kind) .. "|" .. tostring(controller_context.request_id)
+                .. "|" .. tostring(controller_context.growth_blocked)
+                .. "|" .. tostring(controller_context.growth_workflow_token)
             if memory.controller_context_signature ~= controller_context_signature then
                 memory.controller_context_signature = controller_context_signature
                 io_module.event(context, "controller/context", controller_context)
@@ -862,7 +878,19 @@ local function main(context)
         and marker.equipment_ref and marker.scene_generation == world.scene_generation
         and marker.expires_at > os.time() and marker or nil
     if supply_equipment then workflow_hold = marker end
-    if growth_admission.step(context, world, #commands > 0 or marker ~= nil and not supply_equipment, supply_equipment) then
+    -- T4.3 R2：成长窗口选择已由插件会话调度；主控只把会阻断窗口的业务状态发布
+    -- 为 growth_blocked/workflow 事实，并观察 bot.growth_lane 决定是否让行。
+    memory.growth_blocked = #commands > 0 or (marker ~= nil and not supply_equipment)
+        or memory.quick_move ~= nil or memory.travel ~= nil or memory.binding_nav ~= nil
+        or memory.revive_pending ~= nil or memory.primary_idle_request ~= nil
+        or memory.primary_idle_release ~= nil or bot.supply_requested ~= nil
+        or bot.supply_inflight ~= nil or (memory.supply_retreat ~= nil and not supply_equipment)
+    memory.growth_workflow = supply_equipment
+    local lane_fact = context.shared and context.shared.read("bot.growth_lane")
+    local lane_value = lane_fact and lane_fact.value
+    local lane_claim = type(lane_value) == "table" and type(lane_value.window) == "string" and lane_value or nil
+    memory.growth_lane = {claim = lane_claim}
+    if lane_claim then
         context.game.player.stop("owned")
         return publish(world)
     end
@@ -1047,7 +1075,10 @@ local function main(context)
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
     -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
     mark("resident")
-    local resident_result = resident.step(context, world)
+    -- T4.3 R2：插件主机托管运行时由独立会话负责生存/成长；主控不再运行 legacy
+    -- resident 调度（首个 tick 的 bot.sessions 事实尚未发布时也不能抢跑养成事务）。
+    local resident_result = hosted_runtime and {module = "none", status = "idle"}
+        or resident.step(context, world)
     bot.resident = {
         module = resident_result.module or "none",
         status = resident_result.status or "idle",

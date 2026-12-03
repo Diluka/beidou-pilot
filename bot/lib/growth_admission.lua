@@ -27,7 +27,10 @@ function M.step(ctx, world, preempt, workflow)
     end
     local scope = workflow and goal and goal.kind == "supply" and goal.request_id == workflow.token
         and not goal.workflow_token and workflow.equipment_ref
-    local safe = not preempt and control and control.controller_session_id == tick.script_id
+    -- R2：主控把会阻断成长窗口的业务状态汇总成 growth_blocked 事实；本会话只做
+    -- 窗口选择。旧 state 字段检查保留给主控内联调用方/测试（驱动会话 state 为空）。
+    local safe = not preempt and not ctx.growth_blocked and control
+        and type(control.controller_session_id) == "string"
         and (scope or not workflow and not state.supply_retreat
             and (control.mode == "idle" or control.mode == "hunt" or control.mode == "follow"))
         and world.ready and world.character and world.character.id == control.character_id
@@ -84,7 +87,9 @@ function M.step(ctx, world, preempt, workflow)
             and worker and worker.status == "running" and report and report.demand == true
             and report.character_id == control.character_id and report.scene_generation == scene then
             lane.sequence = lane.sequence + 1
-            lane.claim = {worker = name, session_id = id, window = tick.script_id .. ":" .. lane.sequence,
+            lane.claim = {worker = name, session_id = id,
+                controller_session_id = control.controller_session_id,
+                window = control.controller_session_id .. ":" .. lane.sequence,
                 scene_generation = scene, equipment_ref = scope or nil,
                 workflow_token = scope and workflow.token or nil, workflow_deadline = scope and workflow.expires_at or nil}
             lane.deadline = now + 2.5
