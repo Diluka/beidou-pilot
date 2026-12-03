@@ -1130,6 +1130,68 @@ function M.plan(graph, from_index, to_index, options)
         end
     end
 
+    -- 走到平台边缘后走出去的通用下落边。原版候选只包含少量 drop 连接；
+    -- 当下层平台与当前平台没有竖直重叠时，没有这条边就只能绕绳。
+    if options.allow_walkoff_drop == true then
+        for from, source in ipairs(platforms) do
+            for to, target in ipairs(platforms) do
+                if from ~= to and not edge_blocked(from, to) then
+                    for _, side in ipairs({-1, 1}) do
+                        local open = side < 0 and source.open_left or source.open_right
+                        if open then
+                            local launch_x = side < 0 and source.left or source.right
+                            local source_y = height_range(source, launch_x, launch_x)
+                            if finite_number(source_y) then
+                                local landing = side < 0 and target.right or target.left
+                                local target_y, drop
+                                for _ = 1, 4 do
+                                    target_y = height_range(target, landing or launch_x, landing or launch_x)
+                                    if not finite_number(target_y) then break end
+                                    drop = target_y - source_y
+                                    if drop < model.drop_min or drop > model.drop_max then break end
+                                    local reach = speed * math.sqrt(2 * drop / NORMAL_GRAVITY)
+                                    landing = launch_x + side * reach
+                                    if landing < target.left or landing > target.right then break end
+                                end
+                                if finite_number(landing) and finite_number(target_y) and finite_number(drop)
+                                    and drop >= model.drop_min and drop <= model.drop_max
+                                    and landing >= target.left and landing <= target.right then
+                                    local blocked = false
+                                    local left, right = math.min(launch_x, landing), math.max(launch_x, landing)
+                                    for index, platform in ipairs(platforms) do
+                                        if index ~= from and index ~= to then
+                                            local top, bottom = height_range(platform, left - 4, right + 4)
+                                            if top and bottom and top > source_y and top < target_y then
+                                                blocked = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                    if not blocked then
+                                        for index = 1, #walls, 3 do
+                                            local wall_x, top, bottom = walls[index], walls[index + 1], walls[index + 2]
+                                            if wall_x > launch_x and wall_x < landing
+                                                and top <= target_y and bottom >= source_y then
+                                                blocked = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                    if not blocked then
+                                        add_edge({kind = "drop", from = from, to = to, x = launch_x,
+                                            destination = landing, rise = drop,
+                                            cost = 0.4 + math.abs(landing - launch_x) / effective_speed,
+                                            provenance = "derived_walkoff_drop"})
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     for _, outgoing in pairs(adjacency) do
         table.sort(outgoing, function(left, right)
             if left.to ~= right.to then return left.to < right.to end

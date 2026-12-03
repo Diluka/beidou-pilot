@@ -113,6 +113,7 @@ function M.new(edge, graph, character, now, options)
             index = options.rope_index,
             node = options.rope_node,
         },
+        motion = options.motion,
     }
     if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab"
         or edge.kind == "portal" then
@@ -209,10 +210,13 @@ local function step_jump(state, now, character, player, velocity)
             state.jump_held = nil
         end
         if state.airborne then
-            local dx = edge.destination - character.x
-            if math.abs(dx) <= 4 then
+            -- 空中只朝目标方向修正，已经越过落点就松手，不反向拉回；
+            -- 否则轻功的高横向速度会让输入每 tick 左右翻转，表现为角色摇摆。
+            local direction = state.sign or (edge.destination >= edge.x and 1 or -1)
+            local remaining = (edge.destination - character.x) * direction
+            if remaining <= 4 then
                 release(player)
-            elseif not player.move(dx > 0 and "right" or "left") then
+            elseif not player.move(direction > 0 and "right" or "left") then
                 return fail(state, player, "move_rejected")
             end
         end
@@ -422,6 +426,15 @@ local function choose_rope_approach(state, character)
     local room_left = rope.x - platform.left - 8
     local room_right = platform.right - rope.x - 8
     local offset = ROPE_APPROACH_OFFSET
+    local motion = state.motion
+    if type(motion) == "table" then
+        local jump = finite(motion.max_jump_height) and motion.max_jump_height > 0 and motion.max_jump_height or 77
+        local speed = finite(motion.max_speed) and motion.max_speed > 0 and motion.max_speed or 125
+        -- 跳跃滞空越久/速度越快，斜跳的水平位移越大；起跳点要相应调整，
+        -- 否则轻功下会从绳上方掠过。默认模型下这个式子约等于 28px。
+        local airtime = 2 * math.sqrt(2 * jump / 2000)
+        offset = math.max(16, math.min(56, speed * airtime * 0.4))
+    end
     if room_left < offset and room_right < offset then return nil end
     if character.x <= rope.x and room_left >= offset then return rope.x - offset end
     if character.x > rope.x and room_right >= offset then return rope.x + offset end
@@ -499,17 +512,20 @@ local function step_rope_grab(state, now, character, player, velocity)
         elseif state.mode == "up" then
             state.phase, state.phase_at = "attach_up", now
         else
+            -- 起跳前必须先按住上：原版抓绳判定要求跳跃时上键处于按下状态；
+            -- 侧向起跳在按住上的同时保留向绳方向的水平输入。
             local jump_direction
             if state.rope_approach_x ~= nil then
                 jump_direction = target_x >= character.x and "right" or "left"
             else
                 jump_direction = "up"
             end
-            if not (player.move(jump_direction) and player.jump()) then
+            if not (player.move(jump_direction) and player.move("up") and player.jump()) then
                 return fail(state, player, "jump_rejected")
             end
             state.phase, state.phase_at = "grab_flight", now
             state.jump_held, state.airborne = true, false
+            state.rope_jump_sign = target_x >= character.x and 1 or -1
         end
         return "running"
     end
@@ -563,16 +579,26 @@ local function step_rope_grab(state, now, character, player, velocity)
             return done(state, player)
         end
         if state.airborne and character.on_ground == true then return fail(state, player, "rope_grab_failed") end
-        local dx = target_x - character.x
-        if math.abs(dx) > 8 then
-            if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
-            if not player.move("up") then return fail(state, player, "move_rejected") end
+        local direction = state.rope_jump_sign or (target_x >= character.x and 1 or -1)
+        local remaining = (target_x - character.x) * direction
+        if remaining > 4 then
+            if not player.move(direction > 0 and "right" or "left") then
+                return fail(state, player, "move_rejected")
+            end
         else
-            if not player.move("up") then return fail(state, player, "move_rejected") end
+            -- 已经越过绳轴后只松横向输入、保持上键，不再反向拉回。
+            player.move(nil, "x")
         end
-        if state.jump_held and now - state.phase_at >= 0.3 then
-            player.jump(false)
-            state.jump_held = nil
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        if state.jump_held then
+            local hold = 0.3
+            if type(state.motion) == "table" and finite(state.motion.max_jump_height) then
+                hold = 0.3 * math.max(1, state.motion.max_jump_height / 77)
+            end
+            if now - state.phase_at >= hold then
+                player.jump(false)
+                state.jump_held = nil
+            end
         end
         if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
         return "running"
