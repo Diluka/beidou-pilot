@@ -1,0 +1,72 @@
+-- 新执行模型的跨会话协议（T4.3 之后的 P1 内核最小版本）。
+--
+-- 调度会话和执行体会话只通过 context.shared / context.events 交换扁平标量，
+-- 不传 Lua 表对象、不直接调用。本模块只负责主题名、版本和字段编码，不持有状态。
+local M = {}
+
+M.VERSION = 1
+M.TASK_TTL_MS = 1000
+M.STATE_TTL_MS = 500
+M.ACK_TTL_MS = 1000
+M.CONTROL_TTL_MS = 1000
+M.RESULT_TTL_MS = 5000
+
+local EXECUTOR_PATTERN = "^[a-z][a-z0-9_]*$"
+
+function M.executor_name(executor)
+    return type(executor) == "string" and executor:match(EXECUTOR_PATTERN) ~= nil
+end
+
+local function topic(role, executor)
+    return "agent." .. role .. "." .. executor
+end
+
+function M.task_topic(executor)
+    return topic("task", executor)
+end
+
+function M.control_topic(executor)
+    return topic("control", executor)
+end
+
+function M.ack_topic(executor)
+    return topic("ack", executor)
+end
+
+function M.state_topic(executor)
+    return topic("state", executor)
+end
+
+function M.result_topic(executor)
+    return topic("result", executor)
+end
+
+M.GOAL_STATE_TOPIC = "agent.goal.state"
+M.GOAL_RESULT_TOPIC = "agent.goal.result"
+
+function M.encode_slots(slots)
+    if type(slots) ~= "table" then return "" end
+    return table.concat(slots, ",")
+end
+
+function M.decode_slots(text)
+    local slots = {}
+    if type(text) ~= "string" or text == "" then return slots end
+    for slot in text:gmatch("[^,]+") do
+        if slot ~= "" then slots[#slots + 1] = slot end
+    end
+    return slots
+end
+
+-- 共享事实和事件值只支持浅层标量；本函数用于在发布前发现嵌套表。
+function M.flat(value)
+    if type(value) ~= "table" then return false end
+    for key, field in pairs(value) do
+        if type(key) ~= "string" then return false end
+        local kind = type(field)
+        if kind ~= "boolean" and kind ~= "number" and kind ~= "string" then return false end
+    end
+    return true
+end
+
+return M
