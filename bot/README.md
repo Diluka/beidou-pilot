@@ -23,6 +23,7 @@
 | `lib.action_executor` | `consumer(context, event)`、`flush(context)`；主控侧校验租约并在 tick 收尾执行 `action.request` |
 | `lib.growth_action` | `submit(context, worker, slot, op, fields, native)`；养成事务的代理门禁与本地回退 |
 | `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与目标事实（mode 仅内部判优先级，不进入事实；R1a/R1e/R2） |
+| `lib.supply_controller` | `check_supply(context, world)`、`retreat_observed(world)`、`retreat_record(facts)`、`command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)`、`supply_busy(quick_move, retreat)`、`map_binding_guard(supply_guard, hunt_map, safe_map, map_id, scoped_supply)`、`retreat_failure_record(retreat, reason, map_id, session_id)`；主控补给状态机的判定与状态构造，动作/事件/交接仍由主控派发（R4 前置） |
 | `lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
 | `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
@@ -144,6 +145,8 @@ heal_item=2000000
 撤退路线默认 `/work/bot/route.retreat.json`，可用 `retreat_route` 覆盖，必须预先以 `tools/bot_route.py` 从狩猎图规划到安全图，与去猎图的路线分开；每段核对唯一同名、坐标和目标地图相符的普通门户。白名单回城卷仅在停手、接地、动作空闲、库存可信且相对普通门户节省至少一次跨图时提交一次；换图或交易未知不重试。补货时顺路将通用回城卷轴 `2030000` 尽量补到 10 个，无货或不足不阻止恢复。
 
 执行时 `mode=retreat`；失败、停止或结果待核对时进入 `supply_hold`。`state.json.supply_retreat` 记录实际状态、目标地图、失败原因和交接 ID。`sheltered` 是同图保护，不是抵达；只在现场完整时选择同图避险。`stop`/`stay` 可结束正在执行的撤退并保持停手，不会启动新一轮购物。
+
+R4 前置切片起，主控补给状态机中可独立测试的判定与状态构造收口到 `lib.supply_controller.lua`：低水位事实读取（`check_supply`）、撤退现场可确认判定（`retreat_observed`）、`memory.supply_retreat` 记录与撤退失败状态/事件载荷、命令循环的 `supply_protected`/`supply_busy` 门禁、地图绑定 `supply_guard` 判定。撤退的停手清理与输入释放、撤退行走/路由/回城卷、交接（handoff/resume）、`workflow_window` 与全部事件发送仍逐字保留在主控 `main.lua`；本切片不改字段、事件名、事件时机或回执结果，后续 #746/R4 切片再迁移这些动作。
 
 ## 地形平台定位
 
