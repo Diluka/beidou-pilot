@@ -99,11 +99,13 @@ end
 
 -- Preserve the old supply supervisor's exact all-release admission until the
 -- later local handoff migration; only the bound workers receive this request.
-function M.retire_for_supply(ctx)
-    if not ctx.growth_sessions then return true end
+-- R5：主控从 bot.sessions 事实解析会话集合后显式传入；插件会话仍可用自身上下文。
+function M.retire_for_supply(ctx, growth_sessions)
+    growth_sessions = growth_sessions or ctx.growth_sessions
+    if not growth_sessions then return true end
     local bindings = {}
     local drained = true
-    for worker, id in pairs(ctx.growth_sessions) do
+    for worker, id in pairs(growth_sessions) do
         local status = ctx.tick.session_status(id)
         if not status or status.status == "running" or not status.control_released then
             bindings[worker] = id

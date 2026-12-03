@@ -1,8 +1,8 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local io_module, supply = require("lib.io"), require("lib.supply")
-local sustain, travel = require("lib.sustain"), require("lib.travel")
+local travel = require("lib.travel")
 local old_open, old_poll, old_publish, old_event = io.open, io_module.poll, io_module.publish, io_module.event
-local old_check, old_sustain, old_load = supply.current, sustain.step, travel.load_route
+local old_check, old_load = supply.current, travel.load_route
 local events, requests, route_loads, stops = {}, 0, 0, 0
 local plan = "safe_map=100000000\n"
 io.open = function(path, mode)
@@ -15,7 +15,6 @@ io_module.poll = function() return {} end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events + 1] = {kind=kind, data=data}; return true end
 supply.current = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
-sustain.step = function() return false end
 travel.load_route = function() route_loads = route_loads + 1 end
 
 local player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
@@ -106,5 +105,5 @@ ctx4.game.world.map_id, ctx4.game.world.scene_generation = 100000000, nil
 assert(tick(ctx4) == nil and route_loads == 0, "unknown scene generation must not confirm scroll arrival")
 
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
-supply.current, sustain.step, travel.load_route = old_check, old_sustain, old_load
+supply.current, travel.load_route = old_check, old_load
 print("supply scroll tests passed")

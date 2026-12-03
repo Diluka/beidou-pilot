@@ -132,9 +132,6 @@ local expected = {
         new = 0,
         run = 6,
     },
-    resident = {
-        step = 2,
-    },
     ap_guard = {
         step = 3,
         wants = 2,
@@ -221,7 +218,7 @@ end
 
 local main_chunk, main_error = loadfile("bot/main.lua")
 assert(main_chunk, main_error)
-for _, path in ipairs({"bot/survival.lua", "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_survival.lua", "bot/test/test_scheduler.lua", "bot/test/test_resident.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/test/test_phase_profile.lua", "bot/safe_spot.lua"}) do
+for _, path in ipairs({"bot/survival.lua", "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_survival.lua", "bot/test/test_scheduler.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_hosted_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/test/test_phase_profile.lua", "bot/safe_spot.lua"}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -492,12 +489,10 @@ dofile("bot/test/test_receipts.lua")
 dofile("bot/test/test_command_events.lua")
 dofile("bot/test/test_domain_channel.lua")
 dofile("bot/test/test_scheduler.lua")
-dofile("bot/test/test_resident.lua")
 dofile("bot/test/test_growth_resident.lua")
 dofile("bot/test/test_growth_admission.lua")
 dofile("bot/test/test_growth_driver.lua")
 dofile("bot/test/test_growth_arbiter.lua")
-dofile("bot/test/test_potion_concurrency.lua")
 dofile("bot/test/test_ap_guard.lua")
 dofile("bot/test/test_skill_templates.lua")
 dofile("bot/test/test_skill_allocator.lua")
@@ -528,6 +523,7 @@ dofile("bot/test/test_follow_phase.lua")
 dofile("bot/test/test_hunt_phase.lua")
 dofile("bot/test/test_idle.lua")
 dofile("bot/test/test_idle_main.lua")
+dofile("bot/test/test_hosted_main.lua")
 dofile("bot/test/test_hunt.lua")
 dofile("bot/test/test_quest_hunt.lua")
 dofile("bot/test/test_quest_consumable.lua")

@@ -65,7 +65,7 @@ do
         handoff_id = nil, previous = "hunt", target = nil, travel_suspended = true})
     assert(record.resume_kind == nil and record.resume_target == nil and record.handoff_id == nil)
 
-    -- 单会话自部署没有 scoped handoff 时不产生自动恢复语义。
+    -- 无 survival 会话的 scoped handoff 不产生自动恢复语义。
     record = controller.retreat_record({reason = "low", request_id = nil, source = "resident_supply",
         handoff_id = nil, previous = "idle", target = nil, travel_suspended = false})
     assert(record.resume_kind == nil and record.resume_suspended == false)

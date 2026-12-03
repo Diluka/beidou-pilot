@@ -2,12 +2,12 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local follow_crossmap_module = require("lib.follow_crossmap")
 local io_module = require("lib.io")
-local resident_module = require("lib.resident")
 local supply_module = require("lib.supply")
 local world_module = require("lib.world")
+local hosted = dofile("bot/test/fixtures/hosted.lua")
 local old_event, old_publish, old_observe = io_module.event, io_module.publish, world_module.observe
 local old_follow_crossmap = follow_crossmap_module.step
-local old_resident, old_supply = resident_module.step, supply_module.current
+local old_supply = supply_module.current
 
 io_module.event = function() return true end
 io_module.publish = function() return true end
@@ -28,6 +28,7 @@ local context = {
     },
     game = {player = {stop = function() stops = stops + 1; return true end}},
 }
+hosted.install(context)
 
 local file = assert(io.open("bot/main.lua", "r"))
 local tick = assert(load(file:read("*a") .. "\nreturn main", "@bot/main.lua"))()
@@ -39,7 +40,6 @@ assert(table.concat(phases, ",") == "metrics,entry,world,publish",
 
 phases = {}
 follow_crossmap_module.step = function() return false end
-resident_module.step = function() return {module = "none", status = "idle", block_dynamic = false} end
 supply_module.current = function() return {status = "not_configured", reason = "not_configured"} end
 world_module.observe = function()
     return {
@@ -75,12 +75,13 @@ context = {
         },
     },
 }
+hosted.install(context)
 assert(tick(context) == nil)
 assert(table.concat(phases, ",")
-        == "metrics,entry,world,poll,resident,supply,terrain,supply,terrain,travel,publish",
+        == "metrics,entry,world,poll,supply,terrain,supply,terrain,travel,publish",
     "normal idle mainline must attribute supply guards and plan reads before terrain and travel completion")
 
 io_module.event, io_module.publish, world_module.observe = old_event, old_publish, old_observe
 follow_crossmap_module.step = old_follow_crossmap
-resident_module.step, supply_module.current = old_resident, old_supply
+supply_module.current = old_supply
 print("bot phase profile tests passed")

@@ -181,8 +181,12 @@ ctx.game.player = {status = function() return {slots = {item = {}}, held = {}} e
     skill = function(id) assert(id == nil); return true end}
 game = ctx.game
 local main_file = assert(io.open("bot/main.lua"))
-local tick = assert(load(main_file:read("*a") .. "\nreturn main", "bot/main.lua"))()
+local main_tick = assert(load(main_file:read("*a") .. "\nreturn main", "bot/main.lua"))()
 main_file:close()
+-- R5：follow 相位由插件主机会话执行；主控只保留 travel/selector 等过渡动作。
+-- 行为相位契约在本文件里通过共享夹具直接驱动，主控 travel 切换单独用 main_tick。
+local phase_frame = dofile("bot/test/fixtures/phase_frame.lua")
+local function follow_tick(context) phase_frame.follow(context) end
 -- Summon travel failure survives the transition to idle and reaches the mode event.
 local travel_module = require("lib.travel")
 local old_travel_step, old_travel_stop = travel_module.step, travel_module.stop
@@ -191,7 +195,7 @@ travel_module.stop = function() end
 ctx.state = {bot={ phase = "travel",target="12",config={metrics_enabled=0}},travel={}}
 ctx.game.player.stop=function() end
 events = {}
-tick(ctx)
+main_tick(ctx)
 assert(mode_of(ctx.state.bot)=="idle" and ctx.state.bot.last_error=="summon_downjump_unavailable",
     "summon failure survives idle transition")
 local found_failure=false
@@ -205,7 +209,7 @@ events = {}
 for now = 0, 31 do
     ctx.tick.time = now
     owner.x = now % 2 == 0 and 275 or 290
-    tick(ctx)
+    follow_tick(ctx)
     assert(mode_of(ctx.state.bot) == "follow" and ctx.state.bot.last_error == "no_path",
         "no path must retain follow mode and report the reason")
     assert(#inputs == 0 and plans == 1, "do not move or replan for the same unreachable platform")
@@ -216,16 +220,16 @@ for now = 0, 31 do
 end
 assert(#events == 3 and events[3].data.reason == "owner_platform_unreachable", "throttle the wait event")
 ctx.game.world.scene_generation = 2
-tick(ctx)
+follow_tick(ctx)
 assert(plans == 2 and #inputs == 0, "a new scene generation must recheck the same platform pair")
 owner.x, owner.y = 98, 100
-tick(ctx)
+follow_tick(ctx)
 assert(plans == 3 and inputs[1] == "right", "follow must resume walking when the owner returns to platform 1")
 assert(mode_of(ctx.state.bot) == "follow")
 -- An empty cross-platform result must also stop the old walk, not signal arrival.
 terrain.plan = function() plans = plans + 1; return {} end
 owner.x, owner.y, ctx.tick.time = 275, 160, 62
-tick(ctx)
+follow_tick(ctx)
 assert(plans == 4 and #inputs == 1 and ctx.state.mover.status == "done" and ctx.state.path_target == nil)
 assert(events[#events].data.reason == "owner_platform_unreachable" and ctx.state.bot.last_error == "no_path")
 -- A failed edge is excluded from the next plan, and no-path waits without retrying.
@@ -246,22 +250,22 @@ ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_
 ctx.tick.time = 100
 owner.x, owner.y = 275, 160
 events = {}
-tick(ctx)
+follow_tick(ctx)
 assert(ctx.state.follow_blocked["1:4:drop"] and ctx.state.path_target == nil,
     "a failed edge must be blocked and its active target cleared")
 assert(ctx.state.bot.last_error == "timeout" and events[#events].data.reason == "timeout")
 ctx.tick.time = 101
-tick(ctx)
+follow_tick(ctx)
 assert(#planned_blocked == 2 and planned_blocked[2]["1:4:drop"], "retry must exclude the failed edge")
 assert(ctx.state.follow_unreachable and ctx.state.bot.last_error == "no_path")
 assert(events[#events - 1].data.reason == "no_path"
     and events[#events - 1].data.attempted_edges["1:4:drop"])
 ctx.tick.time = 102
-tick(ctx)
+follow_tick(ctx)
 assert(#planned_blocked == 2 and mode_of(ctx.state.bot) == "follow", "unreachable pair must wait without replanning")
 ctx.game.world.scene_generation = 3
 ctx.tick.time = 103
-tick(ctx)
+follow_tick(ctx)
 assert(#planned_blocked == 3 and not planned_blocked[3]["1:4:drop"],
     "a new scene must discard failed edges and retry the pair")
 move.step = raw_step
@@ -272,19 +276,19 @@ ctx.game.character.on_ground = false
 ctx.tick.time = 200
 local before_plans, before_inputs = #planned_blocked, #inputs
 events = {}
-tick(ctx)
+follow_tick(ctx)
 assert(#planned_blocked == before_plans and #inputs == before_inputs)
 assert(ctx.state.bot.last_error == "character_not_grounded" and events[#events].data.reason == "character_not_grounded")
 ctx.tick.time = 201
-tick(ctx)
+follow_tick(ctx)
 assert(#events == 1 and #planned_blocked == before_plans, "airborne wait should not spam or plan")
 ctx.tick.time = 202
-tick(ctx)
+follow_tick(ctx)
 assert(ctx.state.bot.last_error == "follow_ground_timeout" and events[#events].data.reason == "follow_ground_timeout")
 ctx.game.character.on_ground = true
 ctx.tick.time = 203
 move.step = function() return "running" end
-tick(ctx)
+follow_tick(ctx)
 assert(#planned_blocked == before_plans + 1 and ctx.state.follow_air_since == nil,
     "landing must resume planning and clear the airborne timer")
 move.step = raw_step
@@ -317,7 +321,7 @@ local function rope_case(x, y, physics, walls, platform)
 end
 local function at(now)
     ctx.tick.time = now
-    tick(ctx)
+    follow_tick(ctx)
 end
 local function count_command(command)
     local count = 0
@@ -442,7 +446,7 @@ ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 10
 ctx.game.character.physics = {velocity = {x = 4, y = -8}}
 ctx.tick.time = 100
 local mark = #events
-tick(ctx)
+follow_tick(ctx)
 assert(events[#events].kind == "follow/move_failure" and #events == mark + 2)
 local detail = events[#events].data
 assert(detail.reason == "rope_grab_failed" and detail.phase == "grab" and detail.edge_index == 1
@@ -452,11 +456,11 @@ assert(detail.reason == "rope_grab_failed" and detail.phase == "grab" and detail
     and detail.velocity_x == 4 and detail.velocity_y == -8 and detail.scene_generation == 2)
 ctx.tick.time = 101
 mark = #events
-tick(ctx)
+follow_tick(ctx)
 assert(#events == mark + 1 and events[#events].kind == "error", "diagnostic must be throttled")
 ctx.tick.time = 110
 mark = #events
-tick(ctx)
+follow_tick(ctx)
 assert(#events == mark + 2 and events[#events].kind == "follow/move_failure")
 move_module.step, follow.update = real_step, real_update
 
@@ -484,7 +488,7 @@ for _, case in ipairs({
         ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 100, true
         next_action = {kind = "wait", reason = "deadband"}
         step_calls, stop_calls, set_calls, plan_calls = 0, 0, 0, 0
-        tick(ctx) -- Build the graph before installing an already-running mover.
+        follow_tick(ctx) -- Build the graph before installing an already-running mover.
         local edge = {kind = case.kind, from = 1, to = 4, x = 1, destination = 275}
         local mover = {status = "running", edges = {edge}, index = 1}
         local target = {platform = 4, scene_generation = ctx.game.world.scene_generation, x = 100, y = 160}
@@ -493,7 +497,7 @@ for _, case in ipairs({
         next_action = decision == "move" and {kind = "move", x = 275, y = 160, stop_distance = 40}
             or {kind = "wait", reason = "deadband"}
         step_calls, stop_calls, set_calls, plan_calls = 0, 0, 0, 0
-        tick(ctx)
+        follow_tick(ctx)
         local label = case.kind .. "/" .. decision .. (case.airborne and "/air" or "/ground")
         if case.protect then
             assert(step_calls == 1 and stop_calls == 0 and set_calls == 0 and plan_calls == 0, label)
