@@ -21,7 +21,6 @@ local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
 local growth_admission = require("lib.growth_admission")
-local receipts_out = require("lib.receipts")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply = require("lib.supply")
@@ -578,7 +577,7 @@ local function main(context)
     local function finish_idle_receipt(request, ok, reason)
         if request._receipt_reported then return end
         request._receipt_reported = true
-        receipts_out.offer(context, {
+        intake.ack(context, {
             id = request.id, _path = request._path, _ok = ok, _reason = reason,
         })
     end
@@ -853,15 +852,20 @@ local function main(context)
             if not command._skip_receipt then
                 if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
                     memory.primary_idle_request = command
-                else
-                    receipts_out.offer(context, command)
+                    command._defer_receipt = true
+                elseif not command._intake_request_id then
+                    intake.ack(context, command)
                 end
             end
         end
         if not deferred and command._ok then publish_command_event(command) end
         -- T7：外部意图命令的应用/拒绝结果已确定，立即释放外部窗口；complete 之前
         -- intake.step 会持续返回该命令，早退路径下一 tick 重新插入，不会重复应用。
-        if not deferred and command._intake_request_id then intake.complete(context, command) end
+        if not deferred and command._intake_request_id then
+            if not intake.complete(context, command) and not command._defer_receipt then
+                intake.ack(context, command)
+            end
+        end
     end
     if #commands > 0 then memory.force_publish = true end
     local parked = memory.supply_retreat and memory.supply_retreat.handoff_id

@@ -73,6 +73,7 @@ local expected = {
         consumer = 2,
         step = 1,
         complete = 2,
+        ack = 4,
     },
     arbiter = {
         holder = 1,

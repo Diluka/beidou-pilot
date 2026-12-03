@@ -249,9 +249,11 @@ do
     step(context)
     step(context)
     assert(intake.step(context) == first)
-    context.state.receipt_outbox = {first}
+    first._ok = true
     assert(intake.complete(context, first) == true)
-    assert(first._ok == true and context.state.receipt_outbox[1] == first, "old command receipt is done")
+    local receipts = context.state.receipt_outbox
+    assert(#receipts == 1 and receipts[1] == first and first._ok == true,
+        "complete must write the done receipt through the Intake boundary")
 
     local second = command("c2", "stay")
     assert(intake.submit(context, second) == true)
@@ -261,8 +263,11 @@ do
     assert(grant.request_id == "external:2")
     step(context)
     assert(intake.step(context) == second)
+    second._ok = true
     assert(intake.complete(context, second) == true)
-    assert(context.state.receipt_outbox[1]._ok == true, "old done receipt is not overwritten")
+    receipts = context.state.receipt_outbox
+    assert(#receipts == 2 and receipts[1] == first and receipts[2] == second,
+        "old done receipt is not overwritten and the new receipt is appended")
 end
 
 -- 5) 未 complete 的已授予旧命令被新意图覆盖：容量 1 写 superseded 回执，外部通道
@@ -395,6 +400,15 @@ do
     assert(source:find("if intake.enabled(context) then", 1, true) ~= nil, "main must gate on intake.enabled fallback")
     assert(source:find("not command._intake_request_id", 1, true) ~= nil,
         "early-return receipt path must skip granted intake commands")
+    assert(source:find('require("lib.receipts")', 1, true) == nil,
+        "main must not write receipts directly anymore")
+    assert(source:find("intake.ack(context, command)", 1, true) ~= nil,
+        "main must route immediate/delayed receipts through Intake")
+    local intake_file = assert(io.open("bot/lib/intake.lua", "r"))
+    local intake_source = intake_file:read("*a")
+    intake_file:close()
+    assert(intake_source:find("M.ack(context, command)", 1, true) ~= nil,
+        "Intake complete must write the receipt boundary")
 end
 
 package.loaded["lib.io"] = saved_io

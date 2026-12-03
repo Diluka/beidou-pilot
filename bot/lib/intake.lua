@@ -268,6 +268,16 @@ end
 
 -- 命令应用/拒绝结果已定：发布 intent.release 释放外部窗口并审计。当前窗口已被
 -- 抢占时只清理残留标记（例如早退路径跨越窗口 TTL），不重复发布。
+-- 回执边界：主控对非外部意图命令、以及延迟到放键确认后的 idle 回执，都通过
+-- Intake 写 receipts outbox；Intake 自己的 superseded/expired 拒绝也走这里。
+function M.ack(context, command, ok, reason)
+    if type(command) ~= "table" then return false end
+    if ok ~= nil then command._ok = ok == true end
+    if reason ~= nil then command._reason = reason end
+    if command._skip_receipt then return true end
+    return receipts_out.offer(context, command)
+end
+
 function M.complete(context, command)
     if type(command) ~= "table" then return false end
     local state = ensure_state(context)
@@ -289,6 +299,9 @@ function M.complete(context, command)
         ok = command._ok == true,
         reason = type(command._reason) == "string" and command._reason or (command._ok and "applied" or "rejected"),
     })
+    if not command._defer_receipt then
+        M.ack(context, command)
+    end
     return true
 end
 
