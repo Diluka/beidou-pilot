@@ -30,7 +30,7 @@ local observe = world_module.observe
 world.character.id = 7
 world_module.observe = function() return world end
 local control = {value = {
-    mode = "idle", status = "ready", character_id = 7, controller_session_id = "controller",
+    kind = "idle", phase = nil, status = "ready", character_id = 7, controller_session_id = "controller",
     growth_window = "controller:30", scene_generation = 5,
 }}
 local grant = {session_id = "controller", value = {
@@ -69,9 +69,9 @@ grant.value.session_id, grant.value.scene_generation = "this-ap", 6
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
 grant.value.scene_generation, control.value.scene_generation = 5, 6
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-control.value.scene_generation, control.value.mode = 5, "supply_hold"
+control.value.scene_generation, control.value.phase, control.value.kind = 5, "supply_hold", "supply"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
-control.value.mode, control.value.growth_window = "idle", "different-window"
+control.value.phase, control.value.kind, control.value.growth_window = nil, "idle", "different-window"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
 control.value.growth_window, control.value.controller_session_id = "controller:30", "old-idle"
 assert(runner.main(resident, "ap").reason == "admission_denied" and calls == 2)
@@ -119,7 +119,7 @@ end
 
 local gate_facts = {
     ["bot.controller_context"] = {value = {
-        mode = "idle", status = "ready", character_id = 7, controller_session_id = "controller",
+        kind = "idle", phase = nil, status = "ready", character_id = 7, controller_session_id = "controller",
         growth_window = "controller:40", scene_generation = 5,
     }},
     ["bot.growth_admission"] = {session_id = "controller", value = {

@@ -1,5 +1,5 @@
 local admission = require("lib.growth_admission")
-local control = {mode = "hunt", status = "ready", controller_session_id = "main",
+local control = {kind = "hunt", phase = nil, status = "ready", controller_session_id = "main",
     character_id = 7, scene_generation = 5}
 local facts = {["bot.controller_context"] = {value = control}}
 local engine = {held = {}, slots = {transaction = {}}}
@@ -96,7 +96,7 @@ local scope = {token = "lease", equipment_ref = "eq1|purchased", expires_at = os
 local supply_goal = {kind = "supply", status = "ready", controller_session_id = "main",
     character_id = 7, scene_generation = 5, request_id = scope.token, workflow_token = scope.token}
 facts["bot.primary_goal"] = {session_id = "resident-primary-goal", value = supply_goal}
-control.mode, control.growth_window = "supply_hold", nil
+control.phase, control.kind, control.growth_window = "supply_hold", "supply", nil
 assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
 assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
 supply_goal.workflow_token = nil
