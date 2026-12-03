@@ -5,7 +5,6 @@ import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import MoveForm from "./move-form";
-import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
 
 type Environment = WorkbenchEnvironment;
@@ -157,13 +156,11 @@ export default function Dashboard() {
   const [checkVersion, setCheckVersion] = useState(true);
   const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
-  const [followTarget, setFollowTarget] = useState("");
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
-  const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
@@ -180,7 +177,6 @@ export default function Dashboard() {
     .sort()
     .join(",");
   const pendingAction = pendingActions[selectedId];
-  const idleMessage = idleFeedback[selectedId];
   const moveActive = job?.moveAccepted === true && job.status === "running";
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
@@ -363,7 +359,6 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
-    setIdleFeedback({});
     setCheckVersion(true);
     setSkipCi(false);
     environmentRef.current = "live";
@@ -378,19 +373,13 @@ export default function Dashboard() {
     submittingRoles.current.add(roleId);
     setPendingActions((current) => ({ ...current, [roleId]: interrupt ? "interrupting" : "submitting" }));
     setError("");
-    setIdleFeedback((current) => ({ ...current, [roleId]: "" }));
     try {
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (response.interrupt) {
-        if (response.job.status !== "succeeded") throw new Error(response.job.resultMessage || "未确认机器人待命，请检查角色状态。");
-        setIdleFeedback((current) => ({ ...current, [roleId]: response.job.resultMessage ?? "机器人已接受待命指令。" }));
-      } else {
-        setJobs((current) => ({ ...current, [response.job.role]: response.job }));
-      }
+      setJobs((current) => ({ ...current, [response.job.role]: response.job }));
     } catch (requestError) {
       setError(message(requestError));
     } finally {
@@ -545,39 +534,15 @@ export default function Dashboard() {
               <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                 {botAvailability.message}
               </p>
-              {quick && !botAvailability.enabled && <p className="hint">任务可独立执行，无需启动机器人。补给可直接申请，能否补货以作业结果为准。</p>}
-              <div className="shortcut-actions">
-                {(["status", "hunt"] as const).map((kind) => (
-                  <button key={kind} disabled={!availability.botCommands} onClick={() => void submitAction({ action: "bot", kind, ttl: 10 })}>
-                    {kind === "status" ? "状态" : "打猎"}
-                  </button>
-                ))}
-                <button disabled={!availability.idle} onClick={() => {
-                  if (characterIdentity) void submitAction({ action: "idle", ...characterIdentity });
-                }}>待命</button>
-                <button disabled={!availability.supply} onClick={() => {
-                  if (characterIdentity) void submitAction({ action: "supply", ...characterIdentity });
-                }}>补给</button>
-                <button disabled={!availability.revive} onClick={() => {
-                  if (characterIdentity) void submitAction({ action: "revive", ...characterIdentity });
-                }}>复活</button>
-              </div>
-              <div className="ref-row">
-                <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)} placeholder="输入跟随角色名" />
-                <button disabled={!followTarget.trim() || !availability.botCommands} onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
-              </div>
-              {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "等待机器人确认待命…" : "正在提交 Web 作业…"}</p>}
-              {idleMessage && <p className="hint" role="status">{idleMessage}</p>}
               {quick && characterIdentity ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
+                  <label className="field-label" htmlFor="move-target">移动到</label>
                   <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
                     run={(kind, target) =>
                       void submitAction({ action: "move", kind, target, ...characterIdentity })} />
-                  <QuestPicker endpoint={endpoint} identity={characterIdentity} disabled={!availability.quest}
-                    run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
-                    runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />
+                  {pendingAction && <p className="hint" role="status">正在提交移动…</p>}
                 </div>
-              ) : <p className="hint">入图并确认当前角色后，可移动到指定目的地或执行任务。</p>}
+              ) : <p className="hint">入图并确认当前角色后，可选择当前地图的 NPC、玩家或平台移动。</p>}
             </section>
 
             <section className="panel terminal-panel">

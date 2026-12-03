@@ -64,13 +64,14 @@ test("切换工作台时显示各自的作业与构建日志", () => {
   assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
 });
 
-test("机器人快捷指令只在当前角色确认就绪时开放", () => {
+test("快捷指令只保留当前地图参照物移动，并在角色确认就绪时开放", () => {
   assert.match(dashboard, /botCommandAvailability\(selectedStatus\?\.bot \?\? null\)/);
   assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 7_000\)/);
   assert.match(dashboard, /botReady: botAvailability\.enabled/);
-  assert.match(dashboard, /disabled=\{!availability\.botCommands\}.*action: "bot"/);
   assert.match(dashboard, /<MoveForm disabled=\{!availability\.move\}/);
   assert.match(dashboard, /\{botAvailability\.message\}/);
+  assert.doesNotMatch(dashboard, /action: "bot"/);
+  assert.doesNotMatch(dashboard, /QuestPicker|following|跟随/);
 });
 
 test("工作台作业最终结果使用明显的成功或失败提示", () => {
