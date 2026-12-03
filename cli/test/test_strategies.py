@@ -22,7 +22,7 @@ from beidou_pilot.strategies import (
     override_tick_budget,
 )
 from beidou_pilot.strategy_scene import scene_context
-from .test_bridge import BridgeFiles
+from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts
 
 
 POLICY = """--- 示例策略入口。
@@ -131,56 +131,51 @@ class LuaStrategyContract(unittest.TestCase):
                 f'-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "{label}"\nend\n',
                 encoding="utf-8",
             )
-        for filename in (
-            "survival.lua",
-            "idle_resident.lua",
-            "navigate_resident.lua",
-            "follow_resident.lua",
-            "hunt_resident.lua",
-            "equipment_resident.lua",
-            "ap_resident.lua",
-            "sp_resident.lua",
-        ):
-            (image_bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
         for arguments, duration, bot, label in (
             ([], None, image_bot, "image bot"),
             (["--seconds", "30"], 30, image_bot, "image bot"),
             (["bot"], 30, local_bot, "local bot"),
         ):
+            module_root = "Z:" + str(bot).replace("/", "\\")
+            hosted, hosted_list = bot_session_scripts(module_root) if bot == image_bot else ({}, [])
+            controller_id = "c" * 32
+
+            def launch(*args: object, **kwargs: object) -> dict:
+                self.files.state["scripts"] = [bot_controller_script(controller_id, module_root), *hosted_list]
+                return {"status": "running", "script_id": "dynamic"}
+
+            self.files.state["scripts"] = []
             with (
                 self.subTest(arguments=arguments),
                 patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
                 patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
-                patch(
-                    "beidou_pilot.cli._await_hosted_sessions",
-                    return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}},
-                ),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
-                patch.object(
-                    BridgeClient,
-                    "run_script",
-                    return_value={"status": "running", "script_id": "dynamic"},
-                ) as launch,
+                patch.object(BridgeClient, "run_script", side_effect=launch) as bridge_launch,
             ):
                 code, output = self.cli("script", "start", *arguments)
                 self.assertEqual(0, code, output)
                 report = json.loads(output)["data"]
                 self.assertEqual(str(bot / "main.lua"), report["script_file"])
                 if bot == image_bot:
-                    self.assertIsNone(report["survival_session_id"])
-                    launch.assert_called_once()
-                    self.assertEqual({}, report["behavior_sessions"])
-                    self.assertEqual({}, report["growth_sessions"])
-                    self.assertIn('"plugin_root"', launch.call_args.kwargs["code"])
-                    self.assertNotIn("survival_session_id", launch.call_args.kwargs["code"])
+                    self.assertEqual(hosted["survival"], report["survival_session_id"])
+                    self.assertEqual(
+                        {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+                        report["behavior_sessions"],
+                    )
+                    self.assertEqual(
+                        {kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, report["growth_sessions"]
+                    )
+                    bridge_launch.assert_called_once()
+                    self.assertIn('"plugin_root"', bridge_launch.call_args.kwargs["code"])
+                    self.assertNotIn("survival_session_id", bridge_launch.call_args.kwargs["code"])
                 else:
                     self.assertNotIn("survival_session_id", report)
-                    launch.assert_called_once()
-                self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
-                self.assertIn(f'return "{label}"', launch.call_args.kwargs["code"])
-                self.assertEqual(bot == image_bot, 'package.cpath = ""' in launch.call_args.kwargs["code"])
-                self.assertEqual(duration, launch.call_args.kwargs["seconds"])
-                self.assertTrue(launch.call_args.kwargs["wait_for_start"])
+                    bridge_launch.assert_called_once()
+                self.assertEqual(str(bot), bridge_launch.call_args.kwargs["package_root"])
+                self.assertIn(f'return "{label}"', bridge_launch.call_args.kwargs["code"])
+                self.assertEqual(bot == image_bot, 'package.cpath = ""' in bridge_launch.call_args.kwargs["code"])
+                self.assertEqual(duration, bridge_launch.call_args.kwargs["seconds"])
+                self.assertTrue(bridge_launch.call_args.kwargs["wait_for_start"])
 
     def test_explicit_old_workbench_bot_still_requires_current_action_slots(self) -> None:
         scripts = self.files.root / "scripts"

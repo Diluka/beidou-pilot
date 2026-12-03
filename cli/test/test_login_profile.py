@@ -25,7 +25,7 @@ from beidou_pilot.profile import (
     validate_login_request,
 )
 from beidou_pilot.session import open_game
-from .test_bridge import BridgeFiles
+from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts
 
 
 class LoginProfileContract(unittest.TestCase):
@@ -148,8 +148,6 @@ class LoginProfileContract(unittest.TestCase):
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
-            patch("beidou_pilot.cli._await_hosted_sessions",
-                return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}}),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
             patch.object(BridgeClient, "run_script") as launch,
@@ -172,32 +170,35 @@ class LoginProfileContract(unittest.TestCase):
             launch.assert_not_called()
 
             bot.mkdir(parents=True)
-            entry = bot / "main.lua"
-            entry.write_text('local function main(context)\n    return "image bot"\nend\n', encoding="utf-8")
-            for filename in (
-                "survival.lua",
-                "idle_resident.lua",
-                "navigate_resident.lua",
-                "follow_resident.lua",
-                "hunt_resident.lua",
-                "equipment_resident.lua",
-                "ap_resident.lua",
-                "sp_resident.lua",
-            ):
-                (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
-            launch.side_effect = [
-                {"status": "running", "script_id": "bot-session",
-                 **{key: state[key] for key in ("instance_id", "run_id")}}
-            ]
+            (bot / "main.lua").write_text(
+                'local function main(context)\n    return "image bot"\nend\n', encoding="utf-8"
+            )
+            module_root = "Z:" + str(bot).replace("/", "\\")
+            controller_id = "bot-session"
+            hosted, hosted_list = bot_session_scripts(module_root)
+
+            def launch_image_bot(*args: object, **kwargs: object) -> dict:
+                state["scripts"] = [bot_controller_script(controller_id, module_root), *hosted_list]
+                self.files.publish()
+                return {
+                    "status": "running",
+                    "script_id": controller_id,
+                    **{key: state[key] for key in ("instance_id", "run_id")},
+                }
+
+            launch.side_effect = launch_image_bot
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
             open_game_mock.assert_called()
             reported = json.loads(output.getvalue())["data"]["bot"]
-            self.assertEqual("bot-session", reported["script_id"])
-            self.assertIsNone(reported["survival_session_id"])
-            self.assertEqual({}, reported["behavior_sessions"])
-            self.assertEqual({}, reported["growth_sessions"])
+            self.assertEqual(controller_id, reported["script_id"])
+            self.assertEqual(hosted["survival"], reported["survival_session_id"])
+            self.assertEqual(
+                {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+                reported["behavior_sessions"],
+            )
+            self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, reported["growth_sessions"])
             self.assertEqual(1, launch.call_count)
             self.assertIn('"plugin_root"', launch.call_args.kwargs["code"])
             self.assertNotIn("survival_session_id", launch.call_args.kwargs["code"])
@@ -208,43 +209,23 @@ class LoginProfileContract(unittest.TestCase):
             self.assertNotIn('return "old bot"', launch.call_args.kwargs["code"])
             self.assertEqual('local function main(context)\n    return "old bot"\nend\n', old_entry.read_text())
 
-            state["scripts"] = [
-                {
-                    "id": "survival-session",
-                    "status": "running",
-                    "error": None,
-                    "module_root": "Z:" + str(bot).replace("/", "\\"),
-                    "modules": [{"name": "lib.survival"}],
-                },
-                {
-                    "id": "bot-session",
-                    "status": "running",
-                    "error": None,
-                    "module_root": "Z:" + str(bot).replace("/", "\\"),
-                    "modules": [{"name": "lib.idle"}],
-                },
-            ]
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(0, main(command), output.getvalue())
-            self.assertTrue(json.loads(output.getvalue())["data"]["bot"]["reused"])
+            reused = json.loads(output.getvalue())["data"]["bot"]
+            self.assertTrue(reused["reused"])
+            self.assertEqual(controller_id, reused["script_id"])
+            self.assertEqual(hosted["survival"], reused["survival_session_id"])
+            self.assertEqual(
+                {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
+                reused["behavior_sessions"],
+            )
             self.assertEqual(1, launch.call_count)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
-        for filename in (
-            "main.lua",
-            "survival.lua",
-            "idle_resident.lua",
-            "navigate_resident.lua",
-            "follow_resident.lua",
-            "hunt_resident.lua",
-            "equipment_resident.lua",
-            "ap_resident.lua",
-            "sp_resident.lua",
-        ):
-            (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)
         (bot_state / "queue/rejected").mkdir()
@@ -400,18 +381,7 @@ class LoginProfileContract(unittest.TestCase):
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)
-        for filename in (
-            "main.lua",
-            "survival.lua",
-            "idle_resident.lua",
-            "navigate_resident.lua",
-            "follow_resident.lua",
-            "hunt_resident.lua",
-            "equipment_resident.lua",
-            "ap_resident.lua",
-            "sp_resident.lua",
-        ):
-            (bot / filename).write_text("local function main(context)\nend\n", encoding="utf-8")
+        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)
         (bot_state / "queue/rejected").mkdir()
