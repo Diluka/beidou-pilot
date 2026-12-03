@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "AgentBridge.h"
 #include "Contract.h"
 #include "TickRuntime.h"
@@ -1862,11 +1862,10 @@ bool TickScriptCenter() {
                     || state.character.id != claimed.character || claimed.scene != sceneGeneration
                     || !NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene))
                     return Result{Status::Rejected, "script_center_state_changed"};
-                if (claimed.action == Action::TalkMore) {
-                    std::uint32_t talking = 0;
-                    if (native.user == 0 || !ReadAt(native.user + 0x3134, talking) || talking == 0)
-                        return Result{Status::Rejected, "script_center_dialog_not_open"};
-                }
+                // The caller binds talk_more to the dialog page it just observed; the V17 user
+                // object does not expose a stable "dialog open" word for this bridge to re-check.
+                if (claimed.action == Action::TalkMore && native.user == 0)
+                    return Result{Status::Rejected, "script_center_user_unavailable"};
                 invocationStarted = true;
                 if (claimed.action == Action::Open) {
                     if (!SendScriptCenterPacket(0x009C, {}))
