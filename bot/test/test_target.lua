@@ -93,10 +93,10 @@ end
 local function assert_terminal(ctx, kind, reason)
     assert(event_count(kind, reason) == 1, "expected one " .. kind .. "/" .. reason)
     assert(event_count("target/arrived") + event_count("target/wait") == 1, "contradictory terminal events")
-    assert(ctx.state.bot.mode == "idle" and input.direction == nil, "terminal state must be idle with input released")
+    assert(mode_of(ctx.state.bot) == "idle" and input.direction == nil, "terminal state must be idle with input released")
     local moves, plans = input.moves, event_count("target/plan")
     for _ = 1, 3 do tick(ctx, 1) end
-    assert(ctx.state.bot.mode == "idle" and input.moves == moves and event_count("target/plan") == plans
+    assert(mode_of(ctx.state.bot) == "idle" and input.moves == moves and event_count("target/plan") == plans
         and event_count("target/arrived") + event_count("target/wait") == 1, "idle replayed a finished command")
 end
 
@@ -113,7 +113,7 @@ for _, target in ipairs({"npc:导游", "npc:12101"}) do
     assert(event_count("target/plan") == 1, "stationary NPC must not cause a plan every tick")
     ctx.game.character.x, ctx.game.character.on_ground = 94, false
     tick(ctx)
-    assert(event_count("target/arrived") == 0 and ctx.state.bot.mode == "follow", "airborne is not arrived")
+    assert(event_count("target/arrived") == 0 and mode_of(ctx.state.bot) == "follow", "airborne is not arrived")
     ctx.game.character.on_ground = true
     tick(ctx)
     assert_terminal(ctx, "target/arrived", "arrived")
@@ -126,7 +126,7 @@ assert(input.direction == "left")
 interrupted.game.character.hp = 5
 tick(interrupted)
 assert(event_count("target/wait", "no_potion") == 0, "no_potion must not own the tick")
-assert(interrupted.state.bot.mode == "follow", "navigation must continue without potion")
+assert(mode_of(interrupted.state.bot) == "follow", "navigation must continue without potion")
 
 -- The selected NPC vanished; another NPC with the same name/template is not the selected object.
 local ctx = scenario("follow", "npc:商人", 5, 100)
@@ -144,11 +144,11 @@ assert(event_count("target/plan") == 1 and input.direction == "right", "portal m
 ctx.game.character.x, ctx.game.character.y = 120, 80
 tick(ctx)
 tick(ctx)
-assert(ctx.state.bot.mode == "follow" and input.direction == "right" and event_count("target/arrived") == 0,
+assert(mode_of(ctx.state.bot) == "follow" and input.direction == "right" and event_count("target/arrived") == 0,
     "landing on the destination platform must still drive the last segment")
 ctx.game.character.x = 145 -- 30px is within normal stop_distance but outside this portal's interaction box.
 tick(ctx)
-assert(ctx.state.bot.mode == "follow" and input.direction == "right", "portal must use its interaction bounds")
+assert(mode_of(ctx.state.bot) == "follow" and input.direction == "right", "portal must use its interaction bounds")
 ctx.game.character.x = 174
 tick(ctx)
 assert_terminal(ctx, "target/arrived", "arrived")
@@ -163,7 +163,7 @@ assert_terminal(ctx, "target/arrived", "arrived")
 -- Both positions are within stop_distance, but lie on opposite sides of a platform boundary.
 ctx = scenario("follow", "point:边缘", 98, 100)
 tick(ctx)
-assert(ctx.state.bot.mode == "follow" and event_count("target/arrived") == 0, "nearby on the wrong platform is not arrived")
+assert(mode_of(ctx.state.bot) == "follow" and event_count("target/arrived") == 0, "nearby on the wrong platform is not arrived")
 ctx.game.character.x, ctx.game.character.y = 103, 80
 tick(ctx)
 assert_terminal(ctx, "target/arrived", "arrived")
@@ -193,7 +193,7 @@ assert(input.direction == "right")
 ctx.game.world.scene_generation, ctx.scene.scene_generation, ctx.tick.scene_generation = 2, 2, 2
 ctx.game.character.x, ctx.game.character.y = 175, 80
 tick(ctx)
-assert(event_count("target/arrived") == 0 and input.direction == nil and ctx.state.bot.mode == "idle",
+assert(event_count("target/arrived") == 0 and input.direction == nil and mode_of(ctx.state.bot) == "idle",
     "old portal coordinates and held input must not survive a scene generation change")
 
 -- A quick action reports exactly once to the same request and stops movement.
@@ -216,7 +216,7 @@ for _, outcome in ipairs({"arrived", "cancelled", "scene_changed", "no_target"})
         end
         tick(ctx, 1)
     end
-    assert(results["synthetic-command"] == outcome and ctx.state.bot.mode == "idle" and input.direction == nil)
+    assert(results["synthetic-command"] == outcome and mode_of(ctx.state.bot) == "idle" and input.direction == nil)
     tick(ctx, 1)
     assert(ctx.state.quick_move == nil)
 end
@@ -251,7 +251,7 @@ for _, goal in ipairs({fixture.map_id, 999}) do
     ctx.tick.script_id, ctx.game.character.id = "script", 7
     tick(ctx)
     assert(results["synthetic-command"] == (goal == fixture.map_id and "arrived" or "route_unavailable"))
-    assert(ctx.state.bot.mode == "idle" and input.moves == 0)
+    assert(mode_of(ctx.state.bot) == "idle" and input.moves == 0)
 end
 
 -- No selectable mob or loot starts patrol; a newly landed drop preempts it.
@@ -259,11 +259,11 @@ ctx = scenario("hunt", nil, 10, 100)
 ctx.game.scene.monsters = {{object_id = 9, template_id = 100, active = false, x = 10, y = 100}}
 ctx.game.scene.drops = {{object_id = 11, item_id = 4000000, landed = false, x = 15, y = 100}}
 tick(ctx)
-assert(ctx.state.bot.mode == "hunt" and event_count("hunt/patrol") == 1)
+assert(mode_of(ctx.state.bot) == "hunt" and event_count("hunt/patrol") == 1)
 ctx.game.scene.drops[1].landed = true
 tick(ctx, 0.001)
 tick(ctx, 0.002)
-assert(ctx.state.bot.mode == "hunt" and input.pickups > 0, "loot must preempt patrol after releasing its action")
+assert(mode_of(ctx.state.bot) == "hunt" and input.pickups > 0, "loot must preempt patrol after releasing its action")
 
 -- NPC drop policy is an explicit safe-context caller decision, never inferred from a name.
 local target_module, terrain_module = require("lib.target"), require("lib.terrain")

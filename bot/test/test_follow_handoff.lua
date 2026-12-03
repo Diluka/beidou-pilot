@@ -3,7 +3,7 @@ local crossmap = require("lib.follow_crossmap")
 local route = {legs = {{map = 1, portal = "from"}, {map = 2, portal = "next"}}, goal = 3, index = 1,
     portal_wait = 5, generation = 7, graph = {}, mover = {}, path = {"already sent"}}
 local function prepare()
-    local bot = {mode = "follow", target = "Owner", config = {}}
+    local bot = { behavior_kind = "follow", target = "Owner", config = {}}
     local state = {bot = bot, controller = "ctrl", follow_owner_binding = {id = 9},
         follow_crossmap = {requested = true, target = "Owner", name = "Owner", requested_at = 4, travel = route}}
     return crossmap.pause(state)

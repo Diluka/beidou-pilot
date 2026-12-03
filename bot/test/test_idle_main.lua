@@ -69,8 +69,7 @@ local ctx = {
         last_poll = nil,
         graph = graph,
         graph_generation = 1,
-        bot = {
-            mode = "idle",
+        bot = { behavior_kind = "idle",
             player = player,
             config = {
                 metrics_enabled = 0,
@@ -136,7 +135,7 @@ ctx.state.last_poll = nil
 commands = { { id = "follow", kind = "follow", target = "Owner", source = "test", _ok = true } }
 tick(ctx)
 assert(
-    ctx.state.bot.mode == "follow"
+    mode_of(ctx.state.bot) == "follow"
         and ctx.state.idle_rope_exit
         and ctx.state.idle_rope_exit.exit_platform == 3
         and ctx.state.idle_guard == nil
@@ -172,7 +171,7 @@ assert(
     "a knock-off landing must be reported as a fallback platform instead of the verified rope top"
 )
 
-ctx.state.bot.mode, ctx.state.bot.target = "follow", "Owner"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind, ctx.state.bot.target = nil, "follow", "Owner"
 ctx.state.idle_guard = {
     scope = tostring(fixture.map_id) .. ":1",
     refuge = {
@@ -202,16 +201,16 @@ ctx.state.last_poll = nil
 commands = { { id = "stop", kind = "stop", source = "test", _ok = true } }
 tick(ctx)
 assert(
-    ctx.state.bot.mode == "idle" and ctx.state.idle_rope_exit == nil and moves[#moves] ~= "up",
+    mode_of(ctx.state.bot) == "idle" and ctx.state.idle_rope_exit == nil and moves[#moves] ~= "up",
     "stop must cancel a pending rope exit instead of resubmitting upward movement: mode="
-        .. tostring(ctx.state.bot.mode)
+        .. tostring(mode_of(ctx.state.bot))
         .. " pending="
         .. tostring(ctx.state.idle_rope_exit ~= nil)
         .. " move="
         .. tostring(moves[#moves])
 )
 
-ctx.state.bot.mode, ctx.state.bot.target = "follow", "Owner"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind, ctx.state.bot.target = nil, "follow", "Owner"
 ctx.state.idle_rope_exit =
     { started = 4, map_id = fixture.map_id, scene_generation = 1, rope = 1, exit_platform = 3, exit_y = 120 }
 ctx.game.character.on_ground = false
@@ -219,7 +218,7 @@ ctx.tick.time, ctx.tick.index = 13, 6
 ctx.state.last_poll = nil
 tick(ctx)
 assert(
-    ctx.state.bot.mode == "idle"
+    mode_of(ctx.state.bot) == "idle"
         and ctx.state.bot.target == nil
         and ctx.state.idle_rope_exit == nil
         and ctx.state.bot.last_error == "idle_rope_exit_timeout"
@@ -228,7 +227,7 @@ assert(
     "rope exit timeout must fall back to protected idle instead of starting the requested mode in the air"
 )
 
-ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.bot.phase, ctx.state.bot.behavior_kind, ctx.state.bot.target = nil, "idle", nil
 ctx.state.mover = { status = "done" }
 ctx.game.world.facing = "Right"
 ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 20, 100, true
@@ -388,7 +387,7 @@ assert(ctx.state.equipment_takeover_active == nil,
     "equipment takeover ownership must clear after every resident module releases")
 
 resident_module.step = saved_resident
-ctx.state.bot.mode, ctx.state.bot.target = "idle", nil
+ctx.state.bot.phase, ctx.state.bot.behavior_kind, ctx.state.bot.target = nil, "idle", nil
 ctx.state.graph, ctx.state.graph_generation = graph, 1
 ctx.state.last_poll = nil
 ctx.game.world.scene_generation = 2
@@ -415,7 +414,7 @@ end
 player.status = function() return {slots = {transaction = revive_status}} end
 -- The native bridge can project character IDs as integral Lua floats (7.0).
 ctx.game.character.id, ctx.game.character.hp = 7.0, 0
-ctx.state.bot.mode = "hunt"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "hunt"
 local function death_tick(at, ...)
     commands = {...}
     ctx.state.last_poll = nil
@@ -432,7 +431,7 @@ local function receipt(id)
     end
 end
 death_tick(22, request("status-on-death", "status"))
-assert(ctx.state.bot.mode == "dead" and revive_calls == 0 and receipt("status-on-death")._ok)
+assert(mode_of(ctx.state.bot) == "dead" and revive_calls == 0 and receipt("status-on-death")._ok)
 assert(moves[#moves] == "player_stop", "death must release old inputs")
 death_tick(23, request("hunt-no-dialog", "hunt"))
 assert(revive_calls == 0 and receipt("hunt-no-dialog") == nil)
@@ -443,7 +442,7 @@ revive_status = {reason = "revive_dialog_unavailable", dispatched = true, effect
     feedback_session_id = ctx.tick.script_id}
 death_tick(26.1)
 assert(receipt("hunt-no-dialog")._reason == "revive_dialog_unavailable")
-assert(ctx.state.bot.mode == "dead")
+assert(mode_of(ctx.state.bot) == "dead")
 death_tick(27, request("supply-after-death", "supply"))
 death_tick(27.1)
 revive_status = {reason = "revive_layout_changed", effect = "rejected", feedback_session_id = "another-script"}
@@ -455,12 +454,12 @@ death_tick(27.2)
 assert(revive_calls == 2 and receipt("supply-after-death") == nil)
 ctx.game.character.hp = 100
 death_tick(28)
-assert(ctx.state.bot.mode ~= "dead" and receipt("supply-after-death")._ok)
+assert(mode_of(ctx.state.bot) ~= "dead" and receipt("supply-after-death")._ok)
 assert(receipt("hunt-no-dialog")._ok == false, "old failed commands do not resume after revival")
 ctx.game.character.hp = 0
 death_tick(29, request("hunt-cancelled", "hunt"), request("stop-while-dead", "stop"))
 death_tick(29.1)
-assert(revive_calls == 2 and ctx.state.bot.mode == "dead")
+assert(revive_calls == 2 and mode_of(ctx.state.bot) == "dead")
 assert(receipt("hunt-cancelled")._reason == "revive_cancelled" and receipt("stop-while-dead")._ok)
 death_tick(30, request("hunt-second-death", "hunt"))
 death_tick(30.1)
@@ -472,7 +471,7 @@ assert(revive_calls == 3 and receipt("hunt-second-death")._reason == "revive_not
     "an observed dispatch must finish with an explicit timeout, not a replay")
 ctx.game.character.hp = 100
 death_tick(41)
-assert(receipt("hunt-second-death")._ok == false and ctx.state.bot.mode ~= "hunt")
+assert(receipt("hunt-second-death")._ok == false and mode_of(ctx.state.bot) ~= "hunt")
 ctx.game.character.hp = 0
 player.revive = function() return true, "already_requested" end
 death_tick(42, request("existing-revive", "hunt"))
@@ -506,7 +505,7 @@ death_tick(46, explicitly_bound_revive, request("revive-duplicate", "revive"))
 assert(receipt("revive-duplicate")._reason == "revive_busy")
 ctx.game.character.hp = 100
 death_tick(47)
-assert(receipt("revive-explicit")._ok and ctx.state.bot.mode ~= "revive")
+assert(receipt("revive-explicit")._ok and mode_of(ctx.state.bot) ~= "revive")
 
 -- A survival sidecar can clear its item intent after the dynamic session has
 -- already observed the previous frame's occupied slot. Native revive rejects
@@ -537,7 +536,7 @@ death_tick(48.7)
 assert(busy_attempts == 2, "a dispatched revive must never be replayed")
 ctx.game.character.hp = 100
 death_tick(49)
-assert(receipt("revive-after-potion")._ok and ctx.state.bot.mode ~= "dead")
+assert(receipt("revive-after-potion")._ok and mode_of(ctx.state.bot) ~= "dead")
 
 -- R1f：quick idle 回执改由仲裁释放 + 会话放键确认；native 释放未决期间不得回执
 -- 或下发 idle 动作。

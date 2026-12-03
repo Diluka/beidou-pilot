@@ -92,9 +92,9 @@ expired_file:write("id=expired-hunt\nkind=hunt\nttl=2\nsource=host\ncreated_ms=1
 local future = assert(mailbox_io.poll({state={bot_root=root}}, 0))
 assert(#future == 1 and future[1]._ok == false and future[1]._reason == "expired",
     "a future bot session must reject rather than execute the expired hunt command")
-local future_bot = {mode="idle"}
+local future_bot = { behavior_kind = "idle"}
 if future[1]._ok then state.apply(future_bot, future[1]) end
-assert(future_bot.mode == "idle", "expired hunt must never switch a future session to hunt")
+assert(mode_of(future_bot) == "idle", "expired hunt must never switch a future session to hunt")
 os.execute("rm -rf " .. root)
 io.open = real_open
 print("supply tests passed")

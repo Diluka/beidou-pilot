@@ -23,8 +23,7 @@ travel.load_route = function() return {{map = 1}}, 2 end
 travel.new = function(legs, goal) return {legs = legs, goal = goal} end
 travel.step = function() steps = steps + 1; return travel_status, travel_reason end
 travel.stop = function() stops = stops + 1 end
-local ctx = {tick = {time = 0, script_id = "session-1"}, state = {bot_root = "/cross", bot = {
-    mode = "follow", target = "Alice", config = {owner_name = "Alice"}}},
+local ctx = {tick = {time = 0, script_id = "session-1"}, state = {bot_root = "/cross", bot = { behavior_kind = "follow", target = "Alice", config = {owner_name = "Alice"}}},
     game = {player = {stop = function() stops = stops + 1 end}}}
 local world = {ready = true, map_id = 1, owner = {present = false}}
 local function request(start)
@@ -59,9 +58,9 @@ result(id2, "timeout"); crossmap.step(ctx, world); assert(ctx.state.bot.last_err
 ctx.tick.time = 500; crossmap.step(ctx, world); assert(ctx.state.follow_crossmap.id == id2)
 ctx.state.bot.target = "Bob"; crossmap.step(ctx, world); assert(not ctx.state.follow_crossmap)
 ctx.state.bot.target = "Alice"; local id3 = request(501)
-ctx.state.bot.mode = "idle"; crossmap.step(ctx, world)
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "idle"; crossmap.step(ctx, world)
 assert(not files["/cross/follow-find.active"] and not files["/cross/follow-find.request"])
-ctx.state.bot.mode = "follow"; local id4 = request(532); assert(id4 ~= id3)
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "follow"; local id4 = request(532); assert(id4 ~= id3)
 result(id3, "route_ready"); ctx.tick.time = 577; crossmap.step(ctx, world)
 assert(ctx.state.bot.last_error == "follow_find_response_timeout" and not files["/cross/follow-find.active"])
 -- A restarted Lua session receives a distinct host session id.
@@ -151,7 +150,7 @@ assert(ctx.state.follow_crossmap and not ctx.state.follow_crossmap.failed)
 files["/cross/follow-find.active"], files["/cross/follow-find.request"], files["/cross/follow-find.result"] = nil, nil, nil
 ctx.state.bot.config = {owner_name = "Alice"}
 ctx.state.bot.target = "Alice"
-ctx.state.bot.mode = "follow"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "follow"
 ctx.state.follow_crossmap = nil
 world.owner = {present = true, distance = 50}
 ctx.tick.time = 1500; crossmap.step(ctx, world)
@@ -172,7 +171,7 @@ local player = {status = function() return {slots = {item = {}}, held = {}} end,
     stop = function() stops = stops + 1; return true end, move = function() return true end,
     skill = function() return true end}
 local main_ctx = {tick = {time = 0, script_id = "main-session"}, state = {bot_root = "/cross",
-    bot = {mode = "follow", target = "Alice", config = {owner_name = "Alice", metrics_enabled = 0}, player = player}},
+    bot = { behavior_kind = "follow", target = "Alice", config = {owner_name = "Alice", metrics_enabled = 0}, player = player}},
     scene = {}, game = {player = player, world = {ready = true, map_id = 1, scene_generation = 1},
     character = {x = 1, y = 1, hp = 10, max_hp = 10, mp = 10, max_mp = 10},
     scene = {players = {}, players_complete = true}, inventory = {items = {}}}}

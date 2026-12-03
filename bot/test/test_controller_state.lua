@@ -68,7 +68,7 @@ do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
     file:close()
-    assert(source:find("controller_state.snapshot(memory, bot.mode", 1, true) ~= nil,
+    assert(source:find("controller_state.snapshot(memory, current_mode()", 1, true) ~= nil,
         "main must project the controller state fact")
     assert(source:find('"bot.controller_state"', 1, true) ~= nil,
         "main must publish bot.controller_state as a shared fact")

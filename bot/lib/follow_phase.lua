@@ -14,7 +14,7 @@ function M.step(context, world, ensure_mover, tolerance)
         and memory.graph and memory.graph_generation == generation
     if terrain_ready then
         local skip_movement = false
-        if bot.mode == "follow" then
+        if bot.behavior_kind == "follow" then
             if memory.follow_blocked_generation ~= generation then
                 memory.follow_blocked_generation, memory.follow_blocked = generation, {}
                 memory.follow_unreachable, memory.follow_unreachable_event_at = nil, nil
@@ -236,7 +236,7 @@ function M.step(context, world, ensure_mover, tolerance)
         end
 
         local movement_status
-        if not skip_movement and memory.mover and bot.mode == "follow" then
+        if not skip_movement and memory.mover and bot.behavior_kind == "follow" then
             local movement_error
             movement_status, movement_error = move.step(memory.mover, context, world)
             if movement_status == "failed" and movement_error and movement_error ~= "not_implemented" then

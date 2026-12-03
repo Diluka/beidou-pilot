@@ -450,14 +450,14 @@ function M.step(ctx, world, mob, mover, options)
                 or reason == "landing_mismatch" or reason == "target_platform_unreachable" or reason == "range_blocked"
                 or reason == "attack_range_unverified" or reason == "attack_stance_unavailable"
                 or reason == "quest_target_overlap"
-            abandoned[key] = (options.effective_range or state.bot and state.bot.mode == "hunt")
+            abandoned[key] = (options.effective_range or state.bot and state.bot.behavior_kind == "hunt")
                 and retryable and now + 10 or true
         end
         state.combat = nil
         return status, reason
     end
 
-    if not (state.bot and state.bot.mode == "hunt") and world.owner and world.owner.present ~= false
+    if not (state.bot and state.bot.behavior_kind == "hunt") and world.owner and world.owner.present ~= false
         and type(world.owner.x) == "number" and type(world.owner.y) == "number"
         and distance(world.owner, mob) > 400 then
         return finish("failed", "leash_exceeded", true)
@@ -649,13 +649,13 @@ function M.step(ctx, world, mob, mover, options)
         if changed or combat.moving == "perch" then
             combat.moving, combat.progress_at = nil, now
         end
-    elseif not shot and attack_mode ~= "melee" and state.bot and state.bot.mode == "hunt" and mob.platform ~= character.platform then
+    elseif not shot and attack_mode ~= "melee" and state.bot and state.bot.behavior_kind == "hunt" and mob.platform ~= character.platform then
         return finish("failed", defensive and "defense_out_of_range" or "range_blocked", false)
     end
     local platform = graph and graph.platforms and graph.platforms[mob.platform]
     local close_claw = claw and mob.platform == character.platform and horizontal_distance < min_range
         and not (combat.moving == "cross_platform" and mover and mover.status == "running")
-    if not shot and attack_mode ~= "melee" and not claw and state.bot and state.bot.mode == "hunt" and platform
+    if not shot and attack_mode ~= "melee" and not claw and state.bot and state.bot.behavior_kind == "hunt" and platform
         and mob.platform == character.platform and platform.right - platform.left < min_range + 60 then
         return finish("failed", "narrow_platform", true)
     end

@@ -36,7 +36,7 @@ local function setup()
     local player_calls = {}
     local ctx = {
         tick = { time = 0, index = 1 },
-        state = { bot = { mode = "idle", config = { idle_threat_radius = 180, idle_rope_clearance = 50 } } },
+        state = { bot = { behavior_kind = "idle", config = { idle_threat_radius = 180, idle_rope_clearance = 50 } } },
         game = {
             character = { action_idle = true },
             player = {

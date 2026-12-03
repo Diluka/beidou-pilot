@@ -11,7 +11,7 @@ package.loaded["lib.io"] = {event = function(_, name, data) events[#events+1] = 
 local phase = dofile("bot/lib/follow_phase.lua")
 local player = {move = function(v) inputs[#inputs+1] = v or "stop"; return true end,
     jump = function() return true end, skill = function() end}
-local memory = {bot = {mode = "follow", config = {stop_distance = 30}}, graph = {ropes = {}, platforms = {}}, graph_generation = 1}
+local memory = {bot = { behavior_kind = "follow", config = {stop_distance = 30}}, graph = {ropes = {}, platforms = {}}, graph_generation = 1}
 local context = {state = memory, tick = {time = 1}, game = {player = player, character = {movement = {max_speed = 100, max_jump_height = 70}}}, scene = {terrain = {status = "available"}}}
 local world = {ready = true, scene_generation = 1, character = {x = 10, y = 0, platform = 1, on_ground = true}}
 local function mover() memory.mover = {status = "running", edges = {}}; return memory.mover end

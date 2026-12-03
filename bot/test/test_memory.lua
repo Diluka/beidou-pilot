@@ -9,12 +9,12 @@ os.remove(path .. ".bak")
 os.remove(path .. ".tmp")
 
 -- 序列化 round-trip：嵌套/特殊字符/布尔/number
-local store = { schema = 1, bot = { mode = "hunt", map_id = 104040000, patrol = 3,
+local store = { schema = 1, bot = { behavior_kind = "hunt", map_id = 104040000, patrol = 3,
     note = "a \"quoted\" line\nwith tab\t", active = true },
     supply = { red_goal = 25, items = { [2000000] = 3, [2060000] = 40 } } }
 local text = assert(memory.serialize(store))
 local decoded = assert(load(text))()
-assert(decoded.bot.mode == "hunt" and decoded.bot.map_id == 104040000)
+assert(mode_of(decoded.bot) == "hunt" and decoded.bot.map_id == 104040000)
 assert(decoded.bot.patrol == 3 and decoded.bot.active == true)
 assert(decoded.bot.note == store.bot.note, "string escaping must round-trip")
 assert(decoded.supply.items[2000000] == 3 and decoded.supply.items[2060000] == 40)
@@ -22,7 +22,7 @@ assert(decoded.supply.items[2000000] == 3 and decoded.supply.items[2060000] == 4
 -- 保存/读取
 assert(memory.save(store, path))
 local loaded = assert(memory.load(path))
-assert(loaded.bot.mode == "hunt" and loaded.supply.red_goal == 25)
+assert(mode_of(loaded.bot) == "hunt" and loaded.supply.red_goal == 25)
 local rename = os.rename
 os.rename = function(source, destination)
     local existing = io.open(destination, "r")
@@ -31,7 +31,7 @@ os.rename = function(source, destination)
 end
 assert(memory.save(store, path), "Windows rename retry must save")
 os.rename = rename
-assert(memory.load(path).bot.mode == "hunt")
+assert(mode_of(memory.load(path).bot) == "hunt")
 
 -- 命名空间 get/set/unset
 assert(memory.get(loaded, "bot", "patrol", 0) == 3)

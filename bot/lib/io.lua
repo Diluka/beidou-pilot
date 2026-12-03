@@ -227,7 +227,7 @@ function M.poll(ctx, now)
     return commands
 end
 
-function M.publish(ctx, world, now)
+function M.publish(ctx, world, now, mode)
     local bot = ctx.state and ctx.state.bot or {}
     local force = ctx.state and ctx.state.force_publish
     if not force and last_publish ~= nil and now - last_publish < 1 then return true end
@@ -237,7 +237,7 @@ function M.publish(ctx, world, now)
     local status = {
         schema = 1, ts_ms = os.time() * 1000,
         session_id = ctx.tick and ctx.tick.script_id or JSON_NULL,
-        version = "bot-0.1.0", mode = bot.mode or "recover",
+        version = "bot-0.1.0", mode = mode or bot.phase or bot.behavior_kind or "recover",
         map_id = world.map_id or JSON_NULL, scene_generation = world.scene_generation or JSON_NULL,
         x = character.x or JSON_NULL, y = character.y or JSON_NULL,
         hp = character.hp or JSON_NULL, max_hp = character.max_hp or JSON_NULL,
@@ -282,7 +282,8 @@ function M.publish(ctx, world, now)
         if previous and wall - previous >= 3
             and (not ctx.state.slow_reported_at or wall - ctx.state.slow_reported_at >= 60) then
             local tick = ctx.tick or {}
-            local action = ctx.state.travel and "travel" or ctx.state.hunt_action or bot.mode or "unknown"
+            local action = ctx.state.travel and "travel" or ctx.state.hunt_action
+                or mode or bot.phase or bot.behavior_kind or "unknown"
             local ok = append_event(root, {ts_ms = wall * 1000, type = "tick/slow", data = {
                 reason = "unknown", kind = "state_publish_gap", wall_gap_seconds = wall - previous,
                 session_id = tick.script_id or JSON_NULL, index = tick.index or JSON_NULL,

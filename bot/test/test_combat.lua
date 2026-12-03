@@ -163,7 +163,7 @@ status, reason = combat.step(ctx, world, world.mobs[1], path_mover)
 assert(status == "failed" and reason == "no_path" and calls[#calls] == "skill_nil")
 
 target = fresh_step(50, 0)
-ctx.state.bot = {mode = "hunt"}
+ctx.state.bot = { behavior_kind = "hunt"}
 target.platform = nil
 status, reason = combat.step(ctx, world, target, path_mover)
 assert(status == "failed" and reason == "target_platform_unreachable")
@@ -334,7 +334,7 @@ local blocked = ranged_fixture(146, 40, {attack_mode = "ranged"})
 world.map_id = 146
 ctx.state.graph.platforms[1].left = -10
 world.character.hp, world.character.max_hp = 20, 100
-ctx.state.bot = {mode = "hunt", config = world.config}
+ctx.state.bot = { behavior_kind = "hunt", config = world.config}
 world.now = 0
 assert(combat.select(world, {hunt = true}) == blocked)
 status, reason = combat.step(ctx, world, blocked, path_mover)
@@ -358,7 +358,7 @@ status, reason = combat.step(ctx, world, wall_target, path_mover)
 assert(status == "failed" and reason == "retreat_blocked" and events[#events].data.retreat_distance == 15)
 
 local narrow_target = ranged_fixture(148, 80, {attack_mode = "ranged"})
-ctx.state.bot = {mode = "hunt", config = world.config}
+ctx.state.bot = { behavior_kind = "hunt", config = world.config}
 ctx.state.graph.platforms[1] = {left = -50, right = 50}
 status, reason = combat.step(ctx, world, narrow_target, path_mover)
 assert(status == "failed" and reason == "narrow_platform", "hunt must not attack a narrow platform")
@@ -405,7 +405,7 @@ local function perch_fixture(config)
     world.character.on_ground, world.owner.present, world.monsters_complete = true, false, true
     world.mobs = {entity(200, 90, 2, {y = 20})}
     ctx, path_mover = player_context(), mover()
-    ctx.state.bot = {mode = "hunt", config = config}
+    ctx.state.bot = { behavior_kind = "hunt", config = config}
     ctx.state.graph = {platforms = {platform(1, -120, 50, 0), platform(2, 24, 220, 20)}, walls = {},
         candidates = {}, model = {stand_height = 40, drop_min = 30, drop_max = 60}}
     ctx.scene = {terrain = {monster_spawns = {{x = 90, y = 20}}}}

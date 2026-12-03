@@ -19,7 +19,7 @@ travel.step = function(_, _, world)
     return "running"
 end
 travel.stop = function(_, ctx) ctx.game.player.stop() end
-local ctx = {tick = {time = 0}, state = {bot_root = "/test", bot = {mode = "hunt", config = {}}},
+local ctx = {tick = {time = 0}, state = {bot_root = "/test", bot = { behavior_kind = "hunt", config = {}}},
     scene = {terrain = {status = "available", navigation = dofile("bot/test/fixtures/synthetic.lua").navigation}},
     game = {character = {x = 50, y = 100, on_ground = true, hp = 50, max_hp = 50, mp = 10, max_mp = 10},
         world = {ready = true, map_id = 1, scene_generation = 1}, scene = {players = {}, mobs = {}, drops = {}},
@@ -43,14 +43,14 @@ assert(not ctx.state.travel and stops > before, "stop releases travel input")
 ctx.tick.time = 5; tick(ctx)
 assert(not ctx.state.travel, "explicit stop must not restart travel")
 ctx.state.travel_suspended = nil
-ctx.state.bot.mode = "idle"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "idle"
 ctx.tick.time = 6; tick(ctx)
 assert(ctx.state.travel, "idle resumes travel to bound map")
 local count = #events
 ctx.tick.time = 7; tick(ctx)
 assert(ctx.state.travel and #events == count, "running travel must not restart")
 ctx.game.world.map_id = 2; ctx.game.world.scene_generation = 4; ctx.tick.time = 8; tick(ctx)
-assert(not ctx.state.travel and ctx.state.bot.mode == "idle", "idle remains idle after travel")
+assert(not ctx.state.travel and mode_of(ctx.state.bot) == "idle", "idle remains idle after travel")
 plan = ""; ctx.game.world.map_id = 1; ctx.game.world.scene_generation = 5; ctx.tick.time = 9; tick(ctx)
 assert(not ctx.state.travel, "missing plan must not start travel")
 

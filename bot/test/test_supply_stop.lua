@@ -61,7 +61,7 @@ local ctx=start("hunt")
 assert(tick(ctx)==nil and stops>0 and heals==1 and advances==0)
 assert(last("supply/low").session_id=="session-1")
 assert(last("supply/retreat").reason=="safe_map_unavailable")
-assert(ctx.state.bot.mode=="supply_hold" and ctx.state.supply_retreat.status=="sheltered")
+assert(mode_of(ctx.state.bot)=="supply_hold" and ctx.state.supply_retreat.status=="sheltered")
 assert(ctx.state.supply_retreat.failed=="safe_map_unavailable", "local shelter is not arrival at the configured safe map")
 ctx.tick.time=1; tick(ctx); assert(heals==2, "failed retreat must continue sustain")
 
@@ -69,17 +69,17 @@ plan="safe_map=2\n"
 route={{map=9,portal="first",x=50,y=100},{map=1,portal="second",x=50,y=100}}
 ctx=start("follow")
 commands={{id="supply-1",kind="supply",_ok=true}}
-assert(tick(ctx)==nil and advances==1 and ctx.state.bot.mode=="retreat" and ctx.state.bot.target==nil)
+assert(tick(ctx)==nil and advances==1 and mode_of(ctx.state.bot)=="retreat" and ctx.state.bot.target==nil)
 assert(last("supply/retreat").leg==2 and last("supply/retreat").request_id=="supply-1")
 ctx.tick.time=1; ctx.game.world.ready=false
 assert(tick(ctx)==nil and advances==1 and ctx.state.supply_retreat.status=="waiting_observation")
 ctx.tick.time=2; ctx.game.world.ready=true; potion=true; result,reason="failed","blocked"
 assert(tick(ctx)==nil and advances==2)
 assert(last("supply/retreat").result=="failed" and last("supply/retreat").reason=="blocked")
-assert(ctx.state.bot.mode=="supply_hold" and ctx.state.bot.last_error=="supply_retreat_blocked")
+assert(mode_of(ctx.state.bot)=="supply_hold" and ctx.state.bot.last_error=="supply_retreat_blocked")
 potion=false
 ctx.tick.time=3; commands={{id="follow-again",kind="follow",target="owner",_ok=true}}
-assert(tick(ctx)==nil and last("command/follow").reason=="supply_protected" and ctx.state.bot.mode=="supply_hold")
+assert(tick(ctx)==nil and last("command/follow").reason=="supply_protected" and mode_of(ctx.state.bot)=="supply_hold")
 local shelter_ticks=refuge_calls
 ctx.tick.time=4; commands={{id="stop",kind="stop",_ok=true}}
 assert(tick(ctx)==nil and refuge_calls==shelter_ticks and ctx.state.supply_retreat.status=="stopped")
@@ -138,10 +138,10 @@ assert(manual.reason=="manual" and manual.request_id=="first" and manual.session
     and manual.character_id==7 and manual.map_id==1 and manual.goal==1)
 plan="safe_map=2\n"; ctx=start("follow")
 commands={{id="outside",kind="supply",_ok=true}}
-assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command").result=="error")
+assert(tick(ctx)==nil and mode_of(ctx.state.bot)=="follow" and last("supply/command").result=="error")
 plan="safe_map=1\nsafe_map=1\n"; ctx=start("follow")
 commands={{id="duplicate",kind="supply",_ok=true}}
-assert(tick(ctx)==nil and ctx.state.bot.mode=="follow" and last("supply/command").result=="error")
+assert(tick(ctx)==nil and mode_of(ctx.state.bot)=="follow" and last("supply/command").result=="error")
 supply.current = function() return {status="full", reason="full"} end
 plan="safe_map=1\n"; ctx=start("follow")
 commands={{id="full",kind="supply",_ok=true}}
@@ -169,13 +169,13 @@ signal_args = nil
 commands={{id="scoped-arrival",kind="supply",_ok=true}}
 assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived", "must cross a released native update")
 ctx.tick.time=1; ctx.tick.control_release_pending=false
-assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status == "arrived" and ctx.state.bot.mode == "supply_hold")
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status == "arrived" and mode_of(ctx.state.bot) == "supply_hold")
 local arrival = last("supply/retreat")
 assert(arrival.handoff_id=="session-1-91" and arrival.handoff_mode=="scoped" and signal_args==nil)
 ctx.tick.time=2; commands={{id="another-supply",kind="supply",_ok=true}}
 assert(tick(ctx) ~= "done" and last("supply/retreat") == arrival and last("command/supply").reason == "supply_in_flight")
 ctx.tick.time=3; commands={{id="resume-known",kind="hunt",_ok=true}}
-assert(tick(ctx)==nil and ctx.state.supply_retreat==nil and ctx.state.bot.mode=="hunt")
+assert(tick(ctx)==nil and ctx.state.supply_retreat==nil and mode_of(ctx.state.bot)=="hunt")
 
 -- A low stock noticed while idle on a bound hunting map must carry the same
 -- handoff as its arrival. The manual command path does not exercise this event.
@@ -198,7 +198,7 @@ assert(tick(scoped) ~= "done" and last("supply/retreat") == auto, "same low fact
 supply.current = function() return {status="full", reason="full"} end
 commands = {{id="automatic-replenished",kind="hunt",_ok=true}}
 scoped.tick.time = 2
-assert(tick(scoped) ~= "done" and scoped.state.supply_retreat == nil and scoped.state.bot.mode == "idle",
+assert(tick(scoped) ~= "done" and scoped.state.supply_retreat == nil and mode_of(scoped.state.bot) == "idle",
     "confirmed automatic refill restores the old goal instead of forcing a hunt")
 
 sustain.step, idle.step, io.open, travel.load_route, travel.step = old_sustain, old_idle, old_open, old_load, old_step
