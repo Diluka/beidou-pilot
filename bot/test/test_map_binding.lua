@@ -57,10 +57,13 @@ assert(not ctx.state.travel, "missing plan must not start travel")
 -- R1e-2：绑定回图由 navigate 会话自主执行；主控发布请求事实并按 id 消费结果。
 local nav_request, published, result, main_steps = nil, nil, nil, 0
 local worker = {status = "running", control_released = false}
-ctx.behavior_sessions = {navigate = "nav"}
 ctx.tick.script_id = "controller"
 ctx.tick.session_status = function(id) assert(id == "nav"); return worker end
+-- R5：会话身份只来自插件主机的 bot.sessions 事实，不再接受 context.behavior_sessions。
 ctx.shared = {read = function(topic)
+    if topic == "bot.sessions" then
+        return {value = {managed = "1", navigate = "nav"}}
+    end
     if topic == "bot.navigate_result" then return result end
     if topic == "bot.supply_status" then return {session_id = "resident-supply", value = {
         status = "not_configured", reason = "not_configured", character_id = 7,

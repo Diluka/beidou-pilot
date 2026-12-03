@@ -233,10 +233,12 @@ do
     local source = file:read("*a")
     file:close()
     assert(source:find("workflow_window.parked(memory.supply_retreat)", 1, true) ~= nil)
-    assert(source:find("workflow_window.select(marker, world, context.growth_sessions, os.time())", 1, true)
+    assert(source:find("workflow_window.select(marker, world, growth_sessions, os.time())", 1, true)
         ~= nil)
     assert(source:find("workflow_window.workflow_facts(memory, workflow_hold)", 1, true) ~= nil)
     assert(source:find("workflow_window.claim(marker, character.id, world.scene_generation", 1, true) ~= nil)
+    assert(source:find("survival_session_id, behavior_sessions, growth_sessions, os.time())", 1, true) ~= nil,
+        "main must pass the fact-derived session ids to the workflow claim")
     assert(source:find("workflow_hold = marker", 1, true) ~= nil)
     assert(source:find("memory.growth_workflow = supply_equipment", 1, true) ~= nil)
     assert(source:find("memory.growth_blocked = #commands > 0", 1, true) ~= nil)

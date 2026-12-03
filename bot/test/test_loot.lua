@@ -480,15 +480,17 @@ local world_view = require("lib.world").observe({tick = {time = 1}, state = {}, 
 assert(world_view.drops[1].money == 5 and world_view.inventory_info.capacities["4"] == 2,
     "world projection must retain currency and real capacity observations")
 
--- Main action-slot preemption must emit the summary before discarding the sweep.
-local world_module, sustain, combat = require("lib.world"), require("lib.sustain"), require("lib.combat")
-local old_observe, old_sustain, old_select, old_poll, old_publish = world_module.observe, sustain.step,
+-- R5：hunt 相位由插件主机会话执行；本段通过共享相位夹具直接驱动 hunt_phase，
+-- 保留“动作槽抢占先汇总扫荡”等行为契约。
+local world_module, combat = require("lib.world"), require("lib.combat")
+local old_observe, old_select, old_poll, old_publish = world_module.observe,
     combat.select, io_module.poll, io_module.publish
+local phase_frame = dofile("bot/test/fixtures/phase_frame.lua")
+local function hunt_tick(context) phase_frame.hunt(context) end
 world = world_with({})
 world.map_id, world.scene_generation, world.ready = 808, 1, true
 world.character.x, world.character.y, world.character.on_ground = 50, 100, true
 world_module.observe = function() return world end
-sustain.step = function() return false end
 combat.select = function() return {object_id = 500} end
 io_module.poll = function() return {} end
 io_module.publish = function() return true end
@@ -499,11 +501,8 @@ ctx = {tick = {time = 71, index = 1}, game = game, scene = {terrain = {status = 
         hunt_action = "loot", mover = {status = "done", loot = {sweep = true, started_at = 70,
             items = {}, count = 0, submissions = 1}}}}
 game.character = {action_idle = true}
-local main_file = assert(io.open("bot/main.lua"))
-local tick = assert(load(main_file:read("*a") .. "\nreturn main", "bot/main.lua"))()
-main_file:close()
 local event_start = #events
-tick(ctx)
+hunt_tick(ctx)
 local summaries = 0
 for i = event_start + 1, #events do
     if events[i].kind == "loot/sweep" and events[i].data.reason == "interrupted" then summaries = summaries + 1 end
@@ -518,7 +517,7 @@ for _, hazard in ipairs({"owner", "hp"}) do
     ctx.state.hunt_action, ctx.state.hunt_drop = "loot", world.drops[1]
     ctx.state.mover.loot = {sweep = true, started_at = 70, items = {}, count = 0, submissions = 1}
     event_start = #events
-    tick(ctx)
+    hunt_tick(ctx)
     summaries = 0
     for i = event_start + 1, #events do
         if events[i].kind == "loot/sweep" then summaries = summaries + 1 end
@@ -533,7 +532,7 @@ world.inventory_info.items = {{inventory_type = 4, slot = 1, item_id = 4001008, 
 combat.select = function() return {object_id = 500} end
 ctx.state.hunt_action, ctx.state.hunt_drop, ctx.state.mover.loot = "loot", world.drops[1], nil
 local pickups_before_full = pickup_count
-tick(ctx)
+hunt_tick(ctx)
 assert(ctx.state.hunt_action == "combat" and pickup_count == pickups_before_full,
     "full inventory must yield to combat without pickup")
 -- Selection can mark the old target abandoned while its pickup pulse remains set.
@@ -555,12 +554,12 @@ loot.step = function(_, _, target)
     return "failed", "inventory_full"
 end
 combat.select = function() return nil end
-tick(ctx)
+hunt_tick(ctx)
 assert(not loot_reused and ctx.state.hunt_action == "patrol" and ctx.state.hunt_drop == nil,
     "capacity-abandoned in-flight target must not be reused instead of patrol")
 assert(ctx.state.hunt_failures == 2, "inventory_full must not count as a navigation failure")
 loot.select, loot.step = saved_loot_select, saved_loot_step
-world_module.observe, sustain.step, combat.select, io_module.poll, io_module.publish = old_observe, old_sustain,
+world_module.observe, combat.select, io_module.poll, io_module.publish = old_observe,
     old_select, old_poll, old_publish
 
 move.set_path, move.step, move.stop = saved_set_path, saved_move_step, saved_move_stop

@@ -1,11 +1,8 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
-local idle = require("lib.idle")
-local io_module, supply, travel, sustain = require("lib.io"), require("lib.supply"), require("lib.travel"), require("lib.sustain")
+local io_module, supply, travel = require("lib.io"), require("lib.supply"), require("lib.travel")
 local old_open, old_poll, old_publish, old_event = io.open, io_module.poll, io_module.publish, io_module.event
-local old_check, old_load, old_new, old_step, old_sustain = supply.current, travel.load_route, travel.new, travel.step, sustain.step
-local old_idle_step = idle.step
-local events, stops, check_result, checks, sustains = {}, 0, nil, 0, 0
-local idle_calls = 0
+local old_check, old_load, old_new, old_step = supply.current, travel.load_route, travel.new, travel.step
+local events, stops, check_result, checks = {}, 0, nil, 0
 local plan = "hunt_map=2\nsafe_map=1\n"
 io.open = function(path, mode)
     if path == "/guard/plan.conf" then return {read=function() return plan end, close=function() end} end
@@ -20,8 +17,6 @@ supply.current = function(ctx)
     if inventory == nil then return {status="error",reason="inventory_unavailable"} end
     return check_result
 end
-sustain.step = function() sustains = sustains + 1; return false end
-idle.step = function() idle_calls = idle_calls + 1; return "waiting", "test" end
 travel.load_route = function(path)
     if path:match("retreat") then return {{map=2,portal="out00",x=50,y=100}}, 1 end
     return {{map=1}}, 2
@@ -35,12 +30,23 @@ local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={ beh
         player={status=function() return {slots={item={}},held={}} end,
             stop=function() stops=stops+1 end, move=function() end, skill=function() end}}}
 ctx.state.bot.player=ctx.game.player
+-- R5：主控只以插件主机托管形态运行；业务会话由插件主机启动，这里模拟
+-- 首个 tick 会话事实尚未发布（安全停手，不接替行为执行）。
+local hosted = dofile("bot/test/fixtures/hosted.lua")
+hosted.install(ctx)
 local file=assert(old_open("bot/main.lua")); local tick=assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 check_result={status="low",reason="low",items={{kind="red",item_id=2000000,quantity=2,threshold=5}}}
 tick(ctx)
 assert(not ctx.state.travel and stops > 0 and mode_of(ctx.state.bot) == "idle")
-assert(events[#events-1].kind == "supply/low" and events[#events-1].data.travel_blocked == "supply_low")
-assert(events[#events].kind == "travel/wait" and events[#events].data.reason == "supply_low")
+local function last(kind)
+    for index = #events, 1, -1 do
+        if events[index].kind == kind then return events[index].data end
+    end
+end
+local low = assert(last("supply/low"))
+assert(low.travel_blocked == "supply_low")
+local wait = assert(last("travel/wait"))
+assert(wait.reason == "supply_low")
 local count=#events; ctx.tick.time=1; tick(ctx); assert(#events == count, "events must be rate limited")
 ctx.tick.time=11; tick(ctx); assert(#events == count+2)
 check_result={status="error",reason="invalid_config"}; ctx.tick.time=12; tick(ctx)
@@ -67,9 +73,10 @@ ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "idle"
 ctx.state.graph, ctx.state.graph_generation, ctx.state.graph_attempt_generation = nil, nil, nil
 ctx.game.world.map_id, ctx.game.world.scene_generation = 1, 5
 ctx.tick.time, check_result, events = 16, {status="not_configured",reason="supply_plan_required"}, {}
-local idle_before = idle_calls
-assert(tick(ctx) == nil, "missing supply plan must keep the idle session alive")
-assert(idle_calls == idle_before + 1, "missing supply plan must not skip idle self-protection")
+local stops_before = stops
+assert(tick(ctx) == nil, "missing supply plan must keep the idle behavior window in the main loop")
+assert(stops > stops_before,
+    "idle behavior session absent: main releases owned input instead of taking over")
 assert(not ctx.state.travel and not ctx.state.supply_retreat,
     "missing supply plan must not start travel or retreat")
 assert(saw_supply_error("supply_plan_required"), "missing supply plan must still be reported")
@@ -78,7 +85,6 @@ ctx.state.travel, ctx.state.supply_retreat = nil, nil
 ctx.state.bot.phase = "recover"
 ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 2
 ctx.tick.time, check_result, events = 20, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
-local before_sustain = sustains
 assert(tick(ctx) == nil, "revived low-supply bot must not finish on the hunt map")
 assert(mode_of(ctx.state.bot) == "retreat" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
     "recover-to-idle on the hunt map must hand low supply to the retreat state machine")
@@ -93,8 +99,7 @@ assert(wait and wait.data.reason == "supply_low" and wait.data.retreat == true)
 assert(retreat and retreat.data.result == "started" and ctx.state.travel,
     "dangerous-map low supply must start configured retreat instead of idle guarding")
 ctx.tick.time = 21
-assert(tick(ctx) == nil and sustains == before_sustain + 2,
-    "running retreat must retain the main loop and sustain on every tick")
+assert(tick(ctx) == nil, "running retreat must retain the main loop")
 
 plan = "safe_map=1\nretreat_route=/guard/route.retreat.json\n"
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
@@ -120,13 +125,12 @@ ctx.state.bot.phase = "recover"
 ctx.game.world.scene_generation = 4
 ctx.tick.time, check_result, events = 31, {status="error",reason="invalid_config"}, {}
 assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)
-assert(events[#events].kind == "supply/error" and events[#events].data.reason == "invalid_config",
+assert(saw_supply_error("invalid_config"),
     "safe_map-only invalid config must block without fabricating a retreat")
 ctx.game.inventory.status, ctx.tick.time, check_result, events = "unavailable", 32, nil, {}
 assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)
-assert(events[#events].kind == "supply/error" and events[#events].data.reason == "inventory_unavailable",
+assert(saw_supply_error("inventory_unavailable"),
     "safe_map-only unknown inventory must block without fabricating a retreat")
 io.open, io_module.poll, io_module.publish, io_module.event = old_open, old_poll, old_publish, old_event
-supply.current, travel.load_route, travel.new, travel.step, sustain.step = old_check, old_load, old_new, old_step, old_sustain
-idle.step = old_idle_step
+supply.current, travel.load_route, travel.new, travel.step = old_check, old_load, old_new, old_step
 print("travel supply guard tests passed")

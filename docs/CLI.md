@@ -251,7 +251,7 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时启动镜像默认 Bot：主控加八个托管会话（生存 1、行为 4、养成 3）。返回 `script_id`（主控）和 `data.bot` 的 `survival_session_id`、`behavior_sessions`、`growth_sessions`。`--seconds N` 只限制主控会话。已运行的托管会话会复用；主控故障后用同一命令重启主控。要手动运行工作台包，显式写 `script start bot --continuous`。 |
+| `script start` | 不指定路径时启动镜像默认 Bot：主控加八个托管会话（生存 1、行为 4、养成 3）。返回 `script_id`（主控）和 `data.bot` 的 `survival_session_id`、`behavior_sessions`、`growth_sessions`。`--seconds N` 只限制主控会话。已运行的托管会话会复用；主控故障后用同一命令重启主控。生产入口只启动主控 + 插件主机托管；手动显式写 `script start bot --continuous` 不会注入插件主机，主控按“无托管能力”安全停手并记录一次 `plugin_host/unavailable`，不再承诺行为执行。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |

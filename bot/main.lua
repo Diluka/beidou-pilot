@@ -15,15 +15,11 @@ local mob_hp = require("lib.mob_hp")
 local terrain = require("lib.terrain")
 local shortcut = require("lib.shortcut")
 local move = require("lib.move")
-local follow_phase = require("lib.follow_phase")
-local hunt_phase = require("lib.hunt_phase")
 local follow_crossmap = require("lib.follow_crossmap")
 local navigate = require("lib.target")
 local combat = require("lib.combat")
-local resident = require("lib.resident")
 local growth_admission = require("lib.growth_admission")
 local recovery = require("lib.recovery")
-local equipment = require("lib.equipment")
 local supply_controller = require("lib.supply_controller")
 local supply_plan = require("lib.supply_plan")
 local supply_retreat = require("lib.supply_retreat")
@@ -69,24 +65,24 @@ local function main(context)
     end
 
     local bot = memory.bot
-    -- T4.3 R3：插件主机把清单会话身份发布为 bot.sessions 事实；主控据此发现
-    -- Runtime 会话，覆盖迁移期 CLI 的 extra_context 注入（显式自部署无该事实时
-    -- 仍回退旧字段）。
+    -- R5：插件主机托管是唯一运行形态。业务会话身份只从插件主机发布的
+    -- bot.sessions 事实读取；CLI 旧注入的 context.behavior_sessions/growth_sessions/
+    -- survival_session_id 不再作为回退来源，事实缺失时主控只做安全停手。
     local session_fact = context.shared and context.shared.read("bot.sessions")
     local hosted_sessions = session_fact and session_fact.value
+    local behavior_sessions, growth_sessions, survival_session_id = {}, nil, nil
     if type(hosted_sessions) == "table" and hosted_sessions.managed == "1" then
-        context.behavior_sessions = {idle = hosted_sessions.idle, navigate = hosted_sessions.navigate,
+        behavior_sessions = {idle = hosted_sessions.idle, navigate = hosted_sessions.navigate,
             follow = hosted_sessions.follow, hunt = hosted_sessions.hunt}
-        context.growth_sessions = {equipment = hosted_sessions.equipment, ap = hosted_sessions.ap,
+        growth_sessions = {equipment = hosted_sessions.equipment, ap = hosted_sessions.ap,
             sp = hosted_sessions.sp}
-        context.survival_session_id = hosted_sessions.survival
+        survival_session_id = hosted_sessions.survival
     end
     -- T4.3 R1f-2：行为激活改由框架持久命令事实驱动。主控把“当前行为命令”
     -- 维护在这里并发布 bot.command_state；行为插件不再从 controller_state.mode
     -- 推导激活条件。mode 仍作为派生投影保留给 state/ops，删除在 R1f-2 后续切片。
-    -- 兼容旧 state（单会话自部署/checkpoint/测试夹具）直接写 mode：只有外部
-    -- 写入使 mode 与上一 tick 投影不同时才采纳；生产运行时 mode 由本函数投影，
-    -- 两者始终一致。
+    -- 兼容旧 state（checkpoint/测试夹具）直接写 mode：只有外部写入使 mode 与
+    -- 上一 tick 投影不同时才采纳；生产运行时 mode 由本函数投影，两者始终一致。
     local previous_projection = bot.phase or bot.behavior_kind or "idle"
     if bot.mode ~= nil and bot.mode ~= previous_projection then
         if bot.mode == "idle" or bot.mode == "hunt" or bot.mode == "follow" then
@@ -103,7 +99,7 @@ local function main(context)
     bot.mode = nil
     local behavior = memory.behavior
     if bot.phase == nil and bot.behavior_kind and bot.behavior_kind ~= behavior.kind then
-        -- 兼容旧单会话入口/测试夹具直接写 mode 的初始化。
+        -- 兼容旧 checkpoint/测试夹具直接写 behavior_kind 的初始化。
         behavior.kind = bot.behavior_kind
     end
     -- T4.3 R2：mode 状态机删除，mode 只由业务阶段 phase 与命令行为事实派生。
@@ -126,18 +122,10 @@ local function main(context)
         behavior.kind = bot.behavior_kind or behavior.kind
         return ok
     end
-    local behavior_sessions = context.behavior_sessions or {}
     local idle_session = behavior_sessions.idle
     local binding_authorized = false
-    local resident_config = bot.config or defaults
-    local can_delegate = context.growth_sessions ~= nil or (resident_config.resident_equipment_enabled == 0
-        and resident_config.resident_ap_enabled == 0 and resident_config.resident_sp_enabled == 0)
-    -- R1f-2b-2：插件主机托管运行时由清单会话负责行为执行；会话故障由插件主机
-    -- 重启，主控不再直连执行 idle/hunt/follow 回退。显式单会话自部署（无清单
-    -- 主机注入）保留原回退路径。
-    local hosted_runtime = context.plugin_root ~= nil
-    local can_delegate_idle = idle_session and can_delegate
-    local scoped_supply = can_delegate_idle and context.survival_session_id and context.shared
+    -- R5：行为/生存/养成全部由插件主机会话执行，主控只按会话状态判断让行与停手。
+    local scoped_supply = idle_session ~= nil and survival_session_id ~= nil and context.shared ~= nil
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
@@ -384,9 +372,16 @@ local function main(context)
     mark("world")
     local world, observe_error = world_module.observe(context)
     -- 公共插件主机：没有注入 plugin_root/context.plugins 时 no-op；内部故障只记事件，不影响主流程。
-    local plugin_ok, plugin_reason = pcall(plugin_host.step, context)
+    -- R5：托管运行时是唯一运行形态。旧 Runtime 没有插件会话 API（或手动启动未注入
+    -- plugin_root）时主控没有托管能力，只记录一次事件并保持安全停手，不再切回单会话执行。
+    local plugin_ok, plugin_result, plugin_reason = pcall(plugin_host.step, context)
     if not plugin_ok then
-        io_module.event(context, "plugin_host/error", {reason = tostring(plugin_reason)})
+        io_module.event(context, "plugin_host/error", {reason = tostring(plugin_result)})
+    elseif plugin_result == false
+        and (plugin_reason == "plugins_api_unavailable" or plugin_reason == "plugin_root_unavailable")
+        and not memory.hosting_unavailable then
+        memory.hosting_unavailable = true
+        io_module.event(context, "plugin_host/unavailable", {reason = plugin_reason})
     end
     -- T6：域协调器接口预留。外部桥写入的有界 domain.assignment 槽位文件按一般
     -- 总线事件发布（含 bot/域标识），主控不据此直接操作动作槽，本地仲裁机制不变。
@@ -439,14 +434,16 @@ local function main(context)
         return
     end
 
-    local function abort_sweep(preserve_action)
+    -- R5：常驻事务不再由主控执行，清理动作一律释放本会话拥有的输入（托管等价
+    -- 语义）：扫荡中断不保留一次性动作，战斗取消不保留 resident 动作。
+    local function abort_sweep()
         if memory.mover and memory.mover.loot and memory.mover.loot.sweep then
-            loot.step(context, world, {sweep_abort = true, preserve_action = preserve_action}, memory.mover)
+            loot.step(context, world, {sweep_abort = true}, memory.mover)
         end
     end
-    local function cancel_combat(preserve_action)
+    local function cancel_combat()
         if memory.combat or (memory.idle_guard and memory.idle_guard.action == "combat") then
-            combat.step(context, world, nil, memory.mover, {preserve_action = preserve_action == true})
+            combat.step(context, world, nil, memory.mover)
         end
     end
 
@@ -459,8 +456,6 @@ local function main(context)
         abort_sweep()
         if memory.mover then move.stop(memory.mover) end
         if memory.travel then travel.stop(memory.travel, context) end
-        if memory.equipment_takeover_active then equipment.interrupt(context) end
-        memory.equipment_takeover_active = nil
         context.game.player.stop("owned")
         memory.travel, memory.mover, memory.mover_attempt_generation = nil, nil, nil
         memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
@@ -495,8 +490,6 @@ local function main(context)
         bot.supply_inflight, bot.supply_requested = nil, nil
         bot.target, bot.path = nil, nil
         bot.resident = {module = "recovery", status = "idle", reason = "character_dead"}
-        if memory.equipment_takeover_active then equipment.interrupt(context) end
-        memory.equipment_takeover_active = nil
         memory.travel, memory.path_target, memory.navigation, memory.travel_failed = nil, nil, nil, nil
         memory.mover, memory.mover_attempt_generation, memory.supply_retreat = nil, nil, nil
         memory.idle_guard, memory.idle_rope_exit, memory.follow_rope_exit = nil, nil, nil
@@ -792,13 +785,13 @@ local function main(context)
     if #commands > 0 then memory.force_publish = true end
     local parked = workflow_window.parked(memory.supply_retreat)
     local marker
-    if context.shared and context.survival_session_id and not memory.quick_move and not memory.travel
+    if context.shared and survival_session_id and not memory.quick_move and not memory.travel
         and (not memory.supply_retreat or parked) and not bot.supply_requested then
         marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
             context.tick.script_id, character.id)
     end
     local supply_equipment = parked
-        and workflow_window.select(marker, world, context.growth_sessions, os.time()) or nil
+        and workflow_window.select(marker, world, growth_sessions, os.time()) or nil
     if supply_equipment then workflow_hold = marker end
     -- T4.3 R2：成长窗口选择已由插件会话调度；主控只把会阻断窗口的业务状态发布
     -- 为 growth_blocked/workflow 事实，并观察 bot.growth_lane 决定是否让行。
@@ -841,7 +834,7 @@ local function main(context)
             publish(world)
             return
         end
-        local nav_id = can_delegate and behavior_sessions.navigate
+        local nav_id = behavior_sessions.navigate
         local nav_worker = nav_id and context.tick.session_status(nav_id)
         if nav_worker and nav_worker.status == "running" and not nav_worker.error then
             -- R1e-2：navigate 会话按 bot.navigate_request 自主激活执行；主控只等结果。
@@ -886,7 +879,7 @@ local function main(context)
         context.game.player.stop("owned")
         if not memory.binding_nav and character.hp and character.hp > 0 then
             local claim = workflow_window.claim(marker, character.id, world.scene_generation,
-                context.survival_session_id, behavior_sessions, context.growth_sessions, os.time())
+                survival_session_id, behavior_sessions, growth_sessions, os.time())
             context.shared.publish("bot.workflow_yield", claim, 600, "scene")
         else
             context.shared.publish("bot.workflow_yield", false, 600, "scene")
@@ -964,112 +957,22 @@ local function main(context)
         return worker.control_released == true
     end
     local function idle_quiesced()
-        if not can_delegate_idle then return true end
         return behavior_quiesced("idle", idle_session)
     end
     local function hunt_quiesced()
-        if not can_delegate then return true end
         return behavior_quiesced("hunt", behavior_sessions.hunt)
     end
     local function follow_quiesced()
-        if not can_delegate then return true end
         return behavior_quiesced("follow", behavior_sessions.follow)
     end
-    if (current_mode() ~= "idle" or memory.supply_retreat or not can_delegate_idle) and not idle_quiesced() then
+    if (current_mode() ~= "idle" or memory.supply_retreat) and not idle_quiesced() then
         return publish(world)
     end
 
-    -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
-    -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
-    mark("resident")
-    -- T4.3 R2：插件主机托管运行时由独立会话负责生存/成长；主控不再运行 legacy
-    -- resident 调度（首个 tick 的 bot.sessions 事实尚未发布时也不能抢跑养成事务）。
-    local resident_result = hosted_runtime and {module = "none", status = "idle"}
-        or resident.step(context, world)
-    bot.resident = {
-        module = resident_result.module or "none",
-        status = resident_result.status or "idle",
-        reason = resident_result.reason,
-    }
-    local resident_signature = table.concat({bot.resident.module, bot.resident.status,
-        tostring(bot.resident.reason)}, "|")
-    if memory.resident_signature ~= resident_signature then
-        memory.resident_signature = resident_signature
-        if bot.resident.status == "fault" or bot.resident.status == "unknown" then
-            bot.last_error = bot.resident.reason
-            io_module.event(context, "resident/" .. bot.resident.status, bot.resident)
-            memory.force_publish = true
-        end
-    end
-    local preserve_resident_action = resident_result.action_owned == true
-    local preserve_resident_movement = resident_result.movement_owned == true
-    if memory.equipment_takeover_active and resident_result.block_dynamic
-        and resident_result.module ~= "equipment" then
-        equipment.interrupt(context)
-        memory.equipment_takeover_active = nil
-    end
-    local equipment_takeover = resident_result.module == "equipment" and resident_result.block_dynamic
-    if equipment_takeover and not memory.equipment_takeover_active then
-        abort_sweep(preserve_resident_action)
-        if memory.mover then
-            if preserve_resident_action then
-                move.stop_preserving_action(memory.mover)
-            else
-                move.stop(memory.mover)
-            end
-            memory.mover = nil
-        end
-        if memory.travel then
-            travel.suspend(memory.travel, context, preserve_resident_action)
-        end
-        memory.path_target, memory.navigation, memory.follow_rope_exit = nil, nil, nil
-        memory.hunt_action, memory.hunt_drop, memory.hunt_patrol, memory.hunt_idle = nil, nil, nil, nil
-        memory.travel_failed, memory.follow_crossmap_defer = nil, nil
-        memory.equipment_takeover_active = true
-    elseif not resident_result.block_dynamic then
-        memory.equipment_takeover_active = nil
-    end
-    if resident_result.block_dynamic then
-        local retreat = memory.supply_retreat
-        if retreat and not retreat.cancelled then
-            local reason = resident_result.reason or "sustain_unavailable"
-            retreat.status, retreat.protection_reason = "waiting_observation", reason
-            if not retreat.failed then
-                retreat.observation_since = retreat.observation_since or now
-                if now - retreat.observation_since >= 10 then report_retreat_failure(retreat, reason) end
-            end
-            if retreat.failed then
-                memory.idle_guard, memory.idle_rope_exit = nil, nil
-                memory.mover, memory.mover_attempt_generation = nil, nil
-            end
-        end
-        memory.combat = nil
-        metric_call("target", nil)
-        -- 停止动态输入，保留 resident 本次提交的移动、物品或一次性事务。
-        local p = context.game.player
-        if not preserve_resident_movement then p.move(nil); p.jump(false) end
-        p.skill(nil)
-        p.pickup(false)
-        if not preserve_resident_action then p.use_item(nil) end
-        if memory.travel then
-            memory.travel.graph, memory.travel.mover, memory.travel.path = nil, nil, nil
-        end
-        if current_mode() == "hunt" and memory.hunt_action then
-            abort_sweep(preserve_resident_action)
-            memory.mover, memory.mover_attempt_generation = nil, nil
-            memory.hunt_action, memory.hunt_drop = nil, nil
-        elseif current_mode() == "idle" and memory.idle_guard then
-            local refuge = memory.idle_guard.refuge
-            local holding_rope = refuge and refuge.kind == "rope" and memory.mover
-                and memory.mover.on_rope == true and memory.mover.rope_index == refuge.rope
-            if not holding_rope then
-                cancel_combat(preserve_resident_action)
-                memory.mover, memory.mover_attempt_generation, memory.idle_guard = nil, nil, nil
-            end
-        end
-        publish(world)
-        return
-    end
+    -- R5：生存/装备/AP/SP 常驻事务与行为窗口一样由插件主机会话执行，主控不再
+    -- 运行 resident 调度，也不再因常驻事务接管而阻断动态层。state.json 的
+    -- resident 投影保留原形状（托管运行时没有主控常驻模块）。
+    bot.resident = {module = "none", status = "idle"}
 
     if memory.idle_rope_exit then
         local exit = memory.idle_rope_exit
@@ -1136,7 +1039,7 @@ local function main(context)
         end
     end
 
-    local follow_worker = can_delegate and behavior_sessions.follow and context.tick.session_status(behavior_sessions.follow)
+    local follow_worker = behavior_sessions.follow and context.tick.session_status(behavior_sessions.follow)
     local follow_autonomous = current_mode() == "follow" and navigate.selector(bot.target) == nil
         and follow_worker and follow_worker.status == "running" and not follow_worker.error
     if current_mode() == "follow" then mark("follow") end
@@ -1401,13 +1304,10 @@ local function main(context)
         mark("travel")
         local retreat = memory.supply_retreat
         local player = context.game.player
+        -- R5：撤退释放沿用托管运行时的安全放键语义——只撤本会话拥有的输入
+        -- （player.stop("owned")），常驻动作由插件主机会话自己负责放槽。
         local function release_movement()
-            if preserve_resident_action then
-                player.move(nil)
-                player.jump(false)
-            else
-                player.stop("owned")
-            end
+            player.stop("owned")
         end
         local function arrive()
             if memory.travel then travel.stop(memory.travel, context); memory.travel = nil end
@@ -1428,7 +1328,7 @@ local function main(context)
                 transition_mode("supply_hold", "arrived")
                 io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                     reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
-                    survival_session_id = context.survival_session_id, handoff_mode = "scoped", handoff_id = retreat.handoff_id,
+                    survival_session_id = survival_session_id, handoff_mode = "scoped", handoff_id = retreat.handoff_id,
                     character_id = character.id, scene_generation = world.scene_generation, request_id = retreat.request_id,
                     version = retreat.resume_kind and 2 or nil, automatic = retreat.resume_kind and true or nil,
                     resume_kind = retreat.resume_kind})
@@ -1436,7 +1336,7 @@ local function main(context)
                 memory.force_publish = true
                 return publish(world)
             end
-            local growth_drained = growth_admission.retire_for_supply(context)
+            local growth_drained = growth_admission.retire_for_supply(context, growth_sessions)
             local retire = {}
             for kind, id in pairs(behavior_sessions) do
                 local status = context.tick.session_status(id)
@@ -1451,9 +1351,9 @@ local function main(context)
                 end
                 return publish(world)
             end
-            if context.survival_session_id ~= nil then
+            if survival_session_id ~= nil then
                 local signaled, signal_error = survival_signal.publish(memory.bot_root or "/work/bot",
-                    context.survival_session_id, retreat.goal, context.tick.script_id)
+                    survival_session_id, retreat.goal, context.tick.script_id)
                 if not signaled then
                     retreat.status, retreat.protection_reason = "waiting_survival_handoff", signal_error
                     if retreat.handoff_error ~= signal_error then
@@ -1461,7 +1361,7 @@ local function main(context)
                         bot.last_error = signal_error
                         io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                             reason = signal_error, result = "handoff_failed", session_id = context.tick.script_id,
-                            survival_session_id = context.survival_session_id,
+                            survival_session_id = survival_session_id,
                             character_id = world.character and world.character.id, request_id = retreat.request_id})
                     end
                     memory.force_publish = true
@@ -1473,7 +1373,7 @@ local function main(context)
             retreat.status, retreat.protection_reason = "arrived", nil
             io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
                 reason = retreat.reason, result = "arrived", session_id = context.tick.script_id,
-                survival_session_id = context.survival_session_id,
+                survival_session_id = survival_session_id,
                 character_id = world.character and world.character.id, request_id = retreat.request_id})
             bot.supply_inflight = nil
             memory.force_publish = true
@@ -1500,7 +1400,7 @@ local function main(context)
             local can_observe, observation_reason, at_goal = supply_retreat.can_observe(retreat_observed, world,
                 goal, retreat.scroll, terrain_scene and terrain_scene.status)
             if not can_observe then
-                if memory.travel then travel.suspend(memory.travel, context, preserve_resident_action)
+                if memory.travel then travel.suspend(memory.travel, context)
                 else release_movement() end
                 local reason = observation_reason
                 retreat.observation_since = retreat.observation_since or now
@@ -1663,7 +1563,7 @@ local function main(context)
             return
         end
         local binding = memory.binding_nav
-        local nav_id = can_delegate and behavior_sessions.navigate
+        local nav_id = behavior_sessions.navigate
         local nav_worker = nav_id and context.tick.session_status(nav_id)
         if binding then
             local result = navigation_result(binding)
@@ -1770,9 +1670,9 @@ local function main(context)
         return
     end
 
-    local field_worker_id = can_delegate and behavior_sessions[current_mode()]
+    local field_worker_id = behavior_sessions[current_mode()]
     local field_worker = field_worker_id and context.tick.session_status(field_worker_id)
-    local autonomous_hunt = current_mode() == "hunt" and terrain_ready and can_delegate
+    local autonomous_hunt = current_mode() == "hunt" and terrain_ready
         and field_worker and field_worker.status == "running" and not field_worker.error
     if autonomous_hunt then
         -- R1d：hunt 会话自主激活；主控只读取该会话发布的投影做指标与热力采样，
@@ -1811,38 +1711,24 @@ local function main(context)
 
     if current_mode() == "idle" and terrain_ready then
         mark("idle")
-        -- R1c：idle 会话自主激活并由仲裁授予动作窗口；主控不再委派、不重复执行。
-        -- 仅当 idle 会话缺席（单会话回退或会话已结束）时由主控直接执行。
-        local idle_worker = can_delegate_idle and context.tick.session_status(idle_session) or nil
-        local idle_absent = not idle_worker or idle_worker.status ~= "running"
-        -- Scene transitions can make graph reconstruction and refuge search land
-        -- in the same tick. Defer only the fresh idle search; command handling
-        -- and stale-route cancellation above still complete immediately.
-        if idle_absent and not hosted_runtime and not defer_idle_refuge then
-            idle.step(context, world, memory.graph, ensure_mover)
+        -- R5：idle 行为由插件主机会话执行；会话缺席的窗口主控只做安全放键，不接替
+        -- 行为执行，由插件主机按退避重启会话。
+        local idle_worker = idle_session and context.tick.session_status(idle_session) or nil
+        if not idle_worker or idle_worker.status ~= "running" then
+            context.game.player.stop("owned")
         end
         publish(world)
         return
     end
 
     if current_mode() == "hunt" then
-        if hosted_runtime then
-            -- 插件主机托管时行为会话负责执行；会话缺席的窗口由主机重启，主控只在
-            -- 本 tick 停手等待，不直接接替狩猎。
-            cancel_combat()
-            context.game.player.stop("owned")
-        elseif terrain_ready then
-            mark("hunt")
-            heat_target_id = hunt_phase.step(context, world, ensure_mover, abort_sweep, cancel_combat, metric_call)
-        else cancel_combat() end
+        -- R5：hunt 行为由插件主机会话执行；会话缺席的窗口只停手/放键。
+        cancel_combat()
+        context.game.player.stop("owned")
     elseif terrain_ready then
-        if current_mode() == "follow" then mark("follow") end
-        local direct_follow = not hosted_runtime or navigate.selector(bot.target) ~= nil
-        if direct_follow then
-            follow_phase.step(context, world, ensure_mover, tolerance)
-        else
-            context.game.player.stop("owned")
-        end
+        -- R5：玩家跟随由插件主机会话执行；npc:/portal:/point: selector 目标在上方
+        -- kind 分支已由主控直接导航。其余窗口只做安全放键，不接替行为执行。
+        context.game.player.stop("owned")
     end
     publish(world)
 end

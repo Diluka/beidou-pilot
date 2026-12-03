@@ -19,10 +19,11 @@ local ctx = {
     },
 }
 game = ctx.game
-local file = assert(io.open("bot/main.lua"))
-local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/main.lua"))()
-file:close()
-tick(ctx)
+-- R5：hunt 相位由插件主机会话执行；本段用共享相位夹具直接驱动 hunt_phase，
+-- 保留原来的巡逻/战斗/击退/watchdog 行为契约。
+local phase_frame = dofile("bot/test/fixtures/phase_frame.lua")
+local function hunt_tick(context) phase_frame.hunt(context) end
+hunt_tick(ctx)
 local patrol_count = 0
 for _, event in ipairs(events) do if event.kind == "hunt/patrol" then patrol_count = patrol_count + 1 end end
 assert(ctx.state.hunt_action == "patrol" and ctx.state.hunt_patrol and ctx.state.hunt_patrol.target,
@@ -37,7 +38,7 @@ ctx.state.hunt_last_platform = 1
 ctx.state.hunt_patrol = {scope = "102000000:1", visited = {}, skipped = {}, attempts = {}, index = 1,
     fallback_until = math.huge}
 ctx.tick.time = 1
-tick(ctx)
+hunt_tick(ctx)
 assert(ctx.state.hunt_action == nil and ctx.state.hunt_patrol == nil,
     "failed combat must clear action and fallback immediately")
 combat.step = function(_, _, _, mover)
@@ -47,20 +48,20 @@ combat.step = function(_, _, _, mover)
 end
 ctx.state.hunt_action = "combat"
 ctx.tick.time = 1.5
-tick(ctx)
+hunt_tick(ctx)
 assert(ctx.state.blocked["1:2:portal"] and not ctx.state.blocked["1:2"],
     "combat portal failure blocks only the portal edge before another target can retry it")
 ctx.state.hunt_action, ctx.state.hunt_patrol, ctx.state.hunt_idle = nil, nil, nil
 combat.select = function() return nil end
 ctx.tick.time = 2
-tick(ctx)
+hunt_tick(ctx)
 assert(ctx.state.hunt_action == "patrol" and ctx.state.hunt_patrol.target,
     "next tick after failed combat must plan patrol")
 ctx.state.hunt_action = "combat"
 ctx.state.hunt_patrol.fallback_until = math.huge
 ctx.game.character.x, ctx.game.character.y = 130, 80
 ctx.tick.time = 3
-tick(ctx)
+hunt_tick(ctx)
 local recovered = false
 for _, e in ipairs(events) do
     if e.kind == "hunt/recover" and e.data.reason == "platform_changed" and e.data.from == 1 and e.data.to == 2 then
@@ -71,9 +72,9 @@ assert(recovered and ctx.state.hunt_patrol and ctx.state.hunt_patrol.order[1] ==
     and not ctx.state.hunt_patrol.fallback_until, "knockback must rebuild patrol on the landed platform")
 ctx.state.hunt_patrol.fallback_until = math.huge
 ctx.tick.time = 4
-tick(ctx)
+hunt_tick(ctx)
 ctx.tick.time = 14
-tick(ctx)
+hunt_tick(ctx)
 local stalled = false
 for _, e in ipairs(events) do if e.kind == "hunt/stalled" and e.data.platform == 2 then stalled = true end end
 assert(stalled and not ctx.state.hunt_patrol.fallback_until, "idle watchdog must clear stale fallback")
@@ -92,12 +93,12 @@ ctx.game.character.x, ctx.game.character.y, ctx.game.character.mp = 50, 100, 100
 ctx.game.character.magic_origin_is_caster = true
 ctx.game.character.skills = {["2001005"] = {level = 20}}
 ctx.tick.time = 15
-assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == 2001005,
+assert(hunt_tick(ctx) == nil and attack_inputs[#attack_inputs] == 2001005,
     "a near monster's real box overlaps Magic Claw; no 60px retreat")
 ctx.game.character.mp = 19
 ctx.game.player.attack = function() error("unobserved melee fallback must not fire") end
 ctx.tick.time = 15.1
-tick(ctx)
+hunt_tick(ctx)
 assert(attack_inputs[#attack_inputs] == "off" and not ctx.state.combat,
     "MP fallback must release the old held skill and re-evaluate physical attack geometry")
 ctx.game.inventory.equipped = {{slot = -11, item_id = 1322005}}
@@ -105,15 +106,15 @@ ctx.game.character.attack_profile = {weapon_id = 1322005, action_set = 1, family
 ctx.game.scene.monsters[1].object_id = 1001
 ctx.game.player.attack = function() attack_inputs[#attack_inputs + 1] = "ordinary"; return true end
 ctx.tick.time = 15.3
-assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == "ordinary",
+assert(hunt_tick(ctx) == nil and attack_inputs[#attack_inputs] == "ordinary",
     "low MP can use a verified ordinary action set rather than the configured spell")
 ctx.game.character.attack_profile.move_action = 2
 ctx.tick.time = 15.4
-assert(tick(ctx) == nil and attack_inputs[#attack_inputs] == "off",
+assert(hunt_tick(ctx) == nil and attack_inputs[#attack_inputs] == "off",
     "the held ordinary attack must release when the verified standing pose is lost")
 ctx.scene.terrain.status = "unavailable"
 ctx.tick.time = 16
-tick(ctx)
+hunt_tick(ctx)
 assert(not ctx.state.combat and attack_inputs[#attack_inputs] == "off",
     "combat stops a ground attack when the terrain observation becomes unavailable")
 io_module.poll, io_module.publish, io_module.event, game = saved_poll, saved_publish, saved_event, saved_game
