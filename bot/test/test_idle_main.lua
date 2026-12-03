@@ -112,10 +112,17 @@ for index = 1, math.huge do
     if name == nil then break end
     dependencies[name] = value
 end
-local resident_module, combat_module = assert(dependencies.resident), assert(dependencies.combat)
-local saved_resident = resident_module.step
+local combat_module = assert(dependencies.combat)
+assert(dependencies.resident == nil, "main must not load the legacy resident scheduler")
+-- R5：主控只以插件主机托管形态运行；业务会话身份只来自 bot.sessions 事实。
+local hosted = dofile("bot/test/fixtures/hosted.lua")
+hosted.install(ctx, {
+    sessions = {idle = "idle-session", navigate = "navigate-session", follow = "follow-session",
+        hunt = "hunt-session", survival = "survival-session",
+        equipment = "equipment-session", ap = "ap-session", sp = "sp-session"},
+})
 tick(ctx)
-assert(idle_calls == 1, "main must route terrain-ready idle ticks through the defense controller")
+assert(idle_calls == 0, "hosted main must not take over idle behavior execution")
 
 ctx.state.idle_guard = {
     scope = tostring(fixture.map_id) .. ":1",
@@ -244,167 +251,20 @@ assert(
         == "running"
 )
 assert(ctx.state.combat ~= nil)
-ctx.state.idle_guard = {
-    scope = tostring(fixture.map_id) .. ":1",
-    action = "combat",
-    target = 7,
-    combat_platform = 1,
-    ignored = {},
-    failed = {},
-    next_scan = 14,
-}
-resident_module.step = function() return { module = "sustain", status = "running", block_dynamic = true } end
-ctx.tick.time, ctx.tick.index = 14, 7
-ctx.state.last_poll = nil
-tick(ctx)
-assert(
-    ctx.state.combat == nil and ctx.state.idle_guard == nil and moves[#moves] == "skill_stop",
-    "resident takeover without a new action must release idle defensive combat"
-)
+-- R5：resident 常驻调度已删除（生存/装备/AP/SP 由插件主机会话执行），原
+-- block_dynamic/action_owned/takeover 用例只验证已删语义，随之删除。
 
-ctx.state.mover = {status = "done"}
-ctx.state.travel = {}
-defensive_world.now = 15
-assert(
-    combat_module.step(ctx, defensive_world, defensive_world.mobs[1], ctx.state.mover, {defensive = true})
-        == "running"
-)
-ctx.state.idle_guard = {
-    scope = tostring(fixture.map_id) .. ":1",
-    action = "combat",
-    target = 7,
-    combat_platform = 1,
-    ignored = {},
-    failed = {},
-    next_scan = 15,
-}
-local first_new_action = #moves + 1
-resident_module.step = function(context)
-    context.game.player.equip("test-ref", -11)
-    return {module = "equipment", status = "claiming", block_dynamic = true,
-        action_owned = true}
-end
-ctx.tick.time, ctx.tick.index = 15, 8
-ctx.state.last_poll = nil
-local observed_x, observed_y = ctx.game.character.x, ctx.game.character.y
-ctx.game.character.x, ctx.game.character.y = nil, nil
-tick(ctx)
-ctx.game.character.x, ctx.game.character.y = observed_x, observed_y
-local saw_equip, overwritten = false, false
-for index = first_new_action, #moves do
-    if moves[index] == "equip" then saw_equip = true end
-    if saw_equip and moves[index] == "player_stop" then overwritten = true end
-end
-assert(ctx.state.combat == nil and ctx.state.idle_guard == nil and saw_equip and not overwritten,
-    "idle cleanup must preserve a resident one-shot action submitted in the same tick")
-
-ctx.state.mover = {status = "running", jump_held = true}
-ctx.state.idle_guard = {
-    scope = tostring(fixture.map_id) .. ":1",
-    action = "refuge",
-    refuge = {kind = "platform", platform = 1},
-}
-ctx.game.player.skill(1)
-local first_release = #moves + 1
-resident_module.step = function()
-    return {module = "sustain", status = "claiming", block_dynamic = true,
-        action_owned = false}
-end
-ctx.tick.time, ctx.tick.index = 16, 9
-ctx.state.last_poll = nil
-tick(ctx)
-local released = false
-for index = first_release, #moves do
-    if moves[index] == "skill_stop" then released = true end
-end
-assert(ctx.state.mover == nil and ctx.state.idle_guard == nil and released,
-    "resident takeover without a new action must release a discarded refuge mover action")
-
-ctx.state.equipment_takeover_active = nil
-local suspended_travel = {index = 2, graph = {}, mover = {}, path = {}, portal_wait = 17,
-    rope_portal = {index = 9}, rope_portal_armed = true}
-ctx.state.travel = suspended_travel
-resident_module.step = function()
-    return {module = "equipment", status = "claiming", block_dynamic = true,
-        action_owned = false, movement_owned = false}
-end
-ctx.tick.time, ctx.tick.index = 17, 10
-ctx.state.last_poll = nil
-tick(ctx)
-assert(ctx.state.equipment_takeover_active == true)
-assert(ctx.state.travel == suspended_travel and suspended_travel.index == 2
-    and suspended_travel.graph == nil and suspended_travel.mover == nil and suspended_travel.path == nil
-    and suspended_travel.portal_wait == 17 and suspended_travel.rope_portal.index == 9
-    and suspended_travel.rope_portal_armed == true and suspended_travel.suspended_at == 17,
-    "equipment takeover must suspend a route without losing its leg or pending portal confirmation")
-ctx.state.equipment_runtime = {mover = {status = "running", jump_held = true}, stable = {count = 1}}
-resident_module.step = function()
-    return {module = "sustain", status = "claiming", block_dynamic = true,
-        action_owned = false, movement_owned = false}
-end
-ctx.tick.time, ctx.tick.index = 18, 11
-ctx.state.last_poll = nil
-tick(ctx)
-assert(ctx.state.equipment_takeover_active == nil and ctx.state.equipment_runtime.mover == nil
-    and ctx.state.equipment_runtime.stable == nil,
-    "higher-priority resident work must discard interrupted equipment movement state")
-resident_module.step = function()
-    return {module = "equipment", status = "claiming", block_dynamic = true,
-        action_owned = false, movement_owned = false}
-end
-ctx.tick.time, ctx.tick.index = 19, 12
-ctx.state.last_poll = nil
-tick(ctx)
-assert(ctx.state.equipment_takeover_active == true,
-    "equipment must re-establish takeover before resuming safe movement")
-local first_safe_move = #moves + 1
-resident_module.step = function(context)
-    context.game.player.move("right")
-    context.game.player.jump()
-    return {module = "equipment", status = "claiming", block_dynamic = true,
-        action_owned = true, movement_owned = true}
-end
-ctx.tick.time, ctx.tick.index = 20, 13
-ctx.state.last_poll = nil
-tick(ctx)
-local saw_right, saw_jump, movement_overwritten, action_overwritten = false, false, false, false
-for index = first_safe_move, #moves do
-    if moves[index] == "right" then saw_right = true end
-    if moves[index] == "jump" then saw_jump = true end
-    if saw_right and moves[index] == "stop" then movement_overwritten = true end
-    if saw_jump and moves[index] == "jump_stop" then action_overwritten = true end
-end
-assert(saw_right and saw_jump and not movement_overwritten and not action_overwritten,
-    "equipment safe movement must retain both resident input channels after main cleanup")
-ctx.state.travel = nil
-resident_module.step = function()
-    return {module = "equipment", status = "idle", block_dynamic = false}
-end
-ctx.tick.time, ctx.tick.index = 21, 14
-ctx.state.last_poll = nil
-tick(ctx)
-assert(ctx.state.equipment_takeover_active == nil,
-    "equipment takeover ownership must clear after every resident module releases")
-
-resident_module.step = saved_resident
-ctx.state.bot.phase, ctx.state.bot.behavior_kind, ctx.state.bot.target = nil, "idle", nil
 ctx.state.graph, ctx.state.graph_generation = graph, 1
 ctx.state.last_poll = nil
 ctx.game.world.scene_generation = 2
 ctx.tick.time, ctx.tick.index = 15, 8
-local idle_before_rebuild = idle_calls
 tick(ctx)
-assert(
-    idle_calls == idle_before_rebuild and ctx.state.graph_generation == 2,
-    "scene transitions must rebuild terrain without running refuge search in the same tick"
-)
+assert(ctx.state.graph_generation == 2, "scene transitions must rebuild terrain")
+assert(idle_calls == 0, "hosted main must never take over idle refuge search")
 ctx.state.last_poll = nil
 ctx.tick.time, ctx.tick.index = 16, 9
 tick(ctx)
-assert(
-    idle_calls == idle_before_rebuild + 1,
-    "idle refuge search must resume on the tick after terrain reconstruction"
-)
+assert(idle_calls == 0, "hosted main must keep the idle behavior session in charge")
 
 local revive_calls, revive_status = 0, {}
 player.revive = function()
@@ -596,18 +456,26 @@ io_module.move_result = original_move_result
 io_module.poll, io_module.publish, io_module.event = saved_poll, saved_publish, saved_event
 idle.step, follow_crossmap.step, game = saved_idle, saved_crossmap, saved_game
 
--- R1f-2b-2：插件主机托管运行时不再由主控直接接替 idle/hunt/follow；显式单会话
--- 自部署仍保留原回退路径。
+-- R5：主控托管化收尾。删除 hosted_runtime 分支、legacy resident 调度与
+-- idle/hunt/follow 行为直连回退；会话缺席窗口只做安全停手/放键。
 do
     local main_file = assert(io.open("bot/main.lua", "r"))
     local source = main_file:read("*a")
     main_file:close()
-    assert(source:find("local hosted_runtime = context.plugin_root ~= nil", 1, true) ~= nil,
-        "main must detect the hosted runtime")
-    assert(source:find("idle_absent and not hosted_runtime", 1, true) ~= nil,
-        "hosted idle must not fall back to direct execution")
-    assert(source:find("if hosted_runtime then", 1, true) ~= nil,
-        "hosted hunt must not fall back to direct execution")
-    assert(source:find("hosted_runtime and {module = \"none\", status = \"idle\"}", 1, true) ~= nil,
-        "hosted runtime must not run the legacy resident scheduler")
+    assert(source:find("hosted_runtime", 1, true) == nil,
+        "main must not branch on the hosted runtime marker")
+    assert(source:find("lib.resident", 1, true) == nil,
+        "main must not load the legacy resident scheduler")
+    assert(source:find("can_delegate", 1, true) == nil,
+        "main must not keep the delegation fallback gate")
+    assert(source:find("idle_absent", 1, true) == nil,
+        "main must not keep the idle direct-execution fallback")
+    assert(source:find("hunt_phase.step", 1, true) == nil,
+        "main must not execute hunt behavior directly")
+    assert(source:find("follow_phase.step", 1, true) == nil,
+        "main must not execute follow behavior directly")
+    assert(source:find("idle.step(context, world, memory.graph, ensure_mover, {refuge_only = true})", 1, true) ~= nil,
+        "supply retreat shelter must keep the main-owned idle refuge transition")
+    assert(source:find("plugin_host/unavailable", 1, true) ~= nil,
+        "main must record a missing plugin hosting capability")
 end

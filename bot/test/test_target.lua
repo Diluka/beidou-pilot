@@ -254,16 +254,8 @@ for _, goal in ipairs({fixture.map_id, 999}) do
     assert(mode_of(ctx.state.bot) == "idle" and input.moves == 0)
 end
 
--- No selectable mob or loot starts patrol; a newly landed drop preempts it.
-ctx = scenario("hunt", nil, 10, 100)
-ctx.game.scene.monsters = {{object_id = 9, template_id = 100, active = false, x = 10, y = 100}}
-ctx.game.scene.drops = {{object_id = 11, item_id = 4000000, landed = false, x = 15, y = 100}}
-tick(ctx)
-assert(mode_of(ctx.state.bot) == "hunt" and event_count("hunt/patrol") == 1)
-ctx.game.scene.drops[1].landed = true
-tick(ctx, 0.001)
-tick(ctx, 0.002)
-assert(mode_of(ctx.state.bot) == "hunt" and input.pickups > 0, "loot must preempt patrol after releasing its action")
+-- R5：hunt 行为由插件主机会话执行，主控不再直连 hunt_phase。原“主控启动
+-- 巡逻/拾取抢占”用例只验证已删语义，行为契约保留在 test_hunt/test_hunt_phase。
 
 -- NPC drop policy is an explicit safe-context caller decision, never inferred from a name.
 local target_module, terrain_module = require("lib.target"), require("lib.terrain")

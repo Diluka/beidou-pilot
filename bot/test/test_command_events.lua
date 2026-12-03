@@ -82,6 +82,10 @@ local ctx = {
 }
 ctx.state.bot.bot_root = "/test"
 ctx.state.bot_root = "/test"
+-- R5：主控只以插件主机托管形态运行，业务会话身份来自 bot.sessions 事实。
+local hosted = dofile("bot/test/fixtures/hosted.lua")
+hosted.install(ctx, {sessions = {idle = "idle-session", navigate = "navigate-session",
+    follow = "follow-session", hunt = "hunt-session"}})
 local file = assert(io.open("bot/main.lua"))
 local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/main.lua"))()
 file:close()

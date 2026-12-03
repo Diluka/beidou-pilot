@@ -163,6 +163,11 @@ local wire = {state = {bot_root = "", bot = { behavior_kind = "hunt", config = w
         inventory = inventory, scene = {monsters = {monster}, drops = {}}}}
 local hint
 wire.game.heat_sample = function(key, target_id) hint = {key = key, object_id = target_id} end
+-- R5：heat 目标提示由插件主机会话的 bot.field.hunt 投影给出；主控只负责发布
+-- heat_sample 提示，不直接执行狩猎。
+local hosted = dofile("bot/test/fixtures/hosted.lua")
+hosted.install(wire, {sessions = {hunt = "hunt-session"},
+    facts = {["bot.field.hunt"] = {session_id = "hunt-session", value = {heat_target_id = 17}}}})
 main(wire)
 assert(hint and hint.object_id == 17 and not disk[39], "the action session provides a hint but never saves heat")
 
