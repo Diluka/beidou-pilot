@@ -354,7 +354,8 @@ local function handle_move(context, state, command, now)
     local request = {
         request_id = request_id,
         kind = "navigate",
-        target_kind = target.kind,
+        -- movement 只需要 point/platform；NPC/玩家在选择阶段已解析为坐标。
+        target_kind = target.kind == "platform" and "platform" or "point",
         tolerance = target.kind == "platform" and 12 or 24,
         command_id = request_id,
         version = protocol.VERSION,

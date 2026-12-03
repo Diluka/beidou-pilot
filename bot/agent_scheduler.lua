@@ -140,7 +140,11 @@ function main(context)
             local goal_id, reason = scheduler.submit_goal(agent, spec, now)
             state.agent_request_id = request.request_id
             state.agent_goal_id = goal_id
-            state.agent_request_error = goal_id and nil or tostring(reason or "submit_failed")
+            if goal_id then
+                state.agent_request_error = nil
+            else
+                state.agent_request_error = tostring(reason or "submit_failed")
+            end
             dev.file_id, dev.goal_id = nil, nil
             io_module.event(context, "agent/request", {
                 request_id = request.request_id,
