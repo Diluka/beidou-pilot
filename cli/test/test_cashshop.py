@@ -113,6 +113,19 @@ def notice():
     }
 
 
+def duplicate_notice():
+    return {
+        "address": "fixture-duplicate",
+        "window": {
+            "game_rect": {"left": 507, "top": 302, "right": 1013, "bottom": 418},
+            "buttons": [
+                {"control_id": 6, "layout_x": 155, "layout_y": 86, "width": 47, "height": 19},
+                {"control_id": 7, "layout_x": 205, "layout_y": 86, "width": 47, "height": 19},
+            ],
+        },
+    }
+
+
 class DeriveCategoryTest(unittest.TestCase):
     def test_sn_prefix_is_category_and_subcategory(self):
         self.assertEqual(cashshop._derive_category(50200093), (5, 2))
@@ -339,3 +352,85 @@ class BuyTargetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoticeControlsTest(unittest.TestCase):
+    def test_notice_control_ids(self):
+        self.assertEqual(cashshop._notice_controls(notice()["window"]), {1})
+        self.assertEqual(cashshop._notice_controls(duplicate_notice()["window"]), {6, 7})
+        self.assertEqual(cashshop._notice_controls({}), set())
+
+
+class WaitModalTest(unittest.TestCase):
+    def test_duplicate_confirmation_opens_standard_modal(self):
+        observations = iter([state(notice=duplicate_notice()), state(modal=modal())])
+        with (
+            patch.object(cashshop, "_observe_retry", side_effect=lambda backend: next(observations)),
+            patch.object(cashshop, "_click_notice_control") as click_notice,
+        ):
+            _, returned = cashshop._wait_modal(Mock(), 50200093, 9111000, 6400, timeout=3.0)
+        self.assertEqual(returned["count"], 1)
+        click_notice.assert_called_once()
+        self.assertEqual(click_notice.call_args.args[2], 6)
+
+    def test_single_button_notice_reports_rejection(self):
+        with (
+            patch.object(cashshop, "_observe_retry", return_value=state(notice=notice())),
+            patch.object(cashshop, "_click_notice_control") as click_notice,
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop._wait_modal(Mock(), 50200093, 9111000, 6400, timeout=3.0)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_rejected")
+        self.assertEqual(click_notice.call_args.args[2], 1)
+
+
+class PurchaseDisabledTest(unittest.TestCase):
+    def test_disabled_buy_button_is_not_clicked(self):
+        report = state()
+        for button in report["grid"]["window"]["buttons"]:
+            if button["control_id"] == 2000:
+                button["enabled"] = False
+        with (
+            patch.object(cashshop, "_open_if_needed", return_value=(report, True)),
+            patch.object(cashshop, "_require_clean", return_value=report["grid"]),
+            patch.object(cashshop, "_select_category", return_value=report),
+            patch.object(cashshop, "_select_subcategory", return_value=report),
+            patch.object(cashshop, "_find_item", return_value=(report, item())),
+            patch.object(cashshop, "_observe", return_value=report),
+            patch.object(cashshop, "_balances", return_value=(40000, 0, 0)),
+            patch.object(cashshop, "_capacity", return_value=24),
+            patch.object(cashshop, "_click") as click,
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.expand(Mock(), "equip", dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_disabled")
+        click.assert_not_called()
+
+
+class BuyCandidateFallbackTest(unittest.TestCase):
+    def test_disabled_candidate_falls_through_to_next_sn(self):
+        candidates = [
+            {"sn": 30100000, "item_id": 5071000, "price": 300, "on_sale": True},
+            {"sn": 30100001, "item_id": 5071000, "price": 3000, "on_sale": True},
+        ]
+        disabled = ClientError("cashshop_purchase_disabled", "disabled", {})
+        with (
+            patch.object(cashshop, "_catalog_candidates", return_value=candidates),
+            patch.object(
+                cashshop, "_purchase", side_effect=[disabled, {"status": "purchased", "sn": 30100001}]
+            ) as purchase,
+        ):
+            result = cashshop.buy(Mock(), sn=None, item=5071000, dry_run=False, keep_open=False)
+        self.assertEqual(result["sn"], 30100001)
+        self.assertEqual(purchase.call_count, 2)
+
+    def test_all_disabled_candidates_report_disabled(self):
+        candidates = [{"sn": 30100000, "item_id": 5071000, "price": 300, "on_sale": True}]
+        disabled = ClientError("cashshop_purchase_disabled", "disabled", {"control_id": 2009})
+        with (
+            patch.object(cashshop, "_catalog_candidates", return_value=candidates),
+            patch.object(cashshop, "_purchase", side_effect=disabled),
+        ):
+            with self.assertRaises(ClientError) as caught:
+                cashshop.buy(Mock(), sn=None, item=5071000, dry_run=False, keep_open=False)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_disabled")

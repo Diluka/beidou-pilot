@@ -28,7 +28,7 @@ SUBCATEGORY_ROW_OFFSET = 64
 SUBCATEGORY_CENTERS = {5: (32, 90, 135, 171, 204, 234, 262)}
 # 商品页支持 PageUp/PageDown 翻页；单次定位最多翻页次数，限制等待时间。
 VK_PAGE_DOWN = 0x22
-PAGE_MAX_STEPS = 24
+PAGE_MAX_STEPS = 64
 # 候选 SN 上限：同一 ItemId 可能有多个过期时长或性别版本，逐个核对当前页。
 MAX_CANDIDATES = 6
 
@@ -321,38 +321,59 @@ def _find_item(backend: Backend, sn: int, item_id: int | None) -> tuple[JsonObje
     )
 
 
-def _wait_modal(
-    backend: Backend, sn: int, item_id: int, price: int, *, timeout: float
-) -> tuple[JsonObject, JsonObject]:
+def _wait_modal(backend: Backend, sn: int, item_id: int | None, price: int, *,
+                timeout: float) -> tuple[JsonObject, JsonObject]:
     until = time.monotonic() + timeout
     while True:
-        state = _observe(backend)
+        state = _observe_retry(backend)
         if _count(state, "modal_count") == 1:
             modal = _window(state, "modal")
             items = modal.get("items")
-            if (
-                isinstance(items, list)
-                and len(items) == 1
-                and isinstance(items[0], dict)
-                and items[0].get("sn_candidate") == sn
-                and items[0].get("item_id_candidate") == item_id
-                and items[0].get("price_candidate") == price
-                and items[0].get("secure_value_checksum_valid") is True
-            ):
+            if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
+                    and items[0].get("sn_candidate") == sn
+                    and (item_id is None or items[0].get("item_id_candidate") == item_id)
+                    and items[0].get("price_candidate") == price
+                    and items[0].get("secure_value_checksum_valid") is True):
                 return state, modal
             _cancel_modal(backend, modal)
-            raise ClientError(
-                "cashshop_modal_mismatch",
-                "购买确认窗商品与目标不一致，已取消，未确认购买。",
-                {"sn": sn, "item_id": item_id, "price": price, "modal": modal},
-            )
+            raise ClientError("cashshop_modal_mismatch", "购买确认窗商品与目标不一致，已取消，未确认购买。",
+                              {"sn": sn, "item_id": item_id, "price": price, "modal": modal})
+        if _count(state, "notice_count") == 1:
+            notice = _window(state, "notice")
+            controls = _notice_controls(_window_of(notice, "window"))
+            if {6, 7} <= controls:
+                # “该道具已存在。真要买道具吗？”重复购买确认窗：确定后进入标准购买确认。
+                _click_notice_control(backend, notice, 6)
+                time.sleep(0.3)
+            elif controls == {1}:
+                # 单按钮信息提示窗（服务器拒绝或普通提示）：关闭后按成交未确认处理。
+                _click_notice_control(backend, notice, 1)
+                raise ClientError("cashshop_purchase_rejected", "购买按钮点击后出现服务器提示，未进入确认窗，未购买。",
+                                  {"sn": sn, "item_id": item_id})
+            else:
+                raise ClientError("cashshop_modal_not_confirmed", "购买按钮点击后出现未识别的提示窗，未继续确认。",
+                                  {"sn": sn, "item_id": item_id, "notice": notice})
+            state = None
         if time.monotonic() >= until:
-            raise ClientError(
-                "cashshop_modal_not_confirmed",
-                "购买按钮点击后确认窗未出现，未继续确认。",
-                {"sn": sn, "item_id": item_id, "cashshop": state},
-            )
-        time.sleep(0.05)
+            raise ClientError("cashshop_modal_not_confirmed", "购买按钮点击后确认窗未出现，未继续确认。",
+                              {"sn": sn, "item_id": item_id})
+        if state is not None and _count(state, "modal_count") == 0 and _count(state, "notice_count") == 0:
+            time.sleep(0.1)
+
+
+def _notice_controls(window: JsonObject) -> set[int]:
+    buttons = window.get("buttons")
+    if not isinstance(buttons, list):
+        return set()
+    return {cast(int, button["control_id"]) for button in buttons
+            if isinstance(button, dict) and type(button.get("control_id")) is int}
+
+
+def _click_notice_control(backend: Backend, notice: JsonObject, control_id: int) -> None:
+    window = _window_of(notice, "window")
+    rect = _rect(window)
+    x, y = _button_center(window, control_id)
+    _click(backend, cast(int, rect["left"]) + x, cast(int, rect["top"]) + y)
 
 
 def _cancel_modal(backend: Backend, modal: JsonObject) -> None:
@@ -633,8 +654,15 @@ def _purchase(
     if type(slot) is not int or not 0 <= slot < 10:
         raise ClientError("cashshop_layout_unavailable", "目标商品槽位无效，未点击购买。", {"item": item})
     window = _window_of(_window(state, "grid"), "window")
+    buy_control = 2000 + slot * 3
+    buy_button = _button(window, buy_control)
+    if buy_button.get("enabled") is not True:
+        raise ClientError(
+            "cashshop_purchase_disabled", "目标商品的购买按钮不可用，未购买。",
+            {"sn": sn, "item_id": item_id, "control_id": buy_control},
+        )
     grid_left, grid_top = _origin(state, "grid")
-    x, y = _button_center(window, 2000 + slot * 3)
+    x, y = _button_center(window, buy_control)
     _click(backend, grid_left + x, grid_top + y)
     state, modal = _wait_modal(backend, sn, item_id, price, timeout=8.0)
     modal_window = _window_of(modal, "window")
@@ -726,25 +754,25 @@ def buy(backend: Backend, *, sn: int | None, item: int | None, dry_run: bool, ke
             raise ClientError("cashshop_item_not_found", "本客户端商品资料中没有该 ItemId。", {"item_id": item})
         if dry_run:
             return _dry_run(backend, sn=cast(int, candidates[0]["sn"]), item_id=item, capacity_type=None)
+        disabled: ClientError | None = None
         last_error: ClientError | None = None
         for candidate in candidates:
             try:
-                return _purchase(
-                    backend, sn=cast(int, candidate["sn"]), item_id=item, capacity_type=None, keep_open=keep_open
-                )
+                return _purchase(backend, sn=cast(int, candidate["sn"]), item_id=item, capacity_type=None,
+                                 keep_open=keep_open)
             except ClientError as error:
-                if error.code not in {
-                    "cashshop_item_not_found",
-                    "cashshop_category_not_selected",
-                    "cashshop_subcategory_not_selected",
-                }:
+                if error.code == "cashshop_purchase_disabled":
+                    disabled = error
+                    continue
+                if error.code not in {"cashshop_item_not_found", "cashshop_category_not_selected",
+                                      "cashshop_subcategory_not_selected"}:
                     raise
                 last_error = error
-        raise ClientError(
-            "cashshop_item_not_found",
-            "候选 SN 都未能定位到在售商品，未购买。",
-            {"item_id": item, "last_error": last_error.details if last_error else None},
-        )
+        if disabled is not None:
+            raise ClientError("cashshop_purchase_disabled", "候选 SN 的购买按钮都不可用，未购买。",
+                              {"item_id": item, "reason": disabled.details})
+        raise ClientError("cashshop_item_not_found", "候选 SN 都未能定位到在售商品，未购买。",
+                          {"item_id": item, "last_error": last_error.details if last_error else None})
     if dry_run:
         return _dry_run(backend, sn=sn, item_id=None, capacity_type=None)
     return _purchase(backend, sn=sn, item_id=None, capacity_type=None, keep_open=keep_open)
