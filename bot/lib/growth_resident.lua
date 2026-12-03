@@ -75,13 +75,13 @@ local function admission(ctx, world, worker)
     if not controller or controller.status ~= "running" or controller.control_released ~= true then
         return nil, "controller_release_pending"
     end
-    -- supply 收货许可仍以 coordinator goal 的 workflow_token 为界（R4 再迁）。
+    -- supply 收货许可由主控 controller_context 直接投影：本窗口 token 必须与主控
+    -- 当前 supply 窗口一致且窗口未过期，不再中转 coordinator goal。
     local supply_scope = false
     if control.phase == "supply_hold" and worker == "equipment" and type(grant.equipment_ref) == "string" then
-        local goal_fact = ctx.shared.read("bot.primary_goal")
-        local goal = goal_fact and goal_fact.session_id == "resident-primary-goal" and goal_fact.value
-        supply_scope = type(goal) == "table" and goal.kind == "supply" and not goal.workflow_token
-            and goal.request_id == grant.workflow_token
+        supply_scope = control.kind == "supply" and control.status == "ready"
+            and type(control.growth_supply_token) == "string"
+            and control.growth_supply_token == grant.workflow_token
             and type(grant.workflow_deadline) == "number" and os.time() < grant.workflow_deadline
     end
     if not (control.phase == nil and active_primary[control.kind] and grant.equipment_ref == nil or supply_scope) then
@@ -113,10 +113,10 @@ function M.main(ctx, worker)
     end
     local window, reason, equipment_ref = admission(ctx, world, worker)
     local retire = ctx.shared.read("bot.growth_retire")
-    local primary = retire and ctx.shared.read("bot.primary_goal")
-    local retiring = retire and primary and primary.session_id == "resident-primary-goal"
-        and primary.value.executor_session_id == retire.session_id and primary.value.kind == "supply"
-        and retire.value[worker] == ctx.tick.script_id
+    local control_fact = retire and ctx.shared.read("bot.controller_context")
+    local control = control_fact and control_fact.value
+    local retiring = retire and type(control) == "table" and control.controller_session_id == retire.session_id
+        and control.kind == "supply" and retire.value[worker] == ctx.tick.script_id
     if retiring or state.bot.config[config_keys[worker]] == 0 then
         window, reason = nil, retiring and "supply_handoff" or "disabled"
     end

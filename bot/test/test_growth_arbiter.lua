@@ -446,10 +446,9 @@ assert(#hostile <= 128 and hostile:match("^[%w_.:%-]+$") ~= nil, "request_id mus
 do
     local bus = new_bus()
     local worker = new_worker("ap", {events = bus, admission = false})
-    worker.facts["bot.primary_goal"] = {session_id = "resident-primary-goal", value = {
-        kind = "supply", status = "ready", generation = 9, character_id = 7,
-        executor_session_id = "controller", controller_session_id = "controller",
-        growth_window = nil, scene_generation = 5,
+    worker.facts["bot.controller_context"] = {value = {
+        kind = "supply", status = "ready", controller_session_id = "controller",
+        character_id = 7, scene_generation = 5,
     }}
     worker.facts["bot.growth_retire"] = {session_id = "controller", value = {ap = "this-ap"}}
     local value, reason = worker.main(worker.context)
