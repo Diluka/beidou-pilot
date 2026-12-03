@@ -117,10 +117,12 @@ bot/
 
 ### 6.3 Config keys
 
-`bot/defaults.lua` 只提供下列键和值；它们是配置占位，不直接触发游戏行为：
+`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源；下表与它、与 [`bot/README.md`](../bot/README.md#默认值) 的默认值表逐项一致，并由 `bot/test/test_config_contract.lua` 锁定。它们是配置占位，不直接触发游戏行为：
 
 | 键 | 默认值 |
 | --- | --- |
+| `owner_name` | `""` |
+| `owner_character_id` | `0` |
 | `attack_skill_id` | `0` |
 | `attack_mode` | `"melee"` |
 | `attack_range` | `110` |
@@ -140,7 +142,22 @@ bot/
 | `loot_radius` | `150` |
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
-| `metrics_enabled` | `1`（0 为关闭） |
+| `metrics_enabled` | `1` |
+| `map_heat_enabled` | `1` |
+| `memory_enabled` | `0` |
+| `action_proxy` | `1` |
+| `survival_arbiter` | `1` |
+| `behavior_arbiter` | `1` |
+| `growth_arbiter` | `1` |
+| `external_intake` | `1` |
+| `domain_channel` | `0` |
+| `resident_equipment_enabled` | `1` |
+| `resident_equipment_safe_maps` | `""` |
+| `resident_ap_enabled` | `1` |
+| `resident_sp_enabled` | `1` |
+| `skill_template` | `"auto"` |
+
+表中没有的键会被 `bot/lib/state.lua` 忽略。开关类键 `0` 关闭，回退语义、事件总线前提与读取时机见 [`bot/README.md`](../bot/README.md#角色可选开关) 的“角色可选开关”。
 
 ### 6.4 世界模型
 
