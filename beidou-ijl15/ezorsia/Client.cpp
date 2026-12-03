@@ -1076,6 +1076,11 @@ unsigned int __fastcall SendDeleteCharPacket(unsigned char* This, int _)
 	return 0;
 }
 
+Client::CashShopLayout Client::CashShopLayoutOffsets()
+{
+	return { nLeftOfsetted5, nTopOfsetted5, nLeftOfsetted4, nTopOfsetted4, nLeftOfsetted7, nTopOfsetted7 };
+}
+
 void Client::DeleteChar()
 {
 	//客户端绕过PIN删除角色 
