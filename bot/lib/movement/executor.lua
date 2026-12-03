@@ -632,8 +632,12 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(tick, state, env)
     if not ok then
+        local message = tostring(result)
+        if type(env.event) == "function" then
+            pcall(env.event, "agent.movement.runtime_error", {message = message})
+        end
         finish(state, env, "failed", "runtime_error")
-        return false, tostring(result)
+        return false, message
     end
     return true
 end
