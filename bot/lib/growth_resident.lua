@@ -63,7 +63,7 @@ local function admission(ctx, world, worker)
     if not fact or not control_fact then return nil, "admission_unavailable" end
     local control, grant = control_fact.value, fact.value
     if type(control) ~= "table" or type(grant) ~= "table"
-        or control.status ~= "ready" or control.controller_session_id ~= fact.session_id
+        or control.status ~= "ready" or control.controller_session_id ~= grant.controller_session_id
         or not world.character or world.character.id ~= control.character_id
         or grant.worker ~= worker or grant.session_id ~= ctx.tick.script_id
         or control.scene_generation ~= ctx.tick.scene_generation
@@ -71,7 +71,7 @@ local function admission(ctx, world, worker)
         or type(grant.window) ~= "string" or grant.window ~= control.growth_window then
         return nil, "admission_denied"
     end
-    local controller = ctx.tick.session_status(fact.session_id)
+    local controller = ctx.tick.session_status(control.controller_session_id)
     if not controller or controller.status ~= "running" or controller.control_released ~= true then
         return nil, "controller_release_pending"
     end
