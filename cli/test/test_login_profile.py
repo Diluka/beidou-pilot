@@ -415,6 +415,7 @@ class LoginProfileContract(unittest.TestCase):
         roster = {"characters_available": True, "characters": [first, desired]}
         for observed in (desired,):
             with self.subTest(observed=observed["id"]):
+                pages = iter(("credentials", "channel"))
                 stages = iter(
                     (
                         {**running, "stage": "LOGIN"},
@@ -453,14 +454,16 @@ class LoginProfileContract(unittest.TestCase):
                                 "character": {**observed, "hp": 20},
                             }
                         )
-                    if name == "runtime-ui":
-                        return ""
                     self.fail(f"未预期的引擎调用：{name}")
 
                 output = io.StringIO()
                 with (
                     patch.object(Backend, "_run", side_effect=engine) as invoke,
                     patch.object(Backend, "desktop") as desktop,
+                    patch(
+                        "beidou_pilot.gui_login.advance_existing_login",
+                        side_effect=lambda *args, **kwargs: next(pages, None),
+                    ),
                     patch(
                         "beidou_pilot.bridge.BridgeClient.snapshot",
                         return_value={
@@ -496,13 +499,10 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(str(self.root / "server.json"), result["data"]["server_file"])
                 actions = [action for invoked in desktop.call_args_list for action in invoked.args[0]]
                 self.assertEqual([["Right"]], [action["keys"] for action in actions if action["action"] == "hold"])
-                self.assertIn({"action": "double-click", "x": 30, "y": 10}, actions)
-                self.assertFalse(
-                    any(
-                        action.get("action") == "click" and action.get("x") == 866 and action.get("y") == 223
-                        for action in actions
-                    ),
-                    "最终选角不得再使用固定桌面坐标",
+                self.assertEqual(
+                    [{"action": "hold", "keys": ["Right"], "seconds": 0.08}, {"action": "wait", "seconds": 0.15}],
+                    actions,
+                    "登录页与选角提交已原生化，桌面只保留角色页左右导航",
                 )
                 self.assertEqual(1, file_sync.call_count, "attempt 文件须在发布前 fsync")
                 directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))
@@ -516,16 +516,9 @@ class LoginProfileContract(unittest.TestCase):
                 attempt = json.loads((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").read_text())
                 self.assertEqual(login_action.call_args.kwargs["request_id"], attempt["request_id"])
                 self.assertEqual(native_pid, attempt["pid"])
-                self.assertEqual(
-                    [
-                        call("runtime-ui", ["type-private"], payload=secret)
-                        for secret in ("fixture-user", "fixture-password")
-                    ],
-                    [
-                        invoked
-                        for invoked in invoke.call_args_list
-                        if invoked.args[:2] == ("runtime-ui", ["type-private"])
-                    ],
+                self.assertFalse(
+                    any(invoked.args[:1] == ("runtime-ui",) for invoked in invoke.call_args_list),
+                    "登录页原生动作不再使用运行时 UI 键鼠注入",
                 )
                 self.assertNotIn("fixture-password", output.getvalue())
 

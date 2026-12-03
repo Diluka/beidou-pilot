@@ -77,6 +77,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
     stage = observe_stage()
     resumed = stage["stage"] == "IN_GAME"
     completed: list[str] = []
+    sent_login_page: str | None = None
     while True:
         current = stage["stage"]
         if current == "IN_GAME" and time.monotonic() < deadline:
@@ -134,41 +135,32 @@ def open_game(backend: Backend, *, profile: LoginProfile,
         login = stage.get("login")
         pending = isinstance(login, dict) and (login.get("request_pending") or login.get("transition_pending"))
         if current in {"LOGIN", "WORLD_SELECT", "CHANNEL_SELECT", "CHARACTER_SELECT"} and not pending:
-            geometry = stage.get("game_geometry")
-            if not isinstance(geometry, dict) or geometry.get("width") != 1280 or geometry.get("height") != 720:
-                raise ClientError("unsupported_login_geometry", "登录布局须为当前已验证的 1280×720 游戏区。", stage)
-            x, y = cast(int, geometry["x"]), cast(int, geometry["y"])
-            if current == "LOGIN" and "login" not in completed:
-                if stage.get("renderer") != "intel":
-                    stage = observe_stage(.5)
+            if current in {"LOGIN", "WORLD_SELECT", "CHANNEL_SELECT"}:
+                from .gui_login import advance_existing_login
+                from .profile import AccountProfile
+
+                try:
+                    page = advance_existing_login(
+                        backend,
+                        AccountProfile(profile.username, profile.password, profile.world, profile.channel),
+                        accept_terms=False,
+                        gender="female",
+                        sent_page=sent_login_page,
+                    )
+                except ClientError as error:
+                    raise ClientError(
+                        "gui_login_action_unknown",
+                        "登录页原生动作失败，已停止输入并保留现场。",
+                        {"reason": error.code, "detail": error.details},
+                    ) from error
+                if page is None:
+                    stage = observe_stage(.1)
                     continue
-                backend.desktop([{"action": "click", "x": x + 727, "y": y + 308}])
-                backend.text("runtime-ui", "key", "ctrl+a")
-                backend.text("runtime-ui", "type-private", payload=profile.username)
-                backend.desktop([{"action": "click", "x": x + 727, "y": y + 336}])
-                backend.text("runtime-ui", "key", "ctrl+a")
-                backend.text("runtime-ui", "type-private", payload=profile.password)
-                backend.desktop([{"action": "click", "x": x + 880, "y": y + 306}])
-                completed.append("login")
-            elif current == "WORLD_SELECT" and "world" not in completed:
-                backend.desktop([{"action": "click", "x": x + 483, "y": y + 213},
-                               {"action": "wait", "seconds": 0.7},
-                               {"action": "hold", "keys": ["Return"], "seconds": 0.1}])
-                completed.append("world")
-            elif current == "CHANNEL_SELECT" and "channel" not in completed:
-                panel = cast(JsonObject, stage["channel_panel"])
-                channels = cast(list[JsonObject], panel["channels"])
-                matches = [entry for entry in channels if entry["channel"] == channel]
-                if len(matches) != 1:
-                    raise ClientError("channel_unavailable", "频道面板未提供请求频道。",
-                                      {"requested": channel, "channels": channels})
-                rect = matches[0]["root_rect"]
-                if not isinstance(rect, dict):
-                    raise ClientError("channel_layout_unavailable", "频道格子尚未获得可靠窗口投影，未点击。", stage)
-                backend.desktop([{"action": "double-click", "x": (cast(int, rect["left"]) + cast(int, rect["right"])) // 2,
-                               "y": (cast(int, rect["top"]) + cast(int, rect["bottom"])) // 2}])
-                completed.append("channel")
-            elif current == "CHARACTER_SELECT" and "character" not in completed:
+                sent_login_page = page
+                completed.append({"credentials": "login", "world": "world", "channel": "channel"}[page])
+                stage = observe_stage()
+                continue
+            if current == "CHARACTER_SELECT" and "character" not in completed:
                 if cast(JsonObject, login).get("characters_available") is not True:
                     raise ClientError("character_list_unavailable", "角色页已识别，但角色名单尚不能可靠解析；未发送选角输入。", stage)
                 characters = cast(list[JsonObject], cast(JsonObject, login)["characters"])

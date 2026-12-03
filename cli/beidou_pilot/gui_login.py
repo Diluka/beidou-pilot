@@ -248,6 +248,43 @@ def _execute_locked(
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
 
+def advance_existing_login(
+    backend: Backend, profile: AccountProfile, *, accept_terms: bool, gender: str, sent_page: str | None = None
+) -> str | None:
+    """观察当前登录页并对尚未发送过的页面执行一次原生动作。
+
+    只处理账号、世界、频道页；声明和性别页需要显式授权，遇到时拒绝交给 login 命令。
+    `sent_page` 是本次运行最后一次成功执行的页面，用于阻止同页重放和页面回退。
+    返回值是本次执行的页面名，没有可执行页面时为 None。
+    """
+    order = ["credentials", "terms", "gender", "world", "channel"]
+    runtime = load_runtime(backend.root, backend.name, backend.instance)
+    if not runtime.running:
+        raise ClientError("gui_login_identity_unconfirmed", "客户端未运行，未输入。")
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    native = bridge.snapshot()
+    instance_id = native.get("instance_id")
+    run_id = native.get("run_id")
+    if not isinstance(instance_id, str) or not instance_id or run_id != runtime.run_id:
+        raise ClientError("gui_login_identity_unconfirmed", "原生桥身份不匹配，停止输入。")
+    _, stage, bridge = _observe(backend, instance_id, run_id)
+    page = _page(stage)
+    if page == "channel" and not _channel_ready(stage, profile):
+        return None
+    if page is None or page == sent_page:
+        return None
+    if sent_page is not None and order.index(page) <= order.index(sent_page):
+        raise ClientError("gui_login_action_unknown", "登录页面回退，禁止重放已发送的输入。", {"page": page})
+    if page in ("terms", "gender"):
+        raise ClientError(
+            "gui_login_authorization_required",
+            "账号仍需接受声明或选择性别，请先用 login --accept-terms --gender 处理授权。",
+            {"page": page},
+        )
+    _act(stage, page, runtime, bridge, profile, accept_terms=accept_terms, gender=gender)
+    return page
+
+
 def execute(
     backend: Backend,
     profile: AccountProfile,
