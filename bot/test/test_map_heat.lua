@@ -157,7 +157,7 @@ local wire_config = {metrics_enabled = 0, map_heat_enabled = 1, resident_equipme
     resident_ap_enabled = 0, resident_sp_enabled = 0}
 local wire_char = {id = 7.0, level = 32.0, job = 200.0, x = 50, y = 100, on_ground = true, hp = 50, max_hp = 50,
     mp = 10, max_mp = 10, experience = 100}
-local wire = {state = {bot_root = "", bot = {mode = "hunt", config = wire_config, player = player}},
+local wire = {state = {bot_root = "", bot = { behavior_kind = "hunt", config = wire_config, player = player}},
     scene = {terrain = {status = "available", navigation = nav}}, tick = {time = 0}, game = {
         world = {ready = true, map_id = 39.0, scene_generation = 1}, character = wire_char, player = player,
         inventory = inventory, scene = {monsters = {monster}, drops = {}}}}

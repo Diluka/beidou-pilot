@@ -38,11 +38,10 @@ function M.new()
     if not valid_checkpoint then checkpoint_error = "checkpoint_invalid_or_missing" end
 
     return {
-        -- R1f-2b：phase 存业务阶段（recover/travel/retreat/supply_hold/dead），
-        -- 行为模式由 command 事实投影；mode 字段仅作派生投影缓存。
+        -- R2：phase 存业务阶段（recover/travel/retreat/supply_hold/dead），行为模式由
+        -- command 事实提供；不再保存 mode 字段，派生由主控 current_mode() 计算。
         phase = "recover",
         behavior_kind = "idle",
-        mode = "recover",
         target = nil,
         config = config,
         last_command = nil,
@@ -50,12 +49,6 @@ function M.new()
         checkpoint = valid_checkpoint and checkpoint or nil,
         started_at = os.clock(),
     }
-end
-
--- R1f-2b：mode 是 phase（业务阶段）与 behavior_kind（命令行为）的派生投影。
-function M.project_mode(state)
-    state.mode = state.phase or state.behavior_kind or "idle"
-    return state.mode
 end
 
 function M.apply(state, command)
@@ -97,7 +90,6 @@ function M.apply(state, command)
     end
     state.last_command = command.kind
     state.last_error = nil
-    M.project_mode(state)
     return true
 end
 
@@ -108,7 +100,6 @@ function M.transition(state, mode, reason)
     else
         state.phase = mode
     end
-    M.project_mode(state)
     state.transition_reason = reason
     if mode ~= "recover" then state.last_error = nil end
     return true

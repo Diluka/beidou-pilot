@@ -114,14 +114,13 @@ local expected = {
     },
     io = {
         poll = 2,
-        publish = 3,
+        publish = 4,
         event = 3,
         move_result = 3,
     },
     state = {
         new = 0,
         apply = 2,
-        project_mode = 1,
         transition = 3,
     },
     receipts = {
@@ -413,6 +412,11 @@ assert(default_count == expected_default_count, "defaults must contain exactly t
 local function check_stub(fn, expected_status, ...)
     local status, detail = fn(...)
     assert(status == expected_status and detail == "not_implemented", "stub return contract changed")
+end
+
+function mode_of(bot)
+    if type(bot) ~= "table" then return nil end
+    return bot.phase or bot.behavior_kind or "idle"
 end
 
 dofile("bot/test/test_move.lua")

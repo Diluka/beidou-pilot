@@ -28,7 +28,7 @@ travel.load_route = function(path)
 end
 travel.new = function(legs, goal) return {legs=legs,goal=goal} end
 travel.step = function() return "running" end
-local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={mode="idle",config={}}},
+local ctx = {tick={time=0,script_id="guard"}, state={bot_root="/guard",bot={ behavior_kind = "idle",config={}}},
     scene={terrain={status="available", navigation=dofile("bot/test/fixtures/synthetic.lua").navigation}},
     game={character={x=50,y=100,on_ground=true,hp=100,max_hp=100,mp=100,max_mp=100},
         world={ready=true,map_id=1,scene_generation=1}, scene={}, inventory={status="ok",items={}},
@@ -38,7 +38,7 @@ ctx.state.bot.player=ctx.game.player
 local file=assert(old_open("bot/main.lua")); local tick=assert(load(file:read("*a") .. "\nreturn main"))(); file:close()
 check_result={status="low",reason="low",items={{kind="red",item_id=2000000,quantity=2,threshold=5}}}
 tick(ctx)
-assert(not ctx.state.travel and stops > 0 and ctx.state.bot.mode == "idle")
+assert(not ctx.state.travel and stops > 0 and mode_of(ctx.state.bot) == "idle")
 assert(events[#events-1].kind == "supply/low" and events[#events-1].data.travel_blocked == "supply_low")
 assert(events[#events].kind == "travel/wait" and events[#events].data.reason == "supply_low")
 local count=#events; ctx.tick.time=1; tick(ctx); assert(#events == count, "events must be rate limited")
@@ -63,7 +63,7 @@ assert(ctx.state.travel, "no supply config remains compatible")
 -- #744：补给计划缺失/旧格式不得冻结 idle 自保，也不得伪装成可回图。
 plan = "hunt_map=2\nsafe_map=1\n"
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
-ctx.state.bot.mode = "idle"
+ctx.state.bot.phase, ctx.state.bot.behavior_kind = nil, "idle"
 ctx.state.graph, ctx.state.graph_generation, ctx.state.graph_attempt_generation = nil, nil, nil
 ctx.game.world.map_id, ctx.game.world.scene_generation = 1, 5
 ctx.tick.time, check_result, events = 16, {status="not_configured",reason="supply_plan_required"}, {}
@@ -75,12 +75,12 @@ assert(not ctx.state.travel and not ctx.state.supply_retreat,
 assert(saw_supply_error("supply_plan_required"), "missing supply plan must still be reported")
 
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
-ctx.state.bot.mode = "recover"
+ctx.state.bot.phase = "recover"
 ctx.game.world.map_id, ctx.game.world.scene_generation = 2, 2
 ctx.tick.time, check_result, events = 20, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
 local before_sustain = sustains
 assert(tick(ctx) == nil, "revived low-supply bot must not finish on the hunt map")
-assert(ctx.state.bot.mode == "retreat" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
+assert(mode_of(ctx.state.bot) == "retreat" and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding",
     "recover-to-idle on the hunt map must hand low supply to the retreat state machine")
 local low, wait, retreat
 for _, event in ipairs(events) do
@@ -98,7 +98,7 @@ assert(tick(ctx) == nil and sustains == before_sustain + 2,
 
 plan = "safe_map=1\nretreat_route=/guard/route.retreat.json\n"
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
-ctx.state.bot.mode = "recover"
+ctx.state.bot.phase = "recover"
 ctx.game.world.scene_generation = 3
 ctx.tick.time, check_result, events = 30, {status="low",reason="low",items={{kind="red",item_id=2000000,quantity=1,threshold=5}}}, {}
 assert(tick(ctx) == nil and ctx.state.supply_retreat and ctx.state.supply_retreat.source == "map_binding")
@@ -116,7 +116,7 @@ assert(retreat and retreat.data.result == "started" and ctx.state.travel,
     "safe_map-only plans must hand dangerous-map low supply to retreat")
 
 ctx.state.travel, ctx.state.supply_retreat = nil, nil
-ctx.state.bot.mode = "recover"
+ctx.state.bot.phase = "recover"
 ctx.game.world.scene_generation = 4
 ctx.tick.time, check_result, events = 31, {status="error",reason="invalid_config"}, {}
 assert(tick(ctx) == nil and not ctx.state.travel and not ctx.state.supply_retreat)

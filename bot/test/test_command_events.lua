@@ -63,7 +63,7 @@ local ctx = {
     tick = {time = 0, index = 1, script_id = "controller", control_release_pending = true,
         session_status = function() return {status = "running", control_released = true} end},
     state = {bot_root = "/test", started_at = 0, last_poll = nil,
-        bot = {mode = "idle", player = player,
+        bot = { behavior_kind = "idle", player = player,
             config = {metrics_enabled = 0, resident_equipment_enabled = 0,
                 resident_ap_enabled = 0, resident_sp_enabled = 0, hp_item = 0, mp_item = 0}}},
     events = bus,
@@ -100,7 +100,7 @@ local hunt_event = bus.last("command.hunt")
 assert(hunt_event ~= nil and bus.count("command.hunt") == 1,
     "applied command must publish exactly one command.<kind> event: bus=" .. #bus.events
         .. " receipt=" .. tostring(receipt("cmd-hunt") and receipt("cmd-hunt")._reason)
-        .. " mode=" .. tostring(ctx.state.bot.mode) .. " last=" .. tostring(ctx.state.bot.last_command)
+        .. " mode=" .. tostring(mode_of(ctx.state.bot)) .. " last=" .. tostring(ctx.state.bot.last_command)
         .. " pending=" .. tostring((ctx.state.receipt_outbox or {})[1] and (ctx.state.receipt_outbox[1].id or "")
             ) .. " intake=" .. tostring(require("lib.intake").enabled(ctx)))
 assert(hunt_event.value.kind == "hunt" and hunt_event.value.request_id == "cmd-hunt"

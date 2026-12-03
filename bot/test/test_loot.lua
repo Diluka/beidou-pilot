@@ -495,7 +495,7 @@ io_module.publish = function() return true end
 local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
 local graph = assert(terrain.build(nav))
 ctx = {tick = {time = 71, index = 1}, game = game, scene = {terrain = {status = "available", navigation = nav}},
-    state = {bot = {mode = "hunt", config = {}}, graph = graph, graph_generation = 1,
+    state = {bot = { behavior_kind = "hunt", config = {}}, graph = graph, graph_generation = 1,
         hunt_action = "loot", mover = {status = "done", loot = {sweep = true, started_at = 70,
             items = {}, count = 0, submissions = 1}}}}
 game.character = {action_idle = true}

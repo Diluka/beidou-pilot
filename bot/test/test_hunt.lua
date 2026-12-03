@@ -6,7 +6,7 @@ io_module.poll = function() return {} end
 io_module.publish = function() return true end
 io_module.event = function(_, kind, data) events[#events + 1] = {kind = kind, data = data}; return true end
 local ctx = {
-    tick = {time = 0}, state = {bot = {mode = "hunt", config = {}}},
+    tick = {time = 0}, state = {bot = { behavior_kind = "hunt", config = {}}},
     scene = {terrain = {status = "available", navigation = dofile("bot/test/fixtures/synthetic.lua").navigation}},
     game = {
         character = {x = 50, y = 100, on_ground = true, hp = 50, max_hp = 50, mp = 10, max_mp = 10, action_idle = true},

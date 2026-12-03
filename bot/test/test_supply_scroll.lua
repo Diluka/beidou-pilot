@@ -19,7 +19,7 @@ sustain.step = function() return false end
 travel.load_route = function() route_loads = route_loads + 1 end
 
 local player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
-local ctx = {tick={time=0, script_id="scroll-session"}, state={bot_root="/test", bot={mode="hunt", config={}}},
+local ctx = {tick={time=0, script_id="scroll-session"}, state={bot_root="/test", bot={ behavior_kind = "hunt", config={}}},
     scene={terrain={status="unavailable"}}, game={
         character={x=50,y=100,hp=10, max_hp=10, mp=10, max_mp=10, on_ground=true, action_idle=true},
         world={ready=true, map_id=100030000, scene_generation=1}, scene={},
@@ -61,7 +61,7 @@ plan = "safe_map=100000000\n"
 supply.current = function() return {status="error", reason="invalid_config", items={}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx2 = {tick={time=10, script_id="invalid-supply-session"},
-    state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
+    state={bot_root="/test", bot={ behavior_kind = "hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
         character=ctx.game.character, world={ready=true, map_id=100030000, scene_generation=3}, scene={},
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=1}}},
         player=ctx.game.player,
@@ -80,7 +80,7 @@ assert(unknown and unknown.reason == "invalid_config" and not ctx2.state.supply_
 supply.current = function() return {status="low", reason="low", items={{kind="red", quantity=0}}} end
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx3 = {tick={time=20, script_id="same-scene-session"},
-    state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
+    state={bot_root="/test", bot={ behavior_kind = "hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
         character=ctx.game.character, world={ready=true, map_id=100030000, scene_generation=4}, scene={},
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=1}}},
         player=ctx.game.player,
@@ -94,7 +94,7 @@ assert(events[#events].kind == "supply/retreat" and events[#events].data.result 
 
 player_status = {input_action=nil, busy=false, blocked_reason=nil, dispatched=false, reason=nil}
 local ctx4 = {tick={time=30, script_id="unknown-generation-session"},
-    state={bot_root="/test", bot={mode="hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
+    state={bot_root="/test", bot={ behavior_kind = "hunt", config={}}}, scene={terrain={status="unavailable"}}, game={
         character=ctx.game.character, world={ready=true, map_id=100030000, scene_generation=5}, scene={},
         inventory={status="ok", items={{inventory_type=2, slot=1, item_id=2030004, quantity=1}}},
         player=ctx.game.player,

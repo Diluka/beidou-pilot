@@ -73,7 +73,7 @@ local function context(progress, config)
     return {
         state = {
             quest = {quest_id = 2132, count = 8, mob_ids = {[210100] = true}, seconds = 240},
-            bot = {mode = "hunt", config = config or {
+            bot = { behavior_kind = "hunt", config = config or {
                 attack_mode = "skill",
                 attack_skill_id = 2001005,
                 skill_mp_cost = 14,

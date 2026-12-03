@@ -22,8 +22,7 @@ local context = {
     },
     state = {
         bot_root = "/phase-profile",
-        bot = {
-            mode = "idle",
+        bot = { behavior_kind = "idle",
             config = {metrics_enabled = 0, memory_enabled = 0, resident_equipment_enabled = 0},
         },
     },
@@ -62,8 +61,7 @@ context = {
     state = {
         bot_root = "/phase-profile",
         last_poll = 1,
-        bot = {
-            mode = "idle",
+        bot = { behavior_kind = "idle",
             config = {metrics_enabled = 0, memory_enabled = 0, resident_equipment_enabled = 0},
         },
     },

@@ -32,7 +32,7 @@
 | `lib.skill_allocator` | `step(ctx, world)` |
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
 | `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
-| `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now)`、`event(ctx, kind, data)` |
+| `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
 | `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)` |

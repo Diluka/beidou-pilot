@@ -167,7 +167,7 @@ io_module.publish = function() return true end
 local owner = {character_id = 12, x = 275, y = 160}
 local navigation = dofile("bot/test/fixtures/synthetic.lua").navigation
 ctx = context({owner})
-ctx.state.bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}
+ctx.state.bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}
 ctx.scene = {terrain = {status = "available", navigation = navigation}}
 -- Start on the wide platform 1, remove outgoing edges, and place the owner on 4.
 navigation.candidates = {walk = {}, step = {}, jumpup = {}, drop = {}, rope = {}}
@@ -188,11 +188,11 @@ local travel_module = require("lib.travel")
 local old_travel_step, old_travel_stop = travel_module.step, travel_module.stop
 travel_module.step = function() return "failed", "downjump_unavailable" end
 travel_module.stop = function() end
-ctx.state = {bot={mode="travel",target="12",config={metrics_enabled=0}},travel={}}
+ctx.state = {bot={ phase = "travel",target="12",config={metrics_enabled=0}},travel={}}
 ctx.game.player.stop=function() end
 events = {}
 tick(ctx)
-assert(ctx.state.bot.mode=="idle" and ctx.state.bot.last_error=="summon_downjump_unavailable",
+assert(mode_of(ctx.state.bot)=="idle" and ctx.state.bot.last_error=="summon_downjump_unavailable",
     "summon failure survives idle transition")
 local found_failure=false
 for _,ev in ipairs(events) do
@@ -200,13 +200,13 @@ for _,ev in ipairs(events) do
 end
 assert(found_failure, "mode event reports summon failure")
 travel_module.step,travel_module.stop=old_travel_step,old_travel_stop
-ctx.state = {bot={mode="follow",target="12",config={metrics_enabled=0}}}
+ctx.state = {bot={ behavior_kind = "follow",target="12",config={metrics_enabled=0}}}
 events = {}
 for now = 0, 31 do
     ctx.tick.time = now
     owner.x = now % 2 == 0 and 275 or 290
     tick(ctx)
-    assert(ctx.state.bot.mode == "follow" and ctx.state.bot.last_error == "no_path",
+    assert(mode_of(ctx.state.bot) == "follow" and ctx.state.bot.last_error == "no_path",
         "no path must retain follow mode and report the reason")
     assert(#inputs == 0 and plans == 1, "do not move or replan for the same unreachable platform")
     if now == 0 then
@@ -221,7 +221,7 @@ assert(plans == 2 and #inputs == 0, "a new scene generation must recheck the sam
 owner.x, owner.y = 98, 100
 tick(ctx)
 assert(plans == 3 and inputs[1] == "right", "follow must resume walking when the owner returns to platform 1")
-assert(ctx.state.bot.mode == "follow")
+assert(mode_of(ctx.state.bot) == "follow")
 -- An empty cross-platform result must also stop the old walk, not signal arrival.
 terrain.plan = function() plans = plans + 1; return {} end
 owner.x, owner.y, ctx.tick.time = 275, 160, 62
@@ -242,7 +242,7 @@ move.step = function(mover)
     mover.status = "failed"
     return "failed", "timeout"
 end
-ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}}
 ctx.tick.time = 100
 owner.x, owner.y = 275, 160
 events = {}
@@ -258,7 +258,7 @@ assert(events[#events - 1].data.reason == "no_path"
     and events[#events - 1].data.attempted_edges["1:4:drop"])
 ctx.tick.time = 102
 tick(ctx)
-assert(#planned_blocked == 2 and ctx.state.bot.mode == "follow", "unreachable pair must wait without replanning")
+assert(#planned_blocked == 2 and mode_of(ctx.state.bot) == "follow", "unreachable pair must wait without replanning")
 ctx.game.world.scene_generation = 3
 ctx.tick.time = 103
 tick(ctx)
@@ -267,7 +267,7 @@ assert(#planned_blocked == 3 and not planned_blocked[3]["1:4:drop"],
 move.step = raw_step
 
 -- Starting in air or on a rope must wait for grounded observation before planning.
-ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}}
 ctx.game.character.on_ground = false
 ctx.tick.time = 200
 local before_plans, before_inputs = #planned_blocked, #inputs
@@ -306,7 +306,7 @@ ctx.game.player.skill = function(id) assert(id == nil); commands[#commands + 1] 
 ctx.game.player.jump = function(held) commands[#commands + 1] = held == false and "release_jump" or "jump"; return true end
 local function rope_case(x, y, physics, walls, platform)
     ctx.game.world.scene_generation = ctx.game.world.scene_generation + 1
-    ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+    ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}}
     ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = x, y, false
     ctx.game.character.physics = physics
     rope_navigation.walls = walls or {}
@@ -435,7 +435,7 @@ move_module.step = function(m)
     m.phase, m.status = "grab", "failed"
     return "failed", "rope_grab_failed"
 end
-ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}}
 ctx.scene.terrain.navigation = dofile("bot/test/fixtures/synthetic.lua").navigation
 ctx.game.world.scene_generation = 2
 ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 100, true
@@ -480,7 +480,7 @@ for _, case in ipairs({
     {kind = "rope_climb", airborne = false},
 }) do
     for _, decision in ipairs({"move", "wait"}) do
-        ctx.state = {bot = {mode = "follow", target = "12", config = {metrics_enabled = 0}}}
+        ctx.state = {bot = { behavior_kind = "follow", target = "12", config = {metrics_enabled = 0}}}
         ctx.game.character.x, ctx.game.character.y, ctx.game.character.on_ground = 1, 100, true
         next_action = {kind = "wait", reason = "deadband"}
         step_calls, stop_calls, set_calls, plan_calls = 0, 0, 0, 0

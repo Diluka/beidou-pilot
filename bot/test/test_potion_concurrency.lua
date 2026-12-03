@@ -48,7 +48,7 @@ local function context()
     return {
         tick = {time = 1, index = 1},
         state = {bot_root = "/potion-test", started_at = 0, last_poll = 1,
-            bot = {mode = "hunt", player = player, config = {metrics_enabled = 0,
+            bot = { behavior_kind = "hunt", player = player, config = {metrics_enabled = 0,
                 resident_equipment_enabled = 0, resident_ap_enabled = 0, resident_sp_enabled = 0}},
             sustain = {config = {hp_item = 2000000, mp_item = 2000001}},
             graph = {}, graph_generation = 1, mover = {}},
@@ -100,7 +100,7 @@ calls = {}
 local dead = context()
 dead.game.character.hp = 0
 tick(dead)
-assert(seen("stop", nil) and dead.state.bot.mode == "dead", "death must stop the player")
+assert(seen("stop", nil) and mode_of(dead.state.bot) == "dead", "death must stop the player")
 assert(not seen("skill", 123), "death must block combat")
 game = saved_game
 print("bot potion concurrency tests ok")

@@ -21,7 +21,7 @@ local function run_tick(context, kind, step, hooks, request, generation)
     if not phase then
         state.bot_root = context.bot_root or "/work/bot"
         phase = {bot_root = state.bot_root, bot = state.new()}
-        phase.bot.mode, phase.bot.player = kind, context.game.player
+        phase.bot.phase, phase.bot.behavior_kind, phase.bot.player = nil, kind, context.game.player
         memory.field_phase = phase
     end
     if request then

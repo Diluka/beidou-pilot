@@ -2,6 +2,7 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local io_module = require("lib.io")
 local state_module = require("lib.state")
+local function bot_mode(bot) return bot.phase or bot.behavior_kind or "idle" end
 local world_module = require("lib.world")
 local saved_open = io.open
 local saved_execute, saved_rename, saved_remove, saved_time = os.execute, os.rename, os.remove, os.time
@@ -73,7 +74,7 @@ local function add_command(seq, id, body, mtime)
 end
 
 local context = {tick = {script_id = "test-session"}, state = {bot_root = root,
-    bot = {mode = "recover", resident = {module = "sp", status = "unknown", reason = "skill_up_unknown"}},
+    bot = { phase = "recover", resident = {module = "sp", status = "unknown", reason = "skill_up_unknown"}},
     started_at = 1}}
 local valid_path = add_command(1, "c1", "id=c1\nkind=status\nttl=0\nsource=host\n")
 local commands = assert(io_module.poll(context, 1))
@@ -161,7 +162,7 @@ assert(later_retry_events == 2 and files[root .. "/events.jsonl"]:find('"count":
 
 local clock = 1000
 os.time = function() return clock end
-local timing = {tick = {index = 1, delta = 0.04}, state = {bot_root = root, bot = {mode = "hunt"}, hunt_action = "patrol", force_publish = true}}
+local timing = {tick = {index = 1, delta = 0.04}, state = {bot_root = root, bot = { behavior_kind = "hunt"}, hunt_action = "patrol", force_publish = true}}
 assert(io_module.publish(timing, {character = {}}, 100))
 clock = 1002; timing.state.force_publish = true
 assert(io_module.publish(timing, {character = {}}, 101))
@@ -184,28 +185,29 @@ os.time = saved_time
 files["/work/bot/config.conf"] = "follow_distance=99\n"
 files["/work/bot/checkpoint.conf"] = "mode=hunt\ntarget=12\nmap_id=7\n"
 local state = state_module.new()
-assert(state.mode == "recover" and state.config.follow_distance == 99)
+local function mode_of(bot) return bot.phase or bot.behavior_kind or "idle" end
+assert(mode_of(state) == "recover" and state.config.follow_distance == 99)
 assert(state.checkpoint.mode == "hunt" and state.last_error == nil)
 files["/work/bot/checkpoint.conf"] = nil
 assert(state_module.new().last_error == "checkpoint_invalid_or_missing")
 assert(state_module.apply(state, {kind = "follow", target = "12"}))
-assert(state.mode == "follow" and state.target == "12")
+assert(mode_of(state) == "follow" and state.target == "12")
 assert(state.phase == nil and state.behavior_kind == "follow",
     "behavior commands must not write the business phase")
-assert(state_module.apply(state, {kind = "status"}) and state.mode == "follow")
-assert(state_module.apply(state, {kind = "hunt"}) and state.mode == "hunt" and state.target == nil)
+assert(state_module.apply(state, {kind = "status"}) and mode_of(state) == "follow")
+assert(state_module.apply(state, {kind = "hunt"}) and mode_of(state) == "hunt" and state.target == nil)
 assert(state.phase == nil and state.behavior_kind == "hunt", "hunt is projected from the behavior kind")
 assert(state_module.apply(state, {kind = "move", move_kind = "map", target = "3"})
-    and state.mode == "travel" and state.phase == "travel" and state.behavior_kind == "idle",
+    and mode_of(state) == "travel" and state.phase == "travel" and state.behavior_kind == "idle",
     "quick move keeps its business phase while the behavior command stays idle")
-assert(state_module.apply(state, {kind = "follow", target = "12"}) and state.mode == "follow" and state.target == "12")
+assert(state_module.apply(state, {kind = "follow", target = "12"}) and mode_of(state) == "follow" and state.target == "12")
 local stopped = 0
 state.player = {stop = function() stopped = stopped + 1; return true end}
-assert(state_module.apply(state, {kind = "stay"}) and state.mode == "idle" and stopped == 1)
+assert(state_module.apply(state, {kind = "stay"}) and mode_of(state) == "idle" and stopped == 1)
 assert(state.phase == nil and state.behavior_kind == "idle", "stay clears phase and projects idle")
-assert(state_module.apply(state, {kind = "stop"}) and state.mode == "idle" and state.target == nil and stopped == 2)
+assert(state_module.apply(state, {kind = "stop"}) and mode_of(state) == "idle" and state.target == nil and stopped == 2)
 assert(not state_module.transition(state, "invalid", "test"))
-assert(state_module.transition(state, "dead", "test") and state.mode == "dead")
+assert(state_module.transition(state, "dead", "test") and mode_of(state) == "dead")
 
 local function observe_completeness(ready, monsters_complete, monsters, drops_complete, drops, exp)
     return world_module.observe({
@@ -338,26 +340,19 @@ local fake_modules = {
     },
     ["lib.state"] = {
         new = function() error("unexpected state initialization") end,
-        project_mode = function(state)
-            state.mode = state.phase or state.behavior_kind or "idle"
-            return state.mode
-        end,
         apply = function(state, command)
             if command.kind == "follow" then
-                state.phase, state.behavior_kind, state.target, state.mode = nil, "follow", command.target, "follow"
+                state.phase, state.behavior_kind, state.target = nil, "follow", command.target
             elseif command.kind == "hunt" then
-                state.phase, state.behavior_kind, state.target, state.mode = nil, "hunt", nil, "hunt"
+                state.phase, state.behavior_kind, state.target = nil, "hunt", nil
             elseif command.kind == "move" then
                 local follow = command.move_kind ~= "map"
                 state.phase, state.behavior_kind = follow and "follow" or "travel", "idle"
                 state.target = follow and (command.move_kind .. ":" .. command.target) or nil
-                state.mode = state.phase
             elseif command.kind == "travel" then
-                state.phase, state.target, state.mode = "travel", command.target, "travel"
+                state.phase, state.target = "travel", command.target
             elseif command.kind == "stop" or command.kind == "stay" then
-                state.phase, state.behavior_kind, state.target, state.mode = nil, "idle", nil, "idle"
-            else
-                state.mode = command.kind
+                state.phase, state.behavior_kind, state.target = nil, "idle", nil
             end
             return true
         end,
@@ -367,7 +362,6 @@ local fake_modules = {
             else
                 state.phase = mode
             end
-            state.mode = mode
             return true
         end,
     },
@@ -457,7 +451,7 @@ main_chunk()
 local pipeline_context = {
     tick = {time = 10},
     state = {
-        bot = {mode = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
+        bot = { behavior_kind = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
         mover = {}, last_poll = 10, started_at = 1,
     },
     game = {character = {action_idle = true, movement = {max_speed = 100, max_jump_height = 50}},
@@ -492,7 +486,7 @@ metrics_observations = {}
 local metrics_early_context = {
     tick = {time = 15},
     state = {
-        bot = {mode = "idle", config = {metrics_enabled = 1}},
+        bot = { behavior_kind = "idle", config = {metrics_enabled = 1}},
         last_poll = 15, started_at = 1,
         metrics_visit = {map_id = 7, generation = 1, platform = 1},
     },
@@ -529,7 +523,7 @@ assert(pipeline_context.state.mover == nil and pipeline_context.state.navigation
 calls, sustain_handled, resident_module = {}, false, nil
 local recovery_context = {
     tick = {time = 20},
-    state = {bot = {mode = "recover", config = {metrics_enabled = 0}}, last_poll = 20, started_at = 1},
+    state = {bot = { phase = "recover", config = {metrics_enabled = 0}}, last_poll = 20, started_at = 1},
     game = {character = {action_idle = true, movement = {max_speed = 100, max_jump_height = 50}},
         player = {move = function() return true end, skill = function() return true end,
             status = function() return {held = {}, slots = {item = {}}} end,
@@ -540,12 +534,13 @@ local recovery_context = {
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
 }
 environment.__test_main(recovery_context)
-assert(recovery_context.state.bot.mode == "idle")
+assert(bot_mode(recovery_context.state.bot) == "idle")
 assert(table.concat(calls, ",") == "observe,sustain,build,event,publish")
 assert(recovery_context.state.mover == nil, "recovery must not require or create a mover")
 
 follow_action = nil
-recovery_context.state.bot.mode, recovery_context.tick.time, calls = "follow", 20.1, {}
+recovery_context.state.bot.phase, recovery_context.state.bot.behavior_kind = nil, "follow"
+recovery_context.tick.time, calls = 20.1, {}
 environment.__test_main(recovery_context)
 assert(table.concat(calls, ",") == "observe,sustain,follow,publish", table.concat(calls, ","))
 assert(recovery_context.state.mover == nil and recovery_context.state.mover_attempt_generation == nil,
@@ -557,7 +552,8 @@ assert(table.concat(calls, ",") == "observe,sustain,follow,publish")
 assert(recovery_context.state.mover_attempt_generation == nil, "wait must not create a mover")
 
 selected_mob, selected_drop = nil, nil
-recovery_context.state.bot.mode, recovery_context.tick.time, calls = "hunt", 20.3, {}
+recovery_context.state.bot.phase, recovery_context.state.bot.behavior_kind = nil, "hunt"
+recovery_context.tick.time, calls = 20.3, {}
 environment.__test_main(recovery_context)
 assert(table.concat(calls, ",") == "observe,sustain,select,loot_select,new,publish")
 assert(recovery_context.state.mover_attempt_generation == 1, "patrol must attempt to create a mover")
@@ -565,7 +561,7 @@ assert(recovery_context.state.mover_attempt_generation == 1, "patrol must attemp
 selected_mob, selected_drop = {}, nil
 local hunt_action_context = {
     tick = {time = 20.35},
-    state = {bot = {mode = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
+    state = {bot = { behavior_kind = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
         last_poll = 20.35, started_at = 1},
     game = {character = {movement = {max_speed = 100, max_jump_height = 50}}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
@@ -576,8 +572,9 @@ assert(table.concat(calls, ",") == "observe,sustain,select,new,publish")
 assert(hunt_action_context.state.mover == nil and hunt_action_context.state.mover_attempt_generation == 1)
 
 recovery_context.state.mover_attempt_generation = nil
-follow_action, recovery_context.state.bot.mode, recovery_context.tick.time, calls =
-    {kind = "move", x = 20, y = 2, stop_distance = 40}, "follow", 20.4, {}
+follow_action = {kind = "move", x = 20, y = 2, stop_distance = 40}
+recovery_context.state.bot.phase, recovery_context.state.bot.behavior_kind = nil, "follow"
+recovery_context.tick.time, calls = 20.4, {}
 environment.__test_main(recovery_context)
 assert(table.concat(calls, ",") == "observe,sustain,follow,new,publish")
 assert(recovery_context.state.mover == nil and recovery_context.state.mover_attempt_generation == 1)
@@ -596,7 +593,7 @@ scene_generation = 1
 created_mover, follow_action = {}, {kind = "move", x = 20, y = 2, stop_distance = 40}
 local follow_context = {
     tick = {time = 20.5},
-    state = {bot = {mode = "follow", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
+    state = {bot = { behavior_kind = "follow", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
         last_poll = 20.5, started_at = 1},
     game = {character = {movement = {max_speed = 100, max_jump_height = 50}}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
@@ -613,7 +610,7 @@ assert(last_set_path_edges and #last_set_path_edges == 1
 selected_mob, selected_drop, created_mover, movement_result, combat_result = {}, {}, {}, "done", "done"
 local combat_context = {
     tick = {time = 20.5},
-    state = {bot = {mode = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
+    state = {bot = { behavior_kind = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
         last_poll = 20.5, started_at = 1},
     game = {character = {movement = {max_speed = 100, max_jump_height = 50}}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
@@ -626,7 +623,7 @@ assert(combat_context.state.mover == created_mover)
 selected_mob, selected_drop, created_mover = nil, {}, {}
 local loot_context = {
     tick = {time = 20.5},
-    state = {bot = {mode = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
+    state = {bot = { behavior_kind = "hunt", config = {metrics_enabled = 0}}, graph = {}, graph_generation = 1,
         last_poll = 20.5, started_at = 1},
     game = {character = {movement = {max_speed = 100, max_jump_height = 50}}},
     scene = {terrain = {status = "available", navigation = {model = {stand_height = 5}}}},
@@ -639,7 +636,7 @@ created_mover = nil
 
 local bot_memory = pipeline_context.state
 bot_memory.mover = {}
-bot_memory.bot.mode, sustain_handled = "follow", false
+bot_memory.bot.phase, bot_memory.bot.behavior_kind, sustain_handled = nil, "follow", false
 bot_memory.path_target = {platform = 1, scene_generation = 1}
 follow_action, calls = {kind = "wait", reason = "within_distance"}, {}
 environment.__test_main(pipeline_context)
@@ -671,22 +668,22 @@ calls = {}
 environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,sustain,follow,move,publish")
 
-bot_memory.bot.mode, bot_memory.bot.target = "follow", "2"
+bot_memory.bot.phase, bot_memory.bot.behavior_kind, bot_memory.bot.target = nil, "follow", "2"
 bot_memory.path_target, bot_memory.last_poll = {platform = 2, scene_generation = 1}, 9
 pending_commands, calls, mover_stopped = {{id = "switch-hunt", kind = "hunt", _ok = true, source = "host"}}, {}, false
 selected_mob, selected_drop, movement_result = nil, nil, "running"
 environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,poll,stop,event,event,sustain,select,loot_select,patrol,publish")
-assert(bot_memory.bot.mode == "hunt" and bot_memory.bot.target == nil)
+assert(bot_mode(bot_memory.bot) == "hunt" and bot_memory.bot.target == nil)
 assert(bot_memory.path_target == nil and mover_stopped)
 
-bot_memory.bot.mode, bot_memory.bot.target = "hunt", "2"
+bot_memory.bot.phase, bot_memory.bot.behavior_kind, bot_memory.bot.target = nil, "hunt", "2"
 bot_memory.path_target, bot_memory.last_poll = {platform = 2, scene_generation = 1}, 9
 pending_commands, calls, mover_stopped = {{id = "switch-follow", kind = "follow", target = "Other", _ok = true, source = "host"}}, {}, false
 follow_action, target_platform, movement_result = {kind = "move", x = 20, y = 2}, 2, "done"
 environment.__test_main(pipeline_context)
 assert(table.concat(calls, ",") == "observe,poll,stop,event,event,sustain,follow,plan,set_path,move,publish")
-assert(bot_memory.bot.mode == "follow" and bot_memory.bot.target == "Other")
+assert(bot_mode(bot_memory.bot) == "follow" and bot_memory.bot.target == "Other")
 assert(bot_memory.path_target.platform == 2 and not mover_stopped)
 
 -- A visit observes the actual standing platform even when resident work
@@ -701,7 +698,7 @@ fake_modules["lib.world"].observe = function()
         character = {x = 1, y = 2, hp = observed_hp, on_ground = true}}
 end
 pipeline_context.state.bot.player = pipeline_context.game.player
-pipeline_context.state.bot.mode, sustain_handled = "hunt", true
+pipeline_context.state.bot.phase, pipeline_context.state.bot.behavior_kind, sustain_handled = nil, "hunt", true
 pipeline_context.state.hunt_visit = {}
 environment.__test_main(pipeline_context)
 assert(visit_sample[1] == 100 and visit_sample[2] == 1 and visit_sample[3] == nil)
@@ -713,7 +710,7 @@ pending_commands = {{id = "leave-hunt", kind = "stay", _ok = true, source = "hos
 pipeline_context.state.last_poll = nil
 environment.__test_main(pipeline_context)
 assert(visit_sample[2] == nil and visit_sample[3] == "mode_changed")
-pipeline_context.state.bot.mode, observed_hp = "hunt", 0
+pipeline_context.state.bot.phase, pipeline_context.state.bot.behavior_kind, observed_hp = nil, "hunt", 0
 environment.__test_main(pipeline_context)
 assert(visit_sample[2] == nil and visit_sample[3] == "death")
 
