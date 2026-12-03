@@ -1,7 +1,8 @@
 -- The default Bot owns grants, not growth decisions. Each brief window names
 -- one worker; its old inputs must drain before the main behavior resumes.
 -- T4.3 R2：窗口依据读取主控直接发布的 bot.controller_context；窗口串本身唯一，
--- 不再依赖 coordinator goal 代际。supply equip 交接仍读主控发布的窗口 token。
+-- 不再依赖 coordinator goal 代际。supply equip 交接同样消费 controller_context
+-- 直接投影的窗口 token 与状态。
 local M = {}
 local workers = {"equipment", "ap", "sp"}
 local enabled = {equipment = "resident_equipment_enabled", ap = "resident_ap_enabled", sp = "resident_sp_enabled"}
@@ -18,15 +19,11 @@ function M.step(ctx, world, preempt, workflow)
     end
     local control_fact = ctx.shared.read("bot.controller_context")
     local control = control_fact and control_fact.value
-    -- supply 收货许可仍以 coordinator goal 的 workflow_token 为界（R4 再迁）；
-    -- 普通成长窗口只用主控直接事实，不读 coordinator goal。
-    local goal
-    if workflow then
-        local goal_fact = ctx.shared.read("bot.primary_goal")
-        goal = goal_fact and goal_fact.session_id == "resident-primary-goal" and goal_fact.value
-    end
-    local scope = workflow and goal and goal.kind == "supply" and goal.request_id == workflow.token
-        and not goal.workflow_token and workflow.equipment_ref
+    -- supply 收货许可由主控在 controller_context 直接投影：协调者正在执行 ready 的
+    -- supply workflow 且其窗口 token 与本窗口一致时才打开装备窗口，不再中转 goal。
+    local scope = workflow and type(control) == "table" and control.kind == "supply"
+        and control.status == "ready" and control.growth_supply_token == workflow.token
+        and workflow.equipment_ref
     -- R2：主控把会阻断成长窗口的业务状态汇总成 growth_blocked 事实；本会话只做
     -- 窗口选择。旧 state 字段检查保留给主控内联调用方/测试（驱动会话 state 为空）。
     local safe = not preempt and not ctx.growth_blocked and control

@@ -139,11 +139,6 @@ local function main(context)
     local now = context.tick.time
     local profile_mark = context.tick.profile_mark
     local current_phase = "entry"
-    local function current_primary()
-        local coordinator = context.shared.read("bot.primary_goal")
-        local goal = coordinator and coordinator.session_id == "resident-primary-goal" and coordinator.value
-        if goal and (goal.controller_session_id or goal.executor_session_id) == context.tick.script_id then return goal end
-    end
     -- R1f：stop/stay 回执不再依赖 coordinator goal 代际；直接确认旧行为会话已
     -- 放键、仲裁器没有其它行为 holder（idle 接管是目标状态）。
     local function idle_release_confirmed()
@@ -1452,10 +1447,14 @@ local function main(context)
             if retreat.handoff_id then
                 local previous = retreat.release_requested
                 retreat.release_requested = true
-                local primary = current_primary()
+                -- R1f-2b-2b-2：到达交接直接读主控自己发布的 controller_context；
+                -- 只有本地投影仍是 ready supply 且本会话已释放控制时才进入 supply_hold。
+                local control_fact = context.shared.read("bot.controller_context")
+                local control = control_fact and control_fact.value
                 local owner = context.tick.session_status(context.tick.script_id)
-                if not previous or not primary or primary.kind ~= "supply" or primary.status ~= "ready"
-                    or primary.executor_session_id ~= context.tick.script_id or not owner or not owner.control_released
+                if not previous or type(control) ~= "table" or control.kind ~= "supply"
+                    or control.status ~= "ready" or control.controller_session_id ~= context.tick.script_id
+                    or not owner or not owner.control_released
                     or context.tick.control_release_pending ~= false then return publish(world) end
                 retreat.status, retreat.protection_reason = "arrived", nil
                 transition_mode("supply_hold", "arrived")
