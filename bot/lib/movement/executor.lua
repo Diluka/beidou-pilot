@@ -6,6 +6,7 @@
 local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
+local shortcut = require("lib.shortcut")
 
 local M = {}
 
@@ -18,6 +19,7 @@ local SUPPORTED_EDGES = {
     downjump = true,
     rope_grab = true,
     rope_leave = true,
+    portal = true,
     -- rope_climb 实现保留但暂不进入 supported 集合：真机攀爬尚未通过验收，
     -- 规划遇到攀爬会按 unsupported_edge 安全结束，不用未验证路径冒充通过。
 }
@@ -162,6 +164,15 @@ local function accept_task(state, fact, env)
     state.task_missing_since, state.last_x, state.no_progress = nil, nil, 0
     state.last_state_at = nil
     state.avoid = state.avoid or {}
+    state.block_hints = {}
+    if type(fact.block) == "string" and fact.block ~= "" then
+        for pair in fact.block:gmatch("[^,;%s]+") do
+            if pair:match("^%d+:%d+$") then
+                state.avoid[pair] = math.huge
+                state.block_hints[#state.block_hints + 1] = pair
+            end
+        end
+    end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     state.last_hp = nil
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
@@ -195,9 +206,11 @@ local function ensure_graph(state, world, scene)
     if state.graph and state.graph_generation == world.scene_generation then return state.graph end
     local graph, reason = terrain.build(navigation)
     if not graph then return nil, reason or "terrain_invalid" end
+    shortcut.attach(graph, world.map_id, scene and scene.terrain and scene.terrain.portals)
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
+    for _, pair in ipairs(state.block_hints or {}) do state.avoid[pair] = math.huge end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     return graph
@@ -283,7 +296,7 @@ local function replan(state, env, reason)
     return true
 end
 
-local function m2_edge_step(state, env, character, graph, edge)
+local function m2_edge_step(state, env, world, character, graph, edge)
     local holder = state.edge_state
     if not holder or not holder.ml then
         holder = {ml = edges.new(edge, graph, character, env.now, {
@@ -305,7 +318,9 @@ local function m2_edge_step(state, env, character, graph, edge)
         })
     end
     local velocity = type(env.velocity) == "function" and env.velocity() or nil
-    local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity)
+    local await_vertical = type(env.await_vertical) == "function" and env.await_vertical or nil
+    local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity,
+        await_vertical, world)
     local rope = holder.ml.rope
     if type(rope) == "table" then
         state.on_rope, state.rope_index, state.rope_node = rope.active == true, rope.index, rope.node
@@ -346,6 +361,22 @@ local function m2_edge_step(state, env, character, graph, edge)
         return true
     end
     release_move(env)
+    if edge.kind == "portal" then
+        local attempts = state.edge_attempts or 0
+        if character.on_ground == true and attempts < 2 then
+            state.edge_attempts = attempts + 1
+            state.edge_state = nil
+            event(env, "movement.edge_retry", {
+                task_id = state.task_id,
+                kind = edge.kind,
+                attempt = state.edge_attempts,
+                reason = tostring(reason or "failed"),
+            })
+            return true
+        end
+        state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        return replan(state, env, "portal_failed:" .. tostring(reason or "failed"))
+    end
     if edge.kind:match("^rope") then
         local attempts = state.edge_attempts or 0
         if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2 then
@@ -407,7 +438,7 @@ local function edge_step(state, env, world, character, graph)
     local edge = plan and plan[state.edge_index]
     if not edge then return replan(state, env, "plan_exhausted") end
     if edge.kind ~= "walk" and edge.kind ~= "step" then
-        return m2_edge_step(state, env, character, graph, edge)
+        return m2_edge_step(state, env, world, character, graph, edge)
     end
     if character.platform ~= edge.from then
         -- 实际平台与当前边起点不符：先按实际位置重规划，不把这条边判死。
