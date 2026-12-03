@@ -332,7 +332,7 @@ waiting_observation → planning → executing → monitoring
 
 1. **观察门禁失败**：世界/角色/场景不可信或正在换图 → 不动旧计划，放键等待或从实际状态重算。
 2. **执行位置调整（单次失败，同一种动作）**：失败可归因于执行区间选择（助跑不足、起跳点偏差、落点偏近/偏远、绳轴偏移）时，在区间内换执行位置重试。候选有限且可复现，如计划点、区间中心、按失败方向偏移；一次只改一个变量，并记录所用位置。
-3. **边级重规划（同因多次失败）**：丢弃剩余计划，从实际平台重新规划，把该边加入临时避让集合参与 `terrain.plan` 的 `blocked` 选项。
+3. **重新规划（同因多次失败）**：丢弃剩余计划，由 movement 带上实际起点、目标、临时避让集合调用 `terrain.plan`；terrain 返回新方案，movement 只消费结果。
 4. **临时不可达（多次调整后仍失败）**：在同一 `scene_generation` 内，同一 edge key 在不同执行位置、不同起始状态下多次失败，才把该边临时标记为不可达。TTL 到期、场景变化或世界状态明显变化后允许重试；不做永久封边，不做地图/平台特判。
 5. **安全退出**：无替代路径、无法确认状态或持续无进展 → 放键并返回 `blocked` / `failed`，带失败位置、采样摘要和已尝试的调整，不虚报到达。
 
@@ -358,9 +358,12 @@ waiting_observation → planning → executing → monitoring
 
 ### 11.7 与 terrain 的关系
 
-- 复用 `terrain.build` / `terrain.plan` 作为纯规划库；movement 负责目标解析、执行区间选择、采样、重规划和临时避让。
+- **规划和重规划都由 terrain 负责**：`terrain.build` / `terrain.plan` 是纯函数，建图、寻路、换起终点、给避让条件后重新出方案，都是它的职责。
+- movement 负责发起：何时规划、用哪个实际起点、目标、临时避让集合和偏好约束；然后消费 terrain 返回的方案。执行位置选择、观测、中断恢复、避让 TTL 仍由 movement 持有。
 - 现有 `blocked` 选项已支持 `"from:to"` 与 `"from:to:kind"`，作为临时避让入口；边 key 需要稳定标识（from/to/kind/provenance）。
 - 若现有规划输出缺少执行区间字段，先由 movement 侧派生或扩展，不回改旧 `move`。
+
+当前 `terrain` 还是共享库（旧 `main`、`travel`、`target`、`combat`、`move`、`hunt`、`loot`、`equipment`、`map_heat_observer` 等 19 处调用）；新执行层迁移完成前不能改坏旧调用方。movement 需要的扩展先以可选参数加入，旧调用方不传即保持原行为。
 
 ### 11.8 边覆盖顺序
 
@@ -368,7 +371,7 @@ waiting_observation → planning → executing → monitoring
 - M2：jumpup / drop / downjump / horizontal_jump；
 - M3：rope_grab / rope_climb / rope_hop / rope_leave；
 - M4：portal / 门户按上。
-- M5（后续，不在基础 movement）：陷阱/击退等需要操作技巧的通过方式，作为单独技巧层或能力接入；基础 movement 只负责中断恢复、避让和安全退出。
+- M5（后续，不在基础 movement）：movement 的后期强化，包括陷阱/击退应对等操作技巧；每个技巧都要先验证实际效果，再决定使用时机，走单独技巧层或能力接入；基础 movement 只负责中断恢复、避让和安全退出。
 
 每档先过 fake world，再上真机；旧 `move` 保持原样。
 
@@ -381,7 +384,7 @@ waiting_observation → planning → executing → monitoring
 
 ### 11.10 待确认
 
-- 规划归属：`terrain` 继续是纯规划库（build / plan，无状态、无策略）；movement 执行体负责何时规划、从哪个实际位置规划、传入哪些避让选项，以及重规划循环。现在不单开规划器会话/组件；将来换规划算法只替换这个纯函数边界，movement 闭环不变。
+- 规划归属：`terrain` 负责建图、寻路和重规划（纯函数，无状态、无策略）；movement 负责何时发起、用哪个实际起点/目标/避让集合发起，以及消费结果和决定后续恢复。现在不单开规划器会话/组件；将来换规划算法只替换这个纯函数边界，movement 闭环不变。
 - P2 范围：建议先 M1/M2，绳和门户放 M3/M4；陷阱/操作技巧放 M5。
 - 动态实体目标：建议 movement 稳定后再接。
 - dev 入口与监督：建议新运行时独立会话，P2 由外层 CLI/workbench 监督，生产自愈放 P4。
@@ -404,3 +407,4 @@ waiting_observation → planning → executing → monitoring
 - 2026-12-03：维护者确认采用 B（多会话），补充会话划分、跨会话协议、时序、槽与抢占及代价；P1 改为调度会话 + 假 transport。
 - 2026-12-03：补充 movement 详细设计（P2 草案）：执行区间、持续采样、执行位置调整、临时不可达与通行恢复。
 - 2026-12-03：补充中断/击退重新定位、观测数据来源、基础 movement 不承担操作技巧；陷阱技巧列入 M5。
+- 2026-12-03：明确重规划归 terrain（纯函数），movement 只发起并消费结果；记录 terrain 当前仍被旧模块共享。
