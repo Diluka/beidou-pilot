@@ -14,6 +14,15 @@ function M.parse(text)
     local id = values.id
     if not id or id == "" then return nil, "missing_id" end
     local kind = values.kind or "point"
+    if kind == "attack" then
+        local target = {object_id = tonumber(values.target_id)}
+        if not target.object_id or target.object_id <= 0 then return nil, "invalid_target_id" end
+        target.attack_mode = values.attack_mode
+        target.skill_id = tonumber(values.skill_id)
+        target.hp_floor = tonumber(values.hp_floor)
+        target.max_attacks = tonumber(values.max_attacks)
+        return {id = id, spec = {kind = "attack", target = target}}
+    end
     if kind ~= "point" and kind ~= "platform" then return nil, "invalid_kind" end
     local target = {kind = kind}
     if kind == "point" then
