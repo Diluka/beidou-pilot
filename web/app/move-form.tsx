@@ -20,7 +20,7 @@ export default function MoveForm({ disabled, targets, run }: {
       event.preventDefault();
       if (!disabled && current) run(current.kind, current.target);
     }}>
-      <select aria-label="目的地" value={value} disabled={disabled || !targets}
+      <select id="move-target" aria-label="目的地" value={value} disabled={disabled || !targets}
         onChange={(event) => setSelected(event.target.value)}>
         {!targets && <option value="">等待当前地图对象发布…</option>}
         {targets && options.length === 0 && <option value="">当前地图没有可选对象</option>}
