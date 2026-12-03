@@ -164,9 +164,13 @@ local function accept_task(state, fact, env)
     state.task_missing_since, state.last_x, state.no_progress = nil, nil, 0
     state.last_state_at = nil
     state.avoid = state.avoid or {}
+    state.block_hints = {}
     if type(fact.block) == "string" and fact.block ~= "" then
         for pair in fact.block:gmatch("[^,;%s]+") do
-            if pair:match("^%d+:%d+$") then state.avoid[pair] = env.now + 600 end
+            if pair:match("^%d+:%d+$") then
+                state.avoid[pair] = math.huge
+                state.block_hints[#state.block_hints + 1] = pair
+            end
         end
     end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
@@ -206,6 +210,7 @@ local function ensure_graph(state, world, scene)
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
+    for _, pair in ipairs(state.block_hints or {}) do state.avoid[pair] = math.huge end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     return graph
