@@ -5,6 +5,7 @@
 -- NPC 交付和未知结果防重放由外部任务编排器负责；本脚本不运行 resident，因此不会自动分配 AP/SP。
 
 local combat = require("lib.combat")
+local config = require("lib.config")
 local defaults = require("defaults")
 local hunt = require("lib.hunt")
 local loot = require("lib.loot")
@@ -13,20 +14,8 @@ local sustain = require("lib.sustain")
 local terrain = require("lib.terrain")
 local world_module = require("lib.world")
 
-local function read_values(path)
-    local values = {}
-    local file = io.open(path, "r")
-    if not file then return nil end
-    for line in file:lines() do
-        local key, value = line:match("^([%w_]+)=(.*)$")
-        if key then values[key] = value end
-    end
-    file:close()
-    return values
-end
-
 local function task_definition(root)
-    local values = read_values(root .. "/quest.conf")
+    local values = config.read(root .. "/quest.conf")
     if not values then return nil end
     local ids = {}
     for value in string.gmatch(values.mob_ids or "", "[^,]+") do
@@ -53,17 +42,17 @@ local function task_definition(root)
 end
 
 local function bot_config(root)
-    local config = {}
-    for key, value in pairs(defaults) do config[key] = value end
-    for key, value in pairs(read_values(root .. "/config.conf") or {}) do
+    local settings = {}
+    for key, value in pairs(defaults) do settings[key] = value end
+    for key, value in pairs(config.read_values(root) or {}) do
         if type(defaults[key]) == "string" then
-            config[key] = value
+            settings[key] = value
         elseif type(defaults[key]) == "number" then
             local parsed = tonumber(value)
-            if parsed ~= nil then config[key] = parsed end
+            if parsed ~= nil then settings[key] = parsed end
         end
     end
-    return config
+    return settings
 end
 
 local function stop_player(context, mover)

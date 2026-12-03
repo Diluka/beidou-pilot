@@ -15,6 +15,7 @@
 --
 -- 回退：Runtime 无 context.events 或 config.conf 的 external_intake=0 时禁用，
 -- 主控全部走旧立即路径；开关按会话缓存一次，运行中改 config.conf 需重启 Bot。
+local config = require("lib.config")
 local receipts_out = require("lib.receipts")
 local M = {}
 
@@ -65,22 +66,13 @@ end
 -- 的 external_intake=0 关闭；配置按会话缓存一次。
 local function config_of(context, state)
     if state.config then return state.config end
-    local config = {enabled = false}
+    local settings = {enabled = false}
     local api = context.events
     if type(api) == "table" and type(api.publish) == "function" and type(api.poll) == "function" then
-        config.enabled = true
-        local root = context.state and context.state.bot_root or "/work/bot"
-        local file = io.open(root .. "/config.conf", "r")
-        if file then
-            for line in file:lines() do
-                local key, value = line:match("^([%w_]+)=(.*)$")
-                if key == "external_intake" then config.enabled = value ~= "0" end
-            end
-            file:close()
-        end
+        settings.enabled = config.flag(config.root(context), "external_intake", true)
     end
-    state.config = config
-    return config
+    state.config = settings
+    return settings
 end
 
 local function ensure_state(context)

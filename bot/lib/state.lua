@@ -1,35 +1,24 @@
+local config = require("lib.config")
 local defaults = require("defaults")
 local M = {}
 local allowed_modes = {recover = true, idle = true, follow = true, hunt = true, dead = true, travel = true,
     retreat = true, supply_hold = true}
 
-local function read_values(path)
-    local values = {}
-    local file = io.open(path, "r")
-    if not file then return nil end
-    for line in file:lines() do
-        local key, value = line:match("^([%w_]+)=(.*)$")
-        if key then values[key] = value end
-    end
-    file:close()
-    return values
-end
-
 function M.new()
-    local config = {}
-    for key, value in pairs(defaults) do config[key] = value end
-    local configured = read_values((M.bot_root or "/work/bot") .. "/config.conf") or {}
+    local settings = {}
+    for key, value in pairs(defaults) do settings[key] = value end
+    local configured = config.read_values(M.bot_root) or {}
     for key, value in pairs(defaults) do
         local raw = configured[key]
         if raw ~= nil then
             if type(value) == "string" then
-                config[key] = raw
+                settings[key] = raw
             else
-                config[key] = tonumber(raw) or value
+                settings[key] = tonumber(raw) or value
             end
         end
     end
-    local checkpoint = read_values((M.bot_root or "/work/bot") .. "/checkpoint.conf")
+    local checkpoint = config.read((M.bot_root or "/work/bot") .. "/checkpoint.conf")
     local valid_checkpoint = checkpoint ~= nil
         and allowed_modes[checkpoint.mode] ~= nil
         and (checkpoint.map_id == nil or tonumber(checkpoint.map_id) ~= nil)
@@ -43,7 +32,7 @@ function M.new()
         phase = "recover",
         behavior_kind = "idle",
         target = nil,
-        config = config,
+        config = settings,
         last_command = nil,
         last_error = checkpoint_error,
         checkpoint = valid_checkpoint and checkpoint or nil,
