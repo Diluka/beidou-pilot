@@ -39,6 +39,15 @@ int main() {
     assert(talk.selection == 12);
 
     Request rejected;
+    Request click;
+    assert(Parse("3 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7 4101 640 360",
+                 click));
+    assert(click.action == Action::Click);
+    assert(click.x == 640);
+    assert(click.y == 360);
+    assert(!Parse("3 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7 4101 9000 360",
+                  rejected));
+
     assert(!Parse("2 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7 4101 2 1 0",
                   rejected));
     assert(!Parse("1 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7", rejected));
@@ -60,6 +69,8 @@ int main() {
     assert(encoded.find("\"status\":\"sent\"") != std::string::npos);
     const auto talkEncoded = EncodeResult(talk, Result{Status::Unknown, "script_center_result_unknown"});
     assert(talkEncoded.find("\"action\":\"talk_more\"") != std::string::npos);
+    const auto clickEncoded = EncodeResult(click, Result{Status::Sent, "script_center_click_sent"});
+    assert(clickEncoded.find("\"action\":\"click\"") != std::string::npos);
     assert(talkEncoded.find("\"status\":\"unknown\"") != std::string::npos);
     return 0;
 }

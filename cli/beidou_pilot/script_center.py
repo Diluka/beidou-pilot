@@ -68,3 +68,38 @@ def choose(backend: Backend, selector: str, *, bridge_timeout: float = 2.0,
             raise ClientError("script_center_not_confirmed", "选项已发送但页面未变化，未自动重放。",
                               {"choice": target, "dialog": after})
         time.sleep(0.05)
+
+
+def click(backend: Backend, selector: str, *, bridge_timeout: float = 2.0,
+          timeout: float = 20.0) -> JsonObject:
+    """通过客户端窗口鼠标消息点击当前脚本中心对话页的选项。"""
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    before = _dialog(backend)
+    if not _script_center_dialog(before):
+        raise ClientError("no_dialog", "当前没有已识别的脚本中心对话。", {"dialog": before})
+    choices = before.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ClientError("choice_required", "当前脚本中心页面没有可点击的选项。", {"dialog": before})
+    target = dialogs.choose(cast(list[JsonObject], choices), selector)
+    rect = target.get("game_rect")
+    if (not isinstance(rect, dict)
+            or any(type(rect.get(key)) is not int for key in ("left", "top", "right", "bottom"))):
+        raise ClientError("layout_unavailable", "目标选项没有可用的游戏内矩形，未点击。", {"choice": target})
+    x = (cast(int, rect["left"]) + cast(int, rect["right"])) // 2
+    y = (cast(int, rect["top"]) + cast(int, rect["bottom"])) // 2
+    bridge.script_center("click", x=x, y=y, timeout=bridge_timeout)
+    until = time.monotonic() + timeout
+    while True:
+        after = _dialog(backend)
+        changed = (after.get("dialog_open") is not True
+                   or after.get("npc_id") != SCRIPT_CENTER_NPC_ID
+                   or after.get("dialog_type") != before.get("dialog_type")
+                   or after.get("lines") != before.get("lines")
+                   or after.get("choices") != before.get("choices"))
+        if changed:
+            return {"status": "clicked", "target": target, "position": {"x": x, "y": y},
+                    "before": before, "after": after}
+        if time.monotonic() >= until:
+            raise ClientError("script_center_not_confirmed", "点击已发送但页面未变化，未自动重放。",
+                              {"target": target, "position": {"x": x, "y": y}, "dialog": after})
+        time.sleep(0.05)

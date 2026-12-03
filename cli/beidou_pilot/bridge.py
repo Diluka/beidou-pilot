@@ -523,16 +523,18 @@ class BridgeClient:
 
     def script_center(
         self, action: str, *, dialog_type: int | None = None, choice: int | None = None,
-        selection: int | None = None, timeout: float = 2.0,
+        selection: int | None = None, x: int | None = None, y: int | None = None, timeout: float = 2.0,
     ) -> JsonObject:
         """发布一次绑定当前场景与角色的脚本中心请求；未知结果不自动重放。"""
-        if action not in {"open", "talk_more"}:
+        if action not in {"open", "talk_more", "click"}:
             raise ClientError("invalid_script_center_request", "脚本中心请求动作无效。")
         if (not math.isfinite(timeout) or timeout <= 0
                 or (action == "talk_more" and (
                     type(dialog_type) is not int or not 0 <= dialog_type <= 16 or dialog_type == 2
                     or type(choice) is not int or choice not in (-1, 0, 1)
-                    or type(selection) is not int or not 0 <= selection <= 65535))):
+                    or type(selection) is not int or not 0 <= selection <= 65535))
+                or (action == "click" and (
+                    type(x) is not int or not 0 <= x <= 8191 or type(y) is not int or not 0 <= y <= 8191))):
             raise ClientError("invalid_script_center_request", "脚本中心请求参数或等待时间无效。")
         cleanup_now_ms = int(time.time() * 1000)
         try:
@@ -551,9 +553,11 @@ class BridgeClient:
         require_workflow_character(character["id"])
         fields = [state["instance_id"], state["run_id"], state["pid"], request_id, deadline_ms,
                   state["scene_generation"], character["id"]]
-        version = 1 if action == "open" else 2
+        version = {"open": 1, "talk_more": 2, "click": 3}[action]
         if action == "talk_more":
             fields += [cast(int, dialog_type), cast(int, choice), cast(int, selection)]
+        elif action == "click":
+            fields += [cast(int, x), cast(int, y)]
         line = f"{version} " + " ".join(map(str, fields)) + "\n"
         temporary = self.directory / ("script-center-action-" + request_id + ".tmp")
         request_path = self.directory / "script-center-action.txt"

@@ -9,10 +9,18 @@
 namespace BeiDouBridge {
 namespace ScriptCenter {
 
-enum class Action { Open, TalkMore };
+enum class Action { Open, TalkMore, Click };
 
 inline const char* ActionName(Action action) {
-    return action == Action::Open ? "open" : "talk_more";
+    switch (action) {
+    case Action::Open:
+        return "open";
+    case Action::TalkMore:
+        return "talk_more";
+    case Action::Click:
+        return "click";
+    }
+    return "unknown";
 }
 
 struct Request {
@@ -27,6 +35,8 @@ struct Request {
     std::int32_t dialogType = -1;
     std::int32_t choice = 1;
     std::int32_t selection = -1;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
 };
 
 enum class Status { Rejected, Sent, Unknown };
@@ -100,6 +110,7 @@ inline bool ValidRequestId(const std::string& requestId) {
 
 // Open:      "1 <instance> <run> <pid> <requestId> <deadline> <scene> <character>"
 // Talk more: "2 <instance> <run> <pid> <requestId> <deadline> <scene> <character> <dialogType> <choice> <selection>"
+// Click:     "3 <instance> <run> <pid> <requestId> <deadline> <scene> <character> <x> <y>"
 inline bool Parse(const std::string& line, Request& request) {
     request = Request{};
     std::istringstream stream(line);
@@ -117,6 +128,11 @@ inline bool Parse(const std::string& line, Request& request) {
             || !ParseSigned(selection, 0, 65535, request.selection))
             return false;
         if (request.dialogType == 2) return false; // text input pages carry a returnText payload, not a selection
+    } else if (version == "3") {
+        request.action = Action::Click;
+        std::string x, y;
+        if (!(stream >> x >> y) || !ParseSigned(x, 0, 8191, request.x) || !ParseSigned(y, 0, 8191, request.y))
+            return false;
     } else {
         return false;
     }

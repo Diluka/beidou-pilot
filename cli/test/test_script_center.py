@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from beidou_pilot.errors import ClientError
-from beidou_pilot.script_center import choose, open_center
+from beidou_pilot.script_center import choose, click, open_center
 
 
 def _page(dialog_type: int, link_ids: list[int], text: str = "page") -> dict[str, object]:
@@ -61,6 +61,49 @@ class ScriptCenterTests(unittest.TestCase):
         with patch("beidou_pilot.script_center.BridgeClient") as client:
             with self.assertRaises(ClientError) as error:
                 choose(backend, "71", timeout=0.1)
+        self.assertEqual(error.exception.code, "script_center_not_confirmed")
+        client.return_value.script_center.assert_called_once()
+
+
+def _choice_page(link_ids: list[int], text: str = "menu") -> dict[str, object]:
+    return {
+        "dialog_open": True,
+        "npc_id": 9900001,
+        "dialog_type": 4,
+        "lines": [text],
+        "choices": [
+            {"link_id": link_id, "text": f"选项{link_id}",
+             "game_rect": {"left": 100 + link_id * 10, "top": 200, "right": 160 + link_id * 10, "bottom": 220}}
+            for link_id in link_ids
+        ],
+        "buttons": [],
+    }
+
+
+class ScriptCenterClickTests(unittest.TestCase):
+    def test_click_posts_choice_center_as_window_message(self) -> None:
+        backend = MagicMock(root=Path("/unused"), name="beidou", instance="default")
+        backend.read.side_effect = [_choice_page([69, 71], "menu"), _page(4, [0], "super teleport")]
+        with patch("beidou_pilot.script_center.BridgeClient") as client:
+            result = click(backend, "71")
+        client.return_value.script_center.assert_called_once_with("click", x=840, y=210, timeout=2.0)
+        self.assertEqual(result["status"], "clicked")
+        self.assertEqual(result["target"]["link_id"], 71)
+
+    def test_click_rejects_pages_without_choices(self) -> None:
+        backend = MagicMock(root=Path("/unused"), name="beidou", instance="default")
+        backend.read.return_value = _page(0, [], "next page")
+        with patch("beidou_pilot.script_center.BridgeClient"):
+            with self.assertRaises(ClientError) as error:
+                click(backend, "1")
+        self.assertEqual(error.exception.code, "choice_required")
+
+    def test_click_reports_unchanged_page_without_replay(self) -> None:
+        backend = MagicMock(root=Path("/unused"), name="beidou", instance="default")
+        backend.read.return_value = _choice_page([71], "menu")
+        with patch("beidou_pilot.script_center.BridgeClient") as client:
+            with self.assertRaises(ClientError) as error:
+                click(backend, "71", timeout=0.1)
         self.assertEqual(error.exception.code, "script_center_not_confirmed")
         client.return_value.script_center.assert_called_once()
 

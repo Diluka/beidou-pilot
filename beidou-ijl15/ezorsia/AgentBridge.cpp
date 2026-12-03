@@ -1867,6 +1867,17 @@ bool TickScriptCenter() {
                 if (claimed.action == Action::TalkMore && native.user == 0)
                     return Result{Status::Rejected, "script_center_user_unavailable"};
                 invocationStarted = true;
+                if (claimed.action == Action::Click) {
+                    // Post the click as a client window message. 0x009F97B7 forwards
+                    // 0x200-0x20A to the window manager, so the client runs its own
+                    // dialog state machine instead of the bridge speaking the wire.
+                    const auto pointer = ((static_cast<std::uint32_t>(claimed.y) & 0xFFFFu) << 16)
+                                         | (static_cast<std::uint32_t>(claimed.x) & 0xFFFFu);
+                    dispatchInput(0x0200, 0, pointer);
+                    dispatchInput(0x0201, 0x0001, pointer);
+                    dispatchInput(0x0202, 0, pointer);
+                    return Result{Status::Sent, "script_center_click_sent"};
+                }
                 if (claimed.action == Action::Open) {
                     if (!SendScriptCenterPacket(0x009C, {}))
                         return Result{Status::Rejected, "script_center_socket_unavailable"};
