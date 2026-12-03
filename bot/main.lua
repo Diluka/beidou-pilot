@@ -23,7 +23,7 @@ local resident = require("lib.resident")
 local growth_admission = require("lib.growth_admission")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
-local supply = require("lib.supply")
+local supply_controller = require("lib.supply_controller")
 local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
@@ -481,7 +481,7 @@ local function main(context)
     end
 
     local function check_supply()
-        return supply.current(context, world)
+        return supply_controller.check_supply(context, world)
     end
 
     local function begin_retreat(reason, request_id, source)
@@ -501,17 +501,15 @@ local function main(context)
         transition_mode("retreat", reason)
         io_module.event(context, "mode", {from = previous, mode = "retreat", reason = reason})
         local handoff = scoped_supply and (context.tick.script_id .. string.format("-%.0f", context.tick.index)) or nil
-        memory.supply_retreat = {reason = reason, request_id = request_id, source = source, status = "withdrawing",
-            handoff_id = handoff, resume_kind = source == "resident_supply" and handoff and previous or nil,
-            resume_target = previous == "follow" and target or nil, resume_suspended = memory.travel_suspended}
+        memory.supply_retreat = supply_controller.retreat_record({reason = reason, request_id = request_id,
+            source = source, handoff_id = handoff, previous = previous, target = target,
+            travel_suspended = memory.travel_suspended})
         memory.force_publish = true
         return memory.supply_retreat
     end
 
     local character = world.character or {}
-    local retreat_observed = world.ready and type(world.map_id) == "number" and type(world.scene_generation) == "number"
-        and type(character.x) == "number" and type(character.y) == "number"
-        and type(character.hp) == "number" and character.hp > 0
+    local retreat_observed = supply_controller.retreat_observed(world)
     if character.hp ~= nil and character.hp <= 0 and current_mode() ~= "dead" then
         local previous = current_mode()
         cancel_combat()
@@ -683,18 +681,18 @@ local function main(context)
             command._ok, command._reason = false, memory.primary_idle_request._transaction_unknown
                 and "transaction_unknown" or "idle_release_pending"
         end
-        if command._ok and (retreat or bot.supply_requested)
-            and (command.kind == "hunt" or command.kind == "follow" or command.kind == "travel" or command.kind == "move") then
-            local resume_scoped = retreat and retreat.handoff_id and retreat.status == "arrived" and command.kind == "hunt"
-            leave_supply_hold = retreat and (retreat.failed or resume_scoped) and not bot.supply_requested
-                and retreat_observed and check_supply().status == "full"
-            if not leave_supply_hold then command._ok, command._reason = false, "supply_protected" end
+        if command._ok and (retreat or bot.supply_requested) then
+            local gate, gate_reason = supply_controller.command_gate(command.kind, retreat,
+                bot.supply_requested, retreat_observed, check_supply)
+            if gate == "protect" then
+                command._ok, command._reason = false, gate_reason
+            elseif gate == "leave" then
+                leave_supply_hold = true
+            end
         end
         if command._ok and command.kind == "supply" then
-            if memory.quick_move then command._ok, command._reason = false, "move_busy"
-            elseif retreat and retreat.handoff_id and not retreat.failed then
-                command._ok, command._reason = false, "supply_in_flight"
-            end
+            local busy_reason = supply_controller.supply_busy(memory.quick_move, retreat)
+            if busy_reason then command._ok, command._reason = false, busy_reason end
         end
         if command._ok and command.kind == "move" then
             if not world.ready or world.map_id == nil or world.scene_generation == nil or character.hp == nil then
@@ -966,9 +964,8 @@ local function main(context)
             transition_mode("supply_hold", reason)
             io_module.event(context, "mode", {from = previous, mode = "supply_hold", reason = reason})
         end
-        retreat.status, retreat.protection_reason = retreat.cancelled and "stopped" or "holding", reason
-        io_module.event(context, "supply/retreat", {map_id = world.map_id, goal = retreat.goal,
-            reason = reason, result = "failed", session_id = context.tick.script_id, request_id = retreat.request_id})
+        io_module.event(context, "supply/retreat",
+            supply_controller.retreat_failure_record(retreat, reason, world.map_id, context.tick.script_id))
         bot.supply_inflight = nil
         memory.force_publish = true
     end
@@ -1417,12 +1414,12 @@ local function main(context)
         end
         if hunt_map or safe_map then
             local supply_guard = check_supply()
-            if supply_guard.status == "low" or supply_guard.status == "error" or supply_guard.reason == "supply_plan_required" then
+            local guard = supply_controller.map_binding_guard(supply_guard, hunt_map, safe_map,
+                world.map_id, scoped_supply)
+            if guard then
                 context.game.player.stop("owned")
-                local reason = supply_guard.reason
-                local dangerous_map = (hunt_map ~= nil and world.map_id == hunt_map)
-                    or (safe_map ~= nil and world.map_id ~= safe_map)
-                local retreat_required = not scoped_supply and reason == "low" and dangerous_map
+                local reason = guard.reason
+                local retreat_required = guard.retreat_required
                 local retreat = retreat_required and begin_retreat(reason, nil, "map_binding") or nil
                 if retreat or memory.supply_guard_reason ~= reason or not memory.supply_guard_at
                     or now - memory.supply_guard_at >= 10 then
