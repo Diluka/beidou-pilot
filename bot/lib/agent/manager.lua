@@ -268,7 +268,13 @@ local function write_targets(context, state, world, graph)
     end
     file:write(']}\n')
     file:close()
-    if not os.rename(path .. ".tmp", path) then return false end
+    local renamed = os.rename(path .. ".tmp", path)
+    if not renamed then
+        -- Wine 下 os.rename 不覆盖已存在目标；先删旧文件再重试一次。
+        os.remove(path)
+        renamed = os.rename(path .. ".tmp", path)
+    end
+    if not renamed then return false end
     state.targets = targets
     state.targets_at = now_of(context)
     state.targets_map, state.targets_generation = world.map_id, world.scene_generation
