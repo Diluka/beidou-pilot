@@ -15,6 +15,7 @@
 -- （限频，transitional）。请求发布失败时立即切回本地直提并同样记录。需求解除
 -- 后自动恢复仲裁/代理路径。
 local action_client = require("lib.action_client")
+local config = require("lib.config")
 local io_module = require("lib.io")
 local plugin = require("lib.plugin")
 local scheduler_module = require("lib.scheduler")
@@ -63,23 +64,19 @@ end
 -- 缺省都启用。配置按会话缓存一次：运行中改 config.conf 需要重启 Bot 才生效。
 local function session_config(context, state)
     if state.survival_config then return state.survival_config end
-    local config = {arbiter = false, proxy = false}
+    local settings = {arbiter = false, proxy = false}
     local api = context.events
     if type(api) == "table" and type(api.publish) == "function" and type(api.poll) == "function" then
-        config.arbiter = true
-        config.proxy = true
-        local file = io.open((state.bot_root or "/work/bot") .. "/config.conf", "r")
-        if file then
-            for line in file:lines() do
-                local key, value = line:match("^([%w_]+)=(.*)$")
-                if key == "survival_arbiter" then config.arbiter = value ~= "0" end
-                if key == "action_proxy" then config.proxy = value ~= "0" end
-            end
-            file:close()
+        settings.arbiter = true
+        settings.proxy = true
+        local values = config.read_values(config.root(context))
+        if values then
+            if values.survival_arbiter ~= nil then settings.arbiter = values.survival_arbiter ~= "0" end
+            if values.action_proxy ~= nil then settings.proxy = values.action_proxy ~= "0" end
         end
     end
-    state.survival_config = config
-    return config
+    state.survival_config = settings
+    return settings
 end
 
 local function reset_grant(arbiter)

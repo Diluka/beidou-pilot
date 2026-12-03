@@ -158,6 +158,12 @@ local expected = {
         apply = 2,
         transition = 3,
     },
+    config = {
+        read = 1,
+        read_values = 1,
+        flag = 3,
+        root = 1,
+    },
     receipts = {
         offer = 2,
         pending = 1,
@@ -455,6 +461,7 @@ function mode_of(bot)
 end
 
 dofile("bot/test/test_move.lua")
+dofile("bot/test/test_config.lua")
 dofile("bot/test/test_io.lua")
 dofile("bot/test/test_events.lua")
 dofile("bot/test/test_plugin.lua")

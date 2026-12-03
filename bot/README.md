@@ -38,6 +38,7 @@
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
 | `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
+| `lib.config` | `read(path)`、`read_values(root)`、`flag(root, key, default)`、`root(context)`；集中解析 `config.conf`/`checkpoint.conf` 等行式 `key=value` 配置，缓存时机仍由各调用点持有 |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
 | `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`admit(ctx, command, character)`、`settle(ctx, command)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)`、`finish_delayed(ctx, request, ok, reason)` |

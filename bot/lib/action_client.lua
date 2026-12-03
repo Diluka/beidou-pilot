@@ -8,6 +8,7 @@
 -- 事件值只支持浅层标量，请求只携带字符串、布尔和整数；非法输入在本地拒绝，
 -- 不占用总线容量。request_id 在会话内单调递增，格式
 -- `action:<plugin>:<tick>:<seq>`，字符集与长度符合事件总线主题/ID 约定。
+local config = require("lib.config")
 local SESSION_KEY = "action_client"
 local MAX_ID_BYTES = 128
 local MAX_INT32 = 2147483647
@@ -74,14 +75,7 @@ function M.enabled(context, bot_root)
     local api = context.events
     local enabled = type(api) == "table" and type(api.publish) == "function"
     if enabled then
-        local file = io.open((bot_root or "/work/bot") .. "/config.conf", "r")
-        if file then
-            for line in file:lines() do
-                local key, value = line:match("^([%w_]+)=(.*)$")
-                if key == "action_proxy" then enabled = value ~= "0" end
-            end
-            file:close()
-        end
+        enabled = config.flag(bot_root, "action_proxy", true)
     end
     memory.enabled = enabled
     return enabled

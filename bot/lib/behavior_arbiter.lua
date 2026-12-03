@@ -10,6 +10,7 @@
 -- 回退：Runtime 无 context.events 或角色 config.conf 的 behavior_arbiter=0 时
 -- 完全不发意图、不等待授权，spec.tick 直接运行原入口逻辑。开关按会话缓存一次，
 -- 运行中改 config.conf 需要重启 Bot 才生效。
+local config = require("lib.config")
 local io_module = require("lib.io")
 local plugin = require("lib.plugin")
 local M = {}
@@ -42,17 +43,8 @@ local function config_enabled(context, session)
     if type(api) ~= "table" or type(api.publish) ~= "function" or type(api.poll) ~= "function" then
         return false
     end
-    session.bot_root = session.bot_root or "/work/bot"
-    local enabled = true
-    local file = io.open(session.bot_root .. "/config.conf", "r")
-    if file then
-        for line in file:lines() do
-            local key, value = line:match("^([%w_]+)=(.*)$")
-            if key == "behavior_arbiter" then enabled = value ~= "0" end
-        end
-        file:close()
-    end
-    return enabled
+    session.bot_root = session.bot_root or config.root(context)
+    return config.flag(session.bot_root, "behavior_arbiter", true)
 end
 
 local function ensure_state(context)
