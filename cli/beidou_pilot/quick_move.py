@@ -1,4 +1,8 @@
-"""Identity-bound requests to the running companion Bot."""
+"""Quick commands for the running companion Bot.
+
+目标身份由提交时的客户端现场推导，不要求调用方传 instance/character；
+快捷操作只作用于当前唯一活动机器人。
+"""
 
 import json
 import sys
@@ -7,12 +11,37 @@ import uuid
 
 from .backend import Backend, ClientError, JsonObject
 from .bot_package import is_agent_manager, is_bot_sidecar
-from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
+from .bridge import BridgeClient
 from .observations import NativeObserver
+from .quick_mailbox import bot_mailbox, publish_quick_command
 
 
-def quick_targets(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
-    quick_observe(backend, instance_id, character_id)
+def _current_context(backend: Backend):
+    state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+    observed = backend.read("observe")
+    character = observed.get("character")
+    if (
+        observed.get("native_values_valid") is not True
+        or not isinstance(character, dict)
+        or not isinstance(character.get("id"), int)
+        or character["id"] <= 0
+    ):
+        raise ClientError("character_unavailable", "无法确认当前角色，未执行操作。")
+    if state.get("instance_id") != observed.get("instance_id"):
+        raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新后再试。")
+    return state, observed, character
+
+
+def _active_scripts(state: JsonObject):
+    return [
+        script
+        for script in state.get("scripts", [])
+        if script.get("status") == "running" and not is_bot_sidecar(script)
+    ]
+
+
+def quick_targets(backend: Backend) -> JsonObject:
+    _current_context(backend)
     queue = bot_mailbox(backend)
     path = queue.parent / "targets.json"
     try:
@@ -26,7 +55,7 @@ def quick_targets(backend: Backend, instance_id: str, character_id: int) -> Json
     return targets
 
 
-def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind: str, target: str) -> JsonObject:
+def quick_move(backend: Backend, move_kind: str, target: str) -> JsonObject:
     from .cli import control
 
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
@@ -39,31 +68,26 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
     with control(backend, "quick move"):
-        state, _ = quick_observe(backend, instance_id, character_id)
-        active = [
-            script
-            for script in state.get("scripts", [])
-            if script["status"] == "running" and not is_bot_sidecar(script)
-        ]
+        state, observed, character = _current_context(backend)
+        active = _active_scripts(state)
         legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
         agent = len(active) == 1 and is_agent_manager(active[0])
         if len(active) != 1 or not (legacy or agent):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
         if agent:
-            observed = backend.read("observe")
             targets_path = queue.parent / "targets.json"
             try:
                 targets = json.loads(targets_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
                 raise ClientError("targets_unavailable", "当前地图可移动对象尚未发布，请稍后再试。") from error
-            character = observed.get("character")
-            if (observed.get("instance_id") != instance_id or observed.get("native_values_valid") is not True
-                    or not isinstance(character, dict) or character.get("id") != character_id):
-                raise ClientError("character_changed", "当前角色或实例已变化，请刷新后再试。")
-            if (observed.get("map_checksum_valid") is not True or type(observed.get("map_id")) is not int
-                    or observed["map_id"] <= 0 or not isinstance(targets, dict)
-                    or targets.get("map_id") != observed["map_id"]):
+            if (
+                observed.get("map_checksum_valid") is not True
+                or type(observed.get("map_id")) is not int
+                or observed["map_id"] <= 0
+                or not isinstance(targets, dict)
+                or targets.get("map_id") != observed["map_id"]
+            ):
                 raise ClientError("targets_stale", "当前地图可移动对象与现场不一致，请刷新后再试。")
             start = observed["map_id"]
             if move_kind == "map":
@@ -84,15 +108,8 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             if match is None:
                 raise ClientError("target_not_found", "所选目标已不在当前地图，请刷新后重选。")
         elif move_kind == "map":
-            # Use the same normalized live character observation as `inspect character`.
-            observed = backend.read("observe")
             start = observed.get("map_id")
-            if (
-                type(start) is not int
-                or start <= 0
-                or observed.get("instance_id") != instance_id
-                or observed.get("map_checksum_valid") is not True
-            ):
+            if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
                 raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
             goal = int(target)
             waypoints = []
@@ -128,24 +145,13 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             )
             route_path = str(path.resolve())
         (queue / "move-results").mkdir(parents=True, exist_ok=True)
-        final_state, _ = quick_observe(backend, instance_id, character_id)
-        final_active = [
-            script
-            for script in final_state.get("scripts", [])
-            if script["status"] == "running" and not is_bot_sidecar(script)
-        ]
+        final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        final_active = _active_scripts(final_state)
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求移动。")
         if agent or move_kind == "map":
             latest = backend.read("observe")
-            if (
-                latest.get("map_id") != start
-                or latest.get("map_checksum_valid") is not True
-                or latest.get("instance_id") != instance_id
-                or latest.get("native_values_valid") is not True
-                or not isinstance(latest.get("character"), dict)
-                or latest["character"].get("id") != character_id
-            ):
+            if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
                 raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
         publish_quick_command(
             queue,
@@ -153,7 +159,7 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             request_id,
             time.time_ns() // 1_000_000,
             active[0]["id"],
-            character_id,
+            character["id"],
             move_kind=move_kind,
             target=target,
             route_path=route_path,
@@ -181,18 +187,14 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
     )
 
 
-def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
+def quick_idle(backend: Backend) -> JsonObject:
     from .cli import control
 
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
     with control(backend, "quick idle"):
-        state, _ = quick_observe(backend, instance_id, character_id)
-        active = [
-            script
-            for script in state.get("scripts", [])
-            if script["status"] == "running" and not is_bot_sidecar(script)
-        ]
+        state, _observed, character = _current_context(backend)
+        active = _active_scripts(state)
         if not active:
             # The resident observer survives an executor failure. It can confirm
             # safe idle without restarting the previous behavior or its mail.
@@ -204,7 +206,7 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
                     isinstance(goal, dict)
                     and goal.get("kind") == "idle"
                     and goal.get("status") == "ready"
-                    and goal.get("character_id") == character_id
+                    and goal.get("character_id") == character["id"]
                     and goal.get("executor_session_id") is None
                 ):
                     return {"status": "idle", "message": "机器人已在安全待命。", "request_id": request_id}
@@ -212,7 +214,7 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
         legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
         if len(active) != 1 or not (legacy or is_agent_manager(active[0])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
-        publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)
+        publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])
     deadline = time.monotonic() + 17
     while time.monotonic() < deadline:
         if (queue / "done" / request_id).is_file():

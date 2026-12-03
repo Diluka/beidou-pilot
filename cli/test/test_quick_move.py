@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
-from beidou_pilot.quick_move import quick_idle, quick_move
+from beidou_pilot.quick_move import quick_idle, quick_move, quick_targets
 
 
 class QuickMoveTests(unittest.TestCase):
@@ -19,7 +19,15 @@ class QuickMoveTests(unittest.TestCase):
         (self.queue / "done").mkdir(parents=True)
         (self.queue / "rejected").mkdir()
         self.backend = SimpleNamespace(root=Path(self.tmp.name), name="beidou", instance="default")
-        self.state = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
+        self.legacy_state = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
+        self.agent_state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                                          "modules": [{"name": "lib.agent.manager"}]}]}
+        self.observed = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7},
+                         "map_id": 100, "map_checksum_valid": True}
+
+    def context(self, state, observed=None, char_id=7):
+        observed = observed or self.observed
+        return state, observed, {"id": char_id}
 
     def test_move_waits_for_terminal_not_acceptance(self):
         def publish(queue, kind, request_id, *args, **kwargs):
@@ -27,61 +35,64 @@ class QuickMoveTests(unittest.TestCase):
             (queue / "done" / request_id).write_text("ok\n")
             (queue / "move-results" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(self.state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
+             patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            result = quick_move(self.backend, "instance", 7, "npc", "guide")
+            bridge.return_value.snapshot.return_value = self.legacy_state
+            result = quick_move(self.backend, "npc", "guide")
         self.assertEqual("arrived", result["status"])
         self.assertTrue(result["request_id"])
 
     def test_map_route_and_cancelled_terminal(self):
-        self.backend.read = lambda engine: {"map_id": 100, "map_checksum_valid": True, "instance_id": "instance", "native_values_valid": True, "character": {"id": 7}} if engine == "observe" else {}
+        self.backend.read = lambda engine: self.observed if engine == "observe" else {}
         observer = SimpleNamespace(route=lambda start, goal: {"status": "ok", "legs": [
             {"from": 100, "portal": "east", "portal_at": [[42, 5]], "to": 200}]})
         def publish(queue, kind, request_id, *args, **kwargs):
             path = Path(kwargs["route_path"])
             self.assertEqual(request_id + ".json", path.name)
-            self.assertEqual({"from": 100, "goal": 200, "legs": [{"map": 100, "portal": "east", "x": 42, "y": 5}]}, json.loads(path.read_text()))
+            self.assertEqual({"from": 100, "goal": 200, "legs": [{"map": 100, "portal": "east", "x": 42, "y": 5}]},
+                             json.loads(path.read_text()))
             (queue / "done" / request_id).write_text("ok\n")
             (queue / "move-results" / request_id).write_text("rejected=cancelled\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(self.state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
+             patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
              patch("beidou_pilot.quick_move.NativeObserver", return_value=observer), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
+            bridge.return_value.snapshot.return_value = self.legacy_state
             with self.assertRaises(ClientError) as error:
-                quick_move(self.backend, "instance", 7, "map", "200")
+                quick_move(self.backend, "map", "200")
             self.assertEqual("cancelled", error.exception.code)
             self.assertTrue(error.exception.details["request_id"])
 
-    def test_agent_move_rejects_changed_map_or_identity_before_publish(self):
-        state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                              "modules": [{"name": "lib.agent.manager"}]}]}
+    def test_agent_move_rejects_changed_map_before_publish(self):
         (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
-        observed = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7},
-                    "map_id": 100, "map_checksum_valid": True}
-        for changed in ({"map_id": 101}, {"character": {"id": 8}}, {"map_checksum_valid": False}):
+        for changed in ({"map_id": 101}, {"map_checksum_valid": False}):
             with self.subTest(changed=changed), \
                  patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-                 patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+                 patch("beidou_pilot.quick_move._current_context",
+                       return_value=self.context(self.agent_state, self.observed | changed)), \
                  patch("beidou_pilot.quick_move.publish_quick_command") as publish:
-                observations = iter([observed, observed | changed])
-                self.backend.read = lambda _: next(observations)
+                self.backend.read = lambda _: self.observed
                 with self.assertRaises(ClientError):
-                    quick_move(self.backend, "instance", 7, "npc", "guide")
+                    quick_move(self.backend, "npc", "guide")
                 publish.assert_not_called()
 
     def test_agent_move_missing_target_group(self):
-        state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                              "modules": [{"name": "lib.agent.manager"}]}]}
         (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100}))
-        self.backend.read = lambda _: {"instance_id": "instance", "native_values_valid": True,
-                                       "character": {"id": 7}, "map_id": 100, "map_checksum_valid": True}
+        self.backend.read = lambda _: self.observed
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
              patch("beidou_pilot.quick_move.publish_quick_command") as publish:
             with self.assertRaises(ClientError) as error:
-                quick_move(self.backend, "instance", 7, "npc", "guide")
+                quick_move(self.backend, "npc", "guide")
             self.assertEqual("targets_invalid", error.exception.code)
             publish.assert_not_called()
+
+    def test_quick_targets_uses_current_character_only(self):
+        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": []}))
+        with patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)):
+            self.assertEqual(100, quick_targets(self.backend)["map_id"])
 
     def test_plugin_driver_session_is_sidecar(self):
         from beidou_pilot.bot_package import is_bot_sidecar
@@ -98,11 +109,10 @@ class QuickMoveTests(unittest.TestCase):
         self.assertFalse(is_bot_sidecar(main))
 
     def test_idle_ignores_plugin_driver_session(self):
-        root = "Z:\\opt\\beidou-pilot\\bot"
         state = {"scripts": [
-            {"id": "main", "status": "running", "module_root": root,
+            {"id": "main", "status": "running", "module_root": "Z:\\opt\\beidou-pilot\\bot",
              "modules": [{"name": "lib.plugin_host"}, {"name": "lib.idle"}]},
-            {"id": "driver", "status": "running", "module_root": root,
+            {"id": "driver", "status": "running", "module_root": "Z:\\opt\\beidou-pilot\\bot",
              "modules": [{"name": "lib.growth_admission"}]},
         ]}
         def publish(queue, kind, request_id, *args):
@@ -110,30 +120,27 @@ class QuickMoveTests(unittest.TestCase):
             self.assertEqual("main", args[1])
             (queue / "done" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+            self.assertEqual("idle", quick_idle(self.backend)["status"])
 
     def test_idle_waits_for_receipt(self):
         def publish(queue, kind, request_id, *args):
             self.assertEqual("stop", kind)
             (queue / "done" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(self.state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+            self.assertEqual("idle", quick_idle(self.backend)["status"])
 
-    def test_missing_executor_requires_independent_coordinator_confirmation(self):
+    def test_missing_executor_requires_current_character_confirmation(self):
         goal = {"kind": "idle", "status": "ready", "character_id": 7}
         observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
-        state = {
-            "scripts": [{"id": "old", "status": "failed", "control_released": True}],
-            "observers": [observer],
-        }
+        state = {"scripts": [{"id": "old", "status": "failed", "control_released": True}], "observers": [observer]}
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
              patch("beidou_pilot.quick_move.publish_quick_command") as publish:
-            self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+            self.assertEqual("idle", quick_idle(self.backend)["status"])
             for changes in (
                 {"status": "waiting_release"}, {"status": "transaction_unknown"}, {"status": "stopped"},
                 {"character_id": 8}, {"executor_session_id": "old"},
@@ -141,6 +148,6 @@ class QuickMoveTests(unittest.TestCase):
                 with self.subTest(changes=changes):
                     observer["return_value"] = goal | changes
                     with self.assertRaises(ClientError) as error:
-                        quick_idle(self.backend, "instance", 7)
+                        quick_idle(self.backend)
                     self.assertEqual("idle_not_confirmed", error.exception.code)
             publish.assert_not_called()

@@ -184,7 +184,6 @@ export default function Dashboard() {
   const selectedStatusText = statusText(selectedStatus?.value);
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
-  const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const botAvailability = selected
     ? botCommandAvailability(selectedStatus?.bot ?? null)
     : { enabled: false, message: "选择工作台后查询机器人就绪状态。", warning: false };
@@ -543,17 +542,14 @@ export default function Dashboard() {
               <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                 {botAvailability.message}
               </p>
-              {quick && characterIdentity ? (
+              {quick ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <label className="field-label" htmlFor="move-target">移动到</label>
                   <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
-                    run={(kind, target) =>
-                      void submitAction({ action: "move", kind, target, ...characterIdentity })} />
+                    run={(kind, target) => void submitAction({ action: "move", kind, target })} />
                   {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交移动…"}</p>}
                   <div className="shortcut-actions">
-                    <button disabled={!availability.idle} onClick={() => {
-                      if (characterIdentity) void submitAction({ action: "idle", ...characterIdentity });
-                    }}>停止</button>
+                    <button disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
                   </div>
                   {idleMessage && <p className="hint" role="status">{idleMessage}</p>}
                 </div>

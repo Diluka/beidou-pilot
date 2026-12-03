@@ -33,9 +33,9 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
     ["platform", "12"], ["player", "队友"]]) {
-    const request = parseActionRequest({ action: "move", kind, target, ...identity });
+    const request = parseActionRequest({ action: "move", kind, target });
     const [step] = actionSteps(role, request).steps;
-    assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target, ...bound]);
+    assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target]);
     assert.equal(step.quickReceipt, true);
   }
   for (const questSelector of ["2132", "新手法师的 第一次修炼"]) {
@@ -43,12 +43,12 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
     assert.deepEqual(actionSteps(role, request).steps[0].arguments,
       ["dev/test-role", "quick", "quest", questSelector, ...bound]);
   }
-  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "idle", ...identity })).steps[0].arguments,
-    ["dev/test-role", "quick", "idle", ...bound]);
-  assert.throws(() => parseActionRequest({ action: "idle" }), /运行实例/);
-  assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1", ...identity }), /有效/);
-  assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏", ...identity }), /目的地类型/);
-  assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop", ...identity }), /有效/);
+  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "idle" })).steps[0].arguments,
+    ["dev/test-role", "quick", "idle"]);
+  assert.throws(() => parseActionRequest({ action: "idle", ...identity }), /未知字段/);
+  assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1" }), /有效/);
+  assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏" }), /目的地类型/);
+  assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop" }), /有效/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0", ...identity }), /任务 ID/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   ", ...identity }), /任务名称或 ID/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123, ...identity }), /未知字段/);

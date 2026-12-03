@@ -130,16 +130,22 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
       steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000 }],
     };
   }
-  if (request.action === "supply" || request.action === "revive" || request.action === "quest" ||
-      request.action === "move" || request.action === "idle") {
-    const operand = request.action === "quest" ? ["questId" in request ? String(request.questId) : request.questSelector]
-      : request.action === "move" ? [request.kind, request.target] : [];
+  if (request.action === "move") {
+    const args = [role.id, "quick", "move", request.kind, request.target];
+    return { label: `前往 ${request.target} · ${role.id}`, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
+  }
+  if (request.action === "idle") {
+    const args = [role.id, "quick", "idle"];
+    return { label: `待命 · ${role.id}`, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
+  }
+  if (request.action === "supply" || request.action === "revive" || request.action === "quest") {
+    const operand = request.action === "quest" ? ["questId" in request ? String(request.questId) : request.questSelector] : [];
     const args = [role.id, "quick", request.action, ...operand, "--instance-id", request.instanceId,
       "--character-id", String(request.characterId)];
-    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活"
-      : request.action === "idle" ? "待命" : request.action === "move" ? `前往 ${request.target}` : `任务 ${operand[0]}`;
-    const timeoutMs = request.action === "idle" || request.action === "revive" ? 35_000
-      : request.action === "move" ? 11 * 60_000 : 65 * 60_000;
+    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${operand[0]}`;
+    const timeoutMs = request.action === "revive" ? 35_000 : 65 * 60_000;
     return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs, quickReceipt: true }] };
   }
