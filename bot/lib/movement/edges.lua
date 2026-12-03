@@ -371,20 +371,28 @@ local function step_rope_grab(state, now, character, player, velocity)
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "rope_source_mismatch") end
         local dx = target_x - character.x
-        local stable = velocity == nil or (finite(velocity) and math.abs(velocity) < 1)
-        if math.abs(dx) <= 8 and stable then
+        if math.abs(dx) <= 10 then
             release(player)
-            state.phase, state.phase_at = "prepare", now
-            local grab_y = edge.grab_y
-            if finite(grab_y) and grab_y > character.y + 10 then
-                state.mode = "drop"
-            elseif finite(grab_y) and grab_y < character.y - 10 then
-                state.mode = "jump"
-            else
-                state.mode = "up"
+            state.align_wait = (state.align_wait or 0) + 1
+            local stationary = state.align_x == character.x
+            state.align_x = character.x
+            local stable = velocity == nil or (finite(velocity) and math.abs(velocity) < 1)
+            if state.align_wait >= 8 or (stable and state.align_wait >= 2)
+                or (stationary and state.align_wait >= 2) then
+                state.phase, state.phase_at = "prepare", now
+                local grab_y = edge.grab_y
+                if finite(grab_y) and grab_y > character.y + 10 then
+                    state.mode = "drop"
+                elseif finite(grab_y) and grab_y < character.y - 10 then
+                    state.mode = "jump"
+                else
+                    state.mode = "up"
+                end
+                return "running"
             end
             return "running"
         end
+        state.align_wait, state.align_x = nil, character.x
         if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
         if now - state.started_at > 10 then return fail(state, player, "rope_source_mismatch") end
         return "running"
