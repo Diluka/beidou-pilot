@@ -1,3 +1,4 @@
+local receipts_out = require("lib.receipts")
 local M = {}
 local EVENT_LIMIT = 1024 * 1024
 
@@ -295,7 +296,7 @@ function M.publish(ctx, world, now)
     if ctx.state then ctx.state.force_publish = nil end
 
     local remaining = {}
-    for _, command in ipairs(ctx.state and ctx.state.pending_receipts or {}) do
+    for _, command in ipairs(receipts_out.drain(ctx)) do
         local receipt_ok, receipt_error = receipt(ctx, command)
         if not receipt_ok then
             remaining[#remaining + 1] = command
@@ -303,7 +304,7 @@ function M.publish(ctx, world, now)
             append_event(root, {ts_ms = os.time() * 1000, type = "error", data = {reason = receipt_error, id = command.id}})
         end
     end
-    if ctx.state then ctx.state.pending_receipts = remaining end
+    receipts_out.restore(ctx, remaining)
     return true
 end
 

@@ -21,6 +21,7 @@ local navigate = require("lib.target")
 local combat = require("lib.combat")
 local resident = require("lib.resident")
 local growth_admission = require("lib.growth_admission")
+local receipts_out = require("lib.receipts")
 local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply = require("lib.supply")
@@ -577,11 +578,9 @@ local function main(context)
     local function finish_idle_receipt(request, ok, reason)
         if request._receipt_reported then return end
         request._receipt_reported = true
-        memory.pending_receipts = memory.pending_receipts or {}
-        memory.pending_receipts[#memory.pending_receipts + 1] = {
+        receipts_out.offer(context, {
             id = request.id, _path = request._path, _ok = ok, _reason = reason,
-        }
-        memory.force_publish = true
+        })
     end
     local function idle_expired(request)
         return request.ttl > 0 and os.time() * 1000 - request.created_ms >= request.ttl * 1000
@@ -855,8 +854,7 @@ local function main(context)
                 if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
                     memory.primary_idle_request = command
                 else
-                    memory.pending_receipts = memory.pending_receipts or {}
-                    memory.pending_receipts[#memory.pending_receipts + 1] = command
+                    receipts_out.offer(context, command)
                 end
             end
         end

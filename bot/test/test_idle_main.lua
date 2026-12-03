@@ -427,7 +427,7 @@ local function request(id, kind)
     return {id = id, kind = kind, _ok = true}
 end
 local function receipt(id)
-    for _, command in ipairs(ctx.state.pending_receipts) do
+    for _, command in ipairs(ctx.state.receipt_outbox) do
         if command.id == id then return command end
     end
 end

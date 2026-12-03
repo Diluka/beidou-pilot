@@ -79,7 +79,7 @@ for _, command in ipairs(commands) do
     command._ok, command._reason = state.apply(mailbox_bot, command)
 end
 local context = {tick={script_id="busy-session"},
-    state={bot_root=root, bot=mailbox_bot, pending_receipts=commands}}
+    state={bot_root=root, bot=mailbox_bot, receipt_outbox=commands}}
 assert(mailbox_io.publish(context, {character={}}, 0))
 local accepted_receipt = assert(real_open(root .. "/queue/done/mail-a", "r"),
     "first supply command must be durably accepted")

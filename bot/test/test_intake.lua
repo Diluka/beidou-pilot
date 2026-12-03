@@ -193,7 +193,7 @@ do
     local second = command("c2", "follow", {target = "Owner"})
     assert(intake.submit(context, first) == true)
     assert(intake.submit(context, second) == true)
-    local receipts = context.state.pending_receipts
+    local receipts = context.state.receipt_outbox
     assert(#receipts == 1 and receipts[1] == first, "superseded command is queued for a rejected receipt")
     assert(first._ok == false and first._reason == "superseded" and first._path == ROOT .. "/latest/queue/slot1.processing",
         "superseded receipt keeps _path and reason")
@@ -249,9 +249,9 @@ do
     step(context)
     step(context)
     assert(intake.step(context) == first)
-    context.state.pending_receipts = {first}
+    context.state.receipt_outbox = {first}
     assert(intake.complete(context, first) == true)
-    assert(first._ok == true and context.state.pending_receipts[1] == first, "old command receipt is done")
+    assert(first._ok == true and context.state.receipt_outbox[1] == first, "old command receipt is done")
 
     local second = command("c2", "stay")
     assert(intake.submit(context, second) == true)
@@ -262,7 +262,7 @@ do
     step(context)
     assert(intake.step(context) == second)
     assert(intake.complete(context, second) == true)
-    assert(context.state.pending_receipts[1]._ok == true, "old done receipt is not overwritten")
+    assert(context.state.receipt_outbox[1]._ok == true, "old done receipt is not overwritten")
 end
 
 -- 5) 未 complete 的已授予旧命令被新意图覆盖：容量 1 写 superseded 回执，外部通道
@@ -332,7 +332,7 @@ do
     assert(context.state.intake.pending == nil, "expired pending intent is dropped")
     local release = bus.last("intent.release")
     assert(release and release.value.request_id == "external:1", "expiry releases the pending external request")
-    local receipts = context.state.pending_receipts
+    local receipts = context.state.receipt_outbox
     assert(#receipts == 1 and receipts[1]._ok == false and receipts[1]._reason == "expired",
         "expired command gets a rejected=expired receipt")
     assert(intake.step(context) == nil, "expired command must never be returned")

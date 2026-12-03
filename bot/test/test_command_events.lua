@@ -86,7 +86,7 @@ local tick = assert(load(file:read("*a") .. "\nreturn main", "bot/main.lua"))()
 file:close()
 
 local function receipt(id)
-    for _, command in ipairs(ctx.state.pending_receipts or {}) do
+    for _, command in ipairs(ctx.state.receipt_outbox or {}) do
         if command.id == id then return command end
     end
 end
@@ -101,7 +101,7 @@ assert(hunt_event ~= nil and bus.count("command.hunt") == 1,
     "applied command must publish exactly one command.<kind> event: bus=" .. #bus.events
         .. " receipt=" .. tostring(receipt("cmd-hunt") and receipt("cmd-hunt")._reason)
         .. " mode=" .. tostring(ctx.state.bot.mode) .. " last=" .. tostring(ctx.state.bot.last_command)
-        .. " pending=" .. tostring((ctx.state.pending_receipts or {})[1] and (ctx.state.pending_receipts[1].id or "")
+        .. " pending=" .. tostring((ctx.state.receipt_outbox or {})[1] and (ctx.state.receipt_outbox[1].id or "")
             ) .. " intake=" .. tostring(require("lib.intake").enabled(ctx)))
 assert(hunt_event.value.kind == "hunt" and hunt_event.value.request_id == "cmd-hunt"
     and hunt_event.value.source == "host" and hunt_event.value.issued_at == 1
