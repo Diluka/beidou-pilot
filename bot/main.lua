@@ -294,7 +294,6 @@ local function main(context)
             -- 世界未就绪时不提供 executor kind，让协调者保持等待。
             local controller_context = {
                 controller_session_id = context.tick.script_id,
-                mode = current_mode(),
                 scene_generation = current_world and current_world.scene_generation or nil,
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
@@ -442,7 +441,7 @@ local function main(context)
     if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
         local live = {
-            mode = current_mode(), map_id = world.map_id, level = world.character.level,
+            map_id = world.map_id, level = world.character.level,
             x = world.character.x, y = world.character.y, hp = world.character.hp,
             on_ground = world.character.on_ground,
         }
