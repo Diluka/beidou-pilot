@@ -386,7 +386,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 `quick center` 绑定当前 `instance_id/run_id/native PID/scene_generation/character`，发布一次空 payload 的 `ENTER_MTS`（`0x9C`）请求；只有观察到 `npc_id=9900001` 的对话页才返回 `opened`，结果未知返回 `script_center_not_confirmed`，不自动重放。服务端 `use_mts=false` 时帮助按钮和本命令都会打开脚本中心；`use_mts=true` 时请求会进入真实交易所，本命令只按对话页后验判断，不会继续往交易所发选择包。
 
-`quick click SELECTOR` 读取当前脚本中心对话页，按选项的游戏内矩形中心向客户端窗口投递 `WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP` 消息（`dispatchInput` 会把 `0x200–0x20A` 转给窗口管理器），由客户端自己完成对话选择状态机。桌面光标不移动，也不依赖窗口焦点。页面已关闭、没有可点击选项或选项缺少游戏内矩形时拒绝；点击后以页面正文、类型或选项变化确认为 `clicked`，未变化返回 `script_center_not_confirmed`，不重放。`quick center` 与 `quick click` 都要求角色状态新鲜且原生输入空闲。
+`quick click SELECTOR` 读取当前脚本中心对话页，按选项的游戏内矩形中心，先通过 Win32 `SetCursorPos` 定位客户端自身的光标，再向游戏窗口分帧投递 `WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP` 消息，由客户端自己完成对话选择状态机。它不使用桌面鼠标注入、不依赖窗口焦点，也不按屏幕坐标点击。页面已关闭、没有可点击选项或选项缺少游戏内矩形时拒绝；点击后以页面正文、类型或选项变化确认为 `clicked`，未变化返回 `script_center_not_confirmed`，不重放。`quick center` 与 `quick click` 都要求角色状态新鲜且原生输入空闲。
 
 直接构造 `NPC_TALK_MORE`（`0x3C`）裸包会让客户端断开重连，已废弃该路径；`quick choose` 保留用于对照复现，不再作为正常入口。
 
