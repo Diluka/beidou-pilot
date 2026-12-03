@@ -1,4 +1,4 @@
--- movement 的 M2 边执行：jumpup / horizontal_jump / drop / downjump。
+-- movement 的 M2/M3 边执行：跳/落/下跳，以及绳的抓取/攀爬/离开。
 --
 -- 只负责把一条边执行完并报告 done/failed；目标规划、失败重试/临时不可达、
 -- 中断恢复由 lib.agent 层的 movement 执行体负责。输入只使用 move 槽。
@@ -15,6 +15,7 @@ local DROP_TIMEOUT = 8
 local SAMPLE_LIMIT = 16
 
 local JUMP_KINDS = {jumpup = true, horizontal_jump = true}
+local ROPE_KINDS = {rope_grab = true, rope_climb = true, rope_leave = true}
 
 local function finite(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -106,11 +107,21 @@ function M.new(edge, graph, character, now, options)
         started_at = now or 0,
         offset = options.offset or 0,
         status = "running",
+        rope = {
+            active = options.rope_active == true,
+            index = options.rope_index,
+            node = options.rope_node,
+        },
     }
-    if edge.kind == "drop" or edge.kind == "downjump" then
+    if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab" then
         state.phase = "align"
     elseif JUMP_KINDS[edge.kind] then
         setup_jump(state, character, now)
+    elseif ROPE_KINDS[edge.kind] then
+        if edge.kind ~= "rope_grab" and not state.rope.active then
+            state.phase = "failed"
+            state.reason = "rope_mismatch"
+        end
     else
         state.phase = "failed"
         state.reason = "unsupported_edge"
@@ -320,6 +331,248 @@ local function step_downjump(state, now, character, player, velocity)
     return fail(state, player, "invalid_phase")
 end
 
+
+local function rope_of(state)
+    local ropes = state.graph and state.graph.ropes
+    local index = state.edge.rope_index
+    if type(ropes) ~= "table" or type(index) ~= "number" then return nil end
+    for _, rope in ipairs(ropes) do
+        if rope.index == index then return rope end
+    end
+end
+
+local function rope_attached(state, character)
+    local rope = rope_of(state)
+    if type(rope) ~= "table" then return false end
+    return character.on_rope == true and math.abs(character.x - rope.x) <= 10
+        and character.y >= math.min(rope.y1, rope.y2) - 10
+        and character.y <= math.max(rope.y1, rope.y2) + 10
+end
+
+
+local function grab_complete(state, character, now)
+    local grab_y = state.edge.grab_y
+    if finite(grab_y) and math.abs(character.y - grab_y) > 6 then
+        state.phase, state.phase_at = "settle_grab", now
+        state.grab_y = grab_y
+        return "running"
+    end
+    return nil
+end
+
+local function step_rope_grab(state, now, character, player, velocity)
+    local edge = state.edge
+    local rope = rope_of(state)
+    if not rope then return fail(state, player, "invalid_edge") end
+    local top, bottom = math.min(rope.y1, rope.y2), math.max(rope.y1, rope.y2)
+    local target_x = edge.destination or edge.x
+    if state.phase == "align" then
+        if character.on_rope == true then
+            if math.abs(character.x - rope.x) <= 10 then
+                state.rope.active, state.rope.index = true, edge.rope_index
+                local pending = grab_complete(state, character, now)
+                if pending then return pending end
+                return done(state, player)
+            end
+            return fail(state, player, "rope_mismatch")
+        end
+        if character.on_ground ~= true then
+            release(player)
+            if now - state.started_at > 3 then return fail(state, player, "rope_source_mismatch") end
+            return "running"
+        end
+        local platform = platform_at(state.graph, character)
+        if platform ~= edge.from then return fail(state, player, "rope_source_mismatch") end
+        local dx = target_x - character.x
+        if math.abs(dx) <= 10 then
+            release(player)
+            state.align_wait = (state.align_wait or 0) + 1
+            local stationary = state.align_x == character.x
+            state.align_x = character.x
+            local stable = velocity == nil or (finite(velocity) and math.abs(velocity) < 1)
+            if state.align_wait >= 8 or (stable and state.align_wait >= 2)
+                or (stationary and state.align_wait >= 2) then
+                state.phase, state.phase_at = "prepare", now
+                local grab_y = edge.grab_y
+                if finite(grab_y) and grab_y > character.y + 10 then
+                    state.mode = "drop"
+                elseif finite(grab_y) and grab_y < character.y - 10 then
+                    state.mode = "jump"
+                else
+                    state.mode = "up"
+                end
+                return "running"
+            end
+            return "running"
+        end
+        state.align_wait, state.align_x = nil, character.x
+        if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
+        if now - state.started_at > 10 then return fail(state, player, "rope_source_mismatch") end
+        return "running"
+    end
+    if state.phase == "prepare" then
+        release(player)
+        if state.mode == "drop" then
+            state.phase, state.phase_at = "prehold", now
+        elseif state.mode == "up" then
+            state.phase, state.phase_at = "attach_up", now
+        else
+            if not (player.move("up") and player.jump()) then return fail(state, player, "jump_rejected") end
+            state.phase, state.phase_at = "grab_flight", now
+            state.jump_held, state.airborne = true, false
+        end
+        return "running"
+    end
+    if state.phase == "prehold" then
+        if not player.move("down") then return fail(state, player, "move_rejected") end
+        state.phase, state.phase_at = "launch", now
+        return "running"
+    end
+    if state.phase == "launch" then
+        if not (player.move("down") and player.jump()) then return fail(state, player, "jump_rejected") end
+        state.phase, state.phase_at = "grab_flight", now
+        state.jump_held, state.airborne = true, false
+        return "running"
+    end
+    if state.phase == "attach_up" then
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        if rope_attached(state, character) then
+            state.rope.active, state.rope.index = true, edge.rope_index
+            local pending = grab_complete(state, character, now)
+            if pending then return pending end
+            return done(state, player)
+        end
+        if now - state.phase_at >= 0.8 then
+            if not player.jump() then return fail(state, player, "jump_rejected") end
+            state.phase, state.phase_at = "grab_flight", now
+            state.jump_held, state.airborne = true, false
+        end
+        return "running"
+    end
+    if state.phase == "grab_flight" then
+        if character.on_ground == false then state.airborne = true end
+        if rope_attached(state, character) then
+            state.rope.active, state.rope.index = true, edge.rope_index
+            local pending = grab_complete(state, character, now)
+            if pending then return pending end
+            return done(state, player)
+        end
+        if state.airborne and character.on_ground == true then return fail(state, player, "rope_grab_failed") end
+        local dx = target_x - character.x
+        if math.abs(dx) > 8 then
+            if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
+            if not player.move("up") then return fail(state, player, "move_rejected") end
+        else
+            if not player.move("up") then return fail(state, player, "move_rejected") end
+        end
+        if state.jump_held and now - state.phase_at >= 0.3 then
+            player.jump(false)
+            state.jump_held = nil
+        end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        return "running"
+    end
+    if state.phase == "settle_grab" then
+        if character.on_rope ~= true then return fail(state, player, "rope_grab_failed") end
+        if math.abs(character.y - state.grab_y) <= 6 then
+            state.rope.node = edge.to
+            return done(state, player)
+        end
+        if not player.move(state.grab_y > character.y and "down" or "up") then
+            return fail(state, player, "move_rejected")
+        end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        return "running"
+    end
+    return fail(state, player, "invalid_phase")
+end
+
+local function step_rope_climb(state, now, character, player, _velocity)
+    local edge = state.edge
+    local rope = rope_of(state)
+    if not rope or not state.rope.active then return fail(state, player, "rope_mismatch") end
+    if rope_attached(state, character) ~= true and character.on_rope ~= true then
+        return fail(state, player, "rope_mismatch")
+    end
+    if math.abs(character.x - rope.x) > 10 then return fail(state, player, "rope_mismatch") end
+    local target_y = edge.target_y
+    if not finite(target_y) then return fail(state, player, "invalid_edge") end
+    if math.abs(character.y - target_y) <= 6 then
+        state.rope.node = edge.to
+        return done(state, player)
+    end
+    if character.on_ground == true then
+        state.rope.node = edge.to
+        return done(state, player)
+    end
+    local direction = target_y < character.y and "up" or "down"
+    if not player.move(direction) then return fail(state, player, "move_rejected") end
+    if now - state.started_at > 8 + math.abs(target_y - character.y) / 30 then
+        return fail(state, player, "timeout")
+    end
+    return "running"
+end
+
+local function step_rope_leave(state, now, character, player, _velocity)
+    local edge = state.edge
+    local rope = rope_of(state)
+    if not rope then return fail(state, player, "invalid_edge") end
+    if state.phase ~= "flight" then
+        if not state.rope.active then return fail(state, player, "rope_mismatch") end
+        if math.abs(character.x - rope.x) > 10 then return fail(state, player, "rope_mismatch") end
+    end
+    if state.phase == "align" then
+        if character.on_ground == true then
+            state.rope.active = false
+            return done(state, player)
+        end
+        state.leave_x = edge.destination
+        if not finite(state.leave_x) then state.leave_x = character.x end
+        state.leave_direction = state.leave_x >= character.x and "right" or "left"
+        if math.abs(state.leave_x - character.x) <= 8 then
+            state.leave_x = character.x + (state.leave_direction == "right" and 16 or -16)
+            state.leave_direction = state.leave_x >= character.x and "right" or "left"
+        end
+        player.move(nil, "y")
+        state.phase, state.phase_at = "launch", now
+        return "running"
+    end
+    if state.phase == "launch" then
+        if not player.move(state.leave_direction) then return fail(state, player, "move_rejected") end
+        state.phase, state.phase_at = "prehold", now
+        return "running"
+    end
+    if state.phase == "prehold" then
+        if not (player.move(state.leave_direction) and player.jump()) then
+            return fail(state, player, "jump_rejected")
+        end
+        state.phase, state.phase_at = "flight", now
+        state.jump_held, state.airborne = true, false
+        return "running"
+    end
+    if state.phase == "flight" then
+        if character.on_rope == false then state.rope.active = false end
+        if character.on_ground == false then state.airborne = true else state.airborne = state.airborne or false end
+        if state.airborne and character.on_ground == true then
+            local platform = platform_at(state.graph, character)
+            if platform ~= edge.to then return fail(state, player, "landing_mismatch") end
+            state.rope.active = false
+            return done(state, player)
+        end
+        local dx = state.leave_x - character.x
+        if math.abs(dx) > 4 and not player.move(dx > 0 and "right" or "left") then
+            return fail(state, player, "move_rejected")
+        end
+        if state.jump_held and now - state.phase_at >= 0.3 then
+            player.jump(false)
+            state.jump_held = nil
+        end
+        if now - state.phase_at > 3 then return fail(state, player, "timeout") end
+        return "running"
+    end
+    return fail(state, player, "invalid_phase")
+end
+
 function M.step(state, now, character, player, velocity)
     if type(state) ~= "table" or state.phase == "failed" then return "failed", state and state.reason end
     if state.phase == "done" then return "done" end
@@ -331,6 +584,9 @@ function M.step(state, now, character, player, velocity)
     if JUMP_KINDS[kind] then return step_jump(state, now, character, player, velocity) end
     if kind == "drop" then return step_drop(state, now, character, player, velocity) end
     if kind == "downjump" then return step_downjump(state, now, character, player, velocity) end
+    if kind == "rope_grab" then return step_rope_grab(state, now, character, player, velocity) end
+    if kind == "rope_climb" then return step_rope_climb(state, now, character, player, velocity) end
+    if kind == "rope_leave" then return step_rope_leave(state, now, character, player, velocity) end
     return fail(state, player, "unsupported_edge")
 end
 

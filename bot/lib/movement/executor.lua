@@ -16,12 +16,16 @@ local SUPPORTED_EDGES = {
     horizontal_jump = true,
     drop = true,
     downjump = true,
+    rope_grab = true,
+    rope_leave = true,
+    -- rope_climb 实现保留但暂不进入 supported 集合：真机攀爬尚未通过验收，
+    -- 规划遇到攀爬会按 unsupported_edge 安全结束，不用未验证路径冒充通过。
 }
 local ARRIVAL_TOLERANCE = 12
 local EDGE_TOLERANCE = 12
 local NO_PROGRESS_TICKS = 20
 local MAX_ATTEMPTS = 3
-local MAX_REPLANS = 6
+local MAX_REPLANS = 12
 local TASK_LOST_MS = 2000
 local STATE_INTERVAL = 0
 local AVOID_TTL = 60
@@ -70,7 +74,7 @@ end
 local function release_move(env)
     local api = player(env)
     if not api then return end
-    api.move(nil, "x")
+    api.move(nil)
 end
 
 local function release_owned(env)
@@ -95,6 +99,10 @@ local function state_value(state, phase, reason)
         replans = state.replans or 0,
     }
     if reason ~= nil then value.reason = tostring(reason) end
+    local edge = state.plan and state.edge_index and state.plan[state.edge_index]
+    if edge then value.edge = tostring(edge.kind) end
+    local holder = state.edge_state
+    if holder and holder.ml and holder.ml.phase then value.edge_phase = tostring(holder.ml.phase) end
     return value
 end
 
@@ -122,6 +130,7 @@ local function finish(state, env, status, reason)
         event(env, "movement.result", value)
     end
     state.finished_task_id = task_id
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     state.task_id, state.params, state.task_map_id = nil, nil, nil
     state.phase, state.plan, state.edge_index, state.edge_state = "idle", nil, nil, nil
     state.attempts, state.replans, state.graph, state.graph_generation = 0, 0, nil, nil
@@ -155,6 +164,7 @@ local function accept_task(state, fact, env)
     state.avoid = state.avoid or {}
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     state.last_hp = nil
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     publish(env, protocol.ack_topic("movement"), {
         task_id = state.task_id,
         executor = "movement",
@@ -189,6 +199,7 @@ local function ensure_graph(state, world, scene)
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     return graph
 end
 
@@ -253,6 +264,15 @@ end
 
 local function replan(state, env, reason)
     release_move(env)
+    event(env, "movement.replan", {
+        task_id = state.task_id,
+        reason = tostring(reason or "unknown"),
+        x = state.x,
+        y = state.y,
+        platform = state.platform,
+        edge = state.plan and state.edge_index and state.plan[state.edge_index]
+            and tostring(state.plan[state.edge_index].kind) or nil,
+    })
     state.replans = state.replans + 1
     if state.replans > MAX_REPLANS then
         finish(state, env, "blocked", "replan_limit")
@@ -266,14 +286,43 @@ end
 local function m2_edge_step(state, env, character, graph, edge)
     local holder = state.edge_state
     if not holder or not holder.ml then
-        holder = {ml = edges.new(edge, graph, character, env.now, {offset = state.edge_offset or 0})}
+        holder = {ml = edges.new(edge, graph, character, env.now, {
+            offset = state.edge_offset or 0,
+            rope_active = state.on_rope == true,
+            rope_index = state.rope_index,
+            rope_node = state.rope_node,
+        })}
         state.edge_state = holder
+        event(env, "movement.edge_start", {
+            task_id = state.task_id,
+            kind = edge.kind,
+            from = edge.from,
+            to = edge.to,
+            x = character.x,
+            y = character.y,
+            platform = character.platform,
+            rope_active = state.on_rope == true and 1 or 0,
+        })
     end
     local velocity = type(env.velocity) == "function" and env.velocity() or nil
     local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity)
+    local rope = holder.ml.rope
+    if type(rope) == "table" then
+        state.on_rope, state.rope_index, state.rope_node = rope.active == true, rope.index, rope.node
+    end
     if status == "running" then return true end
     if status == "done" then
         release_move(env)
+        event(env, "movement.edge_done", {
+            task_id = state.task_id,
+            kind = edge.kind,
+            from = edge.from,
+            to = edge.to,
+            x = character.x,
+            y = character.y,
+            platform = character.platform,
+            rope_active = state.on_rope == true and 1 or 0,
+        })
         state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
@@ -282,11 +331,37 @@ local function m2_edge_step(state, env, character, graph, edge)
                 finish(state, env, "arrived")
                 return false
             end
+            local goal_x = params_goal_x(state)
+            if character.platform == state.goal_platform and goal_x ~= nil then
+                -- 最后一条边落在目标平台但离目标点还有距离：直接补一段终点走，
+                -- 不把“路线已用完”当成一次失败重规划。
+                state.plan = {{kind = "walk", from = character.platform, to = character.platform,
+                    x = character.x, destination = goal_x}}
+                state.edge_index, state.edge_state = 1, {started_at = env.now,
+                    last_x = character.x, no_progress = 0}
+                return true
+            end
             return replan(state, env, "plan_exhausted")
         end
         return true
     end
     release_move(env)
+    if edge.kind:match("^rope") then
+        local attempts = state.edge_attempts or 0
+        if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2 then
+            state.edge_attempts = attempts + 1
+            state.edge_state = nil
+            event(env, "movement.edge_retry", {
+                task_id = state.task_id,
+                kind = edge.kind,
+                attempt = state.edge_attempts,
+                reason = tostring(reason or "failed"),
+            })
+            return true
+        end
+        state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        return replan(state, env, "rope_edge_failed:" .. tostring(reason or "failed"))
+    end
     local actual_platform = character.platform
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
@@ -445,12 +520,16 @@ local function tick(state, env)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
-    if not character.platform then
+    if not character.platform and state.on_rope == true then
+        -- 绳上角色没有平台投影；继续执行 rope 边，不能因为等平台观察而丢掉绳状态。
+        state.x, state.y = character.x, character.y
+    elseif not character.platform then
         release_move(env)
         publish_state(state, env, "waiting_observation", "character_platform_unknown")
         return true
+    else
+        state.x, state.y, state.platform = character.x, character.y, character.platform
     end
-    state.x, state.y, state.platform = character.x, character.y, character.platform
     cleanup_avoid(state, env.now)
     if type(character.hp) == "number" then
         if type(state.last_hp) == "number" and character.hp < state.last_hp then
