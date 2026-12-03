@@ -80,6 +80,35 @@ assert(status == "done", "horizontal_jump should land on target: " .. tostring(r
 assert(player.jumps == 1, "horizontal_jump should jump exactly once")
 assert(state.phase == "done")
 
+-- 1b) 空中越过落点后只松手，不反向拉回，避免轻功速度下左右摇摆。
+do
+    local over_character = {x = edge.destination + 20, y = 64, on_ground = false, on_rope = false, hp = 100}
+    local over_player = new_player()
+    local over_state = edges.new(edge, graph, over_character, 0, {})
+    over_state.phase, over_state.phase_at, over_state.airborne, over_state.jump_held = "flight", 0, true, false
+    local before = #over_player.moves
+    edges.step(over_state, 0.1, over_character, over_player, 0)
+    for index = before + 1, #over_player.moves do
+        assert(over_player.moves[index] ~= "left", "must not steer backward after passing the landing x")
+    end
+end
+
+-- 1c) 对齐时越过目标后停止，不反向，避免在平台上左右来回走。
+do
+    local align_character = {x = 4150, y = 124, on_ground = true, on_rope = false, hp = 100}
+    local align_player = new_player()
+    local align_state = edges.new(edge, graph, align_character, 0, {})
+    align_state.phase = "align"
+    align_state.align_direction = "right"
+    align_character.x = (align_state.runup_start or align_character.x) + 20
+    local before = #align_player.moves
+    edges.step(align_state, 0.1, align_character, align_player, 0)
+    for index = before + 1, #align_player.moves do
+        assert(align_player.moves[index] ~= "left", "alignment must stop after crossing the target x")
+    end
+    assert(align_state.phase == "settle", "crossed alignment enters settle instead of reversing")
+end
+
 -- 2) jumpup（垂直）：站在源平台对齐后原地起跳，落到目标平台。
 edge = plan_edge(20, 24)
 assert(edge.kind == "jumpup")

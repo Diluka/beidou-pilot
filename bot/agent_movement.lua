@@ -32,6 +32,10 @@ local function env_of(context)
         await_vertical = function()
             return not context.tick or not context.tick.await_slot or context.tick.await_slot("move_y")
         end,
+        movement = function()
+            local character = context.game.character
+            return character and character.movement or nil
+        end,
         observe = function() return world_module.observe(context) end,
         scene = function() return context.scene end,
         read = function(topic) return context.shared.read(topic) end,

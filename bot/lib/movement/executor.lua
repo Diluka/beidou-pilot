@@ -261,7 +261,21 @@ local function plan_from(state, graph, character, goal_platform, env)
         state.edge_index, state.edge_state = 1, {started_at = env.now, last_x = character.x, no_progress = 0}
         return true, "planned"
     end
-    local edges, reason = terrain.plan(graph, character.platform, goal_platform, {blocked = state.avoid})
+    local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
+        allow_walkoff_drop = true}
+    if type(state.params.x) == "number" then plan_options.goal_x = state.params.x end
+    -- 轻功/加速等会改变实际 SPEED/JUMP；规划必须使用当前角色模型，而不是静态模板。
+    local motion = type(env.movement) == "function" and env.movement() or nil
+    if type(motion) == "table" then
+        if type(motion.max_speed) == "number" and motion.max_speed > 0 then
+            plan_options.speed = motion.max_speed
+        end
+        if type(motion.max_jump_height) == "number" and motion.max_jump_height > 0 then
+            plan_options.max_jump_height = motion.max_jump_height
+        end
+        state.motion = {speed = plan_options.speed, jump = plan_options.max_jump_height}
+    end
+    local edges, reason = terrain.plan(graph, character.platform, goal_platform, plan_options)
     if not edges then return false, reason or "no_path" end
     if #edges == 0 then return false, "no_path" end
     for _, edge in ipairs(edges) do
@@ -303,6 +317,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             rope_active = state.on_rope == true,
             rope_index = state.rope_index,
             rope_node = state.rope_node,
+            motion = state.motion,
         })}
         state.edge_state = holder
         event(env, "movement.edge_start", {
