@@ -167,8 +167,9 @@ def parser() -> Parser:
         if name == "move":
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player"])
             action.add_argument("target")
-        action.add_argument("--instance-id", required=True)
-        action.add_argument("--character-id", type=int, required=True)
+        if name in ("quest", "quests", "supply", "revive"):
+            action.add_argument("--instance-id", required=True)
+            action.add_argument("--character-id", type=int, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
     choose_action = actions.add_parser("choose", parents=[common], allow_abbrev=False)
     choose_action.add_argument("selector", help="当前脚本中心页面的选项文字、编号或引用")
@@ -618,15 +619,15 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "quick" and args.quick_action == "idle":
         from .quick_move import quick_idle
 
-        return quick_idle(backend, args.instance_id, args.character_id)
+        return quick_idle(backend)
     if cmd == "quick" and args.quick_action == "move":
         from .quick_move import quick_move
 
-        return quick_move(backend, args.instance_id, args.character_id, args.move_kind, args.target)
+        return quick_move(backend, args.move_kind, args.target)
     if cmd == "quick" and args.quick_action == "targets":
         from .quick_move import quick_targets
 
-        return quick_targets(backend, args.instance_id, args.character_id)
+        return quick_targets(backend)
     if cmd == "quick" and args.quick_action == "center":
         from .script_center import open_center
 

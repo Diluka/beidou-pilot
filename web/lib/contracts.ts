@@ -32,8 +32,8 @@ export type ActionRequest =
   | ({ action: "revive" } & CharacterIdentity)
   | ({ action: "quest"; questId: number } & CharacterIdentity)
   | ({ action: "quest"; questSelector: string } & CharacterIdentity)
-  | ({ action: "move"; kind: MoveKind; target: string } & CharacterIdentity)
-  | ({ action: "idle" } & CharacterIdentity)
+  | { action: "move"; kind: MoveKind; target: string }
+  | { action: "idle" }
   | { action: "click"; x: number; y: number; double: boolean };
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -243,8 +243,23 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ttl,
     };
   }
-  if (input.action === "supply" || input.action === "revive" || input.action === "idle" ||
-      input.action === "quest" || input.action === "move") {
+  if (input.action === "move") {
+    exactKeys(input, ["action", "kind", "target"]);
+    const kind = input.kind;
+    if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player") {
+      throw new Error("请选择有效的目的地类型。");
+    }
+    const target = parseQuickTarget(input.target, "目的地");
+    if ((kind === "map" || kind === "platform") && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
+      throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
+    }
+    return { action: "move", kind, target };
+  }
+  if (input.action === "idle") {
+    exactKeys(input, ["action"]);
+    return { action: "idle" };
+  }
+  if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
     const identity = parseCharacterIdentity(input.instanceId, input.characterId);
     const keys = ["action", "instanceId", "characterId"];
     if (input.action === "quest") {
@@ -262,18 +277,6 @@ export function parseActionRequest(value: unknown): ActionRequest {
         throw new Error("请选择有效任务。");
       }
       return { action: "quest", questId, ...identity };
-    }
-    if (input.action === "move") {
-      exactKeys(input, [...keys, "kind", "target"]);
-      const kind = input.kind;
-      if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player") {
-        throw new Error("请选择有效的目的地类型。");
-      }
-      const target = parseQuickTarget(input.target, "目的地");
-      if ((kind === "map" || kind === "platform") && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
-        throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
-      }
-      return { action: "move", kind, target, ...identity };
     }
     exactKeys(input, keys);
     return { action: input.action, ...identity };
