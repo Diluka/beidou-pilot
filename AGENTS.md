@@ -16,18 +16,7 @@
 
 ## 目录
 
-| 路径 | 职责 |
-| --- | --- |
-| `cli/` | 容器内 CLI `beidou-pilot`；离线合同测试在 `cli/test/` |
-| `shared/lua-runtime/`、`shared/scripts/` | tick 运行时；随镜像固定的示例与运动校准探针 |
-| `shared/img/` | 只读 IMG 解析库，使用前先本地构建 |
-| `bot/` | 机器人应用层 Lua 与宿主辅助；回归入口 `bot/test/run.sh` |
-| `tools/` | 宿主侧 Python 工具：补给、路线、商店索引、格式检查 |
-| `workbenches/` | 宿主统一入口 `workbenches/workbench` |
-| `docker/`、`web/` | 客户端镜像与隔离开发服；Web 控制台 |
-| `beidou-ijl15/`、`third_party/` | 桥 DLL 工程；固定上游依赖 |
-
-完整职责表见 [架构与支持范围](docs/ARCHITECTURE.md#代码职责)。
+顶层结构见 [README](README.md#组件与文档)，权威职责表见 [架构与支持范围](docs/ARCHITECTURE.md#代码职责)。改动最常落在 `cli/beidou_pilot/`、`shared/lua-runtime/`、`bot/`、`tools/` 和 `workbenches/workbench`。
 
 ## 常用命令
 

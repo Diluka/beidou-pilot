@@ -23,7 +23,7 @@ workbenches/workbench dev/NAME status
 
 ## 用已有角色完成最小上手
 
-准备方式见 [README](../README.md#准备)和[外部资源配置](ARCHITECTURE.md#外部资源与配置)。新实例默认使用 `main` 当时的已提交版本构建或复用镜像；开发验证在 `workbench.json.ref` 明确指定提交。已有容器后续命令继续使用启动时的 CLI 与内置 Lua，与当前主检出无关。
+准备方式见 [README](../README.md#十分钟跑通)和[外部资源配置](ARCHITECTURE.md#外部资源与配置)。新实例默认使用 `main` 当时的已提交版本构建或复用镜像；开发验证在 `workbench.json.ref` 明确指定提交。已有容器后续命令继续使用启动时的 CLI 与内置 Lua，与当前主检出无关。
 
 ```bash
 workbenches/workbench dev/NAME open
