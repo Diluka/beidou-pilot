@@ -1,6 +1,6 @@
 # Bot 执行模型：目标、任务、执行体与调度
 
-- 状态：设计讨论稿（2026-12-03）。基础结构、术语和运行时形态（B 多会话）已与维护者对齐；实施前需确认通信协议和未决问题。
+- 状态：P0 设计讨论稿，P1 最小内核与 P2 movement M1–M4 已按本文交付并真机验收（2026-12-03）；combat 执行体设计与协同验证待开始。
 - 适用：Bot 低级执行层（同图移动、战斗等），以及上层能力/行为如何委派与组合。
 - 关联：[脚本框架：事件驱动与插件化](BOT_FRAMEWORK.md)、[伴游机器人设计与路线](COMPANION_BOT.md)、[跑图途中清怪代价研究](TRAVEL_COMBAT_STUDY.md)、[#742 寻路自纠错](https://github.com/Diluka/beidou-pilot/issues/742)。
 - 关系：本文设计 Bot 的下一代低级执行层，不修改已收口的脚本框架、主控和插件主机；旧 `move` 与旧行为会话冻结并逐步退役。
@@ -389,6 +389,64 @@ waiting_observation → planning → executing → monitoring
 - 动态实体目标：建议 movement 稳定后再接。
 - dev 入口与监督：建议新运行时独立会话，P2 由外层 CLI/workbench 监督，生产自愈放 P4。
 
+## 12. P2 交付与 dev 入口（2026-12-03）
+
+### 12.1 已交付
+
+- P1 最小内核：扁平标量跨会话协议、调度会话（目标/任务/槽/等待/取消/执行体存活检查）、navigate Handler、dev 目标来源。PR #802。
+- movement 执行体：同图 A→B 闭环，观察门禁、目标解析、规划/重规划、执行位置重试、临时避让、受击中断重算、末段补走。PR #802。
+- 边类型：walk/step（M1）、jumpup/horizontal_jump/drop/downjump（M2，PR #803）、rope_grab/rope_climb/rope_leave（M3，PR #804/#806）、portal（M4，PR #805）。
+- 附加能力：目标协议 `block` 避让项进入 `terrain.plan` blocked；movement graph 构建接入 `lib.shortcut.attach`；`movement.edge_*` / `movement.replan` / `movement.interrupt` 审计事件。
+
+### 12.2 dev 运行步骤
+
+```bash
+# 1. 用目标提交重建客户端并确认入图
+workbenches/workbench dev/NAME rebuild --ref <sha>
+workbenches/workbench dev/NAME open
+
+# 2. 停止默认 Bot，避免旧行为会话争用 move 槽
+tools/botctl stop dev/NAME
+
+# 3. 写目标（host 路径对应容器 /work/bot/agent-goal.conf）
+cat > private/workbenches/dev/NAME/bot/agent-goal.conf <<'GOAL'
+id=dev-1
+kind=point
+x=3572
+y=124
+tolerance=12
+# block=27:29,29:28,28:26   # 可选：排除普通边，强制门户/特定边
+GOAL
+
+# 4. 先起 movement，再起 scheduler（均为独立 tick 会话）
+workbenches/workbench dev/NAME script start /opt/beidou-pilot/bot/agent_movement.lua --continuous
+workbenches/workbench dev/NAME script start /opt/beidou-pilot/bot/agent_scheduler.lua --continuous
+
+# 5. 观察（events.jsonl 里 type 为 agent/*）
+tail -f private/workbenches/dev/NAME/bot/events.jsonl | grep agent/
+
+# 6. 收尾
+workbenches/workbench dev/NAME script cancel --session <scheduler-id>
+workbenches/workbench dev/NAME script cancel --session <movement-id>
+rm private/workbenches/dev/NAME/bot/agent-goal.conf
+workbenches/workbench dev/NAME close
+```
+
+### 12.3 证据
+
+- PR #802：P1 内核 + M1 同平台移动；
+- PR #803：M2 跳/落/下跳 + 执行位置重试/临时避让；
+- PR #804 + #806：M3-A 绳抓取/离开，rope_climb 复验后启用；
+- PR #805：M4 门户 + `block` 避让；
+- 真机记录：开发角色工作台 `dev/framework-t4` 的 `STATE.md`（2026-12-03 各段）。
+
+### 12.4 当前限制
+
+- 只覆盖同图移动；跨图仍由旧 `travel`/调用方负责，尚未迁移。
+- 生产启动路径尚未接入：dev 入口需手动起两个会话；真实调用方（navigate/follow/hunt 等）迁移后再替换旧 `move`。
+- 绳边暂支持 rope_grab/rope_climb/rope_leave；rope_hop 与 terrain 旧 `rope` 候选边未纳入。
+- combat 执行体尚未设计/实现，movement 与 combat 的并发协同未验证。
+
 ## 术语
 
 - **Goal**：意图数据协议，生命周期单位；由 Handler 解释。
@@ -408,3 +466,4 @@ waiting_observation → planning → executing → monitoring
 - 2026-12-03：补充 movement 详细设计（P2 草案）：执行区间、持续采样、执行位置调整、临时不可达与通行恢复。
 - 2026-12-03：补充中断/击退重新定位、观测数据来源、基础 movement 不承担操作技巧；陷阱技巧列入 M5。
 - 2026-12-03：明确重规划归 terrain（纯函数），movement 只发起并消费结果；记录 terrain 当前仍被旧模块共享。
+- 2026-12-03：P1 内核与 P2 movement M1–M4 交付并真机验收；补充 dev 运行步骤、证据与当前限制。
