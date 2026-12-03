@@ -25,6 +25,10 @@ local function env_of(context)
         now = tonumber(context.tick and context.tick.time) or 0,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
+        velocity = function()
+            local physics = context.game.character and context.game.character.physics
+            return physics and physics.velocity and physics.velocity.x
+        end,
         observe = function() return world_module.observe(context) end,
         scene = function() return context.scene end,
         read = function(topic) return context.shared.read(topic) end,

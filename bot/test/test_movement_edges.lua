@@ -1,0 +1,176 @@
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+
+-- movement M2 边执行离线用例：用 map_100000000 夹具里的真实 plan 边/执行区间，
+-- 驱动 jumpup / horizontal_jump / drop / downjump 的相位与落点判定。
+local edges = require("lib.movement.edges")
+local terrain = require("lib.terrain")
+
+local fixture = dofile("bot/test/fixtures/map_100000000.lua")
+local graph = assert(terrain.build(fixture.navigation))
+
+local function plan_edge(from, to)
+    local list, reason = terrain.plan(graph, from, to)
+    assert(list and #list > 0, "plan " .. from .. "->" .. to .. " unavailable: " .. tostring(reason))
+    return list[1]
+end
+
+local function new_player()
+    local player = {moves = {}, jumps = 0, jump_held = false}
+    function player.move(direction, _axis)
+        player.moves[#player.moves + 1] = direction
+        player.last_direction = direction
+        return true
+    end
+    function player.jump(value)
+        if value == false then
+            player.jump_held = false
+        else
+            player.jumps = player.jumps + 1
+            player.jump_held = true
+        end
+        return true
+    end
+    return player
+end
+
+local function run(edge_state, character, player, behavior, options)
+    options = options or {}
+    local now = 0
+    local steps = 0
+    while steps < 500 do
+        steps = steps + 1
+        local velocity = type(options.velocity) == "function" and options.velocity() or options.velocity
+        local status, reason = edges.step(edge_state, now, character, player, velocity)
+        if status ~= "running" then return status, reason, steps end
+        now = now + 0.03
+        if behavior then behavior(now, steps) end
+        if options.velocity ~= nil and type(options.velocity) == "function" then
+            -- 允许按真实 physics 读取；这里不额外处理。
+        end
+    end
+    return "timeout"
+end
+
+-- 1) horizontal_jump：对齐/助跑/起跳/落地；执行区间来自 plan 的 directional_launch。
+local edge = plan_edge(15, 20)
+assert(edge.kind == "horizontal_jump" and type(edge.directional_launch) == "table")
+local character = {x = 4150, y = 124, on_ground = true, hp = 100}
+local player = new_player()
+local state = edges.new(edge, graph, character, 0, {})
+local jumped = false
+local flight_ticks = 0
+local status, reason = run(state, character, player, function(now, _)
+    if state.phase == "align" or state.phase == "settle" or state.phase == "runup" then
+        local direction = player.last_direction
+        if direction == "right" then character.x = character.x + 4 end
+    elseif state.phase == "flight" and not jumped then
+        jumped = true
+        character.on_ground = false
+        character.y = 124
+    elseif state.phase == "flight" and jumped then
+        flight_ticks = flight_ticks + 1
+        if flight_ticks >= 3 then
+            character.x = 4335
+            character.y = 64
+            character.on_ground = true
+        end
+    end
+end, {velocity = function() return 0 end})
+assert(status == "done", "horizontal_jump should land on target: " .. tostring(reason))
+assert(player.jumps == 1, "horizontal_jump should jump exactly once")
+assert(state.phase == "done")
+
+-- 2) jumpup（垂直）：站在源平台对齐后原地起跳，落到目标平台。
+edge = plan_edge(20, 24)
+assert(edge.kind == "jumpup")
+character = {x = 4455, y = 64, on_ground = true, hp = 100}
+player = new_player()
+state = edges.new(edge, graph, character, 0, {})
+jumped = false
+status, reason = run(state, character, player, function()
+    if state.phase == "flight" and not jumped then
+        jumped = true
+        character.on_ground = false
+    elseif state.phase == "flight" and jumped then
+        character.x = 4455
+        character.y = 4
+        character.on_ground = true
+    end
+end, {velocity = function() return 0 end})
+assert(status == "done", "vertical jumpup should land on target: " .. tostring(reason))
+
+-- 3) drop：走到落点后走下平台，落到目标平台。
+edge = plan_edge(15, 17)
+assert(edge.kind == "drop")
+character = {x = 4305, y = 124, on_ground = true, hp = 100}
+player = new_player()
+state = edges.new(edge, graph, character, 0, {})
+local airborne, landed = false, false
+status, reason = run(state, character, player, function()
+    if (state.phase == "align" or state.phase == "launch") and player.last_direction == "right" then
+        character.x = character.x + 4
+    end
+    if character.x >= 4313 and character.on_ground == true then
+        character.on_ground = false
+        airborne = true
+    end
+    if state.phase == "wait" and airborne and not landed then
+        landed = true
+        character.x = 4347
+        character.y = 184
+        character.on_ground = true
+    end
+end, {velocity = function() return 0 end})
+assert(status == "done", "drop should land on target: " .. tostring(reason))
+
+-- 4) downjump：原地起跳后落到目标平台。
+edge = plan_edge(15, 29)
+assert(edge.kind == "downjump")
+local target_y = graph.platforms[edge.to].segments[3]
+character = {x = edge.x, y = 124, on_ground = true, hp = 100}
+player = new_player()
+state = edges.new(edge, graph, character, 0, {})
+local down_airborne = false
+status, reason = run(state, character, player, function()
+    if state.phase == "flight" and not down_airborne then
+        down_airborne = true
+        character.on_ground = false
+    elseif state.phase == "flight" and down_airborne then
+        character.x = edge.x
+        character.y = target_y
+        character.on_ground = true
+    end
+end, {velocity = function() return 0 end})
+assert(status == "done", "downjump should land on target: " .. tostring(reason))
+
+-- 5) 落错平台：horizontal_jump 落到源平台应明确失败，而不是报到达。
+edge = plan_edge(15, 20)
+character = {x = 4205, y = 124, on_ground = true, hp = 100}
+player = new_player()
+state = edges.new(edge, graph, character, 0, {})
+jumped = false
+status, reason = run(state, character, player, function()
+    if state.phase == "runup" and player.last_direction == "right" then
+        character.x = character.x + 4
+    end
+    if state.phase == "flight" and not jumped then
+        jumped = true
+        character.on_ground = false
+    elseif state.phase == "flight" and jumped then
+        character.x = 4205
+        character.y = 124
+        character.on_ground = true
+    end
+end, {velocity = function() return 0 end})
+assert(status == "failed" and reason == "landing_mismatch",
+    "wrong landing platform should fail: " .. tostring(status) .. "/" .. tostring(reason))
+
+-- 6) 执行区间偏移：offset 改变助跑起点，但仍限制在 corridor 内。
+edge = plan_edge(15, 20)
+state = edges.new(edge, graph, {x = 4205, y = 124, on_ground = true}, 0, {offset = 12})
+local contract = edge.directional_launch
+assert(state.runup_start == contract.start_x + 12, "offset should move the runup start")
+state = edges.new(edge, graph, {x = 4205, y = 124, on_ground = true}, 0, {offset = 1000})
+assert(state.runup_start <= contract.corridor_right - 8, "offset must stay inside the corridor")
+
+print("movement M2 edge tests passed")

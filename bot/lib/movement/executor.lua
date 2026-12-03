@@ -1,14 +1,22 @@
--- movement 执行体（P2 M1/M2 第一版）：同图 A→B 的闭环导航。
+-- movement 执行体（P2 M2 版）：同图 A→B 的闭环导航，含跳/落/下跳边。
 --
 -- 只持有 move 槽，只写移动输入；规划与重规划调用 lib.terrain 纯函数，
 -- 执行体负责目标解析、执行位置、观测、偏差/失败恢复和终态上报。
 -- 跨会话只通过 env.read/publish/event 读写扁平标量，不直接调用调度会话。
 local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
+local edges = require("lib.movement.edges")
 
 local M = {}
 
-local SUPPORTED_EDGES = {walk = true, step = true}
+local SUPPORTED_EDGES = {
+    walk = true,
+    step = true,
+    jumpup = true,
+    horizontal_jump = true,
+    drop = true,
+    downjump = true,
+}
 local ARRIVAL_TOLERANCE = 12
 local EDGE_TOLERANCE = 12
 local NO_PROGRESS_TICKS = 20
@@ -16,6 +24,9 @@ local MAX_ATTEMPTS = 3
 local MAX_REPLANS = 6
 local TASK_LOST_MS = 2000
 local STATE_INTERVAL = 0
+local AVOID_TTL = 60
+local MAX_INTERRUPTS = 3
+local EDGE_RETRY_OFFSETS = {12, -12, 24, -24}
 
 local function scalar(value)
     local kind = type(value)
@@ -28,6 +39,18 @@ local function flat(value)
         if type(key) ~= "string" or not scalar(item) then return false end
     end
     return true
+end
+
+local function edge_key(edge)
+    return tostring(edge.from) .. ":" .. tostring(edge.to)
+end
+
+local function cleanup_avoid(state, now)
+    local avoid = state.avoid
+    if type(avoid) ~= "table" then return end
+    for key, expiry in pairs(avoid) do
+        if type(expiry) ~= "number" or now >= expiry then avoid[key] = nil end
+    end
 end
 
 local function event(env, topic, value, options)
@@ -130,6 +153,8 @@ local function accept_task(state, fact, env)
     state.task_missing_since, state.last_x, state.no_progress = nil, nil, 0
     state.last_state_at = nil
     state.avoid = state.avoid or {}
+    state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.last_hp = nil
     publish(env, protocol.ack_topic("movement"), {
         task_id = state.task_id,
         executor = "movement",
@@ -162,6 +187,8 @@ local function ensure_graph(state, world, scene)
     if not graph then return nil, reason or "terrain_invalid" end
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
+    state.avoid = {}
+    state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     return graph
 end
 
@@ -236,10 +263,77 @@ local function replan(state, env, reason)
     return true
 end
 
+local function m2_edge_step(state, env, character, graph, edge)
+    local holder = state.edge_state
+    if not holder or not holder.ml then
+        holder = {ml = edges.new(edge, graph, character, env.now, {offset = state.edge_offset or 0})}
+        state.edge_state = holder
+    end
+    local velocity = type(env.velocity) == "function" and env.velocity() or nil
+    local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity)
+    if status == "running" then return true end
+    if status == "done" then
+        release_move(env)
+        state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+        state.edge_index = state.edge_index + 1
+        state.edge_state = nil
+        if state.edge_index > #state.plan then
+            if arrived(state, character, character.platform, state.goal_platform) then
+                finish(state, env, "arrived")
+                return false
+            end
+            return replan(state, env, "plan_exhausted")
+        end
+        return true
+    end
+    release_move(env)
+    local actual_platform = character.platform
+    if actual_platform ~= nil and actual_platform ~= edge.from then
+        -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
+        state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        return replan(state, env, "actual_platform_changed")
+    end
+    local attempts = (state.edge_attempts or 0) + 1
+    event(env, "movement.edge_failed", {
+        task_id = state.task_id,
+        kind = edge.kind,
+        from = edge.from,
+        to = edge.to,
+        reason = tostring(reason or "failed"),
+        attempt = attempts,
+    })
+    if attempts <= #EDGE_RETRY_OFFSETS then
+        state.edge_attempts = attempts
+        state.edge_offset = EDGE_RETRY_OFFSETS[attempts]
+        state.edge_state = nil
+        event(env, "movement.edge_retry", {
+            task_id = state.task_id,
+            kind = edge.kind,
+            offset = state.edge_offset,
+            attempt = attempts,
+        })
+        return true
+    end
+    local key = edge_key(edge)
+    state.avoid[key] = env.now + AVOID_TTL
+    event(env, "movement.edge_avoid", {
+        task_id = state.task_id,
+        key = key,
+        kind = edge.kind,
+        reason = tostring(reason or "failed"),
+        ttl = AVOID_TTL,
+    })
+    state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+    return replan(state, env, "edge_avoided:" .. tostring(reason))
+end
+
 local function edge_step(state, env, world, character, graph)
     local plan = state.plan
     local edge = plan and plan[state.edge_index]
     if not edge then return replan(state, env, "plan_exhausted") end
+    if edge.kind ~= "walk" and edge.kind ~= "step" then
+        return m2_edge_step(state, env, character, graph, edge)
+    end
     if character.platform ~= edge.from then
         -- 实际平台与当前边起点不符：先按实际位置重规划，不把这条边判死。
         return replan(state, env, "platform_changed")
@@ -255,6 +349,7 @@ local function edge_step(state, env, world, character, graph)
         release_move(env)
         if state.edge_index < #plan then
             state.edge_index = state.edge_index + 1
+            state.edge_attempts, state.edge_offset = 0, 0
             state.edge_state = {started_at = env.now, last_x = character.x, no_progress = 0}
             return true
         end
@@ -356,6 +451,35 @@ local function tick(state, env)
         return true
     end
     state.x, state.y, state.platform = character.x, character.y, character.platform
+    cleanup_avoid(state, env.now)
+    if type(character.hp) == "number" then
+        if type(state.last_hp) == "number" and character.hp < state.last_hp then
+            -- 受击/击退：不记作边失败；释放输入后从现场重算，重复中断才临时避让。
+            release_move(env)
+            local key = state.plan and state.edge_index and state.plan[state.edge_index]
+                and edge_key(state.plan[state.edge_index]) or nil
+            state.edge_state, state.edge_attempts, state.edge_offset = nil, 0, 0
+            state.plan, state.edge_index = nil, nil
+            state.interrupts = (state.interrupts or 0) + 1
+            event(env, "movement.interrupt", {
+                task_id = state.task_id,
+                count = state.interrupts,
+                x = character.x,
+                y = character.y,
+            })
+            if key and state.interrupts >= MAX_INTERRUPTS then
+                state.avoid[key] = env.now + AVOID_TTL
+                state.interrupts = 0
+                event(env, "movement.edge_avoid", {
+                    task_id = state.task_id,
+                    key = key,
+                    reason = "interrupts",
+                    ttl = AVOID_TTL,
+                })
+            end
+        end
+        state.last_hp = character.hp
+    end
     local goal_platform, target_reason = target_platform(graph, state.params)
     if not goal_platform then
         finish(state, env, "blocked", target_reason)
