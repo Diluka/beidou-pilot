@@ -447,7 +447,7 @@ workbenches/workbench dev/NAME close
 - 绳边暂支持 rope_grab/rope_climb/rope_leave；rope_hop 与 terrain 旧 `rope` 候选边未纳入。
 - combat 执行体尚未设计/实现，movement 与 combat 的并发协同未验证。
 
-## 13. combat 执行体设计草案（待确认）
+## 13. combat 执行体设计草案与 C2 首版（待确认）
 
 ### 13.1 定位与边界
 
@@ -516,6 +516,13 @@ observe target → verify identity/presence
 3. 并发默认：movement + combat 默认允许同时 active，由策略决定何时停移动清障；这个默认是否符合预期？
 4. 多目标：首版是否只做单目标，多目标作为目标组/后续切片？
 5. 验证脚手架：接受先加 dev 专用组合目标来做 movement+combat 真机证据，生产 Handler 后续再替换吗？
+
+### 13.7 交付状态（2026-12-03）
+
+- C2 首版已合并（PR #807，最终提交 `f84e1b8a`）：combat 执行体（skill 槽）、attack Handler、nearest 目标、dev `range_policy=proximity`、调度器结果状态直通，离线测试与 CI 全绿。
+- 真机（dev/framework-t4，地图 `103030100`）完成两次真实击杀，目标 1000000006/1000000002 `cleared`，经验 26→78；目标背侧返回 `need_facing`，movement/skill/item 三槽并发生效，会话停止后 `control_released=true`。
+- 限制：开发服 `give` 拒绝发放装备，已核验武器几何未接入真机，攻击真机暂用 dev proximity 代理；生产默认仍是 verified 策略。
+- 待办：C3 Handler 级 movement+combat 协同（把 need_facing/need_position 变成自动移动+恢复），C4 真实调用方迁移与已验证武器真机几何。
 
 ## 术语
 
