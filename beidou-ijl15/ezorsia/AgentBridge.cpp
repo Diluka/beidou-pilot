@@ -1856,9 +1856,12 @@ bool PostScriptCenterClick(std::int32_t x, std::int32_t y, int step) {
     if (window == nullptr) return false;
     const auto pointer = ((static_cast<std::uint32_t>(y) & 0xFFFFu) << 16) | (static_cast<std::uint32_t>(x) & 0xFFFFu);
     switch (step) {
-    case 0:
+    case 0: {
+        POINT point{x, y};
+        if (ClientToScreen(window, &point)) SetCursorPos(point.x, point.y);
         PostMessageA(window, WM_MOUSEMOVE, 0, static_cast<LPARAM>(pointer));
         break;
+    }
     case 1:
         PostMessageA(window, WM_LBUTTONDOWN, MK_LBUTTON, static_cast<LPARAM>(pointer));
         break;
