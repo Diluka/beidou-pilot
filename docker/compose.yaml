@@ -30,6 +30,7 @@ services:
       RUN_ID: ${RUN_ID:?请通过 beidou-pilot 创建运行会话}
       MAPLE_INSTANCE: ${MAPLE_INSTANCE:-default}
       MAPLE_LOGIN_MODE: ${MAPLE_LOGIN_MODE:-character}
+      MAPLE_BRIDGE_TRACE_OPCODES: ${MAPLE_BRIDGE_TRACE_OPCODES:-}
       CLIENT_ROOT: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}
       BEIDOU_BOT_ROOT: /work/bot
       BEIDOU_QUEST_ROOT: /work/bot/quest

@@ -368,6 +368,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `talk TARGET`、`dialog` | 原版 NPC 对话；talk 由游戏线程调用原版交互，后续页面按钮仍按当前 GUI 布局处理 |
 | `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
 | `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
+| `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
@@ -382,6 +383,12 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 `talk TARGET` 从当前完整快照选择唯一 NPC，并发布绑定 `instance_id/run_id/native PID/scene_generation/character/deadline/NPC object/template/坐标` 的一次性原生请求。游戏更新线程与普通商店串行，重验角色空闲、阻塞窗口、NPC 对象池、引用身份、坐标和距离后调用原版 NPC 交互函数；明确拒绝表示未调用，可以由操作者重新读取现场后重试。调用边界后的异常、结果文件丢失或超时只作为 unknown，CLI 仅观察实际窗口，不发送桌面双击也不自动重放。打开后优先以实际 `npc_id` 或已核验代理关系确认目标。当前自定义顶层窗口白名单仅包含 Duyi `9010009` 的“冒险岛上门服务/寄包裹”：CLI 在调用前保存完整 UI window baseline；只有 native transport 明确 `sent`、实例/run/原生 PID/场景/角色仍与请求一致，且恰有一个 baseline 中不存在的新 `instance_ref` 同时取得 focus 与 keyboard handler，并精确匹配 `290×541`、vtable 序列 `0xafd0c4/0xafd078/0xafd074`、按钮 control ID 至少包含 `2000/2030/2031/2032` 时，才返回 `status=npc_window_opened` 及原始 window descriptor。运行时地址与 `instance_ref` 只用于本次 baseline/focus 关联，不作为稳定白名单。其他 NPC、已有窗口、额外新 modal、未聚焦窗口、无键盘处理者、指纹不符或 transport unknown 均不作成功确认。transport 已 `sent` 后读取 dialog/shop/ui/bridge snapshot 的任一 `ClientError` 统一转为 `talk_not_confirmed`、`talk_result=unknown`，并携带请求、观察错误与已见候选；不会再次调用 NPC 或发送桌面输入。对话页内的 next/select/yes/no/close 继续按当前窗口按钮处理。普通对话关闭后是否恢复输入必须以实际位移核对，`held_keys=[]` 不能单独证明恢复；尚未复现关闭后冻结时不增加猜测性的原生关闭路径。
 
 `shop buy/sell` 不再通过桌面鼠键切换商店页签、滚动商品行、点击买卖按钮或填写数量框。CLI 发布绑定 `instance_id/run_id/scene_generation/character/window/NPC/deadline` 的一次性请求，客户端在游戏更新线程重验 V17 可执行文件与调用点、活动商店、忙碌状态、商品或库存槽位；卖出会在客户端内部按目标库存类型重建报价。自动出售装备时，`shop sell ITEM --slot SLOT --subject-fingerprint FP --dominator-slot NEGATIVE_SLOT --dominator-fingerprint FP` 三项身份门禁必须同时提供，且只允许正装备槽中的单件普通装备；Python 发布前和游戏线程发包前都重新核对待售内容与当前支配者，任一变化明确拒绝。原客户端发送函数只调用一次，随后仍以库存数量和金币按报价同时变化确认成交。明确拒绝表示未发送；请求结果或后验效果未知时返回 `shop_trade_not_confirmed`，调用方必须核对现场且不得自动重放。购买请求绑定观察到的购买页签；页签变化、列表或商品不一致时拒绝发送。筛选页由原生映射表转换为发包索引，并再次核对原始商品和价格；旧桥缺少页签观察时拒绝购买，CLI 和桥需使用同一版本。可选 `shop sell 4000000 --slot 2 --count 4 --max-proceeds 12` 限制本次出售的金币总收入；上限必须为正且不超过 `4294967295`。游戏线程使用现场单价乘数量核对，超限以 `shop_action_rejected`／`shop_sell_proceeds_limit` 拒绝且不发送。该路径直接发送一次请求，不代替服务端结果核对。`shop open --npc-object-id OBJECT --npc-template-id TEMPLATE` 绑定当前场景中的精确 NPC 对象；Python 发布前要求唯一身份和 100 范围，游戏线程重验 scene、character、对象池、状态与 200 范围后调用原版 NPC 交互函数。`shop close` 绑定当前唯一普通商店窗口、token 与 NPC，在游戏线程调用原版关闭按钮处理函数并以后验窗口消失确认。两者与买卖串行，明确拒绝不调用；调用后结果未知时不得自动重放。自动商店生命周期不使用 `talk`、桌面鼠标、窗口焦点、图形坐标或快捷键。
+
+`quick center` 绑定当前 `instance_id/run_id/native PID/scene_generation/character`，发布一次空 payload 的 `ENTER_MTS`（`0x9C`）请求；只有观察到 `npc_id=9900001` 的对话页才返回 `opened`，结果未知返回 `script_center_not_confirmed`，不自动重放。服务端 `use_mts=false` 时帮助按钮和本命令都会打开脚本中心；`use_mts=true` 时请求会进入真实交易所，本命令只按对话页后验判断，不会继续往交易所发选择包。
+
+`quick click SELECTOR` 读取当前脚本中心对话页，按选项的游戏内矩形中心，先通过 Win32 `SetCursorPos` 定位客户端自身的光标，再向游戏窗口分帧投递 `WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP` 消息，由客户端自己完成对话选择状态机。它不使用桌面鼠标注入、不依赖窗口焦点，也不按屏幕坐标点击。页面已关闭、没有可点击选项或选项缺少游戏内矩形时拒绝；点击后以页面正文、类型或选项变化确认为 `clicked`，未变化返回 `script_center_not_confirmed`，不重放。`quick center` 与 `quick click` 都要求角色状态新鲜且原生输入空闲。
+
+直接构造 `NPC_TALK_MORE`（`0x3C`）裸包会让客户端断开重连，已废弃该路径；`quick choose` 保留用于对照复现，不再作为正常入口。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
