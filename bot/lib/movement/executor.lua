@@ -98,6 +98,7 @@ local function finish(state, env, status, reason)
         event(env, protocol.result_topic("movement"), value)
         event(env, "movement.result", value)
     end
+    state.finished_task_id = task_id
     state.task_id, state.params, state.task_map_id = nil, nil, nil
     state.phase, state.plan, state.edge_index, state.edge_state = "idle", nil, nil, nil
     state.attempts, state.replans, state.graph, state.graph_generation = 0, 0, nil, nil
@@ -106,6 +107,9 @@ local function finish(state, env, status, reason)
 end
 
 local function accept_task(state, fact, env)
+    if state.finished_task_id and state.finished_task_id ~= fact.task_id then
+        state.finished_task_id = nil
+    end
     if state.task_id and state.task_id ~= fact.task_id then
         finish(state, env, "cancelled", "superseded")
     end
@@ -295,6 +299,11 @@ local function tick(state, env)
         return true
     end
     if task then
+        if state.finished_task_id and task.value.task_id == state.finished_task_id then
+            -- 调度会话已停止发布前，旧的共享事实最多还会存活一个 TTL；终态后不得重放。
+            release_move(env)
+            return true
+        end
         if task.value.task_id ~= state.task_id then accept_task(state, task.value, env) end
         state.task_missing_since = nil
     elseif state.task_id then

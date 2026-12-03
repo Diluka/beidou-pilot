@@ -117,6 +117,9 @@ for _, call in ipairs(env.calls) do
 end
 assert(released, "movement must release its input on arrival")
 assert(state.task_id == nil, "task state should be cleared after terminal result")
+local result_count = #state_results(env)
+for _ = 1, 10 do step(env, state) end
+assert(#state_results(env) == result_count, "terminal task must not be replayed from a stale task fact")
 
 -- 2) 世界观察不可用：不发输入、只等待，不产生终态。
 env, state = fake_env(), {avoid = {}}
