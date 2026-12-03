@@ -16,7 +16,13 @@ from unittest.mock import patch
 from beidou_pilot.bridge import BridgeClient, BridgeScript
 from beidou_pilot.cli import main
 from beidou_pilot.errors import ClientError, JsonObject
-from .test_bridge import BridgeFiles
+from .test_bridge import (
+    BOT_SESSION_MODULES,
+    BridgeFiles,
+    bot_controller_script,
+    bot_session_script,
+    bot_session_scripts,
+)
 from .test_native_scripts import script_state
 
 
@@ -53,37 +59,6 @@ def tick_state(script_id: str, *, stopped: bool = False) -> BridgeScript:
         },
     )
     return script
-
-
-HOSTED_MARKERS = {
-    "survival": ["lib.survival"],
-    "idle": ["lib.idle_resident"],
-    "navigate": ["lib.navigate_resident"],
-    "follow": ["lib.follow_resident"],
-    "hunt": ["lib.hunt_resident"],
-    "equipment": ["lib.growth_resident", "lib.equipment"],
-    "ap": ["lib.growth_resident", "lib.ap_guard"],
-    "sp": ["lib.growth_resident", "lib.skill_allocator"],
-}
-
-
-def hosted_script(session_id: str, root: str, modules: list[str]) -> BridgeScript:
-    script = tick_state(session_id)
-    script.update(module_root=root, modules=[{"name": name} for name in modules])
-    return script
-
-
-def controller_script(session_id: str, root: str) -> BridgeScript:
-    return hosted_script(session_id, root, ["lib.idle"])
-
-
-def hosted_scripts(root: str, ids: dict[str, str] | None = None) -> tuple[dict[str, str], list[BridgeScript]]:
-    ids = dict(ids) if ids else {kind: f"{index + 10:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
-    scripts = [hosted_script(session_id, root, HOSTED_MARKERS[kind]) for kind, session_id in ids.items()]
-    for kind, script in zip(ids, scripts):
-        if kind in ("equipment", "ap", "sp"):
-            script["return_value"] = {"worker": kind, "status": "waiting"}
-    return ids, scripts
 
 
 class TickCliContract(unittest.TestCase):
@@ -135,10 +110,10 @@ class TickCliContract(unittest.TestCase):
 
         root = r"Z:\opt\beidou-pilot\bot"
         controller_id = "c" * 32
-        hosted, hosted_list = hosted_scripts(root)
+        hosted, hosted_list = bot_session_scripts(root)
 
         def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
+            self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
             self.files.publish()
             return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
 
@@ -168,9 +143,9 @@ class TickCliContract(unittest.TestCase):
 
         root = r"Z:\opt\beidou-pilot\bot"
         controller_id = "c" * 32
-        ids = {kind: f"{index + 40:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
-        _, hosted_list = hosted_scripts(root, ids)
-        self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
+        ids = {kind: f"{index + 40:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
+        _, hosted_list = bot_session_scripts(root, ids)
+        self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.launch_script") as start:
@@ -191,7 +166,7 @@ class TickCliContract(unittest.TestCase):
 
         root = r"Z:\opt\beidou-pilot\bot"
         orphan_id = "d" * 32
-        self.files.state["scripts"] = [hosted_script(orphan_id, root, ["lib.idle_resident"])]
+        self.files.state["scripts"] = [bot_session_script(orphan_id, root, ["lib.idle_resident"])]
         self.files.publish()
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.launch_script") as start:
@@ -955,8 +930,8 @@ class TickCliContract(unittest.TestCase):
         self.assertFalse((self.files.directory / "scripts").exists())
 
 
-class LegacyPluginManifestContract(unittest.TestCase):
-    """公共插件清单驱动现有会话启动（T4.1）。"""
+class HostedSessionDiscoveryContract(unittest.TestCase):
+    """按 Runtime 会话状态与模块标记发现业务会话；CLI 不再解析 legacy 清单（T4.3 R5）。"""
 
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -967,33 +942,27 @@ class LegacyPluginManifestContract(unittest.TestCase):
         self.files.publish()
         self.client = BridgeClient(self.files.root)
 
-    def test_default_bot_discovers_hosted_sessions_from_manifest_roles(self) -> None:
+    def test_default_bot_discovers_hosted_sessions_without_reading_manifest(self) -> None:
         from types import SimpleNamespace
-        from beidou_pilot.cli import LegacyBotPlugin, start_default_bot
+        from beidou_pilot.cli import start_default_bot
 
-        plugins = [
-            LegacyBotPlugin("survival", "survival", None, "survival.lua", 10),
-            LegacyBotPlugin("idle", "behavior", "idle", "idle_resident.lua", 20),
-            LegacyBotPlugin("navigate", "behavior", "navigate", "navigate_resident.lua", 21),
-            LegacyBotPlugin("follow", "behavior", "follow", "follow_resident.lua", 22),
-            LegacyBotPlugin("hunt", "behavior", "hunt", "hunt_resident.lua", 23),
-            LegacyBotPlugin("equipment", "growth", "equipment", "equipment_resident.lua", 30),
-            LegacyBotPlugin("ap", "growth", "ap", "ap_resident.lua", 31),
-            LegacyBotPlugin("sp", "growth", "sp", "sp_resident.lua", 32),
-        ]
-        root = r"Z:\opt\beidou-pilot\bot"
+        bot = self.files.root / "image" / "bot"
+        bot.mkdir(parents=True)
+        # 清单非法原本由 CLI 报 bot_plugin_manifest_invalid；现在只由插件主机的 plugin.* 事件体现。
+        (bot / "plugins.conf").write_text("plugin.survival.enabled=maybe\n", encoding="utf-8")
+        root = "Z:" + str(bot).replace("/", "\\")
         controller_id = "c" * 32
-        hosted = {kind: f"{index + 70:032x}" for index, kind in enumerate(HOSTED_MARKERS)}
-        _, hosted_list = hosted_scripts(root, hosted)
+        hosted = {kind: f"{index + 70:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
+        _, hosted_list = bot_session_scripts(root, hosted)
 
         def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [controller_script(controller_id, root), *hosted_list]
+            self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
             self.files.publish()
             return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with (
-            patch("beidou_pilot.cli.read_bot_plugins", return_value=plugins),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.launch_script", side_effect=launch) as start,
         ):
             result = start_default_bot(backend, self.client, TICK_SOURCE, {})
@@ -1001,69 +970,29 @@ class LegacyPluginManifestContract(unittest.TestCase):
         self.assertEqual("main.lua", start.call_args.args[1].name)
         self.assertEqual(hosted["survival"], result["survival_session_id"])
         self.assertEqual(
-            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-            result["behavior_sessions"],
+            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")}, result["behavior_sessions"]
         )
         self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
 
-    def test_bot_plugin_manifest_missing_falls_back_to_builtin_defaults(self) -> None:
-        from beidou_pilot.cli import DEFAULT_LEGACY_BOT_PLUGINS, read_bot_plugins
+    def test_await_hosted_sessions_backfills_only_discovered_markers(self) -> None:
+        from beidou_pilot.cli import _await_hosted_sessions
 
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(list(DEFAULT_LEGACY_BOT_PLUGINS), read_bot_plugins(Path(directory)))
-        self.assertEqual(
-            [(plugin.role, plugin.kind, plugin.entry, plugin.order) for plugin in DEFAULT_LEGACY_BOT_PLUGINS],
-            [(plugin.role, plugin.kind, plugin.entry, plugin.order) for plugin in read_bot_plugins(Path("bot"))],
-        )
+        root = r"Z:\opt\beidou-pilot\bot"
+        survival_id = "a" * 32
+        idle_id = "b" * 32
+        scripts = [
+            bot_session_script(survival_id, root, BOT_SESSION_MODULES["survival"]),
+            bot_session_script(idle_id, root, BOT_SESSION_MODULES["idle"]),
+            bot_session_script("e" * 32, root, ["lib.growth_admission"]),
+        ]
+        report = _await_hosted_sessions(self.client, scripts, seconds=0)
+        self.assertEqual(survival_id, report["survival_session_id"])
+        self.assertEqual({"idle": idle_id}, report["behavior_sessions"])
+        self.assertEqual({}, report["growth_sessions"])
 
-    def test_bot_plugin_manifest_invalid_is_rejected(self) -> None:
-        from beidou_pilot.cli import read_bot_plugins
+    def test_cli_no_longer_exposes_legacy_manifest_parser(self) -> None:
+        from beidou_pilot import cli
 
-        cases = {
-            "空清单": "",
-            "非法 enabled": "plugin.alpha.enabled=maybe\n",
-            "未知字段": "plugin.alpha.enabled=1\nplugin.alpha.bogus=1\n",
-            "legacy 缺 kind": (
-                "plugin.survival.enabled=1\n"
-                "plugin.survival.legacy=1\n"
-                "plugin.survival.role=survival\n"
-                "plugin.survival.entry=survival.lua\n"
-                "plugin.survival.order=10\n"
-                "plugin.idle.enabled=1\n"
-                "plugin.idle.legacy=1\n"
-                "plugin.idle.role=behavior\n"
-                "plugin.idle.entry=idle_resident.lua\n"
-                "plugin.idle.order=20\n"
-            ),
-            "非 legacy 带 legacy 字段": "plugin.alpha.enabled=1\nplugin.alpha.order=10\n",
-            "entry 越界": (
-                "plugin.survival.enabled=1\n"
-                "plugin.survival.legacy=1\n"
-                "plugin.survival.role=survival\n"
-                "plugin.survival.entry=../survival.lua\n"
-                "plugin.survival.order=10\n"
-            ),
-        }
-        for label, text in cases.items():
-            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
-                (Path(directory) / "plugins.conf").write_text(text, encoding="utf-8")
-                with self.assertRaises(ClientError) as raised:
-                    read_bot_plugins(Path(directory))
-                self.assertEqual("bot_plugin_manifest_invalid", raised.exception.code)
-
-    def test_invalid_manifest_aborts_before_starting_any_session(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (
-            patch(
-                "beidou_pilot.cli.read_bot_plugins",
-                side_effect=ClientError("bot_plugin_manifest_invalid", "bad manifest"),
-            ),
-            patch("beidou_pilot.cli.launch_script") as start,
-        ):
-            with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_plugin_manifest_invalid", raised.exception.code)
-        start.assert_not_called()
+        for name in ("read_bot_plugins", "_parse_bot_plugins", "LegacyBotPlugin", "DEFAULT_LEGACY_BOT_PLUGINS"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(cli, name))
