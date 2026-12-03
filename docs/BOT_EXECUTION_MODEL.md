@@ -5,6 +5,16 @@
 - 关联：[脚本框架：事件驱动与插件化](BOT_FRAMEWORK.md)、[伴游机器人设计与路线](COMPANION_BOT.md)、[跑图途中清怪代价研究](TRAVEL_COMBAT_STUDY.md)、[#742 寻路自纠错](https://github.com/Diluka/beidou-pilot/issues/742)。
 - 关系：本文设计 Bot 的下一代低级执行层，不修改已收口的脚本框架、主控和插件主机；旧 `move` 与旧行为会话冻结并逐步退役。
 
+## 当前默认运行路径
+
+默认 Bot 使用 `bot/agent_main.lua`，由 manager 监督 scheduler、movement 和 combat 会话；镜像缺少新入口时 CLI 回退旧 `bot/main.lua`。手动使用旧行为可运行 `tools/botctl legacy dev/NAME`（等价于启动时指定 `--legacy`），新旧 Bot 不应同时运行。
+
+快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。
+
+目前 follow、hunt、supply、revive、quest 尚未迁移；新路径不支持跨图，也没有常驻 survival。旧行为需要时使用 legacy。此集成尚需真实客户端验收，不能以离线测试替代。
+
+下文包含历史设计与当时的交付记录，与当前默认路径不一致之处以本节为准。
+
 ## 0. 一句话结论
 
 把低级动作从“库函数 + 各调用方各自重试”改为“目标协议 + 任务调度 + 独立执行体”：Goal 只表达意图，Handler 只拆任务，Task 是唯一的执行/挂起单位，Executor 只写自己的动作槽，Slot 是并发边界，Scheduler 统一分配、等待和恢复。复杂行为由低级能力在运行时组合产生，不写高级行为代码。

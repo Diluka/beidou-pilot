@@ -19,7 +19,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 }
 
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
-export type MoveKind = "map" | "npc" | "point";
+export type MoveKind = "map" | "npc" | "point" | "platform" | "player";
 
 export type ActionRequest =
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
@@ -266,10 +266,12 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.action === "move") {
       exactKeys(input, [...keys, "kind", "target"]);
       const kind = input.kind;
-      if (kind !== "map" && kind !== "npc" && kind !== "point") throw new Error("请选择有效的目的地类型。");
+      if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player") {
+        throw new Error("请选择有效的目的地类型。");
+      }
       const target = parseQuickTarget(input.target, "目的地");
-      if (kind === "map" && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
-        throw new Error("请输入有效的地图 ID。");
+      if ((kind === "map" || kind === "platform") && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
+        throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
       }
       return { action: "move", kind, target, ...identity };
     }

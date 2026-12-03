@@ -24,6 +24,34 @@ local io_module = require("lib.io")
 
 local GOAL_PATH = "/work/bot/agent-goal.conf"
 local GOAL_CHECK_INTERVAL = 0.5
+local REQUEST_TOPIC = "agent.goal.request"
+local CANCEL_TOPIC = "agent.goal.cancel"
+local STATUS_TOPIC = "agent.goal.status"
+local SHARED_TTL_MS = 3000
+
+local function read_shared(context, topic)
+    local fact = context.shared.read(topic)
+    local value = fact and fact.value
+    return type(value) == "table" and value or nil
+end
+
+local function request_spec(request)
+    if type(request) ~= "table" or type(request.request_id) ~= "string" then return nil end
+    if request.kind ~= "navigate" then return nil end
+    local target = {
+        kind = request.target_kind or "point",
+        tolerance = tonumber(request.tolerance) or 12,
+    }
+    if type(request.x) == "number" then target.x = request.x end
+    if type(request.y) == "number" then target.y = request.y end
+    if type(request.platform) == "number" then target.platform = request.platform end
+    if type(request.block) == "string" then target.block = request.block end
+    return {
+        kind = "navigate",
+        request_id = request.request_id,
+        target = target,
+    }
+end
 
 local function env_of(context)
     return {
@@ -96,8 +124,32 @@ function main(context)
         return "done"
     end
     local agent, dev = ensure_state(context)
+    local state = context.state
     local now = tonumber(context.tick and context.tick.time) or 0
-    if now >= dev.next_check_at then
+    -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
+    local request = read_shared(context, REQUEST_TOPIC)
+    local cancel = read_shared(context, CANCEL_TOPIC)
+    if request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
+        if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
+        local spec = request_spec(request)
+        if not spec then
+            state.agent_request_id = request.request_id
+            state.agent_goal_id = nil
+            state.agent_request_error = "unsupported_goal"
+        else
+            local goal_id, reason = scheduler.submit_goal(agent, spec, now)
+            state.agent_request_id = request.request_id
+            state.agent_goal_id = goal_id
+            state.agent_request_error = goal_id and nil or tostring(reason or "submit_failed")
+            dev.file_id, dev.goal_id = nil, nil
+            io_module.event(context, "agent/request", {
+                request_id = request.request_id,
+                goal_id = goal_id or "",
+                kind = spec.kind,
+                reason = state.agent_request_error or "",
+            })
+        end
+    elseif not request and now >= dev.next_check_at then
         dev.next_check_at = now + GOAL_CHECK_INTERVAL
         local parsed = dev_goal.read(GOAL_PATH)
         if parsed then
@@ -105,6 +157,16 @@ function main(context)
         else
             cancel_dev_goal(agent, dev, now)
         end
+    end
+    if cancel and type(cancel.request_id) == "string" and cancel.request_id == state.agent_request_id then
+        if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
+        state.agent_cancelled_request_id = cancel.request_id
+        context.shared.publish(STATUS_TOPIC, {
+            request_id = state.agent_request_id,
+            goal_id = state.agent_goal_id or "",
+            state = "cancelled",
+            reason = "cancelled",
+        }, SHARED_TTL_MS, "role")
     end
     local env = env_of(context)
     env.now = now
@@ -116,6 +178,17 @@ function main(context)
             ttl_ms = 2000,
         })
         return "done"
+    end
+    if state.agent_request_id and state.agent_goal_id then
+        local status = scheduler.goal_status(agent, state.agent_goal_id)
+        if status then
+            context.shared.publish(STATUS_TOPIC, {
+                request_id = state.agent_request_id,
+                goal_id = status.id,
+                state = status.state,
+                reason = tostring(status.reason or ""),
+            }, SHARED_TTL_MS, "role")
+        end
     end
     return true
 end

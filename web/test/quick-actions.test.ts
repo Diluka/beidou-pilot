@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseActionRequest, parseRole } from "../lib/contracts.ts";
-import { filterQuests, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
+import { filterQuests, parseMoveTargets, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
 import { actionSteps } from "../lib/workbenches.ts";
 
 const identity = { instanceId: "20-abc-42", characterId: 22 };
+
+test("移动目标区分已发布的空列表与缺失数据", () => {
+  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [] }), { mapId: 1, options: [] });
+  assert.equal(parseMoveTargets(null), null);
+  assert.equal(parseMoveTargets({ map_id: 1 }), null);
+  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [{ name: "向导", label: "向导" }] }), {
+    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }],
+  });
+});
 
 test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () => {
   const role = parseRole("dev", "test-role");
@@ -22,7 +31,8 @@ test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () =>
 test("移动与直接任务只能传结构化目标，CLI 保留单个原样参数", () => {
   const role = parseRole("dev", "test-role");
   const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];
-  for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"]]) {
+  for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
+    ["platform", "12"], ["player", "队友"]]) {
     const request = parseActionRequest({ action: "move", kind, target, ...identity });
     const [step] = actionSteps(role, request).steps;
     assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target, ...bound]);
@@ -37,7 +47,7 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
     ["dev/test-role", "quick", "idle", ...bound]);
   assert.throws(() => parseActionRequest({ action: "idle" }), /运行实例/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1", ...identity }), /有效/);
-  assert.throws(() => parseActionRequest({ action: "move", kind: "player", target: "夏", ...identity }), /目的地类型/);
+  assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏", ...identity }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop", ...identity }), /有效/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0", ...identity }), /任务 ID/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   ", ...identity }), /任务名称或 ID/);

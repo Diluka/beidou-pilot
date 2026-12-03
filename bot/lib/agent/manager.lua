@@ -1,0 +1,475 @@
+-- 新执行模型的默认主控（P4 默认接线首版）。
+--
+-- 职责：
+--  1. 通过 context.plugins 启动并监督 scheduler / movement / combat 执行体会话；
+--  2. 消费宿主邮箱里的快捷命令，把可映射的命令转换成 Goal 请求；
+--  3. 把 Goal 终态回写成邮箱回执/移动结果；
+--  4. 发布 state.json，供 botctl/Web 判断机器人在线。
+--
+-- 只做接线和协议翻译，不自己写游戏输入；旧 main.lua 保留为手动启动入口。
+local protocol = require("lib.agent.protocol")
+local io_module = require("lib.io")
+local receipts = require("lib.receipts")
+local world_module = require("lib.world")
+local terrain = require("lib.terrain")
+
+local M = {}
+
+local REQUEST_TOPIC = "agent.goal.request"
+local CANCEL_TOPIC = "agent.goal.cancel"
+local STATUS_TOPIC = "agent.goal.status"
+local REQUEST_TTL_MS = 3000
+
+local SESSIONS = {
+    {id = "agent:scheduler", entry = "agent_scheduler.lua", marker = "lib.agent.scheduler"},
+    {id = "agent:movement", entry = "agent_movement.lua", marker = "lib.movement.executor"},
+    {id = "agent:combat", entry = "agent_combat.lua", marker = "lib.combat_executor"},
+}
+local SESSION_VERIFY_DELAY = 0.5
+local SESSION_RESTART_DELAY = 1.5
+local SESSION_MAX_FAULTS = 8
+
+local function now_of(context)
+    local time = context.tick and context.tick.time
+    return type(time) == "number" and time or 0
+end
+
+local function read_source(context, entry)
+    local root = context.plugin_root
+    if type(root) ~= "string" or root == "" then root = "/opt/beidou-pilot/bot/" end
+    if root:sub(-1) ~= "/" then root = root .. "/" end
+    local file = io.open(root .. entry, "r")
+    if not file then return nil, "source_unavailable" end
+    local source = file:read("*a")
+    file:close()
+    if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
+    return source
+end
+
+local function hex8(value)
+    local text = string.format("%x", value & 0xffffffff)
+    return string.rep("0", 8 - #text) .. text
+end
+
+local function fnv1a(text, seed)
+    local hash = seed & 0xffffffff
+    for index = 1, #text do
+        hash = ((hash ~ text:byte(index)) * 16777619) & 0xffffffff
+    end
+    return hash
+end
+
+-- Runtime 的取消协议只接受 32 位十六进制脚本 id；重启用序号生成新 id。
+local function session_id_for(entry_id, sequence)
+    local text = entry_id .. ":" .. tostring(sequence)
+    return hex8(fnv1a(text, 2166136261))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x9e3779b9))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x85ebca6b))
+        .. hex8(fnv1a(text, 2166136261 ~ 0xc2b2ae35))
+end
+
+local function publish_session_event(context, spec, session_id, reason)
+    context.events.publish("agent.session", {
+        id = spec.id,
+        entry = spec.entry,
+        session_id = tostring(session_id or ""),
+        reason = tostring(reason or ""),
+    }, {level = "normal", ttl_ms = 2000})
+end
+
+local function step_sessions(context, state, now)
+    for _, spec in ipairs(SESSIONS) do
+        local entry = state.sessions[spec.id]
+        if not entry then
+            entry = {faults = 0, sequence = 0}
+            state.sessions[spec.id] = entry
+            state.order[#state.order + 1] = spec.id
+        end
+        if entry.disabled_at then goto continue end
+        local status
+        if entry.session_id then
+            status = context.tick.session_status(entry.session_id)
+        end
+        if status and status.status == "running" then
+            entry.faults = 0
+            goto continue
+        end
+        if entry.session_id and status and status.status == "starting" then goto continue end
+        if entry.session_id and not status and now < (entry.next_at or 0) then
+            goto continue
+        end
+        if entry.session_id and (not status or status.status ~= "starting") then
+            entry.session_id = nil
+            entry.faults = entry.faults + 1
+            if entry.faults >= SESSION_MAX_FAULTS then
+                if not entry.disabled_at then
+                    entry.disabled_at = now
+                    publish_session_event(context, spec, entry.session_id, "disabled")
+                end
+                goto continue
+            end
+        end
+        if now < (entry.next_at or 0) then goto continue end
+        local source, reason = read_source(context, spec.entry)
+        if not source then
+            entry.next_at = now + SESSION_RESTART_DELAY
+            publish_session_event(context, spec, nil, reason or "source_unavailable")
+            goto continue
+        end
+        entry.sequence = entry.sequence + 1
+        local id = session_id_for(spec.id, entry.sequence)
+        local ok, started, start_reason = pcall(
+            context.plugins.start, id, source, context.plugin_package_root)
+        if not ok or not started then
+            entry.next_at = now + SESSION_RESTART_DELAY
+            publish_session_event(context, spec, nil, tostring(start_reason or started or "start_failed"))
+            goto continue
+        end
+        entry.session_id = started
+        entry.next_at = now + SESSION_VERIFY_DELAY
+        publish_session_event(context, spec, started, "started")
+        ::continue::
+    end
+end
+
+local function bot_root(context)
+    local root = context.state and context.state.bot_root
+    return type(root) == "string" and root ~= "" and root or "/work/bot"
+end
+
+local function read_targets_point(context, map_id, name)
+    local file = io.open(bot_root(context) .. "/targets.conf", "r")
+    if not file then return nil, "targets_unavailable" end
+    local key = tostring(map_id) .. ":point:" .. tostring(name)
+    local position
+    for line in file:lines() do
+        local id, value = line:match("^([^=]+)=(.*)$")
+        if id == key then
+            local x, y = value:match("^(%-?%d+),(%-?%d+)$")
+            if not x then
+                file:close()
+                return nil, "invalid_target_position"
+            end
+            position = {x = tonumber(x), y = tonumber(y)}
+            break
+        end
+    end
+    file:close()
+    if not position then return nil, "target_not_found" end
+    return position
+end
+
+local function resolve_npc(context, name)
+    local scene = context.game and context.game.scene
+    local npcs = scene and scene.npcs
+    if type(npcs) ~= "table" then return nil, "npcs_unavailable" end
+    for _, npc in ipairs(npcs) do
+        if (npc.name == name or (npc.template_id and npc.template_id == tonumber(name))) and npc.object_id then
+            if type(npc.x) ~= "number" or type(npc.y) ~= "number" then
+                return nil, "target_position_unknown"
+            end
+            return {x = npc.x, y = npc.y}
+        end
+    end
+    return nil, "target_not_found"
+end
+
+local function platform_entries(graph)
+    local entries = {}
+    for index = 1, #(graph.platforms or {}) do
+        local platform = graph.platforms[index]
+        if type(platform) == "table" and type(platform.left) == "number" and type(platform.right) == "number" then
+            local y = platform.segments and platform.segments[2]
+            entries[#entries + 1] = {
+                kind = "platform",
+                index = index,
+                left = platform.left,
+                right = platform.right,
+                y = y,
+                center = (platform.left + platform.right) / 2,
+                label = string.format("平台 %d（x %.0f..%.0f）", index, platform.left, platform.right),
+            }
+        end
+    end
+    return entries
+end
+
+local function json_string(value)
+    return '"' .. value:gsub('[%z\1-\31\\"]', function(char)
+        local escapes = {['\\'] = '\\\\', ['"'] = '\\"', ['\b'] = '\\b', ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t'}
+        return escapes[char] or string.format("\\u%04x", char:byte())
+    end) .. '"'
+end
+
+local function write_targets(context, state, world, graph)
+    local targets = {
+        map_id = world.map_id,
+        scene_generation = world.scene_generation,
+        platforms = platform_entries(graph),
+        npcs = {},
+        players = {},
+    }
+    local scene = context.game and context.game.scene
+    if type(scene) == "table" and type(scene.npcs) == "table" then
+        for _, npc in ipairs(scene.npcs) do
+            if type(npc.x) == "number" and type(npc.y) == "number" then
+                targets.npcs[#targets.npcs + 1] = {
+                    kind = "npc",
+                    name = tostring(npc.name or npc.template_id or ""),
+                    template_id = npc.template_id,
+                    object_id = npc.object_id,
+                    x = npc.x,
+                    y = npc.y,
+                    label = "NPC " .. tostring(npc.name or npc.template_id or "?"),
+                }
+            end
+        end
+    end
+    if type(scene) == "table" and type(scene.players) == "table" then
+        for _, player in ipairs(scene.players) do
+            if type(player.x) == "number" and type(player.y) == "number" then
+                targets.players[#targets.players + 1] = {
+                    kind = "player",
+                    name = tostring(player.name or player.character_id or player.id or ""),
+                    character_id = player.character_id or player.id,
+                    x = player.x,
+                    y = player.y,
+                    label = "玩家 " .. tostring(player.name or player.character_id or "?"),
+                }
+            end
+        end
+    end
+    local path = bot_root(context) .. "/targets.json"
+    local file = io.open(path .. ".tmp", "w")
+    if not file then return false end
+    -- 只用于宿主选择列表，JSON 形状由本模块自己保证；失败不影响游戏动作。
+    file:write('{"map_id":', tostring(world.map_id),
+        ',"scene_generation":', tostring(world.scene_generation), ',"platforms":[')
+    for index, entry in ipairs(targets.platforms) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"platform","index":', tostring(entry.index),
+            ',"left":', tostring(entry.left), ',"right":', tostring(entry.right),
+            ',"y":', tostring(entry.y or 0), ',"center":', tostring(entry.center),
+            ',"label":', json_string(entry.label), '}')
+    end
+    file:write('],"npcs":[')
+    for index, entry in ipairs(targets.npcs) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"npc","name":', json_string(entry.name),
+            ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
+            ',"label":', json_string(entry.label), '}')
+    end
+    file:write('],"players":[')
+    for index, entry in ipairs(targets.players) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"player","name":', json_string(entry.name),
+            ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
+            ',"label":', json_string(entry.label), '}')
+    end
+    file:write(']}\n')
+    file:close()
+    local renamed = os.rename(path .. ".tmp", path)
+    if not renamed then
+        -- Wine 下 os.rename 不覆盖已存在目标；先删旧文件再重试一次。
+        os.remove(path)
+        renamed = os.rename(path .. ".tmp", path)
+    end
+    if not renamed then return false end
+    state.targets = targets
+    state.targets_at = now_of(context)
+    state.targets_map, state.targets_generation = world.map_id, world.scene_generation
+    return true
+end
+
+local function update_targets(context, state)
+    local world = world_module.observe(context)
+    if type(world) ~= "table" or world.ready ~= true then return end
+    if state.targets and state.targets_map == world.map_id
+        and state.targets_generation == world.scene_generation
+        and now_of(context) - (state.targets_at or 0) < 1 then return end
+    local scene = context.scene
+    local navigation = scene and scene.terrain and scene.terrain.navigation
+    if type(navigation) ~= "table" then return end
+    local graph = terrain.build(navigation)
+    if not graph then return end
+    write_targets(context, state, world, graph)
+end
+
+local function find_target(state, move_kind, target)
+    local targets = state.targets
+    if type(targets) ~= "table" then return nil, "targets_unavailable" end
+    if move_kind == "platform" then
+        local index = tonumber(target)
+        for _, entry in ipairs(targets.platforms or {}) do
+            if entry.index == index then return entry end
+        end
+        return nil, "platform_not_found"
+    end
+    local list = move_kind == "npc" and targets.npcs or move_kind == "player" and targets.players or nil
+    if type(list) ~= "table" then return nil, "invalid_move_kind" end
+    for _, entry in ipairs(list) do
+        if entry.name == target or tostring(entry.character_id) == target then return entry end
+    end
+    return nil, "target_not_found"
+end
+
+local function resolve_move(context, state, command)
+    local move_kind = command.move_kind
+    if move_kind == "map" then return nil, "cross_map_move_unavailable" end
+    if move_kind == "point" then
+        local world = world_module.observe(context)
+        if type(world) ~= "table" or world.ready ~= true or type(world.map_id) ~= "number" then
+            return nil, "world_unavailable"
+        end
+        return read_targets_point(context, world.map_id, command.target)
+    end
+    return find_target(state, move_kind, command.target)
+end
+
+local function publish_request(context, state, request)
+    state.active_request = request
+    request.published_at = request.published_at or now_of(context)
+    context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
+end
+
+local function reject_command(context, command, reason)
+    command._ok, command._reason = false, tostring(reason or "rejected")
+    receipts.offer(context, command)
+    return false
+end
+
+local function accept_command(context, command)
+    command._ok = true
+    receipts.offer(context, command)
+    return true
+end
+
+local cancel_active
+
+local function handle_move(context, state, command, now)
+    local target, reason = resolve_move(context, state, command)
+    if not target then reject_command(context, command, reason) return end
+    cancel_active(context, state, "superseded")
+    local request_id = command.id
+    local request = {
+        request_id = request_id,
+        kind = "navigate",
+        target_kind = target.kind,
+        tolerance = target.kind == "platform" and 12 or 24,
+        command_id = request_id,
+        version = protocol.VERSION,
+    }
+    if target.kind == "platform" then
+        request.platform = target.index
+    else
+        request.x, request.y = target.x, target.y
+    end
+    publish_request(context, state, request)
+    state.pending_moves[request_id] = {command = command, started_at = now}
+    accept_command(context, command)
+end
+
+cancel_active = function(context, state, reason)
+    local request = state.active_request
+    if not request then return end
+    local cancel_id = "cancel-" .. tostring(state.cancel_seq or 0)
+    state.cancel_seq = (state.cancel_seq or 0) + 1
+    context.shared.publish(CANCEL_TOPIC, {
+        cancel_id = cancel_id,
+        request_id = request.request_id,
+        version = protocol.VERSION,
+    }, REQUEST_TTL_MS, "role")
+    for request_id, pending in pairs(state.pending_moves) do
+        pending.result_reason = tostring(reason or "cancelled")
+    end
+    state.active_request = nil
+end
+
+local function handle_cancel(context, state, command)
+    cancel_active(context, state, "cancelled")
+    accept_command(context, command)
+end
+
+local function handle_command(context, state, command, now)
+    if command.kind == "move" then return handle_move(context, state, command, now) end
+    if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
+    if command.kind == "status" then return accept_command(context, command) end
+    reject_command(context, command, "unsupported_in_agent_framework")
+end
+
+local function poll_commands(context, state, now)
+    local commands = io_module.poll(context, now)
+    for _, command in ipairs(commands) do
+        if command._ok then
+            handle_command(context, state, command, now)
+        elseif not command._skip_receipt then
+            receipts.offer(context, command)
+        end
+    end
+end
+
+local function read_status(context)
+    local fact = context.shared.read(STATUS_TOPIC)
+    local value = fact and fact.value
+    return type(value) == "table" and value or nil
+end
+
+local function finish_pending(context, state, status)
+    if type(status) ~= "table" or type(status.request_id) ~= "string" then return end
+    local pending = state.pending_moves[status.request_id]
+    if not pending then return end
+    local goal_state = status.state
+    local reason = status.reason
+    if pending.result_reason == nil then
+        if goal_state == "done" then
+            pending.result_reason = false
+        elseif goal_state == "failed" or goal_state == "cancelled" then
+            pending.result_reason = tostring(reason or goal_state)
+        else
+            return
+        end
+    end
+    if not io_module.move_result(context, status.request_id, pending.result_reason or nil) then return end
+    state.pending_moves[status.request_id] = nil
+    if state.active_request and state.active_request.request_id == status.request_id then
+        state.active_request = nil
+    end
+end
+
+local function publish_active_request(context, state)
+    if not state.active_request then return end
+    context.shared.publish(REQUEST_TOPIC, state.active_request, REQUEST_TTL_MS, "role")
+end
+
+function M.new()
+    return {
+        sessions = {},
+        order = {},
+        pending_moves = {},
+        active_request = nil,
+        cancel_seq = 0,
+    }
+end
+
+function M.step(context, state)
+    if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
+    context.state.bot_root = context.state.bot_root or "/work/bot"
+    local now = now_of(context)
+    step_sessions(context, state, now)
+    update_targets(context, state)
+    poll_commands(context, state, now)
+    finish_pending(context, state, read_status(context))
+    for request_id, pending in pairs(state.pending_moves) do
+        if pending.result_reason ~= nil then
+            finish_pending(context, state, {request_id = request_id})
+        end
+    end
+    publish_active_request(context, state)
+    local world = world_module.observe(context)
+    if type(world) == "table" then
+        io_module.publish(context, world, now, "agent")
+    end
+    return true
+end
+
+return M

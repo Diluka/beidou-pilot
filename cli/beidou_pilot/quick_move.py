@@ -6,9 +6,24 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import is_bot_sidecar
+from .bot_package import is_agent_manager, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .observations import NativeObserver
+
+
+def quick_targets(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
+    quick_observe(backend, instance_id, character_id)
+    queue = bot_mailbox(backend)
+    path = queue.parent / "targets.json"
+    try:
+        targets = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ClientError("targets_unavailable", "当前地图可移动对象尚未发布，请等机器人就绪后再试。") from error
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ClientError("targets_invalid", "当前地图可移动对象读取失败。") from error
+    if not isinstance(targets, dict):
+        raise ClientError("targets_invalid", "当前地图可移动对象格式无效。")
+    return targets
 
 
 def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind: str, target: str) -> JsonObject:
@@ -17,7 +32,7 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
     target = target.strip()
-    if move_kind not in ("map", "npc", "point") or not 1 <= len(target) <= 64:
+    if move_kind not in ("map", "npc", "point", "platform", "player") or not 1 <= len(target) <= 64:
         raise ClientError("invalid_target", "移动目标无效。")
     if move_kind == "map" and (not target.isascii() or not target.isdecimal() or len(target) > 9 or int(target) <= 0):
         raise ClientError("invalid_target", "地图目标必须是 1 至 9 位的正整数地图 ID。")
@@ -30,10 +45,45 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
             for script in state.get("scripts", [])
             if script["status"] == "running" and not is_bot_sidecar(script)
         ]
-        if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
+        legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
+        agent = len(active) == 1 and is_agent_manager(active[0])
+        if len(active) != 1 or not (legacy or agent):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
-        if move_kind == "map":
+        if agent:
+            observed = backend.read("observe")
+            targets_path = queue.parent / "targets.json"
+            try:
+                targets = json.loads(targets_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise ClientError("targets_unavailable", "当前地图可移动对象尚未发布，请稍后再试。") from error
+            character = observed.get("character")
+            if (observed.get("instance_id") != instance_id or observed.get("native_values_valid") is not True
+                    or not isinstance(character, dict) or character.get("id") != character_id):
+                raise ClientError("character_changed", "当前角色或实例已变化，请刷新后再试。")
+            if (observed.get("map_checksum_valid") is not True or type(observed.get("map_id")) is not int
+                    or observed["map_id"] <= 0 or not isinstance(targets, dict)
+                    or targets.get("map_id") != observed["map_id"]):
+                raise ClientError("targets_stale", "当前地图可移动对象与现场不一致，请刷新后再试。")
+            start = observed["map_id"]
+            if move_kind == "map":
+                raise ClientError("cross_map_unavailable", "新执行框架暂不支持跨图快捷移动。")
+            pool = {"platform": "platforms", "npc": "npcs", "player": "players"}.get(move_kind)
+            if pool is None:
+                raise ClientError("invalid_target", "移动目标类型不受支持。")
+            entries = targets.get(pool)
+            if not isinstance(entries, list):
+                raise ClientError("targets_invalid", "当前地图可移动对象分组不可用，请刷新后再试。")
+            match = next((
+                item for item in entries
+                if isinstance(item, dict) and (
+                    (move_kind == "platform" and str(item.get("index")) == target)
+                    or (move_kind != "platform" and (item.get("name") == target or str(item.get("character_id")) == target))
+                )
+            ), None)
+            if match is None:
+                raise ClientError("target_not_found", "所选目标已不在当前地图，请刷新后重选。")
+        elif move_kind == "map":
             # Use the same normalized live character observation as `inspect character`.
             observed = backend.read("observe")
             start = observed.get("map_id")
@@ -86,12 +136,15 @@ def quick_move(backend: Backend, instance_id: str, character_id: int, move_kind:
         ]
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求移动。")
-        if move_kind == "map":
+        if agent or move_kind == "map":
             latest = backend.read("observe")
             if (
                 latest.get("map_id") != start
                 or latest.get("map_checksum_valid") is not True
                 or latest.get("instance_id") != instance_id
+                or latest.get("native_values_valid") is not True
+                or not isinstance(latest.get("character"), dict)
+                or latest["character"].get("id") != character_id
             ):
                 raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
         publish_quick_command(
@@ -156,7 +209,8 @@ def quick_idle(backend: Backend, instance_id: str, character_id: int) -> JsonObj
                 ):
                     return {"status": "idle", "message": "机器人已在安全待命。", "request_id": request_id}
             raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。")
-        if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
+        legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
+        if len(active) != 1 or not (legacy or is_agent_manager(active[0])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
         publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)
     deadline = time.monotonic() + 17
