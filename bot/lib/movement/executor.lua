@@ -292,6 +292,16 @@ local function m2_edge_step(state, env, character, graph, edge)
             rope_node = state.rope_node,
         })}
         state.edge_state = holder
+        event(env, "movement.edge_start", {
+            task_id = state.task_id,
+            kind = edge.kind,
+            from = edge.from,
+            to = edge.to,
+            x = character.x,
+            y = character.y,
+            platform = character.platform,
+            rope_active = state.on_rope == true and 1 or 0,
+        })
     end
     local velocity = type(env.velocity) == "function" and env.velocity() or nil
     local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity)
@@ -302,6 +312,16 @@ local function m2_edge_step(state, env, character, graph, edge)
     if status == "running" then return true end
     if status == "done" then
         release_move(env)
+        event(env, "movement.edge_done", {
+            task_id = state.task_id,
+            kind = edge.kind,
+            from = edge.from,
+            to = edge.to,
+            x = character.x,
+            y = character.y,
+            platform = character.platform,
+            rope_active = state.on_rope == true and 1 or 0,
+        })
         state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
