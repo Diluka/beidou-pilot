@@ -1,7 +1,8 @@
 -- 公共插件主机：读取镜像公共清单 bot/plugins.conf，通过 Runtime 的
 -- context.plugins.start/stop 启动并监督独立插件会话。
 --
--- T4.3 R3：清单 legacy 条目也由插件主机启动与监督（T4.1 时由 CLI 启动）。
+-- T4.3 R3：清单会话条目由插件主机启动与监督（T4.1 时由 CLI 启动）；R5 删除
+-- 清单 legacy 字段后，声明 role 的条目是会话，其余是普通插件。
 -- 会话 id 是 32 位十六进制（原生取消协议要求），主控从 bot.sessions 事实发现
 -- 会话映射；外部 CLI/botctl 按模块标记从 Runtime 会话状态发现。正常交接结束
 -- （return_value=done 或 return_reason=supply_handoff）不重启。
@@ -18,7 +19,7 @@ local EVENT_TTL_MS = 2000
 local MAX_INTERVAL_MS = 600000
 local MAX_ENTRY_BYTES = 256
 local MAX_ORDER = 1000000
-local LEGACY_ROLES = {survival = true, behavior = true, growth = true}
+local SESSION_ROLES = {survival = true, behavior = true, growth = true}
 local BEHAVIOR_KINDS = {idle = true, navigate = true, follow = true, hunt = true}
 local GROWTH_KINDS = {equipment = true, ap = true, sp = true}
 
@@ -61,15 +62,15 @@ local function valid_entry(value)
     return value:find("%.%.", 1) == nil
 end
 
--- 行式清单：plugin.<id>.enabled/legacy/role/kind/entry/order/interval_ms。
--- legacy 条目（survival/behavior/growth）与非 legacy 插件都由插件主机启动监督；
--- 保持 T2 语义（入口 plugins/<id>/main.lua，主控启动）。
+-- 行式清单：plugin.<id>.enabled/role/kind/entry/order/interval_ms。
+-- 声明 role 的条目是插件主机启动与监督的会话条目；其余是保持 T2 语义的普通
+-- 插件（入口 plugins/<id>/main.lua，主控启动）。
 local function parse_manifest(text)
     local entries, order = {}, {}
     local function current(id)
         local entry = entries[id]
         if not entry then
-            entry = {id = id, enabled = false, legacy = false, interval_ms = 1000}
+            entry = {id = id, enabled = false, interval_ms = 1000}
             entries[id] = entry
             order[#order + 1] = id
         end
@@ -83,9 +84,9 @@ local function parse_manifest(text)
             local id, field = key:match("^plugin%.([%w_-]+)%.([%w_]+)$")
             if not id or id == "" then return nil, "invalid_key" end
             local entry = current(id)
-            if field == "enabled" or field == "legacy" then
+            if field == "enabled" then
                 if value ~= "0" and value ~= "1" then return nil, "invalid_" .. field .. ":" .. id end
-                entry[field] = value == "1"
+                entry.enabled = value == "1"
             elseif field == "interval_ms" then
                 local parsed = tonumber(value)
                 if not parsed or parsed % 1 ~= 0 or parsed < 1 or parsed > MAX_INTERVAL_MS then
@@ -93,7 +94,7 @@ local function parse_manifest(text)
                 end
                 entry.interval_ms = parsed
             elseif field == "role" then
-                if not LEGACY_ROLES[value] then return nil, "invalid_role:" .. id end
+                if not SESSION_ROLES[value] then return nil, "invalid_role:" .. id end
                 entry.role = value
             elseif field == "kind" then
                 if value == "" then return nil, "invalid_kind:" .. id end
@@ -112,8 +113,7 @@ local function parse_manifest(text)
         end
     end
     for id, entry in pairs(entries) do
-        if entry.legacy then
-            if entry.role == nil then return nil, "missing_role:" .. id end
+        if entry.role ~= nil then
             if not valid_entry(entry.entry) then return nil, "invalid_entry:" .. id end
             if entry.order == nil then return nil, "missing_order:" .. id end
             if entry.role == "behavior" then
@@ -122,14 +122,14 @@ local function parse_manifest(text)
             elseif entry.role == "growth" then
                 if entry.kind == nil then return nil, "missing_kind:" .. id end
                 if not GROWTH_KINDS[entry.kind] then return nil, "invalid_kind:" .. id end
-            elseif entry.role == "survival" and entry.kind ~= nil then
+            elseif entry.kind ~= nil then
                 return nil, "unexpected_kind:" .. id
             end
-        elseif entry.role ~= nil or entry.kind ~= nil or entry.entry ~= nil or entry.order ~= nil then
-            return nil, "unexpected_legacy_field:" .. id
+        elseif entry.kind ~= nil or entry.entry ~= nil or entry.order ~= nil then
+            return nil, "missing_role:" .. id
         end
     end
-    -- 启动顺序：显式 order 优先（legacy 条目必填），其余按 id 稳定排序。
+    -- 启动顺序：显式 order 优先（会话条目必填），其余按 id 稳定排序。
     table.sort(order, function(left, right)
         local left_order = entries[left].order or math.huge
         local right_order = entries[right].order or math.huge
@@ -274,7 +274,7 @@ end
 
 local function start_plugin(context, host, root, entry, now)
     if entry.disabled or entry.finished or entry.session_id or now < entry.next_at then return end
-    local relative = entry.legacy and ("/" .. entry.entry) or ("/plugins/" .. entry.id .. "/main.lua")
+    local relative = entry.role ~= nil and ("/" .. entry.entry) or ("/plugins/" .. entry.id .. "/main.lua")
     local source, reason = read_plugin_text(context, relative)
     if not source then
         record_failure(context, entry, now, "plugin.invalid", reason or "source_unavailable")
@@ -320,7 +320,6 @@ local function step_impl(context, deps)
                     started_at = 0,
                     verify_at = 0,
                     interval_ms = spec.interval_ms,
-                    legacy = spec.legacy,
                     role = spec.role,
                     kind = spec.kind,
                     entry = spec.entry,

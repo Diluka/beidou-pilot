@@ -167,7 +167,7 @@ plugin.<id>.interval_ms=1000
 
 - 入口：`bot/plugins/<id>/main.lua` 定义 `main(context)`，通过 `lib.plugin.run(context, spec)` 接入生命周期。`spec` 可选实现 `describe/load/tick/on_event/on_preempt/on_resume`；缺省回调安全跳过，`tick` 缺省返回 `"running"`。包装器每 tick 只 poll 一次事件总线，`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`/`plugin.resume` 是保留主题，分发给 `on_preempt`/`on_resume`。回调抛错不吞掉，交给 Runtime 结束插件会话。
 - 清单：`bot/plugins.conf` 行式配置，`plugin.<id>.enabled=0|1`、`plugin.<id>.interval_ms=正整数`；`#` 注释；未知键、非法值或空 id 让整份清单无效。`interval_ms` 当前只解析校验，不参与调度消费，留给后续调度切片。
-- 主机：`bot/lib/plugin_host.lua`；主控在世界观察后调用 `step(context)`（`main.lua` 用 pcall 包裹，内部故障只记事件）。按清单 `order`（无 order 的非 legacy 插件按 id）启动 enabled 插件，session id 为 32 位十六进制（原生取消协议要求）；每 tick 用 `context.tick.session_status` 检查。
+- 主机：`bot/lib/plugin_host.lua`；主控在世界观察后调用 `step(context)`（`main.lua` 用 pcall 包裹，内部故障只记事件）。按清单 `order`（无 order 的普通插件按 id）启动 enabled 插件，session id 为 32 位十六进制（原生取消协议要求）；每 tick 用 `context.tick.session_status` 检查。
 - 生命周期与故障：会话非 running 且 `control_released=true`（或会话缺失且启动超过 1s）时计故障，发布 `plugin.fault`（插件、session、status、error），按 1s/2s/4s 退避重启；超过 3 次重启后发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用。输入尚未释放时先等待，不误判故障。
 - 兼容：未注入 `plugin_root` 或 Runtime 未提供 `context.plugins` 时主机 no-op，旧镜像/离线测试行为不变。CLI 注入 `plugin_root=/opt/beidou-pilot/bot`（Wine Z: 根读取源）；`plugin_package_root=Z:\opt\beidou-pilot\bot` 传给 Runtime（桥会先把 CLI 容器包根转成原生路径，`StartPackage` 需要原生根）。
 - 边界：T2 不做权限隔离；约定插件会话不得递归启动/停止其他插件（主控专用，T3/T4 收紧）。主控只负责启动与监督，不替插件执行动作。
@@ -298,9 +298,9 @@ sequenceDiagram
 
 T4 分三段推进，迁移期间不新增模块/功能：
 
-- **T4.1 清单驱动现有会话启动。** 公共 `bot/plugins.conf` 登记现有 8 个会话为 legacy 条目（survival、idle/navigate/follow/hunt、equipment/ap/sp），启动从 CLI 硬编码元组改为读镜像清单；T4.1 时由 CLI `start_default_bot` 按 `order` 启动，R3 起改由主控插件主机启动并发布 `bot.sessions` 事实。默认清单的会话集合与启动顺序与迁移前一致。清单字段：`plugin.<id>.enabled`（0/1）、`legacy`（0/1）、`role`（survival/behavior/growth）、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数）、`interval_ms`（非 legacy 插件保留；当前只解析校验，不参与调度消费）。R5-1 起 CLI 不再解析清单、不再内置默认列表：业务会话由主控插件主机按清单启动，CLI 只从 Runtime 会话状态按模块标记发现并回填；清单缺失/非法由插件主机的 `plugin.invalid`/`plugin.disabled` 事件体现，`bot_plugin_manifest_invalid` 错误码退役。
+- **T4.1 清单驱动现有会话启动。** 公共 `bot/plugins.conf` 登记现有 8 个会话条目（survival、idle/navigate/follow/hunt、equipment/ap/sp），启动从 CLI 硬编码元组改为读镜像清单；T4.1 时由 CLI `start_default_bot` 按 `order` 启动，R3 起改由主控插件主机启动并发布 `bot.sessions` 事实。默认清单的会话集合与启动顺序与迁移前一致。清单字段：`plugin.<id>.enabled`（0/1）、`role`（survival/behavior/growth）、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数）、`interval_ms`（普通插件保留；当前只解析校验，不参与调度消费）；声明 `role` 的条目是插件主机启动的会话，其余是普通插件。legacy 启动路径与清单字段已随 R3/R5 删除，清单只声明插件主机启动的会话与插件。R5-1 起 CLI 不再解析清单、不再内置默认列表：业务会话由主控插件主机按清单启动，CLI 只从 Runtime 会话状态按模块标记发现并回填；清单缺失/非法由插件主机的 `plugin.invalid`/`plugin.disabled` 事件体现，`bot_plugin_manifest_invalid` 错误码退役。
 - **T4.2 业务插件化与动作单写者。** 逐个把 legacy 会话迁为普通插件（主控启动/仲裁），收敛跨会话动作单一提交；动作单写者从 T3 决策层边界推进到实际提交路径。迁移期间不新增模块/功能。
-- **T4.3 legacy.controller 退役。** 现有模块全部迁移后，主控会话不再承载业务调度，CLI 不再启动与记录业务会话，清单中的 legacy 字段随路径删除。迁移期没有独立的 `legacy.controller` 插件文件，退役对象是 `bot/main.lua` 内的业务代码加 CLI legacy 启动路径；判定标准、职责归属与分批见 §9.3。
+- **T4.3 legacy.controller 退役。** 现有模块全部迁移后，主控会话不再承载业务调度，CLI 不再启动与记录业务会话，清单中的 legacy 字段已随 R5 删除。迁移期没有独立的 `legacy.controller` 插件文件，退役对象是 `bot/main.lua` 内的业务代码加 CLI legacy 启动路径；判定标准、职责归属与分批见 §9.3。
 
 ### 9.2 T4.2 子阶段
 
@@ -319,7 +319,7 @@ T4.1 时 legacy 条目由 CLI 启动，主控插件主机跳过；R3 起 legacy 
 #### 9.3.1 事实基线
 
 - 代码中没有独立的 `legacy.controller` 插件文件。迁移期的等价物是两部分：`bot/main.lua` 主控会话（承载业务调度与动态执行），以及 8 个业务会话的启动路径。R3 起后者由主控插件主机启动与监督，CLI 只启动主控会话并从 Runtime 会话状态发现清单会话（不再写 journal、不再注入业务会话 ID）。
-- 8 个业务会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）由插件主机按清单顺序启动，会话 id 为 32 位十六进制（原生取消协议要求），并发布 `bot.sessions` 共享事实；非 legacy 插件（当前只有默认关闭的 `example`）按 T2 语义由同一主机启动。
+- 8 个业务会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）由插件主机按清单顺序启动，会话 id 为 32 位十六进制（原生取消协议要求），并发布 `bot.sessions` 共享事实；普通插件（默认启用的 `growth_admission` 与默认关闭的 `example`）按 T2 语义由同一主机启动。
 - 原生桥固定启动 3 个受管观察者（`primary_coordinator.lua`、`map_heat_observer.lua`、`supply_observer.lua`，见 `beidou-ijl15/ezorsia/AgentBridge.cpp`）。它们没有 `game.player`、不能提交动作，不在插件清单内，也不是 T4.3 的退役对象；其中 `primary_coordinator` 承担主目标代际与交接生命周期，是后续收口业务调度的落点之一。
 
 #### 9.3.2 退役判定标准
@@ -328,7 +328,7 @@ T4.3 完成需同时满足：
 
 1. `bot/main.lua` 只保留框架内核职责：事件总线唯一 poll 入口与 consumer 链、插件主机、仲裁器接线、Intake 提交与回执、动作代理执行、世界观察/发布投影、指标与持久化等不参与调度决策的设施；不再包含模式状态机、命令语义应用、养成窗口选择、补给低水位判断与撤退路线决策、行为执行回退。
 2. 8 个业务会话由主控插件主机启动与监督，有明确的启动顺序、故障重启和预期退出语义（handoff 等正常结束不重启）；CLI 不解析 legacy 清单、不写会话 journal、不注入业务会话 ID。
-3. `bot/plugins.conf` 的 legacy 相关字段（`legacy/role/kind/order`）随最后一条旧启动路径删除；如保留单会话自部署入口，使用独立入口和独立清单语义。
+3. legacy 启动路径与清单字段已随 R3/R5 删除，清单只声明插件主机启动的会话与插件；如保留单会话自部署入口，使用独立入口和独立清单语义。
 4. 动作提交边界按确认后的 §5.4 范围落地：主控是不可逆事务的唯一提交者，逐帧行为槽由唯一租约持有者提交。
 5. 离线测试覆盖迁移后的边界；开发服真实客户端按机制验收（命令切换、抢占、会话故障恢复、handoff），不以旧行为数值为基准。
 6. 文档同步：§5.4 的过渡说明、§9.2 进度行、`bot/README.md` 的当前能力和 `docs/CLIENT_LIMITATIONS.md` 的相关缺口不再把已退役路径写成现状。
