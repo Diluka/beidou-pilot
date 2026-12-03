@@ -225,10 +225,7 @@ local function consume_events(state, env)
                 local task = state.tasks[value.task_id]
                 if task and task.executor == executor and task.state ~= nil then
                     local status = value.status
-                    if status ~= "arrived" and status ~= "blocked" and status ~= "failed"
-                        and status ~= "cancelled" then
-                        status = "failed"
-                    end
+                    if type(status) ~= "string" or status == "" then status = "failed" end
                     local goal = state.goals[task.goal_id]
                     local cancelling = goal and goal.state == "cancelling"
                     complete_task(state, task, status, value.reason, env, value, not cancelling)

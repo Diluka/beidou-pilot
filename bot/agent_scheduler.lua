@@ -13,11 +13,12 @@ ensure_package_path()
 
 --
 -- 新执行模型的调度会话（P2 dev 入口）。仅用于第一阶段隔离验收：
--- 从 /work/bot/agent-goal.conf 读取静态目标，提交给通用 navigate Handler，
+-- 从 /work/bot/agent-goal.conf 读取静态目标，提交给 navigate / attack Handler，
 -- 由 movement 执行体会话执行。生产接线后由真实调用方提交目标，本入口退役。
 local protocol = require("lib.agent.protocol")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
+local attack_handler = require("lib.agent.attack_handler")
 local dev_goal = require("lib.agent.dev_goal")
 local io_module = require("lib.io")
 
@@ -50,7 +51,7 @@ local function ensure_state(context)
     local state = context.state
     if not state.agent then
         state.agent = scheduler.new({
-            handlers = {navigate = navigate_handler},
+            handlers = {navigate = navigate_handler, attack = attack_handler},
         })
     end
     state.agent_dev = state.agent_dev or {
