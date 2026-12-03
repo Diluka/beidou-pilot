@@ -9,6 +9,7 @@ local protocol = require("lib.agent.protocol")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
 local dev_goal = require("lib.agent.dev_goal")
+local io_module = require("lib.io")
 
 local GOAL_PATH = "/work/bot/agent-goal.conf"
 local GOAL_CHECK_INTERVAL = 0.5
@@ -25,7 +26,9 @@ local function env_of(context)
         end,
         event = function(topic, value, options)
             if not protocol.flat(value) then return false, "invalid_value" end
-            return context.events.publish(topic, value, options)
+            local ok, seq = context.events.publish(topic, value, options)
+            if ok then io_module.event(context, "agent/" .. topic:gsub("%.", "/"), value) end
+            return ok, seq
         end,
         poll = function()
             return context.events.poll()
@@ -67,6 +70,7 @@ local function submit_dev_goal(agent, dev, context, now)
         level = "normal",
         ttl_ms = 2000,
     })
+    io_module.event(context, "agent/dev_goal", {file_id = parsed.id, goal_id = goal_id})
 end
 
 local function cancel_dev_goal(agent, dev, now)

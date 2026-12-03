@@ -8,6 +8,7 @@
 local protocol = require("lib.agent.protocol")
 local executor = require("lib.movement.executor")
 local world_module = require("lib.world")
+local io_module = require("lib.io")
 
 local function env_of(context)
     return {
@@ -23,7 +24,9 @@ local function env_of(context)
         end,
         event = function(topic, value, options)
             if not protocol.flat(value) then return false, "invalid_value" end
-            return context.events.publish(topic, value, options)
+            local ok, seq = context.events.publish(topic, value, options)
+            if ok then io_module.event(context, "agent/" .. topic:gsub("%.", "/"), value) end
+            return ok, seq
         end,
     }
 end
@@ -37,6 +40,20 @@ function main(context)
     state.movement = state.movement or {avoid = {}}
     local env = env_of(context)
     local ok, reason = executor.step(state.movement, env)
+    local movement = state.movement
+    local now = tonumber(context.tick and context.tick.time) or 0
+    if movement.task_id and now - (state.agent_movement_audit_at or -1) >= 1 then
+        state.agent_movement_audit_at = now
+        io_module.event(context, "agent/movement_state", {
+            task_id = movement.task_id,
+            phase = movement.phase,
+            x = movement.x,
+            y = movement.y,
+            platform = movement.platform,
+            attempts = movement.attempts,
+            replans = movement.replans,
+        })
+    end
     if not ok then
         context.state.movement_error = tostring(reason)
         context.events.publish("agent.error", {scope = "movement", reason = tostring(reason)}, {
