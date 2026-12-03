@@ -35,5 +35,17 @@ def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -
     )
 
 
+def is_plugin_sidecar(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
+    """Plugin-host 启动的非 legacy 调度会话（不是主控，也不是另一个 Bot）。"""
+    return _bundled_marker(script, "lib.growth_admission", package_root) and not _bundled_marker(
+        script, "lib.plugin_host", package_root
+    )
+
+
 def is_bot_sidecar(script: BridgeScript) -> bool:
-    return is_survival_script(script) or is_growth_script(script) or behavior_worker(script) is not None
+    return (
+        is_survival_script(script)
+        or is_growth_script(script)
+        or behavior_worker(script) is not None
+        or is_plugin_sidecar(script)
+    )
