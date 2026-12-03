@@ -298,7 +298,7 @@ function M.ack(context, command, ok, reason)
     return receipts_out.offer(context, command)
 end
 
--- 延迟回执：stop/stay 在 native 放键确认后才落回执；只允许一次。
+-- 延迟回执：CLI stop 在 native 放键确认后才落回执；只允许一次。
 function M.finish_delayed(context, request, ok, reason)
     if type(request) ~= "table" or request._receipt_reported then return false end
     request._receipt_reported = true
@@ -308,22 +308,21 @@ function M.finish_delayed(context, request, ok, reason)
 end
 
 -- 结算：唯一负责命令回执与外部意图窗口收口。返回 "defer" 时调用方负责把
--- command 记为 primary_idle_request（延迟到放键确认后再落回执）。
+-- command 记为 primary_idle_request（延迟到放键确认后再落回执）。defer 只推迟
+-- 回执，不推迟外部意图窗口收口：complete 必须在同 tick 执行。
 function M.settle(context, command)
     if type(command) ~= "table" then return false end
-    if command._skip_receipt then return "settled" end
-    if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
-        command._defer_receipt = true
-        return "defer"
-    end
+    local defer = command._ok and command.kind == "stop" and command.source == "cli"
+        and command.session_id ~= nil
+    if defer then command._defer_receipt = true end
     if command._intake_request_id then
         if not M.complete(context, command) and not command._defer_receipt then
             M.ack(context, command)
         end
-        return "settled"
+    elseif not command._skip_receipt and not command._defer_receipt then
+        M.ack(context, command)
     end
-    M.ack(context, command)
-    return "settled"
+    return defer and "defer" or "settled"
 end
 
 function M.complete(context, command)

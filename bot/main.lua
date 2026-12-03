@@ -835,8 +835,8 @@ local function main(context)
             if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
         end
         if not deferred and command._ok then publish_command_event(command) end
-        -- T7/R2：命令回执与外部意图窗口统一由 Intake 结算；complete 之前
-        -- intake.step 会持续返回该命令，早退路径下一 tick 重新插入，不会重复应用。
+        -- T7/R2：命令回执与外部意图窗口统一由 Intake 结算；defer 只推迟回执，
+        -- complete 仍在同 tick 收口。早退路径下一 tick 由 intake.step 重插命令。
         if not deferred and intake.settle(context, command) == "defer" then
             memory.primary_idle_request = command
         end

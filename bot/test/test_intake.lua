@@ -409,6 +409,35 @@ do
     assert(#context.state.receipt_outbox == 2 and context.state.receipt_outbox[2]._ok == true)
     assert(intake.finish_delayed(context, stop, true) == false, "delayed receipt is written once")
     assert(#context.state.receipt_outbox == 2)
+
+    -- CLI stop 经 Intake 授予：defer 只推迟回执，外部意图窗口必须同 tick 收口。
+    local bus = context.events
+    local granted = command("quick-stop", "stop", {source = "cli", session_id = "main", character_id = 7})
+    assert(intake.submit(context, granted) == true)
+    step(context)
+    step(context)
+    assert(context.state.intake.current ~= nil and context.state.intake.current.command == granted)
+    local releases = bus.count("intent.release")
+    local before = #context.state.receipt_outbox
+    assert(intake.settle(context, granted) == "defer" and granted._defer_receipt == true)
+    assert(context.state.intake.current == nil and granted._intake_request_id == nil,
+        "deferred stop must release the external window in the same tick")
+    assert(bus.count("intent.release") == releases + 1, "external window releases exactly once")
+    assert(#context.state.receipt_outbox == before, "deferred stop must not write a receipt before release confirmation")
+    assert(intake.finish_delayed(context, granted, true) == true)
+    assert(#context.state.receipt_outbox == before + 1 and context.state.receipt_outbox[#context.state.receipt_outbox]._ok == true)
+
+    -- complete 失败且非 defer 时回退 ack。
+    local orphan = command("orphan", "hunt")
+    orphan._intake_request_id = "external:missing"
+    assert(intake.settle(context, orphan) == "settled")
+    assert(#context.state.receipt_outbox == before + 2, "complete failure falls back to a receipt")
+
+    -- _skip_receipt 只抑制回执，不抑制窗口收口。
+    local skipped = command("skip", "hunt")
+    skipped._skip_receipt = true
+    assert(intake.settle(context, skipped) == "settled")
+    assert(#context.state.receipt_outbox == before + 2)
 end
 
 -- 12) main 接线：consumer 链顺序 action_executor -> intake（影子通道已退役），
@@ -434,8 +463,14 @@ do
         "early-return receipt path must skip granted intake commands")
     assert(source:find('require("lib.receipts")', 1, true) == nil,
         "main must not write receipts directly anymore")
+    assert(source:find("intake.settle(context, command) == \"defer\"", 1, true) ~= nil,
+        "main must honor the defer signal from settle")
+    assert(source:find("memory.primary_idle_request = command", 1, true) ~= nil,
+        "deferred stop must be recorded as primary_idle_request")
     assert(source:find("intake.finish_delayed(context, request, ok, reason)", 1, true) ~= nil,
         "main must route delayed idle receipts through Intake")
+    assert(source:find("intake.ack(context, command)", 1, true) == nil,
+        "main must not write receipts directly")
     local intake_file = assert(io.open("bot/lib/intake.lua", "r"))
     local intake_source = intake_file:read("*a")
     intake_file:close()
