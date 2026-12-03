@@ -74,6 +74,9 @@ local expected = {
         step = 1,
         complete = 2,
         ack = 4,
+        admit = 3,
+        settle = 2,
+        finish_delayed = 4,
     },
     arbiter = {
         holder = 1,

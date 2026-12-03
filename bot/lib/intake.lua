@@ -268,6 +268,26 @@ end
 
 -- 命令应用/拒绝结果已定：发布 intent.release 释放外部窗口并审计。当前窗口已被
 -- 抢占时只清理残留标记（例如早退路径跨越窗口 TTL），不重复发布。
+-- 命令准入：session/character 身份校验归 Intake 所有，主控命令循环只调用这里。
+-- 返回 false 时 command._ok/_reason 已更新为既有拒绝文案。
+function M.admit(context, command, character)
+    if type(command) ~= "table" or command._ok ~= true then return true end
+    if not (command.session_id or command.character_id) then return true end
+    local session_id = context and context.tick and context.tick.script_id
+    if command.session_id and command.session_id ~= tostring(session_id) then
+        command._ok, command._reason = false, "session_mismatch"
+        return false
+    end
+    if command.character_id then
+        local character_id = type(character) == "table" and character.id or nil
+        if character_id == nil or tonumber(command.character_id) ~= character_id then
+            command._ok, command._reason = false, "character_changed"
+            return false
+        end
+    end
+    return true
+end
+
 -- 回执边界：主控对非外部意图命令、以及延迟到放键确认后的 idle 回执，都通过
 -- Intake 写 receipts outbox；Intake 自己的 superseded/expired 拒绝也走这里。
 function M.ack(context, command, ok, reason)
@@ -276,6 +296,34 @@ function M.ack(context, command, ok, reason)
     if reason ~= nil then command._reason = reason end
     if command._skip_receipt then return true end
     return receipts_out.offer(context, command)
+end
+
+-- 延迟回执：stop/stay 在 native 放键确认后才落回执；只允许一次。
+function M.finish_delayed(context, request, ok, reason)
+    if type(request) ~= "table" or request._receipt_reported then return false end
+    request._receipt_reported = true
+    return M.ack(context, {
+        id = request.id, _path = request._path, _ok = ok, _reason = reason,
+    })
+end
+
+-- 结算：唯一负责命令回执与外部意图窗口收口。返回 "defer" 时调用方负责把
+-- command 记为 primary_idle_request（延迟到放键确认后再落回执）。
+function M.settle(context, command)
+    if type(command) ~= "table" then return false end
+    if command._skip_receipt then return "settled" end
+    if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
+        command._defer_receipt = true
+        return "defer"
+    end
+    if command._intake_request_id then
+        if not M.complete(context, command) and not command._defer_receipt then
+            M.ack(context, command)
+        end
+        return "settled"
+    end
+    M.ack(context, command)
+    return "settled"
 end
 
 function M.complete(context, command)

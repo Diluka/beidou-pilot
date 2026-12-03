@@ -35,7 +35,7 @@
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
-| `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)` |
+| `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`admit(ctx, command, character)`、`settle(ctx, command)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)`、`finish_delayed(ctx, request, ok, reason)` |
 | `lib.world` | `observe(ctx)` |
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。

@@ -384,8 +384,35 @@ do
         "unknown source is still rejected by io")
 end
 
--- 11) main 接线：consumer 链顺序 action_executor -> intake（影子通道已退役），
---     submit/step/complete 调用与回退分支、早退保护都存在。
+-- 11) R2：命令准入与结算边界。身份/字符校验、立即回执、延迟回执与外部意图
+--     complete 都由 Intake 统一收口。
+do
+    local context = new_context("settle")
+    local hunt = command("c1", "hunt")
+    assert(intake.admit(context, hunt, {id = 2}) == true, "matching identity is admitted")
+    hunt.session_id = "other-session"
+    assert(intake.admit(context, hunt, {id = 2}) == false and hunt._reason == "session_mismatch")
+    hunt.session_id, hunt._ok = context.tick.script_id, true
+    hunt.character_id = 3
+    assert(intake.admit(context, hunt, {id = 2}) == false and hunt._reason == "character_changed")
+    hunt.character_id = nil
+    hunt._ok = true
+    assert(intake.settle(context, hunt) == "settled")
+    local receipts = context.state.receipt_outbox
+    assert(#receipts == 1 and receipts[1] == hunt, "immediate command receipt is written by Intake settle")
+
+    local stop = command("s1", "stop")
+    stop._ok, stop.source, stop.session_id = true, "cli", context.tick.script_id
+    assert(intake.settle(context, stop) == "defer" and stop._defer_receipt == true,
+        "idle stop receipt is deferred until native release confirmation")
+    assert(intake.finish_delayed(context, stop, true) == true and stop._receipt_reported)
+    assert(#context.state.receipt_outbox == 2 and context.state.receipt_outbox[2]._ok == true)
+    assert(intake.finish_delayed(context, stop, true) == false, "delayed receipt is written once")
+    assert(#context.state.receipt_outbox == 2)
+end
+
+-- 12) main 接线：consumer 链顺序 action_executor -> intake（影子通道已退役），
+--     submit/step/admit/settle 调用与回退分支、早退保护都存在。
 do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
@@ -396,19 +423,26 @@ do
         "main consumer chain must be action_executor -> intake")
     assert(source:find("intake.submit(context, command)", 1, true) ~= nil, "main must submit eligible commands")
     assert(source:find("intake.step(context)", 1, true) ~= nil, "main must reinsert granted commands")
-    assert(source:find("intake.complete(context, command)", 1, true) ~= nil, "main must complete after applying")
+    assert(source:find("intake.admit(context, command, character)", 1, true) ~= nil,
+        "main must route identity admission through Intake")
+    assert(source:find("intake.settle(context, command)", 1, true) ~= nil,
+        "main must settle receipts and external windows through Intake")
+    assert(source:find("intake.complete(context, command)", 1, true) == nil,
+        "main must not call complete directly anymore")
     assert(source:find("if intake.enabled(context) then", 1, true) ~= nil, "main must gate on intake.enabled fallback")
     assert(source:find("not command._intake_request_id", 1, true) ~= nil,
         "early-return receipt path must skip granted intake commands")
     assert(source:find('require("lib.receipts")', 1, true) == nil,
         "main must not write receipts directly anymore")
-    assert(source:find("intake.ack(context, command)", 1, true) ~= nil,
-        "main must route immediate/delayed receipts through Intake")
+    assert(source:find("intake.finish_delayed(context, request, ok, reason)", 1, true) ~= nil,
+        "main must route delayed idle receipts through Intake")
     local intake_file = assert(io.open("bot/lib/intake.lua", "r"))
     local intake_source = intake_file:read("*a")
     intake_file:close()
     assert(intake_source:find("M.ack(context, command)", 1, true) ~= nil,
         "Intake complete must write the receipt boundary")
+    assert(intake_source:find("function M.settle(context, command)", 1, true) ~= nil,
+        "Intake owns command settlement")
 end
 
 package.loaded["lib.io"] = saved_io
