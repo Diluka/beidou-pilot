@@ -1825,8 +1825,57 @@ bool SendScriptCenterPacket(std::uint16_t opcode, const std::vector<unsigned cha
     return true;
 }
 
+void WriteScriptCenterResult(const BeiDouBridge::ScriptCenter::Request& request,
+                             const BeiDouBridge::ScriptCenter::Result& result) {
+    const auto encoded = BeiDouBridge::ScriptCenter::EncodeResult(request, result);
+    const auto prefix = directory + "\\script-center-result-" + request.requestId;
+    HANDLE output =
+        CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    const bool ok = WriteFile(output, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
+                    && written == encoded.size();
+    const bool resultClosed = CloseHandle(output) != FALSE;
+    if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+}
+
 bool TickScriptCenter() {
     using namespace BeiDouBridge::ScriptCenter;
+
+    struct PendingClick {
+        bool active = false;
+        Request request;
+        int step = 0;
+        std::uint64_t nextAt = 0;
+    };
+
+    static PendingClick pending;
+    const auto now = GetTickCount64();
+    if (pending.active) {
+        // Deliver one window message per update so the client UI consumes move, down and
+        // up on separate frames. A same-frame burst was not picked up by the dialog.
+        if (now < pending.nextAt) return true;
+        if (Expired(pending.request, UnixMilliseconds())) {
+            WriteScriptCenterResult(pending.request, {Status::Rejected, "script_center_expired"});
+            pending.active = false;
+            return true;
+        }
+        const auto pointer = ((static_cast<std::uint32_t>(pending.request.y) & 0xFFFFu) << 16)
+                             | (static_cast<std::uint32_t>(pending.request.x) & 0xFFFFu);
+        if (pending.step == 0)
+            dispatchInput(0x0200, 0, pointer);
+        else if (pending.step == 1)
+            dispatchInput(0x0201, 0x0001, pointer);
+        else
+            dispatchInput(0x0202, 0, pointer);
+        ++pending.step;
+        pending.nextAt = now + 50;
+        if (pending.step > 2) {
+            WriteScriptCenterResult(pending.request, {Status::Sent, "script_center_click_sent"});
+            pending.active = false;
+        }
+        return true;
+    }
     const std::string path = directory + "\\script-center-action.txt";
     HANDLE action = CreateFileA(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                 FILE_FLAG_DELETE_ON_CLOSE, nullptr);
@@ -1868,15 +1917,11 @@ bool TickScriptCenter() {
                     return Result{Status::Rejected, "script_center_user_unavailable"};
                 invocationStarted = true;
                 if (claimed.action == Action::Click) {
-                    // Post the click as a client window message. 0x009F97B7 forwards
-                    // 0x200-0x20A to the window manager, so the client runs its own
-                    // dialog state machine instead of the bridge speaking the wire.
-                    const auto pointer = ((static_cast<std::uint32_t>(claimed.y) & 0xFFFFu) << 16)
-                                         | (static_cast<std::uint32_t>(claimed.x) & 0xFFFFu);
-                    dispatchInput(0x0200, 0, pointer);
-                    dispatchInput(0x0201, 0x0001, pointer);
-                    dispatchInput(0x0202, 0, pointer);
-                    return Result{Status::Sent, "script_center_click_sent"};
+                    pending.active = true;
+                    pending.request = claimed;
+                    pending.step = 0;
+                    pending.nextAt = GetTickCount64();
+                    return Result{Status::Unknown, "script_center_click_armed"};
                 }
                 if (claimed.action == Action::Open) {
                     if (!SendScriptCenterPacket(0x009C, {}))
@@ -1900,18 +1945,8 @@ bool TickScriptCenter() {
                                    : Result{Status::Rejected, "script_center_native_failed"};
     }
     CloseHandle(action);
-    const auto encoded = EncodeResult(request, result);
-    const auto prefix = directory + "\\script-center-result-" + request.requestId;
-    HANDLE output =
-        CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (output != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        const bool ok = WriteFile(output, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
-                        && written == encoded.size();
-        const bool resultClosed = CloseHandle(output) != FALSE;
-        if (ok && resultClosed)
-            MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
-    }
+    if (result.reason == "script_center_click_armed") return true;
+    WriteScriptCenterResult(request, result);
     return true;
 }
 
