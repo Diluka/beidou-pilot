@@ -185,8 +185,9 @@ class ShopNativeContract(unittest.TestCase):
         self.assertIn("npcTalkClaimed ? false : TickScriptCenter()", lane)
         self.assertIn("(npcTalkClaimed || scriptCenterClaimed) ? false : TickWin32Input()", lane)
         self.assertIn("|| scriptCenterClaimed || win32InputClaimed) ? false : TickNativeShopLifecycle()", lane)
-        self.assertIn("if (!npcTalkClaimed && !scriptCenterClaimed && !win32InputClaimed && !shopLifecycleClaimed)",
-                      lane)
+        self.assertIn(
+            "if (!npcTalkClaimed && !scriptCenterClaimed && !win32InputClaimed && !shopLifecycleClaimed)", lane
+        )
 
     def test_cli_parses_equipment_sale_guard(self) -> None:
         args = parser().parse_args(
