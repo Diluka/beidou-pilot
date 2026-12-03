@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 from beidou_pilot.backend import Backend
 from beidou_pilot.cli import main
-from beidou_pilot.engines.desktop import DesktopActions
 from beidou_pilot.errors import ClientError, JsonObject
 from .test_bridge import BridgeFiles
 
@@ -69,9 +68,9 @@ class NotificationContract(unittest.TestCase):
             }
 
         self.read = self.enterContext(patch.object(Backend, "read", side_effect=read))
-        self.desktop = self.enterContext(patch.object(Backend, "desktop", side_effect=self.dismiss))
+        self.desktop = self.enterContext(patch("beidou_pilot.win32_input.click_root", side_effect=self.dismiss))
 
-    def dismiss(self, actions: DesktopActions) -> JsonObject:
+    def dismiss(self, backend: Backend, x: int, y: int, *, timeout: float = 2.0) -> JsonObject:
         self.present = False
         return {}
 
@@ -130,7 +129,7 @@ class NotificationContract(unittest.TestCase):
     def test_after_observation_failure_keeps_the_already_dispatched_input_explicit(self) -> None:
         reference = self.reference()
 
-        def dispatch_then_observation_failure(actions: DesktopActions) -> JsonObject:
+        def dispatch_then_observation_failure(backend: Backend, x: int, y: int, *, timeout: float = 2.0) -> JsonObject:
             self.read.side_effect = ClientError("native_observation_not_ready", "sampling paused")
             return {}
 

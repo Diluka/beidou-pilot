@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from typing import cast
 
+from . import win32_input
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient
@@ -50,7 +51,8 @@ def click_rect(
         before_dispatch()
     if INTERACTION_ENV in os.environ:
         require_interaction_window(BridgeClient(backend.root, backend.name, backend.instance).snapshot(), "quest")
-    return backend.desktop([{"action": "click", "x": x, "y": y}, {"action": "wait", "seconds": 0.4}])
+    win32_input.click_root(backend, x, y)
+    return {"input": "win32_window_message"}
 
 
 def act(

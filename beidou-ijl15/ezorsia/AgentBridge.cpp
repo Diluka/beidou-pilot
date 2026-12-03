@@ -13,6 +13,7 @@
 #include "NativeShopLifecycleProtocol.h"
 #include "NpcTalkProtocol.h"
 #include "ScriptCenterProtocol.h"
+#include "Win32InputProtocol.h"
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
@@ -1994,6 +1995,114 @@ bool TickScriptCenter() {
     return true;
 }
 
+void WriteWin32InputResult(const BeiDouBridge::Win32Input::Request& request,
+                           const BeiDouBridge::Win32Input::Result& result) {
+    const auto encoded = BeiDouBridge::Win32Input::EncodeResult(request, result);
+    const auto prefix = directory + "\\win32-input-result-" + request.requestId;
+    HANDLE output =
+        CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    const bool ok = WriteFile(output, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
+                    && written == encoded.size();
+    const bool resultClosed = CloseHandle(output) != FALSE;
+    if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+}
+
+bool TickWin32Input() {
+    using namespace BeiDouBridge::Win32Input;
+
+    struct PendingClick {
+        bool active = false;
+        Request request;
+        int step = 0;
+        std::uint64_t nextAt = 0;
+    };
+
+    static PendingClick pending;
+    const auto now = GetTickCount64();
+    if (pending.active) {
+        if (now < pending.nextAt) return true;
+        if (Expired(pending.request, UnixMilliseconds())) {
+            WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_expired"});
+            pending.active = false;
+            return true;
+        }
+        if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step)) {
+            WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_window_unavailable"});
+            pending.active = false;
+            return true;
+        }
+        ++pending.step;
+        pending.nextAt = now + 50;
+        if (pending.step > 2) {
+            WriteWin32InputResult(pending.request, {Status::Sent, "win32_input_click_sent"});
+            pending.active = false;
+        }
+        return true;
+    }
+    const std::string path = directory + "\\win32-input-action.txt";
+    HANDLE action = CreateFileA(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (action == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    }
+    std::array<char, 4097> bytes{};
+    DWORD size = 0;
+    if (!ReadFile(action, bytes.data(), 4096, &size, nullptr) || size >= 4096) {
+        CloseHandle(action);
+        return true;
+    }
+    Request request;
+    if (!Parse(std::string(bytes.data(), size), request)) {
+        CloseHandle(action);
+        return true;
+    }
+    static RequestGuard guard;
+    bool invocationStarted = false;
+    Result result;
+    try {
+        const auto nowMs = UnixMilliseconds();
+        if (!IdentityMatches(request, instanceId, runId, GetCurrentProcessId()))
+            result = {Status::Rejected, "win32_input_identity_changed"};
+        else if (Expired(request, nowMs))
+            result = {Status::Rejected, "win32_input_expired"};
+        else
+            result = DispatchOnce(guard, request, nowMs, [&](const Request& claimed) {
+                NativeContext native;
+                const auto state = CaptureState(native);
+                if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+                    || state.character.id != claimed.character || claimed.scene != sceneGeneration
+                    || !NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene))
+                    return Result{Status::Rejected, "win32_input_state_changed"};
+                if (claimed.action == Action::Key) {
+                    invocationStarted = true;
+                    unsigned int flags = ((scanCodes[claimed.key] & 0x7F) | ((scanCodes[claimed.key] & 0x80) << 1))
+                                         << 16;
+                    if (claimed.down)
+                        flags &= ~0x80000000u;
+                    else
+                        flags |= 0x80000000u;
+                    dispatchInput(0x100, static_cast<unsigned int>(claimed.key), flags);
+                    return Result{Status::Sent, "win32_input_key_sent"};
+                }
+                pending.active = true;
+                pending.request = claimed;
+                pending.step = 0;
+                pending.nextAt = GetTickCount64();
+                return Result{Status::Unknown, "win32_input_click_armed"};
+            });
+    } catch (...) {
+        result = invocationStarted ? Result{Status::Unknown, "win32_input_result_unknown"}
+                                   : Result{Status::Rejected, "win32_input_native_failed"};
+    }
+    CloseHandle(action);
+    if (result.reason == "win32_input_click_armed") return true;
+    WriteWin32InputResult(request, result);
+    return true;
+}
+
 unsigned int __fastcall KeyPressedHook(InputSystem* input, void*, int key) {
     if (key >= 0 && key < 256 && nativeKeys.Owned(key)) return nativeKeys.Held(key) ? 1 : 0;
     // The native input system exposes both side-specific and aggregate modifier keys.
@@ -3482,8 +3591,10 @@ void Tick() {
     if (!nativeShopLaneBusy) {
         const bool npcTalkClaimed = TickNativeNpcTalk();
         const bool scriptCenterClaimed = npcTalkClaimed ? false : TickScriptCenter();
-        const bool shopLifecycleClaimed = (npcTalkClaimed || scriptCenterClaimed) ? false : TickNativeShopLifecycle();
-        if (!npcTalkClaimed && !scriptCenterClaimed && !shopLifecycleClaimed)
+        const bool win32InputClaimed = (npcTalkClaimed || scriptCenterClaimed) ? false : TickWin32Input();
+        const bool shopLifecycleClaimed =
+            (npcTalkClaimed || scriptCenterClaimed || win32InputClaimed) ? false : TickNativeShopLifecycle();
+        if (!npcTalkClaimed && !scriptCenterClaimed && !win32InputClaimed && !shopLifecycleClaimed)
             BeiDouBridge::NativeShopAction::Tick(
                 directory, instanceId, runId,
                 [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {

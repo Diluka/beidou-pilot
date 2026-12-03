@@ -614,6 +614,92 @@ class BridgeClient:
                                   {"script_center_result": "unknown", **identity})
             time.sleep(0.02)
 
+    def win32_input(
+        self, action: str, *, x: int | None = None, y: int | None = None, key: int | None = None,
+        down: int | None = None, timeout: float = 2.0,
+    ) -> JsonObject:
+        """发布一次绑定当前场景与角色的 Win32 输入请求；未知结果不自动重放。"""
+        if action not in {"click", "key"}:
+            raise ClientError("invalid_win32_input_request", "Win32 输入请求动作无效。")
+        if (not math.isfinite(timeout) or timeout <= 0
+                or (action == "click" and (
+                    type(x) is not int or not 0 <= x <= 8191 or type(y) is not int or not 0 <= y <= 8191))
+                or (action == "key" and (
+                    type(key) is not int or not 0 <= key <= 255 or type(down) is not int or down not in (0, 1)))):
+            raise ClientError("invalid_win32_input_request", "Win32 输入请求参数或等待时间无效。")
+        state = self.snapshot()
+        character = state.get("character")
+        if (state.get("ready") is not True or not isinstance(character, dict)
+                or type(character.get("id")) is not int or character["id"] <= 0):
+            raise ClientError("character_unavailable", "角色状态不可用于提交 Win32 输入请求。")
+        request_id = uuid.uuid4().hex
+        request_now_ms = int(time.time() * 1000)
+        deadline_ms = request_now_ms + max(1, math.ceil(timeout * 1000))
+        require_workflow_character(character["id"])
+        fields = [state["instance_id"], state["run_id"], state["pid"], request_id, deadline_ms,
+                  state["scene_generation"], character["id"]]
+        if action == "click":
+            version = 1
+            fields += [cast(int, x), cast(int, y)]
+        else:
+            version = 2
+            fields += [cast(int, key), cast(int, down)]
+        line = f"{version} " + " ".join(map(str, fields)) + "\n"
+        temporary = self.directory / ("win32-input-action-" + request_id + ".tmp")
+        request_path = self.directory / "win32-input-action.txt"
+        result_path = self.directory / ("win32-input-result-" + request_id + ".json")
+        try:
+            with temporary.open("x", encoding="ascii") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, request_path)
+            _fsync_directory(self.directory)
+        except FileExistsError as error:
+            raise ClientError("win32_input_pending", "上一次 Win32 输入请求尚未被原生桥消费，未发布新请求。",
+                              {"reason": str(error)}) from error
+        except OSError as error:
+            raise ClientError("win32_input_publish_failed", "Win32 输入请求发布结果未知，未自动重放。",
+                              {"request_id": request_id, "reason": str(error)}) from error
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        identity: JsonObject = {
+            "request_id": request_id, "instance_id": state["instance_id"], "run_id": state["run_id"],
+            "pid": state["pid"], "deadline_ms": deadline_ms, "scene_generation": state["scene_generation"],
+            "character_id": character["id"], "action": action,
+        }
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                raw: object = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict) and raw.get("request_id") == request_id:
+                valid = (raw.get("protocol") == 1 and all(raw.get(key) == value for key, value in identity.items())
+                         and raw.get("status") in {"sent", "rejected", "unknown"}
+                         and isinstance(raw.get("reason"), str))
+                if valid:
+                    try:
+                        result_path.unlink(missing_ok=True)
+                        _fsync_directory(self.directory)
+                    except OSError:
+                        pass
+                if valid and raw["status"] == "sent":
+                    return identity
+                if valid and raw["status"] == "rejected":
+                    raise ClientError("win32_input_rejected", "原生桥明确拒绝了 Win32 输入请求，未发送。",
+                                      {**identity, "reason": raw["reason"]})
+                if valid:
+                    raise ClientError("win32_input_not_confirmed", "Win32 输入请求结果未知，未自动重放。",
+                                      {"win32_input_result": "unknown", **identity, "reason": raw["reason"]})
+            if time.monotonic() >= until:
+                raise ClientError("win32_input_not_confirmed", "未确认 Win32 输入请求是否已发送，未自动重放。",
+                                  {"win32_input_result": "unknown", **identity})
+            time.sleep(0.02)
+
     @contextmanager
     def _control(self) -> Iterator[None]:
         try:

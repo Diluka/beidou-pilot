@@ -7,6 +7,7 @@ import time
 from typing import cast
 import uuid
 
+from . import win32_input
 from .backend import Backend, JsonObject
 from .errors import ClientError
 from .profile import LoginProfile
@@ -175,8 +176,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                 while active_index != desired_index:
                     expected_index = 0 if active_index == -1 else active_index + (1 if active_index < desired_index else -1)
                     key = "Right" if active_index < desired_index else "Left"
-                    backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08},
-                                     {"action": "wait", "seconds": 0.15}])
+                    win32_input.key(backend, 0x27 if key == "Right" else 0x25)
                     selection = observe_stage()
                     selected_login = selection.get("login")
                     if (time.monotonic() >= deadline or selection["stage"] != "CHARACTER_SELECT"

@@ -4,11 +4,15 @@ from dataclasses import dataclass
 import time
 from typing import Literal, cast
 
+from . import win32_input
 from .backend import Backend, ClientError, JsonObject
 from .engines.ui import UISnapshot, UIWindow
 
 
 WindowName = Literal["inventory", "stats", "skills"]
+
+# 窗口快捷键与 Win32 虚拟键码的对应。
+KEY_CODES = {"i": 0x49, "s": 0x53, "k": 0x4B}
 
 
 @dataclass(frozen=True)
@@ -100,8 +104,7 @@ def focus_game(backend: Backend) -> JsonObject:
             break
     if target is None:
         raise ClientError("ui_blocked", "没有可确认的空白场景位置可恢复焦点。")
-    backend.desktop([{"action": "click", "x": target[0], "y": target[1]},
-                   {"action": "wait", "seconds": 0.1}])
+    win32_input.click_root(backend, target[0], target[1])
     after = read_ui(backend)
     handler = after["dialog"]["keyboard_handler"]
     if not handler or handler["type_name"] != "CWndMan::IUIMsgHandler":
@@ -122,8 +125,7 @@ def open_window(backend: Backend, name: WindowName) -> UIWindow:
     matches = [window for window in snapshot["windows"] if window["vtables"][0] == spec.vtable]
     if not matches:
         focus_game(backend)
-        backend.desktop([{"action": "hold", "keys": [spec.key], "seconds": 0.1},
-                         {"action": "wait", "seconds": 0.2}])
+        win32_input.key(backend, KEY_CODES[spec.key])
         snapshot = read_ui(backend)
         matches = [window for window in snapshot["windows"] if window["vtables"][0] == spec.vtable]
     if len(matches) != 1:
@@ -157,9 +159,11 @@ def click_window(backend: Backend, window: UIWindow, x: int, y: int, *, double: 
         raise ClientError("ui_unavailable", "窗口根坐标不可用。")
     if not (0 <= x < window["width"] and 0 <= y < window["height"]):
         raise ClientError("ui_target_outside", "点击目标不在当前窗口内。")
-    backend.desktop([{"action": "double-click" if double else "click",
-                    "x": rect["left"] + x, "y": rect["top"] + y},
-                   {"action": "wait", "seconds": 0.2}])
+    root_x, root_y = rect["left"] + x, rect["top"] + y
+    if double:
+        win32_input.click_root(backend, root_x, root_y)
+        time.sleep(0.12)
+    win32_input.click_root(backend, root_x, root_y)
 
 
 def click_control(backend: Backend, window: UIWindow, control_id: int) -> None:
@@ -180,8 +184,7 @@ def close_window(backend: Backend, name: WindowName) -> JsonObject:
     if len(matches) != 1:
         raise ClientError("ui_window_ambiguous", "未能唯一确认需要关闭的窗口。", {"window": name})
     focus_game(backend)
-    backend.desktop([{"action": "hold", "keys": [spec.key], "seconds": 0.1},
-                         {"action": "wait", "seconds": 0.2}])
+    win32_input.key(backend, KEY_CODES[spec.key])
     deadline = time.monotonic() + 1.2
     snapshot = read_ui(backend)
     while any(window["vtables"][0] == spec.vtable for window in snapshot["windows"]):

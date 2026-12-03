@@ -988,9 +988,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         return dialogs.act(backend, args.action, args.selector)
     if cmd == "click":
         if args.y is not None:
-            return backend.desktop(
-                [{"action": "double-click" if args.double else "click", "x": int(args.target), "y": args.y}]
-            )
+            from . import win32_input
+
+            if args.double:
+                win32_input.click_root(backend, int(args.target), args.y)
+                time.sleep(0.12)
+            return win32_input.click_root(backend, int(args.target), args.y)
         snapshot = collect(backend, all_entities=True)
         target = cast(JsonObject | None, cast(JsonObject, snapshot["refs"]).get(args.target))
         if target is None:

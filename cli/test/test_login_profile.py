@@ -460,6 +460,7 @@ class LoginProfileContract(unittest.TestCase):
                 with (
                     patch.object(Backend, "_run", side_effect=engine) as invoke,
                     patch.object(Backend, "desktop") as desktop,
+                    patch("beidou_pilot.bridge.BridgeClient.win32_input", return_value={}) as win32_input,
                     patch(
                         "beidou_pilot.gui_login.advance_existing_login",
                         side_effect=lambda *args, **kwargs: next(pages, None),
@@ -497,12 +498,11 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(7, result["data"]["character"]["id"])
                 self.assertEqual(2, result["data"]["channel"])
                 self.assertEqual(str(self.root / "server.json"), result["data"]["server_file"])
-                actions = [action for invoked in desktop.call_args_list for action in invoked.args[0]]
-                self.assertEqual([["Right"]], [action["keys"] for action in actions if action["action"] == "hold"])
+                desktop.assert_not_called()
                 self.assertEqual(
-                    [{"action": "hold", "keys": ["Right"], "seconds": 0.08}, {"action": "wait", "seconds": 0.15}],
-                    actions,
-                    "登录页与选角提交已原生化，桌面只保留角色页左右导航",
+                    [call("key", key=0x27, down=1, timeout=2.0), call("key", key=0x27, down=0, timeout=2.0)],
+                    [invoked for invoked in win32_input.call_args_list],
+                    "登录页原生化后，角色页左右导航走客户端键盘消息",
                 )
                 self.assertEqual(1, file_sync.call_count, "attempt 文件须在发布前 fsync")
                 directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))
