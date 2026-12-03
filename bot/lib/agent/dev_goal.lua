@@ -16,7 +16,12 @@ function M.parse(text)
     local kind = values.kind or "point"
     if kind == "attack" then
         local target = {object_id = tonumber(values.target_id)}
-        if not target.object_id or target.object_id <= 0 then return nil, "invalid_target_id" end
+        if values.selector == "nearest" then
+            target.kind = "nearest"
+            target.radius = tonumber(values.radius) or 300
+        elseif not target.object_id or target.object_id <= 0 then
+            return nil, "invalid_target_id"
+        end
         target.attack_mode = values.attack_mode
         target.skill_id = tonumber(values.skill_id)
         target.hp_floor = tonumber(values.hp_floor)

@@ -88,6 +88,7 @@ local function accept_task(state, fact, env)
     state.task_id = fact.task_id
     state.target_id = tonumber(fact.target_id) or 0
     state.target_kind = fact.target_kind or "object"
+    state.radius = tonumber(fact.radius) or 300
     state.attack_mode = fact.attack_mode
     state.skill_id = tonumber(fact.skill_id)
     state.hp_floor = tonumber(fact.hp_floor) or HP_FLOOR_DEFAULT
@@ -118,19 +119,39 @@ local function read_control(env)
     return fact.value
 end
 
-local function find_target(world, target_id)
-    if type(world.mobs) ~= "table" then return nil end
-    for _, mob in ipairs(world.mobs) do
-        if tonumber(mob.object_id) == target_id then return mob end
-    end
-    return nil
-end
-
 local function target_dead(mob)
     if not mob then return true end
     if mob.active == false then return true end
     if type(mob.hp_percent) == "number" and mob.hp_percent <= 0 then return true end
     return false
+end
+
+local function distance_squared(left, right)
+    local dx, dy = left.x - right.x, left.y - right.y
+    return dx * dx + dy * dy
+end
+
+local function find_target(state, world)
+    if type(world.mobs) ~= "table" then return nil end
+    if state.target_kind == "nearest" and (not state.target_id or state.target_id == 0) then
+        local character = world.character
+        local radius = state.radius or 300
+        local best, best_distance
+        for _, mob in ipairs(world.mobs) do
+            if mob.active ~= false and not target_dead(mob)
+                and type(mob.x) == "number" and type(mob.y) == "number" and character then
+                local d = distance_squared(mob, character)
+                if d <= radius * radius and (not best or d < best_distance) then
+                    best, best_distance = mob, d
+                end
+            end
+        end
+        return best
+    end
+    for _, mob in ipairs(world.mobs) do
+        if tonumber(mob.object_id) == state.target_id then return mob end
+    end
+    return nil
 end
 
 local function swing(state, env, shot)
@@ -186,7 +207,8 @@ local function tick(state, env)
         publish_state(state, env, "waiting_observation", "world_unavailable")
         return true
     end
-    local mob = find_target(world, state.target_id)
+    local mob = find_target(state, world)
+    if mob and state.target_kind == "nearest" then state.target_id = tonumber(mob.object_id) or state.target_id end
     if not mob then
         if world.monsters_complete == false then
             release_skill(env)
@@ -201,11 +223,16 @@ local function tick(state, env)
         return true
     end
     local character = world.character
-    if type(character) ~= "table" or type(character.hp) ~= "number" or character.hp <= 0 then
+    if type(character) ~= "table" or type(character.x) ~= "number" then
         finish(state, env, "failed", "character_unavailable")
         return true
     end
-    if state.hp_floor > 0 and type(character.max_hp) == "number" and character.max_hp > 0
+    local hp_known = type(character.hp) == "number"
+    if hp_known and character.hp <= 0 then
+        finish(state, env, "failed", "character_dead")
+        return true
+    end
+    if state.hp_floor > 0 and hp_known and type(character.max_hp) == "number" and character.max_hp > 0
         and character.hp / character.max_hp <= state.hp_floor then
         finish(state, env, "unsafe", "hp_floor")
         return true
