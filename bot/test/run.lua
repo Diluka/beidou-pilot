@@ -75,6 +75,14 @@ local expected = {
     supply_plan = {
         read = 1,
     },
+    supply_retreat = {
+        manual_scene_changed = 4,
+        can_observe = 5,
+        scroll_outcome = 6,
+        travel_outcome = 4,
+        failure_branch = 4,
+        shelter_status = 2,
+    },
     domain_channel = {
         poll = 1,
         publish = 2,
@@ -474,6 +482,7 @@ dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_supply_pressure.lua")
 dofile("bot/test/test_supply_controller.lua")
 dofile("bot/test/test_supply_plan.lua")
+dofile("bot/test/test_supply_retreat.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_follow_handoff.lua")

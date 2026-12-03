@@ -25,6 +25,7 @@
 | `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与目标事实（mode 仅内部判优先级，不进入事实；R1a/R1e/R2） |
 | `lib.supply_controller` | `check_supply(context, world)`、`retreat_observed(world)`、`retreat_record(facts)`、`command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)`、`supply_busy(quick_move, retreat)`、`map_binding_guard(supply_guard, hunt_map, safe_map, map_id, scoped_supply)`、`retreat_failure_record(retreat, reason, map_id, session_id)`；主控补给状态机的判定与状态构造，动作/事件/交接仍由主控派发（R4 前置） |
 | `lib.supply_plan` | `read(root)`；统一读取 `plan.conf`，返回 `text`、`hunt_map`、`safe_map`、`safe_map_count`、`retreat_route`、`route`（R4 机械切片 A） |
+| `lib.supply_retreat` | `manual_scene_changed(retreat, retreat_observed, world, character)`、`can_observe(retreat_observed, world, goal, scroll, terrain_status)`、`scroll_outcome(status, reason, world_map_id, goal, generation, source_generation)`、`travel_outcome(status, reason, world_map_id, goal)`、`failure_branch(retreat, retreat_observed, terrain_ready, defer_idle_refuge)`、`shelter_status(status, reason)`；撤退执行状态机的纯决策分类，动作/事件/交接与状态赋值仍由主控派发（R4 机械切片 B） |
 | `lib.command_facts` | `publish_event(context, command, now)`、`publish_state(context, memory, behavior)`、`behavior_for(command)`；应用成功的命令事件、持久命令状态投影与行为命令映射（T4.3 R2 切片 6） |
 | `lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
