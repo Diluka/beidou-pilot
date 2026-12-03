@@ -570,11 +570,7 @@ local function main(context)
         if intake_granted then table.insert(commands, 1, intake_granted) end
     end
     local function finish_idle_receipt(request, ok, reason)
-        if request._receipt_reported then return end
-        request._receipt_reported = true
-        intake.ack(context, {
-            id = request.id, _path = request._path, _ok = ok, _reason = reason,
-        })
+        intake.finish_delayed(context, request, ok, reason)
     end
     local function idle_expired(request)
         return request.ttl > 0 and os.time() * 1000 - request.created_ms >= request.ttl * 1000
@@ -682,13 +678,7 @@ local function main(context)
         local previous_mode, previous_target = current_mode(), bot.target
         local deferred, leave_supply_hold
         local retreat = memory.supply_retreat
-        if command._ok and (command.session_id or command.character_id) then
-            if command.session_id and command.session_id ~= tostring(context.tick.script_id) then
-                command._ok, command._reason = false, "session_mismatch"
-            elseif command.character_id and (character.id == nil or tonumber(command.character_id) ~= character.id) then
-                command._ok, command._reason = false, "character_changed"
-            end
-        end
+        intake.admit(context, command, character)
         if command._ok and memory.primary_idle_request and command.kind ~= "status" then
             command._ok, command._reason = false, memory.primary_idle_request._transaction_unknown
                 and "transaction_unknown" or "idle_release_pending"
@@ -843,22 +833,12 @@ local function main(context)
             end
             if command.kind == "status" then memory.force_publish = true end
             if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
-            if not command._skip_receipt then
-                if command._ok and command.kind == "stop" and command.source == "cli" and command.session_id then
-                    memory.primary_idle_request = command
-                    command._defer_receipt = true
-                elseif not command._intake_request_id then
-                    intake.ack(context, command)
-                end
-            end
         end
         if not deferred and command._ok then publish_command_event(command) end
-        -- T7：外部意图命令的应用/拒绝结果已确定，立即释放外部窗口；complete 之前
-        -- intake.step 会持续返回该命令，早退路径下一 tick 重新插入，不会重复应用。
-        if not deferred and command._intake_request_id then
-            if not intake.complete(context, command) and not command._defer_receipt then
-                intake.ack(context, command)
-            end
+        -- T7/R2：命令回执与外部意图窗口统一由 Intake 结算；defer 只推迟回执，
+        -- complete 仍在同 tick 收口。早退路径下一 tick 由 intake.step 重插命令。
+        if not deferred and intake.settle(context, command) == "defer" then
+            memory.primary_idle_request = command
         end
     end
     if #commands > 0 then memory.force_publish = true end

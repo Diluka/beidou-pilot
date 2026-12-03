@@ -52,6 +52,37 @@ class QuickMoveTests(unittest.TestCase):
             self.assertEqual("cancelled", error.exception.code)
             self.assertTrue(error.exception.details["request_id"])
 
+    def test_plugin_driver_session_is_sidecar(self):
+        from beidou_pilot.bot_package import is_bot_sidecar
+
+        root = "Z:\\opt\\beidou-pilot\\bot"
+        driver = {"id": "driver", "status": "running", "module_root": root, "modules": [{"name": "lib.growth_admission"}]}
+        main = {
+            "id": "main",
+            "status": "running",
+            "module_root": root,
+            "modules": [{"name": "lib.plugin_host"}, {"name": "lib.growth_admission"}],
+        }
+        self.assertTrue(is_bot_sidecar(driver))
+        self.assertFalse(is_bot_sidecar(main))
+
+    def test_idle_ignores_plugin_driver_session(self):
+        root = "Z:\\opt\\beidou-pilot\\bot"
+        state = {"scripts": [
+            {"id": "main", "status": "running", "module_root": root,
+             "modules": [{"name": "lib.plugin_host"}, {"name": "lib.idle"}]},
+            {"id": "driver", "status": "running", "module_root": root,
+             "modules": [{"name": "lib.growth_admission"}]},
+        ]}
+        def publish(queue, kind, request_id, *args):
+            self.assertEqual("stop", kind)
+            self.assertEqual("main", args[1])
+            (queue / "done" / request_id).write_text("ok\n")
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move.quick_observe", return_value=(state, {})), \
+             patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
+            self.assertEqual("idle", quick_idle(self.backend, "instance", 7)["status"])
+
     def test_idle_waits_for_receipt(self):
         def publish(queue, kind, request_id, *args):
             self.assertEqual("stop", kind)
