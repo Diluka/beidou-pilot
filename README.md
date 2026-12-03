@@ -93,7 +93,7 @@ workbenches/workbench dev/NAME close
 - [使用指引](docs/PLAY_GUIDE.md)：AI 操作者的最小上手、核对和交接流程。
 - [业务地图](docs/business-map/README.md)：按领域查看用户结果、责任边界和源码入口。
 - [V17 运动规则](docs/V17_MOTION_RULES.md)、[扩展运动规则](docs/V17_EXTENDED_MOTION_RULES.md)：原版运动研究记录，不是产品契约。
-- [依赖管理](docs/DEPENDENCIES.md)、[CI 与合并验收](docs/CI.md)、[开发约定](AGENTS.md)：维护与交付流程。
+- [依赖管理](docs/DEPENDENCIES.md)、[CI 与合并验收](docs/CI.md)、[开发约定](AGENTS.md)、[交付流程](docs/DELIVERY.md)：维护与交付流程。
 
 ## 开发与验收
 
