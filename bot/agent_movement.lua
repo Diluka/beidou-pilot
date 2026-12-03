@@ -1,6 +1,16 @@
 -- @tick.gear 3
 -- @tick.budget_ms 250
 -- @tick.overrun skip
+-- 手动 script start 绝对路径时，确保能按包根 require lib.*。
+local function ensure_package_path()
+    local source = debug.getinfo(1, "S").source
+    local root = type(source) == "string" and source:match("^@(.-)/[^/]+$") or nil
+    if root and root ~= "" and not package.path:find(root .. "/?.lua;", 1, true) then
+        package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
+    end
+end
+ensure_package_path()
+
 --
 -- 新执行模型的 movement 执行体会话（P2 dev 入口）。只写 move 槽：
 -- 从 context.shared 读取调度会话下发的任务/控制事实，执行同图 A→B，

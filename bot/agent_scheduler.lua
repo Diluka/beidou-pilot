@@ -1,6 +1,16 @@
 -- @tick.gear 3
 -- @tick.budget_ms 250
 -- @tick.overrun skip
+-- 手动 script start 绝对路径时，确保能按包根 require lib.*。
+local function ensure_package_path()
+    local source = debug.getinfo(1, "S").source
+    local root = type(source) == "string" and source:match("^@(.-)/[^/]+$") or nil
+    if root and root ~= "" and not package.path:find(root .. "/?.lua;", 1, true) then
+        package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
+    end
+end
+ensure_package_path()
+
 --
 -- 新执行模型的调度会话（P2 dev 入口）。仅用于第一阶段隔离验收：
 -- 从 /work/bot/agent-goal.conf 读取静态目标，提交给通用 navigate Handler，
