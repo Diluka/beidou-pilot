@@ -3,6 +3,7 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 -- T4.3 R1f/R1b 命令事件契约：命令获得应用窗口并应用成功后，主控发布恰好一条
 -- command.<kind> 总线事件（浅层标量，含 kind/target/request_id/source/issued_at/ttl），
 -- 同时写 command/event 审计；status、被拒绝、superseded/expired 的命令不发布。
+-- R2 切片 6 起实现收口在 lib.command_facts（模块契约见 test_command_facts.lua）。
 local io_module = require("lib.io")
 local old_open, old_poll, old_publish, old_event, old_move_result =
     io.open, io_module.poll, io_module.publish, io_module.event, io_module.move_result
@@ -145,6 +146,18 @@ tick(ctx)
 assert(receipt("cmd-stop") ~= nil and receipt("cmd-stop")._ok and not ctx.state.primary_idle_request,
     "stop must acknowledge once the release is confirmed")
 assert(bus.count("command.stop") == 1, "command event must not repeat while the receipt waits")
+
+-- 4) 实现收口（R2 切片 6）：命令事件经 lib.command_facts 发布，main 不保留本地
+--    实现；逐 kind 字段细节见 test_command_facts.lua。
+do
+    local file = assert(io.open("bot/main.lua", "r"))
+    local source = file:read("*a")
+    file:close()
+    assert(source:find("command_facts.publish_event(context, command, now)", 1, true) ~= nil,
+        "main must publish command events through lib.command_facts")
+    assert(source:find("publish_command_event", 1, true) == nil,
+        "main must not keep a local command event implementation")
+end
 
 io.open, io_module.poll, io_module.publish, io_module.event, io_module.move_result =
     old_open, old_poll, old_publish, old_event, old_move_result

@@ -8,6 +8,7 @@ local plugin_host = require("lib.plugin_host")
 local arbiter = require("lib.arbiter")
 local action_executor = require("lib.action_executor")
 local intake = require("lib.intake")
+local command_facts = require("lib.command_facts")
 local state_module = require("lib.state")
 local world_module = require("lib.world")
 local mob_hp = require("lib.mob_hp")
@@ -47,9 +48,6 @@ end
 
 -- 主控动作状态事实（R1a）的共享事实 TTL；每 tick 重发一次做租约式续期。
 local CONTROLLER_STATE_TTL_MS = 1000
--- R1f/R1b：获得应用窗口并已应用命令发布 command.<kind> 总线事件（浅层标量）。
--- status/revive 等只读或生命优先命令不在事件范围内。
-local COMMAND_EVENT_KINDS = {hunt = true, follow = true, stay = true, stop = true, move = true, supply = true}
 
 local function main(context)
     local memory = context.state
@@ -271,22 +269,8 @@ local function main(context)
                 memory.navigate_audit_id = nil
             end
         end
-        if context.shared then
-            local command_state = {
-                kind = behavior.kind,
-                issued_at_ms = behavior.issued_at_ms,
-            }
-            if behavior.target then command_state.target = behavior.target end
-            if behavior.request_id then command_state.request_id = behavior.request_id end
-            if behavior.source then command_state.source = behavior.source end
-            context.shared.publish("bot.command_state", command_state, CONTROLLER_STATE_TTL_MS, "role")
-            local command_signature = tostring(behavior.kind) .. "|" .. tostring(behavior.target) .. "|"
-                .. tostring(behavior.request_id)
-            if memory.command_state_signature ~= command_signature then
-                memory.command_state_signature = command_signature
-                io_module.event(context, "command/state", command_state)
-            end
-        end
+        -- R1f-2a 持久命令事实：每 tick 投影当前行为命令，签名变化写审计。
+        command_facts.publish_state(context, memory, behavior)
         -- R2：主控当前控制者/窗口事实。成长 admission 等消费方改为读取它，先在
         -- 保持行为等价的前提下减少对 coordinator goal 代际的依赖。
         if context.shared then
@@ -652,26 +636,8 @@ local function main(context)
         memory.force_publish = true
     end
 
-    -- R1f/R1b：命令获得应用窗口并应用成功后发布恰好一条 command.<kind> 总线事件，
-    -- 同时写 command/event 审计；被拒绝、superseded/expired 的命令不发布。
-    local function publish_command_event(command)
-        if not COMMAND_EVENT_KINDS[command.kind] then return end
-        local value = {
-            kind = command.kind,
-            request_id = tostring(command.id),
-            source = command.source ~= nil and tostring(command.source) or "host",
-            issued_at = now,
-            ttl = tonumber(command.ttl) or 0,
-        }
-        if command.target ~= nil then value.target = tostring(command.target) end
-        local api = context.events
-        if type(api) ~= "table" or type(api.publish) ~= "function" then return end
-        local called, seq = pcall(api.publish, "command." .. command.kind, value, {level = "normal"})
-        if called and seq ~= nil then
-            io_module.event(context, "command/event", value)
-        end
-    end
-
+    -- R1f/R1b：命令事件、持久命令事实与行为命令映射收口在 lib.command_facts
+    -- （T4.3 R2 切片 6）；应用成功后才发布，拒绝/superseded/expired 不发布。
     for _, command in ipairs(commands) do
         local previous_mode, previous_target = current_mode(), bot.target
         local deferred, leave_supply_hold
@@ -749,10 +715,8 @@ local function main(context)
             if command._ok then
                 bot.last_command = command.kind
                 if command.kind ~= "status" then bot.last_error = nil end
-                if command.kind == "follow" then set_behavior("follow", command.target, command)
-                elseif command.kind == "hunt" then set_behavior("hunt", nil, command)
-                elseif command.kind == "stop" or command.kind == "stay" then set_behavior("idle", nil, command)
-                elseif command.kind == "move" then set_behavior("idle", nil, command) end
+                local behavior_kind, behavior_target = command_facts.behavior_for(command)
+                if behavior_kind then set_behavior(behavior_kind, behavior_target, command) end
                 if command.kind == "stop" or command.kind == "stay" then
                     if memory.revive_pending then memory.revive_pending.cancelled = true end
                     memory.travel_suspended = true
@@ -832,7 +796,7 @@ local function main(context)
             if command.kind == "status" then memory.force_publish = true end
             if command.kind == "supply" and command._ok then bot.supply_requested = command.id end
         end
-        if not deferred and command._ok then publish_command_event(command) end
+        if not deferred and command._ok then command_facts.publish_event(context, command, now) end
         -- T7/R2：命令回执与外部意图窗口统一由 Intake 结算；defer 只推迟回执，
         -- complete 仍在同 tick 收口。早退路径下一 tick 由 intake.step 重插命令。
         if not deferred and intake.settle(context, command) == "defer" then

@@ -107,15 +107,13 @@ do
     assert(gate.autonomous_enabled(ctx, "hunt") == true)
 end
 
--- 主控接线：持久命令事实与变化审计由 main 发布。
+-- 主控接线：持久命令事实与变化审计由 lib.command_facts 发布，main 只保留调用。
 do
     local file = assert(io.open("bot/main.lua", "r"))
     local source = file:read("*a")
     file:close()
-    assert(source:find('"bot.command_state"', 1, true) ~= nil,
-        "main must publish the persistent command state fact")
-    assert(source:find('"command/state"', 1, true) ~= nil,
-        "main must audit command state changes")
+    assert(source:find("command_facts.publish_state(context, memory, behavior)", 1, true) ~= nil,
+        "main must publish the persistent command state fact through lib.command_facts")
 end
 
 print("behavior_session: authorization and release ok")

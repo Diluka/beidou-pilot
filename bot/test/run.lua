@@ -55,6 +55,11 @@ local expected = {
     growth_action = {
         submit = 6,
     },
+    command_facts = {
+        behavior_for = 1,
+        publish_event = 3,
+        publish_state = 3,
+    },
     controller_state = {
         snapshot = 3,
     },
@@ -447,6 +452,7 @@ dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_action_proxy.lua")
 dofile("bot/test/test_controller_state.lua")
+dofile("bot/test/test_command_facts.lua")
 dofile("bot/test/test_intake.lua")
 dofile("bot/test/test_receipts.lua")
 dofile("bot/test/test_command_events.lua")
