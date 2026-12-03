@@ -632,17 +632,8 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(tick, state, env)
     if not ok then
-        local message = tostring(result)
-        local log = io.open("/work/bot/movement_error.txt", "w")
-        if log then
-            log:write(message)
-            log:close()
-        end
-        if type(env.event) == "function" then
-            pcall(env.event, "agent.movement.runtime_error", {message = message})
-        end
         finish(state, env, "failed", "runtime_error")
-        return false, message
+        return false, tostring(result)
     end
     return true
 end

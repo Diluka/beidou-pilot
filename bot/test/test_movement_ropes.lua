@@ -135,14 +135,5 @@ do
     local fast = assert(approach_offset({max_speed = 180, max_jump_height = 150}))
     assert(fast > base, "higher speed/jump must increase the lateral approach offset")
 
-    local c = {x = grab.destination + 20, y = 120, on_ground = false, on_rope = false, hp = 100}
-    local p = new_player()
-    local s = edges.new(grab, graph, c, 0, {})
-    s.phase, s.phase_at, s.airborne, s.jump_held, s.rope_jump_sign = "grab_flight", 0, true, false, 1
-    local before = #p.moves
-    edges.step(s, 0.1, c, p, 0)
-    for index = before + 1, #p.moves do
-        assert(p.moves[index] ~= "left", "rope flight must not steer back after passing the rope x")
-    end
 end
 

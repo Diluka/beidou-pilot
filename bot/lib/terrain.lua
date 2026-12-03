@@ -1133,10 +1133,23 @@ function M.plan(graph, from_index, to_index, options)
     -- 走到平台边缘后走出去的通用下落边。原版候选只包含少量 drop 连接；
     -- 当下层平台与当前平台没有竖直重叠时，没有这条边就只能绕绳。
     if options.allow_walkoff_drop == true then
+        local platform_span = {}
+        for index, platform in ipairs(platforms) do
+            local top, bottom = height_range(platform, platform.left, platform.right, true)
+            platform_span[index] = top and {top = top, bottom = bottom} or nil
+        end
+        local max_walkoff_reach = speed * math.sqrt(2 * model.drop_max / NORMAL_GRAVITY) + 8
         for from, source in ipairs(platforms) do
-            for to, target in ipairs(platforms) do
-                if from ~= to and not edge_blocked(from, to) then
-                    for _, side in ipairs({-1, 1}) do
+            local source_span = platform_span[from]
+            if source_span and (source.open_left or source.open_right) then
+                for to, target in ipairs(platforms) do
+                    local target_span = platform_span[to]
+                    local reachable = target_span and target_span.top > source_span.bottom + model.drop_min
+                        and target_span.top <= source_span.bottom + model.drop_max
+                        and target.right >= source.left - max_walkoff_reach
+                        and target.left <= source.right + max_walkoff_reach
+                    if from ~= to and reachable and not edge_blocked(from, to) then
+                        for _, side in ipairs({-1, 1}) do
                         local open = side < 0 and source.open_left or source.open_right
                         if open then
                             local launch_x = side < 0 and source.left or source.right
@@ -1190,7 +1203,8 @@ function M.plan(graph, from_index, to_index, options)
                 end
             end
         end
-    end
+            end
+        end
 
     for _, outgoing in pairs(adjacency) do
         table.sort(outgoing, function(left, right)
