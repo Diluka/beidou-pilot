@@ -121,3 +121,19 @@ assert(status == "failed" and reason == "rope_mismatch",
     "climb without rope should fail: " .. tostring(status) .. "/" .. tostring(reason))
 
 print("movement M3 rope tests passed")
+
+-- 6) 轻功模型下斜跳抓绳的起跳偏移应随 speed/jump 变化；越过绳轴后不反向。
+do
+    local function approach_offset(motion)
+        local c = {x = grab.destination, y = 120, on_ground = true, on_rope = false, hp = 100}
+        local p = new_player()
+        local s = edges.new(grab, graph, c, 0, {motion = motion})
+        edges.step(s, 0, c, p, 0)
+        return math.abs(grab.destination - s.rope_approach_x)
+    end
+    local base = assert(approach_offset(nil))
+    local fast = assert(approach_offset({max_speed = 180, max_jump_height = 150}))
+    assert(fast > base, "higher speed/jump must increase the lateral approach offset")
+
+end
+
