@@ -12,6 +12,7 @@
 #include "NativeShopAction.h"
 #include "NativeShopLifecycleProtocol.h"
 #include "NpcTalkProtocol.h"
+#include "ScriptCenterProtocol.h"
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
@@ -1811,6 +1812,99 @@ bool TickNativeNpcTalk() {
     return true;
 }
 
+bool SendScriptCenterPacket(std::uint16_t opcode, const std::vector<unsigned char>& body) {
+    const auto socket = *reinterpret_cast<const std::uint32_t*>(0x00BE7914);
+    if (socket == 0) return false;
+    std::vector<unsigned char> payload{static_cast<unsigned char>(opcode & 0xFF),
+                                       static_cast<unsigned char>((opcode >> 8) & 0xFF)};
+    payload.insert(payload.end(), body.begin(), body.end());
+    NativeShopPacket packet{};
+    packet.data = payload.data();
+    packet.size = static_cast<unsigned long>(payload.size());
+    nativeShopSend(reinterpret_cast<void*>(socket), nullptr, &packet);
+    return true;
+}
+
+bool TickScriptCenter() {
+    using namespace BeiDouBridge::ScriptCenter;
+    const std::string path = directory + "\\script-center-action.txt";
+    HANDLE action = CreateFileA(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (action == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    }
+    std::array<char, 4097> bytes{};
+    DWORD size = 0;
+    if (!ReadFile(action, bytes.data(), 4096, &size, nullptr) || size >= 4096) {
+        CloseHandle(action);
+        return true;
+    }
+    Request request;
+    if (!Parse(std::string(bytes.data(), size), request)) {
+        CloseHandle(action);
+        return true;
+    }
+    static RequestGuard guard;
+    bool invocationStarted = false;
+    Result result;
+    try {
+        const auto nowMs = UnixMilliseconds();
+        if (!IdentityMatches(request, instanceId, runId, GetCurrentProcessId()))
+            result = {Status::Rejected, "script_center_identity_changed"};
+        else if (Expired(request, nowMs))
+            result = {Status::Rejected, "script_center_expired"};
+        else
+            result = DispatchOnce(guard, request, nowMs, [&](const Request& claimed) {
+                NativeContext native;
+                const auto state = CaptureState(native);
+                if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+                    || state.character.id != claimed.character || claimed.scene != sceneGeneration
+                    || !NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene))
+                    return Result{Status::Rejected, "script_center_state_changed"};
+                if (claimed.action == Action::TalkMore) {
+                    std::uint32_t talking = 0;
+                    if (native.user == 0 || !ReadAt(native.user + 0x3134, talking) || talking == 0)
+                        return Result{Status::Rejected, "script_center_dialog_not_open"};
+                }
+                invocationStarted = true;
+                if (claimed.action == Action::Open) {
+                    if (!SendScriptCenterPacket(0x009C, {}))
+                        return Result{Status::Rejected, "script_center_socket_unavailable"};
+                    return Result{Status::Sent, "script_center_open_sent"};
+                }
+                std::vector<unsigned char> body;
+                body.push_back(static_cast<unsigned char>(claimed.dialogType & 0xFF));
+                body.push_back(static_cast<unsigned char>(claimed.choice & 0xFF));
+                const auto selection = static_cast<std::uint32_t>(claimed.selection);
+                body.push_back(static_cast<unsigned char>(selection & 0xFF));
+                body.push_back(static_cast<unsigned char>((selection >> 8) & 0xFF));
+                body.push_back(static_cast<unsigned char>((selection >> 16) & 0xFF));
+                body.push_back(static_cast<unsigned char>((selection >> 24) & 0xFF));
+                if (!SendScriptCenterPacket(0x003C, body))
+                    return Result{Status::Rejected, "script_center_socket_unavailable"};
+                return Result{Status::Sent, "script_center_choice_sent"};
+            });
+    } catch (...) {
+        result = invocationStarted ? Result{Status::Unknown, "script_center_result_unknown"}
+                                   : Result{Status::Rejected, "script_center_native_failed"};
+    }
+    CloseHandle(action);
+    const auto encoded = EncodeResult(request, result);
+    const auto prefix = directory + "\\script-center-result-" + request.requestId;
+    HANDLE output =
+        CreateFileA((prefix + ".tmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        const bool ok = WriteFile(output, encoded.data(), static_cast<DWORD>(encoded.size()), &written, nullptr)
+                        && written == encoded.size();
+        const bool resultClosed = CloseHandle(output) != FALSE;
+        if (ok && resultClosed)
+            MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
+    }
+    return true;
+}
+
 unsigned int __fastcall KeyPressedHook(InputSystem* input, void*, int key) {
     if (key >= 0 && key < 256 && nativeKeys.Owned(key)) return nativeKeys.Held(key) ? 1 : 0;
     // The native input system exposes both side-specific and aggregate modifier keys.
@@ -3298,8 +3392,9 @@ void Tick() {
     BeiDouBridge::LoginAction::Tick(directory, instanceId, runId);
     if (!nativeShopLaneBusy) {
         const bool npcTalkClaimed = TickNativeNpcTalk();
-        const bool shopLifecycleClaimed = npcTalkClaimed ? false : TickNativeShopLifecycle();
-        if (!npcTalkClaimed && !shopLifecycleClaimed)
+        const bool scriptCenterClaimed = npcTalkClaimed ? false : TickScriptCenter();
+        const bool shopLifecycleClaimed = (npcTalkClaimed || scriptCenterClaimed) ? false : TickNativeShopLifecycle();
+        if (!npcTalkClaimed && !scriptCenterClaimed && !shopLifecycleClaimed)
             BeiDouBridge::NativeShopAction::Tick(
                 directory, instanceId, runId,
                 [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {

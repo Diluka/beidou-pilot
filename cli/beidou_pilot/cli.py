@@ -165,6 +165,9 @@ def parser() -> Parser:
             action.add_argument("target")
         action.add_argument("--instance-id", required=True)
         action.add_argument("--character-id", type=int, required=True)
+    actions.add_parser("center", parents=[common], allow_abbrev=False)
+    choose_action = actions.add_parser("choose", parents=[common], allow_abbrev=False)
+    choose_action.add_argument("selector", help="当前脚本中心页面的选项文字、编号或引用")
     command("revive", "提交一次正常复活请求并核对同角色恢复；存活时跳过")
     q = command("skill-up", "逐点分配技能点并核对结果", allow_abbrev=False)
     q.add_argument("skill_id", type=int)
@@ -561,6 +564,14 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .quick_move import quick_move
 
         return quick_move(backend, args.instance_id, args.character_id, args.move_kind, args.target)
+    if cmd == "quick" and args.quick_action == "center":
+        from .script_center import open_center
+
+        return open_center(backend)
+    if cmd == "quick" and args.quick_action == "choose":
+        from .script_center import choose as choose_dialog
+
+        return choose_dialog(backend, args.selector)
     if cmd in {"login", "character"}:
         from .first_character import execute
 

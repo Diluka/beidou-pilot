@@ -290,6 +290,45 @@ def require_input_idle(bridge: "BridgeClient", instance_id: str, run_id: str) ->
         raise ClientError("input_busy", "原生脚本或输入状态不空闲，未发送输入。")
 
 
+
+def _cleanup_script_center_files(directory: Path, now_ms: int) -> None:
+    """有界清除已过期的脚本中心结果和临时文件，绝不触碰 action claim。"""
+    removed = 0
+    with os.scandir(directory) as entries:
+        for scanned, entry in enumerate(entries, start=1):
+            if scanned > 256 or removed >= 64:
+                break
+            name = entry.name
+            result = name.startswith("script-center-result-") and name.endswith(".json")
+            temporary = (
+                name.startswith("script-center-result-") or name.startswith("script-center-action-")
+            ) and name.endswith(".tmp")
+            if not result and not temporary:
+                continue
+            path = Path(entry.path)
+            expired = False
+            if result:
+                try:
+                    raw: object = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    continue
+                except (UnicodeError, ValueError):
+                    raw = None
+                if isinstance(raw, dict) and type(raw.get("deadline_ms")) is int:
+                    expired = raw["deadline_ms"] <= now_ms
+            if not expired:
+                continue
+            try:
+                path.unlink()
+                removed += 1
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+    if removed:
+        _fsync_directory(directory)
+
+
 class BridgeClient:
     def __init__(self, client_root: Path, backend: str = "beidou", instance: str = "default") -> None:
         from .instances import InstancePaths
@@ -480,6 +519,95 @@ class BridgeClient:
             if time.monotonic() >= until:
                 raise ClientError("npc_talk_not_confirmed", "未确认原生 NPC 对话是否已调用，未自动重放。",
                                   {"talk_result": "unknown", **identity})
+            time.sleep(0.02)
+
+    def script_center(
+        self, action: str, *, dialog_type: int | None = None, choice: int | None = None,
+        selection: int | None = None, timeout: float = 2.0,
+    ) -> JsonObject:
+        """发布一次绑定当前场景与角色的脚本中心请求；未知结果不自动重放。"""
+        if action not in {"open", "talk_more"}:
+            raise ClientError("invalid_script_center_request", "脚本中心请求动作无效。")
+        if (not math.isfinite(timeout) or timeout <= 0
+                or (action == "talk_more" and (
+                    type(dialog_type) is not int or not 0 <= dialog_type <= 16 or dialog_type == 2
+                    or type(choice) is not int or choice not in (-1, 0, 1)
+                    or type(selection) is not int or not 0 <= selection <= 65535))):
+            raise ClientError("invalid_script_center_request", "脚本中心请求参数或等待时间无效。")
+        cleanup_now_ms = int(time.time() * 1000)
+        try:
+            _cleanup_script_center_files(self.directory, cleanup_now_ms)
+        except OSError as error:
+            raise ClientError("script_center_cleanup_failed", "无法清理过期的脚本中心结果，未发布新请求。",
+                              {"reason": str(error)}) from error
+        state = self.snapshot()
+        character = state.get("character")
+        if (state.get("ready") is not True or not isinstance(character, dict)
+                or type(character.get("id")) is not int or character["id"] <= 0):
+            raise ClientError("character_unavailable", "角色状态不可用于提交脚本中心请求。")
+        request_id = uuid.uuid4().hex
+        request_now_ms = int(time.time() * 1000)
+        deadline_ms = request_now_ms + max(1, math.ceil(timeout * 1000))
+        require_workflow_character(character["id"])
+        fields = [state["instance_id"], state["run_id"], state["pid"], request_id, deadline_ms,
+                  state["scene_generation"], character["id"]]
+        version = 1 if action == "open" else 2
+        if action == "talk_more":
+            fields += [cast(int, dialog_type), cast(int, choice), cast(int, selection)]
+        line = f"{version} " + " ".join(map(str, fields)) + "\n"
+        temporary = self.directory / ("script-center-action-" + request_id + ".tmp")
+        request_path = self.directory / "script-center-action.txt"
+        result_path = self.directory / ("script-center-result-" + request_id + ".json")
+        try:
+            with temporary.open("x", encoding="ascii") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, request_path)
+            _fsync_directory(self.directory)
+        except FileExistsError as error:
+            raise ClientError("script_center_pending", "上一次脚本中心请求尚未被原生桥消费，未发布新请求。",
+                              {"reason": str(error)}) from error
+        except OSError as error:
+            raise ClientError("script_center_publish_failed", "脚本中心请求发布结果未知，未自动重放。",
+                              {"request_id": request_id, "reason": str(error)}) from error
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        identity: JsonObject = {
+            "request_id": request_id, "instance_id": state["instance_id"], "run_id": state["run_id"],
+            "pid": state["pid"], "deadline_ms": deadline_ms, "scene_generation": state["scene_generation"],
+            "character_id": character["id"], "action": action,
+        }
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                raw: object = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict) and raw.get("request_id") == request_id:
+                valid = (raw.get("protocol") == 1 and all(raw.get(key) == value for key, value in identity.items())
+                         and raw.get("status") in {"sent", "rejected", "unknown"}
+                         and isinstance(raw.get("reason"), str))
+                if valid:
+                    try:
+                        result_path.unlink(missing_ok=True)
+                        _fsync_directory(self.directory)
+                    except OSError:
+                        pass
+                if valid and raw["status"] == "sent":
+                    return identity
+                if valid and raw["status"] == "rejected":
+                    raise ClientError("script_center_rejected", "原生桥明确拒绝了脚本中心请求，未发送。",
+                                      {**identity, "reason": raw["reason"]})
+                if valid:
+                    raise ClientError("script_center_not_confirmed", "脚本中心请求结果未知，未自动重放。",
+                                      {"script_center_result": "unknown", **identity, "reason": raw["reason"]})
+            if time.monotonic() >= until:
+                raise ClientError("script_center_not_confirmed", "未确认脚本中心请求是否已发送，未自动重放。",
+                                  {"script_center_result": "unknown", **identity})
             time.sleep(0.02)
 
     @contextmanager
