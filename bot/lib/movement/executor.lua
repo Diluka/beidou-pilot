@@ -18,10 +18,9 @@ local SUPPORTED_EDGES = {
     drop = true,
     downjump = true,
     rope_grab = true,
+    rope_climb = true,
     rope_leave = true,
     portal = true,
-    -- rope_climb 实现保留但暂不进入 supported 集合：真机攀爬尚未通过验收，
-    -- 规划遇到攀爬会按 unsupported_edge 安全结束，不用未验证路径冒充通过。
 }
 local ARRIVAL_TOLERANCE = 12
 local EDGE_TOLERANCE = 12
