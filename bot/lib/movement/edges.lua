@@ -349,6 +349,17 @@ local function rope_attached(state, character)
         and character.y <= math.max(rope.y1, rope.y2) + 10
 end
 
+
+local function grab_complete(state, character, now)
+    local grab_y = state.edge.grab_y
+    if finite(grab_y) and math.abs(character.y - grab_y) > 6 then
+        state.phase, state.phase_at = "settle_grab", now
+        state.grab_y = grab_y
+        return "running"
+    end
+    return nil
+end
+
 local function step_rope_grab(state, now, character, player, velocity)
     local edge = state.edge
     local rope = rope_of(state)
@@ -359,6 +370,8 @@ local function step_rope_grab(state, now, character, player, velocity)
         if character.on_rope == true then
             if math.abs(character.x - rope.x) <= 10 then
                 state.rope.active, state.rope.index = true, edge.rope_index
+                local pending = grab_complete(state, character, now)
+                if pending then return pending end
                 return done(state, player)
             end
             return fail(state, player, "rope_mismatch")
@@ -425,6 +438,8 @@ local function step_rope_grab(state, now, character, player, velocity)
         if not player.move("up") then return fail(state, player, "move_rejected") end
         if rope_attached(state, character) then
             state.rope.active, state.rope.index = true, edge.rope_index
+            local pending = grab_complete(state, character, now)
+            if pending then return pending end
             return done(state, player)
         end
         if now - state.phase_at >= 0.8 then
@@ -438,6 +453,8 @@ local function step_rope_grab(state, now, character, player, velocity)
         if character.on_ground == false then state.airborne = true end
         if rope_attached(state, character) then
             state.rope.active, state.rope.index = true, edge.rope_index
+            local pending = grab_complete(state, character, now)
+            if pending then return pending end
             return done(state, player)
         end
         if state.airborne and character.on_ground == true then return fail(state, player, "rope_grab_failed") end
@@ -451,6 +468,18 @@ local function step_rope_grab(state, now, character, player, velocity)
         if state.jump_held and now - state.phase_at >= 0.3 then
             player.jump(false)
             state.jump_held = nil
+        end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        return "running"
+    end
+    if state.phase == "settle_grab" then
+        if character.on_rope ~= true then return fail(state, player, "rope_grab_failed") end
+        if math.abs(character.y - state.grab_y) <= 6 then
+            state.rope.node = edge.to
+            return done(state, player)
+        end
+        if not player.move(state.grab_y > character.y and "down" or "up") then
+            return fail(state, player, "move_rejected")
         end
         if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
         return "running"
