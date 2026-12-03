@@ -55,8 +55,22 @@ local expected = {
     growth_action = {
         submit = 6,
     },
+    command_facts = {
+        behavior_for = 1,
+        publish_event = 3,
+        publish_state = 3,
+    },
     controller_state = {
         snapshot = 3,
+    },
+    supply_controller = {
+        check_supply = 2,
+        retreat_observed = 1,
+        retreat_record = 1,
+        command_gate = 5,
+        supply_busy = 2,
+        map_binding_guard = 5,
+        retreat_failure_record = 4,
     },
     domain_channel = {
         poll = 1,
@@ -438,6 +452,7 @@ dofile("bot/test/test_survival.lua")
 dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_action_proxy.lua")
 dofile("bot/test/test_controller_state.lua")
+dofile("bot/test/test_command_facts.lua")
 dofile("bot/test/test_intake.lua")
 dofile("bot/test/test_receipts.lua")
 dofile("bot/test/test_command_events.lua")
@@ -454,6 +469,7 @@ dofile("bot/test/test_skill_templates.lua")
 dofile("bot/test/test_skill_allocator.lua")
 dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_supply_pressure.lua")
+dofile("bot/test/test_supply_controller.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_follow_handoff.lua")
