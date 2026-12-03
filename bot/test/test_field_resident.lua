@@ -16,7 +16,7 @@ end
 
 -- 自主激活：controller_state 决定是否运行，retire 时以 done 交接；主控不再委派 hunt。
 do
-    local controller = {busy = false, mode = "hunt"}
+    local controller = {busy = false}
     local command = {kind = "hunt"}
     local retire
     local runs, projections = 0, 0
