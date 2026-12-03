@@ -75,6 +75,13 @@ local expected = {
     supply_plan = {
         read = 1,
     },
+    workflow_window = {
+        read = 4,
+        parked = 1,
+        select = 4,
+        workflow_facts = 2,
+        claim = 7,
+    },
     domain_channel = {
         poll = 1,
         publish = 2,
@@ -474,6 +481,7 @@ dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_supply_pressure.lua")
 dofile("bot/test/test_supply_controller.lua")
 dofile("bot/test/test_supply_plan.lua")
+dofile("bot/test/test_workflow_window.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_follow_handoff.lua")
