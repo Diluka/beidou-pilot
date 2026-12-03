@@ -609,4 +609,6 @@ do
         "hosted idle must not fall back to direct execution")
     assert(source:find("if hosted_runtime then", 1, true) ~= nil,
         "hosted hunt must not fall back to direct execution")
+    assert(source:find("hosted_runtime and {module = \"none\", status = \"idle\"}", 1, true) ~= nil,
+        "hosted runtime must not run the legacy resident scheduler")
 end

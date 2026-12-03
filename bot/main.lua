@@ -1075,7 +1075,10 @@ local function main(context)
     -- 常驻层先于 follow/hunt/travel 等动态模式运行。常驻模块在 scheduler 外层节流；
     -- 生存、装备、AP、SP 事务接管期间直接阻断动态层，避免动作槽覆盖确认过程。
     mark("resident")
-    local resident_result = resident.step(context, world)
+    -- T4.3 R2：插件主机托管运行时由独立会话负责生存/成长；主控不再运行 legacy
+    -- resident 调度（首个 tick 的 bot.sessions 事实尚未发布时也不能抢跑养成事务）。
+    local resident_result = hosted_runtime and {module = "none", status = "idle"}
+        or resident.step(context, world)
     bot.resident = {
         module = resident_result.module or "none",
         status = resident_result.status or "idle",
