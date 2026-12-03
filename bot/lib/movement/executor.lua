@@ -98,6 +98,10 @@ local function state_value(state, phase, reason)
         replans = state.replans or 0,
     }
     if reason ~= nil then value.reason = tostring(reason) end
+    local edge = state.plan and state.edge_index and state.plan[state.edge_index]
+    if edge then value.edge = tostring(edge.kind) end
+    local holder = state.edge_state
+    if holder and holder.ml and holder.ml.phase then value.edge_phase = tostring(holder.ml.phase) end
     return value
 end
 
@@ -259,6 +263,15 @@ end
 
 local function replan(state, env, reason)
     release_move(env)
+    event(env, "movement.replan", {
+        task_id = state.task_id,
+        reason = tostring(reason or "unknown"),
+        x = state.x,
+        y = state.y,
+        platform = state.platform,
+        edge = state.plan and state.edge_index and state.plan[state.edge_index]
+            and tostring(state.plan[state.edge_index].kind) or nil,
+    })
     state.replans = state.replans + 1
     if state.replans > MAX_REPLANS then
         finish(state, env, "blocked", "replan_limit")
