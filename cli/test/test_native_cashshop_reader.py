@@ -10,13 +10,20 @@ ROOT = Path(__file__).resolve().parents[2]
 class CashShopReaderFixture(unittest.TestCase):
     def test_window_membership_and_candidate_identity(self):
         source = (ROOT / "beidou-ijl15/ezorsia/ObserveCashShop.cpp").read_text()
-        source = source.replace('#include "stdafx.h"', '').replace('#include "NativeObservation.h"', '')
+        source = (source.replace('#include "stdafx.h"', '')
+                  .replace('#include "Client.h"', '').replace('#include "NativeObservation.h"', ''))
         harness = r'''
 #include "NativeObservation.h"
 #include <array>
 #include <cassert>
 #include <cstring>
 #include <map>
+class Client {
+public:
+    struct CashShopLayout { int gridLeft, gridTop, tabsLeft, tabsTop, bottomLeft, bottomTop; };
+    static CashShopLayout CashShopLayoutOffsets();
+};
+Client::CashShopLayout Client::CashShopLayoutOffsets() { return {515, 155, 512, 77, 494, 590}; }
 using Address = std::uint32_t;
 std::map<Address, unsigned char> memory;
 template <class T> void put(Address a, const T &v) {
@@ -62,6 +69,8 @@ int main() {
     assert(output.find("50200093") != std::string::npos);
     assert(output.find("9111000") != std::string::npos);
     assert(output.find("\"modal_count\":1") != std::string::npos);
+    assert(output.find("\"grid\":{\"left\":515,\"top\":155}") != std::string::npos);
+    assert(output.find("\"bottom_count\":0") != std::string::npos);
     put<Address>(0x70000-4,2);
     bool failed=false; try { CashShop(); } catch (const NativeObservation::ReadError&) { failed=true; }
     assert(failed);

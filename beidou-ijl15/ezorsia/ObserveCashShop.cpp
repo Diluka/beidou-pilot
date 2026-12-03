@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Read-only V17 cash shop observations; unverified actions remain unavailable.
 #include "stdafx.h"
+#include "Client.h"
 #include "NativeObservation.h"
 #include <array>
 #include <sstream>
@@ -10,6 +11,13 @@ namespace NativeObservation {
 namespace {
 using Address = std::uint32_t;
 std::string Hex(Address value) { std::ostringstream out; out << "0x" << std::hex << value; return out.str(); }
+
+const std::array<Address, 3> kGridTables{0x00AF1C24, 0x00AF1BD8, 0x00AF1BD4};
+const std::array<Address, 3> kModalTables{0x00AF1D68, 0x00AF1D1C, 0x00AF1D18};
+// 现金商城底部条：余额、充值/领取与 EXIT（Return to Game）按钮。
+const std::array<Address, 3> kBottomTables{0x00AF1CA8, 0x00AF1C5C, 0x00AF1C58};
+// 现金商城购买结果等服务器提示窗；商城内按 MU 确认按钮关闭。
+const std::array<Address, 3> kNoticeTables{0x00B3BB24, 0x00B3BAD8, 0x00B3BAD4};
 
 Value ReadCommodity(Address object) {
     if (!object) throw ReadError("cashshop: null commodity");
@@ -32,22 +40,31 @@ Value CashShop() {
     const auto before = Read<std::array<Address, 3>>(0x00BF1650);
     if (before[0] > 256) throw ReadError("cashshop: window count out of range");
     auto node = before[1];
-    std::vector<Address> grids, dialogs;
+    std::vector<Address> grids, dialogs, notices, bottoms;
     for (Address i = 0; i < before[0]; ++i) {
         if (!node) throw ReadError("cashshop: truncated window list");
         const auto window = Read<Address>(node);
         const auto tables = Read<std::array<Address, 3>>(window);
-        if (tables == std::array<Address, 3>{0x00AF1C24, 0x00AF1BD8, 0x00AF1BD4}) grids.push_back(window);
-        if (tables == std::array<Address, 3>{0x00AF1D68, 0x00AF1D1C, 0x00AF1D18}) dialogs.push_back(window);
+        if (tables == kGridTables) grids.push_back(window);
+        if (tables == kModalTables) dialogs.push_back(window);
+        if (tables == kNoticeTables) notices.push_back(window);
+        if (tables == kBottomTables) bottoms.push_back(window);
         const auto next = Read<Address>(node - 12);
         node = next ? next + 16 : 0;
     }
     if (node || Read<std::array<Address, 3>>(0x00BF1650) != before)
         throw ReadError("cashshop: window list changed");
+    const auto layout = Client::CashShopLayoutOffsets();
     auto result = Value::Object({{"source", "client-native-cashshop"}, {"readonly", true},
         {"grid_count", static_cast<int>(grids.size())}, {"modal_count", static_cast<int>(dialogs.size())},
-        {"grid", Value()}, {"modal", Value()}});
-    if (grids.size() > 1 || dialogs.size() > 1) throw ReadError("cashshop: ambiguous candidate windows");
+        {"notice_count", static_cast<int>(notices.size())}, {"bottom_count", static_cast<int>(bottoms.size())},
+        {"layout", Value::Object({{"source", "client-cash-shop-patch-constants"},
+            {"grid", Value::Object({{"left", layout.gridLeft}, {"top", layout.gridTop}})},
+            {"tabs", Value::Object({{"left", layout.tabsLeft}, {"top", layout.tabsTop}})},
+            {"bottom", Value::Object({{"left", layout.bottomLeft}, {"top", layout.bottomTop}})}})},
+        {"grid", Value()}, {"modal", Value()}, {"notice", Value()}, {"bottom", Value()}});
+    if (grids.size() > 1 || dialogs.size() > 1 || notices.size() > 1 || bottoms.size() > 1)
+        throw ReadError("cashshop: ambiguous candidate windows");
     if (grids.size() == 1) {
         const auto grid = grids[0];
         const auto parent = Read<Address>(grid + 0x240);
@@ -103,7 +120,32 @@ Value CashShop() {
         result["modal"] = Value::Object({{"address", Hex(dialog)}, {"active_cwnd", true}, {"window", Window(dialog)},
             {"count", count}, {"items", items}});
     }
+    if (notices.size() == 1)
+        result["notice"] = Value::Object({{"address", Hex(notices[0])}, {"window", Window(notices[0])}});
+    if (bottoms.size() == 1)
+        result["bottom"] = Value::Object({{"address", Hex(bottoms[0])}, {"window", Window(bottoms[0])}});
     if (Read<std::array<Address, 3>>(0x00BF1650) != before) throw ReadError("cashshop: windows changed");
     return result;
+}
+
+bool CashShopWindowPresent() {
+    try {
+        const auto before = Read<std::array<Address, 3>>(0x00BF1650);
+        if (before[0] > 256) return false;
+        auto node = before[1];
+        bool present = false;
+        for (Address i = 0; i < before[0]; ++i) {
+            if (!node) return false;
+            const auto window = Read<Address>(node);
+            const auto tables = Read<std::array<Address, 3>>(window);
+            if (tables == kGridTables || tables == kModalTables || tables == kNoticeTables || tables == kBottomTables)
+                present = true;
+            const auto next = Read<Address>(node - 12);
+            node = next ? next + 16 : 0;
+        }
+        return present && node == 0 && Read<std::array<Address, 3>>(0x00BF1650) == before;
+    } catch (const ReadError&) {
+        return false;
+    }
 }
 }

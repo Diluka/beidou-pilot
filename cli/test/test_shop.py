@@ -173,21 +173,22 @@ class ShopNativeContract(unittest.TestCase):
         self.assertIn("reinterpret_cast<NativeShopButton>(0x00754087)", bridge)
         self.assertIn("NativeShopLifecycleNpcStillMatches(admission)", bridge)
         talk_tick = bridge.index("TickNativeNpcTalk()")
-        center_tick = bridge.index("TickScriptCenter()", talk_tick)
+        cashshop_tick = bridge.index("TickCashShop()", talk_tick)
+        center_tick = bridge.index("TickScriptCenter()", cashshop_tick)
         win32_tick = bridge.index("TickWin32Input()", center_tick)
         lifecycle_tick = bridge.index("TickNativeShopLifecycle()", win32_tick)
         trade_tick = bridge.index("BeiDouBridge::NativeShopAction::Tick(", lifecycle_tick)
-        self.assertLess(talk_tick, center_tick)
+        self.assertLess(talk_tick, cashshop_tick)
+        self.assertLess(cashshop_tick, center_tick)
         self.assertLess(center_tick, win32_tick)
         self.assertLess(win32_tick, lifecycle_tick)
         self.assertLess(lifecycle_tick, trade_tick)
         lane = bridge[talk_tick:trade_tick]
-        self.assertIn("npcTalkClaimed ? false : TickScriptCenter()", lane)
-        self.assertIn("(npcTalkClaimed || scriptCenterClaimed) ? false : TickWin32Input()", lane)
-        self.assertIn("|| scriptCenterClaimed || win32InputClaimed) ? false : TickNativeShopLifecycle()", lane)
-        self.assertIn(
-            "if (!npcTalkClaimed && !scriptCenterClaimed && !win32InputClaimed && !shopLifecycleClaimed)", lane
-        )
+        self.assertIn("npcTalkClaimed ? false : TickCashShop()", lane)
+        self.assertIn("(npcTalkClaimed || cashShopClaimed) ? false : TickScriptCenter()", lane)
+        self.assertIn("(npcTalkClaimed || cashShopClaimed || scriptCenterClaimed) ? false : TickWin32Input()", lane)
+        self.assertIn(": TickNativeShopLifecycle()", lane)
+        self.assertIn("if (!npcTalkClaimed && !cashShopClaimed && !scriptCenterClaimed && !win32InputClaimed", lane)
 
     def test_cli_parses_equipment_sale_guard(self) -> None:
         args = parser().parse_args(

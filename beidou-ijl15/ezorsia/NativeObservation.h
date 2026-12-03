@@ -60,6 +60,8 @@ Value Ui();
 Value StageWindows(std::uintptr_t loginStage);
 Value Shop();
 Value CashShop();
+// 只读检查现金商城窗口（商品页、确认窗或提示窗）是否在活动窗口表中。
+bool CashShopWindowPresent();
 Value Notifications();
 void PollNotifications(MapleControl::EventTransport& events, const MapleControl::State& state);
 MapleControl::Observation Collect(const std::string& domain);

@@ -31,6 +31,23 @@ def click_root(backend: Backend, root_x: int, root_y: int, *, timeout: float = 2
     return click_game(backend, root_x - origin_x, root_y - origin_y, timeout=timeout)
 
 
+def cashshop_click(backend: Backend, x: int, y: int, *, timeout: float = 2.0) -> JsonObject:
+    """按游戏客户区坐标点击现金商城；调用方负责用商城观察确认窗口在场。"""
+    if type(x) is not int or type(y) is not int or not 0 <= x <= 8191 or not 0 <= y <= 8191:
+        raise ClientError("invalid_win32_click", "游戏内点击坐标无效。", {"x": x, "y": y})
+    return BridgeClient(backend.root, backend.name, backend.instance).win32_input(
+        "click", x=x, y=y, timeout=timeout, cash_shop=True)
+
+
+def cashshop_key(backend: Backend, vk: int, *, timeout: float = 2.0) -> JsonObject:
+    """向现金商城发送一次按下并释放按键；调用方负责确认商城窗口在场。"""
+    if type(vk) is not int or not 0 <= vk <= 255:
+        raise ClientError("invalid_win32_key", "按键虚拟码无效。", {"vk": vk})
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    bridge.win32_input("key", key=vk, down=1, timeout=timeout, cash_shop=True)
+    return bridge.win32_input("key", key=vk, down=0, timeout=timeout, cash_shop=True)
+
+
 def key(backend: Backend, vk: int, *, timeout: float = 2.0) -> JsonObject:
     """按下并释放一个游戏内按键，走客户端键盘消息。"""
     if type(vk) is not int or not 0 <= vk <= 255:
