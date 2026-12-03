@@ -34,6 +34,7 @@
 | `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now)`、`event(ctx, kind, data)` |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
+| `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
 | `lib.world` | `observe(ctx)` |
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
@@ -470,7 +471,7 @@ resident scheduler tests passed
 AP guard tests passed
 skill template tests passed
 skill allocator tests passed
-bot smoke ok: 32 modules
+bot smoke ok: 33 modules
 ```
 
 ## 测试辅助脚本

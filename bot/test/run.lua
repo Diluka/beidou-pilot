@@ -123,6 +123,12 @@ local expected = {
         project_mode = 1,
         transition = 3,
     },
+    receipts = {
+        offer = 2,
+        pending = 1,
+        drain = 1,
+        restore = 2,
+    },
     world = {
         observe = 1,
     },
@@ -425,6 +431,7 @@ dofile("bot/test/test_survival_arbiter.lua")
 dofile("bot/test/test_action_proxy.lua")
 dofile("bot/test/test_controller_state.lua")
 dofile("bot/test/test_intake.lua")
+dofile("bot/test/test_receipts.lua")
 dofile("bot/test/test_command_events.lua")
 dofile("bot/test/test_domain_channel.lua")
 dofile("bot/test/test_scheduler.lua")

@@ -9,12 +9,13 @@
 --
 -- 容量 1：新意图到达即覆盖旧意图（排队中的意图与已授予但未应用完的旧命令），
 -- 旧命令写 rejected=superseded 回执；command.ttl>0 的排队意图超时后撤销并写
--- rejected=expired。回执复用 state.pending_receipts，由 io.publish 统一落盘。
+-- rejected=expired。回执写入 lib.receipts 的 outbox，由 io.publish 统一落盘。
 -- 主控在命令应用/拒绝结果确定后调用 complete 释放外部窗口。意图只在真正提交时
 -- 发布一次，不逐 tick 重发；外部窗口的续期与撤销由仲裁器负责。
 --
 -- 回退：Runtime 无 context.events 或 config.conf 的 external_intake=0 时禁用，
 -- 主控全部走旧立即路径；开关按会话缓存一次，运行中改 config.conf 需重启 Bot。
+local receipts_out = require("lib.receipts")
 local M = {}
 
 local PLUGIN_ID = "external"
@@ -94,18 +95,12 @@ local function ensure_state(context)
     return state
 end
 
--- 直接写拒绝回执：复用主控 pending_receipts，保留 command._path 由 io.publish 落盘。
+-- 直接写拒绝回执：写入 receipts outbox，保留 command._path 由 io.publish 落盘。
 local function reject_receipt(context, intent, reason)
     local command = intent.command
     if type(command) ~= "table" then return end
     command._ok, command._reason = false, reason
-    local receipts = context.state.pending_receipts
-    if type(receipts) ~= "table" then
-        receipts = {}
-        context.state.pending_receipts = receipts
-    end
-    receipts[#receipts + 1] = command
-    context.state.force_publish = true
+    receipts_out.offer(context, command)
 end
 
 local function audit_superseded(context, intent, reason)

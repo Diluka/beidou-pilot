@@ -79,7 +79,7 @@ local valid_path = add_command(1, "c1", "id=c1\nkind=status\nttl=0\nsource=host\
 local commands = assert(io_module.poll(context, 1))
 assert(#commands == 1 and commands[1].id == "c1" and commands[1].kind == "status")
 commands[1]._ok = true
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 1))
 assert(files[root .. "/queue/done/c1"] == "ok\n" and files[valid_path] == nil)
@@ -95,7 +95,7 @@ assert(files[duplicate_path] == nil and files[root .. "/queue/done/c1"] == "ok\n
 local invalid_path = add_command(3, "c2", "id=c2\nkind=unknown\nttl=0\nsource=host\n")
 commands = assert(io_module.poll(context, 2))
 assert(#commands == 1 and not commands[1]._ok and commands[1]._reason == "unknown_kind")
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 2))
 assert(files[root .. "/queue/rejected/c2"] == "rejected=unknown_kind\n" and files[invalid_path] == nil)
@@ -103,7 +103,7 @@ assert(files[root .. "/queue/rejected/c2"] == "rejected=unknown_kind\n" and file
 local fresh_path = add_command(4, "c4", "id=c4\nkind=hunt\nttl=1\nsource=cli\n", saved_time())
 commands = assert(io_module.poll(context, 2.5))
 assert(#commands == 1 and commands[1]._ok)
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 2.5))
 assert(files[root .. "/queue/done/c4"] == "ok\n" and files[fresh_path] == nil)
@@ -111,7 +111,7 @@ assert(files[root .. "/queue/done/c4"] == "ok\n" and files[fresh_path] == nil)
 local expired_path = add_command(5, "c3", "id=c3\nkind=hunt\nttl=1\nsource=cli\n", saved_time() - 5)
 commands = assert(io_module.poll(context, 3))
 assert(#commands == 1 and not commands[1]._ok and commands[1]._reason == "expired")
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 3))
 assert(files[root .. "/queue/rejected/c3"] == "rejected=expired\n" and files[expired_path] == nil)
@@ -119,7 +119,7 @@ assert(files[root .. "/queue/rejected/c3"] == "rejected=expired\n" and files[exp
 add_command(6, "c5", "id=c5\nkind=status\nttl=0\nsource=host\n")
 commands = assert(io_module.poll(context, 4))
 assert(#commands == 1 and commands[1]._ok)
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 failed_writes[root .. "/queue/done/c5.tmp"] = true
 assert(io_module.publish(context, {character = {}}, 4))
@@ -127,15 +127,15 @@ failed_writes[root .. "/queue/done/c5.tmp"] = nil
 assert(files[root .. "/queue/done/c5"] == nil)
 assert(context.state.bot.last_error == "receipt_write_failed")
 assert(files[root .. "/events.jsonl"]:find("receipt_write_failed", 1, true))
-assert(#context.state.pending_receipts == 1)
+assert(#context.state.receipt_outbox == 1)
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 5))
-assert(files[root .. "/queue/done/c5"] == "ok\n" and #context.state.pending_receipts == 0)
+assert(files[root .. "/queue/done/c5"] == "ok\n" and #context.state.receipt_outbox == 0)
 assert(files[root .. "/events.jsonl"]:find('io/rename_retry', 1, true))
 files[root .. "/queue/slot8.processing"] = "id=interrupted\nkind=stop\nttl=0\nsource=host\n"
 commands = assert(io_module.poll(context, 6))
 assert(#commands == 1 and not commands[1]._ok and commands[1]._reason == "interrupted")
-context.state.pending_receipts = commands
+context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 6))
 assert(files[root .. "/queue/rejected/interrupted"] == "rejected=interrupted\n")
