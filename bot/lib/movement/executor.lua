@@ -16,6 +16,9 @@ local SUPPORTED_EDGES = {
     horizontal_jump = true,
     drop = true,
     downjump = true,
+    rope_grab = true,
+    rope_climb = true,
+    rope_leave = true,
 }
 local ARRIVAL_TOLERANCE = 12
 local EDGE_TOLERANCE = 12
@@ -122,6 +125,7 @@ local function finish(state, env, status, reason)
         event(env, "movement.result", value)
     end
     state.finished_task_id = task_id
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     state.task_id, state.params, state.task_map_id = nil, nil, nil
     state.phase, state.plan, state.edge_index, state.edge_state = "idle", nil, nil, nil
     state.attempts, state.replans, state.graph, state.graph_generation = 0, 0, nil, nil
@@ -155,6 +159,7 @@ local function accept_task(state, fact, env)
     state.avoid = state.avoid or {}
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
     state.last_hp = nil
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     publish(env, protocol.ack_topic("movement"), {
         task_id = state.task_id,
         executor = "movement",
@@ -189,6 +194,7 @@ local function ensure_graph(state, world, scene)
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     return graph
 end
 
@@ -266,11 +272,20 @@ end
 local function m2_edge_step(state, env, character, graph, edge)
     local holder = state.edge_state
     if not holder or not holder.ml then
-        holder = {ml = edges.new(edge, graph, character, env.now, {offset = state.edge_offset or 0})}
+        holder = {ml = edges.new(edge, graph, character, env.now, {
+            offset = state.edge_offset or 0,
+            rope_active = state.on_rope == true,
+            rope_index = state.rope_index,
+            rope_node = state.rope_node,
+        })}
         state.edge_state = holder
     end
     local velocity = type(env.velocity) == "function" and env.velocity() or nil
     local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity)
+    local rope = holder.ml.rope
+    if type(rope) == "table" then
+        state.on_rope, state.rope_index, state.rope_node = rope.active == true, rope.index, rope.node
+    end
     if status == "running" then return true end
     if status == "done" then
         release_move(env)
@@ -287,6 +302,22 @@ local function m2_edge_step(state, env, character, graph, edge)
         return true
     end
     release_move(env)
+    if edge.kind:match("^rope") then
+        local attempts = state.edge_attempts or 0
+        if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2 then
+            state.edge_attempts = attempts + 1
+            state.edge_state = nil
+            event(env, "movement.edge_retry", {
+                task_id = state.task_id,
+                kind = edge.kind,
+                attempt = state.edge_attempts,
+                reason = tostring(reason or "failed"),
+            })
+            return true
+        end
+        state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        return replan(state, env, "rope_edge_failed:" .. tostring(reason or "failed"))
+    end
     local actual_platform = character.platform
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
