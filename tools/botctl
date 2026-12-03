@@ -397,6 +397,48 @@ def main(argv=None):
         if has_bundled_module(script, "lib.growth_admission")
         and not has_bundled_module(script, "lib.plugin_host")
     ]
+    managers = [script for script in active if has_bundled_module(script, "lib.agent.manager")]
+    agent_sidecars = [
+        script
+        for script in active
+        if any(
+            has_bundled_module(script, name)
+            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor")
+        )
+    ]
+    if managers:
+        if len(managers) != 1 or any(script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars):
+            print("新执行框架会话身份不唯一；未执行取消", file=sys.stderr)
+            return 1
+        sessions = [script.get("id") for script in (*managers, *agent_sidecars)]
+        sessions = [session for session in sessions if isinstance(session, str) and session]
+        if not sessions:
+            print("无法确定新执行框架会话；未执行取消", file=sys.stderr)
+            return 1
+        for session in sessions:
+            cancelled = call("cancel", "--session", session)
+            sys.stdout.write(cancelled.stdout)
+            sys.stderr.write(cancelled.stderr)
+            if cancelled.returncode:
+                return cancelled.returncode
+        verify = call("status")
+        sys.stdout.write(verify.stdout)
+        sys.stderr.write(verify.stderr)
+        if verify.returncode:
+            return verify.returncode
+        try:
+            final = read_response(verify.stdout)
+            all_scripts = get_scripts(final)
+            for session in sessions:
+                matching = [script for script in all_scripts if script.get("id") == session]
+                if len(matching) != 1:
+                    raise ValueError("取消后未找到唯一的脚本终态")
+                if matching[0].get("status") == "running" or matching[0].get("control_released") is not True:
+                    raise ValueError("脚本终态或 control_released 未确认")
+        except ValueError as error:
+            print(f"停止状态未核实：{error}", file=sys.stderr)
+            return 1
+        return 0
     if protection:
         other = [
             script

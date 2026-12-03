@@ -46,8 +46,26 @@ local function read_source(context, entry)
     return source
 end
 
+local function hex8(value)
+    local text = string.format("%x", value & 0xffffffff)
+    return string.rep("0", 8 - #text) .. text
+end
+
+local function fnv1a(text, seed)
+    local hash = seed & 0xffffffff
+    for index = 1, #text do
+        hash = ((hash ~ text:byte(index)) * 16777619) & 0xffffffff
+    end
+    return hash
+end
+
+-- Runtime 的取消协议只接受 32 位十六进制脚本 id；重启用序号生成新 id。
 local function session_id_for(entry_id, sequence)
-    return entry_id .. ":" .. tostring(sequence)
+    local text = entry_id .. ":" .. tostring(sequence)
+    return hex8(fnv1a(text, 2166136261))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x9e3779b9))
+        .. hex8(fnv1a(text, 2166136261 ~ 0x85ebca6b))
+        .. hex8(fnv1a(text, 2166136261 ~ 0xc2b2ae35))
 end
 
 local function publish_session_event(context, spec, session_id, reason)
