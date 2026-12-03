@@ -1825,6 +1825,50 @@ bool SendScriptCenterPacket(std::uint16_t opcode, const std::vector<unsigned cha
     return true;
 }
 
+struct FindClientWindowContext {
+    DWORD pid = 0;
+    HWND window = nullptr;
+    std::int64_t area = 0;
+};
+
+BOOL CALLBACK FindClientWindowProc(HWND window, LPARAM param) {
+    auto* context = reinterpret_cast<FindClientWindowContext*>(param);
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(window, &pid) || pid != context->pid) return TRUE;
+    if (GetParent(window) != nullptr || !IsWindowVisible(window)) return TRUE;
+    RECT rect{};
+    if (!GetClientRect(window, &rect)) return TRUE;
+    const std::int64_t area = static_cast<std::int64_t>(rect.right - rect.left) * (rect.bottom - rect.top);
+    if (area <= context->area) return TRUE;
+    context->area = area;
+    context->window = window;
+    return TRUE;
+}
+
+HWND FindClientGameWindow() {
+    FindClientWindowContext context{GetCurrentProcessId(), nullptr, 0};
+    EnumWindows(FindClientWindowProc, reinterpret_cast<LPARAM>(&context));
+    return context.window;
+}
+
+bool PostScriptCenterClick(std::int32_t x, std::int32_t y, int step) {
+    const HWND window = FindClientGameWindow();
+    if (window == nullptr) return false;
+    const auto pointer = ((static_cast<std::uint32_t>(y) & 0xFFFFu) << 16) | (static_cast<std::uint32_t>(x) & 0xFFFFu);
+    switch (step) {
+    case 0:
+        PostMessageA(window, WM_MOUSEMOVE, 0, static_cast<LPARAM>(pointer));
+        break;
+    case 1:
+        PostMessageA(window, WM_LBUTTONDOWN, MK_LBUTTON, static_cast<LPARAM>(pointer));
+        break;
+    default:
+        PostMessageA(window, WM_LBUTTONUP, 0, static_cast<LPARAM>(pointer));
+        break;
+    }
+    return true;
+}
+
 void WriteScriptCenterResult(const BeiDouBridge::ScriptCenter::Request& request,
                              const BeiDouBridge::ScriptCenter::Result& result) {
     const auto encoded = BeiDouBridge::ScriptCenter::EncodeResult(request, result);
@@ -1860,14 +1904,11 @@ bool TickScriptCenter() {
             pending.active = false;
             return true;
         }
-        const auto pointer = ((static_cast<std::uint32_t>(pending.request.y) & 0xFFFFu) << 16)
-                             | (static_cast<std::uint32_t>(pending.request.x) & 0xFFFFu);
-        if (pending.step == 0)
-            dispatchInput(0x0200, 0, pointer);
-        else if (pending.step == 1)
-            dispatchInput(0x0201, 0x0001, pointer);
-        else
-            dispatchInput(0x0202, 0, pointer);
+        if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step)) {
+            WriteScriptCenterResult(pending.request, {Status::Rejected, "script_center_window_unavailable"});
+            pending.active = false;
+            return true;
+        }
         ++pending.step;
         pending.nextAt = now + 50;
         if (pending.step > 2) {
