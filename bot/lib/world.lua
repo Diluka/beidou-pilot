@@ -1,28 +1,27 @@
+local config = require("lib.config")
 local defaults = require("defaults")
 local M = {}
-local config
+local cached_config
 
 local function read_config(root)
-    if config then return config end
-    config = {}
-    for key, value in pairs(defaults) do config[key] = value end
+    if cached_config then return cached_config end
+    local settings = {}
+    for key, value in pairs(defaults) do settings[key] = value end
 
-    local file = io.open(root .. "/config.conf", "r")
-    if not file then return config end
-    for line in file:lines() do
-        local key, value = line:match("^([%w_]+)=(.*)$")
-        if key ~= nil and defaults[key] ~= nil then
-            local default = defaults[key]
+    local configured = config.read_values(root)
+    for key, raw in pairs(configured or {}) do
+        local default = defaults[key]
+        if default ~= nil then
             if type(default) == "string" then
-                config[key] = value
+                settings[key] = raw
             elseif type(default) == "number" then
-                local parsed = tonumber(value)
-                if parsed ~= nil then config[key] = parsed end
+                local parsed = tonumber(raw)
+                if parsed ~= nil then settings[key] = parsed end
             end
         end
     end
-    file:close()
-    return config
+    cached_config = settings
+    return cached_config
 end
 
 local function project_entity(entity, fields)
@@ -42,7 +41,7 @@ end
 function M.observe(ctx)
     local game = ctx.game
     local observed_world = game and game.world
-    local root = ctx.state and ctx.state.bot_root or "/work/bot"
+    local root = config.root(ctx)
     local settings = read_config(root)
     local world = {
         ready = observed_world and observed_world.ready,

@@ -10,6 +10,7 @@
 -- 出站：M.publish 写入下一个空闲 <bot_root>/domain/outbox/slot<N>.event，同时发布
 --   本地 domain.event 事件；ref/payload 为可选不透明字符串，由后续协调器定义语义。
 -- 开关：config.conf 的 domain_channel=1 才启用（默认关闭，无协调器时零影响）。
+local config = require("lib.config")
 local M = {}
 
 local INBOX_SLOTS = 8
@@ -28,11 +29,6 @@ local function audit(context, kind, data)
     pcall(io_module.event, context, kind, data)
 end
 
-local function root_of(context)
-    local state = context and context.state
-    return state and type(state.bot_root) == "string" and state.bot_root or "/work/bot"
-end
-
 local function enabled(context)
     local state = context and context.state
     if type(state) ~= "table" then return false end
@@ -40,14 +36,8 @@ local function enabled(context)
     if type(gate) ~= "table" then gate = {enabled = false}; state.domain_channel = gate end
     if gate.enabled_checked then return gate.enabled end
     gate.enabled_checked = true
-    local file = io.open(root_of(context) .. "/config.conf", "r")
-    if file then
-        for line in file:lines() do
-            local key, value = line:match("^([%w_]+)=(.*)$")
-            if key == "domain_channel" then gate.enabled = value == "1" end
-        end
-        file:close()
-    end
+    local values = config.read_values(config.root(context))
+    if values and values.domain_channel ~= nil then gate.enabled = values.domain_channel == "1" end
     return gate.enabled
 end
 
@@ -179,7 +169,7 @@ function M.poll(context)
     if not enabled(context) then return 0, "disabled" end
     local api = context and context.events
     if type(api) ~= "table" or type(api.publish) ~= "function" then return 0, "events_unavailable" end
-    local directory = root_of(context) .. "/domain/inbox"
+    local directory = config.root(context) .. "/domain/inbox"
     local processed, last_error = 0, nil
     for slot = 1, INBOX_SLOTS do
         local path = directory .. "/slot" .. slot .. ".assignment"
@@ -231,7 +221,7 @@ function M.publish(context, envelope)
     local called, seq = pcall(api.publish, "domain.event", value, {level = "normal"})
     if not called or seq == nil then return false, "publish_failed" end
     audit(context, "domain/event", value)
-    local directory = root_of(context) .. "/domain/outbox"
+    local directory = config.root(context) .. "/domain/outbox"
     local lines = {
         "domain_id=" .. value.domain_id,
         "bot_id=" .. value.bot_id,

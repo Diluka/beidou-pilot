@@ -1,3 +1,4 @@
+local config = require("lib.config")
 local io_module = require("lib.io")
 local M = {}
 
@@ -25,17 +26,8 @@ function M.step(ctx, world, action_player)
     end
 
     if not memory.config then
-        memory.config = {hp_item = 0, mp_item = 0}
-        local file = io.open((state.bot_root or "/work/bot") .. "/config.conf", "r")
-        if file then
-            for line in file:lines() do
-                local key, value = line:match("^([%w_]+)=(.*)$")
-                if key == "hp_item" or key == "mp_item" then
-                    memory.config[key] = tonumber(value) or 0
-                end
-            end
-            file:close()
-        end
+        local values = config.read_values(config.root(ctx)) or {}
+        memory.config = {hp_item = tonumber(values.hp_item) or 0, mp_item = tonumber(values.mp_item) or 0}
     end
     local hp, mp = character.hp / character.max_hp, character.mp / character.max_mp
     if hp < 0.60 then memory.need_hp = true elseif hp > 0.65 then memory.need_hp = false end

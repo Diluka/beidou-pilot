@@ -158,6 +158,12 @@ local expected = {
         apply = 2,
         transition = 3,
     },
+    config = {
+        read = 1,
+        read_values = 1,
+        flag = 3,
+        root = 1,
+    },
     receipts = {
         offer = 2,
         pending = 1,
@@ -408,6 +414,8 @@ end
 
 local defaults = require("defaults")
 local expected_defaults = {
+    owner_name = "",
+    owner_character_id = 0,
     attack_skill_id = 0,
     hp_item = 0,
     mp_item = 0,
@@ -420,6 +428,13 @@ local expected_defaults = {
     idle_rope_clearance = 50,
     metrics_enabled = 1,
     map_heat_enabled = 1,
+    memory_enabled = 0,
+    action_proxy = 1,
+    survival_arbiter = 1,
+    behavior_arbiter = 1,
+    growth_arbiter = 1,
+    external_intake = 1,
+    domain_channel = 0,
     attack_mode = "melee",
     attack_range = 110,
     min_range = 60,
@@ -455,6 +470,7 @@ function mode_of(bot)
 end
 
 dofile("bot/test/test_move.lua")
+dofile("bot/test/test_config.lua")
 dofile("bot/test/test_io.lua")
 dofile("bot/test/test_events.lua")
 dofile("bot/test/test_plugin.lua")
@@ -534,4 +550,5 @@ dofile("bot/test/test_metrics_wire.lua")
 dofile("bot/test/test_map_heat.lua")
 dofile("bot/test/test_map_heat_storage.lua")
 dofile("bot/test/test_phase_profile.lua")
+dofile("bot/test/test_config_contract.lua")
 print(("bot smoke ok: %d modules"):format(module_count))

@@ -38,6 +38,7 @@
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
 | `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
+| `lib.config` | `read(path)`、`read_values(root)`、`flag(root, key, default)`、`root(context)`；集中解析 `config.conf`/`checkpoint.conf` 等行式 `key=value` 配置，缓存时机仍由各调用点持有 |
 | `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
 | `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`admit(ctx, command, character)`、`settle(ctx, command)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)`、`finish_delayed(ctx, request, ok, reason)` |
@@ -49,7 +50,7 @@
 
 镜像公共包包含 `plugins.conf` 与 `plugins/<id>/main.lua`；主控启动后由 `lib/plugin_host.lua` 读取清单、读取插件入口源码，并通过 Runtime 的 `context.plugins.start` 拉起独立 tick 会话。新增插件只需要添加目录并在公共清单加一行，不需要改主控或其他插件。
 
-- 清单字段：`plugin.<id>.enabled=0|1`、`legacy=0|1`、`role=survival|behavior|growth`、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数，越小越先）、`interval_ms`（非 legacy 插件保留）。未知键、非法值或缺必填使整份清单无效。
+- 清单字段：`plugin.<id>.enabled=0|1`、`legacy=0|1`、`role=survival|behavior|growth`、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数，越小越先）、`interval_ms`（非 legacy 插件保留；当前只解析校验，不参与调度消费）。未知键、非法值或缺必填使整份清单无效。
 - legacy 条目：当前 8 个现有会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）在迁移期登记为 legacy，由主控插件主机按清单 `order` 启动与监督（R3 起；此前由 CLI 启动）。会话 id 为 32 位十六进制（原生取消协议要求），主机发布 `bot.sessions` 共享事实供主控发现；`done`/`supply_handoff` 正常结束不重启，其余故障退避重启。非 legacy 插件使用 `plugins/<id>/main.lua` 由同一主机启动；默认启用 `plugin.growth_admission` 插件会话，负责成长窗口选择并发布 `bot.growth_lane` 事实，主控只观察让行。
 - 入口：`plugins/<id>/main.lua` 定义 `main(context)`，用 `lib.plugin.run(context, spec)` 接入生命周期（`describe/load/tick/on_event/on_preempt/on_resume`，缺省回调跳过）。`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`、`plugin.resume` 保留给准入钩子。回调抛错由 Runtime 结束会话，主机按故障处理。
 - 主机：主控在世界观察后调用 `lib.plugin_host.step(context)`，session id 为 32 位十六进制（原生取消协议要求），每 tick 用 `context.tick.session_status` 检查。会话结束且已放键时，`return_value=done` 或 `return_reason=supply_handoff` 视为预期退出，发 `plugin.done` 且不重启；其余发 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
@@ -206,10 +207,12 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 
 ## 默认值
 
-默认配置键与值如下（契约来源见 [`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表）：
+默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/test/test_config_contract.lua` 逐项锁定：
 
 | 键 | 默认值 |
 | --- | --- |
+| `owner_name` | `""` |
+| `owner_character_id` | `0` |
 | `attack_skill_id` | `0` |
 | `attack_mode` | `"melee"` |
 | `attack_range` | `110` |
@@ -231,12 +234,34 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
 | `map_heat_enabled` | `1` |
+| `memory_enabled` | `0` |
+| `action_proxy` | `1` |
+| `survival_arbiter` | `1` |
+| `behavior_arbiter` | `1` |
+| `growth_arbiter` | `1` |
+| `external_intake` | `1` |
+| `domain_channel` | `0` |
 | `resident_equipment_enabled` | `1` |
+| `resident_equipment_safe_maps` | `""` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
 | `skill_template` | `"auto"` |
 
-将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。缺失或无法解析的值使用表中默认值。
+将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。合法键集合就是上表：`bot/lib/state.lua` 只合并表内键，缺失或无法解析的数字使用默认值，字符串默认值原样保留；表中没有的键不进入 `bot.config`，等价于忽略。
+
+### 角色可选开关
+
+以下运行期开关缺省值见上表。`action_proxy`、`survival_arbiter`、`behavior_arbiter`、`growth_arbiter`、`external_intake` 缺省启用，写 `0` 关闭并回退旧路径，且都要求 Runtime 提供事件总线（没有事件总线时即使写 `1` 也回退）；`domain_channel` 与 `memory_enabled` 缺省关闭。
+
+- `action_proxy`：item/equip/auto_ap/skill_up 动作由主控代理提交；`0` 回退各会话本地直提。
+- `survival_arbiter`：生存用药走 `item` 槽意图仲裁；`0` 回退旧直接提交路径。
+- `behavior_arbiter`：idle/navigate/follow/hunt 走一般意图仲裁；`0` 回退直接运行旧路径。
+- `growth_arbiter`：equipment/ap/sp 成长事务走排他意图窗口；`0` 回退旧本地直提路径。
+- `external_intake`：CLI、Web（host 邮箱）与游戏内聊天命令进入统一 latest-only 外部意图入口；`0` 回退逐条立即处理。
+- `domain_channel`：域协调器接口预留的跨 bot 槽位通道，只认 `1`，缺省关闭。
+- `memory_enabled`：旧 `bot` 命名空间模式/位置 reconcile 与 `memory/repair` 事件，缺省 `0`，只有显式非 `0` 才启用。
+
+这些开关由各会话在启动时读取一次并缓存，运行中修改 `config.conf` 需要重启 Bot。`owner_name`/`owner_character_id` 供跨图跟随识别 owner 身份，留空或 `0` 时按当前跟随目标解析。
 
 ## 指令、状态与事件
 
