@@ -13,11 +13,10 @@
 -- 自主 follow 会话据此确认跟随对象，目标切换由插件侧撤销并重新激活。
 local M = {}
 
-local function busy(kind, state, mode, scene_generation)
+local function busy(kind, state, scene_generation)
     return {
         busy = true,
         kind = kind,
-        mode = mode,
         scene_generation = scene_generation,
     }
 end
@@ -27,26 +26,26 @@ local function growth_claim(state)
     return type(lane) == "table" and lane.claim ~= nil
 end
 
--- state 是主控 memory；mode 是主控模式；scene_generation 可省略。
+-- state 是主控 memory；mode 只用于窗口优先级判断，不进入返回的共享事实。
 -- 返回只含布尔/有限数字/字符串的浅层表，可直接作为共享事实值。
 local function project(state, mode, scene_generation)
-    if mode == "dead" then return busy("dead", state, mode, scene_generation) end
-    if state.revive_pending ~= nil then return busy("revive", state, mode, scene_generation) end
+    if mode == "dead" then return busy("dead", state, scene_generation) end
+    if state.revive_pending ~= nil then return busy("revive", state, scene_generation) end
     if state.supply_retreat ~= nil or mode == "retreat" or mode == "supply_hold" then
-        return busy("retreat", state, mode, scene_generation)
+        return busy("retreat", state, scene_generation)
     end
-    if state.quick_move ~= nil then return busy("quick_move", state, mode, scene_generation) end
+    if state.quick_move ~= nil then return busy("quick_move", state, scene_generation) end
     if state.primary_idle_request ~= nil or state.primary_idle_release ~= nil then
-        return busy("command", state, mode, scene_generation)
+        return busy("command", state, scene_generation)
     end
-    if state.travel ~= nil or mode == "travel" then return busy("travel", state, mode, scene_generation) end
+    if state.travel ~= nil or mode == "travel" then return busy("travel", state, scene_generation) end
     -- field：主控即将在 idle/hunt/follow 模式直接执行行为（例如回图/避险接管），
     -- 供自主行为插件在接管前让出仲裁。
-    if state.controller_field == true then return busy("field", state, mode, scene_generation) end
-    if state.idle_rope_exit ~= nil then return busy("rope_exit", state, mode, scene_generation) end
-    if growth_claim(state) then return busy("growth", state, mode, scene_generation) end
-    if mode == "recover" then return busy("recover", state, mode, scene_generation) end
-    return {busy = false, mode = mode, scene_generation = scene_generation}
+    if state.controller_field == true then return busy("field", state, scene_generation) end
+    if state.idle_rope_exit ~= nil then return busy("rope_exit", state, scene_generation) end
+    if growth_claim(state) then return busy("growth", state, scene_generation) end
+    if mode == "recover" then return busy("recover", state, scene_generation) end
+    return {busy = false, scene_generation = scene_generation}
 end
 
 function M.snapshot(state, mode, scene_generation)

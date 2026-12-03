@@ -32,7 +32,8 @@ function M.step(ctx, world, preempt, workflow)
     local safe = not preempt and not ctx.growth_blocked and control
         and type(control.controller_session_id) == "string"
         and (scope or not workflow and not state.supply_retreat
-            and (control.mode == "idle" or control.mode == "hunt" or control.mode == "follow"))
+            and control.phase == nil
+            and (control.kind == "idle" or control.kind == "hunt" or control.kind == "follow"))
         and world.ready and world.character and world.character.id == control.character_id
         and world.character.hp and world.character.hp > 0
         and not state.bot.supply_requested and not state.bot.supply_inflight

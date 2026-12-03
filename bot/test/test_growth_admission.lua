@@ -1,5 +1,5 @@
 local admission = require("lib.growth_admission")
-local control = {mode = "hunt", status = "ready", controller_session_id = "main",
+local control = {kind = "hunt", phase = nil, status = "ready", controller_session_id = "main",
     character_id = 7, scene_generation = 5}
 local facts = {["bot.controller_context"] = {value = control}}
 local engine = {held = {}, slots = {transaction = {}}}
@@ -96,7 +96,7 @@ local scope = {token = "lease", equipment_ref = "eq1|purchased", expires_at = os
 local supply_goal = {kind = "supply", status = "ready", controller_session_id = "main",
     character_id = 7, scene_generation = 5, request_id = scope.token, workflow_token = scope.token}
 facts["bot.primary_goal"] = {session_id = "resident-primary-goal", value = supply_goal}
-control.mode, control.growth_window = "supply_hold", nil
+control.phase, control.kind, control.growth_window = "supply_hold", "supply", nil
 assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
 assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
 supply_goal.workflow_token = nil
@@ -125,5 +125,18 @@ do
     assert(admission_source:find('read("bot.controller_context")', 1, true) ~= nil,
         "growth admission must read the controller context fact")
 end
+
+-- R2：recover 等业务阶段不得被当作 idle 打开成长窗口（controller_context.phase）。
+control.kind, control.phase = "idle", "recover"
+ctx.state.supply_retreat = nil
+facts["bot.growth.ap"] = {session_id = "side-ap", value = request}
+request.demand = true
+ctx.state.growth_lane.next_at = 0
+ctx.tick.time = 12
+assert(admission.step(ctx, world) == false and not ctx.state.growth_lane.claim,
+    "a non-nil business phase must block growth admission")
+control.phase = nil
+assert(admission.step(ctx, world) == true and ctx.state.growth_lane.claim ~= nil,
+    "nil phase with idle kind opens the window")
 
 print("independent growth admission and release: ok")

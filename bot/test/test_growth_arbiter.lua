@@ -132,7 +132,7 @@ local function new_worker(name, options)
     end
     local window = options.window or "controller:30"
     local goal = {
-        mode = "idle", status = "ready", character_id = 7,
+        kind = "idle", phase = nil, status = "ready", character_id = 7,
         controller_session_id = "controller", growth_window = window, scene_generation = 5,
     }
     local facts = {
@@ -465,7 +465,7 @@ do
     local published
     local facts = {
         ["bot.controller_context"] = {value = {
-            mode = "idle", status = "ready", growth_window = "main:1",
+            kind = "idle", phase = nil, status = "ready", growth_window = "main:1",
             controller_session_id = "main", character_id = 7, scene_generation = 5,
         }},
         ["bot.growth.ap"] = {session_id = "side-ap", value = {

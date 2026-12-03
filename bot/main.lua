@@ -294,7 +294,7 @@ local function main(context)
             -- 世界未就绪时不提供 executor kind，让协调者保持等待。
             local controller_context = {
                 controller_session_id = context.tick.script_id,
-                mode = current_mode(),
+                phase = bot.phase,
                 scene_generation = current_world and current_world.scene_generation or nil,
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
@@ -337,10 +337,11 @@ local function main(context)
                 controller_context.character_id = controller_character.id
             end
             context.shared.publish("bot.controller_context", controller_context, CONTROLLER_STATE_TTL_MS, "role")
-            local controller_context_signature = tostring(controller_context.mode) .. "|"
+            local controller_context_signature = tostring(controller_context.kind) .. "|"
+                .. tostring(controller_context.phase) .. "|"
                 .. tostring(controller_context.status) .. "|" .. tostring(controller_context.growth_window)
                 .. "|" .. tostring(controller_context.growth_supply_token)
-                .. "|" .. tostring(controller_context.kind) .. "|" .. tostring(controller_context.request_id)
+                .. "|" .. tostring(controller_context.request_id)
                 .. "|" .. tostring(controller_context.growth_blocked)
                 .. "|" .. tostring(controller_context.growth_workflow_token)
             if memory.controller_context_signature ~= controller_context_signature then
@@ -355,14 +356,13 @@ local function main(context)
             local snapshot = controller_state.snapshot(memory, current_mode(),
                 current_world and current_world.scene_generation)
             context.shared.publish("bot.controller_state", snapshot, CONTROLLER_STATE_TTL_MS, "role")
-            local signature = (snapshot.busy and snapshot.kind or "idle") .. "|" .. tostring(snapshot.mode)
+            local signature = (snapshot.busy and snapshot.kind or "idle")
                 .. "|" .. tostring(snapshot.target)
             if memory.controller_signature ~= signature then
                 memory.controller_signature = signature
                 io_module.event(context, "controller/state", {
                     busy = snapshot.busy,
                     kind = snapshot.kind,
-                    mode = snapshot.mode,
                     target = snapshot.target,
                     scene_generation = snapshot.scene_generation,
                 })
@@ -442,7 +442,7 @@ local function main(context)
     if memory_reconcile_enabled and world and world.ready and world.character then
         -- 客户端观察为唯一权威：启动/运行中以 live 覆盖 memory 冲突字段并发布修复事件
         local live = {
-            mode = current_mode(), map_id = world.map_id, level = world.character.level,
+            map_id = world.map_id, level = world.character.level,
             x = world.character.x, y = world.character.y, hp = world.character.hp,
             on_ground = world.character.on_ground,
         }

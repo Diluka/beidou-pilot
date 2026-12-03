@@ -6,9 +6,9 @@ local function is_busy(snapshot, kind)
     return snapshot.busy == true and snapshot.kind == kind
 end
 
--- 1) 无窗口：busy=false，只带 mode/scene_generation。
+-- 1) 无窗口：busy=false，只带 scene_generation；mode 不再进入事实。
 local idle = controller.snapshot({}, "idle", 7)
-assert(idle.busy == false and idle.kind == nil and idle.mode == "idle" and idle.scene_generation == 7)
+assert(idle.busy == false and idle.kind == nil and idle.mode == nil and idle.scene_generation == 7)
 assert(controller.snapshot(nil, "idle") ~= nil, "snapshot accepts a missing state table")
 assert(controller.snapshot({}, "idle").busy == false)
 

@@ -16,7 +16,7 @@ local function fake_context()
     local sessions = {managed = "1", equipment = "eq-1", ap = "ap-1", sp = "sp-1"}
     facts["bot.sessions"] = {session_id = "main", value = sessions}
     facts["bot.controller_context"] = {session_id = "main", value = {
-        controller_session_id = "main", mode = "idle", status = "ready", character_id = 7,
+        controller_session_id = "main", kind = "idle", phase = nil, status = "ready", character_id = 7,
         scene_generation = 5, growth_blocked = 0}}
     facts["bot.growth.ap"] = {session_id = "ap-1", value = {demand = true, character_id = 7, scene_generation = 5}}
     facts["bot.growth.equipment"] = {session_id = "eq-1", value = {demand = false, character_id = 7, scene_generation = 5}}

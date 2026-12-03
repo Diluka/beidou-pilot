@@ -77,14 +77,14 @@ local function admission(ctx, world, worker)
     end
     -- supply 收货许可仍以 coordinator goal 的 workflow_token 为界（R4 再迁）。
     local supply_scope = false
-    if control.mode == "supply_hold" and worker == "equipment" and type(grant.equipment_ref) == "string" then
+    if control.phase == "supply_hold" and worker == "equipment" and type(grant.equipment_ref) == "string" then
         local goal_fact = ctx.shared.read("bot.primary_goal")
         local goal = goal_fact and goal_fact.session_id == "resident-primary-goal" and goal_fact.value
         supply_scope = type(goal) == "table" and goal.kind == "supply" and not goal.workflow_token
             and goal.request_id == grant.workflow_token
             and type(grant.workflow_deadline) == "number" and os.time() < grant.workflow_deadline
     end
-    if not (active_primary[control.mode] and grant.equipment_ref == nil or supply_scope) then
+    if not (control.phase == nil and active_primary[control.kind] and grant.equipment_ref == nil or supply_scope) then
         return nil, "admission_denied"
     end
     return grant.window, nil, grant.equipment_ref
