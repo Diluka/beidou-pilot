@@ -25,6 +25,7 @@
 | `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与目标事实（mode 仅内部判优先级，不进入事实；R1a/R1e/R2） |
 | `lib.supply_controller` | `check_supply(context, world)`、`retreat_observed(world)`、`retreat_record(facts)`、`command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)`、`supply_busy(quick_move, retreat)`、`map_binding_guard(supply_guard, hunt_map, safe_map, map_id, scoped_supply)`、`retreat_failure_record(retreat, reason, map_id, session_id)`；主控补给状态机的判定与状态构造，动作/事件/交接仍由主控派发（R4 前置） |
 | `lib.supply_plan` | `read(root)`；统一读取 `plan.conf`，返回 `text`、`hunt_map`、`safe_map`、`safe_map_count`、`retreat_route`、`route`（R4 机械切片 A） |
+| `lib.workflow_window` | `read(root, instance_id, controller_id, character_id)`、`parked(retreat)`、`select(marker, world, growth_sessions, now)`、`workflow_facts(memory, workflow_hold)`、`claim(marker, character_id, scene_generation, survival_session_id, behavior_sessions, growth_sessions, now)`；workflow 输入窗口读取、到达停驻判定、补给装备窗口选择、controller_context 成长窗口事实投影与 `bot.workflow_yield` claim 构造（R4 机械切片 C） |
 | `lib.command_facts` | `publish_event(context, command, now)`、`publish_state(context, memory, behavior)`、`behavior_for(command)`；应用成功的命令事件、持久命令状态投影与行为命令映射（T4.3 R2 切片 6） |
 | `lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
 | `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
@@ -148,7 +149,7 @@ heal_item=2000000
 
 执行时 `mode=retreat`；失败、停止或结果待核对时进入 `supply_hold`。`state.json.supply_retreat` 记录实际状态、目标地图、失败原因和交接 ID。`sheltered` 是同图保护，不是抵达；只在现场完整时选择同图避险。`stop`/`stay` 可结束正在执行的撤退并保持停手，不会启动新一轮购物。
 
-R4 前置切片起，主控补给状态机中可独立测试的判定与状态构造收口到 `lib.supply_controller.lua`：低水位事实读取（`check_supply`）、撤退现场可确认判定（`retreat_observed`）、`memory.supply_retreat` 记录与撤退失败状态/事件载荷、命令循环的 `supply_protected`/`supply_busy` 门禁、地图绑定 `supply_guard` 判定。撤退的停手清理与输入释放、撤退行走/路由/回城卷、交接（handoff/resume）、`workflow_window` 与全部事件发送仍逐字保留在主控 `main.lua`；本切片不改字段、事件名、事件时机或回执结果，后续 #746/R4 切片再迁移这些动作。
+R4 前置切片起，主控补给状态机中可独立测试的判定与状态构造收口到 `lib.supply_controller.lua`：低水位事实读取（`check_supply`）、撤退现场可确认判定（`retreat_observed`）、`memory.supply_retreat` 记录与撤退失败状态/事件载荷、命令循环的 `supply_protected`/`supply_busy` 门禁、地图绑定 `supply_guard` 判定。撤退的停手清理与输入释放、撤退行走/路由/回城卷、交接（handoff/resume）、workflow 输入读取条件与全部事件发送仍逐字保留在主控 `main.lua`；本切片不改字段、事件名、事件时机或回执结果，后续 #746/R4 切片再迁移这些动作。R4 机械切片 C 把 workflow 窗口的到达停驻判定、补给装备窗口选择、`controller_context` 成长窗口事实投影与 `bot.workflow_yield` claim 构造收口到 `lib.workflow_window.lua`。
 
 ## 地形平台定位
 

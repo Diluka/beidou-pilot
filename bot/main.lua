@@ -278,23 +278,12 @@ local function main(context)
                 scene_generation = current_world and current_world.scene_generation or nil,
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
-                growth_supply_token = workflow_hold and workflow_hold.token or nil,
                 growth_blocked = memory.growth_blocked and 1 or 0,
                 status = memory.primary_idle_request and memory.primary_idle_request._transaction_unknown
                     and "transaction_unknown" or "ready",
             }
-            local growth_workflow = memory.growth_workflow
-            if type(growth_workflow) == "table" then
-                if growth_workflow.token then controller_context.growth_workflow_token = growth_workflow.token end
-                if growth_workflow.equipment_ref then
-                    controller_context.growth_workflow_equipment_ref = growth_workflow.equipment_ref
-                end
-                if growth_workflow.expires_at then
-                    controller_context.growth_workflow_expires_at = growth_workflow.expires_at
-                end
-                if growth_workflow.scene_generation then
-                    controller_context.growth_workflow_scene_generation = growth_workflow.scene_generation
-                end
+            for key, value in pairs(workflow_window.workflow_facts(memory, workflow_hold)) do
+                controller_context[key] = value
             end
             if current_world and current_world.ready then
                 local request = memory.primary_idle_request
@@ -800,17 +789,15 @@ local function main(context)
         end
     end
     if #commands > 0 then memory.force_publish = true end
-    local parked = memory.supply_retreat and memory.supply_retreat.handoff_id
-        and memory.supply_retreat.status == "arrived"
+    local parked = workflow_window.parked(memory.supply_retreat)
     local marker
     if context.shared and context.survival_session_id and not memory.quick_move and not memory.travel
         and (not memory.supply_retreat or parked) and not bot.supply_requested then
         marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
             context.tick.script_id, character.id)
     end
-    local supply_equipment = context.growth_sessions and parked and marker and marker.kind == "supply"
-        and marker.equipment_ref and marker.scene_generation == world.scene_generation
-        and marker.expires_at > os.time() and marker or nil
+    local supply_equipment = parked
+        and workflow_window.select(marker, world, context.growth_sessions, os.time()) or nil
     if supply_equipment then workflow_hold = marker end
     -- T4.3 R2：成长窗口选择已由插件会话调度；主控只把会阻断窗口的业务状态发布
     -- 为 growth_blocked/workflow 事实，并观察 bot.growth_lane 决定是否让行。
@@ -897,13 +884,8 @@ local function main(context)
         if memory.binding_nav then release_binding() end
         context.game.player.stop("owned")
         if not memory.binding_nav and character.hp and character.hp > 0 then
-            local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
-                character_id = character.id, scene_generation = world.scene_generation,
-                survival = context.survival_session_id,
-                allow_input = not marker.equipment_ref and marker.scene_generation == world.scene_generation
-                    and marker.expires_at > os.time()}
-            for name, id in pairs(behavior_sessions) do claim[name] = id end
-            for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
+            local claim = workflow_window.claim(marker, character.id, world.scene_generation,
+                context.survival_session_id, behavior_sessions, context.growth_sessions, os.time())
             context.shared.publish("bot.workflow_yield", claim, 600, "scene")
         else
             context.shared.publish("bot.workflow_yield", false, 600, "scene")
