@@ -73,7 +73,7 @@ end
 local function release_move(env)
     local api = player(env)
     if not api then return end
-    api.move(nil, "x")
+    api.move(nil)
 end
 
 local function release_owned(env)
@@ -519,12 +519,16 @@ local function tick(state, env)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
-    if not character.platform then
+    if not character.platform and state.on_rope == true then
+        -- 绳上角色没有平台投影；继续执行 rope 边，不能因为等平台观察而丢掉绳状态。
+        state.x, state.y = character.x, character.y
+    elseif not character.platform then
         release_move(env)
         publish_state(state, env, "waiting_observation", "character_platform_unknown")
         return true
+    else
+        state.x, state.y, state.platform = character.x, character.y, character.platform
     end
-    state.x, state.y, state.platform = character.x, character.y, character.platform
     cleanup_avoid(state, env.now)
     if type(character.hp) == "number" then
         if type(state.last_hp) == "number" and character.hp < state.last_hp then
