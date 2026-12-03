@@ -1,7 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 -- T4.3 R1e follow 自主激活契约：follow 会话从主控发布的 controller_state
--- （mode/target/busy）读取跟随目标并自主申请租约，不再等待 goal 委派。
+-- （target/busy）读取跟随目标并自主申请租约，不再等待 goal 委派。
 -- 覆盖：无事实/非 follow 模式/busy 保守禁用，selector 目标交回主控，目标切换
 -- 先撤销再以新目标重新激活，behavior_retire 点名时释放。
 -- lib.field_resident 用桩替换，只验证 follow_resident 的目标解析与门禁决策。
@@ -65,13 +65,13 @@ assert(follow.main(ctx) == false and latest().enabled == false and latest().requ
 assert(latest().kind == "follow", "follow must keep its behavior kind")
 
 -- 2) follow 模式且不忙、目标是玩家名：自主激活并把目标交给行为阶段。
-controller = {busy = false, mode = "follow", target = "Alice", scene_generation = 3}
+controller = {busy = false, target = "Alice", scene_generation = 3}
 command = {kind = "follow"}
 ctx = context()
 assert(follow.main(ctx) == true and latest().enabled == true and latest().request.target == "Alice",
-    "follow must activate from mode and target")
+    "follow must activate from command kind and target")
 
--- 3) busy 或非 follow 模式：撤销。
+-- 3) busy 或非 follow 命令：撤销。
 controller.busy = true
 assert(follow.main(context()) == false and latest().enabled == false)
 controller.busy = false
@@ -80,7 +80,6 @@ assert(follow.main(context()) == false and latest().enabled == false)
 
 -- 4) selector 目标（npc:/portal:/point:）仍由主控直接导航，会话不激活。
 command.kind = "follow"
-controller.mode = "follow"
 for _, target in ipairs({"npc:Bob", "portal:up", "point:1,2"}) do
     controller.target = target
     assert(follow.main(context()) == false and latest().enabled == false
@@ -104,8 +103,8 @@ assert(follow.main(context(state)) == false and latest().enabled == false,
 retire = nil
 assert(follow.main(context(state)) == true and latest().enabled == true)
 
--- 7) 跟随目标消失（stop/stay 后 mode 变化）：撤销。
-controller = {busy = false, mode = "idle"}
+-- 7) 跟随目标消失（stop/stay 后命令非 follow）：撤销。
+controller = {busy = false}
 assert(follow.main(context()) == false and latest().enabled == false)
 
 print("follow resident autonomy contract ok")

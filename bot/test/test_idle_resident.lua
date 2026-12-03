@@ -11,7 +11,7 @@ package.loaded["lib.move"] = {new = function() return {} end}
 package.loaded["lib.state"] = {new = function() return {config = {}} end}
 package.loaded["lib.idle"] = {step = function(_, world) calls = calls + 1; assert(world.character.platform == 5); return "waiting" end}
 local resident = dofile("bot/lib/idle_resident.lua")
-local controller = {busy = false, mode = "idle"}
+local controller = {busy = false}
 local command = {kind = "idle"}
 local retire = nil
 local ctx = {state = {}, tick = {script_id = "worker", time = 1, session_status = function() return {control_released = true} end},
