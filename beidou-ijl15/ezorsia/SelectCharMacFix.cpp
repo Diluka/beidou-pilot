@@ -61,7 +61,7 @@ void AppendTraceLog(const std::string& line) {
 const std::vector<unsigned short>& TraceOpcodes() {
     static const std::vector<unsigned short> opcodes = [] {
         char value[256]{};
-        const DWORD length = GetEnvironmentVariableA(kTraceOpcodeEnv, value, static_cast<DWORD>(value.size()));
+        const DWORD length = GetEnvironmentVariableA(kTraceOpcodeEnv, value, static_cast<DWORD>(sizeof(value)));
         std::vector<unsigned short> parsed;
         if (length == 0 || length >= sizeof(value)) return parsed;
         const std::string text(value, length);
