@@ -27,6 +27,7 @@ def is_survival_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT
 
 
 BEHAVIOR_WORKERS = ("idle", "navigate", "follow", "hunt")
+GROWTH_WORKERS = ("equipment", "ap", "sp")
 
 
 def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> str | None:

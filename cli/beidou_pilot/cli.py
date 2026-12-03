@@ -2,7 +2,6 @@
 
 import argparse
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -15,7 +14,14 @@ import time
 from typing import TYPE_CHECKING, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import BEHAVIOR_WORKERS, IMAGE_BOT_ROOT, behavior_worker, is_growth_script, is_survival_script
+from .bot_package import (
+    BEHAVIOR_WORKERS,
+    GROWTH_WORKERS,
+    IMAGE_BOT_ROOT,
+    behavior_worker,
+    is_growth_script,
+    is_survival_script,
+)
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
@@ -323,164 +329,9 @@ def launch_script(
     return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
 
 
-@dataclass(frozen=True)
-class LegacyBotPlugin:
-    """公共插件清单中的 legacy 条目；迁移期由 CLI 启动现有会话。"""
-
-    id: str
-    role: str
-    kind: str | None
-    entry: str
-    order: int
-
-
-GROWTH_KINDS = ("equipment", "ap", "sp")
-LEGACY_ROLES = frozenset(("survival", "behavior", "growth"))
-MAX_BOT_PLUGIN_ENTRY = 256
-MAX_BOT_PLUGIN_ORDER = 1_000_000
-MAX_BOT_PLUGIN_INTERVAL_MS = 600_000
-
-DEFAULT_LEGACY_BOT_PLUGINS: tuple[LegacyBotPlugin, ...] = (
-    LegacyBotPlugin("survival", "survival", None, "survival.lua", 10),
-    LegacyBotPlugin("idle", "behavior", "idle", "idle_resident.lua", 20),
-    LegacyBotPlugin("navigate", "behavior", "navigate", "navigate_resident.lua", 21),
-    LegacyBotPlugin("follow", "behavior", "follow", "follow_resident.lua", 22),
-    LegacyBotPlugin("hunt", "behavior", "hunt", "hunt_resident.lua", 23),
-    LegacyBotPlugin("equipment", "growth", "equipment", "equipment_resident.lua", 30),
-    LegacyBotPlugin("ap", "growth", "ap", "ap_resident.lua", 31),
-    LegacyBotPlugin("sp", "growth", "sp", "sp_resident.lua", 32),
-)
-
-
-def _positive_int(text: str) -> int | None:
-    if not text.isascii() or not text.isdigit():
-        return None
-    value = int(text)
-    return value if value > 0 else None
-
-
-def _bot_plugin_manifest_error(message: str, details: JsonObject | None = None) -> ClientError:
-    return ClientError("bot_plugin_manifest_invalid", message, details or {})
-
-
-def _parse_bot_plugins(text: str) -> list[LegacyBotPlugin]:
-    """解析公共插件清单；返回按 order 排序的启用 legacy 条目。"""
-    entries: dict[str, dict[str, object]] = {}
-    order_ids: list[str] = []
-    for number, line in enumerate(text.splitlines(), 1):
-        trimmed = line.strip()
-        if not trimmed or trimmed.startswith("#"):
-            continue
-        key, separator, raw_value = trimmed.partition("=")
-        match = re.fullmatch(r"plugin\.([A-Za-z0-9_-]+)\.([a-z_]+)", key.strip()) if separator else None
-        if match is None:
-            raise _bot_plugin_manifest_error(f"插件清单第 {number} 行格式无效。", {"line": number})
-        plugin_id, field = match.group(1), match.group(2)
-        value = raw_value.strip()
-        entry = entries.get(plugin_id)
-        if entry is None:
-            entry = {"enabled": "0", "legacy": "0"}
-            entries[plugin_id] = entry
-            order_ids.append(plugin_id)
-        if field in ("enabled", "legacy"):
-            if value not in ("0", "1"):
-                raise _bot_plugin_manifest_error(
-                    f"插件 {plugin_id} 的 {field} 只接受 0 或 1。", {"line": number, "plugin": plugin_id}
-                )
-            entry[field] = value
-        elif field == "interval_ms":
-            parsed = _positive_int(value)
-            if parsed is None or parsed > MAX_BOT_PLUGIN_INTERVAL_MS:
-                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 interval_ms 无效。", {"line": number})
-            entry[field] = parsed
-        elif field == "role":
-            if value not in LEGACY_ROLES:
-                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 role 无效。", {"line": number})
-            entry[field] = value
-        elif field == "kind":
-            if not value:
-                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 kind 为空。", {"line": number})
-            entry[field] = value
-        elif field == "entry":
-            entry[field] = value
-        elif field == "order":
-            parsed = _positive_int(value)
-            if parsed is None or parsed > MAX_BOT_PLUGIN_ORDER:
-                raise _bot_plugin_manifest_error(f"插件 {plugin_id} 的 order 须为正整数。", {"line": number})
-            entry[field] = parsed
-        else:
-            raise _bot_plugin_manifest_error(
-                f"插件清单第 {number} 行含未知字段：{field}。", {"line": number, "plugin": plugin_id}
-            )
-
-    legacy: list[LegacyBotPlugin] = []
-    for plugin_id in order_ids:
-        entry = entries[plugin_id]
-        if entry["legacy"] == "1":
-            role = entry.get("role")
-            kind = entry.get("kind")
-            entry_path = entry.get("entry")
-            order = entry.get("order")
-            if not isinstance(role, str):
-                raise _bot_plugin_manifest_error(f"legacy 插件 {plugin_id} 缺少 role。", {"plugin": plugin_id})
-            if role == "survival":
-                if kind is not None:
-                    raise _bot_plugin_manifest_error(
-                        f"legacy survival 插件 {plugin_id} 不应带 kind。", {"plugin": plugin_id}
-                    )
-            else:
-                valid_kinds = BEHAVIOR_WORKERS if role == "behavior" else GROWTH_KINDS
-                if not isinstance(kind, str) or kind not in valid_kinds:
-                    raise _bot_plugin_manifest_error(
-                        f"legacy 插件 {plugin_id} 的 kind 缺失或无效。", {"plugin": plugin_id}
-                    )
-            if (
-                not isinstance(entry_path, str)
-                or not entry_path
-                or len(entry_path) > MAX_BOT_PLUGIN_ENTRY
-                or entry_path.startswith(("/", "\\"))
-                or ".." in entry_path
-            ):
-                raise _bot_plugin_manifest_error(
-                    f"legacy 插件 {plugin_id} 的 entry 须为非空包内相对路径。", {"plugin": plugin_id}
-                )
-            if not isinstance(order, int):
-                raise _bot_plugin_manifest_error(f"legacy 插件 {plugin_id} 缺少 order。", {"plugin": plugin_id})
-            if entry["enabled"] == "1":
-                legacy.append(LegacyBotPlugin(plugin_id, role, cast(str | None, kind), entry_path, order))
-        elif any(field in entry for field in ("role", "kind", "entry", "order")):
-            raise _bot_plugin_manifest_error(
-                f"非 legacy 插件 {plugin_id} 不应声明 legacy 字段。", {"plugin": plugin_id}
-            )
-
-    survival = [plugin for plugin in legacy if plugin.role == "survival"]
-    if len(survival) != 1:
-        raise _bot_plugin_manifest_error("启用的 legacy 清单必须恰好包含一个 survival 条目。", {})
-    behavior = [plugin for plugin in legacy if plugin.role == "behavior"]
-    growth = [plugin for plugin in legacy if plugin.role == "growth"]
-    if {plugin.kind for plugin in behavior} != set(BEHAVIOR_WORKERS) or len(behavior) != len(BEHAVIOR_WORKERS):
-        raise _bot_plugin_manifest_error("启用的 legacy 清单缺少完整 behavior 条目集合。", {})
-    if {plugin.kind for plugin in growth} != set(GROWTH_KINDS) or len(growth) != len(GROWTH_KINDS):
-        raise _bot_plugin_manifest_error("启用的 legacy 清单缺少完整 growth 条目集合。", {})
-    return sorted(legacy, key=lambda plugin: (plugin.order, plugin.id))
-
-
-def read_bot_plugins(root: Path | None = None) -> list[LegacyBotPlugin]:
-    """读取镜像公共插件清单；文件缺失（旧镜像）回退内置默认，存在但非法报错。"""
-    manifest = (IMAGE_BOT_ROOT if root is None else root) / "plugins.conf"
-    try:
-        text = manifest.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return list(DEFAULT_LEGACY_BOT_PLUGINS)
-    except OSError as error:
-        raise ClientError(
-            "bot_plugin_manifest_unavailable", f"无法读取公共插件清单：{manifest}。", {"path": str(manifest)}
-        ) from error
-    return _parse_bot_plugins(text)
-
-
 HOSTED_SESSION_WAIT_SECONDS = 5.0
 HOSTED_SESSION_POLL_SECONDS = 0.1
+HOSTED_SESSION_KEYS = ("survival", *BEHAVIOR_WORKERS, *GROWTH_WORKERS)
 
 
 def _growth_worker(script: JsonObject, package_root: Path) -> str | None:
@@ -488,17 +339,17 @@ def _growth_worker(script: JsonObject, package_root: Path) -> str | None:
     if not is_growth_script(script, package_root):
         return None
     value = script.get("return_value")
-    if isinstance(value, dict) and value.get("worker") in GROWTH_KINDS:
+    if isinstance(value, dict) and value.get("worker") in GROWTH_WORKERS:
         return cast(str, value["worker"])
     return None
 
 
 def _hosted_session_ids(scripts: list[JsonObject], package_root: Path) -> dict[str, str]:
-    """从 Runtime 会话状态发现主控插件主机启动的清单会话。
+    """从 Runtime 会话状态发现插件主机启动的业务会话。
 
-    T4.3 R3 起会话由插件主机启动，id 是原生取消协议要求的 32 位十六进制，
-    不再携带清单 id；CLI 按模块标记识别 survival/behavior，成长会话按 tick
-    返回值的 worker 字段识别（三个成长会话模块集合相同）。
+    会话 id 是原生取消协议要求的 32 位十六进制，不携带清单标识；CLI 只按镜像包
+    模块标记识别 survival/behavior 与成长会话的 worker 字段，不读取插件清单
+    （清单由主控插件主机解析并负责启动与监督）。
     """
     found: dict[str, str] = {}
     for script in scripts:
@@ -520,38 +371,29 @@ def _hosted_session_ids(scripts: list[JsonObject], package_root: Path) -> dict[s
     return found
 
 
-def _hosted_session_report(legacy_plugins: list[LegacyBotPlugin], found: dict[str, str]) -> JsonObject:
-    behavior: dict[str, str] = {}
-    growth: dict[str, str] = {}
-    survival_id: str | None = None
-    for plugin in legacy_plugins:
-        session_id = found.get("survival" if plugin.role == "survival" else plugin.kind)
-        if session_id is None:
-            continue
-        if plugin.role == "survival":
-            survival_id = session_id
-        elif plugin.role == "behavior" and plugin.kind:
-            behavior[plugin.kind] = session_id
-        elif plugin.role == "growth" and plugin.kind:
-            growth[plugin.kind] = session_id
-    return {"survival_session_id": survival_id, "behavior_sessions": behavior, "growth_sessions": growth}
+def _hosted_session_report(found: dict[str, str]) -> JsonObject:
+    return {
+        "survival_session_id": found.get("survival"),
+        "behavior_sessions": {kind: found[kind] for kind in BEHAVIOR_WORKERS if kind in found},
+        "growth_sessions": {kind: found[kind] for kind in GROWTH_WORKERS if kind in found},
+    }
 
 
 def _await_hosted_sessions(
     bridge: "BridgeClient",
     scripts: list[JsonObject],
-    legacy_plugins: list[LegacyBotPlugin],
     *,
     seconds: float = HOSTED_SESSION_WAIT_SECONDS,
     package_root: Path = IMAGE_BOT_ROOT,
 ) -> JsonObject:
-    expected = {"survival" if plugin.role == "survival" else plugin.kind for plugin in legacy_plugins}
+    """等待插件主机拉起默认的 8 个业务会话；到点按已发现的模块标记回填，不报清单错误。"""
+    expected = set(HOSTED_SESSION_KEYS)
     deadline = time.monotonic() + seconds
     found = _hosted_session_ids(scripts, package_root)
     while not expected.issubset(found) and time.monotonic() < deadline:
         time.sleep(HOSTED_SESSION_POLL_SECONDS)
         found = _hosted_session_ids(bridge.snapshot().get("scripts", []), package_root)
-    return _hosted_session_report(legacy_plugins, found)
+    return _hosted_session_report(found)
 
 
 def start_default_bot(
@@ -563,10 +405,13 @@ def start_default_bot(
     seconds: float | None = None,
     automatic: bool = False,
 ) -> JsonObject:
-    """启动镜像公共机器人包：CLI 只启动主控会话，清单会话由插件主机启动并发现。"""
+    """启动镜像公共机器人包：CLI 只启动主控会话。
+
+    业务会话由主控插件主机按镜像清单启动与监督，CLI 只按模块标记从 Runtime 会话
+    状态发现并回填返回字段，不解析清单、不校验期望集合。
+    """
     if seconds is not None and not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
         raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
-    legacy_plugins = read_bot_plugins()
     state = bridge.snapshot()
     package_root = IMAGE_BOT_ROOT
     entry = package_root / "main.lua"
@@ -583,7 +428,7 @@ def start_default_bot(
     if len(bots) > 1:
         raise ClientError("input_busy", "动态主控数量冲突；请先检查 script status。")
     if bots:
-        hosted = _await_hosted_sessions(bridge, scripts, legacy_plugins, package_root=package_root)
+        hosted = _await_hosted_sessions(bridge, scripts, package_root=package_root)
         return {
             "status": "running",
             "reused": True,
@@ -637,11 +482,7 @@ def start_default_bot(
         extra_context={"plugin_root": plugin_root, "plugin_package_root": plugin_package_root},
     )
     if report.get("status") == "running":
-        report.update(
-            _await_hosted_sessions(
-                bridge, bridge.snapshot().get("scripts", []), legacy_plugins, package_root=package_root
-            )
-        )
+        report.update(_await_hosted_sessions(bridge, bridge.snapshot().get("scripts", []), package_root=package_root))
         report["growth_status"] = "running"
     if automatic and report["status"] != "running":
         completed = report.get("script")

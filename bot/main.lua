@@ -26,6 +26,7 @@ local recovery = require("lib.recovery")
 local equipment = require("lib.equipment")
 local supply_controller = require("lib.supply_controller")
 local supply_plan = require("lib.supply_plan")
+local supply_retreat = require("lib.supply_retreat")
 local return_scroll = require("lib.return_scroll")
 local loot = require("lib.loot")
 local hunt = require("lib.hunt")
@@ -278,23 +279,12 @@ local function main(context)
                 scene_generation = current_world and current_world.scene_generation or nil,
                 growth_window = memory.growth_lane and memory.growth_lane.claim
                     and memory.growth_lane.claim.window or nil,
-                growth_supply_token = workflow_hold and workflow_hold.token or nil,
                 growth_blocked = memory.growth_blocked and 1 or 0,
                 status = memory.primary_idle_request and memory.primary_idle_request._transaction_unknown
                     and "transaction_unknown" or "ready",
             }
-            local growth_workflow = memory.growth_workflow
-            if type(growth_workflow) == "table" then
-                if growth_workflow.token then controller_context.growth_workflow_token = growth_workflow.token end
-                if growth_workflow.equipment_ref then
-                    controller_context.growth_workflow_equipment_ref = growth_workflow.equipment_ref
-                end
-                if growth_workflow.expires_at then
-                    controller_context.growth_workflow_expires_at = growth_workflow.expires_at
-                end
-                if growth_workflow.scene_generation then
-                    controller_context.growth_workflow_scene_generation = growth_workflow.scene_generation
-                end
+            for key, value in pairs(workflow_window.workflow_facts(memory, workflow_hold)) do
+                controller_context[key] = value
             end
             if current_world and current_world.ready then
                 local request = memory.primary_idle_request
@@ -800,17 +790,15 @@ local function main(context)
         end
     end
     if #commands > 0 then memory.force_publish = true end
-    local parked = memory.supply_retreat and memory.supply_retreat.handoff_id
-        and memory.supply_retreat.status == "arrived"
+    local parked = workflow_window.parked(memory.supply_retreat)
     local marker
     if context.shared and context.survival_session_id and not memory.quick_move and not memory.travel
         and (not memory.supply_retreat or parked) and not bot.supply_requested then
         marker = workflow_window.read(memory.bot_root, context.game.world and context.game.world.instance_id,
             context.tick.script_id, character.id)
     end
-    local supply_equipment = context.growth_sessions and parked and marker and marker.kind == "supply"
-        and marker.equipment_ref and marker.scene_generation == world.scene_generation
-        and marker.expires_at > os.time() and marker or nil
+    local supply_equipment = parked
+        and workflow_window.select(marker, world, context.growth_sessions, os.time()) or nil
     if supply_equipment then workflow_hold = marker end
     -- T4.3 R2：成长窗口选择已由插件会话调度；主控只把会阻断窗口的业务状态发布
     -- 为 growth_blocked/workflow 事实，并观察 bot.growth_lane 决定是否让行。
@@ -897,13 +885,8 @@ local function main(context)
         if memory.binding_nav then release_binding() end
         context.game.player.stop("owned")
         if not memory.binding_nav and character.hp and character.hp > 0 then
-            local claim = {kind = marker.kind, token = marker.token, request_id = marker.token,
-                character_id = character.id, scene_generation = world.scene_generation,
-                survival = context.survival_session_id,
-                allow_input = not marker.equipment_ref and marker.scene_generation == world.scene_generation
-                    and marker.expires_at > os.time()}
-            for name, id in pairs(behavior_sessions) do claim[name] = id end
-            for name, id in pairs(context.growth_sessions or {}) do claim[name] = id end
+            local claim = workflow_window.claim(marker, character.id, world.scene_generation,
+                context.survival_session_id, behavior_sessions, context.growth_sessions, os.time())
             context.shared.publish("bot.workflow_yield", claim, 600, "scene")
         else
             context.shared.publish("bot.workflow_yield", false, 600, "scene")
@@ -1503,9 +1486,8 @@ local function main(context)
             if plan.safe_map then retreat.goal = plan.safe_map end
             if not retreat.goal then report_retreat_failure(retreat, "safe_map_unavailable") end
         end
-        if not retreat.failed and retreat.reason == "manual" and (not retreat_observed
-            or world.map_id ~= retreat.goal or world.scene_generation ~= retreat.generation
-            or character.id ~= retreat.character_id) then
+        if not retreat.failed
+            and supply_retreat.manual_scene_changed(retreat, retreat_observed, world, character) then
             report_retreat_failure(retreat, "manual_scene_changed")
         end
         if not retreat.failed then
@@ -1515,12 +1497,12 @@ local function main(context)
                     and (return_scroll.match(world, goal, world.inventory_info, now) or false)
                     or false
             end
-            local can_observe = retreat_observed and (world.map_id == goal or retreat.scroll
-                or terrain_scene and terrain_scene.status == "available")
+            local can_observe, observation_reason, at_goal = supply_retreat.can_observe(retreat_observed, world,
+                goal, retreat.scroll, terrain_scene and terrain_scene.status)
             if not can_observe then
                 if memory.travel then travel.suspend(memory.travel, context, preserve_resident_action)
                 else release_movement() end
-                local reason = retreat_observed and "terrain_unavailable" or "world_unavailable"
+                local reason = observation_reason
                 retreat.observation_since = retreat.observation_since or now
                 retreat.status, retreat.protection_reason = "waiting_observation", reason
                 if now - retreat.observation_since < 10 then publish(world); return end
@@ -1528,27 +1510,30 @@ local function main(context)
             else
                 retreat.observation_since = nil
                 retreat.status, retreat.protection_reason = "withdrawing", nil
-                if not memory.travel and not retreat.scroll and world.map_id == goal then return arrive() end
+                if not memory.travel and not retreat.scroll and at_goal then return arrive() end
                 if retreat.scroll then
                     local scroll = retreat.scroll
                     local status, reason = return_scroll.step(scroll, context, world, now)
-                    if reason == "requested" and not retreat.scroll_announced then
+                    local outcome, failure, running, requested = supply_retreat.scroll_outcome(status, reason,
+                        world.map_id, goal, generation, scroll.source_generation)
+                    if requested and not retreat.scroll_announced then
                         retreat.scroll_announced = true
                         io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = scroll.target_map,
                             item_id = scroll.item_id, saved_maps_lower_bound = scroll.saved_maps_lower_bound, result = "requested"})
-                    elseif status == "fallback" then
+                    elseif outcome == "fallback" then
                         io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = scroll.target_map,
                             item_id = scroll.item_id, saved_maps_lower_bound = scroll.saved_maps_lower_bound, result = "fallback", reason = reason})
                         retreat.scroll = false
-                    elseif status == "done" then
-                        if world.map_id == goal and generation ~= scroll.source_generation then return arrive() end
-                        report_retreat_failure(retreat, "destination_unconfirmed")
-                    elseif status == "failed" then
+                    elseif outcome == "arrive" then
+                        return arrive()
+                    elseif outcome == "destination_unconfirmed" then
+                        report_retreat_failure(retreat, failure)
+                    elseif outcome == "failed" then
                         io_module.event(context, "supply/return_scroll", {map_id = world.map_id, goal = scroll.target_map,
                             item_id = scroll.item_id, saved_maps_lower_bound = scroll.saved_maps_lower_bound, result = "failed", reason = reason})
-                        report_retreat_failure(retreat, "return_scroll_" .. (reason or "failed"))
+                        report_retreat_failure(retreat, failure)
                     end
-                    if status == "running" then publish(world); return end
+                    if running then publish(world); return end
                 end
                 if not retreat.failed and not memory.travel then
                     local legs, route_goal = travel.load_route(retreat.route, true)
@@ -1568,28 +1553,25 @@ local function main(context)
                         event.route = "supply_retreat"
                         io_module.event(context, "travel/portal/confirmed", event)
                     end
-                    if status == "done" then
-                        if world.map_id == goal then return arrive() end
-                        report_retreat_failure(retreat, "destination_unconfirmed")
-                    elseif status == "failed" then
-                        report_retreat_failure(retreat, reason or "travel_failed")
-                    end
+                    local outcome, failure = supply_retreat.travel_outcome(status, reason, world.map_id, goal)
+                    if outcome == "arrive" then return arrive()
+                    elseif outcome == "failed" then report_retreat_failure(retreat, failure) end
                 end
             end
         end
         if retreat.failed then
-            if retreat.cancelled or (retreat.scroll and retreat.scroll.phase == "wait") then
+            local branch, branch_reason = supply_retreat.failure_branch(retreat, retreat_observed, terrain_ready,
+                defer_idle_refuge)
+            if branch == "release" then
                 release_movement()
-            elseif not (retreat_observed and terrain_ready) then
+            elseif branch == "waiting_observation" then
                 if memory.mover then move.stop(memory.mover) end
                 memory.idle_guard, memory.mover, memory.mover_attempt_generation = nil, nil, nil
-                retreat.status, retreat.protection_reason = "waiting_observation",
-                    retreat_observed and "terrain_unavailable" or "world_unavailable"
+                retreat.status, retreat.protection_reason = "waiting_observation", branch_reason
                 release_movement()
-            elseif not defer_idle_refuge then
+            elseif branch == "shelter" then
                 local status, reason = idle.step(context, world, memory.graph, ensure_mover, {refuge_only = true})
-                retreat.status = status == "running" and "seeking_refuge"
-                    or (reason == "safe_platform" or reason == "safe_rope") and "sheltered" or "holding"
+                retreat.status = supply_retreat.shelter_status(status, reason)
                 retreat.protection_reason = reason
             end
         end
