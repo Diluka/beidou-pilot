@@ -447,6 +447,76 @@ workbenches/workbench dev/NAME close
 - 绳边暂支持 rope_grab/rope_climb/rope_leave；rope_hop 与 terrain 旧 `rope` 候选边未纳入。
 - combat 执行体尚未设计/实现，movement 与 combat 的并发协同未验证。
 
+## 13. combat 执行体设计草案（待确认）
+
+### 13.1 定位与边界
+
+- combat 是第二个 Executor，**只持有 `skill` 槽**（普攻/技能输入），不写 `move`、不跳、不用物品、不拾取。
+- 目标：对指定目标/目标组执行“接近条件 проверка + 攻击/技能”的单一能力；是否接近、何时停手由 Handler/上层策略组合 movement 等执行体决定。
+- 不把旧 `lib/combat.step` 直接搬进来：它同时写 move/skill/jump，是“行为 + 移动 + 战斗”的混合体。combat 执行体只复用其中已验证的**纯几何/朝向/射程判定**，这些判定抽成不写输入的 helper。
+
+### 13.2 Task 契约
+
+```lua
+Task = {
+    executor = "combat",
+    slots = {"skill"},
+    params = {
+        target = {kind = "object" | "nearest" | "area", object_id, radius, ...},
+        attack_mode = "auto" | "melee" | "ranged" | "skill",
+        skill_id,                   -- 可选，指定技能
+        hp_floor,                   -- 低于该 HP 时报告 unsafe 并停止出手
+        max_attacks,                -- 可选，本任务攻击次数上限
+    },
+    hints = {preserve_action = false, ...},
+}
+```
+
+- `target.kind=object` 由上层传入当前观察到的 object_id，combat 不猜目标；`nearest`/`area` 是多目标能力演进的入口，首版可只做 object。
+- combat 每个 tick 重新观察目标；目标消失/换实例 → 终态 `cleared` 或 `lost`，不重放旧目标。
+- 没有外部 deadline；用“目标有效性 + 攻击次数/状态变化”作为停止条件，异常情况报告终态而不是无限重试。
+
+### 13.3 内部结构
+
+```
+observe target → verify identity/presence
+    → verify facing & range（纯 helper）
+        ├─ 不满足：发布 need_facing / need_position / out_of_range，等 Handler 组合 movement
+        └─ 满足：提交攻击/技能意图，节流并观察结果
+                → target gone/cleared → 终态
+                → HP 低于 hp_floor → unsafe 停止出手
+                → 攻击次数/状态预算用尽 → 报告原因
+    → cancel/control：撤下 skill 意图并汇报
+```
+
+- 朝向与射程判定必须使用当前原版几何和已验证技能表（沿用 `hunt_range` 等已验证结论），未知/未验证组合保守报告 `unverified`，不回退固定距离。
+- 攻击意图保持与撤下遵循现有 tick 语义：同技能保持；目标/方向/事实变化时撤下；不产生新的一次性事务。
+
+### 13.4 与 movement 的协同
+
+- **并发**：movement Task 持 `move`、combat Task 持 `skill`，槽不相交即可同时 active；movement 的移动方向天然提供朝向，combat 只在前方/当前朝向与射程满足时出手。这是“边走边打/清图”的基础。
+- **定位/朝向**：combat 不自己动。需要换朝向或拉近距离时报告 `need_facing(direction)` / `need_position(point/range)`；由 Handler 决定是否挂起当前 combat Task、派一个 movement Task（或带 `face` 偏好的移动）完成后再恢复。movement 可以增加可选 hint：`face_target_id`（在不需要水平位移时朝目标转向）或 `allow_pause_face`；是否实现由后续协同切片决定。
+- **停止与抢占**：movement 需要停手清障时，Handler 可挂起 movement Task、让 combat 完成当前目标后恢复；生存执行体（item 槽）可独立并行，combat 只遵守 `hp_floor` 报告 unsafe，不抢生存决策。
+- 协同不通过执行体互相调用实现：全部经 Handler/Task/共享事实，保持“Task 是挂起单位、Executor 只写自己槽”。
+
+### 13.5 分步计划
+
+| 阶段 | 交付 | 验证 |
+| --- | --- | --- |
+| C0 设计冻结 | 本节：Task 契约、终态、协同规则、验证场景 | 维护者确认 |
+| C1 纯 helper | 从 `lib/combat` 抽取不写输入的朝向/射程/技能判定，离线测试 | 现有 combat/hunt 回归不变 |
+| C2 combat Executor | 离线 fake world/player：目标前/后/超距/消失/取消/HP 低；只写 skill | 离线测试 + 真机单目标击杀 |
+| C3 协同验证 | dev 专用组合目标（movement+combat 两个 Task）或真实 Handler | 真机：移动中攻击、目标清除、到达、放键；与旧 `hunt` 行为对照 |
+| C4 接入真实调用方 | navigate/follow/hunt 逐步使用 combat；旧 `lib/combat` 冻结退役 | 每步真机验收 |
+
+### 13.6 待确认
+
+1. `target` 输入：首版是否只接受显式 object_id，由 Handler/策略选目标；还是允许 combat 内部做“最近/范围内”选择？
+2. 定位/朝向：接受“combat 只报告 need_facing/need_position，Handler 组合 movement”的职责划分吗？
+3. 并发默认：movement + combat 默认允许同时 active，由策略决定何时停移动清障；这个默认是否符合预期？
+4. 多目标：首版是否只做单目标，多目标作为目标组/后续切片？
+5. 验证脚手架：接受先加 dev 专用组合目标来做 movement+combat 真机证据，生产 Handler 后续再替换吗？
+
 ## 术语
 
 - **Goal**：意图数据协议，生命周期单位；由 Handler 解释。
@@ -467,3 +537,4 @@ workbenches/workbench dev/NAME close
 - 2026-12-03：补充中断/击退重新定位、观测数据来源、基础 movement 不承担操作技巧；陷阱技巧列入 M5。
 - 2026-12-03：明确重规划归 terrain（纯函数），movement 只发起并消费结果；记录 terrain 当前仍被旧模块共享。
 - 2026-12-03：P1 内核与 P2 movement M1–M4 交付并真机验收；补充 dev 运行步骤、证据与当前限制。
+- 2026-12-03：新增 combat 执行体设计草案（Task 契约、与 movement 协同、分步计划、待确认项）。
