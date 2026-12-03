@@ -26,6 +26,8 @@ function M.parse(text)
         target.skill_id = tonumber(values.skill_id)
         target.hp_floor = tonumber(values.hp_floor)
         target.max_attacks = tonumber(values.max_attacks)
+        target.range_policy = values.range_policy
+        target.proximity_range = tonumber(values.proximity_range)
         return {id = id, spec = {kind = "attack", target = target}}
     end
     if kind ~= "point" and kind ~= "platform" then return nil, "invalid_kind" end

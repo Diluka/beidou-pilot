@@ -17,6 +17,10 @@ function M.start(goal, _now)
     end
     if type(target.skill_id) == "number" then params.skill_id = target.skill_id end
     if type(target.hp_floor) == "number" then params.hp_floor = target.hp_floor end
+    if target.range_policy == "proximity" then
+        params.range_policy = "proximity"
+        params.proximity_range = tonumber(target.proximity_range) or 90
+    end
     if type(target.max_attacks) == "number" then params.max_attacks = target.max_attacks end
     return {{
         executor = "combat",

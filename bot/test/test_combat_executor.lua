@@ -152,7 +152,22 @@ for _, call in ipairs(env.calls) do
 end
 assert(cleared_skill, "cancel must release skill")
 
--- 6) attack Handler：拆成 combat/skill 任务，cleared→done，其他→failed。
+-- 6) dev 临时 proximity 策略：无武器几何时按同层距离/朝向提交攻击。
+env, state = fake_env(), {}
+set_task(env, {range_policy = "proximity", proximity_range = 60})
+combat_executor.step(state, env)
+combat_executor.step(state, env)
+attacked = false
+for _, call in ipairs(env.calls) do
+    if call.action == "attack" then attacked = true end
+end
+assert(attacked, "proximity policy should submit attack")
+env.world.mobs = {}
+combat_executor.step(state, env)
+result = results(env)[1]
+assert(result and result.status == "cleared", "proximity combat should clear")
+
+-- 7) attack Handler：拆成 combat/skill 任务，cleared→done，其他→failed。
 local goal = {id = "g1", spec = {kind = "attack", target = {object_id = 7, hp_floor = 0.5}}}
 local tasks = attack_handler.start(goal, 0)
 assert(#tasks == 1 and tasks[1].executor == "combat" and tasks[1].slots[1] == "skill")
@@ -162,7 +177,7 @@ assert(done.status == "done")
 local failed = attack_handler.on_result(goal, tasks[1], {status = "out_of_range"})
 assert(failed.status == "failed")
 
--- 7) 调度器接线：attack Goal 发布 combat task，结果事件驱动 goal 完成。
+-- 8) 调度器接线：attack Goal 发布 combat task，结果事件驱动 goal 完成。
 local function scheduler_env()
     local senv = {now = 0, facts = {}, log = {}, queue = {}, seq = 0}
     function senv.publish(topic, value) senv.facts[topic] = {value = copy(value)}; return true end

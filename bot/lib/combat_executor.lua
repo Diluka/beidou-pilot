@@ -89,6 +89,8 @@ local function accept_task(state, fact, env)
     state.target_id = tonumber(fact.target_id) or 0
     state.target_kind = fact.target_kind or "object"
     state.radius = tonumber(fact.radius) or 300
+    state.range_policy = fact.range_policy or "verified"
+    state.proximity_range = tonumber(fact.proximity_range) or 90
     state.attack_mode = fact.attack_mode
     state.skill_id = tonumber(fact.skill_id)
     state.hp_floor = tonumber(fact.hp_floor) or HP_FLOOR_DEFAULT
@@ -241,6 +243,29 @@ local function tick(state, env)
     if facing ~= "left" and facing ~= "right" then
         release_skill(env)
         finish(state, env, "failed", "facing_unknown")
+        return true
+    end
+    if state.range_policy == "proximity" then
+        -- 仅 dev 验收使用：没有已核验武器几何时，用同层距离/朝向做临时代理；
+        -- 生产路径默认 verified，不能把该代理当原版命中依据。
+        local dx, dy = mob.x - character.x, mob.y - character.y
+        local direction = dx >= 0 and "right" or "left"
+        if math.abs(dx) > state.proximity_range or math.abs(dy) > 60 then
+            finish(state, env, "out_of_range", "proximity_range")
+            return true
+        end
+        if direction ~= facing then
+            release_skill(env)
+            state.pending_facing = direction
+            finish(state, env, "need_facing", direction)
+            return true
+        end
+        local ok, reason = swing(state, env, {action = "attack"})
+        if not ok then
+            finish(state, env, "failed", tostring(reason or "attack_rejected"))
+            return true
+        end
+        publish_state(state, env, "engaged", "attacking")
         return true
     end
     local config = env.config()
