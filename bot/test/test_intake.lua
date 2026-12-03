@@ -427,6 +427,10 @@ do
         "main must route identity admission through Intake")
     assert(source:find("intake.settle(context, command)", 1, true) ~= nil,
         "main must settle receipts and external windows through Intake")
+    local publish_at = source:find("command_facts.publish_event(context, command, now)", 1, true)
+    local settle_at = source:find("intake.settle(context, command)", 1, true)
+    assert(publish_at and settle_at and publish_at < settle_at,
+        "command event publication must stay before Intake settlement (R2 切片 6)")
     assert(source:find("intake.complete(context, command)", 1, true) == nil,
         "main must not call complete directly anymore")
     assert(source:find("if intake.enabled(context) then", 1, true) ~= nil, "main must gate on intake.enabled fallback")
