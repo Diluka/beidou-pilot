@@ -368,7 +368,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `talk TARGET`、`dialog` | 原版 NPC 对话；talk 由游戏线程调用原版交互，后续页面按钮仍按当前 GUI 布局处理 |
 | `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
 | `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
-| `quick center`、`quick choose SELECTOR` | 原生打开脚本中心并按当前页选择菜单项；发送 `ENTER_MTS`/`NPC_TALK_MORE` 包，不发送桌面鼠键 |
+| `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
@@ -386,7 +386,9 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 `quick center` 绑定当前 `instance_id/run_id/native PID/scene_generation/character`，发布一次空 payload 的 `ENTER_MTS`（`0x9C`）请求；只有观察到 `npc_id=9900001` 的对话页才返回 `opened`，结果未知返回 `script_center_not_confirmed`，不自动重放。服务端 `use_mts=false` 时帮助按钮和本命令都会打开脚本中心；`use_mts=true` 时请求会进入真实交易所，本命令只按对话页后验判断，不会继续往交易所发选择包。
 
-`quick choose SELECTOR` 读取当前脚本中心对话页，按 `dialog_type`、选项 `link_id` 发布一次 `NPC_TALK_MORE`（`0x3C`）请求；页面已关闭或没有可选项时拒绝。`dialog_type=2` 的文本输入页返回 `input_required`，不发送。选择后以页面正文或选项变化确认为 `advanced`，未变化返回 `script_center_not_confirmed`。两条命令都要求角色状态新鲜且原生输入空闲，结果未知时只报告不重放。
+`quick click SELECTOR` 读取当前脚本中心对话页，按选项的游戏内矩形中心向客户端窗口投递 `WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP` 消息（`dispatchInput` 会把 `0x200–0x20A` 转给窗口管理器），由客户端自己完成对话选择状态机。桌面光标不移动，也不依赖窗口焦点。页面已关闭、没有可点击选项或选项缺少游戏内矩形时拒绝；点击后以页面正文、类型或选项变化确认为 `clicked`，未变化返回 `script_center_not_confirmed`，不重放。`quick center` 与 `quick click` 都要求角色状态新鲜且原生输入空闲。
+
+直接构造 `NPC_TALK_MORE`（`0x3C`）裸包会让客户端断开重连，已废弃该路径；`quick choose` 保留用于对照复现，不再作为正常入口。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
