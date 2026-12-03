@@ -1,4 +1,4 @@
--- T4.3 R1e：follow 会话按主控发布的 controller_state（mode/target/busy）自主
+-- T4.3 R1e：follow 会话按主控发布的 controller_state（target/busy）与命令事实自主
 -- 激活，不再等待 bot.primary_goal 委派。npc:/portal:/point: 这类 selector 目标
 -- 仍由主控直接导航，本会话只负责玩家跟随；目标变化时先撤销旧租约再以新目标
 -- 重新激活，避免沿用旧的 mover/跨图阶段。

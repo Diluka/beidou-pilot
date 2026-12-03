@@ -93,13 +93,12 @@ ctx.state.supply_retreat = {status = "arrived"}
 ctx.tick.time = 8
 facts["bot.growth.equipment"] = {session_id = "side-equipment", value = request}
 local scope = {token = "lease", equipment_ref = "eq1|purchased", expires_at = os.time() + 20}
-local supply_goal = {kind = "supply", status = "ready", controller_session_id = "main",
-    character_id = 7, scene_generation = 5, request_id = scope.token, workflow_token = scope.token}
-facts["bot.primary_goal"] = {session_id = "resident-primary-goal", value = supply_goal}
 control.phase, control.kind, control.growth_window = "supply_hold", "supply", nil
-assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
-assert(not admission.step(ctx, world, false, scope), "a trade permit bars growth")
-supply_goal.workflow_token = nil
+control.growth_supply_token = "another-lease"
+assert(not admission.step(ctx, world, false, scope), "a mismatched supply token must not open the equipment scope")
+control.growth_supply_token, control.status = scope.token, "waiting_release"
+assert(not admission.step(ctx, world, false, scope), "a non-ready controller must not open the equipment scope")
+control.status = "ready"
 assert(admission.step(ctx, world, false, scope))
 control.growth_window = ctx.state.growth_lane.claim.window
 assert(admission.step(ctx, world, false, scope))
@@ -124,6 +123,25 @@ do
     admission_file:close()
     assert(admission_source:find('read("bot.controller_context")', 1, true) ~= nil,
         "growth admission must read the controller context fact")
+    -- R1f-2b-2b-2：bot 运行时的 supply 收货许可改用 controller_context 事实，
+    -- 不再消费 coordinator 发布的 bot.primary_goal；publisher 仍保留给外部补给工具。
+    assert(admission_source:find('read("bot.primary_goal")', 1, true) == nil,
+        "growth admission must not consume the coordinator goal fact")
+    local resident_file = assert(io.open("bot/lib/growth_resident.lua", "r"))
+    local resident_source = resident_file:read("*a")
+    resident_file:close()
+    assert(resident_source:find('read("bot.primary_goal")', 1, true) == nil,
+        "growth workers must not consume the coordinator goal fact")
+    local main_file = assert(io.open("bot/main.lua", "r"))
+    local main_source = main_file:read("*a")
+    main_file:close()
+    assert(main_source:find("bot.primary_goal", 1, true) == nil,
+        "main must not consume the coordinator goal fact")
+    local coordinator_file = assert(io.open("bot/primary_coordinator.lua", "r"))
+    local coordinator_source = coordinator_file:read("*a")
+    coordinator_file:close()
+    assert(coordinator_source:find('publish("bot.primary_goal"', 1, true) ~= nil,
+        "the coordinator still publishes the goal projection for external supply tools")
 end
 
 -- R2：recover 等业务阶段不得被当作 idle 打开成长窗口（controller_context.phase）。

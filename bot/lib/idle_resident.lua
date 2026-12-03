@@ -13,7 +13,7 @@ function M.main(context)
     local world = world_module.observe(context)
     local generation = world and world.ready and world.scene_generation or nil
     -- R1c：idle 会话自主激活。主控不再委派 idle goal；会话读取消 controller_state
-    -- 的 mode/busy 与交接 retire 事实决定是否申请租约，收到仲裁 grant 后运行。
+    -- 的 busy 与命令事实/交接 retire 决定是否申请租约，收到仲裁 grant 后运行。
     local enabled = gate.autonomous_enabled(context, "idle")
     return gate.autonomous(context, memory.idle_gate, "idle", generation, enabled, function()
         if not memory.bot then

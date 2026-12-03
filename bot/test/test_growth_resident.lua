@@ -3,6 +3,7 @@ local growth_arbiter = require("lib.growth_arbiter")
 local plugin = require("lib.plugin")
 local ap = require("lib.ap_guard")
 local sp = require("lib.skill_allocator")
+local equipment = require("lib.equipment")
 local calls = 0
 local old_ap, old_sp, old_wants = ap.step, sp.step, ap.wants
 local wants, probes = false, 0
@@ -159,6 +160,61 @@ local committed = plugin.run(gate, gate_spec)
 assert(committed.status == "idle" and committed.reason == "checked" and calls == 5,
     "the granted worker submits the transaction on the next tick")
 assert(committed.blocking == false and gate.state.finished_growth_window == "controller:40")
+
+-- supply 收货许可（R1f-2b-2b-2）：controller_context 直接投影 supply 窗口 token，
+-- 只有 phase=supply_hold、kind=supply、status=ready、token 匹配且 deadline 未过期时
+-- 装备 worker 才获得窗口；不再依赖 coordinator 发布的 bot.primary_goal。
+do
+    local old_equipment_step, old_equipment_wants = equipment.step, equipment.wants
+    local equipment_calls = 0
+    equipment.wants = function() return false end
+    equipment.step = function()
+        equipment_calls = equipment_calls + 1
+        return {status = "idle", reason = "checked"}
+    end
+    local supply_control = {kind = "supply", phase = "supply_hold", status = "ready", character_id = 7,
+        controller_session_id = "controller", growth_window = "controller:50", scene_generation = 5,
+        growth_supply_token = "supply-token"}
+    local supply_grant = {session_id = "controller", value = {
+        worker = "equipment", window = "controller:50", session_id = "this-equipment", scene_generation = 5,
+        controller_session_id = "controller", equipment_ref = "eq|1", workflow_token = "supply-token",
+        workflow_deadline = os.time() + 30,
+    }}
+    local supply_facts = {["bot.controller_context"] = {value = supply_control},
+        ["bot.growth_admission"] = supply_grant}
+    local supply_resident = {
+        state = {bot = {config = {resident_equipment_enabled = 1}}, store = {}},
+        game = ctx.game,
+        tick = {script_id = "this-equipment", scene_generation = 5, session_status = function(id)
+            assert(id == "controller")
+            return {status = "running", control_released = true}
+        end},
+        shared = {
+            read = function(topic) return supply_facts[topic] end,
+            publish = function(topic, report)
+                assert(topic == "bot.growth.equipment" and report.worker == "equipment")
+                return true
+            end,
+        },
+    }
+    world.now = 3.5
+    supply_control.growth_supply_token = "other-token"
+    assert(runner.main(supply_resident, "equipment").reason == "admission_denied" and equipment_calls == 0,
+        "a mismatched supply token must not open the equipment window")
+    supply_control.growth_supply_token = "supply-token"
+    supply_control.status = "waiting_release"
+    assert(runner.main(supply_resident, "equipment").reason == "admission_denied" and equipment_calls == 0,
+        "a non-ready controller must not open the equipment window")
+    supply_control.status = "ready"
+    supply_grant.value.workflow_deadline = os.time() - 1
+    assert(runner.main(supply_resident, "equipment").reason == "admission_denied" and equipment_calls == 0,
+        "an expired supply window must not open the equipment window")
+    supply_grant.value.workflow_deadline = os.time() + 30
+    local supply_report = runner.main(supply_resident, "equipment")
+    assert(supply_report.window == "controller:50" and supply_report.reason == "checked" and equipment_calls == 1,
+        "a ready matching supply window admits the equipment worker")
+    equipment.step, equipment.wants = old_equipment_step, old_equipment_wants
+end
 ap.step, sp.step, ap.wants, world_module.observe = old_ap, old_sp, old_wants, observe
 
 -- Model a client restart after the original callback has admitted a transaction,

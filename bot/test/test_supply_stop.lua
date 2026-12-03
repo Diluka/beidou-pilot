@@ -158,10 +158,10 @@ ctx.state.bot.config = {resident_equipment_enabled=0, resident_ap_enabled=0, res
 ctx.behavior_sessions = {idle="idle-session"}
 ctx.tick.index, ctx.tick.control_release_pending = 91, true
 ctx.tick.session_status = function() return {status="running", control_released=true} end
-local supplied_goal = {kind="supply", status="ready", executor_session_id="session-1", controller_session_id="session-1"}
+local supplied_control = {kind="supply", status="waiting_release", controller_session_id="session-1"}
 ctx.shared = {
     read=function(topic)
-        if topic == "bot.primary_goal" then return {session_id="resident-primary-goal", value=supplied_goal} end
+        if topic == "bot.controller_context" then return {session_id="session-1", value=supplied_control} end
     end,
     publish=function(topic) assert(topic ~= "bot.behavior_retire", "arrival cannot terminate resident sidecars"); return true end,
 }
@@ -169,6 +169,15 @@ signal_args = nil
 commands={{id="scoped-arrival",kind="supply",_ok=true}}
 assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived", "must cross a released native update")
 ctx.tick.time=1; ctx.tick.control_release_pending=false
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived"
+    and mode_of(ctx.state.bot) ~= "supply_hold", "a non-ready controller projection cannot complete the handoff")
+supplied_control.status, supplied_control.kind = "ready", "hunt"
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived",
+    "a non-supply controller projection cannot complete the handoff")
+supplied_control.kind, supplied_control.controller_session_id = "supply", "other-session"
+assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status ~= "arrived",
+    "another controller session cannot complete the handoff")
+supplied_control.controller_session_id = "session-1"
 assert(tick(ctx) ~= "done" and ctx.state.supply_retreat.status == "arrived" and mode_of(ctx.state.bot) == "supply_hold")
 local arrival = last("supply/retreat")
 assert(arrival.handoff_id=="session-1-91" and arrival.handoff_mode=="scoped" and signal_args==nil)

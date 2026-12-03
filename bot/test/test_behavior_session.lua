@@ -95,12 +95,12 @@ do
     facts["bot.command_state"] = {kind = "hunt"}
     assert(gate.autonomous_enabled(ctx, "hunt") == false,
         "missing controller_state must keep autonomy disabled")
-    facts["bot.controller_state"] = {busy = false, mode = "idle"}
+    facts["bot.controller_state"] = {busy = false}
     assert(gate.autonomous_enabled(ctx, "hunt") == true, "command kind drives activation, not mode")
     assert(gate.autonomous_enabled(ctx, "idle") == false, "command kind must match the behavior kind")
-    facts["bot.controller_state"] = {busy = true, mode = "idle"}
+    facts["bot.controller_state"] = {busy = true}
     assert(gate.autonomous_enabled(ctx, "hunt") == false, "busy controller must disable autonomy")
-    facts["bot.controller_state"] = {busy = false, mode = "idle"}
+    facts["bot.controller_state"] = {busy = false}
     facts["bot.behavior_retire"] = {hunt = "worker"}
     assert(gate.autonomous_enabled(ctx, "hunt") == false, "retire fact must disable autonomy")
     facts["bot.behavior_retire"] = {hunt = "other"}

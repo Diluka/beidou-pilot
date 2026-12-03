@@ -72,6 +72,9 @@ local expected = {
         map_binding_guard = 5,
         retreat_failure_record = 4,
     },
+    supply_plan = {
+        read = 1,
+    },
     domain_channel = {
         poll = 1,
         publish = 2,
@@ -470,6 +473,7 @@ dofile("bot/test/test_skill_allocator.lua")
 dofile("bot/test/test_supply.lua")
 dofile("bot/test/test_supply_pressure.lua")
 dofile("bot/test/test_supply_controller.lua")
+dofile("bot/test/test_supply_plan.lua")
 dofile("bot/test/test_follow.lua")
 dofile("bot/test/test_follow_crossmap.lua")
 dofile("bot/test/test_follow_handoff.lua")
