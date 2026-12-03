@@ -271,7 +271,7 @@ local function main(context) ... end
 
 - 已合入的 idle 野外避险与击飞恢复、平台巡逻、绳梯/水平跳、顺路拾取、远程最小距离与窄平台筛选、跨平台驻留选怪、掉层恢复及低补给停手，由 [bot 主包](../bot/README.md) 的地形、移动、避险、战斗、拾取和自保模块共同执行。无药时记录事件并让主流程继续；不是自动补货。
 - 地图绑定使用 `plan.conf` 和普通门户航线；idle/hunt 回图已有现场验证，但城镇门户 `landing_mismatch` 仍限制可用路线。远程跨平台弹道与命中未真机确认。
-- `lib.metrics` 数据模块已合入，主流程尚未接线，安装 bot 不会自动采集。拾取扫荡 [PR #439](https://github.com/Diluka/beidou-pilot/pull/439) 尚未合入且待真实验证；补给白名单编排 [PR #433](https://github.com/Diluka/beidou-pilot/pull/433) 为 Draft，均不是当前主包能力。
+- `lib.metrics` 已接入主流程，默认会话按固定阶段采集。拾取扫荡 [PR #439](https://github.com/Diluka/beidou-pilot/pull/439) 已合入；补给白名单编排 [PR #433](https://github.com/Diluka/beidou-pilot/pull/433) 已关闭且未合入，属未采用方案。
 - 大图 `tick_overrun` 的 IO 优化已合入，根因仍未知；NPC/商店交互后输入冻结的现场 workaround 和常驻服注意见[客户端能力](CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
 ### 6.7 模式

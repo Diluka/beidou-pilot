@@ -189,7 +189,7 @@ end
 | `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
 
-buff 归 `game.character`，不在 `player.status()`。当前没有可靠的完整 buff 效果及剩余时间来源，返回 `buffs=nil`（JSON `null`）、`buffs_status="unsupported"` 和 `buffs_unavailable="native_buff_details_unavailable"`；不把未知列表伪造成 `{}`，不通过服务端查询补齐。
+buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok`；没有已跟踪的 buff 时是空列表。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
 `game.scene.monsters_complete`、`game.scene.drops_complete` 分别表示本次**客户端观察列表**的完整性。`true` 表示原生列表遍历及成员复核通过；`false` 表示读取失败或确认不完整；`nil` 表示没有可判断的样本。`game.scene.status="ok"` 不保证两个列表都完整。仅空列表且对应标志为 `true` 时，才可确认本端没有观察到该类对象；这个结论不覆盖全图，也不保证每条记录的可选字段都已知。
 
@@ -293,7 +293,7 @@ V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和
 
 GUI 在真实原生角色更新之后缓存整份记录，重复宿主帧和 CLI 读取复用同一样本，不重新拼装不同参考点。校准前先按[运动校准脚本与离线比较器](#运动校准脚本与离线比较器)采样。
 
-攀爬观察有已确认的适用性缺口：GUI原版攀爬直接更新y，普通世界速度字段不适用（实测每30ms移动3px而`physics.velocity.y=0`）。GUI桥读取绳梯关联（`0x9CC0F5`）并在附着时把速度保持未知，不再把不适用零值发布为已知0。攀爬对账需分别记录位置变化、附着与实际步长，具体规则和后续观察调整见[其余运动规则第2节](V17_EXTENDED_MOTION_RULES.md#climb)。攀爬跳梯解绑的首个30ms样本是原版分支写入态：速度已知、位置尚未积分（下一步才移动），按普通 update 对齐即可，不把它当作位置异常或零速度。
+攀爬观察有已确认的适用性缺口：GUI原版攀爬直接更新y，普通世界速度字段不适用（实测每30ms移动3px而`physics.velocity.y=0`）。GUI桥读取绳梯关联（`0x9CC0F5`）并在附着时把速度保持未知，不再把不适用零值发布为已知0。攀爬对账需分别记录位置变化、附着与实际步长，具体规则和后续观察调整见[其余运动规则第2节](V17_EXTENDED_MOTION_RULES.md#2-攀爬绳索与跳梯251)。攀爬跳梯解绑的首个30ms样本是原版分支写入态：速度已知、位置尚未积分（下一步才移动），按普通 update 对齐即可，不把它当作位置异常或零速度。
 
 `game.character.movement` 与当前速度分开，是**静止平地、正常行走/普通跳跃、无额外外力和障碍**的模型参考。已知时提供：
 

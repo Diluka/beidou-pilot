@@ -12,7 +12,8 @@
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 | [CLI](docs/CLI.md) |
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
 | Web 工作台控制台：生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
-| 聊天、队伍、运行时跨图路线、交易、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
+| 原生桥聊天/队伍指令、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
+| Lua 内聊天与队伍领域、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 
 能力以当前 `capabilities`、领域响应和真实结果为准。文档没有写到的能力不等于已支持。
 
@@ -66,10 +67,14 @@ workbenches/workbench dev/NAME close      # 只关闭所属客户端
 ```text
 workbenches/    宿主统一入口、部署说明与公开配置示例
 cli/            容器内 beidou-pilot、观察与测试
+bot/            伴游机器人应用层 Lua 与宿主辅助
+tools/          宿主侧 Python 工具：补给、路线、商店索引、格式检查
 web/            Docker 部署的 Next.js 工作台控制台
 docker/         GUI 客户端镜像、运行入口与独立开发服
 shared/         lua-runtime/、img/、scripts/ 三份共用组件
 beidou-ijl15/   原版客户端 DLL 工程与适配器
+third_party/    固定上游依赖
+docs/           产品文档、接口契约、路线与研究记录
 ```
 
 宿主统一入口是 `workbenches/workbench`；容器内的命令仍叫 `beidou-pilot`。

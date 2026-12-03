@@ -34,7 +34,7 @@ workbenches/workbench dev/NAME capabilities
 workbenches/workbench dev/NAME snapshot
 ```
 
-两个后端都从所选角色目录读取 `account.json`（权限 `0600`）：`username/password/character_id`，以及默认各为 0 的 `world/channel`。`character_id` 指已有角色；频道索引从 0 开始，返回实际频道从 1 开始。每个角色有自己的 `default` 客户端容器，角色目录读写挂到 `/work`。启动器将本次账号和分区服务器配置保存到 `runtime/default/RUN_ID`，`CLIENT_ROOT` 指向本次运行根。入图等待由 `workbench.json.timeout` 配置。
+客户端从所选角色目录读取 `account.json`（权限 `0600`）：`username/password/character_id`，以及默认各为 0 的 `world/channel`。`character_id` 指已有角色；频道索引从 0 开始，返回实际频道从 1 开始。每个角色有自己的 `default` 客户端容器，角色目录读写挂到 `/work`。启动器将本次账号和分区服务器配置保存到 `runtime/default/RUN_ID`，`CLIENT_ROOT` 指向本次运行根。入图等待由 `workbench.json.timeout` 配置。
 
 入图需同时确认新鲜状态中的 `ready`、角色名称、频道、地图和位置，原生 `instance_id/run_id` 须属于本次运行。`status` 还提供 `source_revision/image/run_id`，用它说明正在验证哪个版本。容器运行、认证成功和角色选择成功是前置条件，入图以新鲜状态的完整核对为准。启动失败先读 `status` 和工作台 `runtime/default/` 中的运行日志，保留未确认事实，再决定是否重开。
 
@@ -99,12 +99,9 @@ workbenches/workbench dev/NAME status
 
 ## 伴游机器人（应用层）
 
-伴游机器人不是客户端内置策略，而是计划跑在 GUI 客户端里的常驻 tick 目录脚本包；当前仍在设计与分阶段实施，尚未交付。机器人跟随、协助战斗、组队任务或 BOSS 行为由脚本和内容包决定。
+伴游机器人是常驻在 GUI 客户端里的 tick 目录脚本包，已随镜像构建；`open` 确认入图后自动启动一次。跟随、狩猎、补给撤退和常驻养成由脚本决定，客户端本身不内置策略。
 
-- 默认机器人使用客户端镜像的公共代码；角色配置、状态、事件和指令仍放 `/work/bot/`，工作台脚本仅供显式手动运行。
-- 玩家私聊控制和大模型自然语言属于后续原生能力；在聊天/队伍能力交付前，用宿主文件邮箱和同图跟随验证闭环。
-- 机器人不接管 GUI 专属对话、商店、换装；这些走“停手 → 维护窗口 → 重启”的流程，不在战斗中间插操作。
-- 第一版设计只做同图跟随/战斗；跨图跟随、NPC 交互、交易和手动 AP 仍是缺口，见[能力边界](CLIENT_LIMITATIONS.md)。
-- 没有大模型时，固定指令 + 计划文件应能完整工作；大模型只是慢速参谋，不参与逐帧动作。
-
-设计与验收细节见[伴游机器人设计与路线](COMPANION_BOT.md)。
+- 角色配置、状态、事件和指令在 `/work/bot/`；工作台脚本仅供显式手动运行。
+- 启动、停止、指令格式和邮箱槽位见[机器人手册](../bot/README.md)。
+- 机器人不接管 GUI 专属对话、商店和换装；这些走“停手 → 维护窗口 → 重启”，不在战斗中间插操作。
+- 完整自主运行、组队任务和 BOSS 仍未交付；缺口见[能力边界](CLIENT_LIMITATIONS.md)，设计与阶段见[伴游机器人设计与路线](COMPANION_BOT.md)。

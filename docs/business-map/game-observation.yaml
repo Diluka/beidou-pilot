@@ -66,9 +66,6 @@ nodes:
         file: cli/beidou_pilot/cli.py
         value: dispatch
         description: capabilities分支返回observation_domains和有效桥声明的native_actions。
-      - kind: file
-        value: cli/test/test_instances.py
-        description: 合同覆盖离线动作能力为null及在线读取原生声明。
   - id: game-observation.collect-native
     kind: operation
     name: 从各端原生对象采集事实

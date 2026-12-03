@@ -1,6 +1,6 @@
 # 命令使用
 
-宿主使用 [workbench](../workbenches/workbench)；从仓库根调用 `workbenches/workbench live/NAME COMMAND` 或 `workbenches/workbench dev/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。两个客户端镜像内都使用 `beidou-pilot`。
+宿主使用 [workbench](../workbenches/workbench)；从仓库根调用 `workbenches/workbench live/NAME COMMAND` 或 `workbenches/workbench dev/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
 
 ## 工作目录配置
 
@@ -47,7 +47,7 @@
 
 每个阶段包含 `outcome` 和 `duration_ms`。耗时是本次阶段的实际用时，镜像构建内部的层缓存仍由 Docker 构建日志说明。准备失败保留既有错误码，并在 `error.stage` 定位失败阶段；外部命令诊断写到 stderr，stdout 返回一个 JSON 结果及已完成阶段。
 
-`data.current_instance` 在暂无所属容器时为 `null`，存在时报告实际容器、镜像、运行身份及 `matches_prepared_image`。`native_inputs_match` 按对应后端原生源码输入比较，文档变更导致镜像 ID 不同时也能判断原生输入是否相同；后端不同或本地缺少来源树时为 `null`。这个比较只覆盖原生输入，CLI、策略与整个镜像的差异另行核对。`build` 只准备产物；`rebuild` 在旧实例继续运行时先完成相同准备，成功后取得生命周期锁并正常关闭、归档、删除旧容器，再以已解析提交创建新实例。准备失败不会关闭旧实例，启动失败则明确保留已准备镜像而不会自动重放或回滚。
+`data.current_instance` 在暂无所属容器时为 `null`，存在时报告实际容器、镜像、运行身份及 `matches_prepared_image`。`native_inputs_match` 按原生源码输入比较，文档变更导致镜像 ID 不同时也能判断原生输入是否相同；本地缺少来源树时为 `null`。这个比较只覆盖原生输入，CLI、策略与整个镜像的差异另行核对。`build` 只准备产物；`rebuild` 在旧实例继续运行时先完成相同准备，成功后取得生命周期锁并正常关闭、归档、删除旧容器，再以已解析提交创建新实例。准备失败不会关闭旧实例，启动失败则明确保留已准备镜像而不会自动重放或回滚。
 
 整个工作目录以一个读写挂载进入容器 `/work`。宿主保存 `runtime/default/host.json`，本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID`；桥、锁、日志和自动生成的账号/服务器快照按此隔离。Wine 前缀的宿主数据固定为角色目录 `runtime/default/prefix`，并在容器内覆盖到本次 `$CLIENT_ROOT/runtime/prefix`，由同一角色的 `default` 实例跨运行复用，不与其他角色共享。资源 `/client` 和 `/data` 保持各自现有只读格式和来源。用户脚本直接使用 `/work/scripts`。`cache_dir`（默认 `<workbench>/cache`）在创建新实例时创建并解析，不可用时启动失败（`cache_dir_unavailable`）；该目录读写挂到容器 `/cache`，客户端进程以 `BEIDOU_CACHE_DIR=/cache` 写入版本化世界地图缓存。
 
@@ -79,7 +79,7 @@ workbenches/workbench dev/NAME close
 
 常驻 v1.12 已实测不存在的短 ASCII 用户名登录后自动注册：登录前只读确认无账号，成功后只读确认账号已创建。15 字符 ASCII 用户名尝试后，服务日志记录 name 列过长且账号仍不存在；10 字符成功。建议用户名不超过 10 个 ASCII 字符；JAR 迁移中的 `VARCHAR(13)` 不足以证明现网完整上限。注册与建角、绑定及入图分别确认。
 
-宿主 `login` 启动所选后端的账号会话并等待角色列表；`live` 账号的声明同意和性别选择需用户明确授权，`dev` 测试账号的声明、性别与外观随开发任务授权选择。只在新启动时提供：
+宿主 `login` 启动客户端的账号会话并等待角色列表；`live` 账号的声明同意和性别选择需用户明确授权，`dev` 测试账号的声明、性别与外观随开发任务授权选择。只在新启动时提供：
 
 ```bash
 workbenches/workbench dev/NAME login --accept-terms --gender female
@@ -166,7 +166,7 @@ workbenches/workbench dev/NAME taxi status
 
 `taxi fixed POLICY` 是停手后的原版 GUI 一次性事务，不是通用 NPC 自动接受，也不会把出租车边加入普通 `world-map route`。当前只开放精确策略 `henesys-ellinia`：源图 `100000000`、NPC 模板 `1012000`、非初学者角色、目的地 link `2`、固定费用 800、目标图 `101000000`。调用前必须显式取消活动 Lua 并确认 `control_released=true`；角色还须位于源图、金币读数至少 800、没有其他对话或商店，且唯一出租车 NPC 在画面内并距角色不超过 100 像素。任一准入条件不成立时命令在首次点击前拒绝，调用方可继续已有普通门户方案。
 
-命令在双击 NPC 前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
+命令在打开 NPC 对话前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
 
 ## 已验证定时船事务
 
@@ -251,12 +251,12 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时启动镜像默认 Bot。返回 `script_id`（动态）和 `survival_session_id`（生存）。默认两者持续运行，`--seconds N` 只限制动态会话。已有生存会话会复用；动态会话故障后可用同一命令重新启动动态层。要手动运行工作台包，显式写 `script start bot --continuous`。 |
+| `script start` | 不指定路径时启动镜像默认 Bot：主控加八个托管会话（生存 1、行为 4、养成 3）。返回 `script_id`（主控）和 `data.bot` 的 `survival_session_id`、`behavior_sessions`、`growth_sessions`。`--seconds N` 只限制主控会话。已运行的托管会话会复用；主控故障后用同一命令重启主控。要手动运行工作台包，显式写 `script start bot --continuous`。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
 
-例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SURVIVAL_SESSION_ID`，其中 ID 取自启动结果的 `data.survival_session_id`。完整状态的 `scripts` 同时列出两个会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入，生存会话继续按原条件用药。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的两个会话；危险地图结束验证时也可直接关闭所属客户端。
+例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SURVIVAL_SESSION_ID`，其中 ID 取自启动结果的 `data.survival_session_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入，生存会话继续按原条件用药。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 

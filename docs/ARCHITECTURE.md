@@ -8,6 +8,8 @@
 | --- | --- |
 | `workbenches/` | 宿主入口、开发服装配与无私密配置示例；定位角色、按提交构建客户端、核验分区目标并管理容器 |
 | `cli/beidou-pilot`、`cli/beidou_pilot/` | 容器内 CLI、原生观察投影、参数和结果边界 |
+| `bot/` | 伴游机器人应用层：常驻主控、行为/生存/养成会话与插件主机；随 GUI 镜像构建 |
+| `tools/` | 宿主侧 Python 工具：补给与清包、路线、商店索引、格式检查 |
 | `shared/scripts/` | 随镜像固定的 tick 示例与有界运动校准探针；不含内置策略或函数库。伴游机器人是用户/应用层，不在客户端内置 |
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
@@ -15,11 +17,12 @@
 | `web/` | Docker 部署的 Next.js 宿主控制台；通过工作台和 botctl 参数数组管理生命周期、CLI、日志、批量运行状态与认证 noVNC 会话 |
 | `beidou-ijl15/` | 北斗客户端 `ijl15.dll` 工程，新增桥直接实现共同契约，保留必要原生逻辑 |
 | `third_party/` | 固定上游依赖 |
+| `docs/` | 产品文档、接口契约、设计与路线、研究记录和交付流程 |
 | `cli/test/` | 客户端离线合同测试 |
 
 Python 负责参数、静态资料规划、脚本装载/取消和最终结果。持续角色判断在客户端更新线程的 Lua 中执行，适配器调用自己的原生游戏逻辑。普通命令与观察直接使用原生接口。
 
-伴游机器人（跟随、组队、组队任务、BOSS、可选大模型）是建立在本工具之上的应用层，设计见 [COMPANION_BOT.md](COMPANION_BOT.md)；它不是客户端内部策略，也不随镜像自动运行。机器人包当前仍依赖 POSIX 文件邮箱，迁移到 GUI 后端属于后续任务。
+伴游机器人（跟随、组队、组队任务、BOSS、可选大模型）是建立在本工具之上的应用层，设计见 [COMPANION_BOT.md](COMPANION_BOT.md)。包已随 GUI 镜像构建（`docker/gui/Dockerfile` 复制 `bot/`），用纯 Lua 固定槽位文件邮箱；客户端内部不内置策略，入图后也不会自动进入战斗。
 
 客户端只有 tick 引擎：脚本无需声明引擎，前导注释按需写 `@tick.gear/budget_ms/overrun/abort_commit`。每个会话有独立上下文，所有会话共享客户端唯一的 player 状态机；原版 GUI 在应用更新返回后推进。CLI 只负责受理和按会话 ID 观察/取消，不逐帧控制。运行契约与能力边界见 [Lua API](LUA_TICK_API.md#tick-环境)和[控制协议](CONTROL.md)。
 
@@ -118,7 +121,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 
 tick Lua 以只读领域获取上表已有原生观察，覆盖角色、场景、背包、任务以及 GUI 的对话、商店和快捷键读数；观察结果保留本端来源、支持状态与时效。原生观察、CLI 工作流与 tick 动作仍是不同的支持面：普通商店由 CLI 发布游戏线程原生生命周期/交易请求，任务和专属对话仍由相应 GUI 命令处理。领域支持差异以 [tick API](LUA_TICK_API.md#独立只读领域) 为准。
 
-会增加操作成本的现有边界和下一步能力建设见[客户端能力边界](CLIENT_LIMITATIONS.md)。那里只描述当前能力与缺口，不把历史 Issue 当作路线图；伴游机器人的阶段计划见[COMPANION_BOT.md](COMPANION_BOT.md)。
+会增加操作成本的现有边界和下一步能力建设见[客户端能力边界](CLIENT_LIMITATIONS.md)。那里只描述当前能力与缺口，历史 Issue 只作背景引用；伴游机器人的阶段计划见[COMPANION_BOT.md](COMPANION_BOT.md)。
 
 GUI 通过原版客户端用户池提供 `scene` 的 `players`。tick 脚本可在有界场景内组合基础移动、跳跃与攻击；通用寻路、组队、聊天和完整自主日程属于应用层/后续能力，不在客户端内置。物理与技能效果按原版客户端规则判定。同服多账号容量和长期压力需要单独验证。
 

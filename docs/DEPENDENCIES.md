@@ -21,7 +21,7 @@ git submodule update --init --recursive
 ## 构建接线
 
 - JSON使用官方 `single_include/nlohmann/json.hpp`。
-- Lua官方Git源码在仓库根，Runtime通过 `extern "C"` 引入C标准头；解释器、测试及聚合源保留在源码树中，运行体只引入需要的部分。
+- Lua 官方 Git 源码固定为 `third_party/lua` 子模块，Runtime 通过 `extern "C"` 引入C标准头；解释器、测试及聚合源保留在源码树中，运行体只引入需要的部分。
 - Detours固定与本项目头接口匹配的官方快照。Windows桥构建将对应源码复制到忽略的 `beidou-ijl15/out/detours/`，生成其中的 `lib.X86/`，不改写子模块；版本依据统一来源清单。
 
 客户端镜像统一由[工作台入口](../workbenches/workbench) 的 `build` 或新实例 `open` 准备，按选定提交调用 [GUI Dockerfile](../docker/gui/Dockerfile)。共享 IMG 解析库由 [shared/img/Makefile](../shared/img/Makefile) 在本地离线构建，镜像构建时直接编译同一份源码。桥工件由 Windows/MSVC 工作流构建，统一入口默认经 `gh` 下载所选提交成功的 CI 工件；开发时可在工作目录配置中指定原生输入匹配的工件目录。MSVC 保留为镜像交付链内部的编译工具，客户端构建与启动使用统一入口。基础环境和 VirtualGL 版本由 Docker 定义固定，运行资源与镜像职责见 [ARCHITECTURE](ARCHITECTURE.md)。

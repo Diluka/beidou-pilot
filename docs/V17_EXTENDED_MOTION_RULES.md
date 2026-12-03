@@ -12,7 +12,7 @@
 - 调查日期：2026-11-16。源码对照基线：`main=7ee21cdfad4a71f7451f4013a6918298abfa88f6`。
 - 原件：外部只读 `BeiDou.exe`，SHA256 `1198fa57ca5a7c489bae43ec13c69681d9cabe0f96762f3dc0357facf2e7d4df`，PE i386，image base `0x400000`。地址均为原件 VA；本次涉及的 `.text/.rdata` 可用 `file offset=VA−0x400000` 取字节，其他节须按 PE 节表转换。
 - **【观测·静态】** 是原件反汇编可确认的执行顺序/分支；**【源码事实】** 是当前适配器或 headless 的实现；**【观测·动态】** 指真实客户端记录；**【推导】** 是已确认公式的计算结果；**【未知】** 明确限制承诺范围。静态公式没有自动获得实际场景验证。
-- `B/C/FA/FM/V` 的定义及单位沿用普通规则第1～3节：位置px、速度px/s、时间秒，duration另以毫秒记录。源码简称 `Character/`、`Gameplay/`、`Net/` 均相对 [`third_party/maplestory-client/`](../third_party/maplestory-client/)；GUI桥在 [`beidou-ijl15/ezorsia/`](../beidou-ijl15/ezorsia/)。
+- `B/C/FA/FM/V` 的定义及单位沿用普通规则第1～3节：位置px、速度px/s、时间秒，duration另以毫秒记录。源码简称 `Character/`、`Gameplay/`、`Net/` 均相对 `third_party/maplestory-client/`；GUI桥在 [`beidou-ijl15/ezorsia/`](../beidou-ijl15/ezorsia/)。
 - 原始反汇编和只读解码产物保存在本机 `tmp/250-motion-rules/`，历史动态原始数据保持所属环境；这些目录不随文档分发。正文保留原件指纹、VA、字段、公式、源码符号和必要样本，使关键结论能从同版本原件复取。
 - 当前范围为调查、记录与逐步落地。#251～#259 的部分条目已按证据合并（见“本轮次对齐结论与交接”的 PR 列表与状态快照）；仍未闭环的条目继续由 [#250](https://github.com/Diluka/beidou-pilot/issues/250) 子任务承担实现和验收。
 
@@ -567,7 +567,7 @@ y = y0 - v*t + 400*t*t
 - `0x9C854C`：路径指针 = 对象 `+0x1AC`，包构造 opcode **0xAF**，先写 `[obj+0x248]` 一个 word；gate 实参 0。
 三处都在构造后判断 `0x68A88D` 返回值，非零则跳过实际发送（与周期性发送共用抑制分支）。目前只确认这些入口的构造/提交结构，尚未从调用者或 vtable 槽确认它们分别对应换图、受击还是瞬移/传送；headless 尚未实现强制 flush，因此不得把周期 gate 当作完整 wire 规则。下一步用 vtable 交叉引用或真实场景抓包确认三个 opcode 的触发条件。
 
-### 原版 MOVE_PLAYER 包结构### 原版 MOVE_PLAYER 包结构
+### 原版 MOVE_PLAYER 包结构
 
 【观测·静态】下表偏移从未加密 opcode 开始，整数字段为 little endian。MOVE_PLAYER 调用方在 `0x9CBB37–0x9CBB5E` 写入 1 字节上下文和 4 字节上下文，随后调用共享路径编码器；上下文字段的业务含义仍待核实。
 

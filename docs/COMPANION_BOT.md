@@ -477,15 +477,15 @@ failure: 月兔死亡/队伍不足/超时 → 报告并退出
 ### 8.1 文件协议
 
 - 宿主路径：`private/workbenches/{live,dev}/NAME/bot/`；容器内 `/work/bot/`。
-- 指令：`queue/<seq>-<id>.cmd`，内容 `key=value` 行；写入方先写 `.tmp` 再 rename 成 `.cmd`；机器人只读 `.cmd`，处理后移到 `done/`/`rejected/` 并写回执。
-- 状态：`state.json`；事件：`events.jsonl`；计划：`plan.conf`；配置：`config.conf`；维护：`handover.json`。
-- 机器人不解析大 JSON；指令/计划用行式；状态/事件只写。宿主/LLM 用现成 JSON 工具读。
-- 所有文件不带凭据；白名单/owner 名字可以放配置。
+- 指令：`queue/slot1.cmd`…`queue/slot8.cmd` 八个固定槽位，内容 `key=value` 行；写入方先写 `.tmp` 再 rename 成 `.cmd`，处理中以 `.processing` 认领；机器人处理后移到 `done/` 或 `rejected/` 并写回执。槽位冲突或指令非法都不重放。
+- 字段：`id`（`[%w_-]+`）、`kind`，可选 `target`、`ttl`、`source`、`created_ms`、`session_id`、`character_id`、`move_kind`、`route_path`；其他字段返回 `unknown_field`。
+- `source` 取 `host`、`cli`、`web`、`chat`，只用于审计与回执定位，不作身份门槛；其他值返回 `invalid_source`。
+- 状态：`state.json`；事件：`events.jsonl`；计划：`plan.conf`；配置：`config.conf`。维护交接文件尚未实现。
 
 ### 8.2 指令语法
 
 ```text
-# queue/000123-a1b2.cmd
+# queue/slot1.cmd
 id=a1b2
 kind=follow
 target=Alice
@@ -494,16 +494,16 @@ source=chat
 ```
 
 ```text
-# queue/000124-c3d4.cmd
+# queue/slot2.cmd
 id=c3d4
-kind=pq
+kind=travel
 target=henesys
 ttl=600
-source=llm
+source=cli
 ```
 
-- `kind` 就是第 5.5 节的动词；`target/args` 是参数；`ttl=0` 表示持续到被替换。
-- 机器人回执：`queue/done/a1b2` 内容 `ok` 或 `rejected=<reason>`；同时写事件。
+- `kind` 取 `hunt`、`follow`、`travel`、`move`、`supply`、`stop`、`stay`，其他值被拒绝；`target` 是参数；`ttl=0` 表示持续到被替换。
+- 机器人回执：处理后写入 `queue/done/<id>`；自身拒绝或字段不合法时写入 `queue/rejected/<id>` 并带原因；同时写事件。
 - 同一 id 重复投递只执行一次；机器人保留最近 N 个 id。
 
 ### 8.3 LLM 代理（暂缓，不在当前阶段）

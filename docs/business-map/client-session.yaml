@@ -121,9 +121,6 @@ nodes:
       - kind: document
         value: docs/ARCHITECTURE.md
         description: 规定Docker拥有进程生命周期，动作与关闭使用独立控制路径。
-      - kind: file
-        value: cli/test/test_instances.py
-        description: 覆盖活动Lua期间关闭、关闭一端保留同伴和退出原因归档的合同。
   - id: client-session.cli
     kind: interface
     name: 统一客户端CLI

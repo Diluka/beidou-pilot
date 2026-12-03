@@ -26,6 +26,7 @@
 make -C shared/img build/libbeidou-img.so
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest discover -s cli/test -t cli -v
 python3 docker/dev-server/test_cli.py
+PYTHONDONTWRITEBYTECODE=1 python3 docker/dev-server/test_character_fixture.py
 bash bot/test/run.sh
 python3 tools/format.py --check
 ```
