@@ -34,6 +34,7 @@ commands = {{id = "bad", kind = "move", _ok = false, _reason = "expired"},
 assert(manager.step(context, state))
 assert(starts == 3 and #receipts == 2 and receipts[1]._ok == false)
 assert(published["agent.goal.request"].request_id == "good")
+assert(published["agent.goal.request"].target_kind == "point")
 local file = assert(io.open("tmp/bot-test-build/targets.json")); local text = file:read("*a"); file:close()
 assert(text:find('A\\n\\"B', 1, true))
 facts["agent.goal.status"] = {value = {request_id = "good", state = "done"}}
