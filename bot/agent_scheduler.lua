@@ -119,4 +119,3 @@ function main(context)
     return true
 end
 
-return {main = main}

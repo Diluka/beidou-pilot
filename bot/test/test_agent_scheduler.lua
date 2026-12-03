@@ -132,4 +132,16 @@ local cancel_fact = env.facts[protocol.control_topic("movement")]
 assert(cancel_fact and cancel_fact.value.action == "cancel", "cancel should publish control fact")
 assert(#goal_events(env, "cancelled") == 1, "goal cancelled event should be published")
 
+-- 入口文件会被 CLI 包装进 do ... end 后再追加 main 检查；顶层 return 会让包装失败。
+for _, path in ipairs({"bot/agent_scheduler.lua", "bot/agent_movement.lua"}) do
+    local file = assert(io.open(path, "r"))
+    local source = file:read("*a")
+    file:close()
+    local wrapped = "do\n" .. source
+        .. "\nif type(main) ~= 'function' then error('strategy_entry_missing') end\n"
+        .. "return {main=main}\nend\n"
+    local chunk, reason = load(wrapped, "@" .. path .. ":wrapper")
+    assert(chunk, path .. " must load under the CLI wrapper: " .. tostring(reason))
+end
+
 print("agent scheduler tests passed")
