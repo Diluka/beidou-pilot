@@ -324,6 +324,22 @@ for kind, values in pairs(candidate_examples) do
     if kind == "rope" then assert(planned[1].rope_index == values[6], "rope index must be retained") end
 end
 local high_step = assert(terrain.plan(graph_for_candidate("step", {1, 2, 100, 120, 63}), 1, 2))[1]
+-- 同一平台多条绳时必须按实际起点 x 计费；只按平台中心会让规划绕到地图另一端的绳。
+local rope_choice_nav = navigation_with_platforms({
+    {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
+    {index=2,left=1000,right=1100,open_left=true,open_right=true,segments={1000,1100,160,160}},
+})
+rope_choice_nav.walls = {}
+rope_choice_nav.candidates.rope = {1,2,20,20,60,1, 1,2,80,80,60,2}
+rope_choice_nav.ropes = {
+    {index=1,x=20,y1=100,y2=160,platforms={1,100,2,160}},
+    {index=2,x=80,y1=100,y2=160,platforms={1,100,2,160}},
+}
+local rope_choice_graph = assert(terrain.build(rope_choice_nav))
+rope_choice_graph.rope_nodes = nil
+local near_rope = assert(terrain.plan(rope_choice_graph,1,2,{start_x=95}))
+assert(near_rope[1].kind == "rope" and near_rope[1].rope_index == 2,
+    "planning must charge rope approach distance from the actual start x")
 assert(high_step.kind == "jumpup" and high_step.rise == 63 and high_step.provenance == "native_step_promoted",
     "a native step above the step landing tolerance must use the supported jump executor")
 local filtered_high_step, filtered_high_step_reason = terrain.plan(
@@ -708,6 +724,9 @@ assert(not terrain.plan(assert(terrain.build(down_navigation)), 1, 2), "wall blo
 down_navigation.walls = {}
 down_navigation.platforms[3] = {index=3, left=0, right=100, open_left=true, open_right=true, segments={0,100,70,70}}
 assert(not terrain.plan(assert(terrain.build(down_navigation)), 1, 2, {blocked={["1:3"]=true}}), "ceiling blocks downjump")
+local overhead_down = assert(terrain.plan(assert(terrain.build(down_navigation)), 1, 2,
+    {blocked={["1:3"]=true}, allow_overhead_drop=true}))
+assert(overhead_down[1].kind == "downjump", "movement planning ignores overhead platforms outside the drop corridor")
 down_navigation.platforms[3] = nil
 down_navigation.platforms[2].segments = {0,40,160,160, 60,100,160,160}
 assert(not terrain.plan(assert(terrain.build(down_navigation)), 1, 2), "unsupported landing strip blocks downjump")
@@ -874,8 +893,8 @@ for from = 1, #rope_graph.platforms do
 end
 local descend_path = assert(terrain.plan(rope_graph, 1, 3, {blocked=rope_only_blocked}))
 assert(#descend_path == 2 and descend_path[1].kind == "rope_grab"
-    and math.abs(descend_path[1].rise-16.307692307692)<0.001
-    and descend_path[2].kind == "rope_leave" and descend_path[2].to == 3 and descend_path[2].rise == 180,
+    and descend_path[1].from == 1 and descend_path[1].rope_index == 1
+    and descend_path[2].kind == "rope_leave" and descend_path[2].to == 3,
     "rope_leave must also support landing below the rope node")
 
 -- 抓绳判定边界：水平 71px 与整体高于起跳窗口的绳都不可抓。

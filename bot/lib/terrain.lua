@@ -635,6 +635,9 @@ function M.plan(graph, from_index, to_index, options)
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
+    -- 旧的共享调用方沿用保守遮挡判定；movement 请求落到另一平台时，头顶平台
+    -- 不在下落走廊内，不能据此封死向下跳。
+    local allow_overhead_drop = options.allow_overhead_drop == true
     local blocked = type(options.blocked) == "table" and options.blocked or {}
     -- navigation 数值经后端序列化后可能是浮点（15.0），策略层的禁边键是 "from:to" 整数语义；
     -- 统一按整数格式化，避免原生边因 "15.0:2.0" 与 "15:2" 不一致而绕过禁边。
@@ -750,6 +753,14 @@ function M.plan(graph, from_index, to_index, options)
                         cost = 0.4 + dx / effective_speed
                     else
                         cost = 0.8 + math.abs(rise) / 100
+                        -- 调用方提供实际起点/终点时，绳边要计入走到绳所在 x 的距离；
+                        -- 否则只按平台中心计费会让同一平台上的多条绳全部同价。
+                        if from == from_index and finite_number(options.start_x) then
+                            cost = cost + math.abs(x - options.start_x) / effective_speed
+                        end
+                        if to == to_index and finite_number(options.goal_x) then
+                            cost = cost + math.abs(destination - options.goal_x) / effective_speed
+                        end
                     end
                     local provenance = "native_" .. kind
                     if kind == "step" and planned_kind == "jumpup" then
@@ -861,7 +872,14 @@ function M.plan(graph, from_index, to_index, options)
                         for i, platform in ipairs(platforms) do
                             if i ~= from and i ~= to then
                                 local top, bottom = height_range(platform, lo, hi)
-                                if top and top <= target_bottom and bottom >= source_top - model.stand_height then
+                                if allow_overhead_drop then
+                                    -- 只拒绝真正夹在起跳面与落地面之间的平台；头顶上方的
+                                    -- 平台不在下落走廊里。
+                                    if top and bottom and top > source_bottom and top < target_bottom then
+                                        clear = false
+                                        break
+                                    end
+                                elseif top and top <= target_bottom and bottom >= source_top - model.stand_height then
                                     clear = false
                                     break
                                 end
@@ -1009,10 +1027,13 @@ function M.plan(graph, from_index, to_index, options)
                                 for key,value in pairs(directional.source) do edge_launch.source[key]=value end
                                 edge_launch.target={platform=nil,node=entry.node,x=rope.x,y=grab_y}
                             end
+                            local cost = 0.3 + horizontal / effective_speed + math.abs(rise) / 200
+                            if from == from_index and finite_number(options.start_x) then
+                                cost = cost + math.abs(corridor_launch_x - options.start_x) / effective_speed
+                            end
                             add_edge({kind="rope_grab", from=from, to=entry.node, x=launch_x,
                                 destination=rope.x, rise=rise, rope_index=rope.index, grab_y=grab_y,
-                                directional_launch=edge_launch,
-                                cost=0.3 + horizontal / effective_speed + math.abs(rise) / 200})
+                                directional_launch=edge_launch, cost=cost})
                         end
                     end
                 end
@@ -1095,9 +1116,13 @@ function M.plan(graph, from_index, to_index, options)
                             end
                         end
                         if clear then
+                            local arrival_cost = 0
+                            if to == to_index and finite_number(options.goal_x) then
+                                arrival_cost = math.abs(destination - options.goal_x) / effective_speed
+                            end
                             add_edge({kind="rope_leave", from=entry.node, to=to, x=rope.x,
                                 destination=destination, rise=rise, rope_index=rope.index,
-                                cost=0.3 + horizontal / hop_speed + math.abs(rise) / 200})
+                                cost=0.3 + horizontal / hop_speed + math.abs(rise) / 200 + arrival_cost})
                         end
                     end
                 end

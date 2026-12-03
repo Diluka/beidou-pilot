@@ -51,18 +51,20 @@ local grab, climb, leave = list[1], list[2], list[3]
 assert(grab.kind == "rope_grab" and climb.kind == "rope_climb" and leave.kind == "rope_leave",
     "unexpected synthetic rope plan")
 
--- 1) rope_grab：对齐绳轴后按上抓绳，on_rope 变化即完成并记录绳状态。
+-- 1) rope_grab：从侧面带惯性起跳抓绳，挂上 rope 后即完成并记录绳状态。
 local character = {x = 250, y = 120, on_ground = true, on_rope = false, hp = 100}
 local player = new_player()
 local state = edges.new(grab, graph, character, 0, {})
 local status, reason = run(state, character, player, function()
-    if state.phase == "align" and player.last_direction == "right" then
-        character.x = math.min(character.x + 2, 260)
-    elseif state.phase == "attach_up" then
+    if state.phase == "align" then
+        local target = state.rope_approach_x or grab.destination
+        if character.x < target then character.x = math.min(character.x + 2, target)
+        elseif character.x > target then character.x = math.max(character.x - 2, target) end
+    elseif state.phase == "grab_flight" and player.jumps > 0 then
         character.on_ground = false
         character.on_rope = true
-        character.x = 260
-        character.y = 120
+        character.x = grab.destination
+        character.y = grab.grab_y
     end
 end, 0)
 assert(status == "done", "rope_grab should attach: " .. tostring(reason))

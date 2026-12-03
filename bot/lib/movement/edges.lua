@@ -13,6 +13,7 @@ local LAUNCH_WINDOW = 10
 local FLIGHT_TIMEOUT = 6
 local DROP_TIMEOUT = 8
 local SAMPLE_LIMIT = 16
+local ROPE_APPROACH_OFFSET = 28
 
 local JUMP_KINDS = {jumpup = true, horizontal_jump = true}
 local ROPE_KINDS = {rope_grab = true, rope_climb = true, rope_leave = true}
@@ -242,6 +243,21 @@ local function step_drop(state, now, character, player, _velocity)
         if now - state.started_at > 10 then return fail(state, player, "timeout") end
         return "running"
     end
+    if state.phase == "dismount" then
+        if character.on_ground == true then
+            state.rope.active = false
+            release(player)
+            return done(state, player)
+        end
+        if now - state.dismount_at < 0.5 then
+            player.move("up")
+            return "running"
+        end
+        player.move(nil, "y")
+        state.phase, state.dismount_at = "align", nil
+        state.dismount_skipped = true
+        return "running"
+    end
     if state.phase == "launch" then
         if character.on_ground == false then
             state.airborne = true
@@ -304,6 +320,21 @@ local function step_downjump(state, now, character, player, velocity)
         state.phase, state.phase_at = "launch", now
         return "running"
     end
+    if state.phase == "dismount" then
+        if character.on_ground == true then
+            state.rope.active = false
+            release(player)
+            return done(state, player)
+        end
+        if now - state.dismount_at < 0.5 then
+            player.move("up")
+            return "running"
+        end
+        player.move(nil, "y")
+        state.phase, state.dismount_at = "align", nil
+        state.dismount_skipped = true
+        return "running"
+    end
     if state.phase == "launch" then
         if not (player.move("down") and player.jump()) then return fail(state, player, "jump_rejected") end
         state.phase, state.phase_at = "flight", now
@@ -351,14 +382,51 @@ local function rope_attached(state, character)
 end
 
 
+local function passed_target(edge, character, target_y)
+    if not finite(target_y) or not finite(edge.rise) then return false end
+    if edge.rise < 0 then return character.y <= target_y + 6 end
+    if edge.rise > 0 then return character.y >= target_y - 6 end
+    return false
+end
+
 local function grab_complete(state, character, now)
     local grab_y = state.edge.grab_y
     if finite(grab_y) and math.abs(character.y - grab_y) > 6 then
+        if passed_target(state.edge, character, grab_y) then return nil end
         state.phase, state.phase_at = "settle_grab", now
         state.grab_y = grab_y
         return "running"
     end
     return nil
+end
+
+local function platform_height(platform, x)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return nil end
+    local segments = platform.segments
+    for index = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[index], segments[index + 1], segments[index + 2], segments[index + 3]
+        if finite(left) and finite(right) and x >= left and x <= right then
+            if left == right then return y1 end
+            return y1 + (y2 - y1) * (x - left) / (right - left)
+        end
+    end
+    return nil
+end
+
+local function choose_rope_approach(state, character)
+    local edge, graph = state.edge, state.graph
+    local rope = rope_of(state)
+    if not rope or not graph then return nil end
+    local platform = graph.platforms[edge.from]
+    if type(platform) ~= "table" then return nil end
+    local room_left = rope.x - platform.left - 8
+    local room_right = platform.right - rope.x - 8
+    local offset = ROPE_APPROACH_OFFSET
+    if room_left < offset and room_right < offset then return nil end
+    if character.x <= rope.x and room_left >= offset then return rope.x - offset end
+    if character.x > rope.x and room_right >= offset then return rope.x + offset end
+    if room_left >= offset then return rope.x - offset end
+    return rope.x + offset
 end
 
 local function step_rope_grab(state, now, character, player, velocity)
@@ -384,7 +452,17 @@ local function step_rope_grab(state, now, character, player, velocity)
         end
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "rope_source_mismatch") end
-        local dx = target_x - character.x
+        local mode_hint = "up"
+        if finite(edge.grab_y) and edge.grab_y > character.y + 10 then
+            mode_hint = "drop"
+        elseif finite(edge.grab_y) and edge.grab_y < character.y - 10 then
+            mode_hint = "jump"
+        end
+        if mode_hint ~= "drop" and state.rope_approach_x == nil then
+            state.rope_approach_x = choose_rope_approach(state, character)
+        end
+        local align_x = state.rope_approach_x or target_x
+        local dx = align_x - character.x
         if math.abs(dx) <= 10 then
             release(player)
             state.align_wait = (state.align_wait or 0) + 1
@@ -397,6 +475,9 @@ local function step_rope_grab(state, now, character, player, velocity)
                 local grab_y = edge.grab_y
                 if finite(grab_y) and grab_y > character.y + 10 then
                     state.mode = "drop"
+                elseif state.rope_approach_x ~= nil then
+                    -- 从侧向起跳、带着水平惯性抓绳，成功率高于原地垂直跳。
+                    state.mode = "jump"
                 elseif finite(grab_y) and grab_y < character.y - 10 then
                     state.mode = "jump"
                 else
@@ -418,7 +499,15 @@ local function step_rope_grab(state, now, character, player, velocity)
         elseif state.mode == "up" then
             state.phase, state.phase_at = "attach_up", now
         else
-            if not (player.move("up") and player.jump()) then return fail(state, player, "jump_rejected") end
+            local jump_direction
+            if state.rope_approach_x ~= nil then
+                jump_direction = target_x >= character.x and "right" or "left"
+            else
+                jump_direction = "up"
+            end
+            if not (player.move(jump_direction) and player.jump()) then
+                return fail(state, player, "jump_rejected")
+            end
             state.phase, state.phase_at = "grab_flight", now
             state.jump_held, state.airborne = true, false
         end
@@ -427,6 +516,21 @@ local function step_rope_grab(state, now, character, player, velocity)
     if state.phase == "prehold" then
         if not player.move("down") then return fail(state, player, "move_rejected") end
         state.phase, state.phase_at = "launch", now
+        return "running"
+    end
+    if state.phase == "dismount" then
+        if character.on_ground == true then
+            state.rope.active = false
+            release(player)
+            return done(state, player)
+        end
+        if now - state.dismount_at < 0.5 then
+            player.move("up")
+            return "running"
+        end
+        player.move(nil, "y")
+        state.phase, state.dismount_at = "align", nil
+        state.dismount_skipped = true
         return "running"
     end
     if state.phase == "launch" then
@@ -475,7 +579,7 @@ local function step_rope_grab(state, now, character, player, velocity)
     end
     if state.phase == "settle_grab" then
         if character.on_rope ~= true then return fail(state, player, "rope_grab_failed") end
-        if math.abs(character.y - state.grab_y) <= 6 then
+        if math.abs(character.y - state.grab_y) <= 6 or passed_target(edge, character, state.grab_y) then
             state.rope.node = edge.to
             return done(state, player)
         end
@@ -498,7 +602,7 @@ local function step_rope_climb(state, now, character, player, _velocity)
     if math.abs(character.x - rope.x) > 10 then return fail(state, player, "rope_mismatch") end
     local target_y = edge.target_y
     if not finite(target_y) then return fail(state, player, "invalid_edge") end
-    if math.abs(character.y - target_y) <= 6 then
+    if math.abs(character.y - target_y) <= 6 or passed_target(edge, character, target_y) then
         state.rope.node = edge.to
         return done(state, player)
     end
@@ -527,6 +631,18 @@ local function step_rope_leave(state, now, character, player, _velocity)
             state.rope.active = false
             return done(state, player)
         end
+        if state.dismount_at == nil and state.dismount_skipped ~= true then
+            local target_platform = state.graph and state.graph.platforms[edge.to]
+            local probe_x = state.graph and target_platform and
+                math.max(target_platform.left, math.min(target_platform.right, rope.x)) or nil
+            local target_y = probe_x and platform_height(target_platform, probe_x) or nil
+            if target_y and target_y <= character.y + 8 and target_y >= character.y - 48 then
+                state.dismount_at, state.phase = now, "dismount"
+                player.move("up")
+                return "running"
+            end
+            state.dismount_skipped = true
+        end
         state.leave_x = edge.destination
         if not finite(state.leave_x) then state.leave_x = character.x end
         state.leave_direction = state.leave_x >= character.x and "right" or "left"
@@ -536,6 +652,21 @@ local function step_rope_leave(state, now, character, player, _velocity)
         end
         player.move(nil, "y")
         state.phase, state.phase_at = "launch", now
+        return "running"
+    end
+    if state.phase == "dismount" then
+        if character.on_ground == true then
+            state.rope.active = false
+            release(player)
+            return done(state, player)
+        end
+        if now - state.dismount_at < 0.5 then
+            player.move("up")
+            return "running"
+        end
+        player.move(nil, "y")
+        state.phase, state.dismount_at = "align", nil
+        state.dismount_skipped = true
         return "running"
     end
     if state.phase == "launch" then
