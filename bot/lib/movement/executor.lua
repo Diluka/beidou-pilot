@@ -32,6 +32,12 @@ local STATE_INTERVAL = 0
 local AVOID_TTL = 60
 local MAX_INTERRUPTS = 3
 local EDGE_RETRY_OFFSETS = {12, -12, 24, -24}
+local NON_RETRYABLE_FAILURES = {
+    runup_unavailable = true,
+    downjump_unavailable = true,
+    unsupported_edge = true,
+    invalid_edge = true,
+}
 
 local function scalar(value)
     local kind = type(value)
@@ -48,6 +54,20 @@ end
 
 local function edge_key(edge)
     return tostring(edge.from) .. ":" .. tostring(edge.to)
+end
+
+local function finite(value)
+    return type(value) == "number" and value == value and math.abs(value) < math.huge
+end
+
+local function jump_contract_usable(edge)
+    if edge.kind ~= "jumpup" and edge.kind ~= "horizontal_jump" then return true end
+    local contract = edge.directional_launch
+    if type(contract) == "table" and contract.unavailable == nil
+        and finite(contract.start_x) and finite(contract.launch_x) then
+        return true
+    end
+    return edge.kind == "jumpup" and edge.x == edge.destination
 end
 
 local function cleanup_avoid(state, now)
@@ -282,6 +302,18 @@ local function plan_from(state, graph, character, goal_platform, env)
         if not SUPPORTED_EDGES[edge.kind] then
             return false, "unsupported_edge:" .. tostring(edge.kind)
         end
+        if not jump_contract_usable(edge) then
+            local key = edge_key(edge)
+            state.avoid[key] = env.now + AVOID_TTL
+            event(env, "movement.edge_avoid", {
+                task_id = state.task_id,
+                key = key,
+                kind = edge.kind,
+                reason = "unsupported_contract",
+                ttl = AVOID_TTL,
+            })
+            return false, "unsupported_contract:" .. tostring(edge.kind)
+        end
     end
     state.plan, state.edge_index = edges, 1
     state.edge_state = {started_at = env.now, last_x = character.x, no_progress = 0}
@@ -412,6 +444,20 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
         return replan(state, env, "actual_platform_changed")
+    end
+    local failure_reason = tostring(reason or "failed")
+    if NON_RETRYABLE_FAILURES[failure_reason] then
+        local key = edge_key(edge)
+        state.avoid[key] = env.now + AVOID_TTL
+        event(env, "movement.edge_avoid", {
+            task_id = state.task_id,
+            key = key,
+            kind = edge.kind,
+            reason = failure_reason,
+            ttl = AVOID_TTL,
+        })
+        state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        return replan(state, env, "edge_avoided:" .. failure_reason)
     end
     local attempts = (state.edge_attempts or 0) + 1
     event(env, "movement.edge_failed", {
@@ -617,6 +663,9 @@ local function tick(state, env)
     if not state.plan then
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
         if not planned then
+            if tostring(reason or ""):match("^unsupported") then
+                return replan(state, env, reason)
+            end
             finish(state, env, "blocked", reason)
             return true
         end
