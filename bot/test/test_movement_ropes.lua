@@ -124,7 +124,7 @@ print("movement M3 rope tests passed")
 
 -- 6) 抓绳统一用绳下停稳垂直跳：不再依赖侧向起跳偏移。
 do
-    local c = {x = grab.destination + 40, y = 120, on_ground = true, on_rope = false, hp = 100}
+    local c = {x = grab.destination, y = 120, on_ground = true, on_rope = false, hp = 100}
     local p = new_player()
     local s = edges.new(grab, graph, c, 0, {motion = {max_speed = 180, max_jump_height = 150}})
     edges.step(s, 0, c, p, 0)
