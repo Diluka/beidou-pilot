@@ -172,6 +172,29 @@ status, reason = run(state, character, player, function()
 end, {velocity = function() return 0 end})
 assert(status == "done", "downjump should land on target: " .. tostring(reason))
 
+-- 4b) 下跳位置是目标平台的区间，不是 edge.x 单点；当前 x 已覆盖落点时不横走。
+do
+    local target_platform = graph.platforms[edge.to]
+    local candidate
+    for _, dx in ipairs({5, -5, 10, -10, 20, -20}) do
+        local x = edge.x + dx
+        if x >= target_platform.left + 1 and x <= target_platform.right - 1
+            and terrain.platform_at(graph, x, 124, 20) == edge.from then
+            candidate = x
+            break
+        end
+    end
+    assert(candidate ~= nil, "need an in-interval downjump position")
+    local interval_character = {x = candidate, y = 124, on_ground = true, hp = 100}
+    local interval_player = new_player()
+    local interval_state = edges.new(edge, graph, interval_character, 0, {})
+    edges.step(interval_state, 0, interval_character, interval_player, 0)
+    for _, move in ipairs(interval_player.moves) do
+        assert(move ~= "left" and move ~= "right", "downjump must not align horizontally inside its landing interval")
+    end
+    assert(interval_state.phase == "prehold", "downjump enters prehold immediately when the landing interval covers x")
+end
+
 -- 5) 落错平台：horizontal_jump 落到源平台应明确失败，而不是报到达。
 edge = plan_edge(15, 20)
 character = {x = 4205, y = 124, on_ground = true, hp = 100}

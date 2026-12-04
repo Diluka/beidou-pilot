@@ -53,6 +53,34 @@ local function align_towards(state, character, player, target, tolerance)
     return "moving"
 end
 
+local function platform_height(platform, x)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return nil end
+    local segments = platform.segments
+    for index = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[index], segments[index + 1], segments[index + 2], segments[index + 3]
+        if finite(left) and finite(right) and x >= left and x <= right then
+            if left == right then return y1 end
+            return y1 + (y2 - y1) * (x - left) / (right - left)
+        end
+    end
+    return nil
+end
+
+local function downjump_column_clear(graph, edge, x)
+    local source = graph and graph.platforms and graph.platforms[edge.from]
+    local target = graph and graph.platforms and graph.platforms[edge.to]
+    local source_y = source and platform_height(source, x) or nil
+    local target_y = target and platform_height(target, x) or nil
+    if not source_y or not target_y or target_y <= source_y then return false end
+    for index, platform in ipairs(graph.platforms) do
+        if index ~= edge.from and index ~= edge.to then
+            local y = platform_height(platform, x)
+            if y and y > source_y and y < target_y then return false end
+        end
+    end
+    return true
+end
+
 local function sample(state, now, character, velocity)
     if not character then return end
     state.samples = state.samples or {}
@@ -321,11 +349,17 @@ local function step_downjump(state, now, character, player, velocity)
         end
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "source_mismatch") end
-        local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
-        if alignment == "rejected" then return fail(state, player, "move_rejected") end
-        if alignment == "moving" then
-            if now - state.started_at > 8 then return fail(state, player, "timeout") end
-            return "running"
+        -- 下跳只需要人在源平台上，不要求先走到某个 x；目标平台在当前 x
+        -- 有落点时直接按“下 + 跳”。先横走会让轻功/重规划在平台上左右折返。
+        local target_platform = state.graph.platforms[edge.to]
+        local target_y = target_platform and platform_height(target_platform, character.x) or nil
+        if not finite(target_y) or not downjump_column_clear(state.graph, edge, character.x) then
+            local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
+            if alignment == "rejected" then return fail(state, player, "move_rejected") end
+            if alignment == "moving" then
+                if now - state.started_at > 8 then return fail(state, player, "timeout") end
+                return "running"
+            end
         end
         state.align_direction = nil
         release(player)
@@ -421,17 +455,16 @@ local function grab_complete(state, character, now)
     return nil
 end
 
-local function platform_height(platform, x)
-    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return nil end
+local function platform_is_sloped(platform)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return false end
     local segments = platform.segments
     for index = 1, #segments, 4 do
-        local left, right, y1, y2 = segments[index], segments[index + 1], segments[index + 2], segments[index + 3]
-        if finite(left) and finite(right) and x >= left and x <= right then
-            if left == right then return y1 end
-            return y1 + (y2 - y1) * (x - left) / (right - left)
+        if finite(segments[index + 2]) and finite(segments[index + 3])
+            and math.abs(segments[index + 3] - segments[index + 2]) > 0.001 then
+            return true
         end
     end
-    return nil
+    return false
 end
 
 local function choose_rope_approach(state, character)
@@ -442,21 +475,34 @@ local function choose_rope_approach(state, character)
     if type(platform) ~= "table" then return nil end
     local room_left = rope.x - platform.left - 8
     local room_right = platform.right - rope.x - 8
+    local prefer_left = room_left >= room_right
+    local available = prefer_left and room_left or room_right
     local offset = ROPE_APPROACH_OFFSET
+    local jump = 77
+    local speed = 125
     local motion = state.motion
     if type(motion) == "table" then
-        local jump = finite(motion.max_jump_height) and motion.max_jump_height > 0 and motion.max_jump_height or 77
-        local speed = finite(motion.max_speed) and motion.max_speed > 0 and motion.max_speed or 125
-        -- 跳跃滞空越久/速度越快，斜跳的水平位移越大；起跳点要相应调整，
-        -- 否则轻功下会从绳上方掠过。默认模型下这个式子约等于 28px。
+        jump = finite(motion.max_jump_height) and motion.max_jump_height > 0 and motion.max_jump_height or jump
+        speed = finite(motion.max_speed) and motion.max_speed > 0 and motion.max_speed or speed
         local airtime = 2 * math.sqrt(2 * jump / 2000)
-        offset = math.max(16, math.min(56, speed * airtime * 0.4))
+        offset = speed * airtime * 0.4
     end
-    if room_left < offset and room_right < offset then return nil end
-    if character.x <= rope.x and room_left >= offset then return rope.x - offset end
-    if character.x > rope.x and room_right >= offset then return rope.x + offset end
-    if room_left >= offset then return rope.x - offset end
-    return rope.x + offset
+    local rope_bottom = math.max(rope.y1, rope.y2)
+    for _ = 1, 3 do
+        offset = math.max(16, math.min(offset, 56, available))
+        local probe_x = prefer_left and rope.x - offset or rope.x + offset
+        local launch_y = platform_height(platform, probe_x)
+        if not finite(launch_y) then break end
+        -- 斜坡上起跳点高度不同，抛物线要按“起跳面到绳下沿”的实际高差修正；
+        -- 不能只按平地模型。绳已在起跳面下方时不需要额外抬高。
+        local rise = math.max(0, launch_y - rope_bottom)
+        if rise > 0 then
+            offset = offset * math.max(0.65, math.min(1.6, 1 + rise / (2 * jump)))
+        end
+    end
+    offset = math.max(16, math.min(offset, 56, available))
+    if available < 16 then return nil end
+    return prefer_left and rope.x - offset or rope.x + offset
 end
 
 local function step_rope_grab(state, now, character, player, velocity)
@@ -488,8 +534,15 @@ local function step_rope_grab(state, now, character, player, velocity)
         elseif finite(edge.grab_y) and edge.grab_y < character.y - 10 then
             mode_hint = "jump"
         end
-        if mode_hint ~= "drop" and state.rope_approach_x == nil then
-            state.rope_approach_x = choose_rope_approach(state, character)
+        if mode_hint ~= "drop" and state.rope_approach_x == nil and state.rope_vertical ~= true then
+            if platform_is_sloped(state.graph.platforms[edge.from]) then
+                -- 斜坡上横向惯性起跳落点随坡面高度变化，先退回绳正下方：
+                -- 停稳、按上、垂直跳，抓绳判定最稳定。
+                state.rope_vertical = true
+                state.vertical_fallback = true
+            else
+                state.rope_approach_x = choose_rope_approach(state, character)
+            end
         end
         local align_x = state.rope_approach_x or target_x
         local dx = align_x - character.x
@@ -534,17 +587,49 @@ local function step_rope_grab(state, now, character, player, velocity)
         elseif state.mode == "up" then
             state.phase, state.phase_at = "attach_up", now
         else
-            -- 起跳前必须先按住上：原版抓绳判定要求跳跃时上键处于按下状态；
-            -- 侧向起跳在按住上的同时保留向绳方向的水平输入。
-            local jump_direction
-            if state.rope_approach_x ~= nil then
-                jump_direction = target_x >= character.x and "right" or "left"
-            else
-                jump_direction = "up"
+            -- 抓绳起跳前先按住上，并留出短暂的横向助跑，让起跳带惯性；
+            -- 从静止点直接斜跳在斜坡/轻功下会越过绳子。
+            state.phase, state.phase_at = "rope_press_up", now
+            if not player.move("up") then return fail(state, player, "move_rejected") end
+        end
+        return "running"
+    end
+    if state.phase == "rope_press_up" then
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        local hold = state.vertical_fallback and 0.2 or 0.06
+        if now - state.phase_at < hold then return "running" end
+        state.phase, state.phase_at = "rope_runup", now
+        if state.rope_approach_x ~= nil then
+            local direction = target_x >= character.x and "right" or "left"
+            if not player.move(direction) then return fail(state, player, "move_rejected") end
+        end
+        return "running"
+    end
+    if state.phase == "rope_runup" then
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        local remaining = math.abs(target_x - character.x)
+        local launch_remaining = type(state.rope_approach_x) == "number"
+            and math.max(8, math.abs(state.rope_approach_x - target_x) * 0.35) or 8
+        if state.rope_approach_x ~= nil then
+            local direction = target_x >= character.x and "right" or "left"
+            if remaining <= launch_remaining then
+                if not player.jump() then return fail(state, player, "jump_rejected") end
+                state.phase, state.phase_at = "grab_flight", now
+                state.jump_held, state.airborne = true, false
+                state.rope_jump_sign = target_x >= character.x and 1 or -1
+                return "running"
             end
-            if not (player.move(jump_direction) and player.move("up") and player.jump()) then
-                return fail(state, player, "jump_rejected")
+            if not player.move(direction) then return fail(state, player, "move_rejected") end
+            if now - state.phase_at > 0.5 then
+                if not player.jump() then return fail(state, player, "jump_rejected") end
+                state.phase, state.phase_at = "grab_flight", now
+                state.jump_held, state.airborne = true, false
+                state.rope_jump_sign = direction == "right" and 1 or -1
             end
+            return "running"
+        end
+        if now - state.phase_at >= 0.08 then
+            if not player.jump() then return fail(state, player, "jump_rejected") end
             state.phase, state.phase_at = "grab_flight", now
             state.jump_held, state.airborne = true, false
             state.rope_jump_sign = target_x >= character.x and 1 or -1
@@ -600,7 +685,24 @@ local function step_rope_grab(state, now, character, player, velocity)
             if pending then return pending end
             return done(state, player)
         end
-        if state.airborne and character.on_ground == true then return fail(state, player, "rope_grab_failed") end
+        if state.airborne and character.on_ground == true then
+            if not state.vertical_fallback then
+                -- 侧向惯性抓绳落空后，退回绳正下方停稳，再按上+跳。
+                state.vertical_fallback = true
+                state.rope_vertical = true
+                state.rope_approach_x = nil
+                state.mode = nil
+                state.align_wait, state.align_x = nil, character.x
+                state.align_direction = nil
+                state.phase, state.phase_at = "align", now
+                return "running"
+            end
+            local rope = rope_of(state)
+            local detail = string.format("rope_grab_failed:landed:x=%.0f:y=%.0f:rx=%.0f:ry=%.0f-%.0f",
+                character.x or 0, character.y or 0, rope and rope.x or 0,
+                rope and math.min(rope.y1, rope.y2) or 0, rope and math.max(rope.y1, rope.y2) or 0)
+            return fail(state, player, detail)
+        end
         -- 空中左右修正会改变抛物线，是抓绳时允许的主动操作；这里按绳轴
         -- 持续修正，不强制单向通过。
         local dx = target_x - character.x
@@ -620,7 +722,7 @@ local function step_rope_grab(state, now, character, player, velocity)
                 state.jump_held = nil
             end
         end
-        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed:timeout") end
         return "running"
     end
     if state.phase == "settle_grab" then
@@ -632,7 +734,7 @@ local function step_rope_grab(state, now, character, player, velocity)
         if not player.move(state.grab_y > character.y and "down" or "up") then
             return fail(state, player, "move_rejected")
         end
-        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed:timeout") end
         return "running"
     end
     return fail(state, player, "invalid_phase")
