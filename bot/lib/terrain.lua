@@ -732,7 +732,17 @@ function M.plan(graph, from_index, to_index, options)
                     valid = not launch.unavailable
                 end
                 if valid then
-                    local dx = math.abs(platform_x[to] - platform_x[from])
+                    -- 首段按实际起点计费，末段按实际目标点计费；否则平台中心
+                    -- 会让第一段路线朝反方向绕圈，看起来不像在赶路。
+                    local from_ref = platform_x[from]
+                    if from == from_index and finite_number(options.start_x) then
+                        from_ref = options.start_x
+                    end
+                    local to_ref = platform_x[to]
+                    if to == to_index and finite_number(options.goal_x) then
+                        to_ref = options.goal_x
+                    end
+                    local dx = math.abs(to_ref - from_ref)
                     if platforms[from].right==platforms[to].left
                         or platforms[to].right==platforms[from].left then
                         dx=math.abs(destination-x)
@@ -1247,10 +1257,12 @@ function M.plan(graph, from_index, to_index, options)
         if dx > 0 then minimum_cost_per_x = math.min(minimum_cost_per_x, cost / dx) end
     end
     if minimum_cost_per_x == math.huge then minimum_cost_per_x = 0 end
+    local goal_hint = finite_number(options.goal_x) and options.goal_x or platform_x[to_index]
     local function heuristic(index, x)
         if target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
         if positioned then return minimum_cost_per_x * math.abs(goal_x[to_index] - x) end
-        return minimum_cost_per_x * math.abs(platform_x[to_index] - node_x[index])
+        local current_x = finite_number(x) and x or node_x[index]
+        return minimum_cost_per_x * math.abs(goal_hint - current_x)
     end
     local function entry_before(left, right)
         if left.estimate ~= right.estimate then return left.estimate < right.estimate end
