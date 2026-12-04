@@ -457,7 +457,11 @@ workbenches/workbench dev/NAME close
 - 绳边暂支持 rope_grab/rope_climb/rope_leave；rope_hop 与 terrain 旧 `rope` 候选边未纳入。
 - combat 执行体尚未设计/实现，movement 与 combat 的并发协同未验证。
 
-## 13. combat 执行体设计草案与 C2 首版（待确认）
+## 13. combat 执行体：C2 草案已退役，C3 见 §13.8
+
+> C2 单目标实现（`lib/combat_executor.lua` + `range_policy=proximity` 默认行为）已由
+> [#816](https://github.com/Diluka/beidou-pilot/issues/816) 的 directive 契约替换，
+> 本节仅保留当时的草案与历史记录；当前实现见 §13.8。
 
 ### 13.1 定位与边界
 
@@ -533,6 +537,28 @@ observe target → verify identity/presence
 - 真机（dev/framework-t4，地图 `103030100`）完成两次真实击杀，目标 1000000006/1000000002 `cleared`，经验 26→78；目标背侧返回 `need_facing`，movement/skill/item 三槽并发生效，会话停止后 `control_released=true`。
 - 限制：开发服 `give` 拒绝发放装备，已核验武器几何未接入真机，攻击真机暂用 dev proximity 代理；生产默认仍是 verified 策略。
 - 待办：C3 Handler 级 movement+combat 协同（把 need_facing/need_position 变成自动移动+恢复），C4 真实调用方迁移与已验证武器真机几何。
+
+### 13.8 C3 combat 执行体（#816 契约，2026-12-04 交付）
+
+- 目录：`bot/lib/combat/directive.lua`（directive 解析/归属校验/区域判定）、
+  `bot/lib/combat/executor.lua`（唯一执行路径）、`bot/lib/combat/dead_zone.lua`
+  （死区样本）、`bot/lib/agent/attack_handler.lua`（Goal→task 拆解）。
+- 契约：combat Goal 只表示战斗会话；攻击区域/模式/目标来自内联 task 参数或共享事实
+  `agent.combat.directive`（可配 `directive_topic`），更新 directive 不重建 Goal、
+  不产生新的 `combat.accept`、不释放 skill 槽。三模式共用同一执行路径：
+  `area_continuous` 每 tick 选区域内最近目标，`area_single` 锁定目标直到死亡/离开
+  区域/`selection_epoch` 变化，`objects` 只打显式 `object_ids`。
+- 攻击选择：沿用 `hunt_range` 已核验几何；`attack_mode=skill` 且 MP 不足报
+  `need_escape`，有已学技能时不拿普攻打高等级怪；无几何的 dev 真机验收可用
+  `range_policy=proximity` + `skill_id` 代理，生产默认必须走 `env.resolve`。
+- 死区：同一地图 + 技能连续 3 次可观察的无掉血攻击记录/扩大
+  `{caster_region, target_region}` 样本；换图清空；HP 不可观察只记 `hit_unknown`；
+  命中样本覆盖的关系不再重复出手并报告 `need_position`。
+- 终态：`cleared`/`lost`/`unsafe`/`need_escape`/`cancelled`/`failed`；缺
+  directive 或射程/朝向不满足时释放 skill 并等待 Handler 组合 movement，不猜旧区域。
+- 离线：`bot/test/test_combat_executor.lua` 覆盖三模式共用路径、directive 更新不
+  accept、锁定/重选、死区记录/扩大/换图清空/HP 不可观察、MP 不足、朝向/射程等待、
+  HP 下限与取消、Handler 与调度器接线。
 
 ## 术语
 

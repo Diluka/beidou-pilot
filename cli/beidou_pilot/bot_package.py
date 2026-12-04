@@ -14,7 +14,7 @@ LEGACY_ENTRY = Path("legacy/main.lua")
 AGENT_SESSIONS = {
     "scheduler": ("agent_scheduler.lua", "lib.agent.scheduler"),
     "movement": ("agent_movement.lua", "lib.movement.executor"),
-    "combat": ("agent_combat.lua", "lib.combat_executor"),
+    "combat": ("agent_combat.lua", ("lib.combat.executor", "lib.combat_executor")),
 }
 
 # 旧行为主控与它的托管会话；新镜像把它们放在 legacy/ 下，旧镜像仍在包根。
@@ -59,7 +59,7 @@ def is_agent_manager(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) 
 def is_agent_executor(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
     return _bundled_marker(
         script,
-        ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor"),
+        ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor"),
         package_root,
     )
 

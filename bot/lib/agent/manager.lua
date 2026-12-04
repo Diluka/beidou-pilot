@@ -23,7 +23,7 @@ local REQUEST_TTL_MS = 3000
 local SESSIONS = {
     {id = "agent:scheduler", entry = "agent_scheduler.lua", marker = "lib.agent.scheduler"},
     {id = "agent:movement", entry = "agent_movement.lua", marker = "lib.movement.executor"},
-    {id = "agent:combat", entry = "agent_combat.lua", marker = "lib.combat_executor"},
+    {id = "agent:combat", entry = "agent_combat.lua", marker = "lib.combat.executor"},
 }
 local SESSION_VERIFY_DELAY = 0.5
 local SESSION_RESTART_DELAY = 1.5

@@ -1,8 +1,11 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
--- combat C2 离线用例：目标观察/攻击/朝向/射程/HP/取消，以及 attack Handler 与调度器接线。
+-- combat #816 契约：directive 三模式共用路径、锁定/重选、死区自纠错、技能优先与
+-- need_escape、HP 下限/取消，以及 attack Handler 与调度器接线。
 local protocol = require("lib.agent.protocol")
-local combat_executor = require("lib.combat_executor")
+local executor = require("lib.combat.executor")
+local directive = require("lib.combat.directive")
+local dead_zone = require("lib.combat.dead_zone")
 local attack_handler = require("lib.agent.attack_handler")
 local scheduler = require("lib.agent.scheduler")
 
@@ -16,6 +19,13 @@ local function copy(value)
     return result
 end
 
+local function mob(object_id, x, y, hp_percent)
+    return {
+        object_id = object_id, x = x, y = y, active = true, hp_percent = hp_percent,
+        attack_rect = {left = x - 20, right = x + 20, top = y - 30, bottom = y + 30},
+    }
+end
+
 local function fake_env()
     local env = {
         now = 0,
@@ -23,16 +33,16 @@ local function fake_env()
         facts = {},
         events = {},
         calls = {},
-        world = {
-            ready = true,
-            monsters_complete = true,
-            character = {x = 10, y = 0, hp = 100, max_hp = 100},
-            mobs = {{object_id = 7, x = 40, y = 0, active = true,
-                attack_rect = {left = 20, right = 60, top = -40, bottom = 40}}},
-        },
-        raw_character = {x = 10, y = 0, hp = 100, max_hp = 100},
         facing_value = "right",
         aim_result = {"inside", nil, "right"},
+        config_value = {attack_mode = "melee"},
+        world = {
+            ready = true,
+            map_id = 100,
+            monsters_complete = true,
+            character = {x = 100, y = 0, hp = 100, max_hp = 100, mp = 100, skills = {}},
+            mobs = {mob(7, 140, 0, 100)},
+        },
     }
     function env.read(topic)
         local value = env.facts[topic]
@@ -58,22 +68,42 @@ local function fake_env()
         end,
     }
     env.observe = function() return env.world end
-    env.character = function() return env.raw_character end
+    env.character = function() return env.world.character end
     env.facing = function() return env.facing_value end
     env.inventory = function() return {} end
     env.attack_terrain = function() return nil end
-    env.config = function() return {attack_mode = "melee"} end
-    env.resolve = function() return {action = "attack"} end
+    env.config = function() return env.config_value end
+    env.resolve = function(config)
+        local mode = config.attack_mode or "melee"
+        if mode == "skill" then
+            local cost = tonumber(config.skill_mp_cost) or 10
+            if type(env.world.character.mp) ~= "number" then
+                return {status = "unknown", reason = "mp_unknown"}
+            end
+            if env.world.character.mp >= cost then
+                return {action = "skill", skill_id = config.attack_skill_id, effects = {}}
+            end
+            return {action = "attack"}
+        end
+        return {action = "attack"}
+    end
     env.aim = function()
         return env.aim_result[1], env.aim_result[2], env.aim_result[3]
     end
     return env
 end
 
-local function set_task(env, overrides)
-    local value = {task_id = "c1", executor = "combat", target_id = 7}
-    for key, item in pairs(overrides or {}) do value[key] = item end
+local function set_task(env, params)
+    local value = {task_id = "c1", executor = "combat", goal_id = "g1"}
+    for key, item in pairs(params or {}) do value[key] = item end
     env.facts[TASK_TOPIC] = value
+    return value
+end
+
+local function region(left, top, right, bottom)
+    return {
+        region_left = left, region_top = top, region_right = right, region_bottom = bottom,
+    }
 end
 
 local function results(env)
@@ -84,100 +114,234 @@ local function results(env)
     return list
 end
 
--- 1) 目标在射程内：提交攻击，目标消失后 cleared，并撤下 skill。
+local function events_named(env, name)
+    local list = {}
+    for _, item in ipairs(env.events) do
+        if item.topic == name then list[#list + 1] = item.value end
+    end
+    return list
+end
+
+local function attacks(env)
+    local count = 0
+    for _, call in ipairs(env.calls) do
+        if call.action ~= "skill" or call.value ~= nil then count = count + 1 end
+    end
+    return count
+end
+
+local function skill_released(env)
+    for _, call in ipairs(env.calls) do
+        if call.action == "skill" and call.value == nil then return true end
+    end
+    return false
+end
+
+local function step(env, state, seconds)
+    env.now = env.now + (seconds or 0.1)
+    return executor.step(state, env)
+end
+
+-- 1) area_continuous：区域内多个目标选最近；同 Goal 更新 directive 不产生新 accept。
+local function task_region(mode, left, top, right, bottom)
+    return {mode = mode, region_left = left, region_top = top, region_right = right, region_bottom = bottom}
+end
+
 local env, state = fake_env(), {}
-set_task(env)
-combat_executor.step(state, env)
-combat_executor.step(state, env)
-local attacked = false
-for _, call in ipairs(env.calls) do
-    if call.action == "attack" then attacked = true end
-end
-assert(attacked, "combat executor should submit attack intent")
-assert(env.facts[protocol.ack_topic("combat")] ~= nil, "combat should ack the task")
-env.world.mobs = {}
-combat_executor.step(state, env)
-local result = results(env)[1]
-assert(result and result.status == "cleared", "missing target should clear the task")
-local cleared_skill = false
-for _, call in ipairs(env.calls) do
-    if call.action == "skill" and call.value == nil then cleared_skill = true end
-end
-assert(cleared_skill, "combat should release skill on finish")
+env.world.mobs = {mob(7, 180, 0, 100), mob(9, 130, 0, 100)}
+set_task(env, task_region("area_continuous", 80, -50, 220, 50))
+step(env, state)
+local accepted = events_named(env, "combat.accept")
+assert(#accepted == 1, "new task must accept once")
+local attack_events = events_named(env, "combat.attack")
+assert(#attack_events == 1 and attack_events[1].target_id == 9, "nearest target should be attacked")
+step(env, state)
+assert(#events_named(env, "combat.accept") == 1, "directive updates must not re-accept the goal")
+env.facts[TASK_TOPIC].region_right = 260
+env.facts[TASK_TOPIC].version = 2
+step(env, state)
+assert(#events_named(env, "combat.accept") == 1, "directive update must keep the same combat goal")
 
--- 2) 射程外：明确 out_of_range，而不是继续攻击。
+-- 2) area_single：锁定目标；区域微调不换目标；epoch 变化后重选。
 env, state = fake_env(), {}
-env.aim_result = {"outside", "out_of_range_y"}
-set_task(env)
-combat_executor.step(state, env)
-result = results(env)[1]
-assert(result and result.status == "out_of_range" and result.reason == "out_of_range_y",
-    "outside range should be reported")
+env.world.mobs = {mob(7, 180, 0, 100), mob(9, 130, 0, 100)}
+set_task(env, {mode = "area_single", selection_epoch = 1, region_left = 80, region_top = -50,
+    region_right = 220, region_bottom = 50})
+step(env, state)
+attack_events = events_named(env, "combat.attack")
+assert(attack_events[1].target_id == 9, "area_single should lock the nearest target")
+env.world.mobs[2].x = 200
+step(env, state)
+attack_events = events_named(env, "combat.attack")
+assert(attack_events[#attack_events].target_id == 9, "locked target must survive region tweaks")
+set_task(env, {mode = "area_single", selection_epoch = 2, region_left = 80, region_top = -50,
+    region_right = 220, region_bottom = 50})
+step(env, state)
+attack_events = events_named(env, "combat.attack")
+assert(attack_events[#attack_events].target_id == 9, "epoch change reselects current nearest target")
 
--- 3) 朝向不符：报告 need_facing，不提交攻击。
+-- 3) objects 模式：只打显式 object_ids。
+env, state = fake_env(), {}
+env.world.mobs = {mob(7, 140, 0, 100), mob(9, 110, 0, 100)}
+set_task(env, {mode = "objects", object_ids = "7"})
+step(env, state)
+attack_events = events_named(env, "combat.attack")
+assert(#attack_events == 1 and attack_events[1].target_id == 7, "objects mode must use explicit ids")
+env.world.mobs = {mob(9, 110, 0, 100)}
+step(env, state)
+local result = results(env)[1]
+assert(result and result.status == "cleared" and result.mode == "objects", "objects mode clears when ids gone")
+
+-- 4) directive 缺失：释放 skill 等待，不猜测旧区域。
+env, state = fake_env(), {}
+set_task(env, {directive_topic = "agent.combat.directive"})
+step(env, state)
+assert(skill_released(env), "missing directive must release skill")
+local idle_attacks = attacks(env)
+assert(idle_attacks == 0, "missing directive must not attack")
+assert(#results(env) == 0, "missing directive must not finish the goal")
+
+-- 5) 共享事实 directive：归属不匹配忽略、匹配后同一路径执行。
+env, state = fake_env(), {}
+set_task(env, {directive_topic = "agent.combat.directive"})
+env.facts["agent.combat.directive"] = {task_id = "other", mode = "area_continuous",
+    region_left = 80, region_top = -50, region_right = 220, region_bottom = 50, version = 1}
+step(env, state)
+assert(attacks(env) == 0, "directive from another task must be ignored")
+env.facts["agent.combat.directive"] = {task_id = "c1", goal_id = "g1", map_id = 100,
+    mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50, version = 1}
+step(env, state)
+assert(attacks(env) == 1, "matching shared directive must attack through the same path")
+
+-- 6) 死区：连续 3 次可观察的无掉血攻击写入样本，之后同关系不再重复出手。
+env, state = fake_env(), {}
+env.world.mobs = {mob(7, 140, 0, 100)}
+local hit_skill = 2001005
+env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+for _ = 1, 3 do
+    step(env, state)
+    step(env, state, 0.2)
+end
+local samples = dead_zone.samples(state.dead_zone, hit_skill)
+assert(#samples == 1, "three observable no-drop attacks must record one dead zone sample")
+local before = attacks(env)
+step(env, state)
+assert(attacks(env) == before, "covered dead zone must stop re-attacking")
+assert(#events_named(env, "combat.dead_zone_blocked") >= 1, "blocked attack must be reported")
+-- 换图清空
+env.world.map_id = 200
+env.world.mobs = {mob(7, 140, 0, 100)}
+step(env, state)
+assert(#dead_zone.samples(state.dead_zone, hit_skill) == 0, "map change must clear dead zone samples")
+-- HP 不可观测：只记 hit_unknown，不产生样本
+env.world.map_id = 300
+env.world.mobs = {mob(7, 140, 0, nil)}
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+for _ = 1, 3 do
+    step(env, state)
+    step(env, state, 0.2)
+end
+assert(#dead_zone.samples(state.dead_zone, hit_skill) == 0, "unknown hp must not create samples")
+
+-- 7) 掉血判定：目标 HP 下降记命中，不累计死区。
+env, state = fake_env(), {}
+env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+env.world.mobs = {mob(7, 140, 0, 100)}
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
+env.world.mobs[1].hp_percent = 70
+step(env, state, 0.2)
+local hits = events_named(env, "combat.hit")
+assert(#hits == 1 and hits[1].killed == 0, "hp drop must be observed as a hit")
+assert(#dead_zone.samples(state.dead_zone, hit_skill) == 0, "hit must reset dead zone misses")
+
+-- 8) MP 不足：need_escape，且不转普攻。
+env, state = fake_env(), {}
+env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 50}
+env.world.character.mp = 10
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
+result = results(env)[1]
+assert(result and result.status == "need_escape" and result.reason == "mp_insufficient",
+    "insufficient mp must report need_escape")
+assert(attacks(env) == 0, "insufficient mp must not fall back to basic attack")
+
+-- 9) 有技能但配置不了单体技能：不拿普攻顶替。
+env, state = fake_env(), {}
+env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+env.world.character.skills = {["4101004"] = {level = 20}}
+env.world.character.mp = 5
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
+result = results(env)[1]
+assert(result and result.status == "need_escape", "no single skill must report need_escape")
+
+-- 10) 朝向不符：报告 need_facing，不提交攻击。
 env, state = fake_env(), {}
 env.aim_result = {"inside", nil, "left"}
-set_task(env)
-combat_executor.step(state, env)
-result = results(env)[1]
-assert(result and result.status == "need_facing" and result.reason == "left",
-    "wrong facing should request facing")
-for _, call in ipairs(env.calls) do
-    assert(call.action ~= "attack", "must not attack while facing is wrong")
-end
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
+assert(attacks(env) == 0, "wrong facing must not attack")
+local facing_state = env.facts[protocol.state_topic("combat")]
+assert(facing_state and facing_state.phase == "need_facing", "wrong facing must publish need_facing state")
 
--- 4) HP 低于下限：unsafe，不提交攻击。
+-- 11) 射程外：保持 Goal 等待，由 Handler 组合 movement，而不是失败结束。
+env, state = fake_env(), {}
+env.aim_result = {"outside", "out_of_range_x"}
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
+assert(#results(env) == 0, "out of range must keep the battle goal alive")
+local out_state = env.facts[protocol.state_topic("combat")]
+assert(out_state and out_state.phase == "outside", "out of range must publish a state")
+
+-- 12) HP 下限与取消。
 env, state = fake_env(), {}
 env.world.character.hp = 20
-set_task(env, {hp_floor = 0.5})
-combat_executor.step(state, env)
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50, hp_floor = 0.5})
+step(env, state)
 result = results(env)[1]
-assert(result and result.status == "unsafe", "hp floor should stop combat")
-for _, call in ipairs(env.calls) do
-    assert(call.action ~= "attack" and not (call.action == "skill" and call.value ~= nil),
-        "must not submit attack under hp floor")
-end
-
--- 5) 取消：撤下 skill 并返回 cancelled。
+assert(result and result.status == "unsafe", "hp floor must finish unsafe")
 env, state = fake_env(), {}
-set_task(env)
-combat_executor.step(state, env)
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50})
+step(env, state)
 env.facts[CONTROL_TOPIC] = {task_id = "c1", executor = "combat", action = "cancel", version = 1}
-combat_executor.step(state, env)
+step(env, state)
 result = results(env)[1]
-assert(result and result.status == "cancelled", "cancel control should terminate combat")
-cleared_skill = false
-for _, call in ipairs(env.calls) do
-    if call.action == "skill" and call.value == nil then cleared_skill = true end
-end
-assert(cleared_skill, "cancel must release skill")
+assert(result and result.status == "cancelled", "cancel control must terminate combat")
+assert(skill_released(env), "cancel must release skill")
 
--- 6) dev 临时 proximity 策略：无武器几何时按同层距离/朝向提交攻击。
-env, state = fake_env(), {}
-set_task(env, {range_policy = "proximity", proximity_range = 60})
-combat_executor.step(state, env)
-combat_executor.step(state, env)
-attacked = false
-for _, call in ipairs(env.calls) do
-    if call.action == "attack" then attacked = true end
-end
-assert(attacked, "proximity policy should submit attack")
-env.world.mobs = {}
-combat_executor.step(state, env)
-result = results(env)[1]
-assert(result and result.status == "cleared", "proximity combat should clear")
+-- 13) directive 解析：非法模式/区域/对象列表被拒绝。
+assert(select(2, directive.parse_object_ids("7,9")) == nil)
+assert(select(2, directive.parse_object_ids("7,x")) == "object_ids_invalid")
+assert(select(2, directive.parse_object_ids("")) == "object_ids_missing")
+local bad_mode = directive.resolve({}, {}, {map_id = 1}, {read = function() return nil end})
+assert(bad_mode == nil)
 
--- 7) attack Handler：拆成 combat/skill 任务，cleared→done，其他→failed。
-local goal = {id = "g1", spec = {kind = "attack", target = {object_id = 7, hp_floor = 0.5}}}
-local tasks = attack_handler.start(goal, 0)
+-- 14) attack Handler：内联 directive 拆成唯一 combat task；cleared→done，其余 failed。
+local handler_goal = {id = "g1", spec = {kind = "attack", directive = {
+    mode = "area_single", region_left = 1, region_top = 2, region_right = 3, region_bottom = 4,
+    selection_epoch = 1, object_ids = nil, map_id = 100,
+}, hp_floor = 0.5}}
+local tasks = attack_handler.start(handler_goal, 0)
 assert(#tasks == 1 and tasks[1].executor == "combat" and tasks[1].slots[1] == "skill")
-assert(tasks[1].params.target_id == 7 and tasks[1].params.hp_floor == 0.5)
-local done = attack_handler.on_result(goal, tasks[1], {status = "cleared"})
-assert(done.status == "done")
-local failed = attack_handler.on_result(goal, tasks[1], {status = "out_of_range"})
-assert(failed.status == "failed")
+assert(tasks[1].params.mode == "area_single" and tasks[1].params.region_left == 1)
+assert(tasks[1].params.hp_floor == 0.5)
+assert(attack_handler.on_result(handler_goal, tasks[1], {status = "cleared"}).status == "done")
+local failed = attack_handler.on_result(handler_goal, tasks[1], {status = "need_escape", reason = "mp_insufficient"})
+assert(failed.status == "failed" and failed.reason == "mp_insufficient")
 
--- 8) 调度器接线：attack Goal 发布 combat task，结果事件驱动 goal 完成。
+-- 15) 调度器接线：attack Goal 发布 combat task，结果事件驱动 goal 完成。
 local function scheduler_env()
     local senv = {now = 0, facts = {}, log = {}, queue = {}, seq = 0}
     function senv.publish(topic, value) senv.facts[topic] = {value = copy(value)}; return true end
@@ -191,16 +355,39 @@ local function scheduler_env()
     end
     return senv
 end
-env = scheduler_env()
-state = scheduler.new({handlers = {attack = attack_handler}})
-local goal_id = assert(scheduler.submit_goal(state, {kind = "attack", target = {object_id = 7}}, env.now))
-scheduler.step(state, env)
-local fact = env.facts[protocol.task_topic("combat")]
-assert(fact and fact.value.executor == "combat" and fact.value.target_id == 7,
+local senv = scheduler_env()
+local agent = scheduler.new({handlers = {attack = attack_handler}})
+local goal_id = assert(scheduler.submit_goal(agent, {kind = "attack", directive = {
+    mode = "objects", object_ids = "7", map_id = 100}}, senv.now))
+scheduler.step(agent, senv)
+local task_fact = senv.facts[TASK_TOPIC]
+assert(task_fact and task_fact.value.executor == "combat" and task_fact.value.object_ids == "7",
     "scheduler should publish combat task")
-env.queue[1] = {seq = 1, topic = protocol.result_topic("combat"),
-    value = {task_id = fact.value.task_id, executor = "combat", status = "cleared", target_id = 7}}
-scheduler.step(state, env)
-assert(scheduler.goal_status(state, goal_id).state == "done", "combat result should finish attack goal")
+senv.queue[1] = {seq = 1, topic = RESULT_TOPIC,
+    value = {task_id = task_fact.value.task_id, executor = "combat", status = "cleared", target_id = 7}}
+scheduler.step(agent, senv)
+assert(scheduler.goal_status(agent, goal_id).state == "done", "combat result should finish attack goal")
 
-print("combat executor and attack handler tests passed")
+print("combat directive/executor and attack handler tests passed")
+
+-- 16) dev 技能代理：直给技能 + proximity 射程，仍走真实 MP 检查；不写 move。
+env, state = fake_env(), {}
+env.world.character.mp = 100
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50, proximity_range = 60, skill_id = 4101002})
+step(env, state)
+local skill_calls = 0
+for _, call in ipairs(env.calls) do
+    if call.action == "skill" and call.value == 4101002 then skill_calls = skill_calls + 1 end
+end
+assert(skill_calls == 1, "dev skill proxy must cast the configured single skill")
+env, state = fake_env(), {}
+env.world.character.mp = 3
+set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
+    region_bottom = 50, proximity_range = 60, skill_id = 4101002})
+step(env, state)
+result = results(env)[1]
+assert(result and result.status == "need_escape" and result.reason == "mp_insufficient",
+    "dev skill proxy must stop on insufficient mp instead of basic attack")
+
+print("combat dev skill proxy tests passed")

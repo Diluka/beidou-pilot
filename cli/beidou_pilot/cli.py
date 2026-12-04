@@ -416,13 +416,15 @@ AGENT_SESSION_POLL_SECONDS = 0.1
 
 def _agent_session_ids(scripts: list[JsonObject], package_root: Path) -> JsonObject:
     found: JsonObject = {}
-    for kind, (_entry, marker) in AGENT_SESSIONS.items():
+    for kind, (_entry, markers) in AGENT_SESSIONS.items():
+        if isinstance(markers, str):
+            markers = (markers,)
         for script in scripts:
             if (
                 script.get("status") == "running"
                 and script.get("error") is None
                 and script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-                and any(module.get("name") == marker for module in script.get("modules", []))
+                and any(module.get("name") in markers for module in script.get("modules", []))
             ):
                 found[kind] = script.get("id")
                 break
