@@ -940,7 +940,7 @@ def travel(workbench_name: str, goal: int, timeout_seconds: int, route_prepared:
         workbench_name,
         "script",
         "run",
-        str(IMAGE_BOT_ROOT / "supply_travel.lua"),
+        str(IMAGE_BOT_ROOT / "legacy" / "supply_travel.lua"),
         "--seconds",
         str(timeout_seconds),
     )
@@ -961,7 +961,9 @@ def open_shop(workbench_name: str, npc_id: int, shop_map: int) -> None:
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     temporary.write_text(f"map_id={shop_map}\nnpc_id={npc_id}\n", encoding="utf-8")
     os.replace(temporary, target)
-    result = cli_json(workbench_name, "script", "run", str(IMAGE_BOT_ROOT / "shop_approach.lua"), "--seconds", "40")
+    result = cli_json(
+        workbench_name, "script", "run", str(IMAGE_BOT_ROOT / "legacy" / "shop_approach.lua"), "--seconds", "40"
+    )
     script = result.get("script")
     if (
         result.get("status") != "completed"

@@ -45,15 +45,24 @@ def get_scripts(data):
     return scripts
 
 
-def has_bundled_module(script, name):
+def has_bundled_module(script, names):
+    if isinstance(names, str):
+        names = (names,)
     return (
         isinstance(script.get("module_root"), str)
         and script["module_root"].replace("\\", "/").removeprefix("Z:") == "/opt/beidou-pilot/bot"
-        and any(isinstance(module, dict) and module.get("name") == name for module in script.get("modules", []))
+        and any(isinstance(module, dict) and module.get("name") in names for module in script.get("modules", []))
     )
 
 
-BEHAVIOR_MODULES = ("lib.idle_resident", "lib.navigate_resident", "lib.follow_resident", "lib.hunt_resident")
+LEGACY_PREFIX = ("legacy.", "")
+SURVIVAL_MODULES = tuple(prefix + "lib.survival" for prefix in LEGACY_PREFIX)
+GROWTH_MODULES = tuple(prefix + "lib.growth_resident" for prefix in LEGACY_PREFIX)
+BEHAVIOR_MODULES = tuple(
+    prefix + f"lib.{kind}_resident" for kind in ("idle", "navigate", "follow", "hunt") for prefix in LEGACY_PREFIX
+)
+PLUGIN_HOST_MODULES = tuple(prefix + "lib.plugin_host" for prefix in LEGACY_PREFIX)
+GROWTH_ADMISSION_MODULES = tuple(prefix + "lib.growth_admission" for prefix in LEGACY_PREFIX)
 
 
 def bot_readiness(data, state_path, now_ms):
@@ -80,8 +89,8 @@ def bot_readiness(data, state_path, now_ms):
         and candidate.get("error") is None
         and isinstance(candidate.get("module_root"), str)
         and candidate["module_root"].replace("\\", "/").rstrip("/") in bot_roots
-        and not has_bundled_module(candidate, "lib.survival")
-        and not has_bundled_module(candidate, "lib.growth_resident")
+        and not has_bundled_module(candidate, SURVIVAL_MODULES)
+        and not has_bundled_module(candidate, GROWTH_MODULES)
         and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
         and not any(
             has_bundled_module(candidate, name)
@@ -89,8 +98,8 @@ def bot_readiness(data, state_path, now_ms):
         )
         # R2：主控插件主机启动的非 legacy 调度会话不算另一个 Bot。
         and not (
-            has_bundled_module(candidate, "lib.growth_admission")
-            and not has_bundled_module(candidate, "lib.plugin_host")
+            has_bundled_module(candidate, GROWTH_ADMISSION_MODULES)
+            and not has_bundled_module(candidate, PLUGIN_HOST_MODULES)
         )
     ]
     native_bot_running = len(running_bots) == 1

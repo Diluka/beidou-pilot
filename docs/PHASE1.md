@@ -117,7 +117,7 @@ bot/
 
 ### 6.3 Config keys
 
-`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源；下表与它、与 [`bot/README.md`](../bot/README.md#默认值) 的默认值表逐项一致，并由 `bot/test/test_config_contract.lua` 锁定。它们是配置占位，不直接触发游戏行为：
+`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源；下表与它、与 [`bot/README.md`](../bot/README.md#默认值) 的默认值表逐项一致，并由 `bot/legacy/test/test_config_contract.lua` 锁定。它们是配置占位，不直接触发游戏行为：
 
 | 键 | 默认值 |
 | --- | --- |
@@ -157,7 +157,7 @@ bot/
 | `resident_sp_enabled` | `1` |
 | `skill_template` | `"auto"` |
 
-表中没有的键会被 `bot/lib/state.lua` 忽略。开关类键 `0` 关闭，回退语义、事件总线前提与读取时机见 [`bot/README.md`](../bot/README.md#角色可选开关) 的“角色可选开关”。
+表中没有的键会被 `bot/legacy/lib/state.lua` 忽略。开关类键 `0` 关闭，回退语义、事件总线前提与读取时机见 [`bot/README.md`](../bot/README.md#角色可选开关) 的“角色可选开关”。
 
 ### 6.4 世界模型
 
@@ -288,7 +288,7 @@ local function main(context) ... end
 
 - 已合入的 idle 野外避险与击飞恢复、平台巡逻、绳梯/水平跳、顺路拾取、远程最小距离与窄平台筛选、跨平台驻留选怪、掉层恢复及低补给停手，由 [bot 主包](../bot/README.md) 的地形、移动、避险、战斗、拾取和自保模块共同执行。无药时记录事件并让主流程继续；不是自动补货。
 - 地图绑定使用 `plan.conf` 和普通门户航线；idle/hunt 回图已有现场验证，但城镇门户 `landing_mismatch` 仍限制可用路线。远程跨平台弹道与命中未真机确认。
-- `lib.metrics` 已接入主流程，默认会话按固定阶段采集。拾取扫荡 [PR #439](https://github.com/Diluka/beidou-pilot/pull/439) 已合入；补给白名单编排 [PR #433](https://github.com/Diluka/beidou-pilot/pull/433) 已关闭且未合入，属未采用方案。
+- `legacy.lib.metrics` 已接入主流程，默认会话按固定阶段采集。拾取扫荡 [PR #439](https://github.com/Diluka/beidou-pilot/pull/439) 已合入；补给白名单编排 [PR #433](https://github.com/Diluka/beidou-pilot/pull/433) 已关闭且未合入，属未采用方案。
 - 大图 `tick_overrun` 的 IO 优化已合入，根因仍未知；NPC/商店交互后输入冻结的现场 workaround 和常驻服注意见[客户端能力](CLIENT_LIMITATIONS.md#伴游机器人当前能力和限制)。
 
 ### 6.7 模式
@@ -304,7 +304,7 @@ local function main(context) ... end
 ## 7. 测试与验收
 
 - 离线：`bash bot/test/run.sh`，纯 Lua fixture，不启动客户端。
-- 实现/替换模块桩的包内任务，交付文件必须包含 `bot/test/run.lua`：只允许移除本模块的 `check_stub`、把新测试加入 `loadfile`/`dofile`；不改其他测试逻辑。
+- 实现/替换模块桩的包内任务，交付文件必须包含 `bot/legacy/test/run.lua`：只允许移除本模块的 `check_stub`、把新测试加入 `loadfile`/`dofile`；不改其他测试逻辑。
 - 真实 GUI：开发服 `dev` 两个角色；在 GUI 客户端上验证预期行为，并核对入图、移动和实际游戏结果。
 - 证据：`state.json`/`events.jsonl`/命令输出/关键时间点；原始证据留角色目录，公开记录只写结论。
 - 多实例观察（动作/移动类任务）：用 [`tools/observer/observe_clients.py`](../tools/observer/observe_clients.py) 在同一 host 时钟下同时采样两个 GUI 实例，各作为观察端核对另一端；通过条件按具体任务写明。

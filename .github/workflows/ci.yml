@@ -88,7 +88,7 @@ jobs:
           docker run --rm --network none --read-only --entrypoint beidou-pilot local/beidou-pilot-gui:ci --version
       - name: Verify the GUI image contains the selected Lua package
         run: |
-          git ls-files -z 'bot/*.lua' 'bot/lib/**' -- ':!bot/test/**' \
+          git ls-files -z 'bot/*.lua' 'bot/lib/**' 'bot/legacy/*.lua' 'bot/legacy/lib/**' 'bot/legacy/plugins/**' 'bot/legacy/plugins.conf' -- ':!bot/test/**' ':!bot/legacy/test/**' \
             | xargs -0 sha256sum \
             | docker run --rm -i --network none --read-only --workdir /opt/beidou-pilot \
               --entrypoint sha256sum local/beidou-pilot-gui:ci --check -

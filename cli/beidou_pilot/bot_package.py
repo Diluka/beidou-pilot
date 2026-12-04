@@ -10,12 +10,25 @@ if TYPE_CHECKING:
 
 
 IMAGE_BOT_ROOT = Path("/opt/beidou-pilot/bot")
+LEGACY_ENTRY = Path("legacy/main.lua")
 AGENT_SESSIONS = {
     "scheduler": ("agent_scheduler.lua", "lib.agent.scheduler"),
     "movement": ("agent_movement.lua", "lib.movement.executor"),
     "combat": ("agent_combat.lua", "lib.combat_executor"),
 }
 
+# 旧行为主控与它的托管会话；新镜像把它们放在 legacy/ 下，旧镜像仍在包根。
+# 模块标记同时接受两种布局，避免 CLI 与镜像版本错位时误判。
+LEGACY_MAIN_MARKERS = ("legacy.lib.plugin_host", "lib.plugin_host", "legacy.lib.idle", "lib.idle")
+SURVIVAL_MARKERS = ("legacy.lib.survival", "lib.survival")
+GROWTH_MARKERS = ("legacy.lib.growth_resident", "lib.growth_resident")
+PLUGIN_HOST_MARKERS = ("legacy.lib.plugin_host", "lib.plugin_host")
+GROWTH_ADMISSION_MARKERS = ("legacy.lib.growth_admission", "lib.growth_admission")
+BEHAVIOR_MARKERS = {
+    kind: (f"legacy.lib.{kind}_resident", f"lib.{kind}_resident") for kind in ("idle", "navigate", "follow", "hunt")
+}
+BEHAVIOR_WORKERS = ("idle", "navigate", "follow", "hunt")
+GROWTH_WORKERS = ("equipment", "ap", "sp")
 
 
 def default_bot_entry(package: Path = IMAGE_BOT_ROOT) -> Path:
@@ -25,45 +38,51 @@ def default_bot_entry(package: Path = IMAGE_BOT_ROOT) -> Path:
     return package / "main.lua"
 
 
-def _bundled_marker(script: BridgeScript, name: str, root: Path) -> bool:
-    return script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == root.as_posix() and any(
-        module["name"] == name for module in script.get("modules", [])
-    )
+def legacy_bot_entry(package: Path = IMAGE_BOT_ROOT) -> Path:
+    entry = package / LEGACY_ENTRY
+    if entry.is_file():
+        return entry
+    return package / "main.lua"
+
+
+def _bundled_marker(script: BridgeScript, names: tuple[str, ...], root: Path) -> bool:
+    if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") != root.as_posix():
+        return False
+    modules = {module["name"] for module in script.get("modules", [])}
+    return any(name in modules for name in names)
 
 
 def is_agent_manager(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return _bundled_marker(script, "lib.agent.manager", package_root)
+    return _bundled_marker(script, ("lib.agent.manager",), package_root)
 
 
 def is_agent_executor(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return any(
-        _bundled_marker(script, name, package_root)
-        for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor")
+    return _bundled_marker(
+        script,
+        ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor"),
+        package_root,
     )
 
 
 def is_growth_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return _bundled_marker(script, "lib.growth_resident", package_root)
+    return _bundled_marker(script, GROWTH_MARKERS, package_root)
 
 
 def is_survival_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return _bundled_marker(script, "lib.survival", package_root)
-
-
-BEHAVIOR_WORKERS = ("idle", "navigate", "follow", "hunt")
-GROWTH_WORKERS = ("equipment", "ap", "sp")
+    return _bundled_marker(script, SURVIVAL_MARKERS, package_root)
 
 
 def behavior_worker(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> str | None:
     return next(
-        (kind for kind in BEHAVIOR_WORKERS if _bundled_marker(script, f"lib.{kind}_resident", package_root)), None
+        (kind for kind, markers in BEHAVIOR_MARKERS.items() if _bundled_marker(script, markers, package_root)),
+        None,
     )
 
 
 def is_plugin_sidecar(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
     """Plugin-host 启动的非 legacy 调度会话（不是主控，也不是另一个 Bot）。"""
-    return _bundled_marker(script, "lib.growth_admission", package_root) and not _bundled_marker(
-        script, "lib.plugin_host", package_root
+    return _bundled_marker(script, GROWTH_ADMISSION_MARKERS, package_root) and not _bundled_marker(
+        script, PLUGIN_HOST_MARKERS, package_root
     )
 
 

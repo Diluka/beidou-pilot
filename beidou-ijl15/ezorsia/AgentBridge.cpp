@@ -3648,9 +3648,9 @@ void Tick() {
         tickAdapter.Release();
 
     ReadCommand();
-    TickResidentObserver(residentMapHeat, kMapHeatObserverId, "map_heat_observer.lua", now);
-    TickResidentObserver(residentPrimaryGoal, kPrimaryGoalObserverId, "primary_coordinator.lua", now, false);
-    TickResidentObserver(residentSupply, kSupplyObserverId, "supply_observer.lua", now, false);
+    TickResidentObserver(residentMapHeat, kMapHeatObserverId, "legacy\\map_heat_observer.lua", now);
+    TickResidentObserver(residentPrimaryGoal, kPrimaryGoalObserverId, "legacy\\primary_coordinator.lua", now, false);
+    TickResidentObserver(residentSupply, kSupplyObserverId, "legacy\\supply_observer.lua", now, false);
     trajectoryGameThread = true;
     tickRuntime.Tick(changed);
     trajectoryGameThread = false;

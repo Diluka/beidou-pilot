@@ -86,7 +86,7 @@ def write_conf(
 
 def run_hunt(workbench_name: str, seconds: int) -> None:
     result = workbench(
-        workbench_name, "script", "run", "/opt/beidou-pilot/bot/quest_hunt.lua", "--seconds", str(seconds)
+        workbench_name, "script", "run", "/opt/beidou-pilot/bot/legacy/quest_hunt.lua", "--seconds", str(seconds)
     )
     if result.returncode != 0:
         raise QuestToolError(f"quest_hunt 执行失败：{result.stdout[-500:] or result.stderr[-500:]}")

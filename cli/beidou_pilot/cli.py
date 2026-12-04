@@ -19,11 +19,13 @@ from .bot_package import (
     BEHAVIOR_WORKERS,
     GROWTH_WORKERS,
     IMAGE_BOT_ROOT,
+    LEGACY_MAIN_MARKERS,
     behavior_worker,
     default_bot_entry,
     is_agent_executor,
     is_growth_script,
     is_survival_script,
+    legacy_bot_entry,
 )
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
@@ -466,16 +468,16 @@ def start_default_bot(
     package_root = IMAGE_BOT_ROOT
     # 旧镜像没有 agent_main.lua 时保持旧默认；新镜像有则默认新执行框架。
     use_legacy = legacy or not (package_root / "agent_main.lua").is_file()
-    entry = package_root / ("main.lua" if use_legacy else "agent_main.lua")
+    entry = legacy_bot_entry(package_root) if use_legacy else default_bot_entry(package_root)
     scripts = state.get("scripts", [])
-    marker = "lib.idle" if use_legacy else "lib.agent.manager"
+    markers = LEGACY_MAIN_MARKERS if use_legacy else ("lib.agent.manager",)
     bots = [
         (index, script)
         for index, script in enumerate(scripts)
         if script.get("status") == "running"
         and script.get("error") is None
         and script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-        and any(module["name"] == marker for module in script.get("modules", []))
+        and any(module["name"] in markers for module in script.get("modules", []))
         and behavior_worker(script, package_root) is None
     ]
     if len(bots) > 1:
@@ -526,9 +528,12 @@ def start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
-    # 主控插件主机需要容器包根（读清单/入口）与原生 Z: 包根（StartPackage 解析）。
-    plugin_root = str(IMAGE_BOT_ROOT)
-    plugin_package_root = "Z:" + plugin_root.replace("/", "\\")
+    # 插件主机需要容器内的清单/入口根与原生 Z: 包根（StartPackage 的模块解析）。
+    # 旧行为主控把清单和入口放在 legacy/ 下，但模块根仍是整个公共包。
+    plugin_root = IMAGE_BOT_ROOT
+    if use_legacy and (IMAGE_BOT_ROOT / "legacy" / "plugins.conf").is_file():
+        plugin_root = IMAGE_BOT_ROOT / "legacy"
+    plugin_package_root = "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")
     report = launch_script(
         bridge,
         entry,
@@ -537,7 +542,7 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
-        extra_context={"plugin_root": plugin_root, "plugin_package_root": plugin_package_root},
+        extra_context={"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root},
     )
     if report.get("status") == "running":
         if use_legacy:
@@ -1271,7 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "script" and args.action in {"run", "start", "describe"} and args.file is not None:
             if args.default_bot:
                 args.script_package = args.file
-                entry = (IMAGE_BOT_ROOT / "main.lua") if args.legacy else default_bot_entry(IMAGE_BOT_ROOT)
+                entry = legacy_bot_entry(IMAGE_BOT_ROOT) if args.legacy else default_bot_entry(IMAGE_BOT_ROOT)
                 if not entry.is_file():
                     raise ClientError(
                         "image_bot_package_missing",

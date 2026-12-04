@@ -7,7 +7,7 @@
 
 ## 当前默认运行路径
 
-默认 Bot 使用 `bot/agent_main.lua`，由 manager 监督 scheduler、movement 和 combat 会话；镜像缺少新入口时 CLI 回退旧 `bot/main.lua`。手动使用旧行为可运行 `tools/botctl legacy dev/NAME`（等价于启动时指定 `--legacy`），新旧 Bot 不应同时运行。
+默认 Bot 使用 `bot/agent_main.lua`，由 manager 监督 scheduler、movement 和 combat 会话；镜像缺少新入口时 CLI 回退旧 `bot/legacy/main.lua`。手动使用旧行为可运行 `tools/botctl legacy dev/NAME`（等价于启动时指定 `--legacy`），新旧 Bot 不应同时运行。
 
 快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。
 

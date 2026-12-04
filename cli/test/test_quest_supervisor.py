@@ -15,11 +15,11 @@ from beidou_pilot.errors import ClientError
 from beidou_pilot.quest_catalog import ItemCondition, Objective, Prerequisite, QuestRecord
 
 
-TRAVEL_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "travel.lua")
-QUEST_APPROACH_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_approach.lua")
-QUEST_HUNT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "quest_hunt.lua")
-SAFE_SPOT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "safe_spot.lua")
-MOVEMENT_PROBE_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "movement_probe.lua")
+TRAVEL_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "travel.lua")
+QUEST_APPROACH_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "quest_approach.lua")
+QUEST_HUNT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "quest_hunt.lua")
+SAFE_SPOT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "safe_spot.lua")
+MOVEMENT_PROBE_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "movement_probe.lua")
 
 
 def response(command: str, data: dict[str, object]) -> dict[str, object]:

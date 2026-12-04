@@ -35,7 +35,7 @@ nodes:
     aliases: [自动换装, 装备升级, resident equipment]
     anchors:
       - kind: file
-        value: bot/lib/equipment.lua
+        value: bot/legacy/lib/equipment.lua
         description: 实例比较、未来保护、安全移动、换装确认和定量自动出售证明。
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
@@ -50,7 +50,7 @@ nodes:
     aliases: [未来装备保护, 装备保留]
     anchors:
       - kind: file
-        value: bot/lib/equipment.lua
+        value: bot/legacy/lib/equipment.lua
         description: 可穿时机分类、非支配前沿和失败关闭规则。
   - id: character-care.equipment-sale-proof
     kind: invariant
@@ -59,7 +59,7 @@ nodes:
     aliases: [装备待售证明, 支配关系, 自动出售证明]
     anchors:
       - kind: file
-        value: bot/lib/equipment.lua
+        value: bot/legacy/lib/equipment.lua
         description: 换装后的定量支配证明、持久队列和防重复发布。
       - kind: file
         value: tools/bot_supply.py
@@ -80,7 +80,7 @@ nodes:
         value: cli/beidou_pilot/catalog.py
         description: 客户端静态装备资料的规范投影；不替代实际实例确认。
       - kind: file
-        value: bot/shop_approach.lua
+        value: bot/legacy/shop_approach.lua
         description: 精确 NPC 身份和保守路径的商店接近。
       - kind: document
         value: tools/BOT_SUPPLY.md
@@ -140,10 +140,10 @@ nodes:
     aliases: [生存保护, 用药, sustain]
     anchors:
       - kind: file
-        value: bot/survival.lua
+        value: bot/legacy/survival.lua
         description: 默认 Bot 的独立用药入口。
       - kind: file
-        value: bot/lib/sustain.lua
+        value: bot/legacy/lib/sustain.lua
         description: 原有 HP 和 MP 阈值、药品选择及无药处理。
       - kind: symbol
         file: cli/beidou_pilot/cli.py
@@ -157,13 +157,13 @@ nodes:
     notes: 会话与本角色、主目标代际和当前场景绑定；撤销窗口后只观察已提交的结果。AP/SP 在派发前保存角色收据，客户端重启后结果未知也不会重放。
     anchors:
       - kind: file
-        value: bot/lib/growth_admission.lua
+        value: bot/legacy/lib/growth_admission.lua
         description: 确认输入空闲、轮流授权和等待原生释放。
       - kind: file
-        value: bot/lib/growth_resident.lua
+        value: bot/legacy/lib/growth_resident.lua
         description: 独立会话的授权和结果观察。
       - kind: file
-        value: bot/lib/growth_receipt.lua
+        value: bot/legacy/lib/growth_receipt.lua
         description: 持久保存已尝试的 AP/SP 提交，重启后只以角色事实确认。
   - id: character-care.auto-ap
     kind: scenario
@@ -172,7 +172,7 @@ nodes:
     aliases: [auto-ap, AP自动分配]
     anchors:
       - kind: file
-        value: bot/lib/ap_guard.lua
+        value: bot/legacy/lib/ap_guard.lua
         description: 常驻 AP 请求、确认、超时与 unknown 防重放。
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
@@ -187,10 +187,10 @@ nodes:
     aliases: [skill-up, SP自动分配, 技能加点]
     anchors:
       - kind: file
-        value: bot/lib/skill_allocator.lua
+        value: bot/legacy/lib/skill_allocator.lua
         description: 路线选择、阶段容量、单点确认和 unknown 处理。
       - kind: file
-        value: bot/skill_templates.lua
+        value: bot/legacy/skill_templates.lua
         description: 十二条冒险家一至四转绝对技能目标和默认武器路线。
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
@@ -202,10 +202,10 @@ nodes:
     aliases: [阶段SP上限, 技能模板]
     anchors:
       - kind: file
-        value: bot/lib/skill_allocator.lua
+        value: bot/legacy/lib/skill_allocator.lua
         description: 计算本阶累计投入、等级上限和等待转职条件。
       - kind: file
-        value: bot/skill_templates.lua
+        value: bot/legacy/skill_templates.lua
         description: 固化攻略中的分阶段目标、预算和职业链。
   - id: character-care.confirmation
     kind: invariant
