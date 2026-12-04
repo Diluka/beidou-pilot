@@ -10,65 +10,37 @@ function step(script: string, ...args: string[]) {
   return { program: process.execPath, arguments: ["-e", script, ...args], display: "fixture", timeoutMs: 5_000, quickReceipt: true };
 }
 
-const waitScript = `
-  const fs = require('node:fs');
-  const timer = setInterval(() => {
-    if (!fs.existsSync(process.argv[1])) return;
-    clearInterval(timer);
-    console.log(JSON.stringify({ok:false,error:{message:'已取消。'}}));
-    process.exitCode = 1;
-  }, 10);
-`;
-const idleScript = `
-  require('node:fs').writeFileSync(process.argv[1], '');
-  console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
-`;
-
-async function interruptCase(action: "move" | "combat") {
+test("只允许待命打断已受理的移动，原移动仍保留自己的终态", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
   try {
-    const role = `dev/interrupt-${action}`;
+    const role = "dev/interrupt-test";
     const gate = path.join(root, "stopped");
-    const { job } = await startJob(role, action, action, [step(waitScript, gate)]);
-    const idleStep = step(idleScript, gate);
-    const idle = await startJob(role, "idle", "停止", [idleStep]);
-    assert.equal(idle.interrupt, true, `${action} 作业应允许停止打断`);
+    const { job } = await startJob(role, "move", "前往", [step(`
+      const fs = require('node:fs');
+      console.error('移动请求已受理，正在等待到达确认。');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(process.argv[1])) return;
+        clearInterval(timer);
+        console.log(JSON.stringify({ok:false,error:{message:'移动已取消。'}}));
+        process.exitCode = 1;
+      }, 10);
+    `, gate)]);
+    const idleStep = step(`
+      require('node:fs').writeFileSync(process.argv[1], '');
+      console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
+    `, gate);
+    await assert.rejects(startJob(role, "idle", "待命", [idleStep]), /已有运行中的/);
+    for (let i = 0; i < 100 && !getJob(job.id)?.moveAccepted; i++) await setTimeout(10);
+    assert.equal(getJob(job.id)?.moveAccepted, true);
+    for (const action of ["revive", "supply", "quest"] as const) {
+      await assert.rejects(startJob(role, action, action, [idleStep]), /已有运行中的/);
+    }
+    const idle = await startJob(role, "idle", "待命", [idleStep]);
+    assert.equal(idle.interrupt, true);
     assert.equal(idle.job.resultMessage, "已待命。");
     for (let i = 0; i < 100 && getJob(job.id)?.status !== "failed"; i++) await setTimeout(10);
     assert.equal(getJob(job.id)?.status, "failed");
-    assert.equal(getJob(job.id)?.resultMessage, "已取消。");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}
-
-test("停止可打断已受理的移动", async () => {
-  await interruptCase("move");
-});
-
-test("停止可打断进行中的战斗作业", async () => {
-  await interruptCase("combat");
-});
-
-test("作业运行期间只有停止可以提交，停止在没有活动作业时是普通作业", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
-  try {
-    const role = "dev/stop-normal";
-    const gate = path.join(root, "stopped");
-    const { job } = await startJob(role, "combat", "战斗", [step(waitScript, gate)]);
-    for (const action of ["revive", "supply", "quest"] as const) {
-      await assert.rejects(startJob(role, action, action, [step(idleScript, gate)]), /已有运行中的/);
-    }
-    const idle = await startJob(role, "idle", "停止", [step(idleScript, gate)]);
-    assert.equal(idle.interrupt, true);
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== "failed"; i++) await setTimeout(10);
-
-    const plain = await startJob(role, "idle", "停止", [step(`
-      console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
-    `)]);
-    assert.equal(plain.interrupt, false);
-    for (let i = 0; i < 100 && getJob(plain.job.id)?.status !== "succeeded"; i++) await setTimeout(10);
-    assert.equal(getJob(plain.job.id)?.status, "succeeded");
+    assert.equal(getJob(job.id)?.resultMessage, "移动已取消。");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

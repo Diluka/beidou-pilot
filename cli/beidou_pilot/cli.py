@@ -169,7 +169,7 @@ def parser() -> Parser:
         if name == "quest":
             action.add_argument("quest_id")
         if name == "move":
-            action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
+            action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player"])
             action.add_argument("target")
             action.add_argument("--avoid-damage", action="store_true", help="顺路清怪，尽量降低到达时的 HP 损失")
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的技能 ID（开发服代理）")

@@ -64,26 +64,15 @@ test("切换工作台时显示各自的作业与构建日志", () => {
   assert.doesNotMatch(dashboard, /const \[job, setJob\]/);
 });
 
-test("快捷指令按标签页组织：保留旧版目的地移动、参照物移动、战斗及其它指令", () => {
+test("快捷指令只保留当前地图参照物移动，并在角色确认就绪时开放", () => {
   assert.match(dashboard, /botCommandAvailability\(selectedStatus\?\.bot \?\? null\)/);
   assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 7_000\)/);
   assert.match(dashboard, /botReady: botAvailability\.enabled/);
-  assert.match(dashboard, /<LegacyMoveForm disabled=\{!availability\.move\}/);
   assert.match(dashboard, /<MoveForm disabled=\{!availability\.move\}/);
-  assert.match(dashboard, /<CombatForm disabled=\{!availability\.combat\}/);
-  assert.match(dashboard, /<QuestPicker/);
-  assert.match(dashboard, /action: "bot"/);
-  assert.match(dashboard, /role="tablist"/);
-  assert.match(dashboard, /aria-selected=\{quickTab === id\}/);
+  assert.match(dashboard, />停止</);
   assert.match(dashboard, /\{botAvailability\.message\}/);
-});
-
-test("停止按钮独立于快捷指令标签容器", () => {
-  assert.match(dashboard, /<div className="panel-heading command-heading">/);
-  assert.match(dashboard, /<div className="command-stop">/);
-  assert.match(dashboard, />停止<\/button>/);
-  assert.ok(dashboard.indexOf(">停止</button>") < dashboard.indexOf('className="command-tabs"'),
-    "停止按钮应位于标签容器之前，保持独立操作");
+  assert.doesNotMatch(dashboard, /action: "bot"/);
+  assert.doesNotMatch(dashboard, /QuestPicker|following|跟随/);
 });
 
 test("工作台作业最终结果使用明显的成功或失败提示", () => {

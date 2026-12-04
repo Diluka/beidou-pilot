@@ -34,9 +34,6 @@ const store = (globalJobs.__beidouWorkbenchJobs ??= {
   jobs: new Map(), activeByRole: new Map(), idleInterrupts: new Set(),
 });
 const maximumJobOutput = 256 * 1024;
-const INTERRUPTIBLE_ACTIONS = new Set<ActionRequest["action"]>([
-  "move", "combat", "supply", "revive", "quest", "idle",
-]);
 
 function append(job: JobSnapshot, text: string): void {
   job.output += text;
@@ -142,9 +139,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
 export async function startJob(role: string, action: ActionRequest["action"], label: string, steps: ProcessStep[]):
     Promise<{ job: JobSnapshot; interrupt: boolean }> {
   const active = store.activeByRole.get(role);
-  const activeJob = active !== undefined ? store.jobs.get(active) : undefined;
-  // 停止随时可用：只要当前是快捷游戏作业就允许打断，不再要求移动已被受理。
-  const interrupt = action === "idle" && activeJob !== undefined && INTERRUPTIBLE_ACTIONS.has(activeJob.action);
+  const interrupt = action === "idle" && active !== undefined && store.jobs.get(active)?.moveAccepted === true;
   if (store.idleInterrupts.has(role) || (active && !interrupt)) {
     throw new Error("该工作台已有运行中的 Web 作业。");
   }

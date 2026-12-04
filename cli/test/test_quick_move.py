@@ -167,35 +167,6 @@ class QuickMoveTests(unittest.TestCase):
         self.assertEqual(-190, extra["region_left"])
         self.assertEqual(225, extra["region_right"])
 
-    def test_agent_move_to_portal_resolves_targets_portal(self):
-        agent_state = {
-            "scripts": [{"status": "running", "id": "session",
-                         "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                         "modules": [{"name": "lib.agent.manager"}]}],
-            "character": {"x": 10, "y": 20},
-        }
-        (self.queue.parent / "targets.json").write_text(json.dumps({
-            "map_id": 100,
-            "portals": [{"index": 3, "name": "east", "x": 5, "y": 6, "label": "传送门 east"}],
-        }))
-        published = {}
-
-        def publish(queue, kind, request_id, *args, **kwargs):
-            published.update(kwargs)
-            (queue / "done" / request_id).write_text("ok\n")
-            (queue / "move-results" / request_id).write_text("ok\n")
-
-        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(agent_state)), \
-             patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
-             patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            bridge.return_value.snapshot.return_value = agent_state
-            self.backend.read = lambda _engine: self.observed
-            result = quick_move(self.backend, "portal", "east")
-        self.assertEqual("arrived", result["status"])
-        self.assertEqual("portal", published["move_kind"])
-        self.assertEqual("east", published["target"])
-
     def test_missing_executor_requires_current_character_confirmation(self):
         goal = {"kind": "idle", "status": "ready", "character_id": 7}
         observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
