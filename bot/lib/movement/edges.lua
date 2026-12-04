@@ -455,6 +455,18 @@ local function grab_complete(state, character, now)
     return nil
 end
 
+local function platform_is_sloped(platform)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return false end
+    local segments = platform.segments
+    for index = 1, #segments, 4 do
+        if finite(segments[index + 2]) and finite(segments[index + 3])
+            and math.abs(segments[index + 3] - segments[index + 2]) > 0.001 then
+            return true
+        end
+    end
+    return false
+end
+
 local function choose_rope_approach(state, character)
     local edge, graph = state.edge, state.graph
     local rope = rope_of(state)
@@ -523,7 +535,14 @@ local function step_rope_grab(state, now, character, player, velocity)
             mode_hint = "jump"
         end
         if mode_hint ~= "drop" and state.rope_approach_x == nil then
-            state.rope_approach_x = choose_rope_approach(state, character)
+            if platform_is_sloped(state.graph.platforms[edge.from]) then
+                -- 斜坡上横向惯性起跳落点随坡面高度变化，先退回绳正下方：
+                -- 停稳、按上、垂直跳，抓绳判定最稳定。
+                state.rope_approach_x = false
+                state.vertical_fallback = true
+            else
+                state.rope_approach_x = choose_rope_approach(state, character)
+            end
         end
         local align_x = state.rope_approach_x or target_x
         local dx = align_x - character.x
