@@ -577,7 +577,8 @@ local function step_rope_grab(state, now, character, player, velocity)
     end
     if state.phase == "rope_press_up" then
         if not player.move("up") then return fail(state, player, "move_rejected") end
-        if now - state.phase_at < 0.06 then return "running" end
+        local hold = state.vertical_fallback and 0.2 or 0.06
+        if now - state.phase_at < hold then return "running" end
         state.phase, state.phase_at = "rope_runup", now
         if state.rope_approach_x ~= nil then
             local direction = target_x >= character.x and "right" or "left"
@@ -666,6 +667,16 @@ local function step_rope_grab(state, now, character, player, velocity)
             return done(state, player)
         end
         if state.airborne and character.on_ground == true then
+            if not state.vertical_fallback then
+                -- 侧向惯性抓绳落空后，退回绳正下方停稳，再按上+跳。
+                state.vertical_fallback = true
+                state.rope_approach_x = nil
+                state.mode = nil
+                state.align_wait, state.align_x = nil, character.x
+                state.align_direction = nil
+                state.phase, state.phase_at = "align", now
+                return "running"
+            end
             local rope = rope_of(state)
             local detail = string.format("rope_grab_failed:landed:x=%.0f:y=%.0f:rx=%.0f:ry=%.0f-%.0f",
                 character.x or 0, character.y or 0, rope and rope.x or 0,
