@@ -78,6 +78,13 @@ local function downjump_column_clear(graph, edge, x)
             if y and y > source_y and y < target_y then return false end
         end
     end
+    -- 下跳列上有绳时会被绳子接住，不能当作可控下跳。
+    for _, rope in ipairs(graph.ropes or {}) do
+        if math.abs(rope.x - x) <= 8 then
+            local top, bottom = math.min(rope.y1, rope.y2), math.max(rope.y1, rope.y2)
+            if bottom > source_y and top < target_y then return false end
+        end
+    end
     return true
 end
 
@@ -353,14 +360,17 @@ local function step_downjump(state, now, character, player, velocity)
         -- 有落点时直接按“下 + 跳”。先横走会让轻功/重规划在平台上左右折返。
         local target_platform = state.graph.platforms[edge.to]
         local target_y = target_platform and platform_height(target_platform, character.x) or nil
-        if not finite(target_y) or not downjump_column_clear(state.graph, edge, character.x) then
+        local clear = finite(target_y) and downjump_column_clear(state.graph, edge, character.x)
+        if not clear then
             local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
             if alignment == "rejected" then return fail(state, player, "move_rejected") end
             if alignment == "moving" then
                 if now - state.started_at > 8 then return fail(state, player, "timeout") end
                 return "running"
             end
+            clear = downjump_column_clear(state.graph, edge, character.x)
         end
+        if not clear then return fail(state, player, "downjump_blocked") end
         state.align_direction = nil
         release(player)
         if velocity == nil or (finite(velocity) and math.abs(velocity) < 1) then

@@ -35,6 +35,7 @@ local EDGE_RETRY_OFFSETS = {12, -12, 24, -24}
 local NON_RETRYABLE_FAILURES = {
     runup_unavailable = true,
     downjump_unavailable = true,
+    downjump_blocked = true,
     unsupported_edge = true,
     invalid_edge = true,
 }
@@ -443,6 +444,12 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        if character.on_ground ~= true then
+            release_move(env)
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            publish_state(state, env, "waiting_observation", "character_airborne")
+            return true
+        end
         return replan(state, env, "actual_platform_changed")
     end
     local failure_reason = tostring(reason or "failed")
@@ -499,6 +506,13 @@ local function edge_step(state, env, world, character, graph)
     if not edge then return replan(state, env, "plan_exhausted") end
     if edge.kind ~= "walk" and edge.kind ~= "step" then
         return m2_edge_step(state, env, world, character, graph, edge)
+    end
+    if character.on_ground ~= true then
+        -- 角色还在空中时不能按行走边推进；先松键等落地，落地后再重规划。
+        release_move(env)
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        publish_state(state, env, "waiting_observation", "character_airborne")
+        return true
     end
     if character.platform ~= edge.from then
         -- 实际平台与当前边起点不符：先按实际位置重规划，不把这条边判死。
@@ -611,6 +625,18 @@ local function tick(state, env)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    if not state.plan and character.on_ground ~= true and state.on_rope ~= true then
+        state.airborne_since = state.airborne_since or env.now
+        if env.now - state.airborne_since > 10 then
+            release_move(env)
+            finish(state, env, "blocked", "airborne_timeout")
+            return true
+        end
+        release_move(env)
+        publish_state(state, env, "waiting_observation", "character_airborne")
+        return true
+    end
+    state.airborne_since = nil
     if not character.platform and state.on_rope == true then
         -- 绳上角色没有平台投影；继续执行 rope 边，不能因为等平台观察而丢掉绳状态。
         state.x, state.y = character.x, character.y
