@@ -245,6 +245,7 @@ local function accept_task(state, fact, env)
         end
     end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.edge_misses = {}
     state.last_hp = nil
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     publish(env, protocol.ack_topic("movement"), {
@@ -355,7 +356,6 @@ local function plan_from(state, graph, character, goal_platform, env)
             return false, "unsupported_edge:" .. tostring(edge.kind)
         end
         if not jump_contract_usable(edge) then
-            local key = edge_key(edge)
             state.avoid[key] = env.now + AVOID_TTL
             event(env, "movement.edge_avoid", {
                 task_id = state.task_id,
@@ -438,6 +438,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         })
         state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
         state.platform_changes = 0
+        if state.edge_misses then state.edge_misses[edge_key(edge)] = nil end
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
         if state.edge_index > #state.plan then
@@ -509,7 +510,10 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
         state.platform_changes = (state.platform_changes or 0) + 1
-        if state.platform_changes >= 3 then
+        local key = edge_key(edge)
+        state.edge_misses = state.edge_misses or {}
+        state.edge_misses[key] = (state.edge_misses[key] or 0) + 1
+        if state.platform_changes >= 3 or state.edge_misses[key] >= 2 then
             local key = edge_key(edge)
             state.avoid[key] = env.now + AVOID_TTL
             event(env, "movement.edge_avoid", {
