@@ -179,7 +179,8 @@ local function platform_entries(graph)
     for index = 1, #(graph.platforms or {}) do
         local platform = graph.platforms[index]
         if type(platform) == "table" and type(platform.left) == "number" and type(platform.right) == "number" then
-            local y = platform.segments and platform.segments[2]
+            -- platform.segments 是扁平 (left, right, y1, y2) 四元组；取第一段高度做展示/区域参考。
+            local y = platform.segments and (platform.segments[4] or platform.segments[3] or platform.segments[2])
             entries[#entries + 1] = {
                 kind = "platform",
                 index = index,
@@ -208,6 +209,7 @@ local function write_targets(context, state, world, graph)
         platforms = platform_entries(graph),
         npcs = {},
         players = {},
+        mobs = {},
     }
     local scene = context.game and context.game.scene
     if type(scene) == "table" and type(scene.npcs) == "table" then
@@ -239,6 +241,21 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
+    if type(world.mobs) == "table" then
+        for _, mob in ipairs(world.mobs) do
+            local object_id = tonumber(mob.object_id)
+            if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number" then
+                targets.mobs[#targets.mobs + 1] = {
+                    kind = "mob",
+                    object_id = object_id,
+                    x = mob.x,
+                    y = mob.y,
+                    hp_percent = tonumber(mob.hp_percent),
+                    label = string.format("怪物 %d（x %.0f, y %.0f）", object_id, mob.x, mob.y),
+                }
+            end
+        end
+    end
     local path = bot_root(context) .. "/targets.json"
     local file = io.open(path .. ".tmp", "w")
     if not file then return false end
@@ -265,6 +282,16 @@ local function write_targets(context, state, world, graph)
         file:write('{"kind":"player","name":', json_string(entry.name),
             ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
             ',"label":', json_string(entry.label), '}')
+    end
+    file:write('],"mobs":[')
+    for index, entry in ipairs(targets.mobs) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"mob","object_id":', tostring(entry.object_id),
+            ',"x":', tostring(entry.x), ',"y":', tostring(entry.y))
+        if entry.hp_percent ~= nil then
+            file:write(',"hp_percent":', tostring(entry.hp_percent))
+        end
+        file:write(',"label":', json_string(entry.label), '}')
     end
     file:write(']}\n')
     file:close()
@@ -365,6 +392,47 @@ local function handle_move(context, state, command, now)
     else
         request.x, request.y = target.x, target.y
     end
+    if tonumber(command.avoid_damage) == 1 then
+        request.avoid_damage = 1
+        for _, field in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
+            request[field] = tonumber(command[field])
+        end
+        request.skill_id = tonumber(command.skill_id)
+        request.proximity_range = tonumber(command.proximity_range)
+        request.hp_floor = tonumber(command.hp_floor)
+    end
+    publish_request(context, state, request)
+    state.pending_moves[request_id] = {command = command, started_at = now}
+    accept_command(context, command)
+end
+
+local function handle_combat(context, state, command, now)
+    local mode = type(command.mode) == "string" and command.mode or "area_continuous"
+    if mode ~= "area_continuous" and mode ~= "area_single" and mode ~= "objects" then
+        reject_command(context, command, "invalid_combat_mode")
+        return
+    end
+    cancel_active(context, state, "superseded")
+    local request_id = command.id
+    local epoch = now_of(context) * 1000
+    local request = {
+        request_id = request_id,
+        kind = "combat",
+        mode = mode,
+        selection_epoch = epoch,
+        command_id = request_id,
+        version = protocol.VERSION,
+    }
+    for _, field in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
+        request[field] = tonumber(command[field])
+    end
+    if type(command.object_ids) == "string" and command.object_ids ~= "" then
+        request.object_ids = command.object_ids
+    end
+    request.skill_id = tonumber(command.skill_id)
+    request.proximity_range = tonumber(command.proximity_range)
+    request.hp_floor = tonumber(command.hp_floor)
+    if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
     publish_request(context, state, request)
     state.pending_moves[request_id] = {command = command, started_at = now}
     accept_command(context, command)
@@ -393,6 +461,7 @@ end
 
 local function handle_command(context, state, command, now)
     if command.kind == "move" then return handle_move(context, state, command, now) end
+    if command.kind == "combat" then return handle_combat(context, state, command, now) end
     if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
     if command.kind == "status" then return accept_command(context, command) end
     reject_command(context, command, "unsupported_in_agent_framework")

@@ -3,7 +3,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { parseMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import CombatForm from "./combat-form";
 import MoveForm from "./move-form";
 import RemoteConsole from "./remote-console";
 
@@ -49,10 +50,7 @@ type LoadedStatus = {
 };
 
 function moveTargets(value: unknown): MoveTargets | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const target = value as { mapId?: unknown; options?: unknown };
-  if (typeof target.mapId !== "number" || !Array.isArray(target.options)) return null;
-  return target as MoveTargets;
+  return parseMoveTargets(value);
 }
 
 type SelectedStatus = LoadedStatus & {
@@ -135,7 +133,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
@@ -546,8 +544,11 @@ export default function Dashboard() {
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <label className="field-label" htmlFor="move-target">移动到</label>
                   <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
-                    run={(kind, target) => void submitAction({ action: "move", kind, target })} />
-                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交移动…"}</p>}
+                    run={(kind, target, preference) => void submitAction({ action: "move", kind, target, ...preference })} />
+                  <label className="field-label">战斗</label>
+                  <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
+                    run={(preference) => void submitAction({ action: "combat", ...preference })} />
+                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交快捷操作…"}</p>}
                   <div className="shortcut-actions">
                     <button disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
                   </div>
@@ -569,7 +570,7 @@ export default function Dashboard() {
                     <div className="job-result-copy">
                       <strong>{jobPresentation.title}</strong>
                       <span>{job.label}</span>
-                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命)\s/.test(job.label)
+                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命|战斗)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
                     {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}

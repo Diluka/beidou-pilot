@@ -132,7 +132,22 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
   }
   if (request.action === "move") {
     const args = [role.id, "quick", "move", request.kind, request.target];
-    return { label: `前往 ${request.target} · ${role.id}`, steps: [{ program: workbench, arguments: args,
+    if (request.avoidDamage) args.push("--avoid-damage");
+    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
+    if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
+    const label = request.avoidDamage ? `前往 ${request.target}（顺路清怪）· ${role.id}` : `前往 ${request.target} · ${role.id}`;
+    return { label, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
+  }
+  if (request.action === "combat") {
+    const args = [role.id, "quick", "combat", "--mode", request.mode,
+      "--half-width", String(request.halfWidth), "--half-height", String(request.halfHeight)];
+    if (request.objectIds !== undefined) args.push("--object-ids", request.objectIds);
+    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
+    if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
+    if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
+    const modeLabel = request.mode === "objects" ? "指定目标" : request.mode === "area_single" ? "区域锁定" : "区域连续";
+    return { label: `战斗 ${modeLabel} · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
   }
   if (request.action === "idle") {

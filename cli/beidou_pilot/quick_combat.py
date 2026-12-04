@@ -1,0 +1,112 @@
+"""Web/CLI 快捷战斗：在当前角色附近区域或指定目标上发起 combat Goal。
+
+快捷战斗只作用于当前唯一活动的新执行框架机器人，目标区域由提交时的现场位置推导；
+等待管理器的终态回执后返回。旧行为机器人不支持该命令。
+"""
+
+import sys
+import time
+import uuid
+
+from .backend import Backend, ClientError, JsonObject
+from .bot_package import is_agent_manager
+from .bridge import BridgeClient
+from .quick_mailbox import bot_mailbox, publish_quick_command
+from .quick_move import _active_scripts, _current_context
+
+COMBAT_MODES = ("area_continuous", "area_single", "objects")
+
+
+def quick_combat(
+    backend: Backend,
+    *,
+    mode: str = "area_continuous",
+    half_width: int = 200,
+    half_height: int = 120,
+    object_ids: str | None = None,
+    skill_id: int | None = None,
+    proximity_range: int | None = None,
+    hp_floor: float | None = None,
+) -> JsonObject:
+    from .cli import control
+
+    if mode not in COMBAT_MODES:
+        raise ClientError("invalid_combat_mode", "战斗模式无效。")
+    if not 16 <= half_width <= 2000 or not 16 <= half_height <= 1000:
+        raise ClientError("invalid_combat_region", "战斗区域半宽须为 16 至 2000、半高须为 16 至 1000。")
+    if mode == "objects":
+        if not object_ids or not all(part.strip().isdigit() and 0 < int(part) <= 4294967295 for part in object_ids.split(",")):
+            raise ClientError("invalid_object_ids", "指定对象模式需要逗号分隔的正整数 object_id。")
+    if proximity_range is not None and skill_id is None:
+        raise ClientError("invalid_combat_option", "指定代理射程时必须同时指定技能 ID。")
+    if proximity_range is not None and not 1 <= proximity_range <= 2000:
+        raise ClientError("invalid_combat_option", "代理射程须为 1 至 2000。")
+    if hp_floor is not None and not 0 <= hp_floor <= 1:
+        raise ClientError("invalid_combat_option", "HP 下限须为 0 至 1 的比例。")
+
+    queue = bot_mailbox(backend)
+    request_id = uuid.uuid4().hex
+    with control(backend, "quick combat"):
+        state, observed, character = _current_context(backend)
+        active = _active_scripts(state)
+        if len(active) != 1 or not is_agent_manager(active[0]):
+            raise ClientError("input_busy", "没有唯一活动的新执行框架机器人，未请求战斗。")
+        if observed.get("map_checksum_valid") is not True or not isinstance(observed.get("map_id"), int):
+            raise ClientError("map_unavailable", "无法确认当前地图，未请求战斗。")
+        character_state = state.get("character")
+        if not isinstance(character_state, dict) or not all(
+            isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
+        ):
+            raise ClientError("character_unavailable", "无法确认当前角色位置，未请求战斗。")
+        extra: dict[str, str | int | float] = {"mode": mode}
+        if mode != "objects":
+            x, y = character_state["x"], character_state["y"]
+            extra.update(
+                region_left=int(x - half_width),
+                region_top=int(y - half_height),
+                region_right=int(x + half_width),
+                region_bottom=int(y + half_height),
+            )
+        else:
+            extra["object_ids"] = ",".join(part.strip() for part in object_ids.split(","))
+        if skill_id is not None:
+            extra["skill_id"] = skill_id
+        if proximity_range is not None:
+            extra["proximity_range"] = proximity_range
+        if hp_floor is not None:
+            extra["hp_floor"] = hp_floor
+        (queue / "move-results").mkdir(parents=True, exist_ok=True)
+        final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        final_active = _active_scripts(final_state)
+        if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
+            raise ClientError("input_busy", "机器人会话已变化，未请求战斗。")
+        publish_quick_command(
+            queue,
+            "combat",
+            request_id,
+            time.time_ns() // 1_000_000,
+            active[0]["id"],
+            character["id"],
+            extra=extra,
+        )
+    deadline = time.monotonic() + 600
+    announced = False
+    while time.monotonic() < deadline:
+        if not announced and (queue / "done" / request_id).is_file():
+            print("战斗请求已受理，正在等待战斗终态。", file=sys.stderr, flush=True)
+            announced = True
+        result = queue / "move-results" / request_id
+        rejected = queue / "rejected" / request_id
+        if result.is_file():
+            content = result.read_text(encoding="utf-8").strip()
+            if content == "ok":
+                return {"status": "cleared", "message": "战斗结束，目标已清除。", "request_id": request_id}
+            reason = content.removeprefix("rejected=")
+            raise ClientError(reason, f"战斗未完成（{reason}）。", {"request_id": request_id})
+        if rejected.is_file():
+            reason = rejected.read_text(encoding="utf-8").strip().removeprefix("rejected=")
+            raise ClientError(reason, f"战斗请求未受理（{reason}）。", {"request_id": request_id})
+        time.sleep(0.1)
+    raise ClientError(
+        "combat_not_confirmed", "战斗结果未确认，请核对机器人状态，不要重复提交。", {"request_id": request_id}
+    )
