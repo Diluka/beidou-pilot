@@ -666,7 +666,11 @@ local function step_rope_grab(state, now, character, player, velocity)
             return done(state, player)
         end
         if state.airborne and character.on_ground == true then
-            return fail(state, player, "rope_grab_failed:landed")
+            local rope = rope_of(state)
+            local detail = string.format("rope_grab_failed:landed:x=%.0f:y=%.0f:rx=%.0f:ry=%.0f-%.0f",
+                character.x or 0, character.y or 0, rope and rope.x or 0,
+                rope and math.min(rope.y1, rope.y2) or 0, rope and math.max(rope.y1, rope.y2) or 0)
+            return fail(state, player, detail)
         end
         -- 空中左右修正会改变抛物线，是抓绳时允许的主动操作；这里按绳轴
         -- 持续修正，不强制单向通过。
