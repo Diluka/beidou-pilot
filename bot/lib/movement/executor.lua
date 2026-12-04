@@ -676,11 +676,17 @@ local function tick(state, env)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
-    local rope = rope_at(graph, character)
-    if rope then
-        state.on_rope, state.rope_index = true, rope.index
-    elseif character.on_rope ~= true then
-        state.on_rope = false
+    -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
+    -- 不能因为几何距离把已落地角色误判成绳上。
+    if character.on_ground == true then
+        state.on_rope, state.rope_index = false, nil
+    else
+        local rope = rope_at(graph, character)
+        if rope or character.on_rope == true then
+            state.on_rope, state.rope_index = true, rope and rope.index or state.rope_index
+        else
+            state.on_rope = false
+        end
     end
     if state.on_rope then
         local edge = state.plan and state.plan[state.edge_index]
