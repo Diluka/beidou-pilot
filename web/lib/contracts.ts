@@ -19,7 +19,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 }
 
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
-export type MoveKind = "map" | "npc" | "point" | "platform" | "player";
+export type MoveKind = "map" | "npc" | "point" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 
 export type ActionRequest =
@@ -278,7 +278,8 @@ export function parseActionRequest(value: unknown): ActionRequest {
   if (input.action === "move") {
     exactKeys(input, ["action", "kind", "target", "avoidDamage", "skillId", "proximityRange"]);
     const kind = input.kind;
-    if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player") {
+    if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player" &&
+        kind !== "portal") {
       throw new Error("请选择有效的目的地类型。");
     }
     const target = parseQuickTarget(input.target, "目的地");

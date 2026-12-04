@@ -8,15 +8,26 @@ const identity = { instanceId: "20-abc-42", characterId: 22 };
 
 test("移动目标区分已发布的空列表与缺失数据", () => {
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [] }),
-    { mapId: 1, options: [], mobs: [] });
+    { mapId: 1, options: [], mobs: [], skills: [] });
   assert.equal(parseMoveTargets(null), null);
   assert.equal(parseMoveTargets({ map_id: 1 }), null);
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [{ name: "向导", label: "向导" }] }), {
-    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }], mobs: [],
+    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }], mobs: [], skills: [],
+  });
+  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], portals: [
+    { index: 3, name: "east", label: "传送门 east" },
+    { index: 4, name: "sp", label: "传送门 sp" },
+  ] }), {
+    mapId: 1, options: [
+      { kind: "portal", target: "3", label: "传送门 east" },
+      { kind: "portal", target: "4", label: "传送门 sp" },
+    ], mobs: [], skills: [],
   });
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [],
-    mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }] }), {
+    mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }],
+    skills: [{ id: 4001334, name: "二连击", level: 3 }, { id: "bad" }] }), {
     mapId: 1, options: [], mobs: [{ objectId: 7, label: "怪物 7", hpPercent: 60 }],
+    skills: [{ id: 4001334, name: "二连击", level: 3, masterLevel: null }],
   });
 });
 
@@ -37,7 +48,7 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   const role = parseRole("dev", "test-role");
   const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
-    ["platform", "12"], ["player", "队友"]]) {
+    ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
     const request = parseActionRequest({ action: "move", kind, target });
     const [step] = actionSteps(role, request).steps;
     assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target]);
@@ -61,9 +72,9 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
 
 test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱仍需就绪", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
-    submitting: false, jobActive: false, moveAccepted: false };
+    submitting: false, jobActive: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: false, supply: true, revive: false, quest: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: true, revive: false, quest: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
   assert.equal(beforeEntry.quest, false);
@@ -75,15 +86,15 @@ test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱�
   assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp: 0 } }).revive, true);
 });
 
-test("从提交到作业结束都保持互斥，只有待命可打断已受理的移动", () => {
+test("停止随时可用，其它快捷动作在作业期间保持互斥", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
-    submitting: false, jobActive: false, moveAccepted: false };
-  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: false, supply: false, revive: false, quest: false };
-  assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), allBusy);
+    submitting: false, jobActive: false };
+  assert.equal(quickActionAvailability(state).idle, true);
+  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quest: false };
   assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
-  const moving = { ...state, jobActive: true, moveAccepted: true };
-  assert.deepEqual(quickActionAvailability(moving), { ...allBusy, idle: true });
-  assert.deepEqual(quickActionAvailability({ ...moving, submitting: true }), allBusy);
+  const submitting = { ...allBusy, idle: false };
+  assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), submitting);
+  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true, submitting: true }), submitting);
 });
 
 test("死亡须由当前入图角色及有效读数确认", () => {

@@ -3,12 +3,11 @@ export type QuickContext = CharacterIdentity & { hp: number | null; runId: strin
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
 
-export function quickActionAvailability({ quick, botReady, submitting, jobActive, moveAccepted }: {
+export function quickActionAvailability({ quick, botReady, submitting, jobActive }: {
   quick: QuickContext | null;
   botReady: boolean;
   submitting: boolean;
   jobActive: boolean;
-  moveAccepted: boolean;
 }) {
   const busy = submitting || jobActive;
   const botCommands = botReady && !busy;
@@ -18,7 +17,7 @@ export function quickActionAvailability({ quick, botReady, submitting, jobActive
     botCommands,
     move: inGame && botCommands,
     combat: inGame && botCommands,
-    idle: inGame && !submitting && (botCommands || (jobActive && moveAccepted)),
+    idle: inGame && !submitting,
     supply: inGame && !busy,
     revive: inGame && !busy && quick.hp === 0,
     quest: inGame && !busy,
@@ -88,9 +87,10 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
   return null;
 }
 
-export type MoveTargetOption = { kind: "platform" | "npc" | "player"; target: string; label: string };
+export type MoveTargetOption = { kind: "platform" | "npc" | "player" | "portal"; target: string; label: string };
+export type SkillOption = { id: number; name: string; level: number; masterLevel: number | null };
 export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
-export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[] };
+export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[]; skills: SkillOption[] };
 
 export function parseMoveTargets(payload: unknown): MoveTargets | null {
   const outer = record(payload);
@@ -112,6 +112,16 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   add(outer.npcs, "npc", "name");
   add(outer.players, "player", "name");
   add(outer.platforms, "platform", "platform");
+  if (Array.isArray(outer.portals)) {
+    for (const item of outer.portals) {
+      const entry = record(item);
+      const label = typeof entry?.label === "string" ? entry.label : null;
+      const index = typeof entry?.index === "number" && Number.isSafeInteger(entry.index) ? entry.index : null;
+      const name = typeof entry?.name === "string" && entry.name ? entry.name : null;
+      if (!label || (index === null && name === null)) continue;
+      options.push({ kind: "portal", target: index !== null ? String(index) : name!, label });
+    }
+  }
   if (Array.isArray(outer.mobs)) {
     for (const item of outer.mobs) {
       const entry = record(item);
@@ -123,5 +133,21 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       mobs.push({ objectId, label, hpPercent });
     }
   }
-  return { mapId: outer.map_id, options, mobs };
+  const skills: SkillOption[] = [];
+  if (Array.isArray(outer.skills)) {
+    for (const item of outer.skills) {
+      const entry = record(item);
+      if (!entry) continue;
+      const id = entry.id;
+      const level = entry.level;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+          typeof level !== "number" || !Number.isFinite(level) || level <= 0) continue;
+      const masterLevel = typeof entry.master_level === "number" && Number.isFinite(entry.master_level)
+        ? entry.master_level : null;
+      const name = typeof entry.name === "string" && entry.name ? entry.name : `技能 ${id}`;
+      skills.push({ id, name, level, masterLevel });
+    }
+    skills.sort((left, right) => left.id - right.id);
+  }
+  return { mapId: outer.map_id, options, mobs, skills };
 }

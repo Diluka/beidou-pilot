@@ -12,6 +12,7 @@ local io_module = require("lib.io")
 local receipts = require("lib.receipts")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
+local skill_catalog = require("lib.v17_skill_catalog")
 
 local M = {}
 
@@ -202,6 +203,19 @@ local function json_string(value)
     end) .. '"'
 end
 
+local function platform_height_at(platform, x)
+    local segments = platform and platform.segments
+    if type(segments) ~= "table" then return nil end
+    for i = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[i], segments[i + 1], segments[i + 2], segments[i + 3]
+        if left and right and x >= left and x <= right then
+            if left == right then return y1 end
+            return y1 + (x - left) * (y2 - y1) / (right - left)
+        end
+    end
+    return nil
+end
+
 local function write_targets(context, state, world, graph)
     local targets = {
         map_id = world.map_id,
@@ -210,6 +224,8 @@ local function write_targets(context, state, world, graph)
         npcs = {},
         players = {},
         mobs = {},
+        portals = {},
+        skills = {},
     }
     local scene = context.game and context.game.scene
     if type(scene) == "table" and type(scene.npcs) == "table" then
@@ -238,6 +254,65 @@ local function write_targets(context, state, world, graph)
                     y = player.y,
                     label = "玩家 " .. tostring(player.name or player.character_id or "?"),
                 }
+            end
+        end
+    end
+    if type(world.character) == "table" and type(world.character.skills) == "table" then
+        for raw_id, entry in pairs(world.character.skills) do
+            local id = tonumber(raw_id)
+            local level = type(entry) == "table" and tonumber(entry.level) or tonumber(entry)
+            local master = type(entry) == "table" and tonumber(entry.master_level) or nil
+            local integer_id = id and math.floor(id)
+            local name = integer_id and skill_catalog[integer_id]
+            -- 只发布可攻击技能：V17 Skill 记录任一级 damage > 0 才算攻击技能。
+            if integer_id and name and level and level > 0 then
+                targets.skills[#targets.skills + 1] = {
+                    id = integer_id, name = name, level = level, master_level = master,
+                }
+            end
+        end
+        table.sort(targets.skills, function(left, right) return left.id < right.id end)
+    end
+    local runtime_scene = context.scene
+    if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
+        and type(runtime_scene.terrain.portals) == "table" then
+        for _, portal in ipairs(runtime_scene.terrain.portals) do
+            if type(portal.x) == "number" and type(portal.y) == "number" then
+                -- 原始 portal 坐标是触发点，不保证在平台上；能落脚时改发 portal_stands 的站位点。
+                local stands = type(terrain.portal_stands) == "function"
+                    and terrain.portal_stands(graph, portal.x, portal.y) or {}
+                local stand = stands[1]
+                local stand_x, stand_y, stand_index = portal.x, portal.y, nil
+                if stand then
+                    stand_x, stand_index = stand.x, stand.index
+                    stand_y = platform_height_at(graph.platforms and graph.platforms[stand_index], stand_x)
+                        or portal.y
+                else
+                    -- 触发点可能悬在平台上空：放宽垂直窗口找最近可站立平台，落在平台上再作为目标。
+                    local index = terrain.platform_at(graph, portal.x, portal.y, 200)
+                    local platform = index and graph.platforms and graph.platforms[index]
+                    if platform then
+                        stand_index = index
+                        local inset = math.min(3, (platform.right - platform.left) / 2)
+                        stand_x = math.max(platform.left + inset, math.min(portal.x, platform.right - inset))
+                        stand_y = platform_height_at(platform, stand_x)
+                    end
+                end
+                if stand_index and stand_y then
+                    local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
+                    local target = portal.target_name ~= nil and tostring(portal.target_name)
+                        or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
+                    targets.portals[#targets.portals + 1] = {
+                        kind = "portal",
+                        index = tonumber(portal.index) and math.floor(tonumber(portal.index)) or nil,
+                        name = name,
+                        x = stand_x,
+                        y = stand_y,
+                        target_name = portal.target_name,
+                        target_map_id = tonumber(portal.target_map_id),
+                        label = target ~= "" and ("传送门 " .. name .. " → " .. target) or ("传送门 " .. name),
+                    }
+                end
             end
         end
     end
@@ -293,6 +368,31 @@ local function write_targets(context, state, world, graph)
         end
         file:write(',"label":', json_string(entry.label), '}')
     end
+    file:write('],"portals":[')
+    for index, entry in ipairs(targets.portals) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"portal"')
+        if entry.index ~= nil then file:write(',"index":', string.format("%d", entry.index)) end
+        file:write(',"name":', json_string(entry.name), ',"x":', tostring(entry.x),
+            ',"y":', tostring(entry.y))
+        if entry.target_map_id ~= nil then
+            file:write(',"target_map_id":', tostring(entry.target_map_id))
+        end
+        if type(entry.target_name) == "string" then
+            file:write(',"target_name":', json_string(entry.target_name))
+        end
+        file:write(',"label":', json_string(entry.label), '}')
+    end
+    file:write('],"skills":[')
+    for index, entry in ipairs(targets.skills) do
+        if index > 1 then file:write(",") end
+        file:write('{"id":', string.format("%d", entry.id), ',"name":', json_string(entry.name),
+            ',"level":', tostring(entry.level))
+        if entry.master_level ~= nil then
+            file:write(',"master_level":', tostring(entry.master_level))
+        end
+        file:write('}')
+    end
     file:write(']}\n')
     file:close()
     local renamed = os.rename(path .. ".tmp", path)
@@ -331,6 +431,16 @@ local function find_target(state, move_kind, target)
             if entry.index == index then return entry end
         end
         return nil, "platform_not_found"
+    end
+    if move_kind == "portal" then
+        if type(targets.portals) ~= "table" then return nil, "targets_unavailable" end
+        local numeric = tonumber(target)
+        for _, entry in ipairs(targets.portals) do
+            if entry.name == target or (numeric ~= nil and entry.index == numeric) then
+                return {kind = "portal", x = entry.x, y = entry.y, name = entry.name}
+            end
+        end
+        return nil, "target_not_found"
     end
     local list = move_kind == "npc" and targets.npcs or move_kind == "player" and targets.players or nil
     if type(list) ~= "table" then return nil, "invalid_move_kind" end

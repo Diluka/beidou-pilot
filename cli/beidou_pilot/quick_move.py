@@ -89,7 +89,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
     target = target.strip()
-    if move_kind not in ("map", "npc", "point", "platform", "player") or not 1 <= len(target) <= 64:
+    if move_kind not in ("map", "npc", "point", "platform", "player", "portal") or not 1 <= len(target) <= 64:
         raise ClientError("invalid_target", "移动目标无效。")
     if move_kind == "map" and (not target.isascii() or not target.isdecimal() or len(target) > 9 or int(target) <= 0):
         raise ClientError("invalid_target", "地图目标必须是 1 至 9 位的正整数地图 ID。")
@@ -100,6 +100,8 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         active = _active_scripts(state)
         legacy = len(active) == 1 and _is_legacy_manager(active[0])
         agent = len(active) == 1 and is_agent_manager(active[0])
+        if legacy and move_kind == "portal":
+            raise ClientError("portal_unavailable", "旧行为机器人不支持传送到传送门。")
         if len(active) != 1 or not (legacy or agent):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
@@ -121,7 +123,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             start = observed["map_id"]
             if move_kind == "map":
                 raise ClientError("cross_map_unavailable", "新执行框架暂不支持跨图快捷移动。")
-            pool = {"platform": "platforms", "npc": "npcs", "player": "players"}.get(move_kind)
+            pool = {"platform": "platforms", "npc": "npcs", "player": "players", "portal": "portals"}.get(move_kind)
             if pool is None:
                 raise ClientError("invalid_target", "移动目标类型不受支持。")
             entries = targets.get(pool)
@@ -130,8 +132,9 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             match = next((
                 item for item in entries
                 if isinstance(item, dict) and (
-                    (move_kind == "platform" and str(item.get("index")) == target)
-                    or (move_kind != "platform" and (item.get("name") == target or str(item.get("character_id")) == target))
+                    (move_kind in ("platform", "portal") and str(item.get("index")) == target)
+                    or (move_kind in ("npc", "player", "portal")
+                        and (item.get("name") == target or str(item.get("character_id")) == target))
                 )
             ), None)
             if match is None:
