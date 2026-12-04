@@ -1,0 +1,477 @@
+-- combat 执行体（#816 唯一契约）：只写 skill 槽，在一场战斗会话内按 directive
+-- 选择目标并执行单体技能/普攻；不移动、不跳、不用物品、不拾取。
+--
+-- Goal 只表示战斗会话；攻击区域/模式/目标由 directive（内联静态参数或共享事实）
+-- 提供，更新 directive 不重建 Goal、不释放 skill 槽。观察/几何判定通过 env 注入，
+-- 便于离线测试；入口用 lib.world + lib.hunt_range 实现。
+local protocol = require("lib.agent.protocol")
+local directive_module = require("lib.combat.directive")
+local dead_zone = require("lib.combat.dead_zone")
+
+local M = {}
+
+local STATE_INTERVAL = 0.5
+local ATTACK_EVENT_INTERVAL = 1
+local TASK_LOST_SECONDS = 2
+local HP_FLOOR_DEFAULT = 0
+local PROXIMITY_VERTICAL = 60
+local PROXIMITY_DEFAULT = 90
+
+local function scalar(value)
+    local kind = type(value)
+    return kind == "boolean" or kind == "number" or kind == "string"
+end
+
+local function flat(value)
+    if type(value) ~= "table" then return false end
+    for key, item in pairs(value) do
+        if type(key) ~= "string" or not scalar(item) then return false end
+    end
+    return true
+end
+
+local function event(env, topic, value, options)
+    if type(env.event) ~= "function" or not flat(value) then return end
+    env.event(topic, value, options or {level = "normal", ttl_ms = protocol.RESULT_TTL_MS})
+end
+
+local function publish(env, topic, value, ttl_ms)
+    if type(env.publish) ~= "function" or not flat(value) then return end
+    env.publish(topic, value, ttl_ms or protocol.STATE_TTL_MS)
+end
+
+local function release_skill(env)
+    local api = env.player
+    if api and type(api.skill) == "function" then api.skill(nil) end
+end
+
+local function state_value(state, phase, reason)
+    local value = {
+        task_id = state.task_id,
+        executor = "combat",
+        phase = phase or state.phase or "idle",
+        mode = state.directive and state.directive.mode or "",
+        target_id = state.target_id or 0,
+        attacks = state.attacks or 0,
+        hits = state.hits or 0,
+        misses = state.dead_zone and state.dead_zone.pending_misses or 0,
+        dead_zone_samples = state.dead_zone and #(state.dead_zone.samples[state.skill_id or 0] or {}) or 0,
+    }
+    if reason ~= nil then value.reason = tostring(reason) end
+    return value
+end
+
+local function publish_state(state, env, phase, reason)
+    state.phase = phase or state.phase
+    if not state.task_id then return end
+    if state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
+    state.last_state_at = env.now
+    publish(env, protocol.state_topic("combat"), state_value(state, phase, reason), protocol.STATE_TTL_MS)
+end
+
+local function finish(state, env, status, reason)
+    local task_id = state.task_id
+    release_skill(env)
+    if task_id then
+        local value = {
+            task_id = task_id,
+            executor = "combat",
+            status = status,
+            reason = reason or "",
+            mode = state.directive and state.directive.mode or "",
+            target_id = state.target_id or 0,
+            attacks = state.attacks or 0,
+            hits = state.hits or 0,
+        }
+        event(env, protocol.result_topic("combat"), value)
+        event(env, "combat.result", value)
+    end
+    state.finished_task_id = task_id
+    state.task_id, state.goal_id, state.status = nil, nil, nil
+    state.phase, state.target_id, state.locked_id = "idle", nil, nil
+    state.directive, state.attacks, state.hits, state.engaged = nil, 0, 0, false
+    state.pending_hit, state.last_state_at = nil, nil
+    state.task_missing_since, state.selection_epoch = nil, nil
+end
+
+local function accept_task(state, fact, env)
+    if state.finished_task_id and state.finished_task_id ~= fact.task_id then
+        state.finished_task_id = nil
+    end
+    if state.task_id and state.task_id ~= fact.task_id then
+        finish(state, env, "cancelled", "superseded")
+    end
+    state.task_id = fact.task_id
+    state.goal_id = fact.goal_id
+    state.params = {}
+    for key, value in pairs(fact) do
+        if key ~= "task_id" and key ~= "executor" and key ~= "slots" and key ~= "version" and key ~= "goal_id" then
+            state.params[key] = value
+        end
+    end
+    state.hp_floor = tonumber(fact.hp_floor) or HP_FLOOR_DEFAULT
+    state.phase, state.attacks, state.hits, state.engaged = "starting", 0, 0, false
+    state.target_id, state.locked_id, state.selection_epoch = nil, nil, nil
+    state.directive, state.pending_hit = nil, nil
+    state.task_missing_since, state.last_state_at = nil, nil
+    state.dead_zone = state.dead_zone or dead_zone.new()
+    publish(env, protocol.ack_topic("combat"), {
+        task_id = state.task_id,
+        executor = "combat",
+        session_id = tostring(env.script_id or ""),
+        state = "running",
+    }, protocol.ACK_TTL_MS)
+    -- directive 更新不产生 accept；只有新 Goal/Task 才进入这里。
+    event(env, "combat.accept", {task_id = state.task_id, goal_id = tostring(state.goal_id or "")})
+    return true
+end
+
+local function read_task(env)
+    local fact = env.read(protocol.task_topic("combat"))
+    if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
+    local value = fact.value
+    if value.executor ~= "combat" or type(value.task_id) ~= "string" then return nil end
+    return value
+end
+
+local function read_control(env)
+    local fact = env.read(protocol.control_topic("combat"))
+    if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
+    return fact.value
+end
+
+local function target_dead(mob)
+    if not mob then return true end
+    if mob.active == false then return true end
+    if type(mob.hp_percent) == "number" and mob.hp_percent <= 0 then return true end
+    return false
+end
+
+local function distance_squared(left, right)
+    local dx, dy = left.x - right.x, left.y - right.y
+    return dx * dx + dy * dy
+end
+
+local function find_mob(world, object_id)
+    for _, mob in ipairs(world.mobs or {}) do
+        if tonumber(mob.object_id) == object_id then return mob end
+    end
+    return nil
+end
+
+local function candidates(world, directive)
+    local result = {}
+    local wanted
+    if directive.mode == "objects" then
+        wanted = {}
+        for _, id in ipairs(directive.object_ids) do wanted[id] = true end
+    end
+    for _, mob in ipairs(world.mobs or {}) do
+        local id = tonumber(mob.object_id)
+        if id and id > 0 and not target_dead(mob) and type(mob.x) == "number" and type(mob.y) == "number" then
+            local matches = wanted == nil or wanted[id] == true
+            if matches and wanted ~= nil then
+                result[#result + 1] = mob
+            elseif matches and directive.region and directive_module.contains_region(directive.region, mob.x, mob.y) then
+                result[#result + 1] = mob
+            end
+        end
+    end
+    return result
+end
+
+local function choose_target(list, directive, character, focus_id)
+    if #list == 0 then return nil end
+    for _, mob in ipairs(list) do
+        if tonumber(mob.object_id) == focus_id then return mob end
+    end
+    local best, best_distance
+    for _, mob in ipairs(list) do
+        local distance = distance_squared(mob, character)
+        if not best or distance < best_distance
+            or (distance == best_distance and tonumber(mob.object_id) < tonumber(best.object_id)) then
+            best, best_distance = mob, distance
+        end
+    end
+    return best
+end
+
+local function select_target(state, world, directive)
+    local list = candidates(world, directive)
+    if #list == 0 then return nil end
+    local focus = directive.focus_object_id
+    if directive.mode == "area_single" then
+        if state.selection_epoch ~= directive.selection_epoch then
+            state.selection_epoch = directive.selection_epoch
+            state.locked_id = nil
+        end
+        if state.locked_id then
+            for _, mob in ipairs(list) do
+                if tonumber(mob.object_id) == state.locked_id then return mob end
+            end
+            state.locked_id = nil
+        end
+        local mob = choose_target(list, directive, world.character, focus)
+        state.locked_id = mob and tonumber(mob.object_id) or nil
+        return mob
+    end
+    return choose_target(list, directive, world.character, focus)
+end
+
+-- 攻击后的掉血观察：目标死亡/掉血算命中，HP 不可观察只记 hit_unknown，
+-- 连续 3 次可观察的无掉血攻击写入死区样本。
+local function observe_hit(state, world, env)
+    local pending = state.pending_hit
+    if not pending then return end
+    if env.now <= pending.since then return end
+    local mob = find_mob(world, pending.target_id)
+    if not mob or target_dead(mob) then
+        state.pending_hit = nil
+        dead_zone.record_hit(state.dead_zone)
+        state.hits = (state.hits or 0) + 1
+        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = 1})
+        return
+    end
+    local hp = type(mob.hp_percent) == "number" and mob.hp_percent or nil
+    if hp == nil or pending.hp == nil then
+        state.pending_hit = nil
+        return
+    end
+    state.pending_hit = nil
+    if hp < pending.hp then
+        dead_zone.record_hit(state.dead_zone)
+        state.hits = (state.hits or 0) + 1
+        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = 0})
+        return
+    end
+    local skill_id = state.skill_id or 0
+    local caster = pending.caster
+    local target = pending.region
+    if caster and target and dead_zone.record_miss(state.dead_zone, skill_id, caster, target) then
+        event(env, "combat.dead_zone", {
+            task_id = state.task_id,
+            skill_id = skill_id,
+            map_id = world.map_id or 0,
+        })
+    end
+    publish_state(state, env, "engaged", "dead_zone_sample")
+end
+
+local function attack_region(shot, character, target, direction)
+    local reach = 60
+    local effect = shot.effects and shot.effects[1]
+    local geometry = effect and effect.geometry
+    if geometry and type(geometry.far_x) == "number" and geometry.far_x > 0 then reach = geometry.far_x end
+    local sign = direction == "left" and -1 or 1
+    local caster = {left = character.x, right = character.x + sign * reach}
+    local rect = target.attack_rect
+    local target_region
+    if type(rect) == "table" and type(rect.left) == "number" and type(rect.right) == "number" then
+        target_region = {left = rect.left, right = rect.right}
+    else
+        target_region = {left = target.x - 20, right = target.x + 20}
+    end
+    return caster, target_region
+end
+
+local function swing(state, env, shot, direction, world, target)
+    local api = env.player
+    if not api then return false, "player_unavailable" end
+    if shot.action == "skill" then
+        local ok, reason = api.skill(shot.skill_id)
+        if ok == false then return false, reason or "skill_rejected" end
+    else
+        local ok, reason = api.attack()
+        if ok == false then return false, reason or "attack_rejected" end
+    end
+    state.engaged = true
+    state.attacks = (state.attacks or 0) + 1
+    state.target_id = tonumber(target.object_id) or state.target_id
+    state.skill_id = shot.skill_id
+    local caster, target_region = attack_region(shot, world.character, target, direction)
+    state.pending_hit = {
+        target_id = state.target_id,
+        hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
+        since = env.now,
+        caster = caster,
+        region = target_region,
+    }
+    if not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
+        state.attack_event_at = env.now
+        event(env, "combat.attack", {
+            task_id = state.task_id,
+            target_id = state.target_id or 0,
+            action = shot.action,
+            skill_id = shot.skill_id or 0,
+            direction = direction,
+        })
+    end
+    return true
+end
+
+local function need_escape(config, shot, character)
+    if config.attack_mode ~= "skill" or shot.action ~= "attack" then return nil end
+    if type(character.mp) ~= "number" then return nil end
+    local cost = tonumber(config.skill_mp_cost) or 10
+    if character.mp < cost then return "mp_insufficient" end
+    local skills = character.skills
+    if type(skills) == "table" and next(skills) ~= nil then return "no_single_skill" end
+    return nil
+end
+
+local function tick(state, env)
+    local task = read_task(env)
+    local control = read_control(env)
+    if control and control.action == "cancel" and control.task_id == state.task_id then
+        finish(state, env, "cancelled", "goal_cancelled")
+        return true
+    end
+    if not task then
+        if state.task_id then
+            state.task_missing_since = state.task_missing_since or env.now
+            if env.now - state.task_missing_since > TASK_LOST_SECONDS then
+                finish(state, env, "cancelled", "task_lost")
+            else
+                release_skill(env)
+            end
+        end
+        return true
+    end
+    if state.finished_task_id and task.task_id == state.finished_task_id then
+        release_skill(env)
+        return true
+    end
+    if task.task_id ~= state.task_id then accept_task(state, task, env) end
+    if not state.task_id then return true end
+    local world = env.observe()
+    if type(world) ~= "table" or world.ready ~= true
+        or type(world.character) ~= "table" or type(world.character.x) ~= "number" then
+        release_skill(env)
+        publish_state(state, env, "waiting_observation", "world_unavailable")
+        return true
+    end
+    local character = world.character
+    if type(character.hp) == "number" and character.hp <= 0 then
+        finish(state, env, "failed", "character_dead")
+        return true
+    end
+    if state.hp_floor > 0 and type(character.hp) == "number" and type(character.max_hp) == "number"
+        and character.max_hp > 0 and character.hp / character.max_hp <= state.hp_floor then
+        finish(state, env, "unsafe", "hp_floor")
+        return true
+    end
+    state.dead_zone = state.dead_zone or dead_zone.new()
+    if type(world.map_id) == "number" then dead_zone.observe(state.dead_zone, world.map_id) end
+    local directive, directive_reason = directive_module.resolve(state, state.params or {}, world, env)
+    if not directive then
+        release_skill(env)
+        publish_state(state, env, "waiting_directive", directive_reason)
+        return true
+    end
+    state.directive = directive
+    observe_hit(state, world, env)
+    local target = select_target(state, world, directive)
+    if not target then
+        if world.monsters_complete == false then
+            release_skill(env)
+            publish_state(state, env, "waiting_observation", "monsters_incomplete")
+            return true
+        end
+        finish(state, env, state.engaged and "cleared" or "lost", "target_gone")
+        return true
+    end
+    state.target_id = tonumber(target.object_id) or state.target_id
+    local facing = env.facing()
+    if facing ~= "left" and facing ~= "right" then
+        release_skill(env)
+        publish_state(state, env, "need_facing", "facing_unknown")
+        return true
+    end
+    local config = env.config()
+    local shot, resolve_reason
+    if type(state.params.proximity_range) == "number" and type(state.params.skill_id) == "number" then
+        -- dev 真机验收：没有已核验武器几何时，按直给技能 + 同层距离代理出手；
+        -- 生产默认必须走 env.resolve 的已核验几何，不能用该分支。
+        shot = {action = "skill", skill_id = state.params.skill_id, effects = {}}
+    else
+        shot, resolve_reason = env.resolve(config, character, env.inventory())
+    end
+    if not shot or shot.status == "unknown" or not shot.action then
+        finish(state, env, "failed", "attack_unavailable:" .. tostring(resolve_reason or shot and shot.reason))
+        return true
+    end
+    if shot.action == "skill" and type(character.mp) == "number" then
+        local cost = tonumber(config.skill_mp_cost) or 10
+        if character.mp < cost then
+            finish(state, env, "need_escape", "mp_insufficient")
+            return true
+        end
+    end
+    local escape = need_escape(config, shot, character)
+    if escape == "mp_insufficient" then
+        finish(state, env, "need_escape", escape)
+        return true
+    end
+    if escape == "no_single_skill" then
+        finish(state, env, "failed", escape)
+        return true
+    end
+    local direction, range_status, range_reason
+    if type(state.params.proximity_range) == "number" then
+        -- 仅 dev 真机验收使用：没有已核验武器几何时，用同层距离/朝向做临时代理；
+        -- 生产默认 verified，不能把该代理当原版命中依据。
+        local dx, dy = target.x - character.x, target.y - character.y
+        direction = dx >= 0 and "right" or "left"
+        if math.abs(dx) > state.params.proximity_range or math.abs(dy) > PROXIMITY_VERTICAL then
+            range_status, range_reason = "outside", "proximity_range"
+        else
+            range_status = "inside"
+        end
+    else
+        range_status, range_reason, direction =
+            env.aim(shot, character, target, facing, env.attack_terrain(), world)
+        direction = direction or facing
+    end
+    if range_status ~= "inside" then
+        release_skill(env)
+        publish_state(state, env, range_status == "settling" and "waiting_position" or range_status,
+            range_reason)
+        return true
+    end
+    if direction ~= facing then
+        release_skill(env)
+        publish_state(state, env, "need_facing", direction)
+        return true
+    end
+    local caster, target_region = attack_region(shot, character, target, direction)
+    if dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, target_region) then
+        release_skill(env)
+        event(env, "combat.dead_zone_blocked", {
+            task_id = state.task_id,
+            skill_id = shot.skill_id or 0,
+            target_id = state.target_id or 0,
+        })
+        publish_state(state, env, "need_position", "dead_zone")
+        return true
+    end
+    local ok, reason = swing(state, env, shot, direction, world, target)
+    if not ok then
+        finish(state, env, "failed", tostring(reason or "attack_rejected"))
+        return true
+    end
+    publish_state(state, env, "engaged", "attacking")
+    return true
+end
+
+function M.step(state, env)
+    if type(state) ~= "table" or type(env) ~= "table" then return false, "invalid_context" end
+    env.now = tonumber(env.now) or 0
+    local ok, result = pcall(tick, state, env)
+    if not ok then
+        finish(state, env, "failed", "runtime_error")
+        return false, tostring(result)
+    end
+    return true
+end
+
+return M

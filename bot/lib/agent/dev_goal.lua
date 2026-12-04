@@ -14,21 +14,26 @@ function M.parse(text)
     local id = values.id
     if not id or id == "" then return nil, "missing_id" end
     local kind = values.kind or "point"
-    if kind == "attack" then
-        local target = {object_id = tonumber(values.target_id)}
-        if values.selector == "nearest" then
-            target.kind = "nearest"
-            target.radius = tonumber(values.radius) or 300
-        elseif not target.object_id or target.object_id <= 0 then
-            return nil, "invalid_target_id"
+    if kind == "attack" or kind == "combat" then
+        local spec = {kind = "attack", directive = {}}
+        local directive = spec.directive
+        directive.mode = values.mode
+        directive.map_id = tonumber(values.map_id)
+        for _, field in ipairs({"region_left", "region_top", "region_right", "region_bottom",
+            "selection_epoch", "focus_object_id"}) do
+            directive[field] = tonumber(values[field])
         end
-        target.attack_mode = values.attack_mode
-        target.skill_id = tonumber(values.skill_id)
-        target.hp_floor = tonumber(values.hp_floor)
-        target.max_attacks = tonumber(values.max_attacks)
-        target.range_policy = values.range_policy
-        target.proximity_range = tonumber(values.proximity_range)
-        return {id = id, spec = {kind = "attack", target = target}}
+        if values.object_ids and values.object_ids ~= "" then directive.object_ids = values.object_ids end
+        if values.directive_topic and values.directive_topic ~= "" then
+            spec.directive_topic = values.directive_topic
+            spec.directive = nil
+        end
+        if not directive.mode and not spec.directive_topic then return nil, "missing_mode" end
+        spec.hp_floor = tonumber(values.hp_floor)
+        spec.skill_id = tonumber(values.skill_id)
+        spec.range_policy = values.range_policy
+        spec.proximity_range = tonumber(values.proximity_range)
+        return {id = id, spec = spec}
     end
     if kind ~= "point" and kind ~= "platform" then return nil, "invalid_kind" end
     local target = {kind = kind}

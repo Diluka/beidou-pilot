@@ -75,7 +75,8 @@ end
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
-    "lib.movement.executor", "lib.movement.edges", "lib.combat_executor",
+    "lib.movement.executor", "lib.movement.edges",
+    "lib.combat.executor", "lib.combat.directive", "lib.combat.dead_zone",
 }) do
     local module = require(name)
     assert(type(module) == "table", name .. " must return a table")
