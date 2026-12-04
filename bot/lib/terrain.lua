@@ -785,6 +785,11 @@ function M.plan(graph, from_index, to_index, options)
                     if planned_kind ~= "walk" and planned_kind ~= "step" then
                         cost = cost + action_penalty
                     end
+                    if options.uniform_action_cost == true and planned_kind ~= "rope" then
+                        -- 行走和跳跃不互斥；同距离动作按时间计费，不额外加动作惩罚。
+                        local span = math.abs(destination - x)
+                        cost = 0.03 + span / effective_speed + math.abs(rise) / 200
+                    end
                     local provenance = "native_" .. kind
                     if kind == "step" and planned_kind == "jumpup" then
                         provenance = "native_step_promoted"
