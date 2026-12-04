@@ -114,18 +114,22 @@ local function parse_command(path)
     end
     file:close()
 
+    local COMMAND_FIELDS = {
+        id = true, kind = true, target = true, ttl = true, source = true, created_ms = true,
+        session_id = true, character_id = true, move_kind = true, route_path = true,
+        avoid_damage = true, mode = true, object_ids = true, skill_id = true,
+        proximity_range = true, hp_floor = true,
+        region_left = true, region_top = true, region_right = true, region_bottom = true,
+    }
     for key in pairs(fields) do
-        if key ~= "id" and key ~= "kind" and key ~= "target" and key ~= "ttl" and key ~= "source"
-            and key ~= "created_ms" and key ~= "session_id" and key ~= "character_id"
-            and key ~= "move_kind" and key ~= "route_path" then
-            return fields, "unknown_field"
-        end
+        if not COMMAND_FIELDS[key] then return fields, "unknown_field" end
     end
     if not fields.id or not fields.id:match("^[%w_-]+$") then return fields, "invalid_id" end
     if not fields.kind then return fields, "missing_kind" end
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop" and fields.kind ~= "travel"
-        and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move" then
+        and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move"
+        and fields.kind ~= "combat" then
         return fields, "unknown_kind"
     end
     if fields.kind == "move" then
@@ -141,7 +145,43 @@ local function parse_command(path)
         elseif fields.route_path then
             return fields, "unexpected_route"
         end
-    elseif fields.move_kind or fields.route_path or ((fields.session_id or fields.character_id)
+        if fields.avoid_damage ~= nil and fields.avoid_damage ~= "0" and fields.avoid_damage ~= "1" then
+            return fields, "invalid_avoid_damage"
+        end
+        if fields.avoid_damage == "1" then
+            for _, region in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
+                if not fields[region] or not tonumber(fields[region]) then return fields, "invalid_region" end
+            end
+        end
+        if fields.skill_id and not tonumber(fields.skill_id) then return fields, "invalid_skill" end
+        if fields.proximity_range and not tonumber(fields.proximity_range) then
+            return fields, "invalid_proximity_range"
+        end
+    elseif fields.kind == "combat" then
+        if not fields.session_id or not fields.character_id then
+            return fields, "combat_identity_missing"
+        end
+        local mode = fields.mode or "area_continuous"
+        if mode ~= "area_continuous" and mode ~= "area_single" and mode ~= "objects" then
+            return fields, "invalid_combat_mode"
+        end
+        if mode == "objects" then
+            if not fields.object_ids or not fields.object_ids:match("^%d+(,%d+)*$") then
+                return fields, "invalid_object_ids"
+            end
+        else
+            for _, region in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
+                if not fields[region] or not tonumber(fields[region]) then return fields, "invalid_region" end
+            end
+        end
+        if fields.skill_id and not tonumber(fields.skill_id) then return fields, "invalid_skill" end
+        if fields.proximity_range and not tonumber(fields.proximity_range) then
+            return fields, "invalid_proximity_range"
+        end
+        if fields.hp_floor and not tonumber(fields.hp_floor) then return fields, "invalid_hp_floor" end
+    elseif fields.move_kind or fields.route_path or fields.avoid_damage or fields.mode or fields.object_ids
+        or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left
+        or ((fields.session_id or fields.character_id)
         and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay"
         and fields.kind ~= "hunt") then
         return fields, "unknown_field"
