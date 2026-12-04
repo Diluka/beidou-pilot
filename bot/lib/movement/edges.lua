@@ -66,6 +66,21 @@ local function platform_height(platform, x)
     return nil
 end
 
+local function downjump_column_clear(graph, edge, x)
+    local source = graph and graph.platforms and graph.platforms[edge.from]
+    local target = graph and graph.platforms and graph.platforms[edge.to]
+    local source_y = source and platform_height(source, x) or nil
+    local target_y = target and platform_height(target, x) or nil
+    if not source_y or not target_y or target_y <= source_y then return false end
+    for index, platform in ipairs(graph.platforms) do
+        if index ~= edge.from and index ~= edge.to then
+            local y = platform_height(platform, x)
+            if y and y > source_y and y < target_y then return false end
+        end
+    end
+    return true
+end
+
 local function sample(state, now, character, velocity)
     if not character then return end
     state.samples = state.samples or {}
@@ -338,7 +353,7 @@ local function step_downjump(state, now, character, player, velocity)
         -- 有落点时直接按“下 + 跳”。先横走会让轻功/重规划在平台上左右折返。
         local target_platform = state.graph.platforms[edge.to]
         local target_y = target_platform and platform_height(target_platform, character.x) or nil
-        if not finite(target_y) then
+        if not finite(target_y) or not downjump_column_clear(state.graph, edge, character.x) then
             local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
             if alignment == "rejected" then return fail(state, player, "move_rejected") end
             if alignment == "moving" then
