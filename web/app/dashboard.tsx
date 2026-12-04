@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { parseMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import CombatForm from "./combat-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
@@ -63,7 +63,8 @@ type LoadedStatus = {
 };
 
 function moveTargets(value: unknown): MoveTargets | null {
-  return parseMoveTargets(value);
+  // /status 已把 targets.json 解析成 camelCase 结构，这里只校验形状，不能二次解析。
+  return parsedMoveTargets(value);
 }
 
 type SelectedStatus = LoadedStatus & {
