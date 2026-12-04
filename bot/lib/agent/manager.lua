@@ -252,7 +252,7 @@ local function write_targets(context, state, world, graph)
                     or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
                 targets.portals[#targets.portals + 1] = {
                     kind = "portal",
-                    index = tonumber(portal.index),
+                    index = tonumber(portal.index) and math.floor(tonumber(portal.index)) or nil,
                     name = name,
                     x = portal.x,
                     y = portal.y,
@@ -319,7 +319,7 @@ local function write_targets(context, state, world, graph)
     for index, entry in ipairs(targets.portals) do
         if index > 1 then file:write(",") end
         file:write('{"kind":"portal"')
-        if entry.index ~= nil then file:write(',"index":', tostring(entry.index)) end
+        if entry.index ~= nil then file:write(',"index":', string.format("%d", entry.index)) end
         file:write(',"name":', json_string(entry.name), ',"x":', tostring(entry.x),
             ',"y":', tostring(entry.y))
         if entry.target_map_id ~= nil then
@@ -371,8 +371,9 @@ local function find_target(state, move_kind, target)
     end
     if move_kind == "portal" then
         if type(targets.portals) ~= "table" then return nil, "targets_unavailable" end
+        local numeric = tonumber(target)
         for _, entry in ipairs(targets.portals) do
-            if entry.name == target or tostring(entry.index) == target then
+            if entry.name == target or (numeric ~= nil and entry.index == numeric) then
                 return {kind = "portal", x = entry.x, y = entry.y, name = entry.name}
             end
         end

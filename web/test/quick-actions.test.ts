@@ -16,8 +16,12 @@ test("移动目标区分已发布的空列表与缺失数据", () => {
   });
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], portals: [
     { index: 3, name: "east", label: "传送门 east" },
+    { index: 4, name: "sp", label: "传送门 sp" },
   ] }), {
-    mapId: 1, options: [{ kind: "portal", target: "east", label: "传送门 east" }], mobs: [],
+    mapId: 1, options: [
+      { kind: "portal", target: "3", label: "传送门 east" },
+      { kind: "portal", target: "4", label: "传送门 sp" },
+    ], mobs: [],
   });
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [],
     mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }] }), {
@@ -42,7 +46,7 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   const role = parseRole("dev", "test-role");
   const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
-    ["platform", "12"], ["player", "队友"], ["portal", "east"]]) {
+    ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
     const request = parseActionRequest({ action: "move", kind, target });
     const [step] = actionSteps(role, request).steps;
     assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target]);

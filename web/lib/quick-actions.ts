@@ -111,7 +111,16 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   add(outer.npcs, "npc", "name");
   add(outer.players, "player", "name");
   add(outer.platforms, "platform", "platform");
-  add(outer.portals, "portal", "name");
+  if (Array.isArray(outer.portals)) {
+    for (const item of outer.portals) {
+      const entry = record(item);
+      const label = typeof entry?.label === "string" ? entry.label : null;
+      const index = typeof entry?.index === "number" && Number.isSafeInteger(entry.index) ? entry.index : null;
+      const name = typeof entry?.name === "string" && entry.name ? entry.name : null;
+      if (!label || (index === null && name === null)) continue;
+      options.push({ kind: "portal", target: index !== null ? String(index) : name!, label });
+    }
+  }
   if (Array.isArray(outer.mobs)) {
     for (const item of outer.mobs) {
       const entry = record(item);
