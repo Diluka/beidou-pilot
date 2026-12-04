@@ -639,7 +639,9 @@ local function step_rope_grab(state, now, character, player, velocity)
             if pending then return pending end
             return done(state, player)
         end
-        if state.airborne and character.on_ground == true then return fail(state, player, "rope_grab_failed") end
+        if state.airborne and character.on_ground == true then
+            return fail(state, player, "rope_grab_failed:landed")
+        end
         -- 空中左右修正会改变抛物线，是抓绳时允许的主动操作；这里按绳轴
         -- 持续修正，不强制单向通过。
         local dx = target_x - character.x
@@ -659,7 +661,7 @@ local function step_rope_grab(state, now, character, player, velocity)
                 state.jump_held = nil
             end
         end
-        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed:timeout") end
         return "running"
     end
     if state.phase == "settle_grab" then
@@ -671,7 +673,7 @@ local function step_rope_grab(state, now, character, player, velocity)
         if not player.move(state.grab_y > character.y and "down" or "up") then
             return fail(state, player, "move_rejected")
         end
-        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed") end
+        if now - state.phase_at > 3 then return fail(state, player, "rope_grab_failed:timeout") end
         return "running"
     end
     return fail(state, player, "invalid_phase")
