@@ -558,15 +558,10 @@ local function step_rope_grab(state, now, character, player, velocity)
             mode_hint = "jump"
         end
         if mode_hint ~= "drop" and state.rope_approach_x == nil and state.rope_vertical ~= true then
-            local slope = platform_slope(state.graph.platforms[edge.from], character.x)
-            if math.abs(slope) > 0.08 then
-                -- 斜坡上横向惯性起跳落点随坡面高度变化，先退回绳正下方：
-                -- 停稳、按上、垂直跳，抓绳判定最稳定。
-                state.rope_vertical = true
-                state.vertical_fallback = true
-            else
-                state.rope_approach_x = choose_rope_approach(state, character)
-            end
+            -- 斜跳抓绳的容错窗口很窄；轻功下速度/跳跃力变化后更难稳定命中。
+            -- 自动化先统一走到绳正下方、停稳、按住上再垂直跳，保证操作确定性。
+            state.rope_vertical = true
+            state.vertical_fallback = true
         end
         local align_x = state.rope_approach_x or target_x
         local dx = align_x - character.x
