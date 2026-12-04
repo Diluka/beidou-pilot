@@ -179,7 +179,8 @@ local function platform_entries(graph)
     for index = 1, #(graph.platforms or {}) do
         local platform = graph.platforms[index]
         if type(platform) == "table" and type(platform.left) == "number" and type(platform.right) == "number" then
-            local y = platform.segments and platform.segments[2]
+            -- platform.segments 是扁平 (left, right, y1, y2) 四元组；取第一段高度做展示/区域参考。
+            local y = platform.segments and (platform.segments[4] or platform.segments[3] or platform.segments[2])
             entries[#entries + 1] = {
                 kind = "platform",
                 index = index,
