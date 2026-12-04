@@ -210,6 +210,7 @@ local function write_targets(context, state, world, graph)
         npcs = {},
         players = {},
         mobs = {},
+        portals = {},
     }
     local scene = context.game and context.game.scene
     if type(scene) == "table" and type(scene.npcs) == "table" then
@@ -237,6 +238,27 @@ local function write_targets(context, state, world, graph)
                     x = player.x,
                     y = player.y,
                     label = "玩家 " .. tostring(player.name or player.character_id or "?"),
+                }
+            end
+        end
+    end
+    local runtime_scene = context.scene
+    if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
+        and type(runtime_scene.terrain.portals) == "table" then
+        for _, portal in ipairs(runtime_scene.terrain.portals) do
+            if type(portal.x) == "number" and type(portal.y) == "number" then
+                local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
+                local target = portal.target_name ~= nil and tostring(portal.target_name)
+                    or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
+                targets.portals[#targets.portals + 1] = {
+                    kind = "portal",
+                    index = tonumber(portal.index),
+                    name = name,
+                    x = portal.x,
+                    y = portal.y,
+                    target_name = portal.target_name,
+                    target_map_id = tonumber(portal.target_map_id),
+                    label = target ~= "" and ("传送门 " .. name .. " → " .. target) or ("传送门 " .. name),
                 }
             end
         end
@@ -293,6 +315,21 @@ local function write_targets(context, state, world, graph)
         end
         file:write(',"label":', json_string(entry.label), '}')
     end
+    file:write('],"portals":[')
+    for index, entry in ipairs(targets.portals) do
+        if index > 1 then file:write(",") end
+        file:write('{"kind":"portal"')
+        if entry.index ~= nil then file:write(',"index":', tostring(entry.index)) end
+        file:write(',"name":', json_string(entry.name), ',"x":', tostring(entry.x),
+            ',"y":', tostring(entry.y))
+        if entry.target_map_id ~= nil then
+            file:write(',"target_map_id":', tostring(entry.target_map_id))
+        end
+        if type(entry.target_name) == "string" then
+            file:write(',"target_name":', json_string(entry.target_name))
+        end
+        file:write(',"label":', json_string(entry.label), '}')
+    end
     file:write(']}\n')
     file:close()
     local renamed = os.rename(path .. ".tmp", path)
@@ -331,6 +368,15 @@ local function find_target(state, move_kind, target)
             if entry.index == index then return entry end
         end
         return nil, "platform_not_found"
+    end
+    if move_kind == "portal" then
+        if type(targets.portals) ~= "table" then return nil, "targets_unavailable" end
+        for _, entry in ipairs(targets.portals) do
+            if entry.name == target or tostring(entry.index) == target then
+                return {kind = "portal", x = entry.x, y = entry.y, name = entry.name}
+            end
+        end
+        return nil, "target_not_found"
     end
     local list = move_kind == "npc" and targets.npcs or move_kind == "player" and targets.players or nil
     if type(list) ~= "table" then return nil, "invalid_move_kind" end

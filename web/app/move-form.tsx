@@ -73,6 +73,11 @@ export default function MoveForm({ disabled, targets, run }: {
                 <option key={`platform:${option.target}`} value={`platform:${option.target}`}>{option.label}</option>
               ))}
             </optgroup>
+            <optgroup label="传送门">
+              {options.filter((option) => option.kind === "portal").map((option) => (
+                <option key={`portal:${option.target}`} value={`portal:${option.target}`}>{option.label}</option>
+              ))}
+            </optgroup>
           </>
         )}
       </select>

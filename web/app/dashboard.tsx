@@ -5,10 +5,23 @@ import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { parseMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import CombatForm from "./combat-form";
+import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
+import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
 
 type Environment = WorkbenchEnvironment;
+
+type QuickTab = "move" | "combat" | "supply" | "revive" | "quest" | "bot";
+
+const QUICK_TABS: { id: QuickTab; label: string }[] = [
+  { id: "move", label: "移动" },
+  { id: "combat", label: "战斗" },
+  { id: "supply", label: "补给" },
+  { id: "revive", label: "复活" },
+  { id: "quest", label: "任务" },
+  { id: "bot", label: "机器人" },
+];
 
 type Role = {
   environment: Environment;
@@ -160,6 +173,9 @@ export default function Dashboard() {
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
+  const [quickTab, setQuickTab] = useState<QuickTab>("move");
+  const [moveMode, setMoveMode] = useState<"legacy" | "reference">("legacy");
+  const [followTarget, setFollowTarget] = useState("");
   const [error, setError] = useState("");
 
   const selected = useMemo(() => roles.find((item) => item.id === selectedId) ?? null, [roles, selectedId]);
@@ -177,10 +193,10 @@ export default function Dashboard() {
     .join(",");
   const pendingAction = pendingActions[selectedId];
   const idleMessage = idleFeedback[selectedId];
-  const moveActive = job?.moveAccepted === true && job.status === "running";
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
+  const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const botAvailability = selected
     ? botCommandAvailability(selectedStatus?.bot ?? null)
@@ -190,7 +206,6 @@ export default function Dashboard() {
     botReady: botAvailability.enabled,
     submitting: Boolean(pendingAction),
     jobActive: job?.status === "queued" || job?.status === "running",
-    moveAccepted: moveActive,
   });
   const { busy } = availability;
 
@@ -366,12 +381,13 @@ export default function Dashboard() {
   }
 
   async function submitAction(body: Record<string, unknown>) {
-    const interrupt = body.action === "idle" && moveActive;
-    if (!selected || (busy && !interrupt)) return;
+    // 停止不受运行中作业限制：交给后台判断能否打断当前快捷作业。
+    const interrupting = body.action === "idle" && busy;
+    if (!selected || (busy && body.action !== "idle")) return;
     const roleId = selected.id;
     if (submittingRoles.current.has(roleId)) return;
     submittingRoles.current.add(roleId);
-    setPendingActions((current) => ({ ...current, [roleId]: interrupt ? "interrupting" : "submitting" }));
+    setPendingActions((current) => ({ ...current, [roleId]: interrupting ? "interrupting" : "submitting" }));
     setError("");
     setIdleFeedback((current) => ({ ...current, [roleId]: "" }));
     try {
@@ -383,6 +399,7 @@ export default function Dashboard() {
       if (response.interrupt) {
         if (response.job.status !== "succeeded") throw new Error(response.job.resultMessage || "未确认机器人停止，请检查当前任务状态。");
         setIdleFeedback((current) => ({ ...current, [roleId]: response.job.resultMessage ?? "机器人已停止当前任务。" }));
+        void refreshStatus();
       } else {
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
@@ -536,25 +553,92 @@ export default function Dashboard() {
             </section>
 
             <section className="panel command-panel">
-              <div className="panel-heading"><h2>快捷指令</h2></div>
+              <div className="panel-heading command-heading">
+                <h2>快捷指令</h2>
+                <div className="command-stop">
+                  <button className="ghost" disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
+                  {idleMessage && <span className="hint" role="status">{idleMessage}</span>}
+                </div>
+              </div>
               <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                 {botAvailability.message}
               </p>
-              {quick ? (
+              {quick && characterIdentity ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
-                  <label className="field-label" htmlFor="move-target">移动到</label>
-                  <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
-                    run={(kind, target, preference) => void submitAction({ action: "move", kind, target, ...preference })} />
-                  <label className="field-label">战斗</label>
-                  <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
-                    run={(preference) => void submitAction({ action: "combat", ...preference })} />
-                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交快捷操作…"}</p>}
-                  <div className="shortcut-actions">
-                    <button disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
+                  <div className="command-tabs" role="tablist" aria-label="快捷指令">
+                    {QUICK_TABS.map(({ id, label }) => (
+                      <button key={id} role="tab" aria-selected={quickTab === id}
+                        className={quickTab === id ? "active" : ""} onClick={() => setQuickTab(id)}>{label}</button>
+                    ))}
                   </div>
-                  {idleMessage && <p className="hint" role="status">{idleMessage}</p>}
+                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交快捷操作…"}</p>}
+                  <div className="command-tab-panel" role="tabpanel">
+                    {quickTab === "move" && (
+                      <>
+                        <div className="segmented" role="group" aria-label="移动方式">
+                          <button aria-pressed={moveMode === "legacy"} onClick={() => setMoveMode("legacy")}>目的地输入</button>
+                          <button aria-pressed={moveMode === "reference"} onClick={() => setMoveMode("reference")}>当前地图参照物</button>
+                        </div>
+                        {moveMode === "legacy" ? (
+                          <LegacyMoveForm disabled={!availability.move}
+                            run={(kind, target) => void submitAction({ action: "move", kind, target })} />
+                        ) : (
+                          <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
+                            run={(kind, target, preference) => void submitAction({ action: "move", kind, target, ...preference })} />
+                        )}
+                        <p className="hint">
+                          {moveMode === "legacy"
+                            ? "旧行为机器人用目的地输入：地图 ID、同图 NPC 名称/模板 ID 或地点名。"
+                            : "新执行框架选择当前地图的 NPC、玩家或平台，可勾选顺路清怪偏好。"}
+                        </p>
+                      </>
+                    )}
+                    {quickTab === "combat" && (
+                      <>
+                        <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
+                          run={(preference) => void submitAction({ action: "combat", ...preference })} />
+                        <p className="hint">新执行框架按当前角色位置发起战斗；旧行为机器人不支持该指令。</p>
+                      </>
+                    )}
+                    {quickTab === "supply" && (
+                      <div className="tab-actions">
+                        <button disabled={!availability.supply}
+                          onClick={() => void submitAction({ action: "supply", ...characterIdentity })}>开始补给</button>
+                        <p className="hint">沿用安全撤退与补货编排；能否补货以作业结果为准。</p>
+                      </div>
+                    )}
+                    {quickTab === "revive" && (
+                      <div className="tab-actions">
+                        <button disabled={!availability.revive}
+                          onClick={() => void submitAction({ action: "revive", ...characterIdentity })}>复活</button>
+                        <p className="hint">仅在当前角色已确认死亡时可点。</p>
+                      </div>
+                    )}
+                    {quickTab === "quest" && (
+                      <QuestPicker endpoint={endpoint} identity={characterIdentity} disabled={!availability.quest}
+                        run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
+                        runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />
+                    )}
+                    {quickTab === "bot" && (
+                      <div className="tab-actions">
+                        <div className="shortcut-actions">
+                          <button disabled={!availability.botCommands}
+                            onClick={() => void submitAction({ action: "bot", kind: "status", ttl: 10 })}>状态</button>
+                          <button disabled={!availability.botCommands}
+                            onClick={() => void submitAction({ action: "bot", kind: "hunt", ttl: 10 })}>打猎</button>
+                        </div>
+                        <div className="ref-row">
+                          <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)}
+                            placeholder="输入跟随角色名" />
+                          <button disabled={!followTarget.trim() || !availability.botCommands}
+                            onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
+                        </div>
+                        <p className="hint">状态/打猎/跟随走旧行为机器人邮箱；新执行框架暂不支持这些指令。</p>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              ) : <p className="hint">入图并确认当前角色后，可选择当前地图的 NPC、玩家或平台移动。</p>}
+              ) : <p className="hint">入图并确认当前角色后，可移动、战斗或执行其它快捷指令。</p>}
             </section>
 
             <section className="panel terminal-panel">

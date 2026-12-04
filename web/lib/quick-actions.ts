@@ -3,12 +3,11 @@ export type QuickContext = CharacterIdentity & { hp: number | null; runId: strin
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
 
-export function quickActionAvailability({ quick, botReady, submitting, jobActive, moveAccepted }: {
+export function quickActionAvailability({ quick, botReady, submitting, jobActive }: {
   quick: QuickContext | null;
   botReady: boolean;
   submitting: boolean;
   jobActive: boolean;
-  moveAccepted: boolean;
 }) {
   const busy = submitting || jobActive;
   const botCommands = botReady && !busy;
@@ -18,7 +17,7 @@ export function quickActionAvailability({ quick, botReady, submitting, jobActive
     botCommands,
     move: inGame && botCommands,
     combat: inGame && botCommands,
-    idle: inGame && !submitting && (botCommands || (jobActive && moveAccepted)),
+    idle: inGame && !submitting,
     supply: inGame && !busy,
     revive: inGame && !busy && quick.hp === 0,
     quest: inGame && !busy,
@@ -88,7 +87,7 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
   return null;
 }
 
-export type MoveTargetOption = { kind: "platform" | "npc" | "player"; target: string; label: string };
+export type MoveTargetOption = { kind: "platform" | "npc" | "player" | "portal"; target: string; label: string };
 export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
 export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[] };
 
@@ -112,6 +111,7 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   add(outer.npcs, "npc", "name");
   add(outer.players, "player", "name");
   add(outer.platforms, "platform", "platform");
+  add(outer.portals, "portal", "name");
   if (Array.isArray(outer.mobs)) {
     for (const item of outer.mobs) {
       const entry = record(item);
