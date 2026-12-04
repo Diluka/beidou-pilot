@@ -334,7 +334,7 @@ local function plan_from(state, graph, character, goal_platform, env)
         return true, "planned"
     end
     local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
-        allow_walkoff_drop = true}
+        allow_walkoff_drop = true, action_penalty = 0.75, current_attributes = true}
     if type(state.params.x) == "number" then plan_options.goal_x = state.params.x end
     -- 轻功/加速等会改变实际 SPEED/JUMP；规划必须使用当前角色模型，而不是静态模板。
     local motion = type(env.movement) == "function" and env.movement() or nil
