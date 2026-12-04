@@ -282,12 +282,23 @@ local function write_targets(context, state, world, graph)
                 local stands = type(terrain.portal_stands) == "function"
                     and terrain.portal_stands(graph, portal.x, portal.y) or {}
                 local stand = stands[1]
-                local stand_x = stand and stand.x or portal.x
-                local stand_y = portal.y
+                local stand_x, stand_y, stand_index = portal.x, portal.y, nil
                 if stand then
-                    local platform = graph.platforms and graph.platforms[stand.index]
-                    stand_y = platform_height_at(platform, stand_x) or portal.y
+                    stand_x, stand_index = stand.x, stand.index
+                    stand_y = platform_height_at(graph.platforms and graph.platforms[stand_index], stand_x)
+                        or portal.y
+                else
+                    -- 触发点可能悬在平台上空：放宽垂直窗口找最近可站立平台，落在平台上再作为目标。
+                    local index = terrain.platform_at(graph, portal.x, portal.y, 200)
+                    local platform = index and graph.platforms and graph.platforms[index]
+                    if platform then
+                        stand_index = index
+                        local inset = math.min(3, (platform.right - platform.left) / 2)
+                        stand_x = math.max(platform.left + inset, math.min(portal.x, platform.right - inset))
+                        stand_y = platform_height_at(platform, stand_x)
+                    end
                 end
+                if stand_index and stand_y then
                 local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
                 local target = portal.target_name ~= nil and tostring(portal.target_name)
                     or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
