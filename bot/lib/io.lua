@@ -167,9 +167,24 @@ local function parse_command(path)
             return fields, "invalid_combat_mode"
         end
         if mode == "objects" then
-            if not fields.object_ids or not fields.object_ids:match("^%d+(,%d+)*$") then
+            local object_ids = fields.object_ids
+            if type(object_ids) ~= "string" or object_ids == "" then
                 return fields, "invalid_object_ids"
             end
+            if object_ids:sub(1, 1) == "," or object_ids:sub(-1) == ","
+                or object_ids:find(",,", 1, true) then
+                return fields, "invalid_object_ids"
+            end
+            -- 邮箱是扁平标量协议，值只能是字符串；边界上按数值解析，不用正则当解析器。
+            local parsed = {}
+            for part in object_ids:gmatch("[^,]+") do
+                local value = tonumber(part)
+                if not value or value % 1 ~= 0 or value <= 0 or value > 4294967295 then
+                    return fields, "invalid_object_ids"
+                end
+                parsed[#parsed + 1] = value
+            end
+            if #parsed == 0 then return fields, "invalid_object_ids" end
         else
             for _, region in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
                 if not fields[region] or not tonumber(fields[region]) then return fields, "invalid_region" end
