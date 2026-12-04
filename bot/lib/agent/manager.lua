@@ -203,6 +203,19 @@ local function json_string(value)
     end) .. '"'
 end
 
+local function platform_height_at(platform, x)
+    local segments = platform and platform.segments
+    if type(segments) ~= "table" then return nil end
+    for i = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[i], segments[i + 1], segments[i + 2], segments[i + 3]
+        if left and right and x >= left and x <= right then
+            if left == right then return y1 end
+            return y1 + (x - left) * (y2 - y1) / (right - left)
+        end
+    end
+    return nil
+end
+
 local function write_targets(context, state, world, graph)
     local targets = {
         map_id = world.map_id,
@@ -265,6 +278,16 @@ local function write_targets(context, state, world, graph)
         and type(runtime_scene.terrain.portals) == "table" then
         for _, portal in ipairs(runtime_scene.terrain.portals) do
             if type(portal.x) == "number" and type(portal.y) == "number" then
+                -- 原始 portal 坐标是触发点，不保证在平台上；能落脚时改发 portal_stands 的站位点。
+                local stands = type(terrain.portal_stands) == "function"
+                    and terrain.portal_stands(graph, portal.x, portal.y) or {}
+                local stand = stands[1]
+                local stand_x = stand and stand.x or portal.x
+                local stand_y = portal.y
+                if stand then
+                    local platform = graph.platforms and graph.platforms[stand.index]
+                    stand_y = platform_height_at(platform, stand_x) or portal.y
+                end
                 local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
                 local target = portal.target_name ~= nil and tostring(portal.target_name)
                     or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
@@ -272,8 +295,8 @@ local function write_targets(context, state, world, graph)
                     kind = "portal",
                     index = tonumber(portal.index) and math.floor(tonumber(portal.index)) or nil,
                     name = name,
-                    x = portal.x,
-                    y = portal.y,
+                    x = stand_x,
+                    y = stand_y,
                     target_name = portal.target_name,
                     target_map_id = tonumber(portal.target_map_id),
                     label = target ~= "" and ("传送门 " .. name .. " → " .. target) or ("传送门 " .. name),

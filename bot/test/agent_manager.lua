@@ -17,7 +17,10 @@ package.loaded["lib.world"] = {observe = function()
         mobs = {{object_id = 7, x = 4, y = 5, active = true, hp_percent = 50}},
         character = {skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}}}}
 end}
-package.loaded["lib.terrain"] = {build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end}
+package.loaded["lib.terrain"] = {
+    build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end,
+    portal_stands = function() return {{x = 5, index = 1, score = 0}} end,
+}
 local manager = require("lib.agent.manager")
 local context = {
     state = {bot_root = "tmp/bot-test-build"},
