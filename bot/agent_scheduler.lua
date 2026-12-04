@@ -35,22 +35,61 @@ local function read_shared(context, topic)
     return type(value) == "table" and value or nil
 end
 
+local DIRECTIVE_FIELDS = {
+    "region_left", "region_top", "region_right", "region_bottom",
+    "selection_epoch", "focus_object_id",
+}
+
+local function copy_directive_fields(source, target)
+    for _, field in ipairs(DIRECTIVE_FIELDS) do
+        if type(source[field]) == "number" then target[field] = source[field] end
+    end
+end
+
 local function request_spec(request)
     if type(request) ~= "table" or type(request.request_id) ~= "string" then return nil end
-    if request.kind ~= "navigate" then return nil end
-    local target = {
-        kind = request.target_kind or "point",
-        tolerance = tonumber(request.tolerance) or 12,
-    }
-    if type(request.x) == "number" then target.x = request.x end
-    if type(request.y) == "number" then target.y = request.y end
-    if type(request.platform) == "number" then target.platform = request.platform end
-    if type(request.block) == "string" then target.block = request.block end
-    return {
-        kind = "navigate",
-        request_id = request.request_id,
-        target = target,
-    }
+    if request.kind == "navigate" then
+        local target = {
+            kind = request.target_kind or "point",
+            tolerance = tonumber(request.tolerance) or 12,
+        }
+        if type(request.x) == "number" then target.x = request.x end
+        if type(request.y) == "number" then target.y = request.y end
+        if type(request.platform) == "number" then target.platform = request.platform end
+        if type(request.block) == "string" then target.block = request.block end
+        -- 顺路清怪偏好由 Handler 扩展成并发 combat 任务。
+        if request.avoid_damage then
+            target.avoid_damage = true
+            copy_directive_fields(request, target)
+            if type(request.skill_id) == "number" then target.combat_skill_id = request.skill_id end
+            if type(request.proximity_range) == "number" then
+                target.combat_proximity_range = request.proximity_range
+            end
+            if type(request.hp_floor) == "number" then target.combat_hp_floor = request.hp_floor end
+        end
+        return {
+            kind = "navigate",
+            request_id = request.request_id,
+            target = target,
+        }
+    end
+    if request.kind == "combat" then
+        local directive = {mode = request.mode}
+        copy_directive_fields(request, directive)
+        if type(request.object_ids) == "string" then directive.object_ids = request.object_ids end
+        if type(request.map_id) == "number" then directive.map_id = request.map_id end
+        if type(directive.mode) ~= "string" or directive.mode == "" then return nil end
+        return {
+            kind = "attack",
+            request_id = request.request_id,
+            directive = directive,
+            skill_id = type(request.skill_id) == "number" and request.skill_id or nil,
+            range_policy = type(request.range_policy) == "string" and request.range_policy or nil,
+            proximity_range = type(request.proximity_range) == "number" and request.proximity_range or nil,
+            hp_floor = type(request.hp_floor) == "number" and request.hp_floor or nil,
+        }
+    end
+    return nil
 end
 
 local function env_of(context)

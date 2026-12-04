@@ -1,0 +1,99 @@
+"""Web/CLI 快捷战斗提交与终态契约。"""
+
+import contextlib
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from beidou_pilot.backend import ClientError
+from beidou_pilot.quick_combat import quick_combat
+
+
+class QuickCombatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name) / "bot" / "queue"
+        (self.queue / "done").mkdir(parents=True)
+        (self.queue / "rejected").mkdir()
+        self.backend = SimpleNamespace(root=Path(self.tmp.name), name="beidou", instance="default")
+        self.agent_state = {
+            "scripts": [{"status": "running", "id": "session",
+                         "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                         "modules": [{"name": "lib.agent.manager"}]}],
+            "character": {"x": 10, "y": 20},
+        }
+        self.observed = {"instance_id": "instance", "native_values_valid": True,
+                         "character": {"id": 7}, "map_id": 100, "map_checksum_valid": True}
+
+    def context(self):
+        return self.agent_state, self.observed, {"id": 7}
+
+    def run_combat(self, result: str, **kwargs):
+        calls = []
+
+        def publish(queue, kind, request_id, *args, **publish_kwargs):
+            calls.append((kind, publish_kwargs))
+            (queue / "done" / request_id).write_text("ok\n")
+            (queue / "move-results" / request_id).write_text(result + "\n")
+
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_combat._current_context", return_value=self.context()), \
+             patch("beidou_pilot.quick_combat.BridgeClient") as bridge, \
+             patch("beidou_pilot.quick_combat.publish_quick_command", side_effect=publish):
+            bridge.return_value.snapshot.return_value = self.agent_state
+            merged = {"mode": "area_continuous", "half_width": 200, "half_height": 120}
+            merged.update(kwargs)
+            result_value = quick_combat(self.backend, **merged)
+        return calls, result_value
+
+    def test_area_combat_publishes_region_around_character(self):
+        calls, result = self.run_combat("ok")
+        self.assertEqual("cleared", result["status"])
+        kind, kwargs = calls[0]
+        self.assertEqual("combat", kind)
+        self.assertEqual({
+            "mode": "area_continuous",
+            "region_left": -190, "region_top": -100, "region_right": 210, "region_bottom": 140,
+        }, kwargs["extra"])
+
+    def test_dev_skill_proxy_and_hp_floor_are_forwarded(self):
+        calls, _ = self.run_combat("ok", half_width=64, half_height=32, skill_id=4001002,
+                                   proximity_range=90, hp_floor=0.3)
+        extra = calls[0][1]["extra"]
+        self.assertEqual(64, extra["region_right"] - 10)
+        self.assertEqual(4001002, extra["skill_id"])
+        self.assertEqual(90, extra["proximity_range"])
+        self.assertEqual(0.3, extra["hp_floor"])
+
+    def test_objects_mode_requires_and_forwards_ids(self):
+        calls, _ = self.run_combat("ok", mode="objects", object_ids="7,9")
+        extra = calls[0][1]["extra"]
+        self.assertEqual("objects", extra["mode"])
+        self.assertEqual("7,9", extra["object_ids"])
+        self.assertNotIn("region_left", extra)
+        with self.assertRaises(ClientError) as error:
+            quick_combat(self.backend, mode="objects")
+        self.assertEqual("invalid_object_ids", error.exception.code)
+
+    def test_failed_goal_surfaces_reason(self):
+        with self.assertRaises(ClientError) as error:
+            self.run_combat("rejected=need_escape")
+        self.assertEqual("need_escape", error.exception.code)
+
+    def test_legacy_bot_is_rejected(self):
+        legacy = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_combat._current_context",
+                   return_value=(legacy, self.observed, {"id": 7})), \
+             patch("beidou_pilot.quick_combat.publish_quick_command") as publish:
+            with self.assertRaises(ClientError) as error:
+                quick_combat(self.backend)
+            self.assertEqual("input_busy", error.exception.code)
+            publish.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

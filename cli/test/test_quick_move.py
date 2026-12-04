@@ -133,6 +133,40 @@ class QuickMoveTests(unittest.TestCase):
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
             self.assertEqual("idle", quick_idle(self.backend)["status"])
 
+    def test_agent_move_with_avoid_damage_publishes_combat_region(self):
+        agent_state = {
+            "scripts": [{"status": "running", "id": "session",
+                         "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                         "modules": [{"name": "lib.agent.manager"}]}],
+            "character": {"x": 10, "y": 20},
+        }
+        (self.queue.parent / "targets.json").write_text(json.dumps({
+            "map_id": 100,
+            "platforms": [{"index": 5, "left": 20, "right": 30, "center": 25, "y": 30}],
+        }))
+        published = {}
+
+        def publish(queue, kind, request_id, *args, **kwargs):
+            published.update(kwargs)
+            (queue / "done" / request_id).write_text("ok\n")
+            (queue / "move-results" / request_id).write_text("ok\n")
+
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(agent_state)), \
+             patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
+             patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
+            bridge.return_value.snapshot.return_value = agent_state
+            self.backend.read = lambda _engine: self.observed
+            result = quick_move(self.backend, "platform", "5", avoid_damage=True,
+                                skill_id=4001002, proximity_range=90)
+        self.assertEqual("arrived", result["status"])
+        extra = published["extra"]
+        self.assertEqual(1, extra["avoid_damage"])
+        self.assertEqual(4001002, extra["skill_id"])
+        self.assertEqual(90, extra["proximity_range"])
+        self.assertEqual(-190, extra["region_left"])
+        self.assertEqual(225, extra["region_right"])
+
     def test_missing_executor_requires_current_character_confirmation(self):
         goal = {"kind": "idle", "status": "ready", "character_id": 7}
         observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}

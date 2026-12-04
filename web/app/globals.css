@@ -479,7 +479,60 @@ button.ghost {
 
 .move-form {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.move-preference,
+.combat-form,
+.preference-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.move-preference {
+  grid-column: 1 / -1;
+}
+
+.preference-fields {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.preference-fields .field-label {
+  display: grid;
+  gap: 4px;
+}
+
+.preference-fields input,
+.combat-form select {
+  font: inherit;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+  background: #0b1014;
+  color: var(--ink);
+  padding: 8px 10px;
+}
+
+.combat-form {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.combat-form .field-label {
+  display: grid;
+  gap: 4px;
+}
+
+.combat-advanced summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.combat-advanced {
+  display: grid;
   gap: 8px;
 }
 

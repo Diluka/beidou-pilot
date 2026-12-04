@@ -438,6 +438,8 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。在 `bot/plan.conf` 有效指定 `safe_map` 后，用 `tools/botctl plan dev/NAME --hunt-map MAP_ID` 同时准备路线和逐类补给计划。挂载的观察者只消费有效的新计划；任一类库存低于其目标 5% 才发起自动撤退。确认抵达并放键后由容器接续补货，`python3 tools/bot_supply.py supervise dev/NAME` 可跟踪新版自动交接，不会再发起第二笔交易。`bot/supply_host.json` 仍只用于可选的预算等覆盖。
 
+新执行框架的快捷移动与战斗面向当前唯一活动机器人：`quick move KIND TARGET [--avoid-damage] [--skill-id ID] [--proximity-range N]` 提交同图移动，`--avoid-damage` 会让移动 Goal 并发 combat 顺路清怪；`quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起战斗。两者都等待管理器终态回执；Web 控制台用同一组命令。`--skill-id` + `--proximity-range` 仅用于开发服无核验武器几何时的单体技能代理。旧行为机器人不支持这些命令。
+
 单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时由其撤退或放键交接；已在配置的安全地图时可以首次补给，不要求手写 `supply.conf`。若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。药水按角色当前上限选择，弹药按武器槽选择，不按职业编号；当前不能自动补充飞镖或子弹，有这类需求时只补可确认的药水，返回未完成原因且不自动回图。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对原主目标及实际地图；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
 
 ## 有限批次

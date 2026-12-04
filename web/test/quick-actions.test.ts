@@ -7,11 +7,16 @@ import { actionSteps } from "../lib/workbenches.ts";
 const identity = { instanceId: "20-abc-42", characterId: 22 };
 
 test("移动目标区分已发布的空列表与缺失数据", () => {
-  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [] }), { mapId: 1, options: [] });
+  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [] }),
+    { mapId: 1, options: [], mobs: [] });
   assert.equal(parseMoveTargets(null), null);
   assert.equal(parseMoveTargets({ map_id: 1 }), null);
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [{ name: "向导", label: "向导" }] }), {
-    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }],
+    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }], mobs: [],
+  });
+  assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [],
+    mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }] }), {
+    mapId: 1, options: [], mobs: [{ objectId: 7, label: "怪物 7", hpPercent: 60 }],
   });
 });
 
@@ -58,7 +63,7 @@ test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱�
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
     submitting: false, jobActive: false, moveAccepted: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, idle: false, supply: true, revive: false, quest: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: false, supply: true, revive: false, quest: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
   assert.equal(beforeEntry.quest, false);
@@ -73,7 +78,7 @@ test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱�
 test("从提交到作业结束都保持互斥，只有待命可打断已受理的移动", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
     submitting: false, jobActive: false, moveAccepted: false };
-  const allBusy = { busy: true, botCommands: false, move: false, idle: false, supply: false, revive: false, quest: false };
+  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: false, supply: false, revive: false, quest: false };
   assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), allBusy);
   assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
   const moving = { ...state, jobActive: true, moveAccepted: true };
@@ -104,4 +109,27 @@ test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", 
     { confirmed: true, message: "无需补货。" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),
     { confirmed: false, message: "尚未确认购买。" });
+});
+
+test("战斗与顺路清怪映射到 quick 命令及偏好参数", () => {
+  const role = parseRole("dev", "test-role");
+  const moving = parseActionRequest({ action: "move", kind: "npc", target: "向导",
+    avoidDamage: true, skillId: 4001002, proximityRange: 90 });
+  assert.deepEqual(actionSteps(role, moving).steps[0].arguments, ["dev/test-role", "quick", "move", "npc", "向导",
+    "--avoid-damage", "--skill-id", "4001002", "--proximity-range", "90"]);
+  const combat = parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 200, halfHeight: 120,
+    skillId: 4001002, proximityRange: 90, hpFloor: 0.3 });
+  assert.deepEqual(actionSteps(role, combat).steps[0].arguments, ["dev/test-role", "quick", "combat",
+    "--mode", "area_continuous", "--half-width", "200", "--half-height", "120",
+    "--skill-id", "4001002", "--proximity-range", "90", "--hp-floor", "0.3"]);
+  const objects = parseActionRequest({ action: "combat", mode: "objects", halfWidth: 200, halfHeight: 120,
+    objectIds: "7,9" });
+  assert.deepEqual(actionSteps(role, objects).steps[0].arguments, ["dev/test-role", "quick", "combat",
+    "--mode", "objects", "--half-width", "200", "--half-height", "120", "--object-ids", "7,9"]);
+  assert.throws(() => parseActionRequest({ action: "combat", mode: "objects", halfWidth: 200, halfHeight: 120 }), /object_id/);
+  assert.throws(() => parseActionRequest({ action: "combat", mode: "bad", halfWidth: 200, halfHeight: 120 }), /战斗模式/);
+  assert.throws(() => parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 1, halfHeight: 120 }), /区域半宽/);
+  assert.throws(() => parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 200,
+    halfHeight: 120, proximityRange: 90 }), /技能 ID/);
+  assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "向导", avoidDamage: "yes" }), /布尔/);
 });

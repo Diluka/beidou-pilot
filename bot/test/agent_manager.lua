@@ -12,7 +12,10 @@ package.loaded["lib.io"] = {
     end,
 }
 package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipts + 1] = command end}
-package.loaded["lib.world"] = {observe = function() return {ready = true, map_id = 1, scene_generation = 1} end}
+package.loaded["lib.world"] = {observe = function()
+    return {ready = true, map_id = 1, scene_generation = 1,
+        mobs = {{object_id = 7, x = 4, y = 5, active = true, hp_percent = 50}}}
+end}
 package.loaded["lib.terrain"] = {build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end}
 local manager = require("lib.agent.manager")
 local context = {
@@ -37,6 +40,8 @@ assert(published["agent.goal.request"].request_id == "good")
 assert(published["agent.goal.request"].target_kind == "point")
 local file = assert(io.open("tmp/bot-test-build/targets.json")); local text = file:read("*a"); file:close()
 assert(text:find('A\\n\\"B', 1, true))
+assert(text:find('"mobs"', 1, true) and text:find('"object_id":7', 1, true),
+    "targets should publish current monsters for web combat selection")
 facts["agent.goal.status"] = {value = {request_id = "good", state = "done"}}
 manager.step(context, state)
 assert(state.pending_moves.good and not results.good)
@@ -51,4 +56,18 @@ assert(published["agent.goal.request"].x == 9)
 commands = {{id = "new", kind = "move", move_kind = "npc", target = 'A\n"B', _ok = true}}
 manager.step(context, state)
 assert(results.next == "superseded")
+-- combat 快捷指令：manager 转成 combat Goal 请求，并在终态写回执。
+commands = {{id = "fight", kind = "combat", mode = "area_continuous", _ok = true,
+    region_left = "10", region_top = "20", region_right = "30", region_bottom = "40",
+    skill_id = "4001002", proximity_range = "90"}}
+manager.step(context, state)
+local fight = published["agent.goal.request"]
+assert(fight.request_id == "fight" and fight.kind == "combat" and fight.mode == "area_continuous")
+assert(fight.region_left == 10 and fight.region_right == 30 and fight.skill_id == 4001002)
+assert(fight.range_policy == "proximity" and fight.proximity_range == 90)
+assert(state.pending_moves.fight, "combat request should track a pending result")
+facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
+manager.step(context, state)
+assert(results.fight == "ok" and not state.pending_moves.fight, "combat completion should write a quick result")
+
 print("agent manager integration tests passed")

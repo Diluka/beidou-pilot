@@ -4,21 +4,53 @@ import { useState } from "react";
 import type { MoveKind } from "@/lib/contracts";
 import type { MoveTargets } from "@/lib/quick-actions";
 
+export type MovePreference = {
+  avoidDamage?: boolean;
+  skillId?: number;
+  proximityRange?: number;
+};
+
+function positiveInteger(text: string): number | null {
+  if (!/^[0-9]{1,10}$/.test(text.trim())) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 export default function MoveForm({ disabled, targets, run }: {
   disabled: boolean;
   targets: MoveTargets | null;
-  run: (kind: MoveKind, target: string) => void;
+  run: (kind: MoveKind, target: string, preference?: MovePreference) => void;
 }) {
   const [selected, setSelected] = useState("");
+  const [avoidDamage, setAvoidDamage] = useState(false);
+  const [skillText, setSkillText] = useState("");
+  const [proximityText, setProximityText] = useState("");
   const options = targets?.options ?? [];
   const first = options.length > 0 ? `${options[0].kind}:${options[0].target}` : "";
   const value = options.some((option) => `${option.kind}:${option.target}` === selected) ? selected : first;
   const current = options.find((option) => `${option.kind}:${option.target}` === value) ?? null;
+  const skillId = positiveInteger(skillText);
+  const proximityRange = positiveInteger(proximityText);
+  const preferenceValid = !avoidDamage ||
+    (skillText.trim() === "" && proximityText.trim() === "") ||
+    (skillId !== null && (proximityText.trim() === "" ? true : proximityRange !== null));
+
+  function submit() {
+    if (!current) return;
+    if (!avoidDamage) {
+      run(current.kind, current.target);
+      return;
+    }
+    const preference: MovePreference = { avoidDamage: true };
+    if (skillId !== null) preference.skillId = skillId;
+    if (proximityRange !== null) preference.proximityRange = proximityRange;
+    run(current.kind, current.target, preference);
+  }
 
   return (
     <form className="move-form" onSubmit={(event) => {
       event.preventDefault();
-      if (!disabled && current) run(current.kind, current.target);
+      if (!disabled && current && preferenceValid) submit();
     }}>
       <select id="move-target" aria-label="目的地" value={value} disabled={disabled || !targets}
         onChange={(event) => setSelected(event.target.value)}>
@@ -44,7 +76,28 @@ export default function MoveForm({ disabled, targets, run }: {
           </>
         )}
       </select>
-      <button disabled={disabled || !current}>前往</button>
+      <div className="move-preference">
+        <label className="build-option">
+          <input type="checkbox" checked={avoidDamage} disabled={disabled} onChange={(event) => setAvoidDamage(event.target.checked)} />
+          顺路清怪（尽量不掉血）
+        </label>
+        {avoidDamage && (
+          <div className="preference-fields">
+            <label className="field-label">
+              技能 ID
+              <input value={skillText} inputMode="numeric" placeholder="可选" disabled={disabled}
+                onChange={(event) => setSkillText(event.target.value)} />
+            </label>
+            <label className="field-label">
+              代理射程
+              <input value={proximityText} inputMode="numeric" placeholder="开发服可选" disabled={disabled}
+                onChange={(event) => setProximityText(event.target.value)} />
+            </label>
+          </div>
+        )}
+        {!preferenceValid && <p className="hint warning">清怪技能与代理射程须为正整数，代理射程需要技能 ID。</p>}
+      </div>
+      <button disabled={disabled || !current || !preferenceValid}>前往</button>
     </form>
   );
 }

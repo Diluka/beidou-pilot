@@ -20,6 +20,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 export type MoveKind = "map" | "npc" | "point" | "platform" | "player";
+export type CombatMode = "area_continuous" | "area_single" | "objects";
 
 export type ActionRequest =
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
@@ -32,7 +33,14 @@ export type ActionRequest =
   | ({ action: "revive" } & CharacterIdentity)
   | ({ action: "quest"; questId: number } & CharacterIdentity)
   | ({ action: "quest"; questSelector: string } & CharacterIdentity)
-  | { action: "move"; kind: MoveKind; target: string }
+  | {
+      action: "move"; kind: MoveKind; target: string;
+      avoidDamage?: boolean; skillId?: number; proximityRange?: number;
+    }
+  | {
+      action: "combat"; mode: CombatMode; halfWidth: number; halfHeight: number;
+      objectIds?: string; skillId?: number; proximityRange?: number; hpFloor?: number;
+    }
   | { action: "idle" }
   | { action: "click"; x: number; y: number; double: boolean };
 
@@ -187,6 +195,30 @@ function parseQuickTarget(value: unknown, label: string): string {
   return value.trim();
 }
 
+function parseOptionalSkillId(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 2_147_483_647) {
+    throw new Error("技能 ID 必须是正整数。");
+  }
+  return value;
+}
+
+function parseOptionalProximityRange(value: unknown, skillId: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2000) {
+    throw new Error("代理射程须为 1 至 2000。");
+  }
+  if (skillId === undefined) throw new Error("指定代理射程时必须同时指定技能 ID。");
+  return value;
+}
+
+function parseRegionSize(value: unknown, minimum: number, maximum: number, label: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${label}须为 ${minimum} 至 ${maximum} 的整数。`);
+  }
+  return value;
+}
+
 export function parseActionRequest(value: unknown): ActionRequest {
   const input = object(value);
   if (typeof input.action !== "string") throw new Error("请求缺少 action。");
@@ -244,7 +276,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
     };
   }
   if (input.action === "move") {
-    exactKeys(input, ["action", "kind", "target"]);
+    exactKeys(input, ["action", "kind", "target", "avoidDamage", "skillId", "proximityRange"]);
     const kind = input.kind;
     if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player") {
       throw new Error("请选择有效的目的地类型。");
@@ -253,7 +285,52 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if ((kind === "map" || kind === "platform") && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
       throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
     }
-    return { action: "move", kind, target };
+    if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
+      throw new Error("顺路清怪偏好必须是布尔值。");
+    }
+    const skillId = parseOptionalSkillId(input.skillId);
+    const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
+    return {
+      action: "move", kind, target,
+      ...(input.avoidDamage === true ? { avoidDamage: true } : {}),
+      ...(skillId !== undefined ? { skillId } : {}),
+      ...(proximityRange !== undefined ? { proximityRange } : {}),
+    };
+  }
+  if (input.action === "combat") {
+    exactKeys(input, ["action", "mode", "halfWidth", "halfHeight", "objectIds", "skillId", "proximityRange", "hpFloor"]);
+    if (input.mode !== "area_continuous" && input.mode !== "area_single" && input.mode !== "objects") {
+      throw new Error("请选择有效的战斗模式。");
+    }
+    const halfWidth = parseRegionSize(input.halfWidth, 16, 2000, "区域半宽");
+    const halfHeight = parseRegionSize(input.halfHeight, 16, 1000, "区域半高");
+    let objectIds: string | undefined;
+    if (input.objectIds !== undefined) {
+      if (typeof input.objectIds !== "string" || !/^[0-9]{1,10}(,[0-9]{1,10})*$/.test(input.objectIds) ||
+          input.objectIds.split(",").some((part) => Number(part) > 4_294_967_295)) {
+        throw new Error("指定对象须为逗号分隔的正整数 object_id。");
+      }
+      objectIds = input.objectIds;
+    }
+    if (input.mode === "objects" && objectIds === undefined) {
+      throw new Error("指定对象模式必须选择或输入 object_id。");
+    }
+    const skillId = parseOptionalSkillId(input.skillId);
+    const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
+    let hpFloor: number | undefined;
+    if (input.hpFloor !== undefined) {
+      if (typeof input.hpFloor !== "number" || !Number.isFinite(input.hpFloor) || input.hpFloor < 0 || input.hpFloor > 1) {
+        throw new Error("HP 下限须为 0 至 1 的比例。");
+      }
+      hpFloor = input.hpFloor;
+    }
+    return {
+      action: "combat", mode: input.mode, halfWidth, halfHeight,
+      ...(objectIds !== undefined ? { objectIds } : {}),
+      ...(skillId !== undefined ? { skillId } : {}),
+      ...(proximityRange !== undefined ? { proximityRange } : {}),
+      ...(hpFloor !== undefined ? { hpFloor } : {}),
+    };
   }
   if (input.action === "idle") {
     exactKeys(input, ["action"]);

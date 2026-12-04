@@ -9,7 +9,9 @@
 
 默认 Bot 使用 `bot/agent_main.lua`，由 manager 监督 scheduler、movement 和 combat 会话；镜像缺少新入口时 CLI 回退旧 `bot/legacy/main.lua`。手动使用旧行为可运行 `tools/botctl legacy dev/NAME`（等价于启动时指定 `--legacy`），新旧 Bot 不应同时运行。
 
-快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。
+快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`），供 Web 战斗选择。
+
+移动支持 `avoid_damage` 偏好：`quick move ... --avoid-damage [--skill-id ID --proximity-range N]` 会在同一 Goal 并发 movement + combat，顺路清怪降低到达时的 HP 损失，到达后自动取消战斗任务。快捷战斗用 `quick combat --mode area_continuous|area_single|objects --half-width N --half-height N [--object-ids LIST] [--skill-id ID --proximity-range N] [--hp-floor R]`，区域以提交时的角色位置为中心；`--skill-id` + `--proximity-range` 是开发服无核验武器几何时的单体技能代理。Web 控制台「快捷指令」面板提供移动偏好开关和战斗表单，作业区显示到达/战斗终态。
 
 目前 follow、hunt、supply、revive、quest 尚未迁移；新路径不支持跨图，也没有常驻 survival。旧行为需要时使用 legacy。此集成尚需真实客户端验收，不能以离线测试替代。
 

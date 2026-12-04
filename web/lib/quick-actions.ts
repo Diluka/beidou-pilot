@@ -17,6 +17,7 @@ export function quickActionAvailability({ quick, botReady, submitting, jobActive
     busy,
     botCommands,
     move: inGame && botCommands,
+    combat: inGame && botCommands,
     idle: inGame && !submitting && (botCommands || (jobActive && moveAccepted)),
     supply: inGame && !busy,
     revive: inGame && !busy && quick.hp === 0,
@@ -88,12 +89,14 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
 }
 
 export type MoveTargetOption = { kind: "platform" | "npc" | "player"; target: string; label: string };
-export type MoveTargets = { mapId: number; options: MoveTargetOption[] };
+export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
+export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[] };
 
 export function parseMoveTargets(payload: unknown): MoveTargets | null {
   const outer = record(payload);
   if (!outer || typeof outer.map_id !== "number" || !Array.isArray(outer.platforms)) return null;
   const options: MoveTargetOption[] = [];
+  const mobs: CombatTargetOption[] = [];
   function add(list: unknown, kind: MoveTargetOption["kind"], key: string) {
     if (!Array.isArray(list)) return;
     for (const item of list) {
@@ -109,5 +112,16 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   add(outer.npcs, "npc", "name");
   add(outer.players, "player", "name");
   add(outer.platforms, "platform", "platform");
-  return { mapId: outer.map_id, options };
+  if (Array.isArray(outer.mobs)) {
+    for (const item of outer.mobs) {
+      const entry = record(item);
+      const objectId = entry?.object_id;
+      if (!entry || typeof objectId !== "number" || !Number.isSafeInteger(objectId) || objectId <= 0) continue;
+      const label = typeof entry.label === "string" && entry.label ? entry.label : `怪物 ${objectId}`;
+      const hpPercent = typeof entry.hp_percent === "number" && Number.isFinite(entry.hp_percent)
+        ? entry.hp_percent : null;
+      mobs.push({ objectId, label, hpPercent });
+    }
+  }
+  return { mapId: outer.map_id, options, mobs };
 }
