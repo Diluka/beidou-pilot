@@ -139,6 +139,25 @@ context.state.receipt_outbox = commands
 context.state.force_publish = true
 assert(io_module.publish(context, {character = {}}, 6))
 assert(files[root .. "/queue/rejected/interrupted"] == "rejected=interrupted\n")
+-- combat objects 指令：逗号分隔的 object_id 应被接受，非法段/空段被拒绝。
+local combat_ok = add_command(7, "combat-ok", "id=combat-ok\nkind=combat\nttl=30\nsource=cli\n"
+    .. "session_id=session\ncharacter_id=7\nmode=objects\nobject_ids=1000000004,1000000005\n", saved_time())
+commands = assert(io_module.poll(context, 7))
+assert(#commands == 1 and commands[1]._ok, "valid combat object ids must be accepted")
+context.state.receipt_outbox = commands
+context.state.force_publish = true
+assert(io_module.publish(context, {character = {}}, 7))
+assert(files[root .. "/queue/done/combat-ok"] == "ok\n" and files[combat_ok] == nil)
+
+local combat_bad = add_command(7, "combat-bad", "id=combat-bad\nkind=combat\nttl=30\nsource=cli\n"
+    .. "session_id=session\ncharacter_id=7\nmode=objects\nobject_ids=1000000004,\n", saved_time())
+commands = assert(io_module.poll(context, 7))
+assert(#commands == 1 and not commands[1]._ok and commands[1]._reason == "invalid_object_ids")
+context.state.receipt_outbox = commands
+context.state.force_publish = true
+assert(io_module.publish(context, {character = {}}, 7))
+assert(files[root .. "/queue/rejected/combat-bad"] == "rejected=invalid_object_ids\n" and files[combat_bad] == nil)
+
 local before_empty_scan = 0
 for slot = 1, 8 do
     before_empty_scan = before_empty_scan + (open_counts[root .. "/queue/slot" .. slot .. ".processing"] or 0)
