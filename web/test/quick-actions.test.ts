@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseActionRequest, parseRole } from "../lib/contracts.ts";
-import { filterQuests, parseMoveTargets, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
+import { filterQuests, parsedMoveTargets, parseMoveTargets, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
 import { actionSteps } from "../lib/workbenches.ts";
 
 const identity = { instanceId: "20-abc-42", characterId: 22 };
@@ -143,4 +143,11 @@ test("战斗与顺路清怪映射到 quick 命令及偏好参数", () => {
   assert.throws(() => parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 200,
     halfHeight: 120, proximityRange: 90 }), /技能 ID/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "向导", avoidDamage: "yes" }), /布尔/);
+});
+
+test("status 返回的已解析 targets 只做形状校验，不会二次解析", () => {
+  const parsed = { mapId: 1, options: [{ kind: "npc", target: "甲", label: "甲" }], mobs: [], skills: [] };
+  assert.deepEqual(parsedMoveTargets(parsed), parsed);
+  assert.equal(parsedMoveTargets({ map_id: 1, platforms: [] }), null);
+  assert.equal(parsedMoveTargets({ mapId: 1, options: [] }), null);
 });

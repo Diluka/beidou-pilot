@@ -92,6 +92,16 @@ export type SkillOption = { id: number; name: string; level: number; masterLevel
 export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
 export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[]; skills: SkillOption[] };
 
+/** 校验 status 接口返回的已解析 targets（camelCase），不要再次按 targets.json 原始格式解析。 */
+export function parsedMoveTargets(value: unknown): MoveTargets | null {
+  const target = record(value);
+  if (!target || typeof target.mapId !== "number" ||
+      !Array.isArray(target.options) || !Array.isArray(target.mobs) || !Array.isArray(target.skills)) {
+    return null;
+  }
+  return value as MoveTargets;
+}
+
 export function parseMoveTargets(payload: unknown): MoveTargets | null {
   const outer = record(payload);
   if (!outer || typeof outer.map_id !== "number" || !Array.isArray(outer.platforms)) return null;
