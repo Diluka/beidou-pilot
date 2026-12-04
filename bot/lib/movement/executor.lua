@@ -437,6 +437,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             rope_active = state.on_rope == true and 1 or 0,
         })
         state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+        state.platform_changes = 0
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
         if state.edge_index > #state.plan then
@@ -507,6 +508,20 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        state.platform_changes = (state.platform_changes or 0) + 1
+        if state.platform_changes >= 3 then
+            local key = edge_key(edge)
+            state.avoid[key] = env.now + AVOID_TTL
+            event(env, "movement.edge_avoid", {
+                task_id = state.task_id,
+                key = key,
+                kind = edge.kind,
+                reason = "actual_platform_changed",
+                ttl = AVOID_TTL,
+            })
+            state.platform_changes = 0
+            return replan(state, env, "edge_avoided:actual_platform_changed")
+        end
         if character.on_ground ~= true then
             release_move(env)
             state.plan, state.edge_index, state.edge_state = nil, nil, nil

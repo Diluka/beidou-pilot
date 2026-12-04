@@ -261,12 +261,17 @@ local function step_jump(state, now, character, player, velocity)
             state.jump_held = nil
         end
         if state.airborne then
-            -- 空中只朝目标方向修正，已经越过落点就松手，不反向拉回；
-            -- 否则轻功的高横向速度会让输入每 tick 左右翻转，表现为角色摇摆。
             local direction = state.sign or (edge.destination >= edge.x and 1 or -1)
             local remaining = (edge.destination - character.x) * direction
-            if remaining <= 4 then
+            local vx = velocity or 0
+            -- 轻功的横向速度更大：接近小平台时先反推制动，避免冲过落点。
+            local stop_distance = math.max(6, math.abs(vx) * 0.15)
+            if remaining <= 2 then
                 release(player)
+            elseif remaining <= stop_distance then
+                if not player.move(direction > 0 and "left" or "right") then
+                    return fail(state, player, "move_rejected")
+                end
             elseif not player.move(direction > 0 and "right" or "left") then
                 return fail(state, player, "move_rejected")
             end
