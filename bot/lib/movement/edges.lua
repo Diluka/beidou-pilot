@@ -78,6 +78,13 @@ local function downjump_column_clear(graph, edge, x)
             if y and y > source_y and y < target_y then return false end
         end
     end
+    -- 下跳列上有绳时会被绳子接住，不能当作可控下跳。
+    for _, rope in ipairs(graph.ropes or {}) do
+        if math.abs(rope.x - x) <= 8 then
+            local top, bottom = math.min(rope.y1, rope.y2), math.max(rope.y1, rope.y2)
+            if bottom > source_y and top < target_y then return false end
+        end
+    end
     return true
 end
 
@@ -353,14 +360,17 @@ local function step_downjump(state, now, character, player, velocity)
         -- 有落点时直接按“下 + 跳”。先横走会让轻功/重规划在平台上左右折返。
         local target_platform = state.graph.platforms[edge.to]
         local target_y = target_platform and platform_height(target_platform, character.x) or nil
-        if not finite(target_y) or not downjump_column_clear(state.graph, edge, character.x) then
+        local clear = finite(target_y) and downjump_column_clear(state.graph, edge, character.x)
+        if not clear then
             local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
             if alignment == "rejected" then return fail(state, player, "move_rejected") end
             if alignment == "moving" then
                 if now - state.started_at > 8 then return fail(state, player, "timeout") end
                 return "running"
             end
+            clear = downjump_column_clear(state.graph, edge, character.x)
         end
+        if not clear then return fail(state, player, "downjump_blocked") end
         state.align_direction = nil
         release(player)
         if velocity == nil or (finite(velocity) and math.abs(velocity) < 1) then
@@ -455,6 +465,19 @@ local function grab_complete(state, character, now)
     return nil
 end
 
+local function platform_slope(platform, x)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return 0 end
+    local segments = platform.segments
+    for index = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[index], segments[index + 1], segments[index + 2], segments[index + 3]
+        if finite(left) and finite(right) and x >= left and x <= right then
+            if right == left then return 0 end
+            return (y2 - y1) / (right - left)
+        end
+    end
+    return 0
+end
+
 local function platform_is_sloped(platform)
     if type(platform) ~= "table" or type(platform.segments) ~= "table" then return false end
     local segments = platform.segments
@@ -535,7 +558,8 @@ local function step_rope_grab(state, now, character, player, velocity)
             mode_hint = "jump"
         end
         if mode_hint ~= "drop" and state.rope_approach_x == nil and state.rope_vertical ~= true then
-            if platform_is_sloped(state.graph.platforms[edge.from]) then
+            local slope = platform_slope(state.graph.platforms[edge.from], character.x)
+            if math.abs(slope) > 0.08 then
                 -- 斜坡上横向惯性起跳落点随坡面高度变化，先退回绳正下方：
                 -- 停稳、按上、垂直跳，抓绳判定最稳定。
                 state.rope_vertical = true

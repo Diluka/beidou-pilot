@@ -35,6 +35,7 @@ local EDGE_RETRY_OFFSETS = {12, -12, 24, -24}
 local NON_RETRYABLE_FAILURES = {
     runup_unavailable = true,
     downjump_unavailable = true,
+    downjump_blocked = true,
     unsupported_edge = true,
     invalid_edge = true,
 }
@@ -68,6 +69,57 @@ local function jump_contract_usable(edge)
         return true
     end
     return edge.kind == "jumpup" and edge.x == edge.destination
+end
+
+local function platform_height(platform, x)
+    if type(platform) ~= "table" or type(platform.segments) ~= "table" then return nil end
+    local segments = platform.segments
+    for index = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[index], segments[index + 1], segments[index + 2], segments[index + 3]
+        if finite(left) and finite(right) and x >= left and x <= right then
+            if left == right then return y1 end
+            return y1 + (y2 - y1) * (x - left) / (right - left)
+        end
+    end
+    return nil
+end
+
+local function rope_at(graph, character)
+    if not graph or type(graph.ropes) ~= "table" or not finite(character.x) or not finite(character.y) then
+        return nil
+    end
+    for _, rope in ipairs(graph.ropes) do
+        local top, bottom = math.min(rope.y1, rope.y2), math.max(rope.y1, rope.y2)
+        if math.abs(rope.x - character.x) <= 10 and character.y >= top - 10 and character.y <= bottom + 10 then
+            return rope
+        end
+    end
+    return nil
+end
+
+local function leave_rope_plan(state, graph, character)
+    local rope = state.rope_index and graph.ropes[state.rope_index] or rope_at(graph, character)
+    if not rope then return false, "on_rope_unknown" end
+    state.rope_index = rope.index
+    local bottom = math.max(rope.y1, rope.y2)
+    local target, target_y
+    for index, platform in ipairs(graph.platforms) do
+        local y = platform_height(platform, rope.x)
+        if finite(y) and math.abs(y - bottom) <= 120 then
+            if target == nil or math.abs(y - bottom) < math.abs(target_y - bottom) then
+                target, target_y = index, y
+            end
+        end
+    end
+    if not target then return false, "on_rope_no_exit" end
+    local platform = graph.platforms[target]
+    local destination = math.max(platform.left + 8, math.min(platform.right - 8, rope.x))
+    state.plan = {{kind = "rope_leave", from = 0, to = target, x = rope.x, destination = destination,
+        rise = target_y - character.y, rope_index = rope.index}}
+    state.edge_index = 1
+    state.edge_state = {started_at = 0, last_x = character.x, no_progress = 0}
+    state.on_rope = true
+    return true
 end
 
 local function cleanup_avoid(state, now)
@@ -443,6 +495,12 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        if character.on_ground ~= true then
+            release_move(env)
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            publish_state(state, env, "waiting_observation", "character_airborne")
+            return true
+        end
         return replan(state, env, "actual_platform_changed")
     end
     local failure_reason = tostring(reason or "failed")
@@ -499,6 +557,13 @@ local function edge_step(state, env, world, character, graph)
     if not edge then return replan(state, env, "plan_exhausted") end
     if edge.kind ~= "walk" and edge.kind ~= "step" then
         return m2_edge_step(state, env, world, character, graph, edge)
+    end
+    if character.on_ground ~= true then
+        -- 角色还在空中时不能按行走边推进；先松键等落地，落地后再重规划。
+        release_move(env)
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        publish_state(state, env, "waiting_observation", "character_airborne")
+        return true
     end
     if character.platform ~= edge.from then
         -- 实际平台与当前边起点不符：先按实际位置重规划，不把这条边判死。
@@ -611,6 +676,43 @@ local function tick(state, env)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
+    -- 不能因为几何距离把已落地角色误判成绳上。
+    if character.on_ground == true then
+        state.on_rope, state.rope_index = false, nil
+    else
+        local rope = rope_at(graph, character)
+        if rope or character.on_rope == true then
+            state.on_rope, state.rope_index = true, rope and rope.index or state.rope_index
+        else
+            state.on_rope = false
+        end
+    end
+    if state.on_rope then
+        local edge = state.plan and state.plan[state.edge_index]
+        if not edge or not tostring(edge.kind):match("^rope") then
+            local ok, reason = leave_rope_plan(state, graph, character)
+            if not ok then
+                release_move(env)
+                finish(state, env, "blocked", reason)
+                return true
+            end
+            state.replans = state.replans + 1
+            publish_state(state, env, "executing", "rope_recovery")
+        end
+    end
+    if not state.plan and character.on_ground ~= true and state.on_rope ~= true then
+        state.airborne_since = state.airborne_since or env.now
+        if env.now - state.airborne_since > 10 then
+            release_move(env)
+            finish(state, env, "blocked", "airborne_timeout")
+            return true
+        end
+        release_move(env)
+        publish_state(state, env, "waiting_observation", "character_airborne")
+        return true
+    end
+    state.airborne_since = nil
     if not character.platform and state.on_rope == true then
         -- 绳上角色没有平台投影；继续执行 rope 边，不能因为等平台观察而丢掉绳状态。
         state.x, state.y = character.x, character.y
