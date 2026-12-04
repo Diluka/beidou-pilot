@@ -670,7 +670,7 @@ local function step_rope_grab(state, now, character, player, velocity)
             if not state.vertical_fallback then
                 -- 侧向惯性抓绳落空后，退回绳正下方停稳，再按上+跳。
                 state.vertical_fallback = true
-                state.rope_approach_x = nil
+                state.rope_approach_x = false
                 state.mode = nil
                 state.align_wait, state.align_x = nil, character.x
                 state.align_direction = nil
