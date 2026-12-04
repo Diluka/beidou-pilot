@@ -476,20 +476,32 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         return replan(state, env, "portal_failed:" .. tostring(reason or "failed"))
     end
     if edge.kind:match("^rope") then
+        local failure = tostring(reason or "failed")
         local attempts = state.edge_attempts or 0
-        if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2 then
+        -- 源头平台都不对时，偏移重试不会变好；直接避开这条绳边。
+        if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2
+            and failure:find("source_mismatch", 1, true) == nil then
             state.edge_attempts = attempts + 1
             state.edge_state = nil
             event(env, "movement.edge_retry", {
                 task_id = state.task_id,
                 kind = edge.kind,
                 attempt = state.edge_attempts,
-                reason = tostring(reason or "failed"),
+                reason = failure,
             })
             return true
         end
+        local key = edge_key(edge)
+        state.avoid[key] = env.now + AVOID_TTL
+        event(env, "movement.edge_avoid", {
+            task_id = state.task_id,
+            key = key,
+            kind = edge.kind,
+            reason = failure,
+            ttl = AVOID_TTL,
+        })
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
-        return replan(state, env, "rope_edge_failed:" .. tostring(reason or "failed"))
+        return replan(state, env, "rope_edge_failed:" .. failure)
     end
     local actual_platform = character.platform
     if actual_platform ~= nil and actual_platform ~= edge.from then
