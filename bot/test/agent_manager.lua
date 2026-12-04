@@ -28,7 +28,9 @@ local context = {
         publish = function(topic, value) published[topic] = value end,
         read = function(topic) return facts[topic] end,
     },
-    scene = {terrain = {navigation = {}}},
+    scene = {terrain = {navigation = {}, portals = {
+        {index = 1, name = "east", x = 5, y = 6, target_name = "城镇"},
+    }}},
     game = {scene = {npcs = {{name = 'A\n"B', x = 2, y = 3}}, players = {}}},
 }
 local state = manager.new()
@@ -42,6 +44,8 @@ local file = assert(io.open("tmp/bot-test-build/targets.json")); local text = fi
 assert(text:find('A\\n\\"B', 1, true))
 assert(text:find('"mobs"', 1, true) and text:find('"object_id":7', 1, true),
     "targets should publish current monsters for web combat selection")
+assert(text:find('"portals"', 1, true) and text:find('"name":"east"', 1, true),
+    "targets should publish current map portals for web move selection")
 facts["agent.goal.status"] = {value = {request_id = "good", state = "done"}}
 manager.step(context, state)
 assert(state.pending_moves.good and not results.good)
@@ -69,5 +73,13 @@ assert(state.pending_moves.fight, "combat request should track a pending result"
 facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
 manager.step(context, state)
 assert(results.fight == "ok" and not state.pending_moves.fight, "combat completion should write a quick result")
+
+-- 传送门移动：manager 把 targets.portals 解析成点坐标，而不是要求 targets.conf。
+commands = {{id = "portal-move", kind = "move", move_kind = "portal", target = "east", _ok = true}}
+manager.step(context, state)
+local portal_move = published["agent.goal.request"]
+assert(portal_move.request_id == "portal-move" and portal_move.kind == "navigate"
+    and portal_move.target_kind == "point" and portal_move.x == 5 and portal_move.y == 6,
+    "portal move should resolve to its coordinates")
 
 print("agent manager integration tests passed")
