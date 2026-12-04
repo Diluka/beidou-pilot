@@ -12,6 +12,7 @@ local io_module = require("lib.io")
 local receipts = require("lib.receipts")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
+local skill_catalog = require("lib.v17_skill_catalog")
 
 local M = {}
 
@@ -211,6 +212,7 @@ local function write_targets(context, state, world, graph)
         players = {},
         mobs = {},
         portals = {},
+        skills = {},
     }
     local scene = context.game and context.game.scene
     if type(scene) == "table" and type(scene.npcs) == "table" then
@@ -241,6 +243,22 @@ local function write_targets(context, state, world, graph)
                 }
             end
         end
+    end
+    if type(world.character) == "table" and type(world.character.skills) == "table" then
+        for raw_id, entry in pairs(world.character.skills) do
+            local id = tonumber(raw_id)
+            local level = type(entry) == "table" and tonumber(entry.level) or tonumber(entry)
+            local master = type(entry) == "table" and tonumber(entry.master_level) or nil
+            local integer_id = id and math.floor(id)
+            local name = integer_id and skill_catalog[integer_id]
+            -- 只发布可攻击技能：V17 Skill 记录任一级 damage > 0 才算攻击技能。
+            if integer_id and name and level and level > 0 then
+                targets.skills[#targets.skills + 1] = {
+                    id = integer_id, name = name, level = level, master_level = master,
+                }
+            end
+        end
+        table.sort(targets.skills, function(left, right) return left.id < right.id end)
     end
     local runtime_scene = context.scene
     if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
@@ -329,6 +347,16 @@ local function write_targets(context, state, world, graph)
             file:write(',"target_name":', json_string(entry.target_name))
         end
         file:write(',"label":', json_string(entry.label), '}')
+    end
+    file:write('],"skills":[')
+    for index, entry in ipairs(targets.skills) do
+        if index > 1 then file:write(",") end
+        file:write('{"id":', string.format("%d", entry.id), ',"name":', json_string(entry.name),
+            ',"level":', tostring(entry.level))
+        if entry.master_level ~= nil then
+            file:write(',"master_level":', tostring(entry.master_level))
+        end
+        file:write('}')
     end
     file:write(']}\n')
     file:close()

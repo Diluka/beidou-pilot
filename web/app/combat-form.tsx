@@ -33,16 +33,17 @@ export default function CombatForm({ disabled, targets, run }: {
   const [proximityText, setProximityText] = useState("");
   const [hpFloorText, setHpFloorText] = useState("");
   const mobs = targets?.mobs ?? [];
+  const skills = targets?.skills ?? [];
   const selectedObject = mobs.some((mob) => String(mob.objectId) === objectId)
     ? objectId : (mobs[0] ? String(mobs[0].objectId) : "");
   const width = positiveInteger(halfWidth);
   const height = positiveInteger(halfHeight);
-  const skillId = positiveInteger(skillText);
+  const skillId = skillText === "" ? null : positiveInteger(skillText);
   const proximityRange = positiveInteger(proximityText);
   const hpFloor = hpFloorText.trim() === "" ? null : Number(hpFloorText);
   const regionValid = width !== null && height !== null && width >= 16 && height >= 16;
   const objectsValid = mode !== "objects" || selectedObject !== "";
-  const devValid = (skillText.trim() === "" || skillId !== null) &&
+  const devValid = (skillText === "" || skillId !== null) &&
     (proximityText.trim() === "" || (proximityRange !== null && skillId !== null)) &&
     (hpFloorText.trim() === "" || (hpFloor !== null && Number.isFinite(hpFloor) && hpFloor >= 0 && hpFloor <= 1));
 
@@ -101,9 +102,16 @@ export default function CombatForm({ disabled, targets, run }: {
         <summary>高级（开发服代理）</summary>
         <div className="preference-fields">
           <label className="field-label">
-            技能 ID
-            <input value={skillText} inputMode="numeric" placeholder="可选" disabled={disabled}
-              onChange={(event) => setSkillText(event.target.value)} />
+            技能
+            <select value={skillText} disabled={disabled}
+              onChange={(event) => setSkillText(event.target.value)}>
+              <option value="">不指定</option>
+              {skills.map((skill) => (
+                <option key={skill.id} value={String(skill.id)}>
+                  {skill.name}（{skill.id}）· Lv {skill.level}
+                </option>
+              ))}
+            </select>
           </label>
           <label className="field-label">
             代理射程
@@ -116,7 +124,7 @@ export default function CombatForm({ disabled, targets, run }: {
               onChange={(event) => setHpFloorText(event.target.value)} />
           </label>
         </div>
-        <p className="hint">未核验武器几何时可用技能 ID + 代理射程在开发服测试单体技能。</p>
+        <p className="hint">未核验武器几何时从已学技能中选择技能并填代理射程，在开发服测试单体技能。</p>
       </details>
       {!regionValid && mode !== "objects" && <p className="hint warning">区域半宽/半高须为正整数（≥16）。</p>}
       {!objectsValid && mode === "objects" && <p className="hint warning">当前没有可指定的怪物。</p>}

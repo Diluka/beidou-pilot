@@ -25,14 +25,15 @@ export default function MoveForm({ disabled, targets, run }: {
   const [avoidDamage, setAvoidDamage] = useState(false);
   const [skillText, setSkillText] = useState("");
   const [proximityText, setProximityText] = useState("");
+  const skills = targets?.skills ?? [];
   const options = targets?.options ?? [];
   const first = options.length > 0 ? `${options[0].kind}:${options[0].target}` : "";
   const value = options.some((option) => `${option.kind}:${option.target}` === selected) ? selected : first;
   const current = options.find((option) => `${option.kind}:${option.target}` === value) ?? null;
-  const skillId = positiveInteger(skillText);
+  const skillId = skillText === "" ? null : positiveInteger(skillText);
   const proximityRange = positiveInteger(proximityText);
   const preferenceValid = !avoidDamage ||
-    (skillText.trim() === "" && proximityText.trim() === "") ||
+    (skillText === "" && proximityText.trim() === "") ||
     (skillId !== null && (proximityText.trim() === "" ? true : proximityRange !== null));
 
   function submit() {
@@ -89,9 +90,16 @@ export default function MoveForm({ disabled, targets, run }: {
         {avoidDamage && (
           <div className="preference-fields">
             <label className="field-label">
-              技能 ID
-              <input value={skillText} inputMode="numeric" placeholder="可选" disabled={disabled}
-                onChange={(event) => setSkillText(event.target.value)} />
+              技能
+              <select value={skillText} disabled={disabled}
+                onChange={(event) => setSkillText(event.target.value)}>
+                <option value="">不指定</option>
+                {skills.map((skill) => (
+                  <option key={skill.id} value={String(skill.id)}>
+                    {skill.name}（{skill.id}）· Lv {skill.level}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field-label">
               代理射程
@@ -100,7 +108,7 @@ export default function MoveForm({ disabled, targets, run }: {
             </label>
           </div>
         )}
-        {!preferenceValid && <p className="hint warning">清怪技能与代理射程须为正整数，代理射程需要技能 ID。</p>}
+        {!preferenceValid && <p className="hint warning">代理射程需要先选择技能。</p>}
       </div>
       <button disabled={disabled || !current || !preferenceValid}>前往</button>
     </form>

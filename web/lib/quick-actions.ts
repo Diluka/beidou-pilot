@@ -88,8 +88,9 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
 }
 
 export type MoveTargetOption = { kind: "platform" | "npc" | "player" | "portal"; target: string; label: string };
+export type SkillOption = { id: number; name: string; level: number; masterLevel: number | null };
 export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
-export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[] };
+export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[]; skills: SkillOption[] };
 
 export function parseMoveTargets(payload: unknown): MoveTargets | null {
   const outer = record(payload);
@@ -132,5 +133,21 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       mobs.push({ objectId, label, hpPercent });
     }
   }
-  return { mapId: outer.map_id, options, mobs };
+  const skills: SkillOption[] = [];
+  if (Array.isArray(outer.skills)) {
+    for (const item of outer.skills) {
+      const entry = record(item);
+      if (!entry) continue;
+      const id = entry.id;
+      const level = entry.level;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+          typeof level !== "number" || !Number.isFinite(level) || level <= 0) continue;
+      const masterLevel = typeof entry.master_level === "number" && Number.isFinite(entry.master_level)
+        ? entry.master_level : null;
+      const name = typeof entry.name === "string" && entry.name ? entry.name : `技能 ${id}`;
+      skills.push({ id, name, level, masterLevel });
+    }
+    skills.sort((left, right) => left.id - right.id);
+  }
+  return { mapId: outer.map_id, options, mobs, skills };
 }

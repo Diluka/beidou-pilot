@@ -8,11 +8,11 @@ const identity = { instanceId: "20-abc-42", characterId: 22 };
 
 test("移动目标区分已发布的空列表与缺失数据", () => {
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [] }),
-    { mapId: 1, options: [], mobs: [] });
+    { mapId: 1, options: [], mobs: [], skills: [] });
   assert.equal(parseMoveTargets(null), null);
   assert.equal(parseMoveTargets({ map_id: 1 }), null);
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [{ name: "向导", label: "向导" }] }), {
-    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }], mobs: [],
+    mapId: 1, options: [{ kind: "npc", target: "向导", label: "向导" }], mobs: [], skills: [],
   });
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], portals: [
     { index: 3, name: "east", label: "传送门 east" },
@@ -21,11 +21,13 @@ test("移动目标区分已发布的空列表与缺失数据", () => {
     mapId: 1, options: [
       { kind: "portal", target: "3", label: "传送门 east" },
       { kind: "portal", target: "4", label: "传送门 sp" },
-    ], mobs: [],
+    ], mobs: [], skills: [],
   });
   assert.deepEqual(parseMoveTargets({ map_id: 1, platforms: [], npcs: [], players: [],
-    mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }] }), {
+    mobs: [{ object_id: 7, label: "怪物 7", hp_percent: 60 }, { object_id: "bad" }],
+    skills: [{ id: 4001334, name: "二连击", level: 3 }, { id: "bad" }] }), {
     mapId: 1, options: [], mobs: [{ objectId: 7, label: "怪物 7", hpPercent: 60 }],
+    skills: [{ id: 4001334, name: "二连击", level: 3, masterLevel: null }],
   });
 });
 

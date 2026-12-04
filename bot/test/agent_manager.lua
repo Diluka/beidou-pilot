@@ -14,7 +14,8 @@ package.loaded["lib.io"] = {
 package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipts + 1] = command end}
 package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1,
-        mobs = {{object_id = 7, x = 4, y = 5, active = true, hp_percent = 50}}}
+        mobs = {{object_id = 7, x = 4, y = 5, active = true, hp_percent = 50}},
+        character = {skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}}}}
 end}
 package.loaded["lib.terrain"] = {build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end}
 local manager = require("lib.agent.manager")
@@ -46,6 +47,9 @@ assert(text:find('"mobs"', 1, true) and text:find('"object_id":7', 1, true),
     "targets should publish current monsters for web combat selection")
 assert(text:find('"portals"', 1, true) and text:find('"name":"east"', 1, true),
     "targets should publish current map portals for web move selection")
+assert(text:find('"skills"', 1, true) and text:find('"id":4001334', 1, true)
+    and text:find("二连击", 1, true), "targets should publish attack skills for web skill selection")
+assert(not text:find('"id":4101004', 1, true), "buff skills must not be offered as attack skills")
 facts["agent.goal.status"] = {value = {request_id = "good", state = "done"}}
 manager.step(context, state)
 assert(state.pending_moves.good and not results.good)
