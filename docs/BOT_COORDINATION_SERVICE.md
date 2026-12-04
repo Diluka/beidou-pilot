@@ -132,7 +132,7 @@ workbench = dev/BotB
 
 ### 4.2 Bot 本地配置
 
-本节是协调服务尚未实现的**设计预留**，不属于当前公开配置契约：`bot/defaults.lua` 当前不包含下列键，实现该服务时才登记，并同步 `bot/README.md`、`docs/PHASE1.md` 与 `bot/test/test_config_contract.lua`。当前 T6 只预留 `config.conf` 的 `domain_channel` 通道开关（见 `docs/BOT_FRAMEWORK.md` §8），它不是协调服务配置。以下是协调服务实现时的键名与取值草案：
+本节是协调服务尚未实现的**设计预留**，不属于当前公开配置契约：`bot/defaults.lua` 当前不包含下列键，实现该服务时才登记，并同步 `bot/README.md`、`docs/PHASE1.md` 与 `bot/legacy/test/test_config_contract.lua`。当前 T6 只预留 `config.conf` 的 `domain_channel` 通道开关（见 `docs/BOT_FRAMEWORK.md` §8），它不是协调服务配置。以下是协调服务实现时的键名与取值草案：
 
 ```ini
 coordination=auto

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "TickRuntime.h"
@@ -2901,7 +2901,7 @@ void WorkflowInputIdleContract() {
 }
 
 void PrimaryCoordinatorEntry(const std::string& packageRoot) {
-    std::ifstream input(packageRoot + "/primary_coordinator.lua");
+    std::ifstream input(packageRoot + "/legacy/primary_coordinator.lua");
     Check(input.good(), "real coordinator entry is readable");
     const std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     NativeBoundary native;

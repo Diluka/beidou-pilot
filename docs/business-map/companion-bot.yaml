@@ -24,11 +24,11 @@ nodes:
     aliases: [idle 防御, 安全挂机, 击飞恢复]
     anchors:
       - kind: symbol
-        file: bot/lib/idle.lua
+        file: bot/legacy/lib/idle.lua
         value: M.step
         description: idle 防御状态、击飞恢复、避险和有限反击入口。
       - kind: symbol
-        file: bot/main.lua
+        file: bot/legacy/main.lua
         value: main
         description: 常驻优先级、命令抢占和 idle 模式接线。
   - id: companion-bot.revive-on-demand
@@ -38,11 +38,11 @@ nodes:
     aliases: [死亡待命, 按需复活]
     anchors:
       - kind: symbol
-        file: bot/main.lua
+        file: bot/legacy/main.lua
         value: main
         description: 常驻指令的死亡门禁、放键及恢复后派发。
       - kind: symbol
-        file: bot/lib/recovery.lua
+        file: bot/legacy/lib/recovery.lua
         value: M.step
         description: 等待原版确认框，区分失败与已派发未确认，并核对同角色恢复。
       - kind: symbol
@@ -56,11 +56,11 @@ nodes:
     aliases: [安全平台, 绳上避险, refuge]
     anchors:
       - kind: symbol
-        file: bot/lib/refuge.lua
+        file: bot/legacy/lib/refuge.lua
         value: M.find
         description: 动态平台安全和绳内点候选选择。
       - kind: file
-        value: bot/safe_spot.lua
+        value: bot/legacy/safe_spot.lua
         description: 复用同一平台规则的一次性诊断脚本。
   - id: companion-bot.defensive-combat
     kind: operation
@@ -69,7 +69,7 @@ nodes:
     aliases: [有限反击, defensive combat, 原地防御]
     anchors:
       - kind: symbol
-        file: bot/lib/combat.lua
+        file: bot/legacy/lib/combat.lua
         value: M.step
         description: defensive 选项约束现有战斗执行器。
   - id: companion-bot.claw-combat
@@ -79,7 +79,7 @@ nodes:
     aliases: [跳镖, 飞侠贴身战斗]
     anchors:
       - kind: symbol
-        file: bot/lib/combat.lua
+        file: bot/legacy/lib/combat.lua
         value: M.step
         description: 常驻狩猎和任务狩猎共用的距离判断、跳镖与输入清理。
   - id: companion-bot.refuge-model
@@ -98,9 +98,9 @@ nodes:
     aliases: [安全站位, 跨平台攻击, 远程打怪]
     notes: 优先选不刷怪且地面怪到不了的平台，其次选不刷怪但地面怪可能到达的平台，最后选已清空的刷怪平台。当前有怪的平台不参加安全站位排序。
     anchors:
-      - {kind: symbol, file: bot/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
-      - {kind: symbol, file: bot/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
-      - {kind: symbol, file: bot/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
+      - {kind: symbol, file: bot/legacy/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
+      - {kind: symbol, file: bot/legacy/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
+      - {kind: symbol, file: bot/legacy/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
   - id: companion-bot.travel-jump-recovery
     kind: scenario
     name: 跨图行走与跳跃后恢复路线
@@ -109,7 +109,7 @@ nodes:
     notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次额度且不禁用边。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
     anchors:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
-      - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
+      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
   - id: companion-bot.supply-retreat
     kind: scenario
     name: 低补给时撤退或保持保护
@@ -117,13 +117,13 @@ nodes:
     notes: 角色补给观察独立于生存通知。库存未知不算零；未知交易不重放。原版确认所有必需类别达到各自安全量并放键后，才恢复原目标。同图避险不是安全图抵达。
     aliases: [补给撤退, 路线中段, 补给保护]
     anchors:
-      - {kind: symbol, file: bot/lib/supply_pressure.lua, value: M.check, description: 每种所需消耗品按自己的计划目标比较，保留未知原因。}
-      - {kind: file, value: bot/supply_observer.lua, description: 观察者分别核对当前角色、装备、库存并发布场景事实，不执行动作。}
+      - {kind: symbol, file: bot/legacy/lib/supply_pressure.lua, value: M.check, description: 每种所需消耗品按自己的计划目标比较，保留未知原因。}
+      - {kind: file, value: bot/legacy/supply_observer.lua, description: 观察者分别核对当前角色、装备、库存并发布场景事实，不执行动作。}
       - {kind: symbol, file: cli/beidou_pilot/supply_supervisor.py, value: SupplySupervisor._poll_arrived, description: 自动轮次只消费本次已确认的放键到达，复用既有租约和防重放。}
-      - {kind: symbol, file: bot/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
-      - {kind: symbol, file: bot/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
+      - {kind: symbol, file: bot/legacy/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
+      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
       - {kind: symbol, file: tools/bot_supply.py, value: supply_cycle, description: 同一租约内先关店，再临时授权装备驻留只处理本次确认购入的对象；核验负槽并放键后才允许恢复。}
-      - {kind: symbol, file: bot/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
+      - {kind: symbol, file: bot/legacy/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
   - id: companion-bot.travel
     kind: scenario
     name: 走普通传送门到目标地图
@@ -131,7 +131,7 @@ nodes:
     summary: 世界路线提供途经地图；若新请求开始时角色已挂在唯一近地绳索，Bot 先沿绳下到真实地面，再从实际平台核对出口；普通地面门选择起始平台时，优先使用同场景同次更新可唯一映射的原生接地支撑，缺失时沿用位置投影；图内断路时仍可改走能接回行程的普通出口。
     notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。反向助跑接近外沿起跑点时，源平台走廊至多90像素，规划速度不超过125像素/秒，原起跑点距外沿8像素，提前放键后按原合同仍须保留至少30像素助跑。连续同高制动区保持既有规则：高差至少40像素的上跳，或外沿开口、目标不高于起点且落差不超过浅落上限的推导横跳，须有不超过规划值的外向实速，并同时落入起跑点内侧大于4、至多14像素的窗口。普通推导横跳（含正高差）或原定向上跳若制动区有坡度，只在当前地图和代次的同拍原生观察可映射到真实源支撑、物理横坐标与显示横坐标都在同一 `(4,14]` 窗口、到开放外唇连续且原动作合同仍合法时，才提前提交同一个 neutral；坡面不假定更短制动距离，也不新增速度上限。停稳后仍须以同代同支撑、双坐标在原走廊、有限且低于1像素/秒的原生横速及至少30像素实际助跑确认，才进入原助跑。原生观察丢失、离地、错台、出走廊、实际助跑不足或半秒内未停稳即有界失败，不重试、不补 Jump。14像素仍只依据原版额外一帧3.75像素及松键制动9.825像素；不纳入推导深落或提升的下跳，后续 start、launch、min_speed、起跳窗口、速度和落点门禁不变。普通路径的下跳抓绳已经成功预按 Down 后，若同一场景的原生观察明确挂绳，且当前位置只能属于计划中的目标绳，便从真实挂接位置沿该绳走到已计划节点后再交接后续边；不把提前挂接位置冒充计划节点，不补 Jump，也不接受挂绳未知、不同绳、绳索歧义或绳上门户。
     anchors:
-      - {kind: symbol, file: bot/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
+      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:

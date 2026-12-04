@@ -18,6 +18,15 @@
 !bot/lib/
 !bot/lib/**/
 !bot/lib/**/*.lua
+!bot/legacy/
+!bot/legacy/*.lua
+!bot/legacy/lib/
+!bot/legacy/lib/**/
+!bot/legacy/lib/**/*.lua
+!bot/legacy/plugins.conf
+!bot/legacy/plugins/
+!bot/legacy/plugins/**/
+!bot/legacy/plugins/**/*.lua
 !tools/
 !tools/bot_supply.py
 !tools/shop_index.py

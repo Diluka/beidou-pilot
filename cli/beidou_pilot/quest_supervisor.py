@@ -941,7 +941,7 @@ class QuestSupervisor:
                 [
                     "script",
                     "start",
-                    str(IMAGE_BOT_ROOT / "quest_hunt.lua"),
+                    str(IMAGE_BOT_ROOT / "legacy" / "quest_hunt.lua"),
                     "--continuous",
                     "--budget-ms",
                     "100",
@@ -1198,7 +1198,7 @@ class QuestSupervisor:
             else:
                 route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
             self._write_route(start, route_goal, route)
-            _, failure = self._run_script(request, "bot/travel.lua", 240, step + ":travel", budget_ms=500)
+            _, failure = self._run_script(request, "bot/legacy/travel.lua", 240, step + ":travel", budget_ms=500)
             if failure is not None:
                 if not guide_closed and self._close_quest_guide(request, step + ":guide-close"):
                     guide_closed = True
@@ -1280,7 +1280,7 @@ class QuestSupervisor:
         self._navigate(request, plan.map_id, phase + ":navigate")
         self._write_quest_target(plan)
         _, approach_failure = self._run_script(
-            request, "bot/quest_approach.lua", 35, phase + ":approach", budget_ms=500
+            request, "bot/legacy/quest_approach.lua", 35, phase + ":approach", budget_ms=500
         )
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
@@ -1352,7 +1352,7 @@ class QuestSupervisor:
         if not self._dialog_closed(dialog):
             raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)
         movement_report, movement_failure = self._run_script(
-            request, "bot/movement_probe.lua", 5, phase + ":movement-probe"
+            request, "bot/legacy/movement_probe.lua", 5, phase + ":movement-probe"
         )
         movement_script = movement_report.get("script")
         movement_reason = movement_script.get("return_reason") if isinstance(movement_script, dict) else None
@@ -1545,7 +1545,7 @@ class QuestSupervisor:
                     encoding="utf-8",
                 )
                 try:
-                    report, failure = self._run_script(request, "bot/quest_consumable.lua", 10, "use")
+                    report, failure = self._run_script(request, "bot/legacy/quest_consumable.lua", 10, "use")
                     script = _dictionary(report.get("script"))
                     released_session = (
                         isinstance(script.get("id"), str)
@@ -1653,7 +1653,7 @@ class QuestSupervisor:
             observed, observed_objectives, failure = self._run_hunt(request, quest, observed, observed_objectives)
             safety_note = ""
             if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
-                safety_report, safety_failure = self._run_script(request, "bot/safe_spot.lua", 30, "hunt:safe-spot")
+                safety_report, safety_failure = self._run_script(request, "bot/legacy/safe_spot.lua", 30, "hunt:safe-spot")
                 safety_script = safety_report.get("script")
                 safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
                 safety_note = (

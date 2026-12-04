@@ -93,10 +93,10 @@ nodes:
     aliases: [卷轴撤退, 安全地图, supply retreat]
     anchors:
       - kind: file
-        value: bot/lib/return_scroll.lua
+        value: bot/legacy/lib/return_scroll.lua
         description: 生产白名单、前置检查、单次提交和换图确认状态机。
       - kind: file
-        value: bot/main.lua
+        value: bot/legacy/main.lua
         description: 低补给撤退优先使用精确匹配卷轴，否则保留原普通门户路线。
   - id: field-play.action
     kind: scenario

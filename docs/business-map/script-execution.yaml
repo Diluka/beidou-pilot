@@ -209,10 +209,10 @@ nodes:
         value: WorkflowWindow
         description: 将宿主租约投影为同角色和控制器的暂停状态；仅为当前交互授予有期限的原生放行。
       - kind: file
-        value: bot/quest_hunt.lua
+        value: bot/legacy/quest_hunt.lua
         description: 在控制权交接后以 melee、ranged 或已学职业技能攻击当前步骤的精确怪物目标，并按配置观察物品数量。
       - kind: file
-        value: bot/quest_approach.lua
+        value: bot/legacy/quest_approach.lua
         description: 在接取或交付前绑定目标地图与 NPC 模板，有界接近唯一现场对象并在交互范围内放键。
       - kind: symbol
         file: cli/beidou_pilot/dialogs.py

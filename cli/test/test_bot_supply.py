@@ -1803,7 +1803,7 @@ class BotSupplyContract(unittest.TestCase):
         self.assertIn(output, str(error.exception))
         self.assertIn("尚未购买", str(error.exception))
         route.assert_called_once_with("dev/test", 1, 2)
-        self.assertEqual(str(bot_supply.IMAGE_BOT_ROOT / "supply_travel.lua"), workbench.call_args.args[3])
+        self.assertEqual(str(bot_supply.IMAGE_BOT_ROOT / "legacy" / "supply_travel.lua"), workbench.call_args.args[3])
 
     def test_travel_refuses_unconfirmed_destination(self) -> None:
         import subprocess
@@ -2417,7 +2417,7 @@ class BotSupplyContract(unittest.TestCase):
             self.assertIn("尚未购买", receipt["error"])
 
     def test_open_shop_approaches_exact_npc_then_uses_native_lifecycle(self) -> None:
-        self.assertIn("-- @tick.budget_ms 250", (bot_supply.WORKTREE / "bot/shop_approach.lua").read_text())
+        self.assertIn("-- @tick.budget_ms 250", (bot_supply.WORKTREE / "bot/legacy/shop_approach.lua").read_text())
         responses = [
             {"status": "completed", "script": {"control_released": True}},
             {
@@ -2445,7 +2445,7 @@ class BotSupplyContract(unittest.TestCase):
             self.assertEqual("map_id=100000102\nnpc_id=1011100\n", (bot_dir / "shop_target.conf").read_text())
         self.assertEqual(
             [
-                ("script", "run", str(bot_supply.IMAGE_BOT_ROOT / "shop_approach.lua"), "--seconds", "40"),
+                ("script", "run", str(bot_supply.IMAGE_BOT_ROOT / "legacy" / "shop_approach.lua"), "--seconds", "40"),
                 ("inspect", "scene"),
                 ("shop", "open", "--npc-object-id", "1002", "--npc-template-id", "1011100"),
             ],

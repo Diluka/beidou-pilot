@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import is_agent_manager, is_bot_sidecar
+from .bot_package import LEGACY_MAIN_MARKERS, is_agent_manager, is_bot_sidecar
 from .bridge import BridgeClient
 from .observations import NativeObserver
 from .quick_mailbox import bot_mailbox, publish_quick_command
@@ -55,6 +55,11 @@ def quick_targets(backend: Backend) -> JsonObject:
     return targets
 
 
+def _is_legacy_manager(script: JsonObject) -> bool:
+    modules = {module["name"] for module in script.get("modules", [])}
+    return any(marker in modules for marker in LEGACY_MAIN_MARKERS)
+
+
 def quick_move(backend: Backend, move_kind: str, target: str) -> JsonObject:
     from .cli import control
 
@@ -70,7 +75,7 @@ def quick_move(backend: Backend, move_kind: str, target: str) -> JsonObject:
     with control(backend, "quick move"):
         state, observed, character = _current_context(backend)
         active = _active_scripts(state)
-        legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
+        legacy = len(active) == 1 and _is_legacy_manager(active[0])
         agent = len(active) == 1 and is_agent_manager(active[0])
         if len(active) != 1 or not (legacy or agent):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
@@ -211,7 +216,7 @@ def quick_idle(backend: Backend) -> JsonObject:
                 ):
                     return {"status": "idle", "message": "机器人已在安全待命。", "request_id": request_id}
             raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。")
-        legacy = len(active) == 1 and any(module["name"] == "lib.idle" for module in active[0].get("modules", []))
+        legacy = len(active) == 1 and _is_legacy_manager(active[0])
         if len(active) != 1 or not (legacy or is_agent_manager(active[0])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
         publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])

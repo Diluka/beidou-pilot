@@ -1,8 +1,10 @@
 # 伴游机器人 Lua 包
 
-该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`lib.state`、`lib.world` 与 `main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和动态主流程；`survival.lua` 通过唯一直接依赖 `lib.survival` 提供独立 HP/MP 生存会话。`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`lib.follow`、`lib.idle`、`lib.refuge`、`lib.combat`、`lib.sustain`、`lib.return_scroll` 与 `lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
+> 目录结构（2026-12-04 起）：新执行框架入口是 `agent_main.lua` 与 `agent_*.lua`，执行体与协议在 `lib/agent/`、`lib/movement/`；共享原语仍在 `lib/`（terrain、world、io、move、target、shortcut、hunt_range、skill_range 等）。旧行为主控、业务会话、旧模块、旧测试与插件清单位于 `legacy/`：入口是 `legacy/main.lua`，模块 `legacy.lib.x` 对应 `legacy/lib/x.lua`，清单是 `legacy/plugins.conf`。本文其余部分描述旧行为包，其中 `legacy/main.lua`/`legacy/survival.lua` 等入口与 `legacy.lib.*` 模块均位于 `legacy/` 下。
 
-`main.lua` 按 tick API 定义动态入口，`survival.lua` 定义全局 `main(context)` 并且只直接 `require("lib.survival")`，供 Runtime/CLI 识别独立生存会话。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。两个入口都不会在顶层调用 `game` 或 `player`。
+该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`legacy.lib.state`、`lib.world` 与 `legacy/main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和动态主流程；`legacy/survival.lua` 通过唯一直接依赖 `legacy.lib.survival` 提供独立 HP/MP 生存会话。`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`legacy.lib.follow`、`legacy.lib.idle`、`legacy.lib.refuge`、`legacy.lib.combat`、`legacy.lib.sustain`、`legacy.lib.return_scroll` 与 `legacy.lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
+
+`legacy/main.lua` 按 tick API 定义动态入口，`legacy/survival.lua` 定义全局 `main(context)` 并且只直接 `require("legacy.lib.survival")`，供 Runtime/CLI 识别独立生存会话。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。两个入口都不会在顶层调用 `game` 或 `player`。
 
 ## 模块接口
 
@@ -10,55 +12,55 @@
 | --- | --- |
 | `lib.terrain` | `build(navigation)`、`platform_at(graph, x, y, tolerance)`、`plan(graph, from_index, to_index, options)` |
 | `lib.move` | `new(graph)`、`set_path(mover, edges)`、`step(mover, ctx, world)`、`stop(mover)` |
-| `lib.follow` | `update(ctx, world)` |
+| `legacy.lib.follow` | `update(ctx, world)` |
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
-| `lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
+| `legacy.lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
 | `lib.skill_range` | `resolve(request)`；基于原版 V17 证据返回只读攻击效果，不派发动作 |
-| `lib.idle` | `step(ctx, world, graph, ensure_mover)` |
-| `lib.refuge` | `find(ctx, world, graph, options)` |
-| `lib.sustain` | `step(ctx, world)` |
-| `lib.survival` | `step(context)`；只投影 HP/MP、背包和补给交接所需的当前地图身份 |
-| `lib.survival_signal` | `publish(root, session_id, map_id, writer_id)`、`consume(root, session_id, map_id)` |
-| `lib.action_client` | `request(context, plugin_id, slot, op, fields)`、`enabled(context, bot_root)`；生成 request_id 并发布 `action.request` |
-| `lib.action_executor` | `consumer(context, event)`、`flush(context)`；主控侧校验租约并在 tick 收尾执行 `action.request` |
-| `lib.growth_action` | `submit(context, worker, slot, op, fields, native)`；养成事务的代理门禁与本地回退 |
-| `lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与目标事实（mode 仅内部判优先级，不进入事实；R1a/R1e/R2） |
-| `lib.supply_controller` | `check_supply(context, world)`、`retreat_observed(world)`、`retreat_record(facts)`、`command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)`、`supply_busy(quick_move, retreat)`、`map_binding_guard(supply_guard, hunt_map, safe_map, map_id, scoped_supply)`、`retreat_failure_record(retreat, reason, map_id, session_id)`；主控补给状态机的判定与状态构造，动作/事件/交接仍由主控派发（R4 前置） |
-| `lib.supply_plan` | `read(root)`；统一读取 `plan.conf`，返回 `text`、`hunt_map`、`safe_map`、`safe_map_count`、`retreat_route`、`route`（R4 机械切片 A） |
-| `lib.workflow_window` | `read(root, instance_id, controller_id, character_id)`、`parked(retreat)`、`select(marker, world, growth_sessions, now)`、`workflow_facts(memory, workflow_hold)`、`claim(marker, character_id, scene_generation, survival_session_id, behavior_sessions, growth_sessions, now)`；workflow 输入窗口读取、到达停驻判定、补给装备窗口选择、controller_context 成长窗口事实投影与 `bot.workflow_yield` claim 构造（R4 机械切片 C） |
-| `lib.supply_retreat` | `manual_scene_changed(retreat, retreat_observed, world, character)`、`can_observe(retreat_observed, world, goal, scroll, terrain_status)`、`scroll_outcome(status, reason, world_map_id, goal, generation, source_generation)`、`travel_outcome(status, reason, world_map_id, goal)`、`failure_branch(retreat, retreat_observed, terrain_ready, defer_idle_refuge)`、`shelter_status(status, reason)`；撤退执行状态机的纯决策分类，动作/事件/交接与状态赋值仍由主控派发（R4 机械切片 B） |
-| `lib.command_facts` | `publish_event(context, command, now)`、`publish_state(context, memory, behavior)`、`behavior_for(command)`；应用成功的命令事件、持久命令状态投影与行为命令映射（T4.3 R2 切片 6） |
-| `lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
-| `lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
-| `lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
-| `lib.equipment` | `step(ctx, world)`、`state(store)`、`approve(store, fingerprint)`、`approved_items(store)`、`mark_sold(store, fingerprint)` |
-| `lib.ap_guard` | `step(ctx, world)` |
-| `lib.skill_allocator` | `step(ctx, world)` |
+| `legacy.lib.idle` | `step(ctx, world, graph, ensure_mover)` |
+| `legacy.lib.refuge` | `find(ctx, world, graph, options)` |
+| `legacy.lib.sustain` | `step(ctx, world)` |
+| `legacy.lib.survival` | `step(context)`；只投影 HP/MP、背包和补给交接所需的当前地图身份 |
+| `legacy.lib.survival_signal` | `publish(root, session_id, map_id, writer_id)`、`consume(root, session_id, map_id)` |
+| `legacy.lib.action_client` | `request(context, plugin_id, slot, op, fields)`、`enabled(context, bot_root)`；生成 request_id 并发布 `action.request` |
+| `legacy.lib.action_executor` | `consumer(context, event)`、`flush(context)`；主控侧校验租约并在 tick 收尾执行 `action.request` |
+| `legacy.lib.growth_action` | `submit(context, worker, slot, op, fields, native)`；养成事务的代理门禁与本地回退 |
+| `legacy.lib.controller_state` | `snapshot(state, mode, scene_generation)`；主控动作状态与目标事实（mode 仅内部判优先级，不进入事实；R1a/R1e/R2） |
+| `legacy.lib.supply_controller` | `check_supply(context, world)`、`retreat_observed(world)`、`retreat_record(facts)`、`command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)`、`supply_busy(quick_move, retreat)`、`map_binding_guard(supply_guard, hunt_map, safe_map, map_id, scoped_supply)`、`retreat_failure_record(retreat, reason, map_id, session_id)`；主控补给状态机的判定与状态构造，动作/事件/交接仍由主控派发（R4 前置） |
+| `legacy.lib.supply_plan` | `read(root)`；统一读取 `plan.conf`，返回 `text`、`hunt_map`、`safe_map`、`safe_map_count`、`retreat_route`、`route`（R4 机械切片 A） |
+| `legacy.lib.workflow_window` | `read(root, instance_id, controller_id, character_id)`、`parked(retreat)`、`select(marker, world, growth_sessions, now)`、`workflow_facts(memory, workflow_hold)`、`claim(marker, character_id, scene_generation, survival_session_id, behavior_sessions, growth_sessions, now)`；workflow 输入窗口读取、到达停驻判定、补给装备窗口选择、controller_context 成长窗口事实投影与 `bot.workflow_yield` claim 构造（R4 机械切片 C） |
+| `legacy.lib.supply_retreat` | `manual_scene_changed(retreat, retreat_observed, world, character)`、`can_observe(retreat_observed, world, goal, scroll, terrain_status)`、`scroll_outcome(status, reason, world_map_id, goal, generation, source_generation)`、`travel_outcome(status, reason, world_map_id, goal)`、`failure_branch(retreat, retreat_observed, terrain_ready, defer_idle_refuge)`、`shelter_status(status, reason)`；撤退执行状态机的纯决策分类，动作/事件/交接与状态赋值仍由主控派发（R4 机械切片 B） |
+| `legacy.lib.command_facts` | `publish_event(context, command, now)`、`publish_state(context, memory, behavior)`、`behavior_for(command)`；应用成功的命令事件、持久命令状态投影与行为命令映射（T4.3 R2 切片 6） |
+| `legacy.lib.domain_channel` | `poll(context)`、`publish(context, envelope)`；域协调器接口预留的跨 bot 槽位通道与 `domain.assignment` 输入契约（T6，默认关闭） |
+| `legacy.lib.return_scroll` | `match(world, target_map, inventory, now)`、`step(state, context, world, now)` |
+| `legacy.lib.scheduler` | `new()`、`run(scheduler, name, now, interval, active_interval, step)` |
+| `legacy.lib.equipment` | `step(ctx, world)`、`state(store)`、`approve(store, fingerprint)`、`approved_items(store)`、`mark_sold(store, fingerprint)` |
+| `legacy.lib.ap_guard` | `step(ctx, world)` |
+| `legacy.lib.skill_allocator` | `step(ctx, world)` |
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
-| `lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
+| `legacy.lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
 | `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
 | `lib.config` | `read(path)`、`read_values(root)`、`flag(root, key, default)`、`root(context)`；集中解析 `config.conf`/`checkpoint.conf` 等行式 `key=value` 配置，缓存时机仍由各调用点持有 |
-| `lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
+| `legacy.lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
-| `lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`admit(ctx, command, character)`、`settle(ctx, command)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)`、`finish_delayed(ctx, request, ok, reason)` |
+| `legacy.lib.intake` | `enabled(ctx)`、`eligible(ctx, command)`、`submit(ctx, command)`、`step(ctx)`、`admit(ctx, command, character)`、`settle(ctx, command)`、`complete(ctx, command)`、`ack(ctx, command, ok, reason)`、`finish_delayed(ctx, request, ok, reason)` |
 | `lib.world` | `observe(ctx)` |
 
 未实现的行为模块按签名返回 `nil, "not_implemented"`、`false, "not_implemented"` 或 `"failed", "not_implemented"`。terrain 的 `build`、`platform_at` 和 `plan` 已实现；接口及数据结构契约以 [`docs/PHASE1.md`](../docs/PHASE1.md) 为准，terrain 与邮箱/状态/世界行为均有离线用例覆盖。
 
 ## 公共插件主机
 
-镜像公共包包含 `plugins.conf` 与 `plugins/<id>/main.lua`；主控启动后由 `lib/plugin_host.lua` 读取清单、读取插件入口源码，并通过 Runtime 的 `context.plugins.start` 拉起独立 tick 会话。新增插件只需要添加目录并在公共清单加一行，不需要改主控或其他插件。
+镜像公共包包含 `plugins.conf` 与 `bot/legacy/plugins/<id>/main.lua`；主控启动后由 `lib/plugin_host.lua` 读取清单、读取插件入口源码，并通过 Runtime 的 `context.plugins.start` 拉起独立 tick 会话。新增插件只需要添加目录并在公共清单加一行，不需要改主控或其他插件。
 
 - 清单字段：`plugin.<id>.enabled=0|1`、`role=survival|behavior|growth`、`kind`（behavior/growth 必填）、`entry`（镜像包内相对路径）、`order`（正整数，越小越先）、`interval_ms`（普通插件保留；当前只解析校验，不参与调度消费）。声明 `role` 的条目是会话条目，必须同时给出 `entry` 与 `order`；普通插件不声明 `role/kind/entry/order`。未知键、非法值或缺必填使整份清单无效。
-- 会话条目：8 个现有会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）按 role/kind 声明，由主控插件主机按清单 `order` 启动与监督。legacy 启动路径与清单字段已随 R3/R5 删除，清单只声明插件主机启动的会话与插件。会话 id 为 32 位十六进制（原生取消协议要求），主机发布 `bot.sessions` 共享事实供主控发现；`done`/`supply_handoff` 正常结束不重启，其余故障退避重启。普通插件使用 `plugins/<id>/main.lua` 由同一主机启动；默认启用 `plugin.growth_admission` 插件会话，负责成长窗口选择并发布 `bot.growth_lane` 事实，主控只观察让行。旧 `legacy=1` 写法不再被识别，会作为未知键让整份清单无效。
-- 入口：`plugins/<id>/main.lua` 定义 `main(context)`，用 `lib.plugin.run(context, spec)` 接入生命周期（`describe/load/tick/on_event/on_preempt/on_resume`，缺省回调跳过）。`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`、`plugin.resume` 保留给准入钩子。回调抛错由 Runtime 结束会话，主机按故障处理。
-- 主机：主控在世界观察后调用 `lib.plugin_host.step(context)`，session id 为 32 位十六进制（原生取消协议要求），每 tick 用 `context.tick.session_status` 检查。会话结束且已放键时，`return_value=done` 或 `return_reason=supply_handoff` 视为预期退出，发 `plugin.done` 且不重启；其余发 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
+- 会话条目：8 个现有会话（survival、idle/navigate/follow/hunt、equipment/ap/sp）按 role/kind 声明，由主控插件主机按清单 `order` 启动与监督。legacy 启动路径与清单字段已随 R3/R5 删除，清单只声明插件主机启动的会话与插件。会话 id 为 32 位十六进制（原生取消协议要求），主机发布 `bot.sessions` 共享事实供主控发现；`done`/`supply_handoff` 正常结束不重启，其余故障退避重启。普通插件使用 `bot/legacy/plugins/<id>/main.lua` 由同一主机启动；默认启用 `plugin.growth_admission` 插件会话，负责成长窗口选择并发布 `bot.growth_lane` 事实，主控只观察让行。旧 `legacy=1` 写法不再被识别，会作为未知键让整份清单无效。
+- 入口：`bot/legacy/plugins/<id>/main.lua` 定义 `main(context)`，用 `legacy.lib.plugin.run(context, spec)` 接入生命周期（`describe/load/tick/on_event/on_preempt/on_resume`，缺省回调跳过）。`spec.events` 内的主题才进入 `on_event`；`plugin.preempt`、`plugin.resume` 保留给准入钩子。回调抛错由 Runtime 结束会话，主机按故障处理。
+- 主机：主控在世界观察后调用 `legacy.lib.plugin_host.step(context)`，session id 为 32 位十六进制（原生取消协议要求），每 tick 用 `context.tick.session_status` 检查。会话结束且已放键时，`return_value=done` 或 `return_reason=supply_handoff` 视为预期退出，发 `plugin.done` 且不重启；其余发 `plugin.fault`，按 1s/2s/4s 退避重启；超过 3 次重启发布 `plugin.disabled` 并停止。源文件缺失或清单非法发布 `plugin.invalid`，同样退避后禁用；输入未释放时先等待。
 - 兼容：未注入 `plugin_root` 或 Runtime 没有 `context.plugins` 时插件主机 no-op；主控据此进入“无托管能力”状态，只记录一次 `plugin_host/unavailable` 并保持安全停手/放键，不再切回单会话执行业务。CLI 注入 `plugin_root=/opt/beidou-pilot/bot` 读取源，`plugin_package_root=Z:\opt\beidou-pilot\bot` 作为 Runtime 包根（桥先转换 CLI 容器包根为原生路径）。
 - 边界：本阶段不做权限隔离；插件会话约定不得递归启动/停止其他插件。默认清单登记 8 个会话条目并启用 `plugin.growth_admission` 调度插件；`plugins/example` 是普通演示插件，默认不启用。
-- 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`lib.plugin.release(context, request_id)` 结束自己持有的窗口。
+- 意图/决策协议：插件在 `spec.intents(context)` 返回意图（单表或数组，字段 `level/intent/score/exclusive/preemptible/slots/ttl_ms`）；`legacy.lib.plugin.run` 自动补 `request_id` 并发布 `intent.normal`/`intent.urgent`，默认每 1s 重发一次（`spec.intent_interval_ms` 可覆盖，0 表示每 tick），避免逐 tick 发布挤占事件总线容量。`decision.grant/yield/preempt/release` 分发给 `on_grant/on_yield/on_preempt/on_release`；`legacy.lib.plugin.release(context, request_id)` 结束自己持有的窗口。
 - 主控仲裁：主控在 `plugin_host.step` 之后调用 `lib/arbiter.step(context)`（pcall，失败写 `arbiter/error`）。意图声明动作槽（当前词表 `item`/`move`/`skill`/`pickup`，空槽为 wildcard），`state.holder`（一般/排他，唯一）与 `state.urgent`（紧急，唯一）在槽集不相交时可共存；urgent 只在槽冲突时抢占 holder，持有期间与之冲突的一般候选等待、其余正常仲裁。一般意图按评分 + aging 排序、超过 `PREEMPT_MARGIN` 后让位；exclusive 拒绝普通抢占、urgent 可抢且不恢复旧窗口；外部 latest-only 请求用 `arbiter.submit_external`（wildcard）。同一 `request_id` 的重发是租约续期，刷新窗口 TTL 且不重复 grant。主控每 tick 只有一个事件总线 poll 入口（仲裁器），插件事件交给注册消费者/审计。决策只发事件；`item`/`equip`/`auto_ap`/`skill_up` 槽动作已改由动作代理执行；逐帧行为槽由唯一租约持有者在自己的会话提交（T4.2c 切片范围见 `docs/BOT_FRAMEWORK.md` §9.3.4）。
 - 主控动作状态（T4.3 R1a/R1e/R2）：主控在 tick 收尾发布共享事实 `bot.controller_state`（`busy/kind/scene_generation`，R1e 起追加当前目标 `target`，R2 起不再包含 mode；TTL 1s），kind 覆盖 `dead`/`revive`/`retreat`/`quick_move`/`command`/`travel`/`field`/`rope_exit`/`growth`/`recover`；kind 或目标变化时写 `controller/state` 审计（行为模式切换由 `command/state` 审计覆盖）。行为插件自主激活前读取该事实判断主控是否正在动作；R1e 起 follow 会话还从 `target` 确认跟随对象（selector 目标仍由主控直接导航）。R1e-2 起主控另发布 `bot.navigate_request`（`id/kind/target/route_path/deadline/map_id/scene_generation/character_id/nav_generation`，TTL 1s，变化时写 `navigate/request` 审计），navigate 会话据此自主申请 `move` 槽租约并执行 quick move / 地图绑定回图。主控另发布 `bot.controller_context`（`controller_session_id/kind/phase/status/character_id/scene_generation/growth_window/growth_supply_token`，TTL 1s，变化时写 `controller/context` 审计），成长 admission 的 supply 装备窗口、成长 worker 的 supply scope 与 retiring 交接、主控到达 handoff 都消费该事实；bot 运行时不再读取协调者发布的 `bot.primary_goal`，该事实仍由 `primary_coordinator` 作为对外投影发布给 CLI/public 补给工具，publisher 随 supply 工具迁移删除。
-- 动作代理（T4.2c）：插件经 `lib.action_client.request` 发布 `action.request`，主控 consumer 链（`action_executor.consumer`，之后是 T7 的 `intake.consumer`）用 `lib.arbiter.lease_valid(context, plugin, request_id, slot)` 校验当前 holder/urgent 租约后在自己的会话执行，回 `action.result`（value=`{plugin, request_id, slot, op, accepted, reason?}`）并写 io 审计 `action/execute`。执行器先把请求排队，主控在 tick 收尾（所有 `player.stop("owned")` 清理之后）统一执行，避免主控自己的停止逻辑清掉刚写入的动作草稿。已代理槽位：`item`（切片 1，`use_item` 带 int32 item、`release_item` 安全放槽免租约）、`equip`（切片 2，带 opaque `object_ref` 与 `-51..-1` 的 `destination_slot`）、`auto_ap`（切片 2，无参数）、`skill_up`（切片 2，带正 int32 `skill_id`）。除 `release_item` 外都必须持有匹配且未过期的同名槽租约；slot 与 op 绑定，非法 plugin/request_id/字段类型/槽位声明或租约不匹配时 accepted=false（`invalid_request`/`unknown_op`/`lease_invalid`）且不执行。事件值仍是浅层标量；请求只在真正动作时发布，不逐 tick 发。角色配置 `action_proxy=0` 回退本地直提；生存侧代理启用时 grant 5 秒不可用、授权 6 秒超时或请求发布失败会切回本地直接提交并限频记 `survival/action_proxy_degrade`（transitional）。结果事件只做审计/失败日志，不驱动状态机。逐帧行为槽（`move`/`skill`/`pickup`）保持由唯一租约持有者在自己的会话提交（范围见 `docs/BOT_FRAMEWORK.md` §9.3.4）。
+- 动作代理（T4.2c）：插件经 `legacy.lib.action_client.request` 发布 `action.request`，主控 consumer 链（`action_executor.consumer`，之后是 T7 的 `intake.consumer`）用 `legacy.lib.arbiter.lease_valid(context, plugin, request_id, slot)` 校验当前 holder/urgent 租约后在自己的会话执行，回 `action.result`（value=`{plugin, request_id, slot, op, accepted, reason?}`）并写 io 审计 `action/execute`。执行器先把请求排队，主控在 tick 收尾（所有 `player.stop("owned")` 清理之后）统一执行，避免主控自己的停止逻辑清掉刚写入的动作草稿。已代理槽位：`item`（切片 1，`use_item` 带 int32 item、`release_item` 安全放槽免租约）、`equip`（切片 2，带 opaque `object_ref` 与 `-51..-1` 的 `destination_slot`）、`auto_ap`（切片 2，无参数）、`skill_up`（切片 2，带正 int32 `skill_id`）。除 `release_item` 外都必须持有匹配且未过期的同名槽租约；slot 与 op 绑定，非法 plugin/request_id/字段类型/槽位声明或租约不匹配时 accepted=false（`invalid_request`/`unknown_op`/`lease_invalid`）且不执行。事件值仍是浅层标量；请求只在真正动作时发布，不逐 tick 发。角色配置 `action_proxy=0` 回退本地直提；生存侧代理启用时 grant 5 秒不可用、授权 6 秒超时或请求发布失败会切回本地直接提交并限频记 `survival/action_proxy_degrade`（transitional）。结果事件只做审计/失败日志，不驱动状态机。逐帧行为槽（`move`/`skill`/`pickup`）保持由唯一租约持有者在自己的会话提交（范围见 `docs/BOT_FRAMEWORK.md` §9.3.4）。
 
 ## 只读 V17 攻击范围查询
 
@@ -80,15 +82,15 @@ assert(result.status == "known" or result.status == "partial" or result.status =
 
 ## 常驻装备、AP 与 SP
 
-镜像默认 Bot 由 CLI 只启动唯一的 `main.lua` 指令主控；主控插件主机随清单启动 `survival.lua`、四个独立行为会话（idle、navigate、follow、hunt）与三个养成会话，CLI 按模块标记从 Runtime 会话状态发现它们并回填启动报告。若发现主控之外仍有清单会话在运行，CLI 拒绝重复启动，需先 `bot stop`。装备、AP、SP 与行为执行全部由插件主机会话负责，主控不再运行原动态执行路径。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。T4.2b 起 item 槽用药接入主控仲裁：确实出现消耗动作时发布 `intent.urgent`，收到主控 `decision.grant` 后才提交动作；释放类 `use_item(nil)` 不受门禁，需求解除后主动 `intent.release` 交回窗口。申请后 5 秒无裁决、已获授权超过 6 秒无主控消息时自动降级为直接提交并记 `survival/arbiter_degrade`，需求解除后自动恢复仲裁路径；角色配置 `survival_arbiter=0` 可整体回退旧路径，缺省启用。T4.2c 起授权期间的动作改由主控代理提交（item 槽单一写者切片）：生存会话只发布 `action.request`（`use_item` 带 item 与当前 grant 租约，`release_item` 负责安全放槽），主控校验租约后在自己的会话执行 `player.use_item`，生存会话不再直接调用；`action.result` 只做审计/失败日志（失败限频写 `survival/action_rejected`）。角色配置 `action_proxy=0` 可回退本地直提，缺省启用；请求发布失败、主控缺席（`action.result` 2 秒未回）或授权超时降级时切回本地直提并限频记 `survival/action_proxy_degrade`（transitional）。代理模式在授权期间用同一 `request_id` 重发 `intent.urgent` 续租，避免 5 秒 TTL 释放造成 `lease_invalid` 抖动；本地直提回退路径不续租，保持 T4.2b 语义。主控只从插件主机发布的 `bot.sessions` 事实读取生存会话 id，不再读取 CLI 旧注入字段，也不运行 sustain 或 resident 调度；`lib.resident.lua` 与主控的行为直连回退已删除。事实缺失（主机尚未拉起会话）或旧 Runtime 没有插件会话 API 时，主控只做安全停手/放键并记录一次 `plugin_host/unavailable` 事件，不切回单会话执行。
+镜像默认 Bot 由 CLI 只启动唯一的 `legacy/main.lua` 指令主控；主控插件主机随清单启动 `legacy/survival.lua`、四个独立行为会话（idle、navigate、follow、hunt）与三个养成会话，CLI 按模块标记从 Runtime 会话状态发现它们并回填启动报告。若发现主控之外仍有清单会话在运行，CLI 拒绝重复启动，需先 `bot stop`。装备、AP、SP 与行为执行全部由插件主机会话负责，主控不再运行原动态执行路径。生存入口使用 10Hz gear，只读取角色 HP/MP、背包和补给交接所需的当前地图身份，以 `0.2s` scheduler 复用 `legacy.lib.sustain`；`config.conf` 的 `hp_item/mp_item`、60%/65% HP 与 30%/35% MP 滞回阈值、无药继续和 `sustain/no_potion` 事件均保持不变，事件带生存会话 ID。T4.2b 起 item 槽用药接入主控仲裁：确实出现消耗动作时发布 `intent.urgent`，收到主控 `decision.grant` 后才提交动作；释放类 `use_item(nil)` 不受门禁，需求解除后主动 `intent.release` 交回窗口。申请后 5 秒无裁决、已获授权超过 6 秒无主控消息时自动降级为直接提交并记 `survival/arbiter_degrade`，需求解除后自动恢复仲裁路径；角色配置 `survival_arbiter=0` 可整体回退旧路径，缺省启用。T4.2c 起授权期间的动作改由主控代理提交（item 槽单一写者切片）：生存会话只发布 `action.request`（`use_item` 带 item 与当前 grant 租约，`release_item` 负责安全放槽），主控校验租约后在自己的会话执行 `player.use_item`，生存会话不再直接调用；`action.result` 只做审计/失败日志（失败限频写 `survival/action_rejected`）。角色配置 `action_proxy=0` 可回退本地直提，缺省启用；请求发布失败、主控缺席（`action.result` 2 秒未回）或授权超时降级时切回本地直提并限频记 `survival/action_proxy_degrade`（transitional）。代理模式在授权期间用同一 `request_id` 重发 `intent.urgent` 续租，避免 5 秒 TTL 释放造成 `lease_invalid` 抖动；本地直提回退路径不续租，保持 T4.2b 语义。主控只从插件主机发布的 `bot.sessions` 事实读取生存会话 id，不再读取 CLI 旧注入字段，也不运行 sustain 或 resident 调度；`lib.resident.lua` 与主控的行为直连回退已删除。事实缺失（主机尚未拉起会话）或旧 Runtime 没有插件会话 API 时，主控只做安全停手/放键并记录一次 `plugin_host/unavailable` 事件，不切回单会话执行。
 
-T4.3 R1f-1 起：`lib.behavior_session` 只保留自主门禁（`autonomous`/`autonomous_enabled`），goal 委派门禁与 `lib.field_resident` 的 goal 入口已删除；`stop/stay` 回执不再读 coordinator goal，改用“仲裁器无其它行为 holder + 行为会话已放键 + native release 已确认”确认点；获得应用窗口并应用成功的命令发布 `command.<kind>` 总线事件（R1b 过渡范围，插件暂只读）并写 `command/event` 审计。四个行为会话的最终动作提交同样接入主控一般意图（T4.2b）：`lib.behavior_session` 在授权之后增加门禁，会话按固定 `request_id`（kind、目标 generation 或自主 epoch、会话 ID）发布 `intent.normal`（`ttl_ms=60000`，持有期间每 1s 重发同一 ID 续租），收到 `decision.grant` 的下一 tick 才执行本会话原有的 `lib/*_resident.main`；等待授权期间返回 `true,"waiting"`、不提交动作，撤销、放键与 `bot.behavior_retire` 交接语义不变。T4.3 R1c/R1d/R1e 起 idle、hunt、follow 与 navigate 会话改为自主激活：`lib.behavior_session.autonomous` 按 `bot.command_state` 的命令 kind 与 `bot.controller_state` 的 `busy`（以及 retire 事实）自行申请/交回租约，主控不再发布这些行为的 goal 委派，并在直接动作前用只读 `lib.arbiter.holder(context)` 确认它们已让出仲裁；hunt 的指标/热力投影改为主控直接读 `bot.field.hunt` 会话事实，follow 从 `bot.controller_state.target` 取跟随对象并在目标变化时先撤销再重新激活。navigate 读取主控发布的 `bot.navigate_request`（quick move 与地图绑定回图，含主控递增的 `nav_generation`，跳图场景变化不会撤销租约），按请求 id 发布 `bot.navigate_result`，主控只等结果、会话缺席时保留直接 travel/target 回退；`npc:`/`portal:`/`point:` selector 目标的 follow 仍由主控直接导航。动作槽按动作类别声明：idle/follow/hunt 占 `move,skill,pickup`，navigate 只占 `move`，与生存的 `item` 槽不相交，因此紧急用药不会打断行为移动；过渡期评分为 idle 0.5、hunt 0.6、follow 0.7、navigate 0.8，后续按现场调整。被 `decision.preempt`/`decision.yield` 时清空授权并用 `player.stop("owned")` 释放本会话输入；目标撤销、行为结束或 `done` 交接时主动 `intent.release` 交回窗口。若 5 秒内没有收到授权（例如本会话连续超限 skip 错过 `decision.grant`），撤回旧租约、换新 `request_id` 重新申请并记 `behavior/arbiter_recover`，避免“持有租约但不动作”的无人值守卡死。角色配置 `behavior_arbiter=0` 或 Runtime 无 `context.events` 时四个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。T4.3 R2 切片 6 起，命令事件发布、`bot.command_state` 逐 tick 投影与行为命令→行为事实映射收口到 `lib.command_facts`，主控只保留模块调用，事件发布先于 Intake 结算。
+T4.3 R1f-1 起：`legacy.lib.behavior_session` 只保留自主门禁（`autonomous`/`autonomous_enabled`），goal 委派门禁与 `legacy.lib.field_resident` 的 goal 入口已删除；`stop/stay` 回执不再读 coordinator goal，改用“仲裁器无其它行为 holder + 行为会话已放键 + native release 已确认”确认点；获得应用窗口并应用成功的命令发布 `command.<kind>` 总线事件（R1b 过渡范围，插件暂只读）并写 `command/event` 审计。四个行为会话的最终动作提交同样接入主控一般意图（T4.2b）：`legacy.lib.behavior_session` 在授权之后增加门禁，会话按固定 `request_id`（kind、目标 generation 或自主 epoch、会话 ID）发布 `intent.normal`（`ttl_ms=60000`，持有期间每 1s 重发同一 ID 续租），收到 `decision.grant` 的下一 tick 才执行本会话原有的 `lib/*_resident.main`；等待授权期间返回 `true,"waiting"`、不提交动作，撤销、放键与 `bot.behavior_retire` 交接语义不变。T4.3 R1c/R1d/R1e 起 idle、hunt、follow 与 navigate 会话改为自主激活：`legacy.lib.behavior_session.autonomous` 按 `bot.command_state` 的命令 kind 与 `bot.controller_state` 的 `busy`（以及 retire 事实）自行申请/交回租约，主控不再发布这些行为的 goal 委派，并在直接动作前用只读 `legacy.lib.arbiter.holder(context)` 确认它们已让出仲裁；hunt 的指标/热力投影改为主控直接读 `bot.field.hunt` 会话事实，follow 从 `bot.controller_state.target` 取跟随对象并在目标变化时先撤销再重新激活。navigate 读取主控发布的 `bot.navigate_request`（quick move 与地图绑定回图，含主控递增的 `nav_generation`，跳图场景变化不会撤销租约），按请求 id 发布 `bot.navigate_result`，主控只等结果、会话缺席时保留直接 travel/target 回退；`npc:`/`portal:`/`point:` selector 目标的 follow 仍由主控直接导航。动作槽按动作类别声明：idle/follow/hunt 占 `move,skill,pickup`，navigate 只占 `move`，与生存的 `item` 槽不相交，因此紧急用药不会打断行为移动；过渡期评分为 idle 0.5、hunt 0.6、follow 0.7、navigate 0.8，后续按现场调整。被 `decision.preempt`/`decision.yield` 时清空授权并用 `player.stop("owned")` 释放本会话输入；目标撤销、行为结束或 `done` 交接时主动 `intent.release` 交回窗口。若 5 秒内没有收到授权（例如本会话连续超限 skip 错过 `decision.grant`），撤回旧租约、换新 `request_id` 重新申请并记 `behavior/arbiter_recover`，避免“持有租约但不动作”的无人值守卡死。角色配置 `behavior_arbiter=0` 或 Runtime 无 `context.events` 时四个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。T4.3 R2 切片 6 起，命令事件发布、`bot.command_state` 逐 tick 投影与行为命令→行为事实映射收口到 `legacy.lib.command_facts`，主控只保留模块调用，事件发布先于 Intake 结算。
 
-三个养成会话（equipment、ap、sp）的最终事务提交接入主控 normal 排他窗口（T4.2b）：`lib.growth_resident` 在算出有效 admission 窗口后，除原共享事实检查外还要持有主控动作槽租约；`lib.growth_arbiter` 按 `request_id`（worker、admission window、会话 ID，恢复时附加 epoch）发布 `intent.normal`（`exclusive=true`、`ttl_ms=10000`、每 1s 重发续租），收到 `decision.grant` 的下一 tick 才调用原 `M.step` 提交换装/加点，仍保留 scheduler、原生 item 槽与事务 fence 检查、report 字段和 `finished_growth_window` 语义。动作槽按事务类别声明：equipment 占 `equip,move`，ap 占 `auto_ap`，sp 占 `skill_up`；equipment 的 `move` 与行为会话冲突（排他等待），与生存的 `item` 槽不相交，因此紧急用药可与养成窗口共存。等待授权期间不调用 worker step、返回 `claiming/arbiter_pending` 且 `blocking=true`，让控制器 `growth_admission` 保留 claim（否则报告 window 非 blocking 会被当作事务已结束而撤销）；equipment 等待期间还会 `player.stop("owned")` 并中断本会话 mover。窗口结束/撤销/禁用、`supply_handoff` retiring 或 resolution 完成后 `want=false` 并主动 `intent.release` 交回窗口；被 `decision.preempt`/`decision.yield` 时清授权并释放本会话输入。若 5 秒内没有收到授权，撤回旧租约、递增 epoch 换新 `request_id` 重新申请并记 `growth/arbiter_recover`。角色配置 `growth_arbiter=0` 或 Runtime 无 `context.events` 时三个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。T4.2c 切片 2 起最终事务本身改经主控动作代理提交：`lib.growth_action.submit` 在 `growth_arbiter` 已授予租约且 `action_proxy` 启用时发布 `action.request`（equipment 带 opaque `object_ref` 与目标负槽、ap 无参数、sp 带 `skill_id`），主控校验 `equip`/`auto_ap`/`skill_up` 槽租约后在自己的会话执行并回 `action.result`；事务确认仍以世界观察（装备实例指纹、四维/AP、目标技能等级）为准，不依赖回执。仲裁已启用但没有可用租约时不绕过仲裁提交，保持等待并撤掉本 tick 的 receipt；只有请求发布失败才回退本地直提并限频记 `growth/action_proxy_degrade`（transitional）；`action_proxy=0` 时三个会话整体回退本地直提。supply 自身的撤退/补给动作仍由 legacy 主控与外部工具执行，supply 重设计保持 #746/T4.3 延后。
+三个养成会话（equipment、ap、sp）的最终事务提交接入主控 normal 排他窗口（T4.2b）：`legacy.lib.growth_resident` 在算出有效 admission 窗口后，除原共享事实检查外还要持有主控动作槽租约；`legacy.lib.growth_arbiter` 按 `request_id`（worker、admission window、会话 ID，恢复时附加 epoch）发布 `intent.normal`（`exclusive=true`、`ttl_ms=10000`、每 1s 重发续租），收到 `decision.grant` 的下一 tick 才调用原 `M.step` 提交换装/加点，仍保留 scheduler、原生 item 槽与事务 fence 检查、report 字段和 `finished_growth_window` 语义。动作槽按事务类别声明：equipment 占 `equip,move`，ap 占 `auto_ap`，sp 占 `skill_up`；equipment 的 `move` 与行为会话冲突（排他等待），与生存的 `item` 槽不相交，因此紧急用药可与养成窗口共存。等待授权期间不调用 worker step、返回 `claiming/arbiter_pending` 且 `blocking=true`，让控制器 `growth_admission` 保留 claim（否则报告 window 非 blocking 会被当作事务已结束而撤销）；equipment 等待期间还会 `player.stop("owned")` 并中断本会话 mover。窗口结束/撤销/禁用、`supply_handoff` retiring 或 resolution 完成后 `want=false` 并主动 `intent.release` 交回窗口；被 `decision.preempt`/`decision.yield` 时清授权并释放本会话输入。若 5 秒内没有收到授权，撤回旧租约、递增 epoch 换新 `request_id` 重新申请并记 `growth/arbiter_recover`。角色配置 `growth_arbiter=0` 或 Runtime 无 `context.events` 时三个入口完全回退旧路径（不发布意图、不等待授权），默认启用；开关按会话缓存一次，运行中修改需要重启 Bot。T4.2c 切片 2 起最终事务本身改经主控动作代理提交：`legacy.lib.growth_action.submit` 在 `growth_arbiter` 已授予租约且 `action_proxy` 启用时发布 `action.request`（equipment 带 opaque `object_ref` 与目标负槽、ap 无参数、sp 带 `skill_id`），主控校验 `equip`/`auto_ap`/`skill_up` 槽租约后在自己的会话执行并回 `action.result`；事务确认仍以世界观察（装备实例指纹、四维/AP、目标技能等级）为准，不依赖回执。仲裁已启用但没有可用租约时不绕过仲裁提交，保持等待并撤掉本 tick 的 receipt；只有请求发布失败才回退本地直提并限频记 `growth/action_proxy_degrade`（transitional）；`action_proxy=0` 时三个会话整体回退本地直提。supply 自身的撤退/补给动作仍由 legacy 主控与外部工具执行，supply 重设计保持 #746/T4.3 延后。
 
-`main.lua` 每 tick 只观察世界和角色事实、发布控制事实并执行命令、导航与主控过渡动作；行为与常驻事务全部由插件主机会话执行，主控不运行 resident 调度，也不在会话缺席时接替执行。托管会话之间的固定优先级为 `独立 survival item 槽 > equipment > AP > SP > 行为会话`，冲突由主控仲裁器按动作槽裁决。养成会话先用原算法只读检查候选；只有绑定当前角色、场景和精确会话的需求才能申请动作窗口。没有余点或没有可执行候选时，检查本身不暂停动态层。授权后仍重新核验输入和原生事务门禁，保留定位安全平台、稳定锚点和等待换装确认的原流程。
+`legacy/main.lua` 每 tick 只观察世界和角色事实、发布控制事实并执行命令、导航与主控过渡动作；行为与常驻事务全部由插件主机会话执行，主控不运行 resident 调度，也不在会话缺席时接替执行。托管会话之间的固定优先级为 `独立 survival item 槽 > equipment > AP > SP > 行为会话`，冲突由主控仲裁器按动作槽裁决。养成会话先用原算法只读检查候选；只有绑定当前角色、场景和精确会话的需求才能申请动作窗口。没有余点或没有可执行候选时，检查本身不暂停动态层。授权后仍重新核验输入和原生事务门禁，保留定位安全平台、稳定锚点和等待换装确认的原流程。
 
-`lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
+`legacy.lib.equipment` 只消费完整原生 inventory 事实：普通装备、唯一 `body_slots`、`object_ref`、`instance_fingerprint`、实际实例属性、升级次数和静态要求都必须可用。候选与当前实例必须同槽；武器还必须同子类，并要求静态 `attack_speed` 已知且不变慢（数值越低越快）。自动升级采用严格 Pareto：全部已覆盖正向属性不低、限时不更早、至少一项或武器攻速/有效期更优，且剩余升级次数不减少。当前可穿同时满足原版派发前总属性和换装后的稳定总属性；仅差等级或四维、职业不符、多槽位、特殊装备或任何未知实例一律保护，不进入待售。空槽只补不会联动其他槽位的普通单槽防具，武器、盾牌、整体服和多槽饰品不自动补。
 
 战斗、动作忙、怪物观察未知时绝不换装。默认只在静态刷怪点和当前怪物都为空的城镇启用；野外（包括挂绳）必须先把经过真机验收的 `map_id` 写入 `resident_equipment_safe_maps`。白名单地图的平台由静态刷怪点与当前怪物的保守步行/向下掉落可达模型证明安全，失败时模块才接管动态层前往最近可达安全平台；绳上还必须有原生 `on_rope=true`、连续稳定且 200px 内无活动怪物。该模型不证明飞行、传送或远程攻击，因此这类地图不得加入白名单。`player.equip(object_ref, destination_slot)` 受理前先持久化事务 fence；确认同时要求目标负槽出现同一 fingerprint、引用作用域仍属于原事务，且提交源槽不再持有同一 `object_ref`。超时、转场或脚本重启后的未决 fence 进入 unknown 并禁止重放。持久化失败时不提交换装。
 
@@ -96,7 +98,7 @@ T4.3 R1f-1 起：`lib.behavior_session` 只保留自主门禁（`autonomous`/`au
 
 SP 守护每次先停止动态输入，再只调用一次 `context.game.player.skill_up(skill_id)`；随后只以完整观察中的目标技能基础等级恰好增加1确认，因此升级同期奖励 SP 不会干扰确认。确认前不提交下一点；确认超时或返回 unknown 后不重发该点；只有同一角色的目标技能后来确实增加1才解除，换角色或换模板也不会把未决原生 fence 当作已清除。转职只由游戏流程完成，守护观察到 job 变化后重新选择阶段；达到30／70／120级但 job 尚未变化时报告 `awaiting_job_advancement` 并停等。二至四转分别使用 `max(0, 3*level-89)`、`max(0, 3*level-209)`、`max(0, 3*level-357)` 的本阶累计上限，表外同阶技能也占容量，避免用低阶剩余 SP 灌入高阶。四转未登记技能或当前 `master_level` 已到上限会跳过并继续扫描后续目标，书籍或任务解锁后自动从路线开头重新评估。
 
-`skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
+`legacy/skill_templates.lua` 是纯 Lua 数据，覆盖 hero、paladin、dark-knight、fire-poison、ice-lightning、bishop、bowmaster、marksman、night-lord、shadower、buccaneer、corsair 十二条路线。默认武器按攻略固定为英雄剑、圣骑士剑、黑骑士单枪、弓／弩、标／刀、拳套／手枪；英雄和圣骑士四转按双手武器方案，不自动投入盾技能。`skill_template=auto` 在二转后按实际 job 唯一选路；一转100／200／300因本系技能表共用，可安全使用共用的一转顺序。飞侠400和海盗500的一转主攻已经分叉，`auto` 会以 `skill_route_required` 安全停等，必须在 `/work/bot/config.conf` 显式写入 `skill_template=night-lord`、`shadower`、`buccaneer` 或 `corsair`。也可提前为100／200／300显式指定未来路线；实际转职分支与模板不符时以 `job_route_mismatch` 停止。
 
 可用 `resident_equipment_enabled=0`、`resident_ap_enabled=0` 或 `resident_sp_enabled=0` 单独关闭对应守护；`resident_equipment_safe_maps=100000000, ...` 只列入已验证不存在飞行、传送或远程威胁的野外地图，默认空值。已确认换下且被严格支配的旧装备会生成数量为一的自动出售证明；启用宿主补给编排后，下一次安全到店维护可领取证明、重验并出售，补给完成后还可按预算购买至多一件严格升级。未知交易冻结证明或 fence，不自动重放。加点不可回退，安装到已有角色前应先核对模板、武器路线、技能书与实际技能记录。
 
@@ -108,7 +110,7 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 ## 明确任务狩猎
 
-`quest_hunt.lua` 是外部 `#任务` 编排器在完成控制权交接后运行的专用脚本，不是 `main.lua` 的新模式。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
+`legacy/quest_hunt.lua` 是外部 `#任务` 编排器在完成控制权交接后运行的专用脚本，不是 `legacy/main.lua` 的新模式。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
 
 ```ini
 quest_id=2137
@@ -123,15 +125,15 @@ heal_item=2000000
 - 独立运行时只处理客户端已观察为 `started` 且进度是十进制数字的任务；记录缺失、已完成、空进度或未知格式全部停下。`external_state=1` 表示任务进度由外部编排器持续核验，Lua 不自行解释多目标编码。
 - `mob_ids` 可写逗号分隔的精确模板 ID；选怪只接受这些目标。`item_targets` 使用 `item_id:count` 逗号列表，背包数量全部达标后以 `item_objectives_complete` 结束。`count` 保留给独立单目标进度；外部状态模式通常写 `1`。
 - `/work/bot/config.conf` 的 `attack_mode` 可为 `melee`、`ranged` 或 `skill`；仅 `skill` 要求正数 `attack_skill_id`。原生 `player.attack()` 或 `player.skill()` 拒绝会作为 `combat_action_*` 返回，不会伪装成普通目标重试。常驻分配由插件主机的养成会话负责，任务脚本本身不自动分配 AP/SP。
-- 复用 `lib.combat`、`lib.loot`、`lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；技能模式低 MP、低 HP 且没有配置补给或地形不可用会返回具体原因并释放输入，近战和远程普攻不会因无 MP 停止。外部编排器在低补给原因后另行运行有界 `safe_spot.lua`，并报告安全停点是否确认。
-- NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
+- 复用 `legacy.lib.combat`、`legacy.lib.loot`、`legacy.lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；技能模式低 MP、低 HP 且没有配置补给或地形不可用会返回具体原因并释放输入，近战和远程普攻不会因无 MP 停止。外部编排器在低补给原因后另行运行有界 `legacy/safe_spot.lua`，并报告安全停点是否确认。
+- NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `legacy/movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
 
 ## Idle 野外防御
 
 `idle` 不再把“停手”解释为危险地图中的绝对静止。怪物列表可读且存在活动怪物时，主流程持续执行以下顺序：
 
 1. 已经开始的避险路径继续执行，不在跳跃、掉落或攀绳途中停下来清怪。
-2. `lib.refuge` 先找当前怪物按同平台行走和向下掉落模型无法到达、且玩家可达的平台；没有平台时，才选择有足够净空并能从顶部回到已知平台的绳内点。
+2. `legacy.lib.refuge` 先找当前怪物按同平台行走和向下掉落模型无法到达、且玩家可达的平台；没有平台时，才选择有足够净空并能从顶部回到已知平台的绳内点。
 3. 到达后重新核对真实平台或 mover 已确认的绳附着。角色被击飞、掉层或从绳上掉落后，旧目标立即作废，从新的落点重新选择最近可达避险点。
 4. 确实没有可达避险点时，若角色接地、`action_idle=true`，只对 `idle_threat_radius` 内的同平台活动怪提交防御攻击。`combat.step(..., {defensive=true})` 不靠近、不用方向键转身、不跨平台追击，也不在三秒无进展后换位；目标不在当前朝向或超出实际攻击范围时会回到避险评估。
 5. 怪物观察未知、角色腾空且没有活动 mover，或所有候选暂时失败时放键等待，并通过 `idle/wait`、`idle/refuge`、`idle/threat`、`idle/recover` 记录阶段变化。
@@ -150,7 +152,7 @@ heal_item=2000000
 
 执行时 `mode=retreat`；失败、停止或结果待核对时进入 `supply_hold`。`state.json.supply_retreat` 记录实际状态、目标地图、失败原因和交接 ID。`sheltered` 是同图保护，不是抵达；只在现场完整时选择同图避险。`stop`/`stay` 可结束正在执行的撤退并保持停手，不会启动新一轮购物。
 
-R4 前置切片起，主控补给状态机中可独立测试的判定与状态构造收口到 `lib.supply_controller.lua`：低水位事实读取（`check_supply`）、撤退现场可确认判定（`retreat_observed`）、`memory.supply_retreat` 记录与撤退失败状态/事件载荷、命令循环的 `supply_protected`/`supply_busy` 门禁、地图绑定 `supply_guard` 判定。撤退的停手清理与输入释放、撤退行走/路由/回城卷、交接（handoff/resume）、workflow 输入读取条件与全部事件发送仍逐字保留在主控 `main.lua`；本切片不改字段、事件名、事件时机或回执结果，后续 #746/R4 切片再迁移这些动作。R4 机械切片 C 把 workflow 窗口的到达停驻判定、补给装备窗口选择、`controller_context` 成长窗口事实投影与 `bot.workflow_yield` claim 构造收口到 `lib.workflow_window.lua`。
+R4 前置切片起，主控补给状态机中可独立测试的判定与状态构造收口到 `legacy.lib.supply_controller.lua`：低水位事实读取（`check_supply`）、撤退现场可确认判定（`retreat_observed`）、`memory.supply_retreat` 记录与撤退失败状态/事件载荷、命令循环的 `supply_protected`/`supply_busy` 门禁、地图绑定 `supply_guard` 判定。撤退的停手清理与输入释放、撤退行走/路由/回城卷、交接（handoff/resume）、workflow 输入读取条件与全部事件发送仍逐字保留在主控 `legacy/main.lua`；本切片不改字段、事件名、事件时机或回执结果，后续 #746/R4 切片再迁移这些动作。R4 机械切片 C 把 workflow 窗口的到达停驻判定、补给装备窗口选择、`controller_context` 成长窗口事实投影与 `bot.workflow_yield` claim 构造收口到 `legacy.lib.workflow_window.lua`。
 
 ## 地形平台定位
 
@@ -189,24 +191,24 @@ tools/safe_platforms.py dev/NAME --json
 
 玩家可达集合从当前平台用 `walk`/`drop`/`jumpup`/`rope` 边做 Dijkstra；怪物可达集合从所有刷怪点所在平台出发，只允许同平台行走和向下掉落，不允许爬绳和跳台阶。模型常量默认值与 `SceneNavigation.h` 的 `kBodyHeight/kJumpRise/kDropMin/kDropMax/kRopeGrab` 一致，可用 `--jump-rise`、`--jump-gap`、`--drop-max`、`--stand-height`、`--rope-grab` 覆盖。
 
-可选 tick 脚本 `bot/safe_spot.lua` 与 idle 共用 `lib.refuge` 的动态平台安全规则，选择当前模型下最近的玩家可达安全平台，并用 `lib.move` 沿 `terrain.plan` 路径走过去；当前平台已经安全时只报告坐标，没有可达安全平台或怪物平台无法定位时以失败结束，不把未知结果报告成安全。该诊断脚本只选平台，不使用 idle 的绳上降级避险。它必须随 `bot` 包一起安装后运行：
+可选 tick 脚本 `bot/legacy/safe_spot.lua` 与 idle 共用 `legacy.lib.refuge` 的动态平台安全规则，选择当前模型下最近的玩家可达安全平台，并用 `lib.move` 沿 `terrain.plan` 路径走过去；当前平台已经安全时只报告坐标，没有可达安全平台或怪物平台无法定位时以失败结束，不把未知结果报告成安全。该诊断脚本只选平台，不使用 idle 的绳上降级避险。它必须随 `bot` 包一起安装后运行：
 
 ```bash
 tools/botctl install dev/NAME
-workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
+workbenches/workbench dev/NAME script run bot/legacy/safe_spot.lua --seconds 30
 ```
 
 限制：
 
 - 怪物模型使用静态刷怪点和当前场景怪物的平台归属，未建模怪物巡逻范围 `rx0/rx1`、跳跃、爬绳、瞬移或召唤；地图存在这类怪物时，安全结论不保证。
 - 刷怪点无法定位到平台时按全图不安全处理；地图只有 `link` 引用、没有本地 footholds 时工具直接报错。
-- 玩家模型不建模墙和头顶平台对跳跃的遮挡，也不单独推导 `horizontal_jump`/`downjump`；它比客户端原生 `terrain.plan` 保守或近似。`safe_spot.lua` 在移动前会用 `terrain.plan` 逐个验证安全候选，规划失败即报告而没有安全目标。
-- `safe_spot.lua` 只使用场景中的当前怪物位置，不读取静态刷怪点；宿主工具同时使用静态刷怪点和当前怪物快照，长期安全性以宿主工具为准。
+- 玩家模型不建模墙和头顶平台对跳跃的遮挡，也不单独推导 `horizontal_jump`/`downjump`；它比客户端原生 `terrain.plan` 保守或近似。`legacy/safe_spot.lua` 在移动前会用 `terrain.plan` 逐个验证安全候选，规划失败即报告而没有安全目标。
+- `legacy/safe_spot.lua` 只使用场景中的当前怪物位置，不读取静态刷怪点；宿主工具同时使用静态刷怪点和当前怪物快照，长期安全性以宿主工具为准。
 - 分析只针对当前地图和当前时刻，不计算跨图、出租车/船等脚本交通。
 
 ## 默认值
 
-默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/test/test_config_contract.lua` 逐项锁定：
+默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/legacy/test/test_config_contract.lua` 逐项锁定：
 
 | 键 | 默认值 |
 | --- | --- |
@@ -246,7 +248,7 @@ workbenches/workbench dev/NAME script run bot/safe_spot.lua --seconds 30
 | `resident_sp_enabled` | `1` |
 | `skill_template` | `"auto"` |
 
-将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。合法键集合就是上表：`bot/lib/state.lua` 只合并表内键，缺失或无法解析的数字使用默认值，字符串默认值原样保留；表中没有的键不进入 `bot.config`，等价于忽略。
+将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。合法键集合就是上表：`bot/legacy/lib/state.lua` 只合并表内键，缺失或无法解析的数字使用默认值，字符串默认值原样保留；表中没有的键不进入 `bot.config`，等价于忽略。
 
 ### 角色可选开关
 
@@ -293,7 +295,7 @@ follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代�
 
 门户坐标须从当前实例的 `inspect scene`/`inspect map <map_id>` 唯一匹配后导出；实例、地图或场景代次不符时不会复用。所有导航复用当前场景地形图的 `terrain.plan` 与 `move`；同平台仍执行末段移动。只有角色接地、位于目标平台且进入目标范围才发 `target/arrived`；门户范围使用自身边界，NPC/点目标使用 `stop_distance`。到达后不代做 NPC 对话或门户交互；目标缺失/消失、坐标或平台未知、无路及执行失败以 `target/wait` 给出原因，并停止输入、回到 idle。
 
-跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。`quest_approach.lua` 将任务 NPC 的原生 200 像素交互范围内可站立的地形点作为目标，不要求走到 NPC 脚下；始终以实际接地位置核对距离。若已确认起始无对话、接近途中自然打开唯一且匹配目标的对话，脚本返回 `done/target_dialog_opened` 并放键，不点击窗口，也不表示任务或转职完成。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；补给的 `shop_approach.lua` 以精确 NPC 模板 ID 调用 `target.step` 并显式设置 `nav.drop_policy = "conservative"`，地图、场景身份、目标或安全路径变化即停手。商店内部场景仍须逐店真机验收后才加入自动装备购买目录。
+跨图 travel 和 `portal:` 默认保守排除源/目标平台水平范围不相交的 drop 候选，记录 `drop_rejected_unproven` 汇总；发生 no_path 不退回旧规划，移动边执行失败后停手并报告边信息。`legacy/quest_approach.lua` 将任务 NPC 的原生 200 像素交互范围内可站立的地形点作为目标，不要求走到 NPC 脚下；始终以实际接地位置核对距离。若已确认起始无对话、接近途中自然打开唯一且匹配目标的对话，脚本返回 `done/target_dialog_opened` 并放键，不点击窗口，也不表示任务或转职完成。该策略不证明剩余边安全，可能增加绕路。普通 NPC/point 与 hunt/follow 不自动启用；补给的 `legacy/shop_approach.lua` 以精确 NPC 模板 ID 调用 `target.step` 并显式设置 `nav.drop_policy = "conservative"`，地图、场景身份、目标或安全路径变化即停手。商店内部场景仍须逐店真机验收后才加入自动装备购买目录。
 
 `hunt` 优先攻击观察到的怪，其次处理安全的掉落；无目标时在当前地图按平台候选顺序逐次规划巡逻，路径失败则记录并跳过，覆盖一轮后等待刷新。跨平台拾取依赖地形路径；当前保护仅按 owner 距离判断，不包含掉落归属判断。`hunt/patrol`、`hunt/platform`、`hunt/skip`、`hunt/recover`、`hunt/cycle` 和 `loot/navigate` 事件记录规划与实际状态，路径受地形和移动能力限制，GUI 实际效果需按地图验证。
 
@@ -337,7 +339,7 @@ tools/botctl logs dev/NAME --lines 50
 tools/botctl stop dev/NAME
 ```
 
-`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 启动镜像公共 Bot 的主控会话，主控插件主机再按清单启动生存/行为/养成会话；不主动进入 `hunt` 或 `follow`。重复启动时复用已运行的主控，不另开第二组。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示主控、四个行为会话、生存会话和只读 observers 的运行状态与终态。生产入口只启动主控 + 插件主机托管；手动 `script start bot --continuous` 直接启动 `main.lua` 而不注入插件主机，主控会按“无托管能力”安全停手并记录 `plugin_host/unavailable`，不再承诺行为执行。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
+`install` 只创建角色的邮箱回执和售卖目录；已有完整邮箱的角色继续启用。它不会复制或覆盖脚本、配置、存档、计划、邮箱内容及事件。`open` 确认入图后由 CLI 启动镜像公共 Bot 的主控会话，主控插件主机再按清单启动生存/行为/养成会话；不主动进入 `hunt` 或 `follow`。重复启动时复用已运行的主控，不另开第二组。无路径 `workbenches/workbench dev/NAME script start` 手动启动同一组公共会话，不启动客户端；`script status` 分别显示主控、四个行为会话、生存会话和只读 observers 的运行状态与终态。生产入口只启动主控 + 插件主机托管；手动 `script start bot --continuous` 直接启动 `legacy/main.lua` 而不注入插件主机，主控会按“无托管能力”安全停手并记录 `plugin_host/unavailable`，不再承诺行为执行。`ready` 只读核对动态会话与新鲜心跳。`stop` 显式停止这一组 Bot 会话并分别检查释放；关闭客户端仍由 workbench 单独管理。
 
 `send` 先确认当前会话正在消费邮箱；不就绪时拒绝且不占用槽位。就绪时先写临时文件再以不覆盖的硬链接发布到空槽，最多等待回执 3 秒。超时不代表命令未执行，不要重发；先检查原命令 ID 的回执与状态。外部意图被后续命令覆盖时回执为 `rejected=superseded`，紧急事件期间等待会延后到紧急结束。启动后遗留的 `.processing` 会拒绝为 `interrupted`，不重放旧动作。
 
@@ -366,7 +368,7 @@ python3 tools/bot_route.py dev/NAME 10000 20000 \
   --output private/workbenches/dev/NAME/bot/route.json
 
 # 在客户端内逐航点走到传送门并按上
-workbenches/workbench dev/NAME script run /opt/beidou-pilot/bot/travel.lua --seconds 240
+workbenches/workbench dev/NAME script run /opt/beidou-pilot/bot/legacy/travel.lua --seconds 240
 ```
 
 - 航点来源是客户端原生 `world-map route`，只覆盖普通门户；船、出租车等脚本交通不在图中，找不到路线时返回非零并提示调用方分段处理，不能保证识别所有脚本门。CLI 当前提供停手后的 `taxi fixed henesys-ellinia` 精确事务，以及分阶段的 `ship ticket/board/await ellinia-orbis` 精确定时船事务；它们都不会写入 `route.json`，也不能由普通运行中 bot 直接调用。定时船检票成功后会单独启动内置受信 guard，在甲板立即进入安全船舱并等待到站；事务完成后普通 bot 仍须重新规划并重启。
@@ -379,7 +381,7 @@ workbenches/workbench dev/NAME script run /opt/beidou-pilot/bot/travel.lua --sec
 常驻装备默认开启时，主包会加载 `/work/bot/memory.lua` 以持久化保护前沿和待售证明；这不会自动启用旧的 bot 模式/位置 `reconcile`，该行为仍须显式配置 `memory_enabled`。
 
 - 文件是可读 Lua 表（根 `schema = 1`），先写 `.tmp` 再 rename；Windows 覆盖回退时存在短暂缺失窗口，上限 64KB；
-- API：`lib.memory` 的 `load/save/get/set/unset/flush/clear/reconcile/repair_meta`；损坏文件自动改名为 `.bak` 并重置，不崩溃；
+- API：`legacy.lib.memory` 的 `load/save/get/set/unset/flush/clear/reconcile/repair_meta`；损坏文件自动改名为 `.bak` 并重置，不崩溃；
 - **客户端实时观察是唯一权威**：装备模块每次只从当前完整 inventory 重建候选和保护关系。持久数据只保存当前无法直接观察的处理意图、规则版本、实例指纹和最近状态，不用旧槽位替代现场观察；
 - `memory_enabled` 仅控制旧 `bot` 命名空间的模式/位置 reconcile 与 `memory/repair` 事件；`resident_equipment_enabled=1` 足以加载装备持久化。
 
@@ -434,10 +436,10 @@ skill_mp_cost=10
 
 ## 刷怪指标采集合同
 
-主流程默认启用 `lib.metrics` 被动采集，在 `/work/bot/config.conf` 设置 `metrics_enabled=0` 可关闭，默认值为 `1`。初始化失败会记录 `metrics/error` 并在本会话禁用；采集调用异常限频报告，不阻塞原有动作。采集在平台投影后观察、跟踪狩猎目标，并记录明确的卡住事件；平台或场景变化仅记录变化事实，不猜测选择原因与采样策略。当前喝药返回值只表示请求，拾取 `picked` 可能只是掉落消失，均不能证明实际消耗或拾取，故不计为确认事件；死亡和 HP 净下降由模块观察，避免重复计数。它不执行动作或选点评分。退出及异常可能在下次周期写入前发生，不能保证最后一个窗口落盘。
+主流程默认启用 `legacy.lib.metrics` 被动采集，在 `/work/bot/config.conf` 设置 `metrics_enabled=0` 可关闭，默认值为 `1`。初始化失败会记录 `metrics/error` 并在本会话禁用；采集调用异常限频报告，不阻塞原有动作。采集在平台投影后观察、跟踪狩猎目标，并记录明确的卡住事件；平台或场景变化仅记录变化事实，不猜测选择原因与采样策略。当前喝药返回值只表示请求，拾取 `picked` 可能只是掉落消失，均不能证明实际消耗或拾取，故不计为确认事件；死亡和 HP 净下降由模块观察，避免重复计数。它不执行动作或选点评分。退出及异常可能在下次周期写入前发生，不能保证最后一个窗口落盘。
 
 ```lua
-local metrics = require('lib.metrics')
+local metrics = require('legacy.lib.metrics')
 local samples = assert(metrics.new('/work/bot/metrics.json'))
 metrics.observe(samples, context, world) -- 每 tick；失败只记录，不影响动作
 metrics.target(samples, selected_mob)   -- 无目标传 nil
@@ -465,7 +467,7 @@ metrics.event(samples, 'hp_potion', {map_id=world.map_id, platform=platform, mob
 Lua 读取最小示例：`context` 是当前 tick，`config` 是当前狩猎配置，`graph` 是按同一场景的导航数据构建的 `lib.terrain` 图。
 
 ```lua
-local map_heat = require('lib.map_heat')
+local map_heat = require('legacy.lib.map_heat')
 local key = map_heat.context(context, config, graph)
 -- 可选：仅在动作脚本拥有确定的狩猎打法时发布注记。
 if key and context.game.heat_sample then context.game.heat_sample(key, selected_object_id) end
@@ -492,7 +494,7 @@ bot 主循环以 `@tick.budget_ms 1000` / `@tick.overrun skip` 运行（默认 1
 bash bot/test/run.sh
 ```
 
-脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；托管主控用例用共享 hosted 假上下文（`plugin_root`、`context.plugins`、`bot.sessions` 事实、会话状态与 shared/events 骨架）检查会话事实发现、会话缺席时只安全停手/放键、旧注入字段不回退、旧 Runtime 缺插件 API 时一次性事件与停手、常驻投影与世界访问观察。行为相位用例经 `bot/test/fixtures/phase_frame.lua` 直接驱动 `lib.hunt_phase`/`lib.follow_phase`，保留原巡逻/战斗/击退/绳梯恢复覆盖。行为与养成仲裁用例用真实 `lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。动作代理用例用插件会话与主控会话共享假总线、真实 `lib.arbiter` + `lib.action_executor`，覆盖 item 槽动作经主控执行的完整链路、租约不匹配/未授予/过期不执行、`release_item` 免租约、非法 op/slot/request_id 拒绝、`action_proxy=0` 回退、请求发布失败与主控缺席的降级及限频审计；切片 2 另覆盖 equip/auto_ap/skill_up 事务槽的主控执行、字段与槽位声明校验、AP worker 经代理提交与等待观察、发布失败本地回退、租约缺失不绕过仲裁并撤掉 receipt。统一外部意图入口用例用真实 `lib.arbiter` 模拟主控外部通道、假总线校验事件 payload 只含标量，覆盖 latest-only 覆盖回执、紧急事件不打断、强制切换、来源识别、TTL 过期、`external_intake=0`/无事件总线回退、邮箱来源白名单与 main 接线。命令事实用例用伪 shared 与伪总线检查逐 kind 恰好一条 `command.<kind>` 事件且为浅层标量、`bot.command_state` 字段集合与签名去重、行为命令映射逐 kind，以及 main 只保留 `lib.command_facts` 调用且事件发布先于 Intake 结算。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
+脚本使用仓库固定的 Lua 子模块编译 Lua，并执行接口、默认值、入口与测试辅助脚本语法检查；`test_io.lua` 使用假文件系统检查队列回执、状态 JSON、状态机、世界投影和事件轮转，同时校验合成和真实捕获地图几何 fixture。生存用例检查入口唯一依赖、0.2 秒调度、最小 HP/MP/背包投影、`stop("owned")`、地图绑定交接信号及拆分主会话不重复用药；托管主控用例用共享 hosted 假上下文（`plugin_root`、`context.plugins`、`bot.sessions` 事实、会话状态与 shared/events 骨架）检查会话事实发现、会话缺席时只安全停手/放键、旧注入字段不回退、旧 Runtime 缺插件 API 时一次性事件与停手、常驻投影与世界访问观察。行为相位用例经 `bot/legacy/test/fixtures/phase_frame.lua` 直接驱动 `legacy.lib.hunt_phase`/`legacy.lib.follow_phase`，保留原巡逻/战斗/击退/绳梯恢复覆盖。行为与养成仲裁用例用真实 `legacy.lib.arbiter` 模拟主控、假总线校验裁决 payload 只含标量，覆盖未授权不提交、grant 后下一 tick 提交、同 `request_id` 续租、紧急 item 槽共存、撤销释放、授权等待恢复与回退开关。动作代理用例用插件会话与主控会话共享假总线、真实 `legacy.lib.arbiter` + `legacy.lib.action_executor`，覆盖 item 槽动作经主控执行的完整链路、租约不匹配/未授予/过期不执行、`release_item` 免租约、非法 op/slot/request_id 拒绝、`action_proxy=0` 回退、请求发布失败与主控缺席的降级及限频审计；切片 2 另覆盖 equip/auto_ap/skill_up 事务槽的主控执行、字段与槽位声明校验、AP worker 经代理提交与等待观察、发布失败本地回退、租约缺失不绕过仲裁并撤掉 receipt。统一外部意图入口用例用真实 `legacy.lib.arbiter` 模拟主控外部通道、假总线校验事件 payload 只含标量，覆盖 latest-only 覆盖回执、紧急事件不打断、强制切换、来源识别、TTL 过期、`external_intake=0`/无事件总线回退、邮箱来源白名单与 main 接线。命令事实用例用伪 shared 与伪总线检查逐 kind 恰好一条 `command.<kind>` 事件且为浅层标量、`bot.command_state` 字段集合与签名去重、行为命令映射逐 kind，以及 main 只保留 `legacy.lib.command_facts` 调用且事件发布先于 Intake 结算。同 ID 多实例、未来/未知装备保护、战斗与安全锚点门禁、unknown 防重发、SP=0、转职、跨阶累计上限、四转未学／master 卡点跳过及无参数 AP 请求保持覆盖。成功时包含以下输出：
 
 ```text
 bot io/state/world tests ok

@@ -65,8 +65,8 @@ class SupplySupervisorContract(unittest.TestCase):
 
     def test_explicit_supply_command_keeps_request_identity_before_idle_guard(self) -> None:
         repo = Path(__file__).resolve().parents[2]
-        main = (repo / "bot/main.lua").read_text(encoding="utf-8")
-        state = (repo / "bot/lib/state.lua").read_text(encoding="utf-8")
+        main = (repo / "bot/legacy/main.lua").read_text(encoding="utf-8")
+        state = (repo / "bot/legacy/lib/state.lua").read_text(encoding="utf-8")
         self.assertLess(main.index("if bot.supply_requested then"), main.index("local supply_blocked"))
         self.assertIn("local request_id = bot.supply_requested", main)
         self.assertIn("state.supply_requested = command.id", state)

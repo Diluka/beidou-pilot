@@ -75,7 +75,7 @@ class TravelLuaContract(unittest.TestCase):
         lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
         lua.lua_tolstring.restype = ctypes.c_char_p
         lua.lua_close.argtypes = [ctypes.c_void_p]
-        travel = (Path(__file__).resolve().parents[2] / "bot/travel.lua").read_text(encoding="utf-8")
+        travel = (Path(__file__).resolve().parents[2] / "bot/legacy/travel.lua").read_text(encoding="utf-8")
         source = (
             r"""
 local builds, moves, stops = 0, {}, 0
@@ -107,7 +107,7 @@ package.loaded["lib.move"] = {
     step = function() steps = steps + 1; if fail_move then return "failed", "no_progress" end; return "running" end,
 }
 package.loaded["lib.world"] = {observe = function(c) return c.world end}
-package.loaded["lib.sustain"] = {step = function() return sustain_handled, sustain_reason end}
+package.loaded["legacy.lib.sustain"] = {step = function() return sustain_handled, sustain_reason end}
 local c = {
     state = {goal = 3, legs = {{map=1, x=0, y=0, portal="a"}, {map=2, x=0, y=0, portal="b"}}},
     world = {ready=true, map_id=1, scene_generation=1, character={x=0, y=0, on_ground=true}},

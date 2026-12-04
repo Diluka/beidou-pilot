@@ -1,3 +1,4 @@
+-- 新执行框架与共享原语的烟雾测试入口（旧行为模块见 bot/legacy/test/run.lua）。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local expected = {
@@ -17,143 +18,18 @@ local expected = {
         stop = 1,
         stop_preserving_action = 1,
     },
-    follow = {
-        update = 2,
-    },
     target = {
         selector = 1,
         step = 6,
     },
-    combat = {
-        select = 2,
-        step = 5,
-    },
     skill_range = {
         resolve = 1,
-    },
-    idle = {
-        step = 5,
-    },
-    refuge = {
-        find = 4,
-        ranged_risk = 3,
-    },
-    sustain = {
-        step = 3,
-    },
-    survival = {
-        step = 1,
-    },
-    survival_signal = {
-        publish = 4,
-        consume = 3,
-    },
-    action_client = {
-        enabled = 2,
-        request = 5,
-    },
-    growth_action = {
-        submit = 6,
-    },
-    command_facts = {
-        behavior_for = 1,
-        publish_event = 3,
-        publish_state = 3,
-    },
-    controller_state = {
-        snapshot = 3,
-    },
-    supply_controller = {
-        check_supply = 2,
-        retreat_observed = 1,
-        retreat_record = 1,
-        command_gate = 5,
-        supply_busy = 2,
-        map_binding_guard = 5,
-        retreat_failure_record = 4,
-    },
-    supply_plan = {
-        read = 1,
-    },
-    workflow_window = {
-        read = 4,
-        parked = 1,
-        select = 4,
-        workflow_facts = 2,
-        claim = 7,
-    },
-    supply_retreat = {
-        manual_scene_changed = 4,
-        can_observe = 5,
-        scroll_outcome = 6,
-        travel_outcome = 4,
-        failure_branch = 4,
-        shelter_status = 2,
-    },
-    domain_channel = {
-        poll = 1,
-        publish = 2,
-    },
-    action_executor = {
-        consumer = 2,
-        flush = 1,
-    },
-    intake = {
-        eligible = 2,
-        enabled = 1,
-        submit = 2,
-        consumer = 2,
-        step = 1,
-        complete = 2,
-        ack = 4,
-        admit = 3,
-        settle = 2,
-        finish_delayed = 4,
-    },
-    arbiter = {
-        holder = 1,
-        lease_valid = 4,
-        set_consumer = 2,
-        stats = 1,
-        step = 2,
-        submit_external = 3,
-    },
-    behavior_arbiter = {
-        spec = 4,
-        request_id = 4,
-    },
-    growth_arbiter = {
-        spec = 3,
-        window = 3,
-        pending = 1,
-        request_id = 4,
-    },
-    scheduler = {
-        new = 0,
-        run = 6,
-    },
-    ap_guard = {
-        step = 3,
-        wants = 2,
-    },
-    skill_allocator = {
-        step = 3,
-        wants = 2,
-    },
-    loot = {
-        select = 2,
-        step = 4,
     },
     io = {
         poll = 2,
         publish = 4,
         event = 3,
         move_result = 3,
-    },
-    state = {
-        new = 0,
-        apply = 2,
-        transition = 3,
     },
     config = {
         read = 1,
@@ -169,27 +45,6 @@ local expected = {
     },
     world = {
         observe = 1,
-    },
-    mob_hp = {
-        observe = 4,
-    },
-    map_heat = {
-        context = 3,
-        new = 1,
-        observe = 2,
-        read = 4,
-    },
-    metrics = {
-        new = 1,
-        observe = 3,
-        event = 3,
-        flush = 3,
-        target = 2,
-        visit = 2,
-    },
-    return_scroll = {
-        match = 4,
-        step = 4,
     },
 }
 
@@ -216,9 +71,24 @@ for name, functions in pairs(expected) do
     assert(actual_count == expected_count, name .. " is missing an export")
 end
 
-local main_chunk, main_error = loadfile("bot/main.lua")
-assert(main_chunk, main_error)
-for _, path in ipairs({"bot/survival.lua", "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua", "bot/test/test_terrain.lua", "bot/test/test_move.lua", "bot/test/test_sustain.lua", "bot/test/test_survival.lua", "bot/test/test_scheduler.lua", "bot/test/test_ap_guard.lua", "bot/test/test_skill_templates.lua", "bot/test/test_skill_allocator.lua", "bot/test/test_follow.lua", "bot/test/test_loot.lua", "bot/test/test_combat.lua", "bot/test/test_idle.lua", "bot/test/test_idle_main.lua", "bot/test/test_hosted_main.lua", "bot/test/test_refuge.lua", "bot/test/test_safe_spot.lua", "bot/test/test_quest_hunt.lua", "bot/test/test_movement_probe.lua", "bot/test/test_memory.lua", "bot/test/test_equipment.lua", "bot/test/test_phase_profile.lua", "bot/safe_spot.lua", "bot/agent_scheduler.lua", "bot/agent_movement.lua", "bot/agent_combat.lua", "bot/agent_main.lua"}) do
+-- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
+for _, name in ipairs({
+    "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
+    "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
+    "lib.movement.executor", "lib.movement.edges", "lib.combat_executor",
+}) do
+    local module = require(name)
+    assert(type(module) == "table", name .. " must return a table")
+end
+
+for _, path in ipairs({
+    "bot/agent_main.lua", "bot/agent_scheduler.lua", "bot/agent_movement.lua", "bot/agent_combat.lua",
+    "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua",
+    "bot/test/test_move.lua", "bot/test/test_terrain.lua", "bot/test/test_shortcut.lua",
+    "bot/test/test_hunt_range.lua", "bot/test/test_skill_range.lua", "bot/test/test_scheduled_ship_guard.lua",
+    "bot/test/test_agent_scheduler.lua", "bot/test/test_movement_executor.lua", "bot/test/test_movement_edges.lua",
+    "bot/test/test_movement_ropes.lua", "bot/test/test_movement_portal.lua", "bot/test/test_combat_executor.lua",
+}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -461,92 +331,12 @@ local function check_stub(fn, expected_status, ...)
     assert(status == expected_status and detail == "not_implemented", "stub return contract changed")
 end
 
-function mode_of(bot)
-    if type(bot) ~= "table" then return nil end
-    return bot.phase or bot.behavior_kind or "idle"
-end
-
 dofile("bot/test/test_move.lua")
-dofile("bot/test/test_config.lua")
-dofile("bot/test/test_io.lua")
-dofile("bot/test/test_events.lua")
-dofile("bot/test/test_plugin.lua")
-dofile("bot/test/test_plugin_host.lua")
-dofile("bot/test/test_arbiter.lua")
-dofile("bot/test/test_arbiter_slots.lua")
-dofile("bot/test/test_mob_hp.lua")
-dofile("bot/test/test_target.lua")
-
 dofile("bot/test/test_terrain.lua")
-dofile("bot/test/test_sustain.lua")
-dofile("bot/test/test_survival.lua")
-dofile("bot/test/test_survival_arbiter.lua")
-dofile("bot/test/test_action_proxy.lua")
-dofile("bot/test/test_controller_state.lua")
-dofile("bot/test/test_command_facts.lua")
-dofile("bot/test/test_intake.lua")
-dofile("bot/test/test_receipts.lua")
-dofile("bot/test/test_command_events.lua")
-dofile("bot/test/test_domain_channel.lua")
-dofile("bot/test/test_scheduler.lua")
-dofile("bot/test/test_growth_resident.lua")
-dofile("bot/test/test_growth_admission.lua")
-dofile("bot/test/test_growth_driver.lua")
-dofile("bot/test/test_growth_arbiter.lua")
-dofile("bot/test/test_ap_guard.lua")
-dofile("bot/test/test_skill_templates.lua")
-dofile("bot/test/test_skill_allocator.lua")
-dofile("bot/test/test_supply.lua")
-dofile("bot/test/test_supply_pressure.lua")
-dofile("bot/test/test_supply_controller.lua")
-dofile("bot/test/test_supply_plan.lua")
-dofile("bot/test/test_workflow_window.lua")
-dofile("bot/test/test_supply_retreat.lua")
-dofile("bot/test/test_follow.lua")
-dofile("bot/test/test_follow_crossmap.lua")
-dofile("bot/test/test_follow_handoff.lua")
-dofile("bot/test/test_loot.lua")
-dofile("bot/test/test_combat.lua")
-dofile("bot/test/test_skill_range.lua")
-dofile("bot/test/test_hunt_range.lua")
-dofile("bot/test/test_refuge.lua")
-dofile("bot/test/test_safe_spot.lua")
-dofile("bot/test/test_primary_goal.lua")
-dofile("bot/test/test_primary_coordinator.lua")
-dofile("bot/test/test_behavior_session.lua")
-dofile("bot/test/test_behavior_arbiter.lua")
-dofile("bot/test/test_idle_resident.lua")
-dofile("bot/test/test_navigate_resident.lua")
-dofile("bot/test/test_field_resident.lua")
-dofile("bot/test/test_follow_resident.lua")
-dofile("bot/test/test_follow_phase.lua")
-dofile("bot/test/test_hunt_phase.lua")
-dofile("bot/test/test_idle.lua")
-dofile("bot/test/test_idle_main.lua")
-dofile("bot/test/test_hosted_main.lua")
-dofile("bot/test/test_hunt.lua")
-dofile("bot/test/test_quest_hunt.lua")
-dofile("bot/test/test_quest_consumable.lua")
-dofile("bot/test/test_movement_probe.lua")
-dofile("bot/test/test_travel.lua")
 dofile("bot/test/test_shortcut.lua")
-dofile("bot/test/test_map_binding.lua")
-dofile("bot/test/test_supply_guard.lua")
-dofile("bot/test/test_return_scroll.lua")
-dofile("bot/test/test_supply_scroll.lua")
-dofile("bot/test/test_supply_stop.lua")
-dofile("bot/test/test_shop_approach.lua")
-dofile("bot/test/test_quest_approach.lua")
+dofile("bot/test/test_hunt_range.lua")
+dofile("bot/test/test_skill_range.lua")
 dofile("bot/test/test_scheduled_ship_guard.lua")
-dofile("bot/test/test_memory.lua")
-dofile("bot/test/test_equipment.lua")
-dofile("bot/test/test_metrics.lua")
-dofile("bot/test/test_metrics_storage.lua")
-dofile("bot/test/test_metrics_wire.lua")
-dofile("bot/test/test_map_heat.lua")
-dofile("bot/test/test_map_heat_storage.lua")
-dofile("bot/test/test_phase_profile.lua")
-dofile("bot/test/test_config_contract.lua")
 dofile("bot/test/test_agent_scheduler.lua")
 dofile("bot/test/test_movement_executor.lua")
 dofile("bot/test/test_movement_edges.lua")

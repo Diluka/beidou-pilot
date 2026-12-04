@@ -85,7 +85,7 @@ class GuiAccountContainerTest(unittest.TestCase):
     def test_gui_user_prepares_observer_directory_without_bot_install(self):
         repo = Path(__file__).resolve().parents[2]
         source = (repo / 'docker/gui/bootstrap.sh').read_text()
-        lua = (repo / 'bot/map_heat_observer.lua').read_text()
+        lua = (repo / 'bot/legacy/map_heat_observer.lua').read_text()
         output = '/work/bot/maps'
         self.assertIn(f'"{output}"', lua)
         self.assertIn(f'mkdir -p -- {output}', source)
