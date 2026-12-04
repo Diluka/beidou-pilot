@@ -111,6 +111,19 @@ local function remove_task(state, task)
     state.tasks[task.id] = nil
 end
 
+-- 目标进入终态后，同 Goal 其余并发任务（如 navigate+combat）一并收掉：
+-- 先发 cancel 让执行体放键，再由调度器释放槽并移除任务。
+local function cancel_remaining_tasks(state, goal, env)
+    for _, id in ipairs(state.task_order) do
+        local task = state.tasks[id]
+        if task and task.goal_id == goal.id then
+            if task.state == "active" then publish_control(state, task, "cancel", env) end
+            slots_module.release(state.slots, task.id)
+            remove_task(state, task)
+        end
+    end
+end
+
 local function complete_task(state, task, status, reason, env, payload, notify)
     if task.state ~= "pending" and task.state ~= "active" then return end
     if notify == nil then notify = true end
@@ -133,6 +146,7 @@ local function complete_task(state, task, status, reason, env, payload, notify)
             decision = result
         else
             transition_goal(state, goal, "failed", "handler_error", env)
+            cancel_remaining_tasks(state, goal, env)
             return
         end
     else
@@ -140,6 +154,7 @@ local function complete_task(state, task, status, reason, env, payload, notify)
     end
     if type(decision) == "table" and (decision.status == "done" or decision.status == "failed") then
         transition_goal(state, goal, decision.status, decision.reason, env)
+        cancel_remaining_tasks(state, goal, env)
     end
 end
 

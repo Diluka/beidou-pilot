@@ -31,18 +31,20 @@ local function fake_env()
         env.queue = {}
         return {events = batch, next = batch[#batch].seq or env.seq}
     end
-    function env.result(task_id, status, reason)
+    function env.result(task_id, status, reason, executor)
+        executor = executor or "movement"
         env.seq = env.seq + 1
         env.queue[#env.queue + 1] = {
             seq = env.seq,
-            topic = protocol.result_topic("movement"),
-            value = {task_id = task_id, executor = "movement", status = status, reason = reason or ""},
+            topic = protocol.result_topic(executor),
+            value = {task_id = task_id, executor = executor, status = status, reason = reason or ""},
         }
     end
-    function env.touch(task_id)
-        local value = {task_id = task_id, executor = "movement", phase = "executing"}
-        env.facts[protocol.ack_topic("movement")] = {value = value, session_id = "movement"}
-        env.facts[protocol.state_topic("movement")] = {value = value, session_id = "movement"}
+    function env.touch(task_id, executor)
+        executor = executor or "movement"
+        local value = {task_id = task_id, executor = executor, phase = "executing"}
+        env.facts[protocol.ack_topic(executor)] = {value = value, session_id = executor}
+        env.facts[protocol.state_topic(executor)] = {value = value, session_id = executor}
     end
     return env
 end
@@ -131,6 +133,60 @@ assert(state.slots.owners.move == nil, "cancel should release slot")
 local cancel_fact = env.facts[protocol.control_topic("movement")]
 assert(cancel_fact and cancel_fact.value.action == "cancel", "cancel should publish control fact")
 assert(#goal_events(env, "cancelled") == 1, "goal cancelled event should be published")
+
+-- 6) movement/combat 最小协同：avoid_damage 偏好并发 combat 任务，到达后收掉战斗任务。
+env, state = fake_env(), new_scheduler()
+goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {
+    kind = "point", x = 60, y = 100, avoid_damage = true,
+    region_left = 0, region_top = -60, region_right = 200, region_bottom = 120,
+    combat_skill_id = 4001002, combat_proximity_range = 90,
+}}, env.now))
+assert(scheduler.step(state, env))
+local move_task = env.facts[protocol.task_topic("movement")].value
+local combat_task = env.facts[protocol.task_topic("combat")]
+assert(combat_task and combat_task.value.mode == "area_continuous", "avoid_damage must publish combat task")
+assert(combat_task.value.skill_id == 4001002 and combat_task.value.proximity_range == 90,
+    "combat task should carry dev skill proxy parameters")
+assert(move_task.task_id ~= combat_task.value.task_id, "movement and combat must be separate tasks")
+assert(state.slots.owners.move == move_task.task_id and state.slots.owners.skill == combat_task.value.task_id,
+    "movement and combat must hold disjoint slots")
+env.touch(move_task.task_id)
+env.touch(combat_task.value.task_id, "combat")
+-- combat 的失败不结束导航目标
+env.result(combat_task.value.task_id, "failed", "need_escape", "combat")
+assert(scheduler.step(state, env))
+assert(scheduler.goal_status(state, goal_id).state == "active", "combat failure must not end navigation")
+-- 到达后收掉仍活动的战斗任务并释放 skill 槽
+env.touch(move_task.task_id)
+env.result(move_task.task_id, "arrived")
+assert(scheduler.step(state, env))
+assert(scheduler.goal_status(state, goal_id).state == "done", "arrival should finish navigation goal")
+assert(state.slots.owners.skill == nil and state.slots.owners.move == nil,
+    "arrival must release both movement and combat slots")
+
+-- 7) 到达先于 combat 完成：发布 cancel 控制并移除战斗任务。
+env, state = fake_env(), new_scheduler()
+goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {
+    kind = "point", x = 60, y = 100, avoid_damage = true,
+    region_left = 0, region_top = -60, region_right = 200, region_bottom = 120,
+}}, env.now))
+assert(scheduler.step(state, env))
+local movement_id = env.facts[protocol.task_topic("movement")].value.task_id
+local combat_id = env.facts[protocol.task_topic("combat")].value.task_id
+env.touch(movement_id)
+env.result(movement_id, "arrived")
+assert(scheduler.step(state, env))
+assert(scheduler.goal_status(state, goal_id).state == "done")
+local combat_cancel = env.facts[protocol.control_topic("combat")]
+assert(combat_cancel and combat_cancel.value.task_id == combat_id and combat_cancel.value.action == "cancel",
+    "arrival must cancel the still-active combat task")
+assert(state.slots.owners.skill == nil, "cancelled combat task must release skill slot")
+
+-- 8) 不带偏好时仍是单 movement 任务（回归）。
+env, state = fake_env(), new_scheduler()
+goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {kind = "point", x = 1, y = 1}}, env.now))
+assert(scheduler.step(state, env))
+assert(env.facts[protocol.task_topic("combat")] == nil, "plain navigation must not start combat")
 
 -- 入口文件会被 CLI 包装进 do ... end 后再追加 main 检查；顶层 return 会让包装失败。
 for _, path in ipairs({"bot/agent_scheduler.lua", "bot/agent_movement.lua"}) do

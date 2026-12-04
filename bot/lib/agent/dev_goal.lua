@@ -50,6 +50,14 @@ function M.parse(text)
     target.tolerance = tonumber(values.tolerance) or 12
     target.stay_after_arrival = values.stay_after_arrival == "1"
     if values.block and values.block ~= "" then target.block = values.block end
+    -- dev 协同验收：avoid_damage=1 时导航 Goal 并发 combat 清怪。
+    if values.avoid_damage == "1" then
+        target.avoid_damage = true
+        for _, field in ipairs({"region_left", "region_top", "region_right", "region_bottom",
+            "combat_skill_id", "combat_proximity_range", "combat_hp_floor"}) do
+            target[field] = tonumber(values[field])
+        end
+    end
     return {id = id, spec = {kind = "navigate", target = target}}
 end
 
