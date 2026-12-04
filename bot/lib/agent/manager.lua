@@ -299,19 +299,20 @@ local function write_targets(context, state, world, graph)
                     end
                 end
                 if stand_index and stand_y then
-                local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
-                local target = portal.target_name ~= nil and tostring(portal.target_name)
-                    or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
-                targets.portals[#targets.portals + 1] = {
-                    kind = "portal",
-                    index = tonumber(portal.index) and math.floor(tonumber(portal.index)) or nil,
-                    name = name,
-                    x = stand_x,
-                    y = stand_y,
-                    target_name = portal.target_name,
-                    target_map_id = tonumber(portal.target_map_id),
-                    label = target ~= "" and ("传送门 " .. name .. " → " .. target) or ("传送门 " .. name),
-                }
+                    local name = portal.name ~= nil and tostring(portal.name) or "#" .. tostring(portal.index)
+                    local target = portal.target_name ~= nil and tostring(portal.target_name)
+                        or (portal.target_map_id ~= nil and ("地图 " .. tostring(portal.target_map_id)) or "")
+                    targets.portals[#targets.portals + 1] = {
+                        kind = "portal",
+                        index = tonumber(portal.index) and math.floor(tonumber(portal.index)) or nil,
+                        name = name,
+                        x = stand_x,
+                        y = stand_y,
+                        target_name = portal.target_name,
+                        target_map_id = tonumber(portal.target_map_id),
+                        label = target ~= "" and ("传送门 " .. name .. " → " .. target) or ("传送门 " .. name),
+                    }
+                end
             end
         end
     end
