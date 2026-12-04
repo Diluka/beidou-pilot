@@ -568,26 +568,52 @@ local function step_rope_grab(state, now, character, player, velocity)
         elseif state.mode == "up" then
             state.phase, state.phase_at = "attach_up", now
         else
-            -- 起跳前先持续按住上；原版抓绳判定要求跳跃时上键已经处于
-            -- 按下状态，同一 tick 才按上在斜坡/轻功下会掠过绳子。
-            state.phase, state.phase_at = "prejump_hold", now
+            -- 抓绳起跳前先按住上，并留出短暂的横向助跑，让起跳带惯性；
+            -- 从静止点直接斜跳在斜坡/轻功下会越过绳子。
+            state.phase, state.phase_at = "rope_press_up", now
             if not player.move("up") then return fail(state, player, "move_rejected") end
         end
         return "running"
     end
-    if state.phase == "prejump_hold" then
-        if now - state.phase_at < 0.1 then
-            if not player.move("up") then return fail(state, player, "move_rejected") end
+    if state.phase == "rope_press_up" then
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        if now - state.phase_at < 0.06 then return "running" end
+        state.phase, state.phase_at = "rope_runup", now
+        if state.rope_approach_x ~= nil then
+            local direction = target_x >= character.x and "right" or "left"
+            if not player.move(direction) then return fail(state, player, "move_rejected") end
+        end
+        return "running"
+    end
+    if state.phase == "rope_runup" then
+        if not player.move("up") then return fail(state, player, "move_rejected") end
+        local remaining = math.abs(target_x - character.x)
+        local launch_remaining = type(state.rope_approach_x) == "number"
+            and math.max(8, math.abs(state.rope_approach_x - target_x) * 0.35) or 8
+        if state.rope_approach_x ~= nil then
+            local direction = target_x >= character.x and "right" or "left"
+            if remaining <= launch_remaining then
+                if not player.jump() then return fail(state, player, "jump_rejected") end
+                state.phase, state.phase_at = "grab_flight", now
+                state.jump_held, state.airborne = true, false
+                state.rope_jump_sign = target_x >= character.x and 1 or -1
+                return "running"
+            end
+            if not player.move(direction) then return fail(state, player, "move_rejected") end
+            if now - state.phase_at > 0.5 then
+                if not player.jump() then return fail(state, player, "jump_rejected") end
+                state.phase, state.phase_at = "grab_flight", now
+                state.jump_held, state.airborne = true, false
+                state.rope_jump_sign = direction == "right" and 1 or -1
+            end
             return "running"
         end
-        local jump_direction = state.rope_approach_x ~= nil
-            and (target_x >= character.x and "right" or "left") or "up"
-        if not (player.move(jump_direction) and player.move("up") and player.jump()) then
-            return fail(state, player, "jump_rejected")
+        if now - state.phase_at >= 0.08 then
+            if not player.jump() then return fail(state, player, "jump_rejected") end
+            state.phase, state.phase_at = "grab_flight", now
+            state.jump_held, state.airborne = true, false
+            state.rope_jump_sign = target_x >= character.x and 1 or -1
         end
-        state.phase, state.phase_at = "grab_flight", now
-        state.jump_held, state.airborne = true, false
-        state.rope_jump_sign = target_x >= character.x and 1 or -1
         return "running"
     end
     if state.phase == "prehold" then
