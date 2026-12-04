@@ -635,6 +635,16 @@ function M.plan(graph, from_index, to_index, options)
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
+    local action_penalty = finite_number(options.action_penalty) and options.action_penalty > 0
+        and options.action_penalty or 0
+    -- 轻功等 buff 提高的实际跳跃力必须参与规划；旧调用方没有 start_x 时
+    -- 仍沿用原地图模型上限，避免改变旧行为。
+    local jump_height_expanded = options.current_attributes == true and finite_number(options.start_x)
+        and max_jump_height > graph.model.jump_rise + 0.001
+    local function effective_jump_rise()
+        if jump_height_expanded then return max_jump_height end
+        return math.min(graph.model.jump_rise, max_jump_height)
+    end
     -- 旧的共享调用方沿用保守遮挡判定；movement 请求落到另一平台时，头顶平台
     -- 不在下落走廊内，不能据此封死向下跳。
     local allow_overhead_drop = options.allow_overhead_drop == true
@@ -674,7 +684,7 @@ function M.plan(graph, from_index, to_index, options)
                 if valid and kind == "step" and rise > 20 then planned_kind = "jumpup" end
                 if valid then
                     if planned_kind == "jumpup" then
-                        local max_rise = math.min(model.jump_rise, max_jump_height)
+                        local max_rise = effective_jump_rise()
                         valid = rise <= max_rise
                         if valid and x == destination then
                             x, rise = vertical_launch(platforms, from, to, x, max_rise, max_jump_height)
@@ -732,7 +742,17 @@ function M.plan(graph, from_index, to_index, options)
                     valid = not launch.unavailable
                 end
                 if valid then
-                    local dx = math.abs(platform_x[to] - platform_x[from])
+                    -- 首段按实际起点计费，末段按实际目标点计费；否则平台中心
+                    -- 会让第一段路线朝反方向绕圈，看起来不像在赶路。
+                    local from_ref = platform_x[from]
+                    if from == from_index and finite_number(options.start_x) then
+                        from_ref = options.start_x
+                    end
+                    local to_ref = platform_x[to]
+                    if to == to_index and finite_number(options.goal_x) then
+                        to_ref = options.goal_x
+                    end
+                    local dx = math.abs(to_ref - from_ref)
                     if platforms[from].right==platforms[to].left
                         or platforms[to].right==platforms[from].left then
                         dx=math.abs(destination-x)
@@ -761,6 +781,9 @@ function M.plan(graph, from_index, to_index, options)
                         if to == to_index and finite_number(options.goal_x) then
                             cost = cost + math.abs(destination - options.goal_x) / effective_speed
                         end
+                    end
+                    if planned_kind ~= "walk" and planned_kind ~= "step" then
+                        cost = cost + action_penalty
                     end
                     local provenance = "native_" .. kind
                     if kind == "step" and planned_kind == "jumpup" then
@@ -829,7 +852,7 @@ function M.plan(graph, from_index, to_index, options)
 
     -- Keep the ordinary-flight estimate separate from geometry and edge costs.
     local beyond_reference_edges = {}
-    local max_rise = math.min(model.jump_rise, max_jump_height)
+    local max_rise = effective_jump_rise()
     local apex_time = math.sqrt(2 * math.max(0, max_jump_height) / NORMAL_GRAVITY)
     for from, source in ipairs(platforms) do
         for to, target in ipairs(platforms) do
@@ -843,7 +866,7 @@ function M.plan(graph, from_index, to_index, options)
                         local edge = {kind="horizontal_jump", from=from, to=to, x=x, destination=destination,
                             rise=rise, cost=0.8 + math.abs(destination - x) / effective_speed,
                             provenance="derived_horizontal", directional_launch=launch}
-                        if beyond_reference then beyond_reference_edges[edge] = true end
+                        if beyond_reference and not jump_height_expanded then beyond_reference_edges[edge] = true end
                         adjacency[from] = adjacency[from] or {}
                         adjacency[from][#adjacency[from] + 1] = edge
                         edges[#edges + 1] = edge
@@ -1247,10 +1270,12 @@ function M.plan(graph, from_index, to_index, options)
         if dx > 0 then minimum_cost_per_x = math.min(minimum_cost_per_x, cost / dx) end
     end
     if minimum_cost_per_x == math.huge then minimum_cost_per_x = 0 end
+    local goal_hint = finite_number(options.goal_x) and options.goal_x or platform_x[to_index]
     local function heuristic(index, x)
         if target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
         if positioned then return minimum_cost_per_x * math.abs(goal_x[to_index] - x) end
-        return minimum_cost_per_x * math.abs(platform_x[to_index] - node_x[index])
+        local current_x = finite_number(x) and x or node_x[index]
+        return minimum_cost_per_x * math.abs(goal_hint - current_x)
     end
     local function entry_before(left, right)
         if left.estimate ~= right.estimate then return left.estimate < right.estimate end

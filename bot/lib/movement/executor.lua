@@ -245,6 +245,7 @@ local function accept_task(state, fact, env)
         end
     end
     state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.edge_misses = {}
     state.last_hp = nil
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     publish(env, protocol.ack_topic("movement"), {
@@ -334,7 +335,7 @@ local function plan_from(state, graph, character, goal_platform, env)
         return true, "planned"
     end
     local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
-        allow_walkoff_drop = true}
+        allow_walkoff_drop = true, action_penalty = 0.75, current_attributes = true}
     if type(state.params.x) == "number" then plan_options.goal_x = state.params.x end
     -- 轻功/加速等会改变实际 SPEED/JUMP；规划必须使用当前角色模型，而不是静态模板。
     local motion = type(env.movement) == "function" and env.movement() or nil
@@ -355,7 +356,6 @@ local function plan_from(state, graph, character, goal_platform, env)
             return false, "unsupported_edge:" .. tostring(edge.kind)
         end
         if not jump_contract_usable(edge) then
-            local key = edge_key(edge)
             state.avoid[key] = env.now + AVOID_TTL
             event(env, "movement.edge_avoid", {
                 task_id = state.task_id,
@@ -437,6 +437,8 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             rope_active = state.on_rope == true and 1 or 0,
         })
         state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+        state.platform_changes = 0
+        if state.edge_misses then state.edge_misses[edge_key(edge)] = nil end
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
         if state.edge_index > #state.plan then
@@ -507,6 +509,23 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     if actual_platform ~= nil and actual_platform ~= edge.from then
         -- 边失败时已经落到别的平台：先按现场重算，不把原来的边判死。
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
+        state.platform_changes = (state.platform_changes or 0) + 1
+        local key = edge_key(edge)
+        state.edge_misses = state.edge_misses or {}
+        state.edge_misses[key] = (state.edge_misses[key] or 0) + 1
+        if state.platform_changes >= 3 or state.edge_misses[key] >= 2 then
+            local key = edge_key(edge)
+            state.avoid[key] = env.now + AVOID_TTL
+            event(env, "movement.edge_avoid", {
+                task_id = state.task_id,
+                key = key,
+                kind = edge.kind,
+                reason = "actual_platform_changed",
+                ttl = AVOID_TTL,
+            })
+            state.platform_changes = 0
+            return replan(state, env, "edge_avoided:actual_platform_changed")
+        end
         if character.on_ground ~= true then
             release_move(env)
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
