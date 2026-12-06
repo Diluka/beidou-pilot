@@ -29,14 +29,34 @@ function M.start(goal, _now)
         -- 仅 dev 真机验收使用，见 lib/combat/executor.lua 的同类说明。
         params.proximity_range = tonumber(spec.proximity_range) or 90
     end
-    return {{
+    local tasks = {}
+    -- 快捷战斗自动接近：movement 先走到目标侧落点并完成朝向，combat 同时等待目标进射程。
+    if type(spec.approach_x) == "number" and type(spec.approach_y) == "number" then
+        tasks[#tasks + 1] = {
+            executor = "movement",
+            slots = {"move"},
+            params = {
+                goal_kind = "point",
+                x = spec.approach_x,
+                y = spec.approach_y,
+                tolerance = 24,
+                stay_after_arrival = true,
+            },
+        }
+    end
+    tasks[#tasks + 1] = {
         executor = "combat",
         slots = {"skill"},
         params = params,
-    }}
+    }
+    return tasks
 end
 
-function M.on_result(_goal, _task, result)
+function M.on_result(_goal, task, result)
+    if task.executor == "movement" then
+        if result.status == "arrived" then return nil end
+        return {status = "failed", reason = "approach_" .. tostring(result.reason or result.status)}
+    end
     if result.status == "cleared" then return {status = "done"} end
     return {status = "failed", reason = result.reason or result.status}
 end
