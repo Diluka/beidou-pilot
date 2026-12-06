@@ -8,7 +8,11 @@ FROM docker:29.1-cli AS docker-cli
 
 FROM ${NODE_IMAGE} AS alpine-sources
 ARG ALPINE_MIRROR
-RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk/repositories \
+# 基础镜像随 Alpine 版本切换 apk 源前缀（dl-cdn.alpinelinux.org/alpine → cdn.alpinelinux.org）；
+# 两种前缀都替换成目标镜像根，保留其后的 /vX.Y/... 路径。
+RUN sed -i -e "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" \
+        -e "s|https://cdn.alpinelinux.org|${ALPINE_MIRROR}|g" \
+        /etc/apk/repositories \
     && grep -qF "$ALPINE_MIRROR" /etc/apk/repositories
 
 FROM alpine-sources AS dependencies
