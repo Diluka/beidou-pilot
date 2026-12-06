@@ -516,10 +516,46 @@ local function handle_move(context, state, command, now)
     accept_command(context, command)
 end
 
+-- 快捷战斗的自动接近：选最近可攻击目标，算一个“目标侧 40px、目标平台高度”的落点。
+local function combat_approach_target(world, object_ids)
+    if type(world) ~= "table" or type(world.character) ~= "table" then return nil, "world_unavailable" end
+    local character = world.character
+    if type(character.x) ~= "number" or type(character.y) ~= "number" then
+        return nil, "character_unavailable"
+    end
+    local wanted
+    if type(object_ids) == "string" and object_ids ~= "" then
+        wanted = {}
+        for part in object_ids:gmatch("[^,]+") do
+            local value = tonumber(part)
+            if value then wanted[value] = true end
+        end
+    end
+    local best, best_distance
+    for _, mob in ipairs(world.mobs or {}) do
+        local object_id = tonumber(mob.object_id)
+        if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number"
+            and (wanted == nil or wanted[object_id]) then
+            local dx, dy = mob.x - character.x, mob.y - character.y
+            local distance = dx * dx + dy * dy
+            if distance <= 1200 * 1200 and (not best or distance < best_distance) then
+                best, best_distance = mob, distance
+            end
+        end
+    end
+    return best
+end
+
 local function handle_combat(context, state, command, now)
     local mode = type(command.mode) == "string" and command.mode or "area_continuous"
     if mode ~= "area_continuous" and mode ~= "area_single" and mode ~= "objects" then
         reject_command(context, command, "invalid_combat_mode")
+        return
+    end
+    local world = world_module.observe(context)
+    local target, target_reason = combat_approach_target(world, command.object_ids)
+    if not target then
+        reject_command(context, command, target_reason or "target_not_found")
         return
     end
     cancel_active(context, state, "superseded")
@@ -543,6 +579,11 @@ local function handle_combat(context, state, command, now)
     request.proximity_range = tonumber(command.proximity_range)
     request.hp_floor = tonumber(command.hp_floor)
     if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
+    -- 先走到目标侧 40px、与目标同高度；movement 完成朝向后再由 combat 施法。
+    local dx = target.x - world.character.x
+    local direction = dx >= 0 and 1 or -1
+    request.approach_x = target.x - direction * 40
+    request.approach_y = target.y
     publish_request(context, state, request)
     state.pending_moves[request_id] = {command = command, started_at = now}
     accept_command(context, command)

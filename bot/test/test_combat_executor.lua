@@ -338,6 +338,20 @@ assert(#tasks == 1 and tasks[1].executor == "combat" and tasks[1].slots[1] == "s
 assert(tasks[1].params.mode == "area_single" and tasks[1].params.region_left == 1)
 assert(tasks[1].params.hp_floor == 0.5)
 assert(attack_handler.on_result(handler_goal, tasks[1], {status = "cleared"}).status == "done")
+-- 带接近落点时同一 Goal 先派 movement 再 combat；movement 到达不结束目标。
+local approach_goal = {id = "g1", spec = {kind = "attack", approach_x = 60, approach_y = 0,
+    directive = {mode = "area_continuous", region_left = 0, region_top = -50, region_right = 200,
+        region_bottom = 50, map_id = 100}}}
+local approach_tasks = attack_handler.start(approach_goal, 0)
+assert(#approach_tasks == 2 and approach_tasks[1].executor == "movement"
+    and approach_tasks[1].slots[1] == "move" and approach_tasks[1].params.x == 60,
+    "approach point should add a movement task before combat")
+assert(attack_handler.on_result(approach_goal, approach_tasks[1], {status = "arrived"}) == nil,
+    "arriving at the approach point must keep the combat goal active")
+local approach_failed = attack_handler.on_result(approach_goal, approach_tasks[1], {status = "blocked", reason = "no_path"})
+assert(approach_failed.status == "failed" and approach_failed.reason == "approach_no_path")
+local cleared = attack_handler.on_result(approach_goal, approach_tasks[2], {status = "cleared"})
+assert(cleared.status == "done")
 local failed = attack_handler.on_result(handler_goal, tasks[1], {status = "need_escape", reason = "mp_insufficient"})
 assert(failed.status == "failed" and failed.reason == "mp_insufficient")
 

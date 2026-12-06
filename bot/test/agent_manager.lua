@@ -15,7 +15,7 @@ package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipt
 package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1,
         mobs = {{object_id = 7, x = 4, y = 5, active = true, hp_percent = 50}},
-        character = {skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}}}}
+        character = {x = 1, y = 2, skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}}}}
 end}
 package.loaded["lib.terrain"] = {
     build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end,
@@ -76,6 +76,8 @@ local fight = published["agent.goal.request"]
 assert(fight.request_id == "fight" and fight.kind == "combat" and fight.mode == "area_continuous")
 assert(fight.region_left == 10 and fight.region_right == 30 and fight.skill_id == 4001002)
 assert(fight.range_policy == "proximity" and fight.proximity_range == 90)
+assert(fight.approach_x == -36 and fight.approach_y == 5,
+    "combat should approach 40px on the near side of the nearest target")
 assert(state.pending_moves.fight, "combat request should track a pending result")
 facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
 manager.step(context, state)
