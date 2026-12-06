@@ -517,7 +517,7 @@ local function handle_move(context, state, command, now)
 end
 
 -- 快捷战斗的自动接近：选最近可攻击目标，算一个“目标侧 40px、目标平台高度”的落点。
-local function combat_approach_target(world, object_ids)
+local function combat_approach_target(world, object_ids, region)
     if type(world) ~= "table" or type(world.character) ~= "table" then return nil, "world_unavailable" end
     local character = world.character
     if type(character.x) ~= "number" or type(character.y) ~= "number" then
@@ -536,9 +536,11 @@ local function combat_approach_target(world, object_ids)
         local object_id = tonumber(mob.object_id)
         if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number"
             and (wanted == nil or wanted[object_id]) then
+            local inside = region == nil or (mob.x >= region.left and mob.x <= region.right
+                and mob.y >= region.top and mob.y <= region.bottom)
             local dx, dy = mob.x - character.x, mob.y - character.y
             local distance = dx * dx + dy * dy
-            if distance <= 1200 * 1200 and (not best or distance < best_distance) then
+            if inside and distance <= 1200 * 1200 and (not best or distance < best_distance) then
                 best, best_distance = mob, distance
             end
         end
@@ -553,7 +555,17 @@ local function handle_combat(context, state, command, now)
         return
     end
     local world = world_module.observe(context)
-    local target, target_reason = combat_approach_target(world, command.object_ids)
+    local region = nil
+    if command.mode ~= "objects" then
+        region = {
+            left = tonumber(command.region_left), top = tonumber(command.region_top),
+            right = tonumber(command.region_right), bottom = tonumber(command.region_bottom),
+        }
+        if not region.left or not region.top or not region.right or not region.bottom then
+            region = nil
+        end
+    end
+    local target, target_reason = combat_approach_target(world, command.object_ids, region)
     if not target then
         reject_command(context, command, target_reason or "target_not_found")
         return
