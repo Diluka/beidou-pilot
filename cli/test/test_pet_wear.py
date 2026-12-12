@@ -13,8 +13,8 @@ class PetWearTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev"))
         self.enterContext(patch.object(pet_wear.time, "sleep"))
         self.enterContext(patch.object(pet_wear.time, "monotonic", side_effect=range(200)))
-        self.owner = self.enterContext(patch.object(pet_wear, "require_workflow_character"))
-        bridge = self.enterContext(patch.object(pet_wear, "BridgeClient")).return_value
+        self.owner = self.enterContext(patch.object(pet_wear.pet_offers, "require_workflow_character"))
+        self.bridge = bridge = self.enterContext(patch.object(cashshop, "_bridge")).return_value
         self.state = dict(
             instance_id="i",
             run_id="r",
@@ -52,6 +52,8 @@ class PetWearTest(unittest.TestCase):
         self.windows = [{"vtables": ["0xb3f13c"]}]
         self.focus = self.bag
         self.backend = Mock()
+        self.backend.runtime.character_id = 9
+        self.backend.runtime.run_id = "r"
         self.backend.read.side_effect = self.read
         self.backend.desktop.side_effect = self.desktop
         self.enterContext(patch.object(ui, "focus_game"))
@@ -116,6 +118,23 @@ class PetWearTest(unittest.TestCase):
             pet_wear.wear(self.backend, **self.args)
         self.assertEqual(raised.exception.code, "pet_wear_unconfirmed" if attempted else "pet_wear_rejected")
         self.assertEqual(len(self.clicks), int(attempted))
+
+    def test_delayed_first_shop_frame_after_equipping_does_not_replay(self):
+        stale = True
+
+        def snapshot():
+            nonlocal stale
+            if self.state["scene_generation"] == 10 and stale:
+                stale = False
+                raise ClientError("stale_bridge_state", "等待切入商城后的第一帧。")
+            return self.state.copy()
+
+        self.bridge.snapshot.side_effect = snapshot
+        self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
+        self.assertFalse(stale)
+        self.assertEqual(len(self.clicks), 1)
+        self.open_shop.assert_called_once_with(self.backend)
+        self.close_shop.assert_called_once()
 
     def test_snowman_first_slot_refreshed_after_return(self):
         result = pet_wear.wear(self.backend, **self.args)

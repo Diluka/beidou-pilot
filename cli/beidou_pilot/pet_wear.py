@@ -4,10 +4,8 @@ import os
 import time
 from typing import cast
 
-from . import cashshop, pet, ui
+from . import cashshop, pet, pet_offers, ui
 from .backend import Backend, ClientError, JsonObject
-from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
-from .control_lease import require_workflow_character
 from .engines.inventory import InventorySnapshot
 from .engines.ui import UIWindow
 from .items import BAG_EQUIP_TAB
@@ -25,31 +23,14 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             or instance <= 0
         ):
             raise ClientError("invalid_target", "只接受普通背包前 24 槽中的宠物配饰或已支持的宠物装备。")
-        bridge = BridgeClient(backend.root, backend.name, backend.instance)
-        start = bridge.snapshot()
-        actor = start["character"]
-        if not start["ready"] or not actor or start["map_id"] is None:
-            raise ClientError("character_unavailable", "未确认原角色与地图。")
-        cid = actor["id"]
-        require_workflow_character(cid)
+        browser = pet_offers._Browser(backend)
+        start, cid = browser.source, browser.cid
         scene = start["scene_generation"]
 
-        def check(*, shop: bool = False) -> BridgeSnapshot:
-            require_input_idle(bridge, start["instance_id"], start["run_id"])
-            state = bridge.snapshot()
-            character = state["character"]
-            if any(state[k] != start[k] for k in ("pid", "instance_id", "run_id")) or (
-                character and character["id"] != cid
-            ):
-                raise ClientError("identity_changed", "客户端或角色已变化。")
-            if not shop and (
-                not state["ready"]
-                or not character
-                or state["map_id"] != start["map_id"]
-                or state["scene_generation"] != scene
-            ):
+        def check() -> None:
+            state = browser.check(field=True, returned=scene != start["scene_generation"])
+            if state["scene_generation"] != scene:
                 raise ClientError("scene_changed", "穿戴期间角色不在原地图或场景已变化。")
-            return state
 
         def verify(data: JsonObject) -> None:
             client = data.get("client")
@@ -229,10 +210,10 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
         opened_shop = cashshop.open_shop(backend)
         if opened_shop.get("opened") is not True or opened_shop.get("already_open") is not False:
             raise ClientError("cashshop_changed", "未确认本次进入商城。")
-        shop_scene = check(shop=True)["scene_generation"]
+        shop_scene = browser.check()["scene_generation"]
 
         def before_exit(page: JsonObject) -> None:
-            current = check(shop=True)
+            current = browser.check(page=page)
             client = page.get("client")
             if (
                 not isinstance(client, dict)
@@ -246,9 +227,7 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
         closed = cashshop.close_shop(backend, before_exit=before_exit)
         if closed.get("closed") is not True or closed.get("already_closed") is not False:
             raise ClientError("cashshop_changed", "未确认本次退出商城。")
-        scene = check(shop=True)["scene_generation"]
-        if scene <= start["scene_generation"]:
-            raise ClientError("scene_stale", "尚未确认商城回图的新场景。")
+        scene = browser.check(field=True, returned=True)["scene_generation"]
         epoch, current_slot, refreshed, current_ref = observe()
         check()
         if (
