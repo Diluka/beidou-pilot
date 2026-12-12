@@ -267,6 +267,16 @@ class TestQuickService(TestCase):
         self.assertEqual(self.apply()["status"], "duplicate")
         self.assertEqual(len(self.commands), 4)
 
+    def test_arrival_can_precede_final_click_receipt(self):
+        def lost_after_arrival():
+            self.arrive()
+            raise ClientError("script_center_not_confirmed", "换图时点击回执未到")
+
+        self.pages = [home(1200, 300), MENU, TOWNS, lost_after_arrival]
+        result = self.apply()
+        self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
+        self.assertEqual(len(self.commands), 4)
+
     def test_missing_arrival_or_wrong_charge_is_unknown(self):
         def wrong_charge():
             self.state.update(map_id=101000000, scene_generation=6)

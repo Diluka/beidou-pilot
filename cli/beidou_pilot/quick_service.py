@@ -208,15 +208,31 @@ class _Service:
             raise ClientError("wallet_changed", "传送前金币已变化。")
         if mesos < fare:
             raise ClientError("insufficient_mesos", "金币不足以支付页面标价，未选择目的地。")
-        self.click(page, link=target.index, commit=True)
+        try:
+            self.click(page, link=target.index, commit=True)
+        except ClientError as error:
+            if error.code != "script_center_not_confirmed":
+                raise
+            # 换图可能早于最终点击回执。此后只观察实到与扣款，绝不再点一次。
+            self.sent = True
         until = time.monotonic() + _WAIT
         while True:
-            state = self.check(arrival=True)
-            if state["ready"] and state["map_id"] == target.map_id:
-                after = self.mesos()
-                self.result.update(map_id=state["map_id"], mesos_after=after)
-                if mesos - after == fare:
-                    return "arrived"
+            try:
+                state = self.check(arrival=True)
+                if (
+                    state["ready"]
+                    and state["map_id"] == target.map_id
+                    and state["scene_generation"] != self.source["scene_generation"]
+                ):
+                    after = self.mesos()
+                    self.result.update(map_id=state["map_id"], mesos_after=after)
+                    if mesos - after == fare:
+                        return "arrived"
+            except ClientError as error:
+                if error.code not in {"stale_bridge_state", "native_observation_timeout"} or time.monotonic() >= until:
+                    raise
+                time.sleep(0.05)
+                continue
             if time.monotonic() >= until:
                 raise ClientError("arrival_not_confirmed", "目标地图或实际扣款未确认。", {"map_id": state["map_id"]})
             time.sleep(0.05)
