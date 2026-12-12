@@ -125,7 +125,23 @@ def checkout(backend: Backend, *, item_id: int, sn: int, price: int, credit: int
         if opened["already_open"]:
             raise ClientError("cashshop_already_open", "不能接管已打开的商城。")
         entered = True
+        # 切入商城后商品页可能先出现，桥还没发布离开地图后的第一帧。此时未选品、未输入，
+        # 等新场景就绪再绑定当前商品页，不跨场景复用 open 的首帧。
         initial = opened["cashshop"]
+        deadline = shop.time.monotonic() + 5
+        while True:
+            current = browser.check()
+            if (
+                current["scene_generation"] > browser.source["scene_generation"]
+                and current["scene_generation"] == initial.get("scene_generation")
+                and current.get("ready") is False
+            ):
+                break
+            if shop.time.monotonic() >= deadline:
+                raise ClientError("shop_not_ready", "未确认原角色已切换到商城，未选择商品。")
+            shop.time.sleep(0.1)
+            initial = shop._observe_retry(backend)
+        initial = shop._observe_retry(backend)
         locker = initial.get("locker")
         if (
             not isinstance(locker, dict)

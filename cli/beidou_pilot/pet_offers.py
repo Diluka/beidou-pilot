@@ -102,8 +102,9 @@ class _Browser:
             # 不能沿用等待前的商品、按钮或确认窗；忽略每次采样都会变化的序号和时间。
             current = shop._observe_retry(self.backend)
             fields = (current.keys() | page.keys()) - {"seq", "observed_at", "read_seconds"}
-            if any(current.get(k) != page.get(k) for k in fields):
-                raise ClientError("cashshop_changed", "等待新鲜采样期间商城页面已变化，未继续操作。")
+            changed = sorted(k for k in fields if current.get(k) != page.get(k))
+            if changed:
+                raise ClientError("cashshop_changed_" + changed[0], "等待新鲜采样期间商城页面已变化，未继续操作。")
         return state
 
     def check(self, *, field: bool = False, returned: bool = False, page: JsonObject | None = None) -> BridgeSnapshot:

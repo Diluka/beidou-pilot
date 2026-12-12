@@ -202,6 +202,20 @@ class PetPurchase(unittest.TestCase):
         self.bridge.cashshop_open.assert_called_once_with()
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
 
+    def test_grid_precedes_first_shop_scene(self):
+        early = True
+
+        def first_frame(phase, page):
+            nonlocal early
+            if phase == "page" and early:
+                page["scene_generation"] = 2
+                early = False
+
+        self.change = first_frame
+        self.assertEqual(self.checkout()["status"], "delivered")
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
+        self.bridge.cashshop_open.assert_called_once_with()
+
     def test_changed_modal_during_stale_wait_never_confirmed(self):
         def snapshot():
             if self.phase == "modal":
