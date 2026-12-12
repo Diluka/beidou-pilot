@@ -30,6 +30,7 @@ from .bot_package import (
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
+from .quick_rewards import TIERS
 from .rules import advancement
 from .snapshot import collect, format_snapshot
 from .strategies import (
@@ -199,8 +200,9 @@ def parser() -> Parser:
     advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
     advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
     advance.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复转职")
-    claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取脚本中心新人福利")
-    claim.add_argument("reward", choices=["newbie"])
+    claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取新人福利、每日签到或在线奖励")
+    claim.add_argument("reward", choices=["newbie", "daily", "online"])
+    claim.add_argument("--tier", type=int, choices=TIERS, help="在线奖励档位（分钟），仅 online 必填")
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
     teleport = actions.add_parser("teleport", parents=[common], allow_abbrev=False, help="查询或执行超级传送")
     transfers = teleport.add_subparsers(dest="transfer", required=True, parser_class=Parser)
@@ -476,8 +478,8 @@ def _await_agent_sessions(
         if controller:
             if controller.get("status") == "failed":
                 raise _agent_start_error(controller)
-            if controller.get("return_reason") == "advance_handoff":
-                return {"agent_sessions": found, "handoff": "advance"}
+            if controller.get("return_reason") in ("advance_handoff", "reward_handoff"):
+                return {"agent_sessions": found, "handoff": str(controller["return_reason"]).removesuffix("_handoff")}
             value = controller.get("return_value")
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
@@ -595,6 +597,8 @@ def start_default_bot(
             extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
         if resume := os.environ.get("BEIDOU_ADVANCE_RESUME"):
             extra["advance_resume"] = json.loads(resume)
+        if resume := os.environ.get("BEIDOU_REWARD_RESUME"):
+            extra["reward_resume"] = json.loads(resume)
     try:
         report = launch_script(
             bridge,
@@ -634,10 +638,8 @@ def start_default_bot(
     if report["status"] == "completed":
         completed = report.get("script")
         if isinstance(completed, dict) and completed.get("control_released") is True:
-            if completed.get("return_reason") == "advance_handoff":
-                report["handoff"] = "advance"
-            elif completed.get("return_reason") == "supply_handoff":
-                report["handoff"] = "supply"
+            if completed.get("return_reason") in ("advance_handoff", "supply_handoff", "reward_handoff"):
+                report["handoff"] = str(completed["return_reason"]).removesuffix("_handoff")
     if automatic and report["status"] != "running" and not report.get("handoff"):
         raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
     return report
@@ -747,6 +749,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport", "advance"}:
         from . import script_center
 
+        if args.quick_action == "claim" and (args.reward == "online") != (args.tier is not None):
+            raise ClientError("usage", "仅 quick claim online 需要且必须指定 --tier 分钟。")
         # 一次服务可跨多页，单步菜单操作也必须使用同一输入锁。
         with control(backend, f"quick {args.quick_action}"):
             if args.quick_action == "center":
@@ -760,6 +764,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             if args.quick_action == "advance":
                 return advance_job(backend, job=args.job, request_id=args.request_id)
             if args.quick_action == "claim":
+                from .quick_rewards import claim_daily, claim_online
+
+                if args.reward == "daily":
+                    return claim_daily(backend, request_id=args.request_id)
+                if args.reward == "online":
+                    return claim_online(backend, tier=args.tier, request_id=args.request_id)
                 return claim_newbie(backend, request_id=args.request_id)
             return teleport_apply(backend, destination=args.destination, request_id=args.request_id)
     if cmd in {"login", "character"}:

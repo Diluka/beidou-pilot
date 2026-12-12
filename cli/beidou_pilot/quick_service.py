@@ -14,6 +14,7 @@ from .teleport_catalog import destination_for
 
 _CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
 _WAIT = 20.0
+_UNCONFIRMED = {"script_center_not_confirmed", "script_center_publish_failed"}
 # 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
 _JOB_MENU = {
     0: {100: "战士", 200: "法师", 300: "弓箭手", 400: "飞侠", 500: "海盗"},
@@ -140,23 +141,35 @@ class _Service:
         if not bounds or not (bounds["left"] <= x < bounds["right"] and bounds["top"] <= y < bounds["bottom"]):
             raise ClientError("target_offscreen", "目标不在当前对话窗口内。")
         self.check()
-        self.bridge.script_center("click", x=x, y=y)
+        try:
+            self.bridge.script_center("click", x=x, y=y)
+        except ClientError as error:
+            # 最终点击的发布或回执不明也可能已经发奖，不得把它报告为未提交。
+            if commit and error.code in _UNCONFIRMED:
+                self.sent = True
+            raise
         self.sent |= commit
 
-    def advance(self, page: JsonObject, link: int, label: str) -> JsonObject:
+    def advance(
+        self, page: JsonObject, link: int, label: str, *, commit: bool = False, opening_reward: bool = False
+    ) -> JsonObject:
         if _option(page, link)["text"] != label:
             raise ClientError("choice_changed", "选项编号与名称不匹配。", {"lines": page["lines"]})
-        self.click(page, link=link)
-        return self.wait_page(page)
+        self.click(page, link=link, commit=commit)
+        return self.wait_page(page, opening_reward=opening_reward)
 
-    def wait_page(self, previous: JsonObject, *, closing: bool = False) -> JsonObject:
-        until = time.monotonic() + _WAIT
+    def wait_page(self, previous: JsonObject, *, closing: bool = False, opening_reward: bool = False) -> JsonObject:
+        started = time.monotonic()
         while True:
             page = self.backend.read("dialog")
             if _closed(page):
                 if closing:
                     return page
-                raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
+                # 在线奖励由首页 dispose 后另开 NPC，实测两页之间可能有一帧无对话。
+                # 只在进入奖励脚本时允许短暂空窗，后继页面仍须核对原 NPC、角色与完整正文。
+                if not opening_reward or time.monotonic() - started >= 1:
+                    raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
+                self.check()
             if page.get("dialog_open") is True:
                 expected_npc = previous["npc_id"] if closing else script_center.SCRIPT_CENTER_NPC_ID
                 if page.get("npc_id") != expected_npc:
@@ -169,7 +182,7 @@ class _Service:
                     ):
                         self.check()
                         return page
-            if time.monotonic() >= until:
+            if time.monotonic() - started >= _WAIT:
                 raise ClientError("page_not_confirmed", "未确认脚本中心页面切换。", {"lines": page.get("lines")})
             time.sleep(0.05)
 
@@ -182,6 +195,13 @@ class _Service:
                 raise
             # 已有明确领取结论时，单独报告关窗失败，不让调用方误判为可以再领。
             self.result.update(close_error=error.code)
+
+    def reopen_after_reward(self, receipt: JsonObject) -> tuple[JsonObject, int, int]:
+        self.close(receipt)
+        # 开发服 NPCScriptManager.action 会刷新最后对话时间；Client.canClickNPC 要求严格超过 500 ms。
+        # 仅在领取后重查余额前等待，避免首页请求被丢弃，不重发领取动作。
+        time.sleep(0.6)
+        return self.center()
 
     def claim(self) -> str:
         home, mesos, cash = self.center()
@@ -206,12 +226,8 @@ class _Service:
         expected = f"恭喜您获得：{reward[1]}万金币{reward[2]}万点券祝您游戏愉快！"
         if receipt["dialog_type"] != 0 or _text(receipt) != expected:
             raise ClientError("receipt_changed", "领取结果与确认页不符。", {"lines": receipt["lines"]})
-        self.close(receipt)
-        # 开发服 NPCScriptManager.action 会刷新最后对话时间；Client.canClickNPC 要求严格超过 500 ms。
-        # 仅在领取后重查余额前等待，避免首页请求被丢弃，不重发领取动作。
-        time.sleep(0.6)
         # 只重读首页余额，不再进入领取页。到账文字本身不能证明点券实际变化。
-        home, after, current_cash = self.center()
+        home, after, current_cash = self.reopen_after_reward(receipt)
         self.result.update(mesos_after=after, cash_after=current_cash)
         if after - mesos != gain or current_cash - cash != credit:
             raise ClientError("reward_mismatch", "金币或点券变化与确认页不符。")
@@ -332,12 +348,16 @@ class _Service:
             time.sleep(0.05)
 
 
-def _run(backend: Backend, request_id: str | None, action: Callable[[_Service], str]) -> JsonObject:
+def _run(
+    backend: Backend, request_id: str | None, action: Callable[[_Service], str], *, reward: str | None = None
+) -> JsonObject:
     if request_id is None:
         request_id = uuid.uuid4().hex
     elif not re.fullmatch(r"[0-9a-f]{32}", request_id):
         raise ClientError("usage", "request-id 必须是 32 位小写十六进制。")
     service = _Service(backend, request_id)
+    if reward:
+        service.result.update(reward=reward)
     # 首次输入之前占用事务号；进程退出或后验未知也不能让同号再发。
     marker = backend.paths.runtime_directory / "quick-service" / request_id
     try:
@@ -351,14 +371,16 @@ def _run(backend: Backend, request_id: str | None, action: Callable[[_Service], 
         service.bind()
         status = action(service)
     except ClientError as error:
-        unknown = service.sent or error.code in {"script_center_not_confirmed", "script_center_publish_failed"}
+        unknown = service.sent or error.code in _UNCONFIRMED
         status = "unknown" if unknown else "rejected"
+        if reward and not service.sent:
+            service.result.update(reward_submitted=False)
         service.result.update(reason=error.code, message=error.message, details=error.details)
     return {**service.result, "status": status}
 
 
 def claim_newbie(backend: Backend, *, request_id: str | None = None) -> JsonObject:
-    return _run(backend, request_id, _Service.claim)
+    return _run(backend, request_id, _Service.claim, reward="newbie")
 
 
 def advance_job(backend: Backend, *, job: int, request_id: str | None = None) -> JsonObject:

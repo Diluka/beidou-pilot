@@ -1,0 +1,287 @@
+"""按 1.12 原生对话回放签到及分档奖励；不以点击成功代替到账。"""
+
+from unittest.mock import patch
+
+from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.errors import ClientError
+from beidou_pilot.quick_rewards import TIERS, claim_daily, claim_online
+from beidou_pilot.quick_service import claim_newbie
+from .test_quick_service import CLOSED, OFFER, REQUEST, QuickServiceCase, home, page
+
+SIGN = page(0, ["签到成功"], buttons=(1, 2))
+SIGNED = page(0, ["您已经签到过了，请明天再来"], buttons=(1, 2))
+LABELS = {10: "10分钟", 30: "30分钟", 60: "  1小时", 120: "  2小时", 240: "  4小时", 360: "  6小时", 480: "  8小时"}
+
+
+def menu(minutes, clock, claimed=()):
+    lines = [
+        "亲爱的玩家：测试，感谢您持续在线支持！",
+        "今日已累积在线：" + clock,
+        "我们为您准备了丰厚的在线时长奖励，点击领取下方的奖励：",
+    ]
+    choices = []
+    for link, (tier, label) in enumerate(LABELS.items()):
+        action = "\t  已领" if tier in claimed else "领取" if minutes >= tier else "查看"
+        lines.append(f"{action}【{label}】在线奖励 ")
+        if tier not in claimed:
+            choices.append((link, lines[-1]))
+    lines.extend(["【领取说明】", " · 每日0点重置累计时长", " · 背包空间不足将不会发放奖励"])
+    return page(4 if choices else 0, lines, tuple(choices), (2,) if choices else (1, 2))
+
+
+def offer(tier, lines):
+    return page(1, [f"【{LABELS[tier]}】在线奖励列表", *lines, "你已满足领取条件，是否领取奖励？"], buttons=(6, 7, 2))
+
+
+TEN = ["     × 10000", "    北斗卫星指导书 × 5"]
+FOUR = ["     × 200000", "    点券 × 4000", "    北斗卫星指导书 × 25", "    绝对音感 × 1"]
+
+
+class TestQuickRewards(QuickServiceCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("beidou_pilot.quick_service.time.sleep"))
+        self.books = {"inventory_type": 2, "item_id": 2430033, "slot": 1, "quantity": 5}
+        self.notes = {"inventory_type": 4, "item_id": 4310000, "slot": 1, "quantity": 2}
+        self.inventory = {
+            "instance_id": "test",
+            "client": {"run_id": "run"},
+            "scene_generation": 5,
+            "native_values_valid": True,
+            "capacities": {"2": 40, "4": 40},
+            "items": [self.books, self.notes],
+        }
+
+    def read(self, domain):
+        if domain == "inventory":
+            return self.inventory
+        return super().read(domain)
+
+    def test_daily_immediate_grant_and_preexisting_stack(self):
+        def sign():
+            self.books["quantity"] += 1
+            return SIGN
+
+        self.pages = [home(1200, 300), sign, CLOSED]
+        result = dispatch(self.backend, parser().parse_args(["quick", "claim", "daily", "--request-id", REQUEST]))
+        self.assertEqual(
+            (result["status"], result["reward"], result["item"], result["item_id"], result["quantity"]),
+            ("claimed", "daily", "北斗卫星指导书", 2430033, 1),
+        )
+        self.assertEqual((result["quantity_before"], result["quantity_after"]), (5, 6))
+        self.assertEqual(claim_daily(self.backend, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(self.commands, [("open", None, None), ("click", 35, 60), ("click", 40, 190)])
+        self.pages = [home(1200, 300), SIGNED, CLOSED]
+        self.assertEqual(claim_daily(self.backend)["status"], "already_claimed")
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_signing_needs_trustworthy_free_consumable_slot_before_registration(self):
+        for change, reason in (
+            ({"capacities": {"2": 1}}, "inventory_full"),
+            ({"capacities": {}}, "inventory_unavailable"),
+            ({"native_values_valid": False}, "inventory_unavailable"),
+            ({"client": {"run_id": "other"}}, "inventory_unavailable"),
+            ({"scene_generation": 6}, "inventory_unavailable"),
+        ):
+            with self.subTest(change=change), patch.dict(self.inventory, change):
+                result = claim_daily(self.backend)
+                self.assertEqual((result["status"], result["reason"]), ("rejected", reason))
+        self.assertFalse(self.commands)
+
+    def test_signing_text_alone_is_unknown_and_never_repeated(self):
+        self.pages = [home(1200, 300), SIGN, CLOSED]
+        result = claim_daily(self.backend, request_id=REQUEST)
+        self.assertEqual(result["status"], "unknown")
+        self.assertNotIn("reward_submitted", result)
+        self.assertEqual(claim_daily(self.backend, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(len(self.commands), 3)
+
+    def test_menu_handoff_can_have_one_empty_observation(self):
+        self.pages = [home(1200, 300), CLOSED, CLOSED]
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and len(self.commands) == 2 and current == CLOSED:
+                self.dialog = menu(22, "22分钟", (10,))
+            return current
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._WAIT", 1):
+            result = claim_online(self.backend, tier=10)
+        self.assertEqual((result["status"], result["claimed_tiers"]), ("already_claimed", [10]))
+        self.assertEqual(self.commands, [("open", None, None), ("click", 40, 60), ("click", 70, 190)])
+
+    def test_menu_returns_duration_and_previous_tiers_without_clicking_view(self):
+        for mins, clock, done in ((0, " 0分钟", ()), (60, "  1小时", (10,)), (62, "  1小时 2分钟", (10, 60))):
+            self.pages = [home(1200, 300), menu(mins, clock, done), CLOSED]
+            result = claim_online(self.backend, tier=240)
+            self.assertEqual(
+                (result["status"], result["reason"], result["online_minutes"], result["claimed_tiers"]),
+                ("rejected", "insufficient_time", mins, list(done)),
+            )
+            self.assertEqual(self.commands[-1], ("click", 70, 190))
+        self.assertEqual(len(self.commands), 9)
+
+    def test_all_tiers_claimed_page_is_message_not_menu(self):
+        self.pages = [home(1200, 300), menu(480, "  8小时", LABELS), CLOSED]
+        result = claim_online(self.backend, tier=480)
+        self.assertEqual((result["status"], result["claimed_tiers"]), ("already_claimed", list(LABELS)))
+        self.assertEqual(self.commands[-1], ("click", 40, 190))
+
+    def test_online_reset_and_invalid_tier(self):
+        for arguments in (
+            ["daily", "--tier", "10"],
+            ["newbie", "--tier", "60"],
+            ["online"],
+            ["online", "--tier", "45"],
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(ClientError) as error:
+                dispatch(self.backend, parser().parse_args(["quick", "claim", *arguments]))
+            self.assertEqual(error.exception.code, "usage")
+        self.assertFalse(self.commands)
+        with self.assertRaises(ClientError):
+            claim_online(self.backend, tier=180)
+        self.pages = [home(1200, 300), page(0, ["在线奖励正在初始化中，请稍后再试..."], buttons=(1, 2)), CLOSED]
+        result = claim_online(self.backend, tier=60)
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "reward_initializing"))
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_online_checks_all_tiers_contents_and_reopens_for_claim_status(self):
+        self.assertEqual(tuple(TIERS), tuple(LABELS))
+        for index, (tier, mesos, cash, books, notes) in enumerate(
+            (
+                (10, 10000, 0, 5, 0),
+                (30, 50000, 1000, 10, 0),
+                (60, 100000, 1000, 15, 0),
+                (120, 150000, 3000, 20, 0),
+                (240, 200000, 4000, 25, 1),
+                (360, 400000, 5000, 30, 2),
+                (480, 500000, 6000, 35, 3),
+            )
+        ):
+            with self.subTest(tier=tier):
+                rows = [f"     × {mesos}"]
+                if cash:
+                    rows.append(f"    点券 × {cash}")
+                rows.append(f"    北斗卫星指导书 × {books}")
+                if notes:
+                    rows.append(f"    绝对音感 × {notes}")
+
+                def give():
+                    self.mesos += mesos
+                    self.books["quantity"] += books
+                    self.notes["quantity"] += notes
+                    return page(0, rows, buttons=(1, 2))
+
+                self.pages = [
+                    home(self.mesos, 300),
+                    menu(480, "  8小时", TIERS[:index]),
+                    offer(tier, rows),
+                    give,
+                    CLOSED,
+                    home(self.mesos + mesos, 300 + cash),
+                    menu(481, "  8小时 1分钟", TIERS[: index + 1]),
+                    CLOSED,
+                ]
+                args = parser().parse_args(["quick", "claim", "online", "--tier", str(tier)])
+                result = dispatch(self.backend, args)
+                self.assertEqual(
+                    (
+                        result["reward"],
+                        result["status"],
+                        result["tier"],
+                        result["online_minutes"],
+                        result["claimed_tiers"],
+                    ),
+                    ("online", "claimed", tier, 481, list(TIERS[: index + 1])),
+                )
+                self.assertEqual(self.commands[-6:-4], [("click", 30 + index * 5, 60), ("click", 190, 190)])
+                self.assertEqual(self.dialog, CLOSED)
+
+    def test_full_bag_message_is_reported_verbatim_after_confirmation(self):
+        lines = [" 背包空间不足，无法兑换以下物品：", "    绝对音感 × 1"]
+        self.pages = [home(1200, 300), menu(240, "4小时"), offer(240, FOUR), page(0, lines, buttons=(1, 2)), CLOSED]
+        result = claim_online(self.backend, tier=240)
+        self.assertEqual(
+            (result["status"], result["reason"], result["details"]["lines"]), ("rejected", "inventory_full", lines)
+        )
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_drifted_menu_or_confirmation_cannot_claim(self):
+        for broken in ("wrong_link", "wrong_text", "missing", "bad_time", "contradiction", "offer"):
+            with self.subTest(broken=broken):
+                self.dialog = CLOSED
+                self.commands.clear()
+                current = menu(60, "1小时")
+                self.pages = [home(1200, 300), current]
+                if broken == "wrong_link":
+                    current["choices"][0]["link_id"] = 2
+                if broken == "wrong_text":
+                    current["choices"][2]["text"] = "领取【4小时】在线奖励"
+                if broken == "missing":
+                    current["lines"].pop(4)
+                if broken == "bad_time":
+                    current["lines"][1] = "今日已累积在线：1小时99分钟"
+                if broken == "contradiction":
+                    current["lines"][1] = "今日已累积在线：0分钟"
+                if broken == "offer":
+                    self.pages.append(offer(60, TEN))
+                result = claim_online(self.backend, tier=60)
+                self.assertEqual(result["status"], "rejected")
+                self.assertNotIn(("click", 190, 190), self.commands)
+
+    def test_online_refuses_overflow_on_either_balance_before_selecting(self):
+        for self.mesos, cash in ((2147483640, 0), (100, 2147483640)):
+            self.pages = [home(self.mesos, cash), menu(60, "1小时"), CLOSED]
+            self.assertEqual(claim_online(self.backend, tier=60)["reason"], "reward_overflow")
+            self.assertEqual(self.dialog, CLOSED)
+
+    def test_every_online_delta_and_claim_marker_are_required(self):
+        for missing in ("mesos", "cash", "books", "notes", "marker", "receipt"):
+            with self.subTest(missing=missing):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.mesos = 1200
+
+                def give():
+                    if missing != "mesos":
+                        self.mesos += 200000
+                    if missing != "books":
+                        self.books["quantity"] += 25
+                    if missing != "notes":
+                        self.notes["quantity"] += 1
+                    return page(0, TEN if missing == "receipt" else FOUR, buttons=(1, 2))
+
+                self.pages = [
+                    home(1200, 300),
+                    menu(240, "4小时"),
+                    offer(240, FOUR),
+                    give,
+                    CLOSED,
+                    home(1200 if missing == "mesos" else 201200, 300 if missing == "cash" else 4300),
+                    menu(240, "4小时", () if missing == "marker" else (240,)),
+                    CLOSED,
+                ]
+                result = claim_online(self.backend, tier=240)
+                self.assertEqual(result["status"], "unknown")
+                self.assertNotIn("reward_submitted", result)
+                self.assertEqual(
+                    claim_online(self.backend, tier=240, request_id=result["request_id"])["status"], "duplicate"
+                )
+                self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_only_pre_grant_uncertainty_proves_not_submitted(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "未确认点击。")
+
+        for claim, before in (
+            (claim_newbie, [home(1200, 300), OFFER]),
+            (claim_daily, [home(1200, 300)]),
+            (lambda backend: claim_online(backend, tier=10), [home(1200, 300), menu(10, "10分钟"), offer(10, TEN)]),
+        ):
+            for index in range(len(before) + 1):
+                self.dialog = CLOSED
+                self.pages = [*before[:index], lost]
+                result = claim(self.backend)
+                self.assertEqual(result["status"], "unknown")
+                self.assertEqual(result.get("reward_submitted"), False if index < len(before) else None)

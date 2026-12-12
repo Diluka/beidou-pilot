@@ -15,6 +15,7 @@ local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local growth = require("lib.agent.profession")
+local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
 
 local M = {}
@@ -745,6 +746,8 @@ function M.step(context, state)
         local plan, reason = growth.start(context, world)
         if not plan then return false, reason end
         state.profession = plan
+        state.rewards = rewards.start(context, world)
+        if state.rewards.resume then plan = state.rewards end
         if plan.resume then
             state.active_request = plan.resume
             if plan.resume.kind == "hunt" then
@@ -763,11 +766,16 @@ function M.step(context, state)
         end
     end
     local paused, handoff = growth.step(context, state, world)
+    local service = "advance"
+    if not paused then
+        paused, handoff = rewards.step(context, state, world)
+        service = "reward"
+    end
     if not paused then step_sessions(context, state, now) end
     publish_active_request(context, state)
     io_module.publish(context, world, now, "agent")
-    if handoff then return handoff, "advance_handoff" end
-    if paused then return {profession = context.state.profession_report} end
+    if handoff then return handoff, service .. "_handoff" end
+    if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end
     return true
 end
 

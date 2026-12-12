@@ -79,12 +79,19 @@ class TickCliContract(unittest.TestCase):
             code = main(["--json", "--root", str(self.files.root), *arguments])
         return code, json.loads(output.getvalue())
 
-    def test_autostart_distinguishes_verified_supply_handoff_from_script_exit(self) -> None:
+    def test_autostart_distinguishes_released_handoffs_from_script_exit(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        for reason, released in ((None, True), ("supply_handoff", False), ("supply_handoff", True)):
+        for reason, released in (
+            (None, True),
+            ("supply_handoff", False),
+            ("supply_handoff", True),
+            ("advance_handoff", True),
+            ("reward_handoff", True),
+            ("reward_handoff", False),
+        ):
             with (
                 self.subTest(reason=reason, released=released),
                 patch(
@@ -96,9 +103,9 @@ class TickCliContract(unittest.TestCase):
                 ),
             ):
                 (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
-                if reason == "supply_handoff" and released:
+                if reason and released:
                     result = start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
-                    self.assertEqual(result["handoff"], "supply")
+                    self.assertEqual(result["handoff"], reason.removesuffix("_handoff"))
                 else:
                     with self.assertRaises(ClientError) as raised:
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)

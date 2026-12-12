@@ -16,6 +16,14 @@ nodes:
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
         description: 当前 GUI CLI、常驻 Lua 与养成能力边界。
+  - id: character-care.rewards
+    kind: scenario
+    name: 自动签到和分档领取在线奖励
+    summary: 新版机器人按游戏日安排签到，依据菜单实测时长领取各档，结束后继续原目标。
+    aliases: [自动领奖, 在线时长, 每日签到]
+    anchors:
+      - {kind: file, value: bot/lib/agent/rewards.lua, description: 决定何时签到、领取哪一档，记录本日处理结果。}
+      - {kind: file, value: cli/beidou_pilot/supply_supervisor.py, description: 核对已放键的主控并在互斥窗口执行单次领取和续启。}
   - id: character-care.equip
     kind: operation
     name: 在 GUI 背包中更换装备
@@ -242,6 +250,8 @@ nodes:
 relations:
   - {from: character-care.profession, type: part_of, to: character-care, summary: 新版机器人统一调度转职和加点。}
   - {from: character-care.profession, type: constrained_by, to: character-care.skill-route, summary: 只沿同一条职业链分配技能点。}
+  - {from: character-care.rewards, type: part_of, to: character-care, summary: 新版机器人负责按日领取角色签到与账号在线奖励。}
+  - {from: character-care.rewards, type: invokes, to: world-interaction.quick-service, summary: 一次只执行本次签到或指定时长档位。}
   - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
   - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
@@ -282,6 +292,28 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.rewards.flow
+    name: 自动领取每日签到与在线奖励
+    summary: 签到与在线档位各自记录，一项未确认不妨碍后续其他奖励。
+    scenario: character-care.rewards
+    startsAt: [due]
+    steps:
+      - {id: due, kind: decision, name: 本日是否有待处理的奖励？, summary: 优先签到，再按上次菜单的累计时长估算下一档。}
+      - {id: ready, kind: decision, name: 现在可以交接吗？, summary: 角色存活，职业操作已让出控制，对话和商店空闲。}
+      - {id: wait, kind: outcome, name: 正常运行，稍后再判断, summary: 跨日重新判断，未到时间不反复打开菜单。}
+      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 核对同一角色和场景，再按实际菜单判断。, concept: world-interaction.quick-service}
+      - {id: finish, kind: action, name: 本日不再请求该项, summary: 分开标明已领和未确认，未知不能记作成功或自动重发。}
+      - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
+      - {id: resume, kind: outcome, name: 续启主控并继续原目标, summary: 只恢复同一角色、场景和本次交接的目标。}
+    transitions:
+      - {from: due, when: 有, to: ready}
+      - {from: due, when: 无, to: wait}
+      - {from: ready, when: 否, to: wait}
+      - {from: ready, when: 是, to: claim}
+      - {from: claim, when: 已领取或提交后未确认, to: finish}
+      - {from: claim, when: 暂不可领, to: later}
+      - {from: finish, to: resume}
+      - {from: later, to: resume}
   - id: character-care.profession.flow
     name: 从初心者培养到指定四转职业
     summary: 先核对唯一目标，再根据实际职业逐阶转职和加点；已提交的动作未确认前不再提交。

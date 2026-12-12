@@ -229,6 +229,14 @@ target_job=112
 
 `state.json` 中的 `profession` 给出目标、职业、等级和当前处理状态。转职和加点提交前分别保存 `growth-advance.receipt.lua`、`growth-ap.receipt.lua`、`growth-sp.receipt.lua`；结果不明只观察，不用再次提交来试探结果。已有其他对话或商店时等待，不代选其他页面。加点短暂停止移动和战斗，不重建会话；转职后主控会话 ID 会变化，查看当前状态请用 `tools/botctl status dev/NAME`。
 
+## 自动签到与在线奖励
+
+新版 Bot 默认自动领取，无需额外指令。角色每天签到一次，账号在线奖励按 **10、30、60、120、240、360、480 分钟**逐档领取。以脚本中心显示的今日累计时长和已领标记为准，重登后也能补领已达标的档位。北京时间零点开始新的一天。新人福利仍需[单独领取](../docs/CLI.md#共用快捷服务)。要停用自动领奖，在角色 `bot/config.conf` 写 `resident_rewards_enabled=0` 后重启 Bot。
+
+职业操作优先。角色存活且对话、商店空闲时，主控保存当前目标、停止执行体并放键，宿主一次只处理签到或一个档位，结束后续启。领取期间移动和战斗会暂停，主控会话 ID 会变化。请为签到留至少一个消耗栏空位；背包不足时推迟五分钟检查，不会清包。时长不足时按还差的分钟数安排下次检查，不持续打开菜单。
+
+`state.json` 的 `rewards` 显示当日签到 `daily`、按分钟索引的 `online`、最近一次菜单时长 `online_minutes`、最近结果 `last` 和下一项的 `next_at`（Unix 秒）。`events.jsonl` 的 `agent/reward` 记录各次结果。`claimed` 表示实际到账，`already_claimed` 表示菜单显示已领。提交后 `unknown` 或交接中断不会当作成功，本日不重发该项，其他档位仍可继续。`reward.receipt.lua` 与 `reward-state.lua` 保留交接和当日进度，普通重启不恢复旧目标。
+
 ## 默认值
 
 默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/legacy/test/test_config_contract.lua` 逐项锁定：
@@ -269,6 +277,7 @@ target_job=112
 | `resident_equipment_safe_maps` | `""` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
+| `resident_rewards_enabled` | `1` |
 | `target_job` | `0` |
 | `skill_template` | `"auto"` |
 

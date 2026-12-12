@@ -48,7 +48,7 @@ def home(mesos: int, cash: int) -> JsonObject:
     return page(
         4,
         ["欢迎来到BeiDou脚本中心", f"当前点券：{cash}", "当前抵用券：40", "当前信用券：50", f"当前金币：{mesos}"],
-        ((0, "新人福利"), (71, "超级传送"), (61, "超级传送"), (69, "快速转职")),
+        ((0, "新人福利"), (71, "超级传送"), (61, "超级传送"), (69, "快速转职"), (1, "每日签到"), (2, "在线奖励")),
         (2,),
     )
 
@@ -66,7 +66,7 @@ MENU = page(
 TOWNS = page(4, ["魔法密林（消耗8百金币）"], ((2, "魔法密林             （消耗8百金币）"),))
 
 
-class TestQuickService(TestCase):
+class QuickServiceCase(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.backend = Mock(spec=Backend, root=root, instance="default", paths=InstancePaths(root))
@@ -104,6 +104,8 @@ class TestQuickService(TestCase):
             next_page = next_page()
         self.dialog = next_page
 
+
+class TestQuickService(QuickServiceCase):
     def reward(self):
         self.mesos += 5_800_000
         return RECEIPT
