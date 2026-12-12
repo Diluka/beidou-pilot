@@ -717,11 +717,18 @@ local function tick(state, env)
     if params.position_topic then
         local fact = env.read(params.position_topic)
         local desired = fact and fact.value
-        if not desired or desired.goal_id ~= params.goal_id or desired.phase ~= "positioning" then
+        if desired and desired.goal_id ~= params.goal_id then desired = nil end
+        if not desired or desired.phase ~= "positioning" then
             release_owned(env)
             params.x, params.y = nil, nil
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
-            if desired and desired.goal_id == params.goal_id and desired.phase == "need_facing"
+            state.x, state.y = character.x, character.y
+            if desired and desired.phase == "engaged" then
+                -- 已经到达能出手的站位；同一场战斗下一次走位不累计上一次的失败。
+                state.attempts, state.replans = 0, 0
+                state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+            end
+            if desired and desired.phase == "need_facing"
                 and (desired.reason == "left" or desired.reason == "right") and character.on_ground
                 and env.facing() ~= desired.reason then
                 player(env).move(desired.reason)
@@ -735,8 +742,9 @@ local function tick(state, env)
             or math.abs(desired.y - params.y) > params.tolerance)) then
             -- 移动的怪物只改变最终站位；同一平台上的目标漂移不打断已开始的跨平台边。
             local destination = terrain.platform_at(graph, desired.x, desired.y, graph.model.stand_height)
-            if state.plan and destination == state.goal_platform and state.plan[#state.plan].kind == "walk" then
-                state.plan[#state.plan].destination = desired.x
+            if state.plan and destination == state.goal_platform then
+                local last = state.plan[#state.plan]
+                if last.kind == "walk" then last.destination = desired.x end
             else
                 state.plan, state.edge_index, state.edge_state = nil, nil, nil
             end

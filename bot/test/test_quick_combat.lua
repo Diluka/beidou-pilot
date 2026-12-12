@@ -82,6 +82,9 @@ start("first")
 local status = step()
 assert(status.phase == "positioning" and status.request_id == "first" and #casts == 0)
 assert(direction and math.abs(status.x - 113) > 84, "must move away from a point-blank target")
+-- 两次短暂停步后仍抵达攻击位。下一只怪不能沿用旧站位的失败计数。
+for _ = 1, 39 do step() end
+assert(move_state.attempts == 2 and move_state.replans == 2)
 c.x = status.x
 facing = c.x < 113 and "left" or "right"
 status = step()
@@ -97,6 +100,9 @@ world.mobs, world.monsters_complete = {monster(8, c.x+5)}, true
 status = step(0.4)
 assert(status.phase == "positioning" and status.hits == 0 and direction)
 assert(move_state.task_id == "firstmovement" and fight_state.task_id == "firstcombat")
+assert(move_state.attempts == 0 and move_state.replans == 0, "a new approach needs a fresh retry budget")
+for _ = 1, 19 do step() end
+assert(move_state.task_id == "firstmovement" and move_state.attempts == 1)
 -- 旧 Goal 的站位及过期站位都不允许继续移动。
 facts[protocol.state_topic("combat")] = {goal_id = "old", phase = "positioning", x = 500, y = 100}
 assert(movement.step(move_state, env) and not direction)
