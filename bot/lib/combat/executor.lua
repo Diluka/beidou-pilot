@@ -7,6 +7,7 @@
 local protocol = require("lib.agent.protocol")
 local directive_module = require("lib.combat.directive")
 local dead_zone = require("lib.combat.dead_zone")
+local positioning = require("lib.combat.positioning")
 
 local M = {}
 
@@ -16,7 +17,6 @@ local ATTACK_EVENT_INTERVAL = 1
 local TASK_LOST_SECONDS = 2
 local HP_FLOOR_DEFAULT = 0
 local PROXIMITY_VERTICAL = 60
-local positioning = require("lib.combat.positioning")
 
 local function scalar(value)
     local kind = type(value)
@@ -113,7 +113,7 @@ local function accept_task(state, fact, env)
     state.goal_id = fact.goal_id
     state.stance, state.reason, state.skill_id = nil, nil, nil
     state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
-    state.last_hit_at, state.attack_event_at = env.now, nil
+    state.attack_event_at, state.last_mp = nil, nil
     state.params = {}
     for key, value in pairs(fact) do
         if key ~= "task_id" and key ~= "executor" and key ~= "slots" and key ~= "version" and key ~= "goal_id" then
@@ -151,13 +151,6 @@ local function read_control(env)
     return fact.value
 end
 
-local function target_dead(mob)
-    if not mob then return true end
-    if mob.active == false then return true end
-    if type(mob.hp_percent) == "number" and mob.hp_percent <= 0 then return true end
-    return false
-end
-
 local function distance_squared(left, right)
     local dx, dy = left.x - right.x, left.y - right.y
     return dx * dx + dy * dy
@@ -170,7 +163,7 @@ local function find_mob(world, object_id)
     return nil
 end
 
-local function choose_target(list, directive, character, focus_id)
+local function choose_target(list, character, focus_id)
     if #list == 0 then return nil end
     for _, mob in ipairs(list) do
         if tonumber(mob.object_id) == focus_id then return mob end
@@ -198,48 +191,41 @@ local function select_target(state, world, directive, list)
             for _, mob in ipairs(list) do
                 if tonumber(mob.object_id) == state.locked_id then return mob end
             end
-            state.locked_id = nil
+            -- 锁定对象离开选区后结束本轮，不偷偷换成另一只怪。
+            return nil
         end
-        local mob = choose_target(list, directive, world.character, focus)
+        local mob = choose_target(list, world.character, focus)
         state.locked_id = mob and tonumber(mob.object_id) or nil
         return mob
     end
-    return choose_target(list, directive, world.character, focus)
+    return choose_target(list, world.character, focus)
 end
 
--- 攻击后的掉血观察：目标死亡/掉血算命中，HP 不可观察只记 hit_unknown，
--- 连续 3 次可观察的无掉血攻击写入死区样本。
+-- 观察窗口内只对同一实例有前后两次血量的下降计数。离开可见列表不是击杀凭据。
 local function observe_hit(state, world, env)
     local pending = state.pending_hit
-    if not pending then return end
-    if env.now <= pending.since then return end
+    if not pending or env.now <= pending.since then return end
     local mob = find_mob(world, pending.target_id)
-    if not mob and world.monsters_complete ~= true then return end
-    if target_dead(mob) then
-        state.pending_hit = nil
-        dead_zone.record_hit(state.dead_zone)
-        state.progress_at, state.last_hit_at = env.now, env.now
-        state.hits = (state.hits or 0) + 1
-        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = 1})
+    if not mob or mob.active == false then
+        if mob or world.monsters_complete then
+            state.pending_hit = nil
+            state.progress_at = env.now
+        end
         return
     end
-    local hp = type(mob.hp_percent) == "number" and mob.hp_percent or nil
+    local hp = mob.hp_percent
+    if hp and pending.hp and hp < pending.hp then
+        state.pending_hit = nil
+        dead_zone.record_hit(state.dead_zone)
+        state.progress_at = env.now
+        state.hits = state.hits + 1
+        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = hp <= 0 and 1 or 0})
+        return
+    end
     -- 原版弹道及 HP 回包需要时间，不能把施法后的下一帧当成未命中。
-    if state.params.positioning and env.now - pending.since < 1 and not (hp and pending.hp and hp < pending.hp) then
-        return
-    end
-    if hp == nil or pending.hp == nil then
-        state.pending_hit = nil
-        return
-    end
+    if state.params.positioning and env.now - pending.since < 1 then return end
     state.pending_hit = nil
-    if hp < pending.hp then
-        dead_zone.record_hit(state.dead_zone)
-        state.progress_at, state.last_hit_at = env.now, env.now
-        state.hits = (state.hits or 0) + 1
-        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = 0})
-        return
-    end
+    if not hp or not pending.hp or pending.ambiguous then return end
     local skill_id = state.skill_id or 0
     local caster = pending.caster
     local target = pending.region
@@ -290,6 +276,7 @@ local function swing(state, env, shot, direction, world, target)
         target_id = state.target_id,
         hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
         since = env.now,
+        ambiguous = shot.interchangeable ~= nil,
         caster = caster,
         region = target_region,
     }
@@ -330,7 +317,8 @@ local function tick(state, env)
     end
     if task.task_id ~= state.task_id then accept_task(state, task, env) end
     if not state.task_id then return true end
-    if task.positioning and (env.now - state.progress_at > STALL_SECONDS or env.now - state.last_hit_at > 90) then
+    state.task_missing_since = nil
+    if task.positioning and env.now - state.progress_at > STALL_SECONDS then
         finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
         return true
     end
@@ -346,6 +334,11 @@ local function tick(state, env)
         or math.abs(character.x - state.progress_x) + math.abs(character.y - state.progress_y) >= 24) then
         state.progress_at, state.progress_x, state.progress_y = env.now, character.x, character.y
     end
+    -- 没有可比较的 HP 样本时，真实的 MP 消耗也表明角色在出手；重复提交意图本身不算进展。
+    if state.pending_hit and character.mp and state.last_mp and character.mp < state.last_mp then
+        state.progress_at = env.now
+    end
+    state.last_mp = character.mp
     if type(character.hp) == "number" and character.hp <= 0 then
         finish(state, env, "failed", "character_dead")
         return true
@@ -377,15 +370,21 @@ local function tick(state, env)
             publish_state(state, env, "waiting_observation", "monsters_incomplete")
             return true
         end
-        finish(state, env, state.engaged and "cleared" or "lost", "target_gone")
+        local former = find_mob(world, state.target_id)
+        if former and former.active ~= false and directive.region
+            and not directive_module.contains_region(directive.region, former.x, former.y) then
+            finish(state, env, "lost", "target_left_region")
+        else
+            finish(state, env, state.engaged and "cleared" or "lost", "target_gone")
+        end
         return true
     end
-    state.target_id = target.object_id
     if task.positioning and state.pending_hit then
         release_skill(env)
         publish_state(state, env, "engaged", "waiting_hit")
         return true
     end
+    state.target_id = target.object_id
     local facing = env.facing()
     if facing ~= "left" and facing ~= "right" then
         release_skill(env)
@@ -426,6 +425,11 @@ local function tick(state, env)
             range_status = "inside"
         end
     else
+        -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
+        if task.positioning and directive.mode == "area_continuous" and #list > 1 then
+            shot.interchangeable = {}
+            for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
+        end
         range_status, range_reason, direction =
             env.aim(shot, character, target, facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。

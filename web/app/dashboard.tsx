@@ -38,6 +38,7 @@ type RoleDisplayStatus = Role["status"] | "loading";
 
 type Job = {
   id: string;
+  action: string;
   role: string;
   label: string;
   status: "queued" | "running" | "succeeded" | "failed";
@@ -149,6 +150,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
   const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
@@ -187,6 +189,7 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
+  const combatActive = job?.action === "combat" && job.status === "running";
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     .map((candidate) => candidate.id)
@@ -292,14 +295,14 @@ export default function Dashboard() {
       const nextStatus = await loadStatus(role);
       if (!active) return;
       setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
-      timer = window.setTimeout(() => void poll(), 7_000);
+      timer = window.setTimeout(() => void poll(), combatActive ? 1_500 : 7_000);
     };
     void poll();
     return () => {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
+  }, [combatActive, selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
@@ -595,11 +598,8 @@ export default function Dashboard() {
                       </>
                     )}
                     {quickTab === "combat" && (
-                      <>
-                        <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
-                          run={(preference) => void submitAction({ action: "combat", ...preference })} />
-                        <p className="hint">新执行框架按当前角色位置发起战斗；旧行为机器人不支持该指令。</p>
-                      </>
+                      <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
+                        run={(preference) => void submitAction({ action: "combat", ...preference })} />
                     )}
                     {quickTab === "supply" && (
                       <div className="tab-actions">

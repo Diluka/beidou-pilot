@@ -40,7 +40,7 @@ function M.resolve(config, character, inventory)
         end
     end
     local skills = character.skills
-    local learned = use_skill and skills and (skills[tostring(skill_id)] or skills[skill_id])
+    local learned = use_skill and skills and (skills[tostring(math.tointeger(skill_id))] or skills[skill_id])
     local attack = skill_range.resolve({
         action = use_skill and "skill" or "attack", skill_id = use_skill and skill_id or nil,
         level = learned and learned.level or nil, weapon = weapon, job = character.job,
@@ -166,7 +166,9 @@ local function physical_candidates_clear(attack, stance, mob, direction, scene, 
                     return false, "projectile_melee_fallback_possible"
                 end
             end
-            if other.object_id ~= mob.object_id and spatial_overlap(attack, stance, other, direction) ~= "outside" then
+            if other.object_id ~= mob.object_id
+                and not (attack.interchangeable and attack.interchangeable[other.object_id])
+                and spatial_overlap(attack, stance, other, direction) ~= "outside" then
                 return false, "projectile_target_varies"
             end
         end

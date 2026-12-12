@@ -306,7 +306,8 @@ local function write_targets(context, state, world, graph)
     if type(world.mobs) == "table" then
         for _, mob in ipairs(world.mobs) do
             local object_id = tonumber(mob.object_id)
-            if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number" then
+            if object_id and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+                and type(mob.x) == "number" and type(mob.y) == "number" then
                 targets.mobs[#targets.mobs + 1] = {
                     kind = "mob",
                     object_id = object_id,
@@ -345,7 +346,12 @@ local function write_targets(context, state, world, graph)
             ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
             ',"label":', json_string(entry.label), '}')
     end
-    file:write('],"mobs":[')
+    file:write(']')
+    local character = world.character
+    if world.monsters_complete and character and character.x and character.y then
+        file:write(',"character_x":', tostring(character.x), ',"character_y":', tostring(character.y))
+    end
+    file:write(',"mobs":[')
     for index, entry in ipairs(targets.mobs) do
         if index > 1 then file:write(",") end
         file:write('{"kind":"mob","object_id":', tostring(entry.object_id),
@@ -551,7 +557,7 @@ local function handle_combat(context, state, command, now)
     local directive, reason = directives.resolve({}, request, world)
     if not directive then return reject_command(context, command, reason) end
     if #directives.candidates(world, directive) == 0 then
-        return reject_command(context, command, "target_not_found")
+        return reject_command(context, command, world.monsters_complete and "target_not_found" or "monsters_incomplete")
     end
     if not request.range_policy then
         local shot, why = skills.choose(world.character, world.inventory_info, request.skill_id)

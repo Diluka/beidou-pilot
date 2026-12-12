@@ -230,6 +230,7 @@ local function accept_task(state, fact, env)
         y = tonumber(fact.y),
         platform = tonumber(fact.platform),
         tolerance = tonumber(fact.tolerance) or ARRIVAL_TOLERANCE,
+        stay_after_arrival = fact.stay_after_arrival == true,
         position_topic = fact.position_topic,
         goal_id = fact.goal_id,
     }
@@ -718,6 +719,7 @@ local function tick(state, env)
         local desired = fact and fact.value
         if not desired or desired.goal_id ~= params.goal_id or desired.phase ~= "positioning" then
             release_owned(env)
+            params.x, params.y = nil, nil
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
             if desired and desired.goal_id == params.goal_id and desired.phase == "need_facing"
                 and (desired.reason == "left" or desired.reason == "right") and character.on_ground

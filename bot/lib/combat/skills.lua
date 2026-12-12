@@ -24,6 +24,7 @@ function M.choose(character, inventory, requested, options)
     local skills = character and character.skills
     if not skills then return nil, "skills_unavailable" end
     if requested then
+        requested = math.tointeger(requested)
         local entry = skills[tostring(requested)] or skills[requested]
         if not entry or entry.level <= 0 then
             return nil, character.skills_complete and "skill_not_learned" or "skills_unavailable"

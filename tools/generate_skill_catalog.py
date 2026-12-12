@@ -7,7 +7,6 @@
 import argparse
 from pathlib import Path
 import sys
-from xml.etree.ElementTree import Element
 
 from beidou_pilot.errors import ClientError
 from beidou_pilot.img_resources import ImgDirectory

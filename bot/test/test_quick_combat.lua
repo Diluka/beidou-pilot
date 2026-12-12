@@ -95,7 +95,7 @@ step()
 assert(fight_state.hits == 0 and fight_state.task_id)
 world.mobs, world.monsters_complete = {monster(8, c.x+5)}, true
 status = step(0.4)
-assert(status.phase == "positioning" and status.hits == 1 and direction)
+assert(status.phase == "positioning" and status.hits == 0 and direction)
 assert(move_state.task_id == "firstmovement" and fight_state.task_id == "firstcombat")
 -- 旧 Goal 的站位及过期站位都不允许继续移动。
 facts[protocol.state_topic("combat")] = {goal_id = "old", phase = "positioning", x = 500, y = 100}
@@ -112,4 +112,25 @@ start("second", 4001344)
 step()
 step(16)
 assert(events["combat.result"].reason == "attack_stalled", "a running but motionless task must terminate")
+-- 两只合格目标重叠时不是死区；锁定目标和选区外的对象则不能放宽。
+c.x, facing = 0, "right"
+world.mobs = {monster(10, 130), monster(11, 135)}
+start("crowd")
+status = step()
+assert(status.phase == "engaged" and casts[2] == 4001344)
+world.mobs = {monster(10, 305)}
+step()
+assert(events["combat.result"].reason == "target_left_region" and events["combat.result"].hits == 0)
+world.mobs = {monster(10, 130), monster(11, 135)}
+start("lock")
+facts[protocol.task_topic("combat")].mode = "area_single"
+step()
+assert(#casts == 2, "single mode must not shoot into ambiguous targets")
+world.mobs = {monster(11, 135)}
+step()
+assert(not fight_state.task_id and #casts == 2, "a lost lock must not switch to a different target")
+world.mobs = {monster(10, 130), monster(11, 315)}
+start("outside")
+step()
+assert(#casts == 2, "outside targets are not interchangeable")
 print("quick combat skill selection and positioning tests passed")

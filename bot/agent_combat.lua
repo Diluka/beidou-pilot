@@ -26,7 +26,10 @@ local function env_of(context)
         now = tonumber(context.tick and context.tick.time) or 0,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
-        navigation = function() return context.scene.terrain.navigation end,
+        navigation = function()
+            local terrain = context.scene and context.scene.terrain
+            return terrain and terrain.navigation
+        end,
         observe = function() return world_module.observe(context) end,
         facing = function()
             local facing = context.game.world and context.game.world.facing

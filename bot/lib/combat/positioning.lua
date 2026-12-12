@@ -17,13 +17,8 @@ function M.plan(state, env, world, mob, shot)
         local offset = state.params.proximity_range / 2
         point = {x = mob.x + (c.x < mob.x and -offset or offset), y = mob.y}
     else
-        local navigation = env.navigation()
-        if not navigation then return end
-        if state.generation ~= world.scene_generation or not state.graph then
-            state.graph = terrain.build(navigation)
-            state.generation = world.scene_generation
-        end
-        local graph = state.graph
+        -- 只需原版平台和坡段，不在战斗会话重复构造导航边。
+        local graph = env.navigation()
         if not graph then return end
         local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
         local there = terrain.platform_at(graph, mob.x, mob.y, graph.model.stand_height)
@@ -34,12 +29,13 @@ function M.plan(state, env, world, mob, shot)
         point = candidate(here)
         if not point and here ~= there then point = candidate(there) end
         if not point then
+            local best_distance
             for index in ipairs(graph.platforms) do
                 if index ~= here and index ~= there then
                     local other = candidate(index)
                     if other then
                         local distance = (c.x - other.x)^2 + (c.y - other.y)^2
-                        if not point or distance < point.distance then point, other.distance = other, distance end
+                        if not best_distance or distance < best_distance then point, best_distance = other, distance end
                     end
                 end
             end

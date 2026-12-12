@@ -525,17 +525,6 @@ button.ghost {
   gap: 4px;
 }
 
-.combat-advanced summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.combat-advanced {
-  display: grid;
-  gap: 8px;
-}
-
 .version-field {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

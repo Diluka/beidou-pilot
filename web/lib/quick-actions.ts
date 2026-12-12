@@ -88,9 +88,55 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
 }
 
 export type MoveTargetOption = { kind: "platform" | "npc" | "player" | "portal"; target: string; label: string };
-export type SkillOption = { id: number; name: string; level: number; masterLevel: number | null };
-export type CombatTargetOption = { objectId: number; label: string; hpPercent: number | null };
-export type MoveTargets = { mapId: number; options: MoveTargetOption[]; mobs: CombatTargetOption[]; skills: SkillOption[] };
+export type SkillOption = { id: number; name: string; level: number; masterLevel: number | null; unavailableReason?: string };
+export type CombatTargetOption = {
+  objectId: number; label: string; hpPercent: number | null;
+  offset?: { x: number; y: number };
+};
+
+const combatReasons: Record<string, string> = {
+  no_attack_skill: "未学会可用的单体攻击技能",
+  skill_not_learned: "尚未学习该技能",
+  skills_unavailable: "未读全技能列表，请刷新状态",
+  skill_range_unverified: "当前技能和装备组合的射程尚未核验",
+  weapon_mismatch: "请更换适合该技能的武器",
+  weapon_unknown: "无法确认已装备的武器",
+  job_mismatch: "当前职业不能使用该技能",
+  projectile_ammo_unverified: "请检查飞镖或箭矢是否足够",
+  mp_insufficient: "魔力不足，请补充 MP 或改选其他技能",
+  mp_unknown: "未读到当前魔力值",
+  attack_stance_unavailable: "还没有找到可出手的站位",
+  target_not_found: "范围内没有可选的怪物",
+  attack_stalled: "战斗未取得进展",
+  target_gone: "目标已离开",
+  hp_floor: "生命值已达到停止下限",
+  out_of_range_x: "正在调整与怪物的距离",
+  out_of_range_y: "正在调整高度",
+  terrain_blocked: "地形阻挡",
+  monsters_incomplete: "怪物信息未读全",
+  projectile_melee_fallback_possible: "怪物贴身，需要拉开距离",
+  projectile_target_varies: "另有怪物挡在攻击范围内",
+  projectile_stance_settling: "等待角色站稳",
+  left: "向左转", right: "向右转", action_busy: "等待动作结束",
+  attacking: "已提交攻击", waiting_hit: "等待攻击结果", dead_zone: "尝试避开无效站位",
+};
+
+export function combatReason(reason: string): string {
+  return combatReasons[reason] ?? (reason.startsWith("approach_") ? `走位失败（${reason}）` : reason);
+}
+
+export type MoveTargets = {
+  mapId: number;
+  options: MoveTargetOption[];
+  mobs: CombatTargetOption[];
+  skills: SkillOption[];
+  autoSkillId?: number;
+  combatUnavailable?: string;
+  combat?: {
+    phase: string; reason?: string; skillId: number; targetId: number;
+    attacks: number; hits: number; requestId: string;
+  };
+};
 
 /** 校验 status 接口返回的已解析 targets（camelCase），不要再次按 targets.json 原始格式解析。 */
 export function parsedMoveTargets(value: unknown): MoveTargets | null {
@@ -140,7 +186,10 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       const label = typeof entry.label === "string" && entry.label ? entry.label : `怪物 ${objectId}`;
       const hpPercent = typeof entry.hp_percent === "number" && Number.isFinite(entry.hp_percent)
         ? entry.hp_percent : null;
-      mobs.push({ objectId, label, hpPercent });
+      const offset = typeof outer.character_x === "number" && typeof outer.character_y === "number" &&
+        typeof entry.x === "number" && typeof entry.y === "number"
+        ? { x: Math.abs(entry.x - outer.character_x), y: Math.abs(entry.y - outer.character_y) } : null;
+      mobs.push({ objectId, label, hpPercent, ...(offset && { offset }) });
     }
   }
   const skills: SkillOption[] = [];
@@ -155,9 +204,26 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       const masterLevel = typeof entry.master_level === "number" && Number.isFinite(entry.master_level)
         ? entry.master_level : null;
       const name = typeof entry.name === "string" && entry.name ? entry.name : `技能 ${id}`;
-      skills.push({ id, name, level, masterLevel });
+      skills.push({ id, name, level, masterLevel,
+        ...(typeof entry.unavailable_reason === "string" ? { unavailableReason: entry.unavailable_reason } : {}),
+      });
     }
     skills.sort((left, right) => left.id - right.id);
   }
-  return { mapId: outer.map_id, options, mobs, skills };
+  const targets: MoveTargets = { mapId: outer.map_id, options, mobs, skills };
+  if (typeof outer.auto_skill_id === "number" && Number.isSafeInteger(outer.auto_skill_id) && outer.auto_skill_id >= 0) {
+    targets.autoSkillId = outer.auto_skill_id;
+  }
+  if (typeof outer.combat_unavailable === "string") targets.combatUnavailable = outer.combat_unavailable;
+  const combat = record(outer.combat);
+  if (combat && typeof combat.phase === "string" && typeof combat.request_id === "string" &&
+      typeof combat.skill_id === "number" && typeof combat.target_id === "number" &&
+      typeof combat.attacks === "number" && typeof combat.hits === "number") {
+    targets.combat = {
+      phase: combat.phase, requestId: combat.request_id,
+      skillId: combat.skill_id, targetId: combat.target_id, attacks: combat.attacks, hits: combat.hits,
+      ...(typeof combat.reason === "string" ? { reason: combat.reason } : {}),
+    };
+  }
+  return targets;
 }

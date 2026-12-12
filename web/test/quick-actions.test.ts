@@ -31,6 +31,22 @@ test("移动目标区分已发布的空列表与缺失数据", () => {
   });
 });
 
+test("战斗状态新字段与旧数据兼容", () => {
+  const targets = parseMoveTargets({ map_id: 1, platforms: [], auto_skill_id: 0,
+    skills: [{ id: 1, level: 1, unavailable_reason: "武器不符" }],
+    combat: { phase: "positioning", reason: "out_of_range_x", skill_id: 0, target_id: 7, attacks: 2, hits: 1, request_id: "abc" },
+  });
+  assert.equal(targets?.autoSkillId, 0);
+  const area = parseMoveTargets({ map_id: 1, platforms: [], character_x: -120, character_y: 575,
+    mobs: [{ object_id: 8, x: 102, y: 515 }],
+  });
+  assert.deepEqual(area?.mobs[0].offset, { x: 222, y: 60 });
+  assert.equal(parseMoveTargets({ map_id: 1, platforms: [], combat_unavailable: "skills_unavailable" })?.combatUnavailable, "skills_unavailable");
+  assert.equal(targets?.skills[0].unavailableReason, "武器不符");
+  assert.deepEqual(targets?.combat, { phase: "positioning", reason: "out_of_range_x", skillId: 0, targetId: 7, attacks: 2, hits: 1, requestId: "abc" });
+  assert.equal(parsedMoveTargets(targets)?.combat?.requestId, "abc");
+});
+
 test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () => {
   const role = parseRole("dev", "test-role");
   const request = parseActionRequest({ action: "quest", questId: 123, ...identity });
