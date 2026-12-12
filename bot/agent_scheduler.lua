@@ -110,7 +110,7 @@ local function env_of(context)
         end,
         event = function(topic, value, options)
             if not protocol.flat(value) then return false, "invalid_value" end
-            local ok, seq = context.events.publish(topic, value, options)
+            local ok, seq = context.events.publish(topic, value, options or {})
             if ok then io_module.event(context, "agent/" .. topic:gsub("%.", "/"), value) end
             return ok, seq
         end,
@@ -124,6 +124,7 @@ local function ensure_state(context)
     local state = context.state
     if not state.agent then
         state.agent = scheduler.new({
+            session_id = context.tick.script_id,
             handlers = {navigate = navigate_handler, attack = attack_handler, hunt = hunt_handler},
         })
     end

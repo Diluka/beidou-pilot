@@ -64,7 +64,7 @@ local function issue(goal, env, phase, reason, field)
     s.order, s.field, s.next_scan = order, field, env.now + SCAN_INTERVAL
     s.challenger, s.empty, s.deferred = nil, false, false
     if phase == "fight" or phase == "travel" then s.visited, s.scout_at = {}, nil end
-    env.event("hunt.decision", order)
+    env.event("hunt.decision", order, {level = "normal", ttl_ms = protocol.RESULT_TTL_MS})
 end
 
 local function nearby(goal, env, c, platform)
@@ -125,8 +125,8 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     local current, reason = fields.refresh(s.graph, world, shot, s.field, options)
     if not current then
         s.challenger = nil
-        if not move.can_redirect then return end
         if reason == "empty" and not s.empty then s.empty = true; return end
+        if not move.can_redirect then return end
         if reason ~= "empty" then
             s.field.expiry = env.now + SKIP_SECONDS
             table.insert(s.excluded, s.field)
@@ -134,7 +134,8 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         return select_next(goal, env, world, shot, here, options, reason == "empty" and "field_empty" or "route_blocked")
     end
     s.empty = false
-    if move.can_redirect and (fight.can_engage or move.phase == "arrived" or current.eta == 0) then
+    -- ETA 为零可能只是预计几何重叠；提前交接必须由战斗核实弹道。
+    if move.can_redirect and (fight.can_engage or move.phase == "arrived") then
         return issue(goal, env, "fight", "field_selected", current)
     end
     options.min_count = current.count
@@ -144,15 +145,39 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         s.redirect_at = env.now + REDIRECT_COOLDOWN
         return issue(goal, env, better.eta == 0 and "fight" or "travel", "better_field", better)
     end
+    -- 同群漂移不是换区。只调整有实质变化的接战脚点，不因为细微抖动重置导航。
+    if not better and move.can_redirect and current.eta > 0
+        and (math.abs(current.x - s.field.x) >= 48 or math.abs(current.y - s.field.y) >= 24) then
+        return issue(goal, env, "travel", "field_moved", current)
+    end
     s.challenger = better
 end
 
 local function decide(goal, env, world, shot, here, move, fight)
     local s = goal.runtime
     local phase = s.order and s.order.phase
+    if phase == "paused" and s.resume then
+        local saved = s.resume
+        if saved.phase == "travel" and #fields.members(s.graph, world, saved.field, s.skipped) == 0 then
+            if not s.empty then s.empty = true; s.next_scan = env.now + SCAN_INTERVAL; return end
+            if env.now < s.next_scan then return end
+            s.resume = nil
+            return select_next(goal, env, world, shot, here, preferences(s, env), "field_empty")
+        end
+        s.resume = nil
+        return issue(goal, env, saved.phase, saved.reason, saved.field)
+    end
     if not phase or phase == "paused" then return nearby(goal, env, world.character, here) end
     if not move or not fight then return end
     local blocked = move.phase == "blocked" or fight.phase == "blocked"
+    if s.order.skip_ids and move.can_redirect and not blocked then
+        for _, expiry in pairs(s.skipped) do
+            if expiry <= env.now then
+                preferences(s, env)
+                return issue(goal, env, phase, "field_selected", s.field)
+            end
+        end
+    end
     if phase == "fight" and not blocked and fight.phase ~= "area_empty" then
         s.empty = false
         return
@@ -166,7 +191,7 @@ local function decide(goal, env, world, shot, here, move, fight)
     local options = preferences(s, env)
     if phase == "fight" then
         if blocked then
-            local id = move.target_id or fight.target_id
+            local id = fight.phase == "blocked" and fight.target_id or move.target_id
             if id and id > 0 and not s.skipped[id] then
                 s.skipped[id] = env.now + SKIP_SECONDS
                 return issue(goal, env, "fight", "attack_stalled", s.field)
@@ -191,7 +216,10 @@ local function decide(goal, env, world, shot, here, move, fight)
 end
 
 local function pause(goal, env, reason)
-    local order = goal.runtime.order
+    local s, order = goal.runtime, goal.runtime.order
+    if order and order.phase ~= "paused" then
+        s.resume = {phase = order.phase, reason = order.reason, field = s.field}
+    end
     if not order or order.phase ~= "paused" or order.reason ~= reason then issue(goal, env, "paused", reason) end
 end
 
@@ -232,6 +260,7 @@ local function direct(goal, env)
         end
         if not s.order or s.order.phase == "paused" or s.order.phase == "wait" then
             if c.on_rope then
+                s.resume = nil
                 issue(goal, env, "scout", "scouting", {x = c.x, y = c.y, leave_rope = true})
             else
                 pause(goal, env, "movement_priority")

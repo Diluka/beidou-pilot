@@ -74,8 +74,13 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
   const pending = render(options);
   assert.match(JSON.stringify(pending), /已受理.*尚未读到进展/);
   assert.doesNotMatch(JSON.stringify(pending), /已停止|已请求攻击|完成/);
+  const previous = render({ ...options, targets: parseMoveTargets({ ...scene,
+    hunt: { ...progress, request_id: "older", phase: "stopped" } }) });
+  assert.doesNotMatch(JSON.stringify(previous), /狩猎已停止/);
+  assert.equal(nodes(previous, "button")[0].props.disabled, true);
   for (const [phase, reason, message] of [
     ["starting", "", /准备狩猎/],
+    ["travel", "field_moved", /已调整接战位置/],
     ["travel", "better_field", /前往下一群.*改道.*平台 5.*目标区域 2 只.*目的地 \(-30, 100\).*只赶路/],
     ["fight", "nearby", /清理当前区域.*区内可选 2 只.*双飞斩.*蓝蜗牛.*已请求攻击.*3.*观察到目标掉血.*2/],
     ["wait", "no_candidates", /等待刷新.*暂时没有/], ["scout", "scouting", /探查刷怪点/],

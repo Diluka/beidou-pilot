@@ -46,6 +46,8 @@ function M.new(options)
         goal_order = {},
         tasks = {},
         task_order = {},
+        -- 监督器可单独重启调度会话。存活的执行体不能把新 t1 当成旧任务续订。
+        prefix = options.session_id and (options.session_id .. ":") or "",
         next_goal = 0,
         next_task = 0,
     }
@@ -174,7 +176,7 @@ function M.submit_goal(state, spec, now)
     if not handler or type(handler.start) ~= "function" then return nil, "unknown_kind" end
     state.next_goal = state.next_goal + 1
     local goal = {
-        id = "g" .. tostring(state.next_goal),
+        id = state.prefix .. "g" .. tostring(state.next_goal),
         spec = spec,
         state = "pending",
         created_at = now,
@@ -196,7 +198,7 @@ function M.submit_goal(state, spec, now)
         end
         state.next_task = state.next_task + 1
         local task = {
-            id = "t" .. tostring(state.next_task),
+            id = state.prefix .. "t" .. tostring(state.next_task),
             goal_id = goal.id,
             executor = task_spec.executor,
             slots = task_spec.slots or {},

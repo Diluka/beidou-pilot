@@ -11,6 +11,7 @@ const phases: Record<string, string> = {
 
 const reasons: Record<string, string> = {
   nearby: "先清附近的怪物", field_selected: "已选定下一群", better_field: "已改道前往更合适的怪群",
+  field_moved: "怪群移动，已调整接战位置", airborne_timeout: "等待落地超时", on_rope_no_exit: "未找到离绳落点",
   field_empty: "原区域已空", route_blocked: "路线受阻", no_candidates: "暂时没有可到达的怪群",
   scouting: "查看其他平台", world_unavailable: "等待场景信息恢复", map_changed: "已离开原地图",
   character_dead: "角色已死亡", cancelled: "已取消", superseded: "已切换到新指令",
@@ -39,21 +40,24 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
     return <p className="hint warning">狩猎状态与当前角色或地图不符，等待更新。</p>;
   }
 
-  const hunt = targets.hunt;
+  // 新一轮刚受理时，上一轮的停止回执可能还在目标快照里。
+  const hunt = acceptedId && targets.hunt?.phase === "stopped" && acceptedId !== targets.hunt.requestId
+    ? undefined : targets.hunt;
+  const pending = !!acceptedId && !hunt;
   const active = hunt && hunt.phase !== "stopped";
   const travelling = hunt?.phase === "travel" || hunt?.phase === "scout";
   const { options, skillId, unavailable } = attackSkillChoices(targets, skillText);
   const hpFloor = hpText.trim() === "" ? undefined : Number(hpText);
   const hpValid = hpFloor === undefined || (hpFloor >= 0 && hpFloor <= 1);
   const canWait = !skillText && (unavailable === "mp_insufficient" || unavailable === "projectile_ammo_unverified");
-  const canStart = !disabled && !active && (!unavailable || canWait) && hpValid && quick.hp !== 0;
+  const canStart = !disabled && !pending && !active && (!unavailable || canWait) && hpValid && quick.hp !== 0;
 
   return (
     <form className="combat-form" onSubmit={(event) => {
       event.preventDefault();
       if (canStart) run({ avoidDamage, ...(skillId !== undefined && { skillId }), ...(hpFloor !== undefined && { hpFloor }) });
     }}>
-      {acceptedId && !hunt && <p className="hint" role="status">狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。</p>}
+      {pending && <p className="hint" role="status">狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。</p>}
       {hunt && <div role="status">
         {acceptedId && acceptedId !== hunt.requestId && <p className="hint warning">以下状态来自另一轮狩猎，与上次网页受理的请求不同。</p>}
         <strong>{phases[hunt.phase] ?? "等待狩猎状态"}</strong>
@@ -70,7 +74,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
         <p className="hint">
           {hunt.skillId > 0 && `${targets.skills.find((item) => item.id === hunt.skillId)?.name ?? `技能 ${hunt.skillId}`} · `}
           {hunt.targetId > 0 && `${targets.mobs.find((item) => item.objectId === hunt.targetId)?.label ?? `怪物 ${hunt.targetId}`} · `}
-          已请求攻击 {hunt.attacks} 次 · 观察到目标掉血 {hunt.hits} 次
+          已请求攻击 {hunt.attacks} 次{hunt.hits > 0 && ` · 观察到目标掉血 ${hunt.hits} 次`}
         </p>
       </div>}
       {active ? <p className="hint">点击上方「停止」结束本轮狩猎。切换标签页不会停止狩猎。</p> : <>

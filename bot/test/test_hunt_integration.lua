@@ -28,11 +28,16 @@ local function scenario()
         skills = {["2001005"] = {level = 20, resource = {mpCon = 20, mad = 40, attackCount = 2}}}}
     local world = {map_id = 1, scene_generation = 8, ready = true, character = c, mobs = {}, monsters_complete = true}
     local scene = {terrain = {status = "available", navigation = nav, monster_spawns = {}}}
-    local s = scheduler.new({handlers = {hunt = handler}})
-    local id = assert(scheduler.submit_goal(s, {kind = "hunt", map_id = 1, character_id = 7, scene_generation = 8,
-        hp_floor = 0.3, request_id = "hunt1", avoid_damage = true}, 0))
+    local spec = {kind = "hunt", map_id = 1, character_id = 7, scene_generation = 8,
+        hp_floor = 0.3, request_id = "hunt1", avoid_damage = true}
+    local s, id
     local m, b, events, facts = {}, {}, {}, {}
     local env = {c = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
+    function env.restart(session)
+        s = scheduler.new({handlers = {hunt = handler}, session_id = session})
+        id = assert(scheduler.submit_goal(s, spec, env.now))
+    end
+    env.restart("first")
     env.observe = function() return world end
     env.scene = function() return scene end
     env.movement = function() return {max_speed = 125, max_jump_height = 77} end
@@ -53,7 +58,8 @@ local function scenario()
         facts[topic] = {value = value, expires = env.now+ttl/1000}
         return true
     end
-    env.event = function(topic, value)
+    env.event = function(topic, value, options)
+        if topic == "hunt.decision" then assert(type(options) == "table") end
         if topic == "agent.handler_error" then error(value.reason) end
         if topic == "combat.accept" then env.accepts = env.accepts + 1 end
         if topic == "movement.accept" then env.moves = env.moves + 1 end
@@ -127,11 +133,40 @@ assert(e.step().reason == "monsters_incomplete" and not e.direction and not e.sk
 e.world.monsters_complete, e.c.mp = true, 0
 assert(e.step().reason == "mp_insufficient" and e.status().state == "active")
 e.c.mp = 150; e.mobs(1, 0, 0)
-assert(e.step().phase == "fight" and e.skill == 2001005 and e.accepts == 1)
+assert(e.step(12).phase == "fight" and e.casts > 0 and e.accepts == 1)
 e.c.hp = 30; e.step(2)
 assert(e.status().reason == "hp_floor" and not e.direction and not e.skill)
 
--- 无候选不结束狩猎；刷新恢复，换图不延用旧任务。
+-- 转场观察缺失不回头；同群移动只调整目标脚点。调度器单独重启时，新任务不与旧版混淆。
+e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
+e.c.x = 250; e.world.monsters_complete = false
+assert(e.step().phase == "paused")
+e.mobs(1, 6, 3); e.world.monsters_complete = true
+assert(e.step().phase == "travel" and e.direction == "right")
+e.world.mobs = {}; pack(e.world.mobs, 10, 1220, 6)
+local moved = e.step(12)
+assert(moved.reason == "field_moved" and moved.x > a.x + 70 and moved.region_left == a.region_left)
+e.restart("second")
+local resumed = e.step(25)
+assert(resumed.goal_id ~= a.goal_id and resumed.combat_id ~= a.combat_id and e.direction == "right")
+assert(e.status().state == "active" and e.moves == 2 and e.accepts == 2)
+
+-- 滞空时可以累计空区观察，落脚后复核即切，不能再走一段旧路。
+e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
+e.c.on_ground = false; e.mobs(0, 0, 3)
+assert(e.step(25).version == a.version)
+e.c.on_ground = true
+assert(e.step(2).reason == "field_empty" and e.direction == "left")
+
+-- 跳过战斗当前报告的对象，而非移动上一拍的目标；到期后同区可重新选择。
+e = scenario(); e.mobs(2, 0, 0); e.step(2)
+local f = e.read(protocol.state_topic("combat")).value
+f.phase, f.target_id = "blocked", 2
+e.publish(protocol.state_topic("combat"), f, 500)
+assert(e.step().skip_ids == "2")
+assert(not e.step(165).skip_ids)
+
+-- 无候选不结束狩猎；刷新恢复，换图不沿用旧任务。
 e = scenario(); assert(e.step(90).phase == "wait" and e.status().state == "active")
 e.mobs(0, 3, 0); assert(e.step(12).phase == "travel")
 e.world.scene_generation = 9; e.step(2)
