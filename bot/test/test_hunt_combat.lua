@@ -14,6 +14,12 @@ local function mob(id, x, y)
         attack_rect = {left = x - 16, right = x + 16, top = y - 30, bottom = y}}
 end
 
+local function flyer(id, x, y)
+    local m = mob(id, x, y)
+    m.can_fly = true
+    return m
+end
+
 local function setup(defense)
     local c = {x = 0, y = 100, hp = 100, max_hp = 100, mp = 30, job = 200, on_ground = true, action_idle = true,
         magic_origin_is_caster = true, skills_complete = true, skills = {
@@ -35,6 +41,7 @@ local function setup(defense)
     end
     e.event = function(topic, value)
         if topic == "combat.accept" then e.accepts = e.accepts + 1 end
+        if topic == "combat.attack" then e.attack = value end
         if topic == "combat.result" then e.result = value end
     end
     e.player = {skill = function(id)
@@ -76,6 +83,7 @@ e.order(1, "fight").local_area = true
 e.w.mobs = {mob(1, 140, 60), mob(2, 190), mob(3, 210)}
 local s = e.step()
 assert(s.target_id == 2 and s.count == 1 and e.held == 2001004)
+assert(e.attack.can_fly == nil and e.attack.target_x == nil and e.attack.target_y == nil)
 e.w.mobs[2].hp_percent = 60
 assert(e.step().hits == 1)
 e.w.monsters_complete = false
@@ -227,4 +235,112 @@ assert(e.step().hunt_version == 1 and e.accepts == 2 and e.held)
 e.c.hp = 30
 e.step()
 assert(not e.held and e.result.reason == "hp_floor")
+
+-- 怪物脚点距两层各 20 像素。只有明确能飞且受击框、弹道、朝向都通过时才出手。
+e = setup()
+e.order(1, "fight").local_area = true
+e.w.mobs = {mob(20, -140, 80)}
+assert(e.step().phase == "area_empty")
+e.w.mobs[1].can_fly = false
+assert(e.step().phase == "area_empty")
+e.w.mobs[1] = flyer(20, -140, 80)
+e.w.mobs[1].attack_rect = nil
+assert(e.step().phase == "area_empty")
+e.w.mobs[1] = flyer(20, -140, 80)
+e.clear = false
+assert(e.step().reason == "terrain_blocked" and e.attack == nil)
+assert(e.step().phase == "blocked" and not e.held)
+e.order(2, "fight")
+e.clear = nil
+assert(e.step().phase == "waiting_observation")
+assert(e.casts == 0)
+assert(e.step(16).reason == "attack_stalled" and not e.held)
+e.order(3, "fight")
+e.clear = true
+assert(e.step().phase == "need_facing" and not e.held)
+e.face, e.c.action_idle = "left", false
+assert(e.step().reason == "action_busy" and e.casts == 0)
+e.c.action_idle = true
+assert(e.step().phase == "engaged" and e.held == 2001004)
+assert(e.attack.can_fly and e.attack.target_id == 20 and e.attack.target_x == -140 and e.attack.target_y == 80)
+e.order(4, "fight").skip_ids = "20"
+assert(e.step().phase == "area_empty" and not e.held)
+
+-- 过高或暂时需要拉开距离的飞行怪不挤掉能打的地面怪。飞走时撤销旧站位，不跟出区。
+e = setup()
+e.order(1, "fight")
+e.w.mobs = {flyer(21, 40, -15), flyer(22, 80, 30), mob(23, 175)}
+s = e.step()
+assert(s.target_id == 23 and s.phase == "engaged" and s.count == 1)
+e.order(2, "fight")
+e.w.mobs = {flyer(22, 80, 30)}
+s = e.step()
+assert(s.phase == "positioning" and s.x < 0 and s.x >= -200 and s.y == 100 and not e.held)
+e.w.mobs = {flyer(22, 205, 30)}
+s = e.step()
+assert(s.phase == "area_empty" and not s.x and not s.y)
+e.w.mobs = {flyer(22, 80, 30)}
+e.order(3, "fight").platform = 2
+assert(e.step().phase == "area_empty" and not e.held, "never switch floors to chase a flyer")
+e.w.mobs = {flyer(22, 140, 80)}
+assert(e.step().phase == "engaged", "a shot from here does not require reaching the planned floor")
+order = e.order(4, "fight")
+order.region_left, order.region_right = 400, 800
+e.w.mobs = {flyer(22, 650, 80)}
+assert(e.step().phase == "area_empty", "a move longer than half the window requires a new field")
+
+-- 途中可提前交接，但关闭防御时不能抢打。开启防御时沿地面路段正向攻击，不抢关键移动。
+e = setup(false)
+e.order(1, "travel").platform = 2
+e.move(1, "executing")
+e.w.mobs = {flyer(24, 140, 80)}
+assert(e.step().can_engage and e.casts == 0)
+e.clear = false
+assert(not e.step().can_engage and e.casts == 0)
+e = setup(true)
+e.order(1, "scout")
+move = e.move(1, "executing")
+e.w.mobs = {flyer(24, 140, 80)}
+move.can_redirect = false
+assert(e.step().reason == "movement_priority" and not e.held)
+move.can_redirect = true
+assert(e.step().target_id == 24 and e.casts == 1)
+
+-- 同窗口的飞行怪可以由原版替选，但窗口外的投射歧义仍然阻止出手。
+e = thief(false)
+e.c.attack_profile.move_action = 4
+e.order(1, "fight")
+e.w.mobs = {flyer(25, 150, 80), flyer(26, 180, 80), flyer(27, 210, 80)}
+e.step()
+assert(e.casts == 0)
+e.w.mobs[3] = nil
+assert(e.step().phase == "engaged" and e.held == 4001344)
+
+-- 密集飞行怪只申请最近一个可用短移点。弹道受阻时不改在另一个几何点反复试射。
+e = thief(false)
+e.c.attack_profile.move_action = 4
+e.order(1, "fight")
+e.w.mobs = {}
+for i = 1, 20 do e.w.mobs[i] = flyer(i, 35+i, 85) end
+s = e.step()
+assert(s.phase == "positioning" and s.count == 1 and s.target_id == 1 and s.x < 0 and not e.held)
+for i = 1, 20 do e.w.mobs[i] = flyer(i, 140+i, 80) end
+e.clear = false
+s = e.step()
+assert(s.phase == "blocked" and s.reason == "terrain_blocked" and not s.x and not e.held)
+
+-- 预选不应提前用完本拍的射线预算，即使同向目标多于 12 个也能核验第一发。
+for _, group in ipairs({setup(), thief(false)}) do
+    if group.c.attack_profile then group.c.attack_profile.move_action = 4 end
+    group.order(1, "fight")
+    for i = 1, 20 do group.w.mobs[i] = flyer(i, 140+i, 80) end
+    local queries = 0
+    group.attack_terrain = function()
+        return function()
+            queries = queries + 1
+            if queries <= 12 then return true end
+        end
+    end
+    assert(group.step().phase == "engaged" and queries == 1 and group.casts == 1)
+end
 print("hunt combat directive and coordination tests passed")

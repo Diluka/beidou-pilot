@@ -1,11 +1,11 @@
--- 战场按怪物脚下平台归属；接战脚点则可以在任何可达平台。这里只预选几何，
+-- 地面怪按脚下平台归属，飞行怪按可达的接战平台归属。这里只预选几何，
 -- 不把预计站位当成弹道已通，出手仍由 combat 核验现场。
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local M = {}
 
 local function group(graph, world, field, skip)
-    local groups, seen = {}, {}
+    local groups, seen, flying = {}, {}, {}
     for _, mob in ipairs(world.mobs) do
         local id = tonumber(mob.object_id)
         if id and id > 0 and not seen[id] and not (skip and skip[id])
@@ -13,20 +13,31 @@ local function group(graph, world, field, skip)
             and type(mob.x) == "number" and type(mob.y) == "number"
             and (not field or mob.x >= field.left and mob.x <= field.right
                 and mob.y >= field.top and mob.y <= field.bottom) then
-            local index = terrain.platform_at(graph, mob.x, mob.y, 12)
-            if index and (not field or index == field.platform) then
-                seen[id] = true
-                local list = groups[index] or {}
-                list[#list + 1] = mob
-                groups[index] = list
+            if mob.can_fly == true then
+                -- 先按对象去重。全图扫描再分配候选平台；固定窗口只复核原接战台。
+                if mob.attack_rect then
+                    seen[id] = true
+                    flying[#flying + 1] = mob
+                end
+            else
+                local index = terrain.platform_at(graph, mob.x, mob.y, 12)
+                if index and (not field or index == field.platform) then
+                    seen[id] = true
+                    local list = groups[index] or {}
+                    list[#list + 1] = mob
+                    groups[index] = list
+                end
             end
         end
     end
-    return groups
+    return groups, flying
 end
 
 function M.members(graph, world, field, skip_ids)
-    return group(graph, world, field, skip_ids)[field.platform] or {}
+    local groups, flying = group(graph, world, field, skip_ids)
+    local members = groups[field.platform] or {}
+    for _, mob in ipairs(flying) do members[#members + 1] = mob end
+    return members
 end
 
 -- 目标群中只要还有可从原落点接战的怪，就没必要反复重算最后一段路。
@@ -107,7 +118,7 @@ local function intersects(platform, left, right, top, bottom)
     return false
 end
 
-local function stance(graph, world, attack, mob, arrivals, speed)
+local function stance(graph, world, attack, mob, arrivals, speed, only)
     local c = world.character
     local rect, g = mob.attack_rect, attack.effects[1].geometry
     if not rect then return end
@@ -129,18 +140,21 @@ local function stance(graph, world, attack, mob, arrivals, speed)
             end
         end
     end
-    for _, direction in ipairs({"left", "right"}) do
-        local status, reason = range.evaluate(attack, c, mob, direction, nil, world, threats)
-        if status == "inside" or status == "settling" or reason == "terrain_clearance_unknown" then
-            return {x = c.x, y = c.y, eta = 0}
+    if not only or terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == only then
+        for _, direction in ipairs({"left", "right"}) do
+            local status, reason = range.evaluate(attack, c, mob, direction, nil, world, threats)
+            if status == "inside" or status == "settling" or reason == "terrain_clearance_unknown" then
+                return {x = c.x, y = c.y, eta = 0}
+            end
         end
     end
     local best
-    for index, platform in ipairs(graph.platforms) do
+    for index = only or 1, only or #graph.platforms do
+        local platform = graph.platforms[index]
         local points = arrivals[index]
         if points and (not best or points[1].eta < best.eta) and intersects(platform, left, right, y1, y2) then
             -- 从实际来路一侧靠近，而非从平台中心出发。多个入口分别计入最后一段步行。
-            local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster}
+            local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster, landings = points}
             local point = range.approach(attack, origin, mob, platform, world, threats)
             if point then
                 for _, landing in ipairs(points) do
@@ -165,10 +179,18 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
     for i, mob in ipairs(mobs) do
         if count + #mobs - i + 1 < minimum then return nil, "blocked" end
         local id = tonumber(mob.object_id)
-        if stances[id] == nil then
-            stances[id] = stance(graph, world, attack, mob, arrivals, options.speed or 100) or false
+        local cache, only = stances, nil
+        if mob.can_fly == true then
+            -- 空中同一对象在不同平台上的站位和代价不能串用。
+            only = field.platform
+            stances.air = stances.air or {}
+            stances.air[only] = stances.air[only] or {}
+            cache = stances.air[only]
         end
-        local point = stances[id]
+        if cache[id] == nil then
+            cache[id] = stance(graph, world, attack, mob, arrivals, options.speed or 100, only) or false
+        end
+        local point = cache[id]
         if point then
             count, ids[id] = count + 1, true
             if not best or point.eta < best.eta then best = point end
@@ -197,7 +219,25 @@ local function before(a, b)
 end
 
 function M.scan(graph, world, shot, options)
-    local groups = group(graph, world, nil, options.skip_ids)
+    local groups, flying = group(graph, world, nil, options.skip_ids)
+    if not next(groups) and #flying == 0 then return {} end
+    local arrivals = routes(graph, world.character, options)
+    if #flying > 0 then
+        -- 只扩展受击框和技能外包框能相交的可达平台。每个窗口仍由 assess
+        -- 校验实际分带、站位和物理投射的替选限制，不把粗筛数量作为怪群分数。
+        local reach, top, bottom = envelope(shot.effects[1].geometry)
+        for index in pairs(arrivals) do
+            local platform = graph.platforms[index]
+            for _, mob in ipairs(flying) do
+                local r = mob.attack_rect
+                if intersects(platform, r.left - reach, r.right + reach, r.top - bottom, r.bottom - top) then
+                    local list = groups[index] or {}
+                    list[#list + 1] = mob
+                    groups[index] = list
+                end
+            end
+        end
+    end
     local windows, minimum = {}, options.min_count or 1
     for index, list in pairs(groups) do
         table.sort(list, function(a, b)
@@ -232,7 +272,6 @@ function M.scan(graph, world, shot, options)
     end)
     local result, stances = {}, {}
     if shot.effects[1].geometry.melee_guard then stances.scan_cache = {left = {}, right = {}} end
-    local arrivals = routes(graph, world.character, options)
     for _, field in ipairs(windows) do
         if field.count < minimum then break end
         local members = {table.unpack(groups[field.platform], field.first, field.last)}

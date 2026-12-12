@@ -4,6 +4,7 @@
 -- combat Goal 只表示一场战斗会话。解析只做字段归一与归属校验，不持有时序状态。
 local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
+local range = require("lib.hunt_range")
 local M = {}
 
 M.DEFAULT_TOPIC = "agent.combat.directive"
@@ -146,16 +147,19 @@ function M.contains_region(region, x, y)
     return x >= region.left and x <= region.right and y >= region.top and y <= region.bottom
 end
 
-local function along_route(directive, origin, mob)
+local function along_route(directive, origin, mob, shot)
     local dx = mob.x - origin.x
     local ahead = directive.direction == "right" and dx > 0 and mob.x <= directive.walk_to
         or directive.direction == "left" and dx < 0 and mob.x >= directive.walk_to
-    -- 脚点只用于判断是否挡路；能否出手由受击框和原版弹道另行核验。
-    return ahead and terrain.platform_at(directive.navigation, mob.x, mob.y, 12) == directive.platform
-        and (not directive.region or M.contains_region(directive.region, mob.x, mob.y))
+    if not ahead or directive.region and not M.contains_region(directive.region, mob.x, mob.y) then return false end
+    -- 飞行怪没有稳定的脚下平台，只考虑当前朝向的实际几何。出手前仍要核实弹道和近身挥击。
+    if mob.can_fly == true then
+        return shot and mob.attack_rect and range.may_overlap(shot, origin, mob, directive.direction)
+    end
+    return terrain.platform_at(directive.navigation, mob.x, mob.y, 12) == directive.platform
 end
 
-function M.candidates(world, directive)
+function M.candidates(world, directive, shot)
     local result = {}
     local wanted
     if directive.mode == "objects" then
@@ -170,7 +174,7 @@ function M.candidates(world, directive)
             if wanted then
                 include = wanted[id]
             elseif directive.walk_to then
-                include = along_route(directive, world.character, mob)
+                include = along_route(directive, world.character, mob, shot)
             else
                 include = M.contains_region(directive.region, mob.x, mob.y)
             end
@@ -180,24 +184,75 @@ function M.candidates(world, directive)
     return result
 end
 
--- 附近首战先清本平台。邻层只纳入原地能打到的对象，不为它规划跨层追击。
+-- 区域连续允许原版在本轮候选间替选，不改变独立锁定/指定对象的语义。
+function M.interchangeable(shot, list, extra)
+    if #list + (extra and #extra or 0) < 2 then return end
+    shot.interchangeable = {}
+    for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
+    if extra then
+        for _, mob in ipairs(extra) do shot.interchangeable[mob.object_id] = true end
+    end
+end
+
+-- 附近首战先清本平台和原地能打的飞行怪。邻层不跨层追击。
 function M.hunt_candidates(order, world, graph, shot, env)
-    local skip, here, nearby = {}, {}, {}
+    local skip, here, nearby, flying = {}, {}, {}, {}
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
     for _, mob in ipairs(M.candidates(world, {region = region_from(order)})) do
         if not skip[tonumber(mob.object_id)] then
-            local platform = terrain.platform_at(graph, mob.x, mob.y, 12)
-            if platform == order.platform then
-                here[#here + 1] = mob
-            elseif platform and order.local_area then
-                nearby[#nearby + 1] = mob
+            if mob.can_fly == true then
+                if mob.attack_rect then flying[#flying + 1] = mob end
+            else
+                local platform = terrain.platform_at(graph, mob.x, mob.y, 12)
+                if platform == order.platform then
+                    here[#here + 1] = mob
+                elseif platform and order.local_area then
+                    nearby[#nearby + 1] = mob
+                end
             end
         end
+    end
+    local c = world.character
+    if #flying > 0 then
+        -- 先保留区内替选关系，避免同一方向有两只可打目标时把两者都判成投射歧义。
+        M.interchangeable(shot, flying, here)
+        local adjust = {}
+        for _, mob in ipairs(flying) do
+            -- 本轮仅看几何，不在筛选时耗尽原生射线额度。提前交接与最终出手各自核实真实弹道。
+            local status, reason = env.aim(shot, c, mob, env.facing(), nil, world)
+            if status == "inside" or status == "settling" or reason == "terrain_clearance_unknown" then
+                here[#here + 1] = mob
+            elseif status == "outside" or status == "variable" then
+                adjust[#adjust + 1] = mob
+            end
+        end
+        shot.interchangeable = nil
+        flying = adjust
     end
     if #here > 0 then return here, false end
     for _, mob in ipairs(nearby) do
         local status = env.aim(shot, world.character, mob, env.facing(), env.attack_terrain(), world)
         if status == "inside" then here[#here + 1] = mob end
+    end
+    if #here > 0 then return here, true end
+    -- 每拍最多下达一个短移点。先试较近对象，共用本拍投射几何，不复用上一拍位置。
+    if #flying > 0 and order.phase == "fight"
+        and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then
+        table.sort(flying, function(a, b)
+            local da, db = (a.x-c.x)^2 + (a.y-c.y)^2, (b.x-c.x)^2 + (b.y-c.y)^2
+            if da ~= db then return da < db end
+            return a.object_id < b.object_id
+        end)
+        local limit = (order.region_right - order.region_left) / 2
+        local probe = {effects = shot.effects, interchangeable = {}}
+        if shot.effects[1].geometry.melee_guard then probe.scan_cache = {left = {}, right = {}} end
+        for _, mob in ipairs(flying) do probe.interchangeable[mob.object_id] = true end
+        for _, mob in ipairs(flying) do
+            local point = range.approach(probe, c, mob, graph.platforms[order.platform], world, nil, limit)
+            if point and terrain.platform_at(graph, point.x, point.y, graph.model.stand_height) == order.platform then
+                return {mob}, false, point
+            end
+        end
     end
     return here, true
 end

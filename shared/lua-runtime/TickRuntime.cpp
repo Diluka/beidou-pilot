@@ -1827,6 +1827,7 @@ struct TickRuntime::Impl {
                     SetFact(item, "controlled", monster.controlled);
                     if (monster.templateKnown) item["template_id"] = monster.templateId;
                     if (!monster.name.empty()) item["name"] = monster.name;
+                    monster.AddFlightFact(item);
                     monster.AddAttackRect(item);
                     monster.AddHpFacts(item);
                     value["monsters"].Add(item);

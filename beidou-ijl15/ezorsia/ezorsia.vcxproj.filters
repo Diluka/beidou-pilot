@@ -172,6 +172,7 @@
     <ClCompile Include="NativeMotion.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="NativeSceneTerrain.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="NativeSkillData.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NativeMobFlight.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\img\ImgResources.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\img\ImgKeys.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\lua-runtime\TickRuntime.cpp"><Filter>Source Files</Filter></ClCompile>

@@ -72,6 +72,44 @@ assert(fields.refresh(graph, world, shot, near, {speed = 250}).eta == near.eta /
 c.x = 100
 assert(fields.scan(graph, world, shot, options)[1].ids[1])
 
+-- 同一受击框：地面怪跳起和来源不明不能脱离脚下平台，已知飞行怪从角色站位即可打。
+local function flyer(id, x, y)
+    local m = mob(id, x, y)
+    m.can_fly = true
+    return m
+end
+local air = flyer(31, 290, 54)
+local jumping = mob(32, 290, 54)
+jumping.can_fly = false
+local missing = flyer(33, 280, 45)
+missing.attack_rect = nil
+world.mobs = {air, air, jumping, mob(34, 280, 54), missing, flyer(35, 260, -180)}
+local current = assert(fields.scan(graph, world, shot, options)[1])
+assert(current.platform == 1 and current.eta == 0 and current.count == 1 and current.ids[31])
+assert(#fields.scan(graph, world, shot, {skip_ids = {[31] = true}}) == 0)
+world.mobs[#world.mobs + 1] = mob(36, 240, 100)
+local mixed = assert(fields.refresh(graph, world, shot, current, options))
+assert(mixed.count == 2 and mixed.ids[31] and mixed.ids[36] and fields.covers(graph, world, shot, current, mixed))
+world.mobs = {flyer(31, 290, -60)}
+assert(not fields.refresh(graph, world, shot, current, options), "do not follow a stale aerial position")
+air = flyer(31, 1300, 55)
+world.mobs = {air, air}
+local distant = assert(fields.scan(graph, world, shot, options)[1])
+assert(distant.count == 1 and distant.platform == 1 and distant.y == 100 and distant.x < air.x and distant.eta > 0)
+assert(range.aim(shot, {x=distant.x, y=distant.y, magic_origin_is_caster=true}, air) == "inside")
+world.mobs = {flyer(31, 450, -640)}
+assert(#fields.scan(graph, world, shot, options) == 0, "a valid stance on an unreachable floor is not a field")
+
+-- 空中同一对象可从不同高度接战；每个平台独立评估，不能把同一个落点和耗时套在两层上。
+world.mobs = {flyer(31, 1500, 370)}
+local levels = fields.scan(graph, world, shot, options)
+assert(#levels == 2 and levels[1].platform ~= levels[2].platform)
+for _, level in ipairs(levels) do
+    assert(level.count == 1 and level.ids[31] and level.eta > 0)
+    assert(terrain.platform_at(graph, level.x, level.y, 12) == level.platform)
+    assert(fields.refresh(graph, world, shot, level, options).eta == level.eta)
+end
+
 -- 刷怪记录只用于探路，按脚点投影，过滤已访问和不可达位置。
 world.mobs = {}
 local spawns = {{x = 600, y = -600}, {x = 1450, y = 306}, {x = 1500, y = 415, foothold = 102}, {x = 700, y = 100}}
@@ -91,6 +129,24 @@ local portal = assert(fields.scout(graph, world, spawns, visited, options))
 assert(portal.platform == 3 and portal.eta == 2.5)
 assert(not fields.scout(graph, world, spawns, visited, {blocked = {["1:3:portal"] = true}}))
 assert(fields.scout(graph, world, spawns, visited, options).eta == 2.5)
+
+-- 落脚点本身正好是高空目标的狭窄出手窗口，不需要从入口再多走一步。
+local short = dofile("bot/test/fixtures/synthetic.lua").navigation
+short.terrain_right, short.platforms, short.walls, short.ropes = 280, {}, {}, {}
+for i, y in ipairs({100, -300}) do
+    short.platforms[i] = {index=i, left=0, right=280, open_left=false, open_right=false, segments={0,280,y,y}}
+end
+for kind in pairs(short.candidates) do short.candidates[kind] = {} end
+local ledge = assert(require("lib.movement.graph").build({navigation=short, portals={
+    {index=0, name="entry", type=1, x=100, y=100, target_map_id=1, target_name="exit"},
+    {index=1, name="exit", type=1, x=100, y=-300},
+}}, 1))
+local high = flyer(77, 390, -381)
+high.attack_rect = {left=370, right=410, top=-441, bottom=-396}
+world.mobs = {high}
+local landing = assert(fields.scan(ledge, world, shot, options)[1])
+assert(landing.platform == 2 and landing.x == 100 and landing.y == -300 and landing.eta == 0.2)
+assert(#fields.scan(ledge, world, shot, {blocked={["portal:0:1"]=true}}) == 0)
 
 -- 真实地形：P69 到 P33 跨多平台，P67 怪也能从 P69 的边缘接战。
 local real = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))

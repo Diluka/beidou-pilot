@@ -16,6 +16,7 @@ nodes:
       - {kind: file, value: bot/lib/agent/hunt_handler.lua, description: 同一目标持续指挥移动和战斗。}
       - {kind: file, value: bot/lib/agent/hunt_order.lua, description: 校验指令版本、归属和场景。}
       - {kind: file, value: bot/lib/combat/executor.lua, description: 根据本拍指令选怪并报告战斗结果。}
+      - {kind: file, value: bot/lib/combat/directive.lua, description: 飞行目标按当前受击框核对，地面怪仍看脚下平台。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
   - id: hunt.destination
     kind: scenario
@@ -50,8 +51,8 @@ flows:
     steps:
       - {id: start, kind: action, name: 开始全图狩猎, summary: 绑定角色和地图，启动一组持续的移动与战斗任务。, notes: Hunt 不直接按键。指令内容变化才升版本，不变时续期。切换战场不重建任务，旧战场反馈不覆盖新决定。}
       - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 本图的停止条件适用于所有阶段。停止、新命令、换图、死亡或触及 HP 下限立即取消并放键。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
-      - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 开始时先看附近，转场接战后沿用选中的区域。, notes: 初始窗口左右各 200、上下各 120 像素。同平台优先，邻层只选当前就能打到的。窗口用来选怪，能否出手按实际射程、朝向和地形判断。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
-      - {id: fight, kind: action, name: 指定攻击区，清理本区, summary: Combat 选怪选技，Movement 按需要走位转身。, notes: Hunt 下达区域、模式和可选优先对象。Combat 每拍读最新有效指令，决定具体出手。区域是允许选怪的范围，不是技能射程。已接战后不因别处多刷几只就折返。}
+      - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
+      - {id: fight, kind: action, name: 指定攻击区，清理本区, summary: Combat 选怪选技，Movement 按需要走位转身。, notes: Hunt 下达区域、模式和可选优先对象。区域不是技能射程。预选飞行怪不消耗弹道查询额度，交接和出手时再核验。飞行目标几何已覆盖却被地形挡住时暂时跳过；结果未知不盲打。已接战后不因别处多刷几只就折返。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 初选时比较可达区域的活怪数，同数选好走的。, concept: hunt.destination, notes: 只比较当前观察，不统计历史收益，也不预测下次刷新。}
       - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: Movement 根据最新目的地推进。Combat 沿途只处理当前行走段威胁。Hunt 持续评估；改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
       - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 仍无活怪就去一处可达刷怪平台看看。, notes: 完整观察只代表客户端当前列表。静态刷怪点仅用于探路，不计入活怪数。每次探索一处，一圈无果就等刷新。}
@@ -78,7 +79,7 @@ flows:
     summary: 比较局部集中程度，不用整个平台总数。长平台分散的 8 只不一定胜过挤在一起的 5 只。
     startsAt: observe
     steps:
-      - {id: observe, kind: action, name: 按平台分开当前活怪, summary: 按实例去重，不把上下层或静态刷怪点混算。}
+      - {id: observe, kind: action, name: 确定能从哪里接战, summary: 地面怪看脚下，飞行怪看可达的攻击站位。, notes: 只有确认有飞行动作的怪才走空中判定。按技能和实际受击框筛选可接战平台，不用脚点代替射程。同一只可从多处攻击的飞行怪允许参与不同平台的比较，但单个区域内只计一次。战场复核使用新位置和新受击框。}
       - {id: window, kind: action, name: 在各平台滑动同样大的选区, summary: 统计区内有可行攻击站位的怪，按数量分组。, notes: 沿用左右各 200、上下各 120 像素。重叠窗口分别计数，不将多个窗口相加。}
       - {id: candidate, kind: decision, name: 当前最多的这一组能走到吗, summary: 选点、探路和移动共用当前地图的同图门。, notes: 按普通无脚本入口指向的本图唯一落点建单向路线，可连续传送或在长平台抄近路。不按地图编号特判，不反推回程。到入口复核后按一次上，放键并确认同场景目标平台和落点；连续触发须留出间隔。未确认的门本次任务不再触发，同一对平台仍可走普通路线。下跳未能离地时先有限重试，仍可走落时不封死整个平台。}
       - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 同数选预计路程代价低的，优先从来路一侧接战。, notes: 例如可达的 6 只优先于近处的 3 只；若两处都是 6 只，优先少绕路的一处。完全同分时固定顺序，避免来回换目标。}
