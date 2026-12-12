@@ -234,9 +234,10 @@ nodes:
 - id: world-interaction.quick-service
   kind: scenario
   name: 使用脚本中心的快捷服务
-  summary: 复用同一套菜单选项核对与结果确认，提供新人福利和超级传送。
-  aliases: [新人福利, 超级传送, 帮助按钮]
+  summary: 复用同一套菜单选项核对与结果确认，提供新人福利、快速转职和超级传送。
+  aliases: [新人福利, 快速转职, 超级传送, 帮助按钮]
   anchors:
+  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: advance_job, description: 逐页核对转职选项和实际职业。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: claim_newbie, description: 比较新人福利的实际到账和领取状态。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: teleport_apply, description: 核实菜单目的地和实际到图。}
   - {kind: symbol, file: cli/beidou_pilot/teleport_catalog.py, value: teleport_plan, description: 提供目录落点与原生门户余程。}
@@ -400,8 +401,8 @@ relations:
   summary: 未知库存、报价或钱包读数不能支持交易。
 flows:
 - id: world-interaction.quick-service.flow
-  name: 领取新人福利或传送到指定落点
-  summary: 只读查询不打开菜单。实际领取或传送时，快捷服务在原版脚本中心逐页核实选项、余额与操作结果。
+  name: 领取新人福利、快速转职或传送
+  summary: 只读查询不打开菜单。执行时在原版脚本中心逐页核实选项和操作结果。
   scenario: world-interaction.quick-service
   startsAt: [plan, request]
   steps:
@@ -412,17 +413,25 @@ flows:
   - {id: offer, kind: decision, name: 角色可领新人福利吗？, summary: 区分已领提示和含具体金币与点券的确认页。}
   - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
   - {id: grant, kind: action, name: 确认领取一次, summary: 核对发奖文字、金币和重新打开首页后的点券差额。}
+  - {id: job, kind: decision, name: 转职官的当前选项包含目标职业吗？, summary: 核对引导页、选项编号和文字，等级由游戏判定。}
+  - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？}
+  - {id: refused, kind: outcome, name: 返回拒绝提示，职业不变}
   - {id: price, kind: decision, name: 目的地和标价可核实且金币足够吗？, summary: 核对类别和具体落点，目录参考价不替代页面实价。}
   - {id: transfer, kind: action, name: 选择一次目标落点, summary: 比较实到地图和实际扣费。}
   - {id: check, kind: decision, name: 实际变化与本次操作相符吗？, summary: 不能仅凭菜单翻页或请求发出就认定成功。}
-  - {id: done, kind: outcome, name: 返回已到账或已到达, summary: 返回核实后的余额或地图。}
+  - {id: done, kind: outcome, name: 返回已核实的结果, summary: 返回余额、实际职业变化或实到地图。}
   - {id: stop, kind: outcome, name: 不提交最终操作, summary: 重复请求或前置条件不符时保留原状。}
-  - {id: unknown, kind: outcome, name: 保留未确认结果, summary: 不重放领取或付费传送。}
+  - {id: unknown, kind: outcome, name: 保留未确认结果，不重放操作}
   transitions:
   - {from: plan, to: candidates}
   - {from: request, when: 可以, to: select}
   - {from: request, when: 不可以, to: stop}
   - {from: select, when: 新人福利, to: offer}
+  - {from: select, when: 快速转职, to: job}
+  - {from: job, when: 是, to: change}
+  - {from: job, when: 否, to: stop}
+  - {from: change, when: 明确拒绝且职业未变, to: refused}
+  - {from: change, when: 其他, to: check}
   - {from: select, when: 超级传送, to: price}
   - {from: select, when: 页面不匹配, to: stop}
   - {from: offer, when: 已领取, to: claimed}

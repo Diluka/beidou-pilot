@@ -10,7 +10,7 @@ from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.errors import ClientError, JsonObject
 from beidou_pilot.instances import InstancePaths
-from beidou_pilot.quick_service import claim_newbie, teleport_apply
+from beidou_pilot.quick_service import advance_job, claim_newbie, teleport_apply
 
 CLOSED = {
     "dialog_open": None,
@@ -36,7 +36,7 @@ def page(
         "choices": [
             {"link_id": key, "text": label, "game_rect": {"left": x, "right": x + 20, "top": 50, "bottom": 70}}
             for key, label in options
-            for x in (20 + key * 5,)
+            for x in (20 + key % 100 * 5,)
         ],
         "buttons": [
             {"control_id": key, "game_x": key * 30, "game_y": 180, "width": 20, "height": 20} for key in buttons
@@ -48,7 +48,7 @@ def home(mesos: int, cash: int) -> JsonObject:
     return page(
         4,
         ["欢迎来到BeiDou脚本中心", f"当前点券：{cash}", "当前抵用券：40", "当前信用券：50", f"当前金币：{mesos}"],
-        ((0, "新人福利"), (71, "超级传送"), (61, "超级传送")),
+        ((0, "新人福利"), (71, "超级传送"), (61, "超级传送"), (69, "快速转职")),
         (2,),
     )
 
@@ -57,6 +57,9 @@ OFFER = page(
     1, ["您确定要领取新手礼包吗？一个角色限领一次。\n\n", "获得奖励：\n580 万金币\n150 万点券"], buttons=(6, 7, 2)
 )
 RECEIPT = page(0, ["恭喜您获得：", "580 万金币", "150 万点券", "祝您游戏愉快！"], buttons=(1,))
+GUIDE = page(0, ["嗨，我是 全职业转职官 我可以帮助你快速转职哦~~！"], buttons=(8193, 2))
+GUIDE["buttons"][0]["game_x"] = 400
+JOBS = page(4, ["你想转职为一名？", "勇士 准骑士 枪战士"], ((110, "勇士"), (120, "准骑士"), (130, "枪战士")))
 MENU = page(
     4, ["尊贵的GM大人，您想去哪里呢？"], tuple(enumerate(("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")))
 )
@@ -112,6 +115,73 @@ class TestQuickService(TestCase):
 
     def apply(self):
         return teleport_apply(self.backend, destination=101000000, request_id=REQUEST)
+
+    def test_advance_verifies_job_and_current_menu_for_each_stage(self):
+        for before, target, text in (
+            (0, 100, "战士"),
+            (100, 110, "勇士"),
+            (110, 111, "我要进行3转"),
+            (111, 112, "我要进行4转"),
+        ):
+            self.state["character"]["job"] = before
+
+            def change():
+                self.state["character"]["job"] = target
+                return CLOSED
+
+            menu = page(4, ["你想转职为一名？", text], ((target, text),))
+            self.pages = [home(1200, 300), GUIDE, menu, change]
+            result = dispatch(self.backend, parser().parse_args(["quick", "advance", "--job", str(target)]))
+            self.assertEqual((result["status"], result["before"], result["after"]), ("changed", before, target))
+            self.assertEqual(self.commands[-4:-1], [("open", None, None), ("click", 375, 60), ("click", 410, 190)])
+            self.assertEqual(
+                advance_job(self.backend, job=target, request_id=result["request_id"])["status"], "duplicate"
+            )
+
+    def test_advance_reports_game_rejection_and_closes_message(self):
+        self.state["character"].update(job=100, level=10)
+        self.pages = [home(1200, 300), GUIDE, JOBS, page(0, ["你还没有满足转职条件！"], buttons=(1,)), CLOSED]
+        result = advance_job(self.backend, job=110)
+        self.assertEqual(
+            (result["status"], result["after"], result["message"]), ("rejected", 100, "你还没有满足转职条件！")
+        )
+        self.assertEqual(self.commands[-2:], [("click", 80, 60), ("click", 40, 190)])
+
+    def test_advance_refuses_missing_mismatched_or_changed_choice_and_active_script(self):
+        self.state["character"]["job"] = 100
+        self.state["scripts"] = [{"status": "running", "control_released": True}]
+        self.assertEqual(advance_job(self.backend, job=110)["reason"], "input_busy")
+        self.state["scripts"] = []
+        self.assertEqual(advance_job(self.backend, job=112)["status"], "rejected")
+        self.assertFalse(self.commands)
+        for menu in (page(4, JOBS["lines"], ((120, "准骑士"),)), page(4, JOBS["lines"], ((110, "其他"),)), JOBS):
+            self.dialog = CLOSED
+            self.pages = [home(1200, 300), GUIDE, menu]
+            self.commands.clear()
+
+            def read(domain):
+                value = self.read(domain)
+                if domain == "dialog" and value is JOBS:
+                    self.dialog = {**JOBS, "dialog_address": "drift"}
+                return value
+
+            self.backend.read.side_effect = read
+            self.assertEqual(advance_job(self.backend, job=110)["status"], "rejected")
+            self.assertEqual(len(self.commands), 3)
+
+    def test_advance_does_not_replay_after_unknown_or_wrong_result(self):
+        for after in (100, 120):
+            self.state["character"]["job"] = 100
+
+            def changed():
+                self.state["character"]["job"] = after
+                return CLOSED
+
+            self.pages = [home(1200, 300), GUIDE, JOBS, changed]
+            result = advance_job(self.backend, job=110)
+            self.assertEqual(result["status"], "unknown")
+            self.assertEqual(advance_job(self.backend, job=110, request_id=result["request_id"])["status"], "duplicate")
+        self.assertEqual(len(self.commands), 8)
 
     def test_newbie_confirms_both_balances_without_reentering_reward(self):
         self.pages = [home(1200, 300), OFFER, self.reward, CLOSED, home(5801200, 1500300), CLOSED]

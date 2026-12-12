@@ -190,6 +190,9 @@ def parser() -> Parser:
             action.add_argument("--instance-id", required=True)
             action.add_argument("--character-id", type=int, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
+    advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
+    advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
+    advance.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复转职")
     claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取脚本中心新人福利")
     claim.add_argument("reward", choices=["newbie"])
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
@@ -689,7 +692,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if destination_for(args.to) is not None:
             return teleport_plan(args.to)
         return teleport_plan(args.to, NativeObserver(backend.root, backend.name, backend.instance).route)
-    if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport"}:
+    if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport", "advance"}:
         from . import script_center
 
         # 一次服务可跨多页，单步菜单操作也必须使用同一输入锁。
@@ -700,8 +703,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 return script_center.choose(backend, args.selector)
             if args.quick_action == "click":
                 return script_center.click(backend, args.selector)
-            from .quick_service import claim_newbie, teleport_apply
+            from .quick_service import advance_job, claim_newbie, teleport_apply
 
+            if args.quick_action == "advance":
+                return advance_job(backend, job=args.job, request_id=args.request_id)
             if args.quick_action == "claim":
                 return claim_newbie(backend, request_id=args.request_id)
             return teleport_apply(backend, destination=args.destination, request_id=args.request_id)
