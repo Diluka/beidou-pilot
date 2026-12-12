@@ -200,7 +200,10 @@ class TestQuickService(TestCase):
 
     def test_newbie_confirms_both_balances_without_reentering_reward(self):
         self.pages = [home(1200, 300), OFFER, self.reward, CLOSED, home(5801200, 1500300), CLOSED]
-        result = dispatch(self.backend, parser().parse_args(["quick", "claim", "newbie", "--request-id", REQUEST]))
+        with patch("beidou_pilot.quick_service.time.sleep") as pause:
+            result = dispatch(self.backend, parser().parse_args(["quick", "claim", "newbie", "--request-id", REQUEST]))
+        pause.assert_called_once()
+        self.assertGreater(pause.call_args.args[0], 0.5)
         self.assertEqual(result["status"], "claimed")
         self.assertEqual((result["mesos_after"], result["cash_after"]), (5801200, 1500300))
         self.assertEqual(claim_newbie(self.backend, request_id=REQUEST)["status"], "duplicate")

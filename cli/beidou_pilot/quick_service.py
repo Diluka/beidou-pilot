@@ -206,6 +206,9 @@ class _Service:
         if receipt["dialog_type"] != 0 or _text(receipt) != expected:
             raise ClientError("receipt_changed", "领取结果与确认页不符。", {"lines": receipt["lines"]})
         self.close(receipt)
+        # 开发服 NPCScriptManager.action 会刷新最后对话时间；Client.canClickNPC 要求严格超过 500 ms。
+        # 仅在领取后重查余额前等待，避免首页请求被丢弃，不重发领取动作。
+        time.sleep(0.6)
         # 只重读首页余额，不再进入领取页。到账文字本身不能证明点券实际变化。
         home, after, current_cash = self.center()
         self.result.update(mesos_after=after, cash_after=current_cash)
