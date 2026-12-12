@@ -565,7 +565,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
     return launch, destination, rise, beyond_reference
 end
 
-function M.plan(graph, from_index, to_index, options)
+local function plan(graph, from_index, to_index, options, all_landings)
     if type(graph) ~= "table" or type(graph.model) ~= "table"
         or not finite_number(graph.model.jump_rise)
         or not finite_number(graph.model.drop_min)
@@ -626,12 +626,12 @@ function M.plan(graph, from_index, to_index, options)
         if #rope_targets == 0 then return nil, "rope_target_invalid" end
         to_index = rope_targets[1].node
     end
-    if not valid_platform(from_index)
-        or (not rope_targets and not target_platforms and not valid_platform(to_index)) then
+    if not all_landings and (not valid_platform(from_index)
+        or (not rope_targets and not target_platforms and not valid_platform(to_index))) then
         return nil, "invalid_platform"
     end
     if target_platforms and target_platforms[from_index] == best_rank then return {}, "same_platform", from_index end
-    if from_index == to_index then return {}, "same_platform" end
+    if not all_landings and from_index == to_index then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
@@ -639,9 +639,11 @@ function M.plan(graph, from_index, to_index, options)
     -- 不在下落走廊内，不能据此封死向下跳。
     local allow_overhead_drop = options.allow_overhead_drop == true
     local blocked = type(options.blocked) == "table" and options.blocked or {}
+    local has_blocks = next(blocked) ~= nil
     -- navigation 数值经后端序列化后可能是浮点（15.0），策略层的禁边键是 "from:to" 整数语义；
     -- 统一按整数格式化，避免原生边因 "15.0:2.0" 与 "15:2" 不一致而绕过禁边。
     local function edge_blocked(from, to)
+        if not has_blocks then return false end
         -- 同时接受整数语义键和调用方按原始数值 tostring 出的键，兼容主流程的
         -- memory.blocked["from:to"]（navigation 浮点 id 可能写成 "15.0:2.0"）。
         return blocked[string.format("%d:%d", from, to)] ~= nil
@@ -1217,9 +1219,9 @@ function M.plan(graph, from_index, to_index, options)
     -- Only expand arrival positions when both ends are known and a verified
     -- shortcut is in the graph; other callers/maps keep the platform search.
     local start_x, goal_x = options.start_x, options.goal_x
-    local positioned = next(shortcut_costs) ~= nil and not rope_targets and finite_number(start_x)
+    local positioned = all_landings or next(shortcut_costs) ~= nil and not rope_targets and finite_number(start_x)
         and height_range(platforms[from_index], start_x, start_x) ~= nil and type(goal_x) == "table"
-    if positioned then
+    if positioned and not all_landings then
         for index in pairs(target_platforms or {[to_index] = true}) do
             local x = goal_x[index]
             if not finite_number(x) or not height_range(platforms[index], x, x) then
@@ -1238,6 +1240,8 @@ function M.plan(graph, from_index, to_index, options)
             local fixed = fixed_motion[edge.kind]
             cost = shortcut_costs[edge] or (fixed and fixed + math.abs(edge.destination - edge.x) / effective_speed)
                 or edge.cost
+            -- 规划时的末选惩罚不是实际耗时。
+            if all_landings and edge.provenance == "native_drop_promoted" then cost = cost - 1000 end
             cost = cost + math.abs(edge.x - align_x) / effective_speed
             motion[edge] = {align_x=align_x, cost=cost}
             dx = math.abs(edge.destination - align_x)
@@ -1248,7 +1252,7 @@ function M.plan(graph, from_index, to_index, options)
     end
     if minimum_cost_per_x == math.huge then minimum_cost_per_x = 0 end
     local function heuristic(index, x)
-        if target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
+        if all_landings or target_platforms or (rope_targets and #rope_targets > 1) then return 0 end
         if positioned then return minimum_cost_per_x * math.abs(goal_x[to_index] - x) end
         return minimum_cost_per_x * math.abs(platform_x[to_index] - node_x[index])
     end
@@ -1264,14 +1268,16 @@ function M.plan(graph, from_index, to_index, options)
     -- For a lower destination, first search without descending rope transitions.
     -- Fall back to the full graph only if no such path exists; this avoids a
     -- magic penalty that can be outweighed by map size or walking speed.
-    local source_y = height_range(platforms[from_index], platform_x[from_index], platform_x[from_index])
+    local source_y = not all_landings and height_range(platforms[from_index], platform_x[from_index], platform_x[from_index])
     local target_y
-    if not target_platforms and not (rope_targets and #rope_targets > 1) then
+    if not all_landings and not target_platforms and not (rope_targets and #rope_targets > 1) then
         target_y = rope_targets and rope_targets[1].y
             or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
-    local function search(avoid_descending_rope, avoid_beyond_reference)
+    local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0)
+        local landings = all_landings and {} or nil
+        origin, x0 = origin or from_index, x0 or start_x
         local position_keys = {}
         local function node_key(index, x)
             if not positioned then return index end
@@ -1280,10 +1286,10 @@ function M.plan(graph, from_index, to_index, options)
             if not keys[x] then keys[x] = {} end
             return keys[x]
         end
-        local first = node_key(from_index, start_x)
+        local first = node_key(origin, x0)
         local distances = {[first] = 0}
-        local open = {{index=from_index, key=first, x=positioned and start_x or nil,
-            from=from_index, to=from_index, kind="", cost=0, estimate=heuristic(from_index, start_x)}}
+        local open = {{index=origin, key=first, x=positioned and x0 or nil,
+            from=origin, to=origin, kind="", cost=0, estimate=heuristic(origin, x0)}}
         local closed, selected, selected_rank, selected_cost, selected_rope = {}
         while #open > 0 do
             table.sort(open, entry_before)
@@ -1294,7 +1300,11 @@ function M.plan(graph, from_index, to_index, options)
                 local rank = target_platforms and target_platforms[current.index]
                 local preferred = current.index == to_index and (not positioned or not target_platforms)
                     or rope or (rank and rank == best_rank)
-                if preferred and not positioned then
+                if landings and current.index <= platform_count then
+                    local points = landings[current.index] or {}
+                    points[#points + 1] = {x = current.x, eta = current.cost}
+                    landings[current.index] = points
+                elseif preferred and not positioned then
                     selected, selected_rope = current, rope
                     break
                 elseif preferred or rank then
@@ -1310,10 +1320,10 @@ function M.plan(graph, from_index, to_index, options)
                     local descending_rope = (edge.kind == "rope" or edge.kind == "rope_climb"
                         or edge.kind == "rope_grab" or edge.kind == "rope_leave" or edge.kind == "rope_hop")
                         and edge.rise and edge.rise > 0
-                    local kind_key = string.format("%d:%d:%s", edge.from, edge.to, edge.kind)
-                    local raw_kind_key = tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind
+                    local forbidden = has_blocks and (blocked[string.format("%d:%d:%s", edge.from, edge.to, edge.kind)]
+                        or blocked[tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind])
                     local key = node_key(edge.to, edge.destination)
-                    if not closed[key] and not blocked[kind_key] and not blocked[raw_kind_key]
+                    if not closed[key] and not forbidden
                         and not (avoid_descending_rope and descending_rope)
                         and not (avoid_beyond_reference and beyond_reference_edges[edge]) then
                         local action = motion[edge]
@@ -1333,6 +1343,7 @@ function M.plan(graph, from_index, to_index, options)
                 end
             end
         end
+        if landings then return landings end
         if not selected then return nil end
         local path, current = {}, selected
         while current.edge do
@@ -1340,6 +1351,11 @@ function M.plan(graph, from_index, to_index, options)
             current = current.parent
         end
         return path, selected.index, selected_rope
+    end
+    if all_landings then
+        return function(origin, x)
+            return search(false, false, origin, x)
+        end
     end
     local has_reference_edges = next(beyond_reference_edges) ~= nil
     local function search_route(avoid_descending_rope)
@@ -1366,6 +1382,19 @@ function M.plan(graph, from_index, to_index, options)
         return path
     end
     return nil, "no_path"
+end
+
+function M.plan(graph, from_index, to_index, options)
+    return plan(graph, from_index, to_index, options, false)
+end
+
+-- 同一地形和移动属性只生成一次边。每个起点一次搜索，保留各平台的不同落脚横坐标，
+-- 调用方再加落地到各目标的步行时间。仅供比较耗时，具体执行仍由 plan 选择路线。
+function M.arrivals(graph, options)
+    return plan(graph, nil, nil, {
+        speed = options.speed, max_jump_height = options.max_jump_height, blocked = options.blocked,
+        allow_overhead_drop = true, allow_walkoff_drop = true,
+    }, true)
 end
 
 return M

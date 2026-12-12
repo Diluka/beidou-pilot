@@ -1,5 +1,5 @@
 export type CharacterIdentity = { instanceId: string; characterId: number };
-export type QuickContext = CharacterIdentity & { hp: number | null; runId: string };
+export type QuickContext = CharacterIdentity & { hp: number | null; runId: string; mapId?: number };
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
 
@@ -49,7 +49,8 @@ export function quickContext(payload: unknown): QuickContext | null {
     typeof data.instance_id !== "string" || !data.instance_id || typeof data.run_id !== "string" || !data.run_id ||
     !positiveInt32(character?.id)) return null;
   const hp = data.native_values_valid === true && typeof character?.hp === "number" && character.hp >= 0 ? character.hp : null;
-  return { instanceId: data.instance_id, runId: data.run_id, characterId: character.id, hp };
+  return { instanceId: data.instance_id, runId: data.run_id, characterId: character.id, hp,
+    ...(typeof data.map_id === "number" ? { mapId: data.map_id } : {}) };
 }
 
 export function parseQuestChoices(data: unknown): QuestChoices {
@@ -74,11 +75,17 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
   return { ...choices, accepted: choices.accepted.filter(matches), available: choices.available.filter(matches) };
 }
 
-export function quickJobReceipt(payload: unknown): { message: string; confirmed: boolean; errorCode?: string } | null {
+export function quickJobReceipt(payload: unknown, hunt = false): {
+  message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string;
+} | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
+    if (hunt) {
+      if (data.status !== "accepted" || typeof data.request_id !== "string" || !data.request_id) return null;
+      return { message: data.message, confirmed: true, huntRequestId: data.request_id };
+    }
     return { message: data.message, confirmed: true };
   }
   if (response?.ok === false && typeof error?.message === "string") {
@@ -133,6 +140,12 @@ type CombatProgress = {
 
 export type MoveTargets = {
   mapId: number;
+  characterId?: number;
+  huntSupported?: boolean;
+  hunt?: CombatProgress & {
+    version: number; count: number; platform?: number; x?: number; y?: number;
+    avoidDamage?: boolean; hpFloor?: number;
+  };
   options: MoveTargetOption[];
   mobs: CombatTargetOption[];
   skills: SkillOption[];
@@ -237,16 +250,29 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     targets.autoSkillId = outer.auto_skill_id;
   }
   if (typeof outer.combat_unavailable === "string") targets.combatUnavailable = outer.combat_unavailable;
-  for (const key of ["combat", "escort"] as const) {
+  if (positiveInt32(outer.character_id)) targets.characterId = outer.character_id;
+  if (outer.hunt_supported === true) targets.huntSupported = true;
+  for (const key of ["combat", "escort", "hunt"] as const) {
     const progress = record(outer[key]);
     if (!progress || typeof progress.phase !== "string" || typeof progress.request_id !== "string" ||
         typeof progress.skill_id !== "number" || typeof progress.target_id !== "number" ||
         typeof progress.attacks !== "number" || typeof progress.hits !== "number") continue;
-    targets[key] = {
+    const common = {
       phase: progress.phase, requestId: progress.request_id,
       skillId: progress.skill_id, targetId: progress.target_id, attacks: progress.attacks, hits: progress.hits,
       ...(typeof progress.reason === "string" ? { reason: progress.reason } : {}),
     };
+    if (key !== "hunt") {
+      targets[key] = common;
+    } else if (common.requestId && typeof progress.version === "number" && typeof progress.count === "number") {
+      targets.hunt = {
+        ...common, version: progress.version, count: progress.count,
+        ...(typeof progress.platform === "number" ? { platform: progress.platform } : {}),
+        ...(typeof progress.x === "number" && typeof progress.y === "number" ? { x: progress.x, y: progress.y } : {}),
+        ...(typeof progress.avoid_damage === "boolean" ? { avoidDamage: progress.avoid_damage } : {}),
+        ...(typeof progress.hp_floor === "number" ? { hpFloor: progress.hp_floor } : {}),
+      };
+    }
   }
   return targets;
 }

@@ -150,6 +150,14 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     return { label: `战斗 ${modeLabel} · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
   }
+  if (request.action === "hunt") {
+    const args = [role.id, "quick", "hunt"];
+    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
+    if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
+    if (request.avoidDamage === false) args.push("--no-avoid-damage");
+    return { label: `狩猎 当前地图 · ${role.id}`, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
+  }
   if (request.action === "idle") {
     const args = [role.id, "quick", "idle"];
     return { label: `待命 · ${role.id}`, steps: [{ program: workbench, arguments: args,

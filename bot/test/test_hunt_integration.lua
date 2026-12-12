@@ -1,0 +1,199 @@
+-- 仅模拟客户端观察、共享事实、输入和时钟。使用正式调度、选点、导航与战斗执行体。
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local scheduler = require("lib.agent.scheduler")
+local handler = require("lib.agent.hunt_handler")
+local orders = require("lib.agent.hunt_order")
+local movement = require("lib.movement.executor")
+local combat = require("lib.combat.executor")
+local skills = require("lib.combat.skills")
+local range = require("lib.hunt_range")
+local protocol = require("lib.agent.protocol")
+local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
+nav.terrain_left, nav.terrain_right = -2200, 2200
+nav.platforms = {{index = 1, left = -2200, right = 2200, open_left = true, open_right = true,
+    segments = {-2200, 2200, 100, 100}}}
+nav.ropes, nav.walls = {}, {}
+for key in pairs(nav.candidates) do nav.candidates[key] = {} end
+
+local function pack(mobs, id, x, count, y)
+    y = y or 100
+    for i = 1, count do
+        local px = x + i * 12
+        mobs[#mobs + 1] = {object_id = id+i, x = px, y = y, active = true,
+            attack_rect = {left = px-16, right = px+16, top = y-31, bottom = y}}
+    end
+end
+local function scenario(navigation, spawns)
+    navigation = navigation or nav
+    local c = {id = 7, x = 0, y = 100, hp = 100, max_hp = 100, on_ground = true, action_idle = true,
+        magic_origin_is_caster = true, job = 200, mp = 150, skills_complete = true,
+        skills = {["2001005"] = {level = 20, resource = {mpCon = 20, mad = 40, attackCount = 2}}}}
+    local world = {map_id = 1, scene_generation = 8, ready = true, character = c, mobs = {}, monsters_complete = true}
+    local scene = {terrain = {status = "available", navigation = navigation, monster_spawns = spawns or {}}}
+    local spec = {kind = "hunt", map_id = 1, character_id = 7, scene_generation = 8,
+        hp_floor = 0.3, request_id = "hunt1", avoid_damage = true}
+    local s, id
+    local m, b, events, facts = {}, {}, {}, {}
+    local env = {c = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
+    function env.restart(session)
+        s = scheduler.new({handlers = {hunt = handler}, session_id = session})
+        id = assert(scheduler.submit_goal(s, spec, env.now))
+    end
+    env.restart("first")
+    env.observe = function() return world end
+    env.scene = function() return scene end
+    env.movement = function() return {max_speed = 125, max_jump_height = 77} end
+    env.navigation = function() return navigation end
+    env.facing = function() return env.face end
+    env.aim, env.resolve = range.aim, skills.choose
+    env.attack_terrain = function() return nil end
+    env.read = function(topic)
+        local fact = facts[topic]
+        if fact and fact.expires > env.now then
+            local result = {}
+            for k,v in pairs(fact.value) do result[k] = v end
+            return {value = result}
+        end
+    end
+    env.publish = function(topic, value, ttl)
+        assert(protocol.flat(value) and #require("lib.io").encode(value) <= 1024)
+        facts[topic] = {value = value, expires = env.now+ttl/1000}
+        return true
+    end
+    env.event = function(topic, value, options)
+        if topic == "hunt.decision" then assert(type(options) == "table") end
+        if topic == "agent.handler_error" then error(value.reason) end
+        if topic == "combat.accept" then env.accepts = env.accepts + 1 end
+        if topic == "movement.accept" then env.moves = env.moves + 1 end
+        events[#events+1] = {topic = topic, value = value}
+    end
+    env.poll = function() local batch = events; events = {}; return {events = batch} end
+    local move_api = {move = function(d) env.direction = d; return true end,
+        jump = function(held) if held ~= false then env.jumps = (env.jumps or 0) + 1 end; return true end,
+        stop = function(scope) assert(scope == "owned"); env.direction = nil end}
+    local skill_api = {skill = function(sid)
+        if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
+        env.skill = sid; return true
+    end}
+    function env.step(n)
+        for _ = 1, n or 1 do
+            env.now = env.now + 0.05
+            env.player = nil -- 指挥层不持有 player。
+            assert(scheduler.step(s, env))
+            env.player = move_api; assert(movement.step(m, env))
+            env.player = skill_api; assert(combat.step(b, env))
+        end
+        return facts[orders.TOPIC].value
+    end
+    function env.cancel() scheduler.cancel_goal(s, id, env.now); env.step(2) end
+    function env.status() return scheduler.goal_status(s, id) end
+    function env.mobs(near, right, left)
+        world.mobs = {}
+        pack(world.mobs, 0, 100, near); pack(world.mobs, 10, 1100, right); pack(world.mobs, 20, -1100, left)
+    end
+    return env
+end
+
+local e = scenario()
+e.mobs(2, 6, 3)
+local first = e.step(3)
+assert(first.phase == "fight" and first.local_area and e.casts > 0)
+e.mobs(0, 6, 3)
+local a = e.step(23)
+assert(a.phase == "travel" and a.count == 6 and e.direction == "right")
+e.mobs(0, 2, 5)
+e.step(10) -- 一次领先不足以改道。
+e.mobs(0, 5, 3)
+assert(e.step(11).version == a.version)
+e.mobs(0, 2, 5)
+e.c.x = 30
+local alt = e.step(22)
+assert(alt.reason == "better_field" and alt.x < 0 and e.direction == "left", "redirect before A is empty")
+e.mobs(0, 9, 2)
+assert(e.step(20).version == alt.version, "do not bounce during cooldown")
+e.mobs(0, 6, 0)
+local next_order = e.step(22)
+assert(next_order.x > 0 and next_order.reason == "field_empty")
+e.c.x = 865
+local fight = e.step(3)
+assert(fight.phase == "fight" and fight.region_left == next_order.region_left, "hand off before entering the cluster")
+e.mobs(0, 1, 9)
+assert(e.step(22).version == fight.version, "finish the local group even if another group grows")
+e.mobs(0, 0, 9)
+assert(e.step(23).phase == "travel" and e.direction == "left")
+assert(e.accepts == 1 and e.moves == 1 and e.status().state == "active")
+e.cancel()
+assert(e.status().state == "cancelled" and not e.direction and not e.skill)
+
+-- 竞争者在空中领先但落地时消失：没有一次错误的反向移动。
+e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
+e.c.on_ground = false; e.mobs(0, 1, 7)
+assert(e.step(23).version == a.version and not e.skill)
+e.mobs(0, 6, 0); e.c.on_ground = true
+assert(e.step(3).version == a.version and e.direction == "right")
+e.world.monsters_complete = false
+assert(e.step().reason == "monsters_incomplete" and not e.direction and not e.skill)
+e.world.monsters_complete, e.c.mp = true, 0
+assert(e.step().reason == "mp_insufficient" and e.status().state == "active")
+e.c.mp = 150; e.mobs(1, 0, 0)
+assert(e.step(12).phase == "fight" and e.casts > 0 and e.accepts == 1)
+e.c.hp = 30; e.step(2)
+assert(e.status().reason == "hp_floor" and not e.direction and not e.skill)
+
+-- 转场观察缺失不回头；同群移动只调整目标脚点。调度器单独重启时，新任务不与旧版混淆。
+e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
+e.c.x = 250; e.world.monsters_complete = false
+assert(e.step().phase == "paused")
+e.mobs(1, 6, 3); e.world.monsters_complete = true
+local restored = e.step()
+assert(restored.phase == "travel" and e.direction == "right")
+e.world.mobs = {}; pack(e.world.mobs, 10, 1010, 6)
+assert(e.step(12).version == restored.version, "keep an approach that still covers the same group")
+e.world.mobs = {}; pack(e.world.mobs, 10, 1220, 6)
+local moved = e.step(12)
+assert(moved.reason == "field_moved" and moved.x > a.x + 70 and moved.region_left == a.region_left)
+e.restart("second")
+local resumed = e.step(25)
+assert(resumed.goal_id ~= a.goal_id and resumed.combat_id ~= a.combat_id and e.direction == "right")
+assert(e.status().state == "active" and e.moves == 2 and e.accepts == 2)
+
+-- 滞空时可以累计空区观察，落脚后复核即切，不能再走一段旧路。
+e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
+e.c.on_ground = false; e.mobs(0, 0, 3)
+assert(e.step(25).version == a.version)
+e.c.on_ground = true
+assert(e.step(2).reason == "field_empty" and e.direction == "left")
+
+-- 跳过战斗当前报告的对象，而非移动上一拍的目标；到期后同区可重新选择。
+e = scenario(); e.mobs(2, 0, 0); e.step(2)
+local f = e.read(protocol.state_topic("combat")).value
+f.phase, f.target_id = "blocked", 2
+e.publish(protocol.state_topic("combat"), f, 500)
+assert(e.step().skip_ids == "2")
+assert(not e.step(165).skip_ids)
+
+-- 无候选不结束狩猎；刷新恢复，换图不沿用旧任务。
+e = scenario(); assert(e.step(90).phase == "wait" and e.status().state == "active")
+e.mobs(0, 3, 0); assert(e.step(12).phase == "travel")
+e.world.scene_generation = 9; e.step(2)
+assert(e.status().reason == "map_changed" and not e.direction and not e.skill)
+
+-- 两个平台只有下跳一条路。连续未离地后，整片下层和它的刷怪点都不能再被反复派发。
+local isolated = dofile("bot/test/fixtures/synthetic.lua").navigation
+isolated.platforms, isolated.walls, isolated.ropes, isolated.terrain_right = {}, {}, {}, 800
+for i, y in ipairs({100, 350}) do
+    isolated.platforms[i] = {index = i, left = 0, right = 800, open_left = false, open_right = false,
+        segments = {0, 800, y, y}}
+end
+for kind in pairs(isolated.candidates) do isolated.candidates[kind] = {} end
+e = scenario(isolated, {{x = 600, y = 350}})
+e.c.x = 200
+pack(e.world.mobs, 1, 550, 3, 350)
+local wait = e.step(120)
+assert(wait.phase == "wait" and e.jumps == 2, "retry one grounded launch, then exclude the route")
+assert(e.step(200).version == wait.version, "do not scout or reselect through a blocked edge")
+for _ = 1, 1100 do
+    if e.step().phase == "travel" then break end
+end
+assert(e.now >= 60 and e.read(orders.TOPIC).value.phase == "travel", "temporary block must expire even while waiting")
+print("hunt integration tests passed")

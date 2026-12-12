@@ -5,6 +5,7 @@
 -- 提供，更新 directive 不重建 Goal、不释放 skill 槽。观察/几何判定通过 env 注入，
 -- 便于离线测试；入口用 lib.world + lib.hunt_range 实现。
 local protocol = require("lib.agent.protocol")
+local hunt_order = require("lib.agent.hunt_order")
 local directive_module = require("lib.combat.directive")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
@@ -65,12 +66,18 @@ local function state_value(state, phase, reason)
         misses = state.dead_zone and state.dead_zone.pending_misses or 0,
         dead_zone_samples = state.dead_zone and #(state.dead_zone.samples[state.skill_id or 0] or {}) or 0,
     }
+    if state.params.hunt then
+        value.map_id, value.scene_generation = state.params.map_id, state.params.scene_generation
+        value.hunt_version = state.hunt_order_version or 0
+        value.can_engage, value.count = state.can_engage == true, state.hunt_count
+    end
     if reason ~= nil then value.reason = tostring(reason) end
     return value
 end
 
 local function publish_state(state, env, phase, reason)
-    local changed = state.phase ~= phase or state.reason ~= reason
+    local changed = state.phase ~= phase or state.reason ~= reason or state.last_can_engage ~= state.can_engage
+    state.last_can_engage = state.can_engage
     state.phase, state.reason = phase, reason
     if phase ~= "positioning" then state.stance = nil end
     if not state.task_id then return end
@@ -129,6 +136,8 @@ local function accept_task(state, fact, env)
     state.stance, state.reason, state.skill_id = nil, nil, nil
     state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
     state.attack_event_at, state.last_mp, state.last_shot_x = nil, nil, nil
+    state.hunt_order_version, state.hunt_blocked, state.hunt_count = nil, nil, nil
+    state.can_engage, state.last_can_engage = nil, nil
     state.params = {}
     for key, value in pairs(fact) do
         if key ~= "task_id" and key ~= "executor" and key ~= "slots" and key ~= "version" and key ~= "goal_id" then
@@ -310,6 +319,115 @@ local function swing(state, env, shot, direction, world, target)
     return true
 end
 
+local function interchangeable(shot, list)
+    if #list < 2 then return end
+    shot.interchangeable = {}
+    for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
+end
+
+local function blocked(state, env, reason)
+    state.hunt_blocked = {reason = reason, target_id = state.target_id}
+    release_skill(env)
+    publish_state(state, env, "blocked", reason)
+    return true
+end
+
+local function prepare_hunt(state, task, world, env)
+    local previous = state.hunt_order_version
+    local order, why = hunt_order.read(state, task, world, env)
+    if not order or order.version ~= previous then
+        release_skill(env)
+        state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
+        state.pending_hit, state.engaged = nil, false
+        state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
+        if not order then
+            publish_state(state, env, "waiting_directive", why)
+            return
+        end
+        state.hunt_blocked, state.last_state_at = nil, nil
+        -- 单纯改道不是一次新的出手机会，沿途防御继续遵守最小前进距离。
+        if order.phase == "fight" then state.last_shot_x = nil end
+    end
+    state.params.positioning = order.phase == "fight"
+    state.params.escort = order.phase == "travel" or order.phase == "scout"
+    if order.phase == "paused" or order.phase == "wait" then
+        release_skill(env)
+        publish_state(state, env, order.phase, order.reason)
+        return
+    end
+    if world.monsters_complete ~= true then
+        release_skill(env)
+        publish_state(state, env, "waiting_observation", "monsters_incomplete")
+        return
+    end
+    local move = directive_module.movement(task, world, env, order)
+    if state.params.positioning then
+        if state.hunt_blocked then
+            state.target_id = state.hunt_blocked.target_id
+            release_skill(env)
+            publish_state(state, env, "blocked", state.hunt_blocked.reason)
+            return
+        end
+        if move and move.phase == "blocked" then
+            state.target_id = move.target_id or state.target_id
+            blocked(state, env, move.reason or "attack_stance_unavailable")
+            return
+        end
+    end
+    local c = world.character
+    local shot, reason = env.resolve(c, world.inventory_info, task.skill_id)
+    if not shot then
+        release_skill(env)
+        state.target_id, state.skill_id, state.pending_hit = nil, nil, nil
+        publish_state(state, env, "paused", reason)
+        return
+    end
+    if state.phase == "paused" or state.phase == "waiting_observation" then state.progress_at = env.now end
+    -- 助跑、按门时角色仍可能接地。保留已委派的站位，不抢先出手或判空。
+    if not c.on_ground or c.on_rope or (move and (move.can_redirect == false or move.reason == "finishing_edge")) then
+        if state.params.escort then
+            travel(state, env, "movement_priority")
+            return
+        end
+        release_skill(env)
+        publish_state(state, env, state.stance and "positioning" or "waiting_position", "movement_priority")
+        return
+    end
+    local graph = env.navigation()
+    if not graph then
+        release_skill(env)
+        publish_state(state, env, "waiting_observation", "navigation_unavailable")
+        return
+    end
+    if order.phase ~= "scout" then
+        local list, direct_only = directive_module.hunt_candidates(order, world, graph, shot, env)
+        state.hunt_count = #list
+        if order.phase == "fight" then
+            return {mode = order.mode, focus_object_id = order.focus_object_id, direct_only = direct_only}, list, shot
+        end
+        -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
+        interchangeable(shot, list)
+        for _, mob in ipairs(list) do
+            local status = env.aim(shot, c, mob, env.facing(), env.attack_terrain(), world)
+            if status == "inside" or status == "settling" then
+                state.can_engage = true
+                break
+            end
+        end
+        shot.interchangeable = nil
+    end
+    if task.avoid_damage == false then
+        travel(state, env, "movement_priority")
+        return
+    end
+    local route, route_reason = directive_module.escort_directive(task, world, env, move)
+    if not route then
+        travel(state, env, route_reason)
+        return
+    end
+    return route, directive_module.candidates(world, route), shot
+end
+
 local function tick(state, env)
     local task = read_task(env)
     local control = read_control(env)
@@ -334,7 +452,12 @@ local function tick(state, env)
     end
     if task.task_id ~= state.task_id then accept_task(state, task, env) end
     if not state.task_id then return true end
+    if task.hunt and control and control.action == "cancel" and control.task_id == state.task_id then
+        finish(state, env, "cancelled", "goal_cancelled")
+        return true
+    end
     state.task_missing_since = nil
+    state.can_engage, state.hunt_count = nil, nil
     if task.positioning and env.now - state.progress_at > STALL_SECONDS then
         finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
         return true
@@ -347,7 +470,7 @@ local function tick(state, env)
         return true
     end
     local character = world.character
-    if task.positioning and state.stance and (not state.progress_x
+    if state.params.positioning and state.stance and (not state.progress_x
         or math.abs(character.x - state.progress_x) + math.abs(character.y - state.progress_y) >= 24) then
         state.progress_at, state.progress_x, state.progress_y = env.now, character.x, character.y
     end
@@ -367,7 +490,18 @@ local function tick(state, env)
     end
     state.dead_zone = state.dead_zone or dead_zone.new()
     if type(world.map_id) == "number" then dead_zone.observe(state.dead_zone, world.map_id) end
-    local directive, directive_reason = directive_module.resolve(state, task, world, env)
+    local directive, directive_reason, list, shot, resolve_reason
+    if task.hunt then
+        if world.map_id and world.map_id ~= task.map_id then
+            finish(state, env, "failed", "map_changed")
+            return true
+        end
+        directive, list, shot = prepare_hunt(state, task, world, env)
+        if not directive then return true end
+        task = state.params -- 本拍按指令使用站位或沿途防御策略，不改共享任务。
+    else
+        directive, directive_reason = directive_module.resolve(state, task, world, env)
+    end
     if not directive then
         if task.escort then return travel(state, env, directive_reason) end
         if task.positioning and directive_reason == "map_mismatch" then
@@ -380,10 +514,16 @@ local function tick(state, env)
     end
     state.directive = directive
     observe_hit(state, world, env)
-    local list = directive_module.candidates(world, directive)
+    list = list or directive_module.candidates(world, directive)
     local target = select_target(state, world, directive, list)
     if not target then
         if task.escort then return travel(state, env, "route_clear") end
+        if task.hunt then
+            release_skill(env)
+            state.target_id, state.progress_at = nil, env.now
+            publish_state(state, env, "area_empty", "target_gone")
+            return true
+        end
         if world.monsters_complete ~= true then
             release_skill(env)
             publish_state(state, env, "waiting_observation", "monsters_incomplete")
@@ -408,13 +548,15 @@ local function tick(state, env)
         return travel(state, env, "movement_priority")
     end
     state.target_id = target.object_id
+    if task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS then
+        return blocked(state, env, "attack_stalled")
+    end
     local facing = env.facing()
     if facing ~= "left" and facing ~= "right" then
         release_skill(env)
         publish_state(state, env, "need_facing", "facing_unknown")
         return true
     end
-    local shot, resolve_reason
     if task.proximity_range and task.skill_id then
         -- 仅为显式 dev 代理保留；正常命令一律按当前角色、技能等级和背包决策。
         if character.mp and character.mp < 10 then
@@ -423,7 +565,7 @@ local function tick(state, env)
             return true
         end
         shot = {action = "skill", skill_id = task.skill_id, effects = {}}
-    else
+    elseif not shot then
         shot, resolve_reason = env.resolve(character, world.inventory_info, task.skill_id)
     end
     if not shot then
@@ -452,10 +594,7 @@ local function tick(state, env)
     else
         -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
         local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
-        if continuous and #list > 1 then
-            shot.interchangeable = {}
-            for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
-        end
+        if continuous then interchangeable(shot, list) end
         range_status, range_reason, direction =
             env.aim(shot, character, target, facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
@@ -477,9 +616,12 @@ local function tick(state, env)
         if task.escort and range_status ~= "settling" then return travel(state, env, range_reason) end
         release_skill(env)
         if task.positioning and range_status ~= "settling" then
+            if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
             state.stance = positioning.plan(state, env, world, target, shot)
             if state.stance then
                 publish_state(state, env, "positioning", range_reason)
+            elseif task.hunt then
+                return blocked(state, env, "attack_stance_unavailable")
             else
                 publish_state(state, env, "waiting_position", "attack_stance_unavailable")
             end
@@ -504,7 +646,9 @@ local function tick(state, env)
             target_id = state.target_id or 0,
         })
         if task.positioning then
+            if directive.direct_only then return blocked(state, env, "dead_zone") end
             state.stance = positioning.plan(state, env, world, target, shot)
+            if task.hunt and not state.stance then return blocked(state, env, "dead_zone") end
         end
         publish_state(state, env, state.stance and "positioning" or "need_position", "dead_zone")
         return true

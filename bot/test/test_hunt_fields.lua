@@ -1,0 +1,143 @@
+local fields = require("lib.hunt.fields")
+local terrain = require("lib.terrain")
+local skills = require("lib.combat.skills")
+local range = require("lib.hunt_range")
+
+local function mob(id, x, y)
+    return {object_id = id, x = x, y = y, attack_rect = {left = x - 15, right = x + 15, top = y - 40, bottom = y}}
+end
+
+local c = {x = 100, y = 100, on_ground = true, magic_origin_is_caster = true, job = 200, mp = 60,
+    skills_complete = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
+local world = {character = c, monsters_complete = true, mobs = {}}
+local shot = assert(skills.choose(c))
+local options = {speed = 125, max_jump_height = 77.00625}
+local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
+nav.platforms, nav.ropes, nav.walls, nav.terrain_right = {}, {}, {}, 2800
+for index, y in ipairs({100, 350, -600, 435}) do
+    nav.platforms[index] = {index = index, left = 0, right = 2800, open_left = true, open_right = true,
+        segments = {0, 2800, y, y}, foothold_ids = {100 + index}}
+end
+for kind in pairs(nav.candidates) do nav.candidates[kind] = {} end
+local graph = assert(terrain.build(nav))
+
+-- 8 只分散在长平台，5 只挤在下层，最高处 6 只无路。相邻下层再有一只不叠加。
+for i = 1, 8 do world.mobs[i] = mob(i, i * 200, 100) end
+for i = 9, 13 do world.mobs[i] = mob(i, 1700 + (i - 9) * 50, 350) end
+for i = 14, 19 do world.mobs[i] = mob(i, 500 + i, -600) end
+world.mobs[20] = mob(20, 1850, 435)
+world.mobs[21] = mob(9, 1700, 350)
+world.mobs[22] = mob(22, 1750, 350)
+world.mobs[22].active = false
+world.mobs[23] = mob(23, 1760, 350)
+world.mobs[23].hp_percent = 0
+world.mobs[24] = mob(24, 1770, 395)
+local all = fields.scan(graph, world, shot, options)
+local first = assert(all[1])
+assert(first.platform == 2 and first.count == 5 and first.eta > 0)
+assert(first.right - first.left == 400 and first.bottom - first.top == 240)
+assert(#fields.members(graph, world, first) == 5 and not first.ids[20] and not first.ids[24])
+assert(all[2].platform == 1 and all[2].count == 3 and all[2].eta == 0 and all[2].x == c.x)
+assert(all[2].ids[1] and all[2].ids[2] and all[2].ids[3] and not all[2].ids[4])
+for _, field in ipairs(all) do assert(field.platform ~= 3) end
+local tier = fields.scan(graph, world, shot, {best_only = true})
+assert(#tier == 1 and fields.same(tier[1], first))
+assert(#fields.scan(graph, world, shot, {min_count = 6}) == 0)
+assert(fields.scan(graph, world, shot, {exclude = {first}})[1].count == 3)
+local skipped = fields.scan(graph, world, shot, {skip_ids = {[10] = true}})[1]
+assert(skipped.count == 4 and not skipped.ids[10] and fields.same(skipped, first))
+assert(not fields.same(first, all[2]))
+
+-- 区域不跟着怪漂移；重数时同区新对象能进来。无对象和无可用站位分开报告。
+world.mobs = {mob(9, 1720, 350), mob(10, 1740, 350), mob(11, 1760, 350), mob(40, 1860, 350)}
+local drift = fields.scan(graph, world, shot, options)[1]
+assert(drift.left ~= first.left and fields.same(first, drift))
+local updated = assert(fields.refresh(graph, world, shot, first, options))
+assert(updated.count == 4 and updated.ids[40] and updated.left == first.left and updated.right == first.right)
+world.mobs = {mob(9, first.right + 1, 350), mob(41, 1700, 435)}
+assert(select(2, fields.refresh(graph, world, shot, first, options)) == "empty")
+world.mobs = {mob(9, 1720, 350)}
+assert(select(2, fields.refresh(graph, world, shot, first, {skip_ids = {[9] = true}})) == "blocked")
+world.mobs[1].attack_rect = nil
+assert(select(2, fields.refresh(graph, world, shot, first, options)) == "blocked")
+assert(#fields.scan(graph, world, shot, options) == 0)
+
+-- 同数先比剩余代价，站在怪群右侧时从右边接战；速度变化不能复用旧时间。
+world.mobs = {mob(1, 500, 100), mob(2, 1900, 100)}
+c.x = 2600
+local near = fields.scan(graph, world, shot, options)[1]
+assert(near.ids[2] and near.x > 1900 and near.x < c.x and near.eta == (c.x - near.x) / 125)
+assert(range.aim(shot, {x = near.x, y = near.y, magic_origin_is_caster = true}, world.mobs[2]) == "inside")
+assert(fields.refresh(graph, world, shot, near, {speed = 250}).eta == near.eta / 2)
+c.x = 100
+assert(fields.scan(graph, world, shot, options)[1].ids[1])
+
+-- 刷怪记录只用于探路，按脚点投影，过滤已访问和不可达位置。
+world.mobs = {}
+local spawns = {{x = 600, y = -600}, {x = 1450, y = 306}, {x = 1500, y = 415, foothold = 102}, {x = 700, y = 100}}
+local visited = {}
+assert(#fields.scan(graph, world, shot, options) == 0)
+assert(fields.scout(graph, world, spawns, visited, options).platform == 1)
+visited[1] = true
+local next_spawn = assert(fields.scout(graph, world, spawns, visited, options))
+assert(next_spawn.platform == 2 and next_spawn.x == 1450 and next_spawn.y == 350)
+visited[2] = true
+assert(not fields.scout(graph, world, spawns, visited, options))
+assert(not fields.scout(graph, world, spawns, {[1] = true}, {blocked = {["1:2"] = true}}))
+-- 挂接已核验的同图传送门后，原来不可达的平台可经捷径到达；限制这条边时重新计算。
+graph.shortcuts = {{kind = "portal", shortcut_id = "test", from = 1, to = 3, x = 225, y = 100,
+    destination = 475, target_y = -600, activation = "up", name = "a", target_name = "b", trigger_cost = 0.5}}
+local portal = assert(fields.scout(graph, world, spawns, visited, options))
+assert(portal.platform == 3 and portal.eta == 2.5)
+assert(not fields.scout(graph, world, spawns, visited, {blocked = {["1:3:portal"] = true}}))
+assert(fields.scout(graph, world, spawns, visited, options).eta == 2.5)
+
+-- 真实地形：P69 到 P33 跨多平台，P67 怪也能从 P69 的边缘接战。
+local real = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
+c.x, c.y = -3850, -505
+world.mobs = {mob(1, -947, -865), mob(2, -1347, -865), mob(3, -3800, -505), mob(4, -3100, -565)}
+local candidates = fields.scan(real, world, shot, options)
+assert(candidates[1].platform == 33 and candidates[1].count == 2 and candidates[1].eta > 0)
+assert(candidates[2].platform == 69 and candidates[2].eta == 0)
+local cross = candidates[3]
+assert(cross.platform == 67 and terrain.platform_at(real, cross.x, cross.y, 12) == 69)
+assert(terrain.plan(real, 69, terrain.platform_at(real, candidates[1].x, candidates[1].y, 12), options))
+
+-- 同区两个投射候选允许原版任选；已经能出手或只等站稳时不再要求移动。
+c.x, c.y, c.job = 100, 100, 400
+c.attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4}
+c.skills = {[4001344] = {level = 16, resource = {mpCon = 14, damage = 130, bulletCount = 2}}}
+local projectile = assert(skills.choose(c, {status = "ok", checksums_valid = true,
+    equipped = {{slot = -11, item_id = 1472061}}, items = {{item_id = 2070015, quantity = 50}}}))
+world.mobs = {mob(1, 270, 100), mob(2, 280, 100)}
+local ranged = fields.scan(graph, world, projectile, options)[1]
+assert(ranged.eta == 0 and ranged.count == 2 and not projectile.interchangeable)
+c.attack_profile.move_action = 2
+assert(fields.refresh(graph, world, projectile, ranged, options).eta == 0)
+
+-- 同一脚点和方向，在不同区域可被原版选中的对象不变，但允许对象会变。
+-- 放宽和收紧选区都要重新判断，不能缓存整次「可攻击」结果。
+c.attack_profile.move_action = 4
+local probe = {effects = projectile.effects, skill_id = projectile.skill_id, scan_cache = {left = {}, right = {}},
+    interchangeable = {[1] = true, [2] = true}}
+local function evaluate(target)
+    return range.evaluate(probe, c, target, "right", function() return true end, world)
+end
+assert(evaluate(world.mobs[1]) == "inside")
+probe.interchangeable = {[2] = true}
+assert(select(2, evaluate(world.mobs[2])) == "projectile_target_varies")
+probe.interchangeable[1] = true
+assert(evaluate(world.mobs[2]) == "inside")
+
+-- 连续滑窗时缓存与逐个固定区域独立重算的结果一致，下一拍贴身干扰要立即生效。
+world.mobs = {mob(1, 300, 100), mob(2, 400, 100), mob(3, 700, 100), mob(4, 800, 100)}
+local windows = fields.scan(graph, world, projectile, options)
+assert(#windows == 2)
+for _, field in ipairs(windows) do
+    local fresh = assert(fields.refresh(graph, world, projectile, field, options))
+    assert(fresh.count == field.count and fresh.eta == field.eta)
+    for id in pairs(fresh.ids) do assert(field.ids[id]) end
+end
+world.mobs = {mob(1, 270, 100), mob(2, 280, 100), mob(3, 140, 100)}
+assert(fields.scan(graph, world, projectile, options)[1].eta > 0)
+print("hunt fields ok")

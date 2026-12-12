@@ -7,6 +7,7 @@ local expected = {
         approach_points = 5,
         portal_stands = 3,
         plan = 4,
+        arrivals = 2,
     },
     move = {
         await_vertical = 1,
@@ -145,6 +146,7 @@ local expected = {
         step = 4,
     },
     io = {
+        encode = 1,
         poll = 2,
         publish = 4,
         event = 3,

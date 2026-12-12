@@ -1,0 +1,119 @@
+schemaVersion: 1
+map:
+  id: hunt
+  title: 全图狩猎与动态转场
+  summary: Hunt 持续指挥，战斗和移动各自执行。转场途中持续比较战场，不使用热力图。
+nodes:
+  - id: hunt.loop
+    kind: scenario
+    name: 全图狩猎
+    summary: 一次开始，持续下达指令；到达、换区或局部清空不重启任务。
+    aliases: [hunt, 持续狩猎, 自动打怪]
+    anchors:
+      - {kind: document, value: docs/BOT_EXECUTION_MODEL.md, description: 定义持续指挥的职责和停止边界。}
+      - {kind: file, value: web/app/hunt-form.tsx, description: 选择攻击偏好，查看实际阶段和停止原因。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_hunt.py, value: quick_hunt, description: 校验身份并等待受理。}
+      - {kind: file, value: bot/lib/agent/hunt_handler.lua, description: 同一目标持续指挥移动和战斗。}
+      - {kind: file, value: bot/lib/agent/hunt_order.lua, description: 校验指令版本、归属和场景。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 根据本拍指令选怪并报告战斗结果。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
+  - id: hunt.destination
+    kind: scenario
+    name: 选择下一处怪群
+    summary: 比较同样大小的区域，怪多优先，同数选好走的。
+    aliases: [怪群, 选点, 怪物密度]
+    anchors:
+      - {kind: document, value: docs/BOT_EXECUTION_MODEL.md, description: 同平台窗口计数与到达代价示例。}
+      - {kind: file, value: bot/lib/hunt/fields.lua, description: 活怪分组、站位筛选、战场比较与探路。}
+      - {kind: file, value: bot/lib/terrain.lua, description: 估计各平台可达落点与路程。}
+  - id: hunt.redirect
+    kind: scenario
+    name: 在途中评估是否改道
+    summary: 原战场失效立即重选；仍有怪时，新战场持续明显更好才改道。
+    aliases: [动态转场, 改道门槛, 切换战场]
+    anchors:
+      - {kind: document, value: docs/BOT_EXECUTION_MODEL.md, description: 改道门槛、冷却与落地复核。}
+      - {kind: file, value: bot/test/test_hunt_integration.lua, description: 从清理到改道、保持任务、暂停与取消。}
+relations:
+  - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
+  - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
+  - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
+  - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
+flows:
+  - id: hunt.loop.flow
+    name: 全图狩猎｜先清附近，再去怪多的地方
+    scenario: hunt.loop
+    summary: Hunt 负责指挥。一次狩猎保持同一组战斗和移动任务，变化的是指令。
+    startsAt: start
+    steps:
+      - {id: start, kind: action, name: 开始全图狩猎, summary: 绑定角色和地图，启动一组持续的移动与战斗任务。, notes: Hunt 不直接按键。指令内容变化才升版本，不变时续期。切换战场不重建任务，旧战场反馈不覆盖新决定。}
+      - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 本图的停止条件适用于所有阶段。停止、新命令、换图、死亡或触及 HP 下限立即取消并放键。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
+      - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 开始时先看附近，转场接战后沿用选中的区域。, notes: 初始窗口左右各 200、上下各 120 像素。同平台优先，邻层只选当前就能打到的。窗口用来选怪，能否出手按实际射程、朝向和地形判断。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
+      - {id: fight, kind: action, name: 指定攻击区，清理本区, summary: Combat 选怪选技，Movement 按需要走位转身。, notes: Hunt 下达区域、模式和可选优先对象。Combat 每拍读最新有效指令，决定具体出手。区域是允许选怪的范围，不是技能射程。已接战后不因别处多刷几只就折返。}
+      - {id: pick, kind: decision, name: 下一群在哪里, summary: 初选时比较可达区域的活怪数，同数选好走的。, concept: hunt.destination, notes: 只比较当前观察，不统计历史收益，也不预测下次刷新。}
+      - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: Movement 根据最新目的地推进。Combat 沿途只处理当前行走段威胁。Hunt 持续评估；改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
+      - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 仍无活怪就去一处可达刷怪平台看看。, notes: 完整观察只代表客户端当前列表。静态刷怪点仅用于探路，不计入活怪数。每次探索一处，一圈无果就等刷新。}
+      - {id: pause, kind: action, name: 暂停并说明原因, summary: 不追怪、不盲打，条件恢复后重看现场。}
+      - {id: end, kind: outcome, name: 结束本次狩猎, summary: 取消移动和攻击，确认放键并显示原因。}
+    transitions:
+      - {from: start, to: check}
+      - {from: check, to: local, when: 可以}
+      - {from: check, to: end, when: 停止或不安全}
+      - {from: check, to: pause, when: 信息或资源不足}
+      - {from: pause, to: check}
+      - {from: local, to: fight, when: 有}
+      - {from: fight, to: check}
+      - {from: local, to: pick, when: 没有}
+      - {from: pick, to: travel, when: 找到可达怪群}
+      - {from: pick, to: scout, when: 暂无候选}
+      - {from: travel, to: fight, when: 已能接战}
+      - {from: travel, to: pick, when: 旧战场失效}
+      - {from: travel, to: check, when: 暂停或停止条件触发}
+      - {from: scout, to: check}
+  - id: hunt.destination.flow
+    name: 选点｜怎样判断哪里怪多
+    scenario: hunt.destination
+    summary: 比较局部集中程度，不用整个平台总数。长平台分散的 8 只不一定胜过挤在一起的 5 只。
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 按平台分开当前活怪, summary: 按实例去重，不把上下层或静态刷怪点混算。}
+      - {id: window, kind: action, name: 在各平台滑动同样大的选区, summary: 统计区内有可行攻击站位的怪，按数量分组。, notes: 沿用左右各 200、上下各 120 像素。重叠窗口分别计数，不将多个窗口相加。}
+      - {id: candidate, kind: decision, name: 当前最多的这一组能走到吗, summary: 跳过刚失败的落点，检查到接战位置的路线。, notes: 选战场与探路都避开移动刚确认走不通的路线。下跳未能离地时先有限重试，仍可走落时不封死整个平台。}
+      - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 同数选预计路程代价低的，优先从来路一侧接战。, notes: 例如可达的 6 只优先于近处的 3 只；若两处都是 6 只，优先少绕路的一处。完全同分时固定顺序，避免来回换目标。}
+      - {id: next, kind: action, name: 试下一档怪群, summary: 只在数量更高的候选全不可达时降低要求。}
+      - {id: empty, kind: outcome, name: 暂无可达怪群, summary: 回到主流程，等待或短程探路，不报全图清空。}
+    transitions:
+      - {from: observe, to: window}
+      - {from: window, to: candidate}
+      - {from: candidate, to: win, when: 有可达位置}
+      - {from: candidate, to: next, when: 不可达，还有候选}
+      - {from: next, to: candidate}
+      - {from: candidate, to: empty, when: 没有剩余候选}
+  - id: hunt.redirect.flow
+    name: 动态转场｜何时改变目的地
+    scenario: hunt.redirect
+    summary: 每次用当前活怪和剩余路程比较，先处理原战场失效，再判断是否值得改道。
+    startsAt: advance
+    steps:
+      - {id: advance, kind: action, name: 沿当前路线推进, summary: 移动负责赶路，战斗只处理当前路段前方的怪。, notes: Hunt 每 0.5 秒复核；局势突变时提前看。停止或危险随时中止。所有阶段共用主图中的安全和暂停条件。}
+      - {id: valid, kind: decision, name: 原战场还值得去吗, summary: 用最新怪数、可达性和实际接战条件判断。, notes: 列表不全或暂时看不到该处不能证明清空。连续两次可信观察为空、确认无路或整区无攻击站位才判失效。}
+      - {id: lost, kind: outcome, name: 作废原目的地，重新选点, summary: 不等冷却，不再朝旧目标发起新路段。, notes: 若正处在跳跃、攀绳等动作中，先安全落脚；不沿用已失效的攻击范围。}
+      - {id: arrive, kind: outcome, name: 交给战斗清理目标区, summary: 已能安全接战，不必走到怪群中心。}
+      - {id: compare, kind: decision, name: 新战场持续明显更好吗, summary: 比较可打怪数和从当前位置出发的剩余路程。, notes: 新区怪数不能更少。每多一只暂折算 2 秒，加上改道节省的秒数。连续两次同一候选净收益至少 4 秒、且距离上次改道已满 2 秒才换。相邻重叠窗口不算不同战场。}
+      - {id: keep, kind: action, name: 保持当前目的地, summary: 仅更新观察，不重置路线和攻击节奏。}
+      - {id: safe, kind: decision, name: 现在可以安全转向吗, summary: 地面行走可直接转向，关键动作中先记候选。}
+      - {id: defer, kind: action, name: 落脚后再看一次, summary: 只记最新候选，不在空中折返。落地后重新比较。}
+      - {id: replace, kind: action, name: 更新目的地和沿途指令, summary: Hunt 发布新版本，沿用同一组执行任务。, notes: 若原区 2 只、剩 3 秒，新区 5 只、剩 4 秒，净收益为 5 秒。确认后转向新区，不必等原区清空。}
+    transitions:
+      - {from: advance, to: valid}
+      - {from: valid, to: lost, when: 确认失效}
+      - {from: valid, to: arrive, when: 已能接战}
+      - {from: valid, to: compare, when: 仍有效，尚未接战}
+      - {from: valid, to: keep, when: 暂时无法判断}
+      - {from: compare, to: keep, when: 优势不足或尚未确认}
+      - {from: keep, to: advance}
+      - {from: compare, to: safe, when: 可以改道}
+      - {from: safe, to: defer, when: 仍在关键动作中}
+      - {from: defer, to: valid}
+      - {from: safe, to: replace, when: 可以安全转向}
+      - {from: replace, to: advance}

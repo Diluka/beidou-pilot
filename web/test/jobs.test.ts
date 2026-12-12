@@ -24,7 +24,7 @@ const idleScript = `
   console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
 `;
 
-async function interruptCase(action: "move" | "combat") {
+async function interruptCase(action: "move" | "combat" | "hunt") {
   const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
   try {
     const role = `dev/interrupt-${action}`;
@@ -48,6 +48,31 @@ test("停止可打断已受理的移动", async () => {
 
 test("停止可打断进行中的战斗作业", async () => {
   await interruptCase("combat");
+});
+
+test("狩猎尚在等受理回执时也可以停止", async () => {
+  await interruptCase("hunt");
+});
+
+test("狩猎必须收到带请求编号的受理回执，空回执和其他操作的终态都不能代替", async () => {
+  for (const data of [
+    { status: "accepted", message: "已受理全图狩猎，请查看实时状态。", request_id: "hunter-1" },
+    { status: "accepted", message: "已受理。" },
+    { status: "completed", message: "任务已完成。", request_id: "other" },
+  ]) {
+    const output = JSON.stringify({ ok: true, data });
+    const { job } = await startJob("dev/hunt", "hunt", "狩猎", [step("console.log(process.argv[1])", output)]);
+    for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
+    const result = getJob(job.id);
+    if (data.request_id === "hunter-1") {
+      assert.equal(result?.status, "accepted");
+      assert.equal(result.huntRequestId, "hunter-1");
+      assert.equal(result.resultMessage, data.message);
+    } else {
+      assert.equal(result?.status, "failed");
+      assert.match(result.resultMessage ?? "", /未收到可确认/);
+    }
+  }
 });
 
 test("作业运行期间只有停止可以提交，停止在没有活动作业时是普通作业", async () => {
