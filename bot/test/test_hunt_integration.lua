@@ -195,6 +195,19 @@ assert(e.moves == 1 and e.accepts == 1)
 e.cancel()
 assert(not e.direction and not e.skill)
 
+-- 飞行怪在施法范围内但射线受阻：交由指挥临时跳过，不左右挪动试同一条弹道。
+e = scenario()
+e.c.skills = {[2001004] = {level = 1, resource = {mpCon = 6, mad = 20}}}
+e.attack_terrain = function() return function() return false end end
+pack(e.world.mobs, 0, 128, 1, 80)
+e.world.mobs[1].can_fly = true
+for _ = 1, 80 do
+    e.step()
+    assert(not e.direction and e.casts == 0)
+end
+assert(e.read(orders.TOPIC).value.reason == "no_reachable_field")
+e.cancel()
+
 -- 两个平台只有下跳一条路。连续未离地后，整片下层和它的刷怪点都不能再被反复派发。
 local isolated = dofile("bot/test/fixtures/synthetic.lua").navigation
 isolated.platforms, isolated.walls, isolated.ropes, isolated.terrain_right = {}, {}, {}, 800

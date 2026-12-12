@@ -130,6 +130,24 @@ assert(portal.platform == 3 and portal.eta == 2.5)
 assert(not fields.scout(graph, world, spawns, visited, {blocked = {["1:3:portal"] = true}}))
 assert(fields.scout(graph, world, spawns, visited, options).eta == 2.5)
 
+-- 落脚点本身正好是高空目标的狭窄出手窗口，不需要从入口再多走一步。
+local short = dofile("bot/test/fixtures/synthetic.lua").navigation
+short.terrain_right, short.platforms, short.walls, short.ropes = 280, {}, {}, {}
+for i, y in ipairs({100, -300}) do
+    short.platforms[i] = {index=i, left=0, right=280, open_left=false, open_right=false, segments={0,280,y,y}}
+end
+for kind in pairs(short.candidates) do short.candidates[kind] = {} end
+local ledge = assert(require("lib.movement.graph").build({navigation=short, portals={
+    {index=0, name="entry", type=1, x=100, y=100, target_map_id=1, target_name="exit"},
+    {index=1, name="exit", type=1, x=100, y=-300},
+}}, 1))
+local high = flyer(77, 390, -381)
+high.attack_rect = {left=370, right=410, top=-441, bottom=-396}
+world.mobs = {high}
+local landing = assert(fields.scan(ledge, world, shot, options)[1])
+assert(landing.platform == 2 and landing.x == 100 and landing.y == -300 and landing.eta == 0.2)
+assert(#fields.scan(ledge, world, shot, {blocked={["portal:0:1"]=true}}) == 0)
+
 -- 真实地形：P69 到 P33 跨多平台，P67 怪也能从 P69 的边缘接战。
 local real = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
 c.x, c.y = -3850, -505

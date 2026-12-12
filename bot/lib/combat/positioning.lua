@@ -11,8 +11,7 @@ function M.plan(state, env, world, mob, shot)
     local c = world.character
     if state.params.hunt and mob.can_fly == true then
         -- 只能使用本拍在授权接战平台内核实的短移点，不能按怪物脚点换层。
-        local points = state.directive.flight_points
-        return points and points[mob.object_id]
+        return state.directive.flight_point
     end
     local previous = state.stance
     -- 保留一小段已规划的路，避免对移动目标逐帧重置导航边；每拍仍先核对当前位置能否出手。

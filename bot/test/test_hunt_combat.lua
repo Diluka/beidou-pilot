@@ -247,9 +247,15 @@ e.w.mobs[1] = flyer(20, -140, 80)
 e.w.mobs[1].attack_rect = nil
 assert(e.step().phase == "area_empty")
 e.w.mobs[1] = flyer(20, -140, 80)
-e.clear = false; e.step()
-e.clear = nil; e.step()
+e.clear = false
+assert(e.step().reason == "terrain_blocked" and e.attack == nil)
+assert(e.step().phase == "blocked" and not e.held)
+e.order(2, "fight")
+e.clear = nil
+assert(e.step().phase == "waiting_observation")
 assert(e.casts == 0)
+assert(e.step(16).reason == "attack_stalled" and not e.held)
+e.order(3, "fight")
 e.clear = true
 assert(e.step().phase == "need_facing" and not e.held)
 e.face, e.c.action_idle = "left", false
@@ -257,7 +263,7 @@ assert(e.step().reason == "action_busy" and e.casts == 0)
 e.c.action_idle = true
 assert(e.step().phase == "engaged" and e.held == 2001004)
 assert(e.attack.can_fly and e.attack.target_id == 20 and e.attack.target_x == -140 and e.attack.target_y == 80)
-e.order(2, "fight").skip_ids = "20"
+e.order(4, "fight").skip_ids = "20"
 assert(e.step().phase == "area_empty" and not e.held)
 
 -- 过高或暂时需要拉开距离的飞行怪不挤掉能打的地面怪。飞走时撤销旧站位，不跟出区。
@@ -309,4 +315,32 @@ e.step()
 assert(e.casts == 0)
 e.w.mobs[3] = nil
 assert(e.step().phase == "engaged" and e.held == 4001344)
+
+-- 密集飞行怪只申请最近一个可用短移点。弹道受阻时不改在另一个几何点反复试射。
+e = thief(false)
+e.c.attack_profile.move_action = 4
+e.order(1, "fight")
+e.w.mobs = {}
+for i = 1, 20 do e.w.mobs[i] = flyer(i, 35+i, 85) end
+s = e.step()
+assert(s.phase == "positioning" and s.count == 1 and s.target_id == 1 and s.x < 0 and not e.held)
+for i = 1, 20 do e.w.mobs[i] = flyer(i, 140+i, 80) end
+e.clear = false
+s = e.step()
+assert(s.phase == "blocked" and s.reason == "terrain_blocked" and not s.x and not e.held)
+
+-- 预选不应提前用完本拍的射线预算，即使同向目标多于 12 个也能核验第一发。
+for _, group in ipairs({setup(), thief(false)}) do
+    if group.c.attack_profile then group.c.attack_profile.move_action = 4 end
+    group.order(1, "fight")
+    for i = 1, 20 do group.w.mobs[i] = flyer(i, 140+i, 80) end
+    local queries = 0
+    group.attack_terrain = function()
+        return function()
+            queries = queries + 1
+            if queries <= 12 then return true end
+        end
+    end
+    assert(group.step().phase == "engaged" and queries == 1 and group.casts == 1)
+end
 print("hunt combat directive and coordination tests passed")

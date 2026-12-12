@@ -154,7 +154,7 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
         local points = arrivals[index]
         if points and (not best or points[1].eta < best.eta) and intersects(platform, left, right, y1, y2) then
             -- 从实际来路一侧靠近，而非从平台中心出发。多个入口分别计入最后一段步行。
-            local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster}
+            local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster, landings = points}
             local point = range.approach(attack, origin, mob, platform, world, threats)
             if point then
                 for _, landing in ipairs(points) do

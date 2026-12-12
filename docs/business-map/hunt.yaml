@@ -52,7 +52,7 @@ flows:
       - {id: start, kind: action, name: 开始全图狩猎, summary: 绑定角色和地图，启动一组持续的移动与战斗任务。, notes: Hunt 不直接按键。指令内容变化才升版本，不变时续期。切换战场不重建任务，旧战场反馈不覆盖新决定。}
       - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 本图的停止条件适用于所有阶段。停止、新命令、换图、死亡或触及 HP 下限立即取消并放键。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
-      - {id: fight, kind: action, name: 指定攻击区，清理本区, summary: Combat 选怪选技，Movement 按需要走位转身。, notes: Hunt 下达区域、模式和可选优先对象。Combat 每拍读最新有效指令，决定具体出手。区域是允许选怪的范围，不是技能射程。已接战后不因别处多刷几只就折返。}
+      - {id: fight, kind: action, name: 指定攻击区，清理本区, summary: Combat 选怪选技，Movement 按需要走位转身。, notes: Hunt 下达区域、模式和可选优先对象。区域不是技能射程。预选飞行怪不消耗弹道查询额度，交接和出手时再核验。飞行目标几何已覆盖却被地形挡住时暂时跳过；结果未知不盲打。已接战后不因别处多刷几只就折返。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 初选时比较可达区域的活怪数，同数选好走的。, concept: hunt.destination, notes: 只比较当前观察，不统计历史收益，也不预测下次刷新。}
       - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: Movement 根据最新目的地推进。Combat 沿途只处理当前行走段威胁。Hunt 持续评估；改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
       - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 仍无活怪就去一处可达刷怪平台看看。, notes: 完整观察只代表客户端当前列表。静态刷怪点仅用于探路，不计入活怪数。每次探索一处，一圈无果就等刷新。}

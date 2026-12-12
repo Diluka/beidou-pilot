@@ -216,13 +216,18 @@ function M.hunt_candidates(order, world, graph, shot, env)
     if #flying > 0 then
         -- 先保留区内替选关系，避免同一方向有两只可打目标时把两者都判成投射歧义。
         M.interchangeable(shot, flying, here)
+        local adjust = {}
         for _, mob in ipairs(flying) do
-            local status = env.aim(shot, c, mob, env.facing(), env.attack_terrain(), world)
-            if status == "inside" or status == "settling" then
+            -- 本轮仅看几何，不在筛选时耗尽原生射线额度。提前交接与最终出手各自核实真实弹道。
+            local status, reason = env.aim(shot, c, mob, env.facing(), nil, world)
+            if status == "inside" or status == "settling" or reason == "terrain_clearance_unknown" then
                 here[#here + 1] = mob
+            elseif status == "outside" or status == "variable" then
+                adjust[#adjust + 1] = mob
             end
         end
         shot.interchangeable = nil
+        flying = adjust
     end
     if #here > 0 then return here, false end
     for _, mob in ipairs(nearby) do
@@ -230,21 +235,24 @@ function M.hunt_candidates(order, world, graph, shot, env)
         if status == "inside" then here[#here + 1] = mob end
     end
     if #here > 0 then return here, true end
-    -- 只有其他对象都不能直接接战时才考虑短移。逐拍核对，不保留上一拍飞行位置。
+    -- 每拍最多下达一个短移点。先试较近对象，共用本拍投射几何，不复用上一拍位置。
     if #flying > 0 and order.phase == "fight"
         and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then
-        local points = {}
-        M.interchangeable(shot, flying)
+        table.sort(flying, function(a, b)
+            local da, db = (a.x-c.x)^2 + (a.y-c.y)^2, (b.x-c.x)^2 + (b.y-c.y)^2
+            if da ~= db then return da < db end
+            return a.object_id < b.object_id
+        end)
+        local limit = (order.region_right - order.region_left) / 2
+        local probe = {effects = shot.effects, interchangeable = {}}
+        if shot.effects[1].geometry.melee_guard then probe.scan_cache = {left = {}, right = {}} end
+        for _, mob in ipairs(flying) do probe.interchangeable[mob.object_id] = true end
         for _, mob in ipairs(flying) do
-            local point = range.approach(shot, c, mob, graph.platforms[order.platform], world)
-            if point and math.abs(point.x - c.x) <= (order.region_right - order.region_left) / 2
-                and terrain.platform_at(graph, point.x, point.y, graph.model.stand_height) == order.platform then
-                points[mob.object_id] = point
-                here[#here + 1] = mob
+            local point = range.approach(probe, c, mob, graph.platforms[order.platform], world, nil, limit)
+            if point and terrain.platform_at(graph, point.x, point.y, graph.model.stand_height) == order.platform then
+                return {mob}, false, point
             end
         end
-        shot.interchangeable = nil
-        return here, false, points
     end
     return here, true
 end

@@ -380,7 +380,10 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, "paused", reason)
         return
     end
-    if state.phase == "paused" or state.phase == "waiting_observation" then state.progress_at = env.now end
+    -- 场景恢复可以重新计时；仅一只怪的弹道一直查不到不能让它永久占住战场。
+    if state.phase == "paused" or state.phase == "waiting_observation" and state.reason ~= "terrain_clearance_unknown" then
+        state.progress_at = env.now
+    end
     -- 助跑、按门时角色仍可能接地。保留已委派的站位，不抢先出手或判空。
     if not c.on_ground or c.on_rope or (move and (move.can_redirect == false or move.reason == "finishing_edge")) then
         if state.params.escort then
@@ -398,11 +401,11 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.phase ~= "scout" then
-        local list, direct_only, flight_points = directive_module.hunt_candidates(order, world, graph, shot, env)
+        local list, direct_only, flight_point = directive_module.hunt_candidates(order, world, graph, shot, env)
         state.hunt_count = #list
         if order.phase == "fight" then
             return {mode = order.mode, focus_object_id = order.focus_object_id,
-                direct_only = direct_only, flight_points = flight_points}, list, shot
+                direct_only = direct_only, flight_point = flight_point}, list, shot
         end
         -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
         directive_module.interchangeable(shot, list)
@@ -619,6 +622,15 @@ local function tick(state, env)
         if task.escort and range_status ~= "settling" then return travel(state, env, range_reason) end
         release_skill(env)
         if task.positioning and range_status ~= "settling" then
+            -- 几何已覆盖，重新搜索相邻几何点无法证明弹道会通。交给指挥跳过受阻对象，
+            -- 未取得射线结果时保留观察，不把预算耗尽解释成遮挡。
+            if task.hunt and target.can_fly == true then
+                if range_status == "blocked" then return blocked(state, env, range_reason) end
+                if range_reason == "terrain_clearance_unknown" then
+                    publish_state(state, env, "waiting_observation", range_reason)
+                    return true
+                end
+            end
             if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
             state.stance = positioning.plan(state, env, world, target, shot)
             if state.stance then
