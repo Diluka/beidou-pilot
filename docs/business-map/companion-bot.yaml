@@ -2,7 +2,7 @@ schemaVersion: 1
 map:
   id: companion-bot
   title: 伴游机器人应用策略
-  summary: 伴游机器人在客户端动作与观察能力之上运行；idle 在野外持续寻找当前模型下的避险点，并在无路线时进行不追击的有限防御。
+  summary: 伴游机器人在客户端动作与观察能力之上运行。默认模式在野图持续空闲后找安全位置待机，只有旧版会在无路线时有限反击。
 nodes:
   - id: companion-bot
     kind: domain
@@ -39,9 +39,20 @@ nodes:
       - {kind: file, value: bot/lib/combat/skills.lua, description: 判定可用技能，供选项和实际攻击共用。}
       - {kind: file, value: bot/lib/combat/executor.lua, description: 持续选择目标、核对射程并给出站位需求。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同一目标下完成接近、拉开和转身，停止后放键。}
+  - id: companion-bot.idle-refuge
+    kind: scenario
+    name: 在野图找安全位置待机
+    aliases: [idle, 野外待命, 安全位置]
+    summary: 默认机器人在同一场景持续空闲后才行动。优先避开刷怪点和活怪能到达的平台，无路再找绳内点，不主动打怪。
+    anchors:
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 区分主控待命与外部请求，停止时重新计时。}
+      - {kind: file, value: bot/agent_scheduler.lua, description: 空闲时才允许选择避险点，指令优先。}
+      - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 延迟选点、跟进移动并复核落点。}
+      - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
   - id: companion-bot.idle-defense
     kind: scenario
-    name: 空闲时保护野外角色
+    name: 旧版空闲时保护野外角色
     summary: 无任务时先持续到达并复核安全平台或绳内点；被击飞后从新落点重规划，无避险路线时才原地攻击已进入范围的同平台威胁。
     aliases: [idle 防御, 安全挂机, 击飞恢复]
     anchors:
@@ -107,7 +118,7 @@ nodes:
   - id: companion-bot.refuge-model
     kind: invariant
     name: 避险结论保持有限
-    summary: 动态安全只使用当前怪物和地形近似，不承诺远程、飞行、瞬移、召唤、机关或静态刷怪后的绝对安全；未知怪物平台不判为安全平台。
+    summary: 仅估计普通地面怪接触风险，默认版也考虑静态刷点。怪物平台未知时不能确认平台安全；不保证避开远程攻击、飞行、瞬移、召唤或机关。
     aliases: [当前模型安全, 未知失败关闭, 非绝对安全]
     anchors:
       - kind: document
@@ -170,6 +181,8 @@ relations:
   - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
   - {from: companion-bot.ranged-hunt, type: constrained_by, to: field-play.effect, summary: 以怪物血量或其他实际变化核对命中，不以动作受理代替。}
+  - {from: companion-bot.idle-refuge, type: part_of, to: companion-bot, summary: 默认机器人持续空闲时自动避险。}
+  - {from: companion-bot.idle-refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 待机位置只能降低接触风险。}
   - {from: companion-bot.idle-defense, type: part_of, to: companion-bot, summary: 空闲防御是伴游机器人模式决策的一部分。}
   - {from: companion-bot.refuge, type: part_of, to: companion-bot, summary: 避险点选择服务于机器人安全与恢复。}
   - {from: companion-bot.defensive-combat, type: part_of, to: companion-bot, summary: 原地防御是无避险路线时的降级动作。}
@@ -345,8 +358,33 @@ flows:
       - {from: revive, to: confirm}
       - {from: confirm, to: run, when: 同一角色已确认恢复且指令未取消}
       - {from: confirm, to: failed, when: 取消或期限内无法确认恢复}
+  - id: companion-bot.idle-refuge.flow
+    name: 在野图找安全位置待机
+    summary: 空闲满默认 5 秒后才选点。新指令随时优先，停止或换场景后重新计时。
+    scenario: companion-bot.idle-refuge
+    startsAt: idle
+    steps:
+      - {id: idle, kind: decision, name: 同一场景是否持续空闲满设定时间？, summary: 加点暂停时间不计入空闲。}
+      - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
+      - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
+      - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台，再找有顶部出口和足够净空的绳段。}
+      - {id: move, kind: action, name: 在本图移动或攀绳, summary: 跳跃或攀绳中途不因怪物位置变化改道，已挂绳时沿原绳就位。}
+      - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
+      - {id: wait, kind: action, name: 放键待机并定期复核, summary: 观察不全不确认安全。被击落后从新落点重选。}
+    transitions:
+      - {from: idle, to: yield, when: 未到期、关闭避险或已有任务}
+      - {from: idle, to: observe, when: 持续空闲到期}
+      - {from: observe, to: wait, when: 无风险、已在安全点或观察不足}
+      - {from: observe, to: choose, when: 当前站处有风险且可以规划}
+      - {from: choose, to: move, when: 有可达位置}
+      - {from: choose, to: wait, when: 暂时无路}
+      - {from: move, to: result}
+      - {from: result, to: observe, when: 到达或目标失效}
+      - {from: result, to: wait, when: 移动失败或观察中断}
+      - {from: result, to: yield, when: 收到新指令或场景变化}
+      - {from: wait, to: idle}
   - id: companion-bot.idle-defense.flow
-    name: 空闲时避险与有限反击
+    name: 旧版空闲时避险与有限反击
     summary: 持续执行已有避险边，到点复核；失去锚点后从新落点重规划，无路线时才原地反击，其他情况放键等待。
     scenario: companion-bot.idle-defense
     startsAt: observe

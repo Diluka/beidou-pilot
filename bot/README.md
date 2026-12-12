@@ -12,6 +12,12 @@
 
 隔离开发服默认无限期主控使用 `lib.care`、`lib.supply` 和 `lib.navigation` 下的模块，独立管理宠物初始化、药品检查、补给采购和跨图行程。原版单宠核验、普通商店、逐组充值和脚本中心在主控退出并放键后执行单次交接。宠物首购与常驻护理尚缺真实读写，具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#开发服常驻维护与跨图导航)。
 
+## 新框架野图待机
+
+默认 Bot 在同一场景连续空闲 **5 秒** 后自动寻找待机位置。启动时没有任务、任务结束或 `quick idle` 停止后都会开始计时。需要更长的停留时间，可在角色 `bot/config.conf` 设置 `idle_refuge_delay=15`（秒）；设为 `0` 关闭。再次停止会撤销避险移动并重新计时，新任务可随时抢占。
+
+脚下平台已安全就原地待机，否则先找可达的安全平台，再考虑有顶部出口、距端点、平台交点和怪物足够远的绳内点（`idle_rope_clearance`，默认 50 像素）。无怪且无刷点、观察不足或没有可用位置时放键等待，不主动攻击或跨图。查看 `agent/idle/refuge` 事件了解选点和复核结果。这里的安全只指降低普通地面怪的接触风险，详见[执行模型](../docs/BOT_EXECUTION_MODEL.md#野图待机)。
+
 ## 新框架全图狩猎
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；当前没有自动喝药或死亡恢复。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
@@ -141,7 +147,7 @@ heal_item=2000000
 - 复用 `legacy.lib.combat`、`legacy.lib.loot`、`legacy.lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；技能模式低 MP、低 HP 且没有配置补给或地形不可用会返回具体原因并释放输入，近战和远程普攻不会因无 MP 停止。外部编排器在低补给原因后另行运行有界 `legacy/safe_spot.lua`，并报告安全停点是否确认。
 - NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `legacy/movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
 
-## Idle 野外防御
+## Idle 野外防御（旧版）
 
 `idle` 不再把“停手”解释为危险地图中的绝对静止。怪物列表可读且存在活动怪物时，主流程持续执行以下顺序：
 
@@ -258,6 +264,7 @@ target_job=112
 | `pot_hp` | `60` |
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
+| `idle_refuge_delay` | `5` |
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |

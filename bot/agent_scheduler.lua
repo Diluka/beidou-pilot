@@ -19,6 +19,7 @@ local navigate_handler = require("lib.agent.navigate_handler")
 local crossing = require("lib.movement.crossing")
 local attack_handler = require("lib.agent.attack_handler")
 local hunt_handler = require("lib.agent.hunt_handler")
+local idle_refuge = require("lib.agent.idle_refuge")
 local world = require("lib.world")
 local dev_goal = require("lib.agent.dev_goal")
 local io_module = require("lib.io")
@@ -183,6 +184,10 @@ function main(context)
     local state = context.state
     -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
     local request = read_shared(context, REQUEST_TOPIC)
+    local idle_epoch
+    if request and request.kind == "idle" then
+        idle_epoch, request = request.epoch, nil
+    end
     local cancel = read_shared(context, CANCEL_TOPIC) or state.paused_cancel
     state.paused_cancel = nil
     if request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
@@ -247,6 +252,7 @@ function main(context)
         local task = goal and agent.tasks[goal.tasks[1]]
         if task and task.state == "active" then task.last_seen = now end
     end
+    idle_refuge.step(context, env, not dev.goal_id and idle_epoch or nil)
     local ok, reason = scheduler.step(agent, env)
     if not ok then
         context.state.agent_error = tostring(reason)
