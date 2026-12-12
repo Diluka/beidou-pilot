@@ -8,7 +8,7 @@ local hunt_order = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
-local shortcut = require("lib.shortcut")
+local movement_graph = require("lib.movement.graph")
 
 local M = {}
 
@@ -60,6 +60,7 @@ local function flat(value)
 end
 
 local function edge_key(edge)
+    if edge.kind == "portal" then return edge.shortcut_id end
     return tostring(edge.from) .. ":" .. tostring(edge.to)
 end
 
@@ -355,12 +356,10 @@ local function read_control(env)
 end
 
 local function ensure_graph(state, world, scene)
-    local navigation = scene and scene.terrain and scene.terrain.navigation
-    if not navigation then return nil, "terrain_unavailable" end
+    if not scene.terrain.navigation then return nil, "terrain_unavailable" end
     if state.graph and state.graph_generation == world.scene_generation then return state.graph end
-    local graph, reason = terrain.build(navigation)
+    local graph, reason = movement_graph.build(scene.terrain, world.map_id)
     if not graph then return nil, reason or "terrain_invalid" end
-    shortcut.attach(graph, world.map_id, scene and scene.terrain and scene.terrain.portals)
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
@@ -395,6 +394,13 @@ local function arrived(state, character, platform, goal_platform)
     return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
 end
 
+local function plan_walk(state, character, goal_x, now)
+    state.plan = {{kind = "walk", from = character.platform, to = character.platform, x = character.x,
+        destination = goal_x}}
+    state.edge_index, state.edge_state = 1, {started_at = now, last_x = character.x, no_progress = 0}
+    return true, "planned"
+end
+
 local function plan_from(state, graph, character, goal_platform, env)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false, "target_x_missing" end
@@ -402,14 +408,15 @@ local function plan_from(state, graph, character, goal_platform, env)
         if math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false then
             return true
         end
-        state.plan = {{kind = "walk", from = character.platform, to = character.platform, x = character.x,
-            destination = goal_x}}
-        state.edge_index, state.edge_state = 1, {started_at = env.now, last_x = character.x, no_progress = 0}
-        return true, "planned"
+        -- 同平台也可能借两扇门绕经另一层回到远端。
+        if #graph.shortcuts == 0 then
+            return plan_walk(state, character, goal_x, env.now)
+        end
     end
     local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
         allow_walkoff_drop = true, action_penalty = 0.75, current_attributes = true}
-    if type(state.params.x) == "number" then plan_options.goal_x = state.params.x end
+    -- 有快捷门时按真实起终点比较门和普通边；普通地图保留原来的末段代价。
+    plan_options.goal_x = #graph.shortcuts > 0 and {[goal_platform] = goal_x} or goal_x
     -- 轻功/加速等会改变实际 SPEED/JUMP；规划必须使用当前角色模型，而不是静态模板。
     local motion = type(env.movement) == "function" and env.movement() or nil
     if type(motion) == "table" then
@@ -423,6 +430,7 @@ local function plan_from(state, graph, character, goal_platform, env)
     end
     local edges, reason = terrain.plan(graph, character.platform, goal_platform, plan_options)
     if not edges then return false, reason or "no_path" end
+    if #edges == 0 and character.platform == goal_platform then return plan_walk(state, character, goal_x, env.now) end
     if #edges == 0 then return false, "no_path" end
     for _, edge in ipairs(edges) do
         if not SUPPORTED_EDGES[edge.kind] then
@@ -475,6 +483,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             rope_active = state.on_rope == true,
             rope_index = state.rope_index,
             rope_node = state.rope_node,
+            portal_ready_at = state.portal_ready_at,
             motion = state.motion,
         })}
         state.edge_state = holder
@@ -493,6 +502,10 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     local await_vertical = type(env.await_vertical) == "function" and env.await_vertical or nil
     local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity,
         await_vertical, world)
+    if edge.kind == "portal" and holder.ml.phase == "press" then
+        -- 出口可能就是下一扇门；切换指令、重新规划都不能提前再按上。
+        state.portal_ready_at = holder.ml.pressed_at + (edge.reuse_delay or 0)
+    end
     local rope = holder.ml.rope
     if type(rope) == "table" then
         state.on_rope, state.rope_index, state.rope_node = rope.active == true, rope.index, rope.node
@@ -527,11 +540,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             if character.platform == state.goal_platform and goal_x ~= nil then
                 -- 最后一条边落在目标平台但离目标点还有距离：直接补一段终点走，
                 -- 不把“路线已用完”当成一次失败重规划。
-                state.plan = {{kind = "walk", from = character.platform, to = character.platform,
-                    x = character.x, destination = goal_x}}
-                state.edge_index, state.edge_state = 1, {started_at = env.now,
-                    last_x = character.x, no_progress = 0}
-                return true
+                return plan_walk(state, character, goal_x, env.now)
             end
             return replan(state, env, "plan_exhausted")
         end
@@ -539,20 +548,15 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     end
     release_move(env)
     if edge.kind == "portal" then
-        local attempts = state.edge_attempts or 0
-        if character.on_ground == true and attempts < 2 then
-            state.edge_attempts = attempts + 1
-            state.edge_state = nil
-            event(env, "movement.edge_retry", {
-                task_id = state.task_id,
-                kind = edge.kind,
-                attempt = state.edge_attempts,
-                reason = tostring(reason or "failed"),
-            })
-            return true
-        end
+        -- 未确认落点不能证明传送未发生。只封本任务的这个方向，仍允许同平台对的普通边。
+        local key = edge_key(edge)
+        state.avoid[key] = math.huge
+        event(env, "movement.edge_avoid", {
+            task_id = state.task_id, key = key, kind = edge.kind, reason = reason, scope = "task",
+        })
         state.edge_attempts, state.edge_offset, state.edge_state = 0, 0, nil
-        return replan(state, env, "portal_failed:" .. tostring(reason or "failed"))
+        replan(state, env, "portal_failed:" .. tostring(reason or "failed"))
+        return false
     end
     if edge.kind:match("^rope") then
         local failure = tostring(reason or "failed")
@@ -782,12 +786,13 @@ local function escort_walk(state, env, character)
     if state.brake and state.brake.edge == edge and env.now < state.brake.until_time then release_move(env) end
 end
 
-local function apply_hunt(state, env, task, world)
+local function apply_hunt(state, env, task, world, portal)
     local order, reason = hunt_order.read(state, task, world, env)
     local params = state.params
     local version = order and order.version
     local idle = not order or order.phase == "wait" or order.phase == "paused"
-    if not idle and version ~= state.applied_version and committed(state) then
+    local must_finish = portal and portal.pressed_at or not portal and not idle and committed(state)
+    if version ~= state.applied_version and must_finish then
         -- 指挥与执行的观察可相差一拍。只完成手上这一段，下拍重读最新指令。
         state.finishing_edge = true
         return true
@@ -918,6 +923,13 @@ local function tick(state, env)
         finish(state, env, "failed", "map_changed")
         return true
     end
+    local ml = state.edge_state and state.edge_state.ml
+    local portal = ml and ml.edge.kind == "portal" and ml
+    if portal and state.graph_generation ~= world.scene_generation then
+        -- 不能让重建地形清掉待确认的门，继而在新场景重按。
+        finish(state, env, "failed", "scene_changed")
+        return true
+    end
     -- 统计相邻 HP 样本的下降，含空中等待；不把自然回复抵扣为防御收益。
     local hp = world.character.hp
     if hp then state.hp_loss = (state.hp_loss or 0) + math.max(0, (state.previous_hp or hp) - hp) end
@@ -951,20 +963,21 @@ local function tick(state, env)
             state.on_rope = false
         end
     end
-    if params.hunt then
+    local portal_pending = portal and portal.pressed_at
+    if params.hunt or portal_pending then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil
-        if not apply_hunt(state, env, task.value, world) then return true end
+        if params.hunt and not apply_hunt(state, env, task.value, world, portal) then return true end
         -- 下落边可能一直等不到接地样本，沿用无路线时的滞空上限，避免指挥永久等候。
         if character.on_ground or state.on_rope then
             state.airborne_since = nil
-        elseif state.plan and airborne_timeout(state, env) then
+        elseif not portal_pending and state.plan and airborne_timeout(state, env) then
             return true
         end
-        -- 已提交的跨平台边自行判定落点和超时。空中可能没有平台投影，
-        -- 此时不能用地面站位或旧终点重新规划，更不能因未投影而跳过本拍控制。
-        if committed(state) then
+        -- 门触发后，即使仍在地面也必须先放键、核对落点，不能被受击或到达判断抢先重算。
+        -- 触发前仍按普通行走处理中断。其他狩猎跨平台动作沿用边自身的落点判定。
+        if portal_pending or not portal and committed(state) then
             state.last_hp = character.hp
             if edge_step(state, env, world, character, graph) then publish_state(state, env, "executing") end
             return true

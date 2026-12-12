@@ -173,7 +173,7 @@ assert(e.step().skip_ids == "2")
 assert(not e.step(165).skip_ids)
 
 -- 无候选不结束狩猎；刷新恢复，换图不沿用旧任务。
-e = scenario(); assert(e.step(90).phase == "wait" and e.status().state == "active")
+e = scenario(); assert(e.step(90).reason == "no_monsters" and e.status().state == "active")
 e.mobs(0, 3, 0); assert(e.step(12).phase == "travel")
 e.world.scene_generation = 9; e.step(2)
 assert(e.status().reason == "map_changed" and not e.direction and not e.skill)
@@ -196,4 +196,41 @@ for _ = 1, 1100 do
     if e.step().phase == "travel" then break end
 end
 assert(e.now >= 60 and e.read(orders.TOPIC).value.phase == "travel", "temporary block must expire even while waiting")
+
+-- 地形不变，只有原始门记录使上层可达。入口、出口名称无约定；中间层既是落点又是下一段入口。
+local tower = dofile("bot/test/fixtures/synthetic.lua").navigation
+tower.platforms, tower.walls, tower.ropes, tower.terrain_right = {}, {}, {}, 800
+for i, y in ipairs({100, -250, -600}) do
+    tower.platforms[i] = {index = i, left = 0, right = 800, open_left = false, open_right = false,
+        segments = {0, 800, y, y}}
+end
+for kind in pairs(tower.candidates) do tower.candidates[kind] = {} end
+e = scenario(tower)
+e.c.x = 200
+pack(e.world.mobs, 50, 340, 3, -600)
+assert(e.step(40).reason == "no_reachable_field" and e.casts == 0)
+e.world.mobs = {}
+assert(e.step(14).reason == "no_monsters", "refresh the wait reason even while staying put")
+
+e = scenario(tower)
+e.c.x = 200
+e.scene().terrain.portals = {
+    {index=9, name="roof", type=1, x=200, y=-605, target_map_id=999999999, target_name=""},
+    {index=0, name="stairs", type=2, x=200, y=99, target_map_id=1, target_name="mid"},
+    {index=4, name="mid", type=1, x=200, y=-251, target_map_id=1, target_name="roof"},
+}
+pack(e.world.mobs, 50, 340, 3, -600)
+local presses = {}
+for _ = 1, 100 do
+    e.step()
+    if e.direction == "up" then
+        assert(e.casts == 0 and #presses < 2)
+        presses[#presses + 1] = e.now
+        e.c.y = e.c.y - 350
+    elseif e.casts > 0 then break end
+end
+assert(#presses == 2 and presses[2] - presses[1] >= 1.2)
+assert(e.c.y == -600 and e.casts > 0 and e.accepts == 1 and e.moves == 1 and e.status().state == "active")
+e.cancel()
+assert(not e.direction and not e.skill)
 print("hunt integration tests passed")
