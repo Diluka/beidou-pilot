@@ -1,7 +1,8 @@
--- combat Goal 处理器（#816）：把 attack Goal 拆成一个 combat 任务。
+-- combat Goal 处理器（#816）：按需组合长期战斗任务和协同站位任务。
 --
 -- Goal 只表示一场战斗会话；directive（内联参数或共享事实主题）决定区域/模式/目标，
 -- 更新 directive 不重建 Goal。Handler 只做拆解和终态判定，不写动作。
+local protocol = require("lib.agent.protocol")
 local M = {}
 
 local DIRECTIVE_FIELDS = {
@@ -30,18 +31,14 @@ function M.start(goal, _now)
         params.proximity_range = tonumber(spec.proximity_range) or 90
     end
     local tasks = {}
-    -- 快捷战斗自动接近：movement 先走到目标侧落点并完成朝向，combat 同时等待目标进射程。
-    if type(spec.approach_x) == "number" and type(spec.approach_y) == "number" then
+    -- 只有独立快捷战斗持有移动槽。站位随同一 Goal 的战斗状态更新；顺路清怪不接管导航。
+    if spec.positioning then
+        params.positioning = true
+        params.request_id = spec.request_id
         tasks[#tasks + 1] = {
             executor = "movement",
             slots = {"move"},
-            params = {
-                goal_kind = "point",
-                x = spec.approach_x,
-                y = spec.approach_y,
-                tolerance = 24,
-                stay_after_arrival = true,
-            },
+            params = {goal_kind = "point", tolerance = 12, position_topic = protocol.state_topic("combat")},
         }
     end
     tasks[#tasks + 1] = {

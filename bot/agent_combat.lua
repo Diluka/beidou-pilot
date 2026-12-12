@@ -18,51 +18,23 @@ local protocol = require("lib.agent.protocol")
 local combat_executor = require("lib.combat.executor")
 local world_module = require("lib.world")
 local hunt_range = require("lib.hunt_range")
-local defaults = require("defaults")
-local config_module = require("lib.config")
+local skills = require("lib.combat.skills")
 local io_module = require("lib.io")
-
-local BOT_ROOT = "/work/bot"
-
-local function effective_config()
-    local settings = {}
-    for key, value in pairs(defaults) do settings[key] = value end
-    for key, raw in pairs(config_module.read_values(BOT_ROOT) or {}) do
-        local default = defaults[key]
-        if default ~= nil then
-            if type(default) == "string" then
-                settings[key] = raw
-            elseif type(default) == "number" then
-                local parsed = tonumber(raw)
-                if parsed ~= nil then settings[key] = parsed end
-            end
-        end
-    end
-    return settings
-end
 
 local function env_of(context)
     return {
         now = tonumber(context.tick and context.tick.time) or 0,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
-        config = effective_config,
+        navigation = function() return context.scene.terrain.navigation end,
         observe = function() return world_module.observe(context) end,
-        character = function() return context.game.character end,
         facing = function()
             local facing = context.game.world and context.game.world.facing
             return type(facing) == "string" and facing:lower() or nil
         end,
-        inventory = function() return context.game.inventory end,
         attack_terrain = function() return context.game.attack_terrain end,
-        resolve = function(config, character, inventory)
-            local ok, result, reason = pcall(hunt_range.resolve, config, character, inventory)
-            if not ok then return nil, tostring(result) end
-            return result, reason
-        end,
-        aim = function(shot, stance, mob, facing, attack_terrain, scene)
-            return hunt_range.aim(shot, stance, mob, facing, attack_terrain, scene, nil)
-        end,
+        resolve = skills.choose,
+        aim = hunt_range.aim,
         read = function(topic) return context.shared.read(topic) end,
         publish = function(topic, value, ttl_ms)
             if not protocol.flat(value) then return false, "invalid_value" end

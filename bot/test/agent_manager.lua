@@ -76,8 +76,7 @@ local fight = published["agent.goal.request"]
 assert(fight.request_id == "fight" and fight.kind == "combat" and fight.mode == "area_continuous")
 assert(fight.region_left == 10 and fight.region_right == 30 and fight.skill_id == 4001002)
 assert(fight.range_policy == "proximity" and fight.proximity_range == 90)
-assert(fight.approach_x == -25 and fight.approach_y == 25,
-    "combat should approach 40px on the near side of the nearest target")
+assert(fight.map_id == 1, "combat must bind the goal to the observed map")
 assert(state.pending_moves.fight, "combat request should track a pending result")
 facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
 manager.step(context, state)

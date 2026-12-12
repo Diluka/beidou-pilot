@@ -17,6 +17,17 @@ nodes:
       - kind: document
         value: bot/README.md
         description: 当前已实现模块、配置、事件和运行限制。
+  - id: companion-bot.quick-combat
+    kind: scenario
+    name: 用已学技能完成指定范围的战斗
+    aliases: [快捷战斗, 区域连续, 自动选技, 战斗走位]
+    summary: 快捷战斗默认自动选可用单体技能，按实际射程持续走位；显式技能不可用时说明原因。
+    anchors:
+      - {kind: file, value: web/app/combat-form.tsx, description: 选择战斗模式、范围和技能偏好。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_combat.py, value: quick_combat, description: 按提交时位置固定范围并等待终态。}
+      - {kind: file, value: bot/lib/combat/skills.lua, description: 判定可用技能，供选项和实际攻击共用。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 持续选择目标、核对射程并给出站位需求。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 同一目标下完成接近、拉开和转身，停止后放键。}
   - id: companion-bot.idle-defense
     kind: scenario
     name: 空闲时保护野外角色
@@ -135,6 +146,8 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.quick-combat, type: part_of, to: companion-bot, summary: 快捷战斗由机器人执行。}
+  - {from: companion-bot.quick-combat, type: constrained_by, to: field-play.effect, summary: 请求受理不代表已出手，出手不代表已命中。}
   - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
   - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
@@ -159,6 +172,30 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.quick-combat.flow
+    name: 自动选技并持续调整攻击站位
+    summary: 按提交时圈定的区域或指定怪物执行；移动到位不等于战斗完成。
+    scenario: companion-bot.quick-combat
+    startsAt: request
+    steps:
+      - {id: request, kind: action, name: 选择范围和技能, summary: 默认自动选技，可锁定区域目标或指定怪物。}
+      - {id: observe, kind: decision, name: 还能继续战斗吗, summary: 核对指令、地图、血量、目标和进展。}
+      - {id: skill, kind: decision, name: 有可用攻击吗, summary: 检查已学等级、职业、装备、弹药、蓝量及射程依据。, notes: 自动时优先选可核验的单体技能。显式选择不可用时说明原因，不换成其他攻击；仅新手无攻击技能时允许已核验普攻。}
+      - {id: aim, kind: decision, name: 当前站位能否出手, summary: 比对真实怪物判定框、朝向和弹道。}
+      - {id: move, kind: action, name: 重新站位或转身, summary: 由移动任务接近或拉开，怪物移动或角色被击退后复核。}
+      - {id: attack, kind: action, name: 提交攻击并观察结果, summary: 留在同一战斗任务内，区分出手和命中。}
+      - {id: stop, kind: outcome, name: 放键并反馈结果, summary: 区分清场、取消、丢失和失败，说明受阻原因。}
+    transitions:
+      - {from: request, to: observe}
+      - {from: observe, to: stop, when: 无目标、取消、换图、危险或持续无进展}
+      - {from: observe, to: skill, when: 存在有效目标}
+      - {from: skill, to: stop, when: 技能或资源不可用}
+      - {from: skill, to: aim, when: 已选定可用攻击}
+      - {from: aim, to: attack, when: 满足出手条件}
+      - {from: aim, to: move, when: 需要转向或换位}
+      - {from: aim, to: observe, when: 等待站稳或现场信息暂缺}
+      - {from: move, to: observe}
+      - {from: attack, to: observe}
   - id: companion-bot.travel-jump-recovery.flow
     name: 从实际落点恢复跨图路线
     summary: 跳错平台就放键，按本次跳跃的证据保留或暂时排除动作，再从确认接地的平台有限重算。

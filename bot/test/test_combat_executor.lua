@@ -72,8 +72,8 @@ local function fake_env()
     env.facing = function() return env.facing_value end
     env.inventory = function() return {} end
     env.attack_terrain = function() return nil end
-    env.config = function() return env.config_value end
-    env.resolve = function(config)
+    env.resolve = function()
+        local config = env.config_value
         local mode = config.attack_mode or "melee"
         if mode == "skill" then
             local cost = tonumber(config.skill_mp_cost) or 10
@@ -83,7 +83,7 @@ local function fake_env()
             if env.world.character.mp >= cost then
                 return {action = "skill", skill_id = config.attack_skill_id, effects = {}}
             end
-            return {action = "attack"}
+            return nil, "mp_insufficient"
         end
         return {action = "attack"}
     end
@@ -338,13 +338,13 @@ assert(#tasks == 1 and tasks[1].executor == "combat" and tasks[1].slots[1] == "s
 assert(tasks[1].params.mode == "area_single" and tasks[1].params.region_left == 1)
 assert(tasks[1].params.hp_floor == 0.5)
 assert(attack_handler.on_result(handler_goal, tasks[1], {status = "cleared"}).status == "done")
--- 带接近落点时同一 Goal 先派 movement 再 combat；movement 到达不结束目标。
-local approach_goal = {id = "g1", spec = {kind = "attack", approach_x = 60, approach_y = 0,
+-- 快捷战斗的移动任务跟随同一 Goal 的战斗站位。
+local approach_goal = {id = "g1", spec = {kind = "attack", positioning = true,
     directive = {mode = "area_continuous", region_left = 0, region_top = -50, region_right = 200,
         region_bottom = 50, map_id = 100}}}
 local approach_tasks = attack_handler.start(approach_goal, 0)
 assert(#approach_tasks == 2 and approach_tasks[1].executor == "movement"
-    and approach_tasks[1].slots[1] == "move" and approach_tasks[1].params.x == 60,
+    and approach_tasks[1].slots[1] == "move" and approach_tasks[1].params.position_topic == protocol.state_topic("combat"),
     "approach point should add a movement task before combat")
 assert(attack_handler.on_result(approach_goal, approach_tasks[1], {status = "arrived"}) == nil,
     "arriving at the approach point must keep the combat goal active")
