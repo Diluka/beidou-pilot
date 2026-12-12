@@ -157,12 +157,15 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "pet_preflight_failed",
             "pet_target_changed",
             "pet_window_blocked",
+            "pet_guide_not_closed",
+            "pet_focus_blocked",
             "pet_slot_unavailable",
             "pet_window_missing",
             "pet_state_changed",
             "pet_key_changed",
             "pet_indicator_unavailable",
         ):
+            print(f"宠物核验停止：{code} {error.get('message', '')}", file=sys.stderr, flush=True)
             return {"ok": False, "status": "unconfirmed", "reason": code}
         if code in (
             "shop_action_rejected",

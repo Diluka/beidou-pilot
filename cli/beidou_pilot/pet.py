@@ -179,11 +179,14 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
                 raise ClientError("pet_window_blocked", "登录提示的结束按钮已变化，未点击。")
 
         if guide.get("dialog_open") is True:
+            # 已能读到按钮不表示登录过渡已经放开输入。与脚本中心同样先等过 NPC 冷却，
+            # 再由 act 两次核对同一张页面和已定位的结束按钮，绝不重复点击。
+            time.sleep(0.6)
             dialogs.act(backend, "end", before_dispatch=verify_guide)
             until = time.monotonic() + 1.5
             while backend.read("dialog").get("registered_talk_count") != 0:
                 if time.monotonic() >= until:
-                    raise ClientError("pet_window_blocked", "未确认登录提示已关闭，不继续召唤。")
+                    raise ClientError("pet_guide_not_closed", "未确认登录提示已关闭，不继续召唤。")
                 time.sleep(0.1)
     equip = bag = None
     changed = False
@@ -193,7 +196,9 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
         except ClientError as error:
             if error.code not in ("dialog_open", "shop_open", "scene_unavailable", "ui_blocked", "ui_unavailable"):
                 raise
-            raise ClientError("pet_window_blocked", "无法安全打开宠物装备窗，未尝试召唤。") from error
+            raise ClientError(
+                "pet_focus_blocked", "无法安全打开宠物装备窗，未尝试召唤。", {"reason": error.code}
+            ) from error
         equip = _window(backend, _EQUIP)
         if not equip:
             raise ClientError("pet_window_missing", "未能打开角色装备窗。")
