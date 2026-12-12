@@ -183,11 +183,19 @@ class PetPurchase(unittest.TestCase):
             original(backend, page, code)
 
         with (
-            patch.object(shop, "_pet_only_warning", return_value=True),
+            patch.object(shop, "_pet_only_warning", side_effect=[False, True, True]),
             patch.object(shop, "_click_notice_control", side_effect=notice_click),
         ):
             self.assertEqual(self.checkout()["status"], "delivered")
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
+
+    def test_accessory_unknown_notice_does_not_confirm(self):
+        self.equipment()
+        self.request["item_id"] = self.new["item_id"] = 1802053
+        self.duplicate = True
+        with patch.object(shop, "_pet_only_warning", return_value=False):
+            self.fails("pet_purchase_rejected")
+        self.assertEqual(self.clicks, [BUY, DECLINE, EXIT])
 
     def test_stale_modal_snapshot_recovers_without_replaying_input(self):
         stale = {"before", "page", "modal", "dismissed"}

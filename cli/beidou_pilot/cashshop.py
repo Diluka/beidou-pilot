@@ -371,15 +371,22 @@ def _wait_modal(backend: Backend, sn: int, item_id: int | None, price: int, *,
             controls = _notice_controls(_window_of(notice, "window"))
             if {6, 7} <= controls:
                 if guard:
-                    if not warned and controls == {6, 7} and item_id and item_id // 10000 == 180 and _pet_only_warning(notice):
+                    if not warned and controls == {6, 7} and item_id and item_id // 10000 == 180:
+                        # 窗口已登记的首帧还没画出正文。只等本次窗口，不重放商品按钮。
+                        deadline = time.monotonic() + 1.5
+                        matched = _pet_only_warning(notice)
+                        while not matched and time.monotonic() < deadline:
+                            time.sleep(0.1)
+                            matched = _pet_only_warning(notice)
                         fresh = _observe_retry(backend)
                         guard(fresh, "buy")
-                        if fresh.get("notice") != notice or _count(fresh,"modal_count") or not _pet_only_warning(notice):
+                        if fresh.get("notice") != notice or _count(fresh,"modal_count"):
                             raise ClientError("cashshop_notice_changed", "配饰提示已变化，不继续操作。")
-                        warned = True
-                        _click_notice_control(backend, notice, 6)
-                        _wait(backend, lambda page: _count(page,"notice_count")==0, timeout=2)
-                        continue
+                        if matched and _pet_only_warning(notice):
+                            warned = True
+                            _click_notice_control(backend, notice, 6)
+                            _wait(backend, lambda page: _count(page,"notice_count")==0, timeout=2)
+                            continue
                     if controls == {6, 7}:
                         _click_notice_control(backend, notice, 7)
                         _wait(backend, lambda page: _count(page, "notice_count") == 0, timeout=2.0)
