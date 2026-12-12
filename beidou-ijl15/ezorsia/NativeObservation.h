@@ -40,6 +40,7 @@ std::uint32_t SecureValue(std::uintptr_t address);
 
 Value Stage();
 Value Scene();
+void ObserveMobFlight(const std::string& dataRoot, std::vector<MapleControl::Monster>& monsters);
 // Reads the current scene's remote users; throws ReadError when the pool layout
 // or a membership snapshot cannot be validated.
 void Players(std::vector<MapleControl::OtherPlayer>& output);

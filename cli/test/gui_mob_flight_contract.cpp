@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "NativeObservation.h"
+
+#include <iostream>
+
+int main() {
+    std::string root;
+    std::vector<MapleControl::Monster> monsters(1);
+    auto& mob = monsters.front();
+    while (std::getline(std::cin, root) && std::cin >> mob.templateId) {
+        std::cin.ignore();
+        mob.templateKnown = mob.templateId != 0;
+        NativeObservation::ObserveMobFlight(root, monsters);
+        auto document = MapleControl::Value::Object();
+        mob.AddFlightFact(document);
+        std::cout << document.Dump() << std::endl;
+    }
+}
