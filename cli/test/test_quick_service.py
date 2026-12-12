@@ -138,6 +138,21 @@ class TestQuickService(TestCase):
                 advance_job(self.backend, job=target, request_id=result["request_id"])["status"], "duplicate"
             )
 
+    def test_advance_waits_for_initial_button_layout_without_a_second_click(self):
+        self.state["character"]["job"] = 100
+        self.pages = [home(1200, 300), GUIDE, JOBS, page(0, ["你还没有满足转职条件！"], buttons=(1,)), CLOSED]
+
+        def read(domain):
+            if domain == "dialog" and self.dialog is JOBS:
+                self.dialog = {**JOBS, "buttons": [{"control_id": 2, "layout_x": 10, "layout_y": 180}]}
+                return {**JOBS, "buttons": [{"control_id": 2, "layout_x": 0, "layout_y": 0}]}
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._WAIT", 1):
+            self.assertEqual(advance_job(self.backend, job=110)["reason"], "requirements_not_met")
+        self.assertEqual(len(self.commands), 5)
+
     def test_advance_reports_game_rejection_and_closes_message(self):
         self.state["character"].update(job=100, level=10)
         self.pages = [home(1200, 300), GUIDE, JOBS, page(0, ["你还没有满足转职条件！"], buttons=(1,)), CLOSED]

@@ -161,8 +161,13 @@ class _Service:
                 if page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
                     raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
                 if not closing and page.get("lines") and page["lines"] != previous["lines"]:
-                    self.check()
-                    return page
+                    # 转职页首帧文字先到，结束按钮的局部坐标仍为 (0, 0)。等布局就绪后
+                    # 才锁定本页，click 仍逐项复核，不能把后续真实漂移当作初始化。
+                    if not any(
+                        b.get("layout_x") == b.get("layout_y") == 0 for b in cast(list[JsonObject], page["buttons"])
+                    ):
+                        self.check()
+                        return page
             if time.monotonic() >= until:
                 raise ClientError("page_not_confirmed", "未确认脚本中心页面切换。", {"lines": page.get("lines")})
             time.sleep(0.05)
