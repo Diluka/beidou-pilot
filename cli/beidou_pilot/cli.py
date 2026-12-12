@@ -460,15 +460,34 @@ def _agent_session_ids(scripts: list[JsonObject], package_root: Path) -> JsonObj
 
 
 def _await_agent_sessions(
-    bridge: "BridgeClient", scripts: list[JsonObject], *, package_root: Path = IMAGE_BOT_ROOT
+    bridge: "BridgeClient", scripts: list[JsonObject], *, controller_id: str, package_root: Path = IMAGE_BOT_ROOT
 ) -> JsonObject:
     expected = set(AGENT_SESSIONS)
     found = _agent_session_ids(scripts, package_root)
     deadline = time.monotonic() + AGENT_SESSION_WAIT_SECONDS
     while not expected.issubset(found) and time.monotonic() < deadline:
+        controller = next((item for item in scripts if item.get("id") == controller_id), None)
+        if controller:
+            if controller.get("status") == "failed":
+                raise _agent_start_error(controller)
+            if controller.get("return_reason") == "advance_handoff":
+                return {"agent_sessions": found, "handoff": "advance"}
+            value = controller.get("return_value")
+            if isinstance(value, dict) and "profession" in value:
+                return {"agent_sessions": found, "profession": value["profession"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
-        found = _agent_session_ids(bridge.snapshot().get("scripts", []), package_root)
+        scripts = bridge.snapshot().get("scripts", [])
+        found = _agent_session_ids(scripts, package_root)
     return {"agent_sessions": found}
+
+
+def _agent_start_error(script: JsonObject) -> ClientError:
+    reason = script.get("return_reason") or script.get("error")
+    return ClientError(
+        "bot_start_failed",
+        f"新版 Bot 启动失败：{reason}。请核对 /work/bot/config.conf 的唯一冒险家四转目标 target_job 和当前职业。",
+        {"reason": reason, "script_id": script.get("id")},
+    )
 
 
 def _is_agent_bot(script: JsonObject, package_root: Path) -> bool:
@@ -516,7 +535,7 @@ def start_default_bot(
         hosted = (
             _await_hosted_sessions(bridge, scripts, package_root=package_root)
             if use_legacy
-            else _await_agent_sessions(bridge, scripts, package_root=package_root)
+            else _await_agent_sessions(bridge, scripts, controller_id=bots[0][1]["id"], package_root=package_root)
         )
         return {
             "status": "running",
@@ -564,16 +583,33 @@ def start_default_bot(
     if use_legacy and (IMAGE_BOT_ROOT / "legacy" / "plugins.conf").is_file():
         plugin_root = IMAGE_BOT_ROOT / "legacy"
     plugin_package_root = "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")
-    report = launch_script(
-        bridge,
-        entry,
-        source,
-        options,
-        package_root=package_root,
-        seconds=seconds,
-        wait_for_start=True,
-        extra_context={"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root},
-    )
+    extra: JsonObject = {"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root}
+    if not use_legacy:
+        if seconds is not None:
+            extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
+        if resume := os.environ.get("BEIDOU_ADVANCE_RESUME"):
+            extra["advance_resume"] = json.loads(resume)
+    try:
+        report = launch_script(
+            bridge,
+            entry,
+            source,
+            options,
+            package_root=package_root,
+            seconds=seconds,
+            wait_for_start=True,
+            extra_context=extra,
+        )
+    except ClientError as error:
+        script = error.details.get("script")
+        if (
+            not use_legacy
+            and error.code == "bridge_script_error"
+            and isinstance(script, dict)
+            and script.get("return_reason")
+        ):
+            raise _agent_start_error(script) from error
+        raise
     if report.get("status") == "running":
         if use_legacy:
             report.update(
@@ -582,18 +618,23 @@ def start_default_bot(
             report["growth_status"] = "running"
         else:
             report.update(
-                _await_agent_sessions(bridge, bridge.snapshot().get("scripts", []), package_root=package_root)
+                _await_agent_sessions(
+                    bridge,
+                    bridge.snapshot().get("scripts", []),
+                    controller_id=report["script_id"],
+                    package_root=package_root,
+                )
             )
     if automatic and report["status"] != "running":
         completed = report.get("script")
         if not (
             report["status"] == "completed"
             and isinstance(completed, dict)
-            and completed.get("return_reason") == "supply_handoff"
+            and completed.get("return_reason") in ("supply_handoff", "advance_handoff")
             and completed.get("control_released") is True
         ):
             raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
-        report["handoff"] = "supply"
+        report["handoff"] = "advance" if completed.get("return_reason") == "advance_handoff" else "supply"
     return report
 
 

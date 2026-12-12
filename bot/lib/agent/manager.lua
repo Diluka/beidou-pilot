@@ -14,6 +14,7 @@ local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
+local growth = require("lib.agent.profession")
 
 local M = {}
 
@@ -119,7 +120,7 @@ local function step_sessions(context, state, now)
             goto continue
         end
         entry.sequence = entry.sequence + 1
-        local id = session_id_for(spec.id, entry.sequence)
+        local id = session_id_for((context.tick.script_id or "") .. spec.id, entry.sequence)
         local ok, started, start_reason = pcall(
             context.plugins.start, id, source, context.plugin_package_root)
         if not ok or not started then
@@ -658,7 +659,16 @@ function M.step(context, state)
     if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
     context.state.bot_root = context.state.bot_root or "/work/bot"
     local now = now_of(context)
-    step_sessions(context, state, now)
+    local world = world_module.observe(context)
+    if not state.profession then
+        local plan, reason = growth.start(context, world)
+        if not plan then return false, reason end
+        state.profession = plan
+        if plan.resume then
+            state.active_request = plan.resume
+            state.pending_moves[plan.resume.request_id] = {started_at = now}
+        end
+    end
     update_targets(context, state)
     poll_commands(context, state, now)
     finish_pending(context, state, read_status(context))
@@ -667,11 +677,14 @@ function M.step(context, state)
             finish_pending(context, state, {request_id = request_id})
         end
     end
-    publish_active_request(context, state)
-    local world = world_module.observe(context)
-    if type(world) == "table" then
-        io_module.publish(context, world, now, "agent")
+    local paused, handoff = growth.step(context, state, world)
+    if not paused then
+        step_sessions(context, state, now)
+        publish_active_request(context, state)
     end
+    io_module.publish(context, world, now, "agent")
+    if handoff then return handoff, "advance_handoff" end
+    if paused then return {profession = context.state.profession_report} end
     return true
 end
 

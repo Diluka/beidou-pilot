@@ -207,6 +207,20 @@ workbenches/workbench dev/NAME script run bot/legacy/safe_spot.lua --seconds 30
 - `legacy/safe_spot.lua` 只使用场景中的当前怪物位置，不读取静态刷怪点；宿主工具同时使用静态刷怪点和当前怪物快照，长期安全性以宿主工具为准。
 - 分析只针对当前地图和当前时刻，不计算跨图、出租车/船等脚本交通。
 
+## 新版职业模块
+
+为每个角色在工作台的 `bot/config.conf`（容器内 `/work/bot/config.conf`）写**一个冒险家四转职业 ID**，再启动新版 Bot。例：
+
+```ini
+target_job=112
+```
+
+这条配置同时指定英雄职业链 `0 → 100 → 110 → 111 → 112` 和每阶段技能目标。其他选项：圣骑士 122、黑骑士 132、火毒魔导师 212、冰雷魔导师 222、主教 232、神射手 312、箭神 322、隐士 412、侠盗 422、冲锋队长 512、船长 522。启动时若缺失、重复、格式错误、目标非四转或已经走上其他分支，主控报错，不启动执行体。修改后重新启动。`skill_template` 仅供旧版使用，不能代替新版目标。
+
+角色达级或启动时已超过门槛，主控自动停手，等执行体释放输入后交接给 [quick advance](../docs/CLI.md#共用快捷服务)。法师一转 8 级，其余 10 级，后续 30、70、120 级。每次只选下一阶。转职后自动续启主控，按实际职业重新判断，继续原目标。未到下一转时，先用原版自动分配剩余 AP，再按同一职业模板逐点分配 SP；两个加点开关沿用 `resident_ap_enabled`、`resident_sp_enabled`，默认都开。初心者不提前分配本职业的点数。
+
+`state.json` 中的 `profession` 给出目标、职业、等级和当前处理状态。转职和加点提交前分别保存 `growth-advance.receipt.lua`、`growth-ap.receipt.lua`、`growth-sp.receipt.lua`；结果不明只观察，不用再次提交来试探结果。已有其他对话或商店时等待，不代选其他页面。
+
 ## 默认值
 
 默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/legacy/test/test_config_contract.lua` 逐项锁定：
@@ -247,6 +261,7 @@ workbenches/workbench dev/NAME script run bot/legacy/safe_spot.lua --seconds 30
 | `resident_equipment_safe_maps` | `""` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
+| `target_job` | `0` |
 | `skill_template` | `"auto"` |
 
 将配置写入角色 `/work/bot/config.conf`，格式为 `key=value`，例如 `attack_mode=ranged`、`min_range=40`。合法键集合就是上表：`bot/legacy/lib/state.lua` 只合并表内键，缺失或无法解析的数字使用默认值，字符串默认值原样保留；表中没有的键不进入 `bot.config`，等价于忽略。

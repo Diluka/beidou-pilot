@@ -15,7 +15,7 @@ package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipt
 package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1, monsters_complete = true,
         mobs = {{object_id = 7, x = 15, y = 25, active = true, hp_percent = 50}},
-        character = {x = 1, y = 2, job = 200, mp = 40, skills_complete = true,
+        character = {id = 1, x = 1, y = 2, job = 200, level = 12, hp = 40, mp = 40, skills_complete = true,
             skills = {
                 ["4001334"] = {level = 3, name = "二连击", resource = {damage = 102, mpCon = 8, attackCount = 2}},
                 ["4101004"] = {level = 20, name = "轻功", resource = {mpCon = 30}},
@@ -43,6 +43,9 @@ local context = {
     game = {scene = {npcs = {{name = 'A\n"B', x = 2, y = 3}}, players = {}}},
 }
 local state = manager.new()
+local config = assert(io.open(context.state.bot_root .. "/config.conf", "w"))
+config:write("target_job=222\n")
+config:close()
 commands = {{id = "bad", kind = "move", _ok = false, _reason = "expired"},
     {id = "good", kind = "move", move_kind = "npc", target = 'A\n"B', _ok = true}}
 assert(manager.step(context, state))

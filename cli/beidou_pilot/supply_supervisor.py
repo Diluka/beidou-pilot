@@ -18,6 +18,8 @@ import time
 from typing import cast
 import uuid
 
+from .bot_package import is_agent_manager
+from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 from .workflow_window import WorkflowWindow
@@ -710,7 +712,100 @@ class SupplySupervisor:
             return True
         return False
 
+    def _poll_advance(self) -> bool:
+        """复用现有 GUI 编排进程和工作流锁。文件只唤醒，操作参数取自原生主控终态。"""
+        path = self.bot_root / "advance.request"
+        try:
+            with path.open("rb") as wake:
+                signal = wake.read(34)
+        except FileNotFoundError:
+            return False
+        if not re.fullmatch(rb"[0-9a-f]{32}\n", signal):
+            path.unlink()
+            raise SupplySupervisorError("转职交接会话号无效。")
+        session = signal[:32].decode("ascii")
+        state = self._data(["bridge", "status"])
+        script = state.get("script")
+        if isinstance(script, dict) and script.get("id") == session and script.get("status") == "running":
+            return False  # 本次 tick 尚未返回。
+        path.unlink()
+        if not self._released(state, session):
+            raise SupplySupervisorError("转职主控未正常结束或输入未释放。")
+        controller = cast(BridgeScript, script)
+        action = controller.get("return_value")
+        if (
+            not is_agent_manager(controller)
+            or controller.get("reason") != "script_returned"
+            or controller.get("return_reason") != "advance_handoff"
+            or not isinstance(action, dict)
+            or action.get("session") != session
+            or action.get("done") is not True
+        ):
+            raise SupplySupervisorError("无法核对新版主控的转职交接。")
+        run, instance = self._identity()
+        cid, job, created, deadline = (action.get(k) for k in ("character_id", "job", "created_ms", "deadline_ms"))
+        if (
+            type(cid) is not int
+            or cid <= 0
+            or type(job) is not int
+            or job <= 0
+            or type(created) is not int
+            or not 0 <= self.now_ms() - created <= 30_000
+            or (deadline is not None and (type(deadline) is not int or deadline <= self.now_ms()))
+            or state.get("run_id") != run
+            or state.get("instance_id") != instance
+        ):
+            raise SupplySupervisorError("转职交接已过期或身份无效。")
+        request = SupplyRequest(session, "advance", created, run, instance, cid)
+        with self._workflow_control(request, session, None):
+            current = self._data(["bridge", "status"])
+            actor = current.get("character")
+            if (
+                not self._released(current, session)
+                or current.get("ready") is not True
+                or current.get("run_id") != run
+                or current.get("instance_id") != instance
+                or current.get("map_id") != action.get("map_id")
+                or current.get("scene_generation") != action.get("scene_generation")
+                or not isinstance(actor, dict)
+                or actor.get("id") != cid
+                or actor.get("job") != action.get("before")
+            ):
+                raise SupplySupervisorError("角色、场景、职业或主控已变化，停止转职。")
+            result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
+            status = result.get("status")
+            if (
+                result.get("request_id") != session
+                or result.get("character_id") != cid
+                or result.get("before") != action["before"]
+                or result.get("target") != job
+                or status not in ("changed", "rejected", "unknown")
+                or (status == "changed" and result.get("after") != job)
+            ):
+                raise SupplySupervisorError("转职回执不匹配，不重放。")
+            # Lua 只以实际职业确认上次转职；未知结果仍可恢复其他任务，不再发起这一转。
+            args = ["script", "start"]
+            if deadline is not None:
+                remaining = deadline - self.now_ms()
+                if remaining <= 0:
+                    return True
+                args.extend(["--seconds", str(remaining / 1000)])
+            os.environ["BEIDOU_ADVANCE_RESUME"] = json.dumps(
+                {"session": session, "status": status, "reason": result.get("reason")}
+            )
+            try:
+                self._data(args, timeout=20)
+            finally:
+                del os.environ["BEIDOU_ADVANCE_RESUME"]
+        return True
+
     def poll_once(self) -> bool:
+        try:
+            if self._poll_advance():
+                return True
+        except (OSError, SupplySupervisorError) as error:
+            print(f"转职交接停止：{error}", file=sys.stderr, flush=True)
+            return False
         for slot in SLOTS:
             processing = self.root / f"slot{slot}.processing"
             reply = self.root / f"slot{slot}.reply"
