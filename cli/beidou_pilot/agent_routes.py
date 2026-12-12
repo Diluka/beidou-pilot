@@ -106,9 +106,17 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
     path = bot_root / "agent-routes.request"
 
     def owned() -> bool:
-        if _header(path) != request.header or time.time() >= request.expires:
+        # 原生首次建图可能超过桥采样周期。只等待新鲜状态，不放宽身份校验，也不重复查询已完成的腿。
+        while _header(path) == request.header and time.time() < request.expires:
+            try:
+                state = bridge.snapshot()
+                break
+            except ClientError as error:
+                if error.code != "stale_bridge_state":
+                    raise
+                time.sleep(0.05)
+        else:
             return False
-        state = bridge.snapshot()
         script = script_by_id(state, request.session)
         return (
             state["ready"]

@@ -128,6 +128,18 @@ class AgentRoutesTest(unittest.TestCase):
         self.assertFalse(self.serve())
         self.assertFalse(self.result.exists())
 
+    def test_wait_for_new_sample_between_legs_does_not_repeat_route(self):
+        self.publish("5\t6", "batch")
+        self.bridge.snapshot.side_effect = [
+            self.state,
+            ClientError("stale_bridge_state", "冷启动建图"),
+            self.state,
+            self.state,
+        ]
+        self.assertTrue(self.serve())
+        self.assertEqual([(100, 5), (100, 6)], [call.args for call in self.observer.route.call_args_list])
+        self.assertIn("G\t6\n", self.result.read_text())
+
     def test_replacement_stops_ongoing_teleport_fanout(self):
         self.publish()
 
