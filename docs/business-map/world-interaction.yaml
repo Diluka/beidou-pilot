@@ -414,7 +414,7 @@ flows:
   - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
   - {id: grant, kind: action, name: 确认领取一次, summary: 核对发奖文字、金币和重新打开首页后的点券差额。}
   - {id: job, kind: decision, name: 转职官的当前选项包含目标职业吗？, summary: 核对引导页、选项编号和文字，等级由游戏判定。}
-  - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？, summary: 观察当前转职官的回复及实际职业。}
+  - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？, summary: 观察当前转职官的回复及实际职业。, notes: 已变成目标职业且弹出新手传话列表时只结束该列表，不选择任务。}
   - {id: refused, kind: outcome, name: 返回拒绝提示，职业不变, summary: 关闭已识别的提示页。}
   - {id: price, kind: decision, name: 目的地和标价可核实且金币足够吗？, summary: 核对类别和具体落点，目录参考价不替代页面实价。}
   - {id: transfer, kind: action, name: 选择一次目标落点, summary: 比较实到地图和实际扣费。}

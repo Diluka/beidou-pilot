@@ -416,7 +416,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 三个写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
 
 - `claim newbie` 只处理新人福利。确认页显示的数额必须与领取前后实际金币和点券差额都一致，才返回 `claimed`；已领页返回 `already_claimed`。已有领取结论但未能关窗时另报 `close_error`。
-- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。自动培养由新版 Bot 调用同一事务。
+- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。以当前页面核对的名称和标价为准，余额不足、无可核验价格或选项不在可点击范围时不确认。只有到达目标地图且扣款与页面价格一致才返回 `arrived`。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。

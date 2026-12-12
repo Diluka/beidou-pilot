@@ -6,7 +6,7 @@ import time
 from typing import cast
 import uuid
 
-from . import script_center
+from . import dialogs, script_center
 from .backend import Backend
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
 from .errors import ClientError, JsonObject
@@ -158,7 +158,8 @@ class _Service:
                     return page
                 raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
             if page.get("dialog_open") is True:
-                if page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
+                expected_npc = previous["npc_id"] if closing else script_center.SCRIPT_CENTER_NPC_ID
+                if page.get("npc_id") != expected_npc:
                     raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
                 if not closing and page.get("lines") and page["lines"] != previous["lines"]:
                     # 转职页首帧文字先到，结束按钮的局部坐标仍为 (0, 0)。等布局就绪后
@@ -253,6 +254,17 @@ class _Service:
                 if after == job:
                     return "changed"
             elif page.get("dialog_open") is True and page.get("lines") != menu["lines"]:
+                # 新手转职后可能直接弹出任务传话列表。仅在实际职业已匹配时结束该列表，
+                # 不选其中的任务，也不把任意其他 NPC 页面当作转职成功。
+                if (
+                    after == job
+                    and page.get("npc_id") == dialogs.TASK_DIALOG_PROXY
+                    and page.get("script_dialog_open") is False
+                    and page.get("dialog_type") == 4
+                    and cast(list[str], page["lines"])[:1] == ["冒险岛上有人要给你传话。"]
+                ):
+                    self.close(page, verified=True)
+                    return "changed"
                 if (
                     page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID
                     and page.get("dialog_type") == 0

@@ -184,6 +184,31 @@ class TestQuickService(TestCase):
             self.assertEqual(advance_job(self.backend, job=110)["status"], "rejected")
             self.assertEqual(len(self.commands), 3)
 
+    def test_job_notice_is_only_dismissed_after_actual_change(self):
+        notice = {
+            **page(4, ["冒险岛上有人要给你传话。", "新手法师的第一次修炼"], ((1, "修炼"),), (2,)),
+            "npc_id": 9010000,
+            "script_dialog_open": False,
+            "registered_talk_count": 0,
+        }
+        menu = page(4, ["你想转职为一名？", "战士 法师"], ((100, "战士"), (200, "法师")))
+        for job, message, expected in (
+            (0, notice, "unknown"),
+            (200, {**notice, "lines": ["其他任务"]}, "unknown"),
+            (200, notice, "changed"),
+        ):
+            self.dialog = CLOSED
+            self.state["character"]["job"] = 0
+
+            def result():
+                self.state["character"]["job"] = job
+                return message
+
+            self.pages = [home(1200, 300), GUIDE, menu, result, CLOSED]
+            self.assertEqual(advance_job(self.backend, job=200)["status"], expected)
+            self.assertEqual(len(self.pages), 0 if expected == "changed" else 1)
+        self.assertEqual(self.commands[-1], ("click", 70, 190))
+
     def test_advance_does_not_replay_after_unknown_or_wrong_result(self):
         for after in (100, 120):
             self.state["character"]["job"] = 100
