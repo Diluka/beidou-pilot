@@ -14,6 +14,15 @@ M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000
 M.ALLOCATION_TOPIC = "agent.profession.allocating"
 
+-- 限时主控被原生运行时终止时已经不能执行清理；执行体自行结束，避免阻塞下次启动。
+function M.bounded(run, controller)
+    return {context = {}, main = function(ctx)
+        local parent = ctx.tick.session_status(controller)
+        if not parent or parent.status ~= "running" then return "done", "manager_ended" end
+        return run(ctx)
+    end}
+end
+
 -- 加点期间三个执行会话不互发心跳。这段时间不能计入执行体失联、等槽或移动卡住的计时。
 function M.active_time(context)
     local state, now = context.state, context.tick.time

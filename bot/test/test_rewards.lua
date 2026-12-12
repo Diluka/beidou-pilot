@@ -151,6 +151,25 @@ configure("resident_rewards_enabled=0\n")
 assert(start().status == "disabled")
 now = now + 3600
 assert(manager.step(ctx, state) and not next(stops))
+-- 显式限时运行和交接续启共用此入口。运行时不会把主控的时限传给插件。
+local children = 0
+ctx.bot_deadline_ms = now * 1000 + 20000
+ctx.plugins.start = function(id, source, package_root)
+    assert(package_root == "bot")
+    local env = setmetatable({}, {__index = _G})
+    local entry = assert(load(source, "@" .. id, "t", env))()
+    local child = entry.context
+    child.tick = {session_status = function(parent)
+        assert(parent == ctx.tick.script_id)
+        return {status = "cancelled", reason = "time_limit"}
+    end}
+    local result, reason = entry.main(child)
+    assert(result == "done" and reason == "manager_ended")
+    children = children + 1
+    return id
+end
+start()
+assert(children == 3)
 os.time = clock
 assert(os.remove(ledger))
 assert(os.remove(root .. "/config.conf"))

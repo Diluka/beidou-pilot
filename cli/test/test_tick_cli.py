@@ -125,9 +125,12 @@ class TickCliContract(unittest.TestCase):
             for action in ("run", "start"):
                 code, result = self.cli("script", action, str(entry), "--seconds", "10")
                 self.assertEqual(code, 0, result)
-                self.assertEqual(launch.call_args.kwargs["extra_context"], {"bot_deadline_ms": 1244000})
+                context = launch.call_args.kwargs["extra_context"]
+                self.assertEqual(context["bot_deadline_ms"], 1244000)
+                self.assertEqual(context["plugin_root"], str(bot))
+                self.assertEqual(context["plugin_package_root"], "Z:" + str(bot).replace("/", "\\"))
             self.assertEqual(self.cli("script", "start", str(entry), "--continuous")[0], 0)
-            self.assertIsNone(launch.call_args.kwargs["extra_context"])
+            self.assertNotIn("bot_deadline_ms", launch.call_args.kwargs["extra_context"])
 
     def test_default_bot_launches_only_controller_and_discovers_hosted_sessions(self) -> None:
         from types import SimpleNamespace

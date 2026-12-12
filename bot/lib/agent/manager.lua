@@ -48,6 +48,10 @@ local function read_source(context, entry)
     local source = file:read("*a")
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
+    if context.bot_deadline_ms then
+        -- plugins.start 不继承时限。沿用 Runtime 的入口表，把执行体绑定到本次限时主控。
+        source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q)\n', context.tick.script_id)
+    end
     return source
 end
 
