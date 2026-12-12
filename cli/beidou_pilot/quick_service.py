@@ -107,7 +107,8 @@ class _Service:
         fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
         if any(current.get(key) != page.get(key) for key in fields):
             raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
-        if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") != 1:
+        # 原生观察优先取焦点 CUITalk；脚本中心可能不在普通对话登记表中。
+        if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") not in (0, 1):
             raise ClientError("dialog_changed", "脚本中心不是当前唯一聚焦的对话。")
         if link is not None:
             rect = _option(current, link).get("game_rect")

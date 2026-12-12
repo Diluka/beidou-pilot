@@ -292,6 +292,11 @@ class TestQuickService(TestCase):
             self.assertEqual(teleport_apply(self.backend, destination=101000000)["reason"], "dialog_changed")
         self.assertEqual(len(self.commands), 6)
 
+    def test_focused_script_dialog_may_not_be_in_the_normal_dialog_list(self):
+        menu = {**home(1200, 300), "registered_talk_count": 0, "script_dialog_open": True}
+        self.pages = [menu, MENU, TOWNS, self.arrive]
+        self.assertEqual(self.apply()["status"], "arrived")
+
     def test_cannot_accept_reward_above_either_wallet_limit(self):
         for self.mesos, cash in ((2_147_000_000, 0), (0, 2_147_000_000)):
             self.dialog = CLOSED
