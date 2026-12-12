@@ -30,6 +30,7 @@ from .bot_package import (
 from .catalog import Catalog
 from .control_lease import require_control_lease_owner
 from . import dialogs
+from .quick_rewards import TIERS
 from .rules import advancement
 from .snapshot import collect, format_snapshot
 from .strategies import (
@@ -199,8 +200,9 @@ def parser() -> Parser:
     advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
     advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
     advance.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复转职")
-    claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取脚本中心新人福利")
-    claim.add_argument("reward", choices=["newbie"])
+    claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取新人福利、每日签到或在线奖励")
+    claim.add_argument("reward", choices=["newbie", "daily", "online"])
+    claim.add_argument("--tier", type=int, choices=TIERS, help="在线奖励档位（分钟），仅 online 必填")
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
     teleport = actions.add_parser("teleport", parents=[common], allow_abbrev=False, help="查询或执行超级传送")
     transfers = teleport.add_subparsers(dest="transfer", required=True, parser_class=Parser)
@@ -476,8 +478,8 @@ def _await_agent_sessions(
         if controller:
             if controller.get("status") == "failed":
                 raise _agent_start_error(controller)
-            if controller.get("return_reason") == "advance_handoff":
-                return {"agent_sessions": found, "handoff": "advance"}
+            if controller.get("return_reason") in ("advance_handoff", "reward_handoff"):
+                return {"agent_sessions": found, "handoff": str(controller["return_reason"]).removesuffix("_handoff")}
             value = controller.get("return_value")
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
@@ -502,6 +504,20 @@ def _is_agent_bot(script: JsonObject, package_root: Path) -> bool:
     )
 
 
+def _bot_context(seconds: float | None, *, legacy: bool = False) -> JsonObject:
+    # 显式路径与默认入口必须使用同一个原生插件包根，否则执行体以单文件启动，无法加载 lib.*。
+    root = IMAGE_BOT_ROOT
+    if legacy and (root / "legacy" / "plugins.conf").is_file():
+        root = root / "legacy"
+    extra: JsonObject = {"plugin_root": str(root), "plugin_package_root": "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")}
+    if seconds is not None:
+        if not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
+            raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
+        if not legacy:
+            extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
+    return extra
+
+
 def start_default_bot(
     backend: Backend,
     bridge: "BridgeClient",
@@ -517,12 +533,11 @@ def start_default_bot(
     业务会话由主控插件主机按镜像清单启动与监督，CLI 只按模块标记从 Runtime 会话
     状态发现并回填返回字段，不解析清单、不校验期望集合。
     """
-    if seconds is not None and not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
-        raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
-    state = bridge.snapshot()
     package_root = IMAGE_BOT_ROOT
     # 旧镜像没有 agent_main.lua 时保持旧默认；新镜像有则默认新执行框架。
     use_legacy = legacy or not (package_root / "agent_main.lua").is_file()
+    extra = _bot_context(seconds, legacy=use_legacy)
+    state = bridge.snapshot()
     entry = legacy_bot_entry(package_root) if use_legacy else default_bot_entry(package_root)
     scripts = state.get("scripts", [])
     markers = LEGACY_MAIN_MARKERS if use_legacy else ("lib.agent.manager",)
@@ -583,18 +598,11 @@ def start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
-    # 插件主机需要容器内的清单/入口根与原生 Z: 包根（StartPackage 的模块解析）。
-    # 旧行为主控把清单和入口放在 legacy/ 下，但模块根仍是整个公共包。
-    plugin_root = IMAGE_BOT_ROOT
-    if use_legacy and (IMAGE_BOT_ROOT / "legacy" / "plugins.conf").is_file():
-        plugin_root = IMAGE_BOT_ROOT / "legacy"
-    plugin_package_root = "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")
-    extra: JsonObject = {"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root}
     if not use_legacy:
-        if seconds is not None:
-            extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
         if resume := os.environ.get("BEIDOU_ADVANCE_RESUME"):
             extra["advance_resume"] = json.loads(resume)
+        if resume := os.environ.get("BEIDOU_REWARD_RESUME"):
+            extra["reward_resume"] = json.loads(resume)
     try:
         report = launch_script(
             bridge,
@@ -634,10 +642,8 @@ def start_default_bot(
     if report["status"] == "completed":
         completed = report.get("script")
         if isinstance(completed, dict) and completed.get("control_released") is True:
-            if completed.get("return_reason") == "advance_handoff":
-                report["handoff"] = "advance"
-            elif completed.get("return_reason") == "supply_handoff":
-                report["handoff"] = "supply"
+            if completed.get("return_reason") in ("advance_handoff", "supply_handoff", "reward_handoff"):
+                report["handoff"] = str(completed["return_reason"]).removesuffix("_handoff")
     if automatic and report["status"] != "running" and not report.get("handoff"):
         raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
     return report
@@ -747,6 +753,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport", "advance"}:
         from . import script_center
 
+        if args.quick_action == "claim" and (args.reward == "online") != (args.tier is not None):
+            raise ClientError("usage", "仅 quick claim online 需要且必须指定 --tier 分钟。")
         # 一次服务可跨多页，单步菜单操作也必须使用同一输入锁。
         with control(backend, f"quick {args.quick_action}"):
             if args.quick_action == "center":
@@ -760,6 +768,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             if args.quick_action == "advance":
                 return advance_job(backend, job=args.job, request_id=args.request_id)
             if args.quick_action == "claim":
+                from .quick_rewards import claim_daily, claim_online
+
+                if args.reward == "daily":
+                    return claim_daily(backend, request_id=args.request_id)
+                if args.reward == "online":
+                    return claim_online(backend, tier=args.tier, request_id=args.request_id)
                 return claim_newbie(backend, request_id=args.request_id)
             return teleport_apply(backend, destination=args.destination, request_id=args.request_id)
     if cmd in {"login", "character"}:
@@ -1000,6 +1014,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             seconds=seconds,
             wait_for_start=args.action == "start",
             admission_control=control(backend, "script " + args.action),
+            extra_context=_bot_context(seconds) if resolved_entry == IMAGE_BOT_ROOT / "agent_main.lua" else None,
         )
     if cmd == "notifications":
         from .notifications import read_notifications, respond

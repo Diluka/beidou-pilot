@@ -34,6 +34,7 @@ return {
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护
     resident_sp_enabled = 1, -- 1: 按职业模板逐点分配 SP
+    resident_rewards_enabled = 1, -- 1: 新版主控自动签到并按菜单累计时长分档领奖
     target_job = 0, -- 新主控必须配置冒险家四转职业 ID；0 表示未配置，拒绝启动
     skill_template = "auto", -- 仅旧版主控使用
 }

@@ -320,6 +320,7 @@ local expected_defaults = {
     resident_equipment_safe_maps = "",
     resident_ap_enabled = 1,
     resident_sp_enabled = 1,
+    resident_rewards_enabled = 1,
     target_job = 0,
     skill_template = "auto",
 }
@@ -346,6 +347,7 @@ dofile("bot/test/test_scheduled_ship_guard.lua")
 dofile("bot/test/test_agent_scheduler.lua")
 dofile("bot/test/test_profession.lua")
 dofile("bot/test/test_profession_handoff.lua")
+dofile("bot/test/test_rewards.lua")
 dofile("bot/test/test_idle_refuge.lua")
 dofile("bot/test/test_movement_executor.lua")
 dofile("bot/test/test_movement_edges.lua")
