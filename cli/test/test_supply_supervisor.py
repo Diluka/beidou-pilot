@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from beidou_pilot.control_lease import TOKEN_ENV
+from beidou_pilot.control_lease import TOKEN_ENV, hold_workflow_lock
 from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError, parse_request
 
 
@@ -172,6 +172,7 @@ class SupplySupervisorContract(unittest.TestCase):
             "map_id": 104000000,
             "scene_generation": 4,
             "character": {"id": 7, "job": 100},
+            "command": {"status": "completed", "reason": "script_returned"},
             "script": controller,
             "scripts": [controller],
             "held_keys": [],
@@ -209,6 +210,7 @@ class SupplySupervisorContract(unittest.TestCase):
                 (action, "character_id", 19),
                 (action, "scene_generation", 3),
                 (action, "before", 200),
+                (state, "command", {"status": "completed", "reason": "stopped"}),
                 (state, "held_keys", ["left"]),
             ):
                 path.write_text(session + "\n")
@@ -219,6 +221,10 @@ class SupplySupervisorContract(unittest.TestCase):
             with patch.dict(controller, {"status": "running"}):
                 self.assertFalse(supervisor._poll_advance())
                 self.assertTrue(path.exists())
+            with hold_workflow_lock(supervisor.workflow_lock_path), self.assertRaises(SupplySupervisorError):
+                supervisor._poll_advance()
+            self.assertTrue(path.exists())
+            self.assertFalse(writes)
             self.assertTrue(supervisor.poll_once())
             self.assertFalse(supervisor._poll_advance())
             self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)

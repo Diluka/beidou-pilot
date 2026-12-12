@@ -3,6 +3,7 @@ local profession = require("lib.profession")
 local receipt = require("lib.profession.growth_receipt")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local M = {}
 
 function M.start(ctx, world)
@@ -13,12 +14,15 @@ function M.start(ctx, world)
     local previous, err = receipt.load(plan.path)
     if err then return nil, err end
     plan.previous = previous
+    if previous then
+        local rejected = config.read(root .. "/advance.rejected")
+        plan.rejected = rejected and rejected.session == previous.session
+    end
     local resume = ctx.advance_resume
     if resume and previous and previous.session == resume.session and previous.character_id == plan.character_id
         and previous.map_id == world.map_id and previous.scene_generation == world.scene_generation then
         plan.resume = previous.active_request
         if plan.resume and plan.resume.kind == "hunt" then plan.hunt = previous.hunt end
-        plan.rejected = resume.status == "rejected"
         io_module.event(ctx, "agent/advance", {job = previous.job, status = resume.status, reason = resume.reason})
     end
     return plan
@@ -114,6 +118,9 @@ function M.step(ctx, state, world)
     end
     local result = profession.step(ctx, plan, world, wants)
     report.status, report.reason, report.next_job = result.status, result.reason, result.job
+    if report.reason == "admission_unavailable" then
+        report.reason = actor.job == plan.target_job and "at_target_job" or "awaiting_level"
+    end
     if result.status == "advance" then
         local request, err = handoff(ctx, state, world, result.job)
         if not request then report.status, report.reason = "fault", err; return false end

@@ -763,10 +763,8 @@ function M.step(context, state)
         end
     end
     local paused, handoff = growth.step(context, state, world)
-    if not paused then
-        step_sessions(context, state, now)
-        publish_active_request(context, state)
-    end
+    if not paused then step_sessions(context, state, now) end
+    publish_active_request(context, state)
     io_module.publish(context, world, now, "agent")
     if handoff then return handoff, "advance_handoff" end
     if paused then return {profession = context.state.profession_report} end

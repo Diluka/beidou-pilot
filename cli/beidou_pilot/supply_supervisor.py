@@ -728,8 +728,8 @@ class SupplySupervisor:
         script = state.get("script")
         if isinstance(script, dict) and script.get("id") == session and script.get("status") == "running":
             return False  # 本次 tick 尚未返回。
-        path.unlink()
         if not self._released(state, session):
+            path.unlink()
             raise SupplySupervisorError("转职主控未正常结束或输入未释放。")
         controller = cast(BridgeScript, script)
         action = controller.get("return_value")
@@ -741,6 +741,7 @@ class SupplySupervisor:
             or action.get("session") != session
             or action.get("done") is not True
         ):
+            path.unlink()
             raise SupplySupervisorError("无法核对新版主控的转职交接。")
         run, instance = self._identity()
         cid, job, created, deadline = (action.get(k) for k in ("character_id", "job", "created_ms", "deadline_ms"))
@@ -755,13 +756,21 @@ class SupplySupervisor:
             or state.get("run_id") != run
             or state.get("instance_id") != instance
         ):
+            path.unlink()
             raise SupplySupervisorError("转职交接已过期或身份无效。")
         request = SupplyRequest(session, "advance", created, run, instance, cid)
+        # script start 可能尚在持有短锁等本次交接。取得工作流控制权之前保留唤醒，
+        # 由下一轮重新核验；一旦可能发布 quick，就绝不再消费这次唤醒。
         with self._workflow_control(request, session, None):
             current = self._data(["bridge", "status"])
             actor = current.get("character")
+            command = current.get("command")
+            durable_unlink(path)
             if (
                 not self._released(current, session)
+                or not isinstance(command, dict)
+                or command.get("status") != "completed"
+                or command.get("reason") != "script_returned"
                 or current.get("ready") is not True
                 or current.get("run_id") != run
                 or current.get("instance_id") != instance
@@ -783,6 +792,8 @@ class SupplySupervisor:
                 or (status == "changed" and result.get("after") != job)
             ):
                 raise SupplySupervisorError("转职回执不匹配，不重放。")
+            if status == "rejected":
+                atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\n")
             # Lua 只以实际职业确认上次转职；未知结果仍可恢复其他任务，不再发起这一转。
             args = ["script", "start"]
             if deadline is not None:

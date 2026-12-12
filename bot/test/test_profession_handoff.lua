@@ -58,5 +58,60 @@ assert(resumed.hunt.request_id == "hunt" and resumed.hunt.hp_floor == 0.3 and no
 assert(manager.step(ctx, resumed) and not io.open(wake))
 actor.job = 110
 assert(manager.step(ctx, resumed) and not io.open(receipt))
+
+-- 明确拒绝后重启仍能与未知结果区分；同级不重发，新等级重新判断。
+actor.level = 70
+assert(manager.step(ctx, resumed))
+local third = manager.step(ctx, resumed)
+assert(third.done and third.job == 111)
+assert(os.remove(wake))
+local refusal = assert(io.open(root .. "/advance.rejected", "w"))
+refusal:write("session=", ctx.tick.script_id, "\n")
+refusal:close()
+ctx.advance_resume, ctx.tick.script_id = nil, string.rep("e", 32)
+local restarted = manager.new()
+assert(manager.step(ctx, restarted) and ctx.state.profession_report.status == "rejected")
+assert(not io.open(wake))
+actor.level = 71
+assert(manager.step(ctx, restarted))
+assert(manager.step(ctx, restarted).job == 111)
+assert(os.remove(root .. "/advance.rejected"))
+assert(os.remove(wake))
+assert(os.remove(receipt))
 assert(os.remove(root .. "/config.conf"))
+
+-- 调度先于两个执行体恢复，旧心跳已过期。三秒以上的加点暂停不算失联时间。
+local scheduler = setmetatable({}, {__index = _G})
+assert(loadfile("bot/agent_scheduler.lua", "t", scheduler))()
+local paused, last, cancel = false, nil, nil
+local runtime = {
+    state = {bot_root = root}, tick = {time = 0, script_id = "test"},
+    shared = {
+        read = function(topic)
+            if topic == "agent.goal.request" then
+                return {value = {request_id = "r", kind = "navigate", target_kind = "point", x = 1, y = 2}}
+            end
+            if topic == "agent.profession.allocating" then return {value = paused} end
+            if topic == "agent.goal.cancel" then return cancel end
+        end,
+        publish = function(topic, value)
+            if topic == "agent.goal.status" then last = value end
+            return true
+        end,
+    },
+    events = {poll = function() return {} end, publish = function() return true end},
+}
+assert(scheduler.main(runtime) and last.state == "active")
+paused, runtime.tick.time = true, 0.1
+assert(scheduler.main(runtime))
+paused, runtime.tick.time = false, 4
+assert(scheduler.main(runtime) and last.state == "active", last.reason)
+runtime.tick.time = 8
+assert(scheduler.main(runtime) and last.reason == "executor_missing")
+runtime.state, runtime.tick.time = {bot_root = root}, 10
+assert(scheduler.main(runtime) and last.state == "active")
+paused, cancel = true, {value = {request_id = "r"}}
+assert(scheduler.main(runtime))
+paused, cancel, runtime.tick.time = false, nil, 15
+assert(scheduler.main(runtime) and last.state == "cancelled")
 print("profession handoff tests passed")
