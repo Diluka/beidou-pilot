@@ -9,6 +9,8 @@
 
 默认 Bot 使用 `bot/agent_main.lua`，由 manager 监督 scheduler、movement 和 combat 会话；镜像缺少新入口时 CLI 回退旧 `bot/legacy/main.lua`。手动使用旧行为可运行 `tools/botctl legacy dev/NAME`（等价于启动时指定 `--legacy`），新旧 Bot 不应同时运行。
 
+启动新版主控必须在角色 `bot/config.conf` 中指定 [四转职业目标](../bot/README.md#新版职业模块)。转职、AP 和 SP 按同一计划串行处理。加点时主控短时发布 `agent.profession.allocating`，调度器暂停，移动和战斗分别释放自己的输入。只有转职要求主控和执行体全部结束：主控保存当前目标并交接，宿主检查原生终态和角色身份后调用 `quick advance`，再续启主控。原目标仅在同一角色、地图、场景代次的对应交接中恢复，普通重启不重放旧目标。
+
 快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
 
 新框架 `quick move` 选择同图 NPC、玩家、平台或传送门。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。

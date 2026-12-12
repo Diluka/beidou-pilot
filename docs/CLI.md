@@ -71,7 +71,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回动态 `script_id` 和 `survival_session_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若本次启动的动态会话已正常完成低补给撤退并放键，返回 `data.bot.status=completed`、`data.bot.handoff=supply`，可使用补给入口继续；不是启动失败。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，在角色 `bot/config.conf` 写入唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。旧版低补给撤退交接为 `handoff=supply`。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
 客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
@@ -251,12 +251,12 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时启动镜像默认 Bot：主控加八个托管会话（生存 1、行为 4、养成 3）。返回 `script_id`（主控）和 `data.bot` 的 `survival_session_id`、`behavior_sessions`、`growth_sessions`。`--seconds N` 只限制主控会话。已运行的托管会话会复用；主控故障后用同一命令重启主控。生产入口只启动主控 + 插件主机托管；手动显式写 `script start bot --continuous` 不会注入插件主机，主控按“无托管能力”安全停手并记录一次 `plugin_host/unavailable`，不再承诺行为执行。 |
+| `script start` | 不指定路径时启动或复用镜像默认 Bot。新版主控先校验 `target_job`，再按需启动调度、移动、战斗会话。返回 `script_id`、已启动的 `agent_sessions`，加点或转职交接期间执行体可暂缺。`--seconds N` 限制主控，转职续启只使用剩余时间。`--legacy` 才使用旧版生存、行为和养成会话。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
 
-例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SURVIVAL_SESSION_ID`，其中 ID 取自启动结果的 `data.survival_session_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入，生存会话继续按原条件用药。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
+例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 
