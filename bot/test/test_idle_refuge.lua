@@ -144,11 +144,29 @@ e = scenario(root)
 assert(not e.tick(0) and not e.tick(100), "automatic refuge can be disabled")
 assert(os.remove(root .. "/config.conf"))
 
+-- 高台只能经本图门户到达，选点和执行必须使用相同的场景图。
 e = scenario()
 local nav = e.data.navigation
 nav.platforms[2].segments = {100, 200, -60, -60}
 nav.candidates.jumpup = {}
+e.data.portals = {
+    {index = 1, name = "low", type = 2, x = 20, y = 100, target_name = "high", target_map_id = 1},
+    {index = 2, name = "high", type = 0, x = 150, y = -60},
+}
+e.tick(0)
+assert(e.tick(5).platform == 2 and e.reason == "moving_platform")
+e.tick(5.2)
+assert(e.held == "up")
+
+e = scenario()
+nav = e.data.navigation
+nav.platforms[2].segments = {100, 200, -60, -60}
+nav.candidates.jumpup = {}
 nav.ropes = {{index = 1, x = 150, y1 = -60, y2 = 100, platforms = {2, -60, 1, 100}}}
+e.data.portals = {
+    {index = 1, name = "left", type = 2, x = 20, y = 100, target_name = "right", target_map_id = 1},
+    {index = 2, name = "right", type = 0, x = 260, y = 100},
+}
 e.data.monster_spawns = {{x = 110, y = -60}}
 e.tick(0)
 local rope = e.tick(5)

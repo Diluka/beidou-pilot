@@ -3,7 +3,7 @@ local config = require("lib.config")
 local defaults = require("defaults")
 local refuge = require("lib.refuge")
 local scheduler = require("lib.agent.scheduler")
-local shortcut = require("lib.shortcut")
+local movement_graph = require("lib.movement.graph")
 local terrain = require("lib.terrain")
 local M = {}
 
@@ -26,9 +26,8 @@ local function choose(idle, env)
     end
     if #threats == 0 and #data.monster_spawns == 0 then return nil, "clear" end
     if not idle.graph then
-        idle.graph = terrain.build(data.navigation)
+        idle.graph = movement_graph.build(data, world.map_id)
         if not idle.graph then return nil, "terrain_unavailable" end
-        shortcut.attach(idle.graph, world.map_id, data.portals)
     end
     local graph = idle.graph
     for _, mob in ipairs(threats) do
@@ -48,15 +47,20 @@ local function choose(idle, env)
         allow_overhead_drop = true, allow_walkoff_drop = true, current_attributes = true, action_penalty = 0.75,
     }
     if here and risk and not target then
-        local platforms = {}
+        local platforms, centers = {}, {}
         for index, rank in pairs(risk) do
-            if rank == 1 and not idle.failed["platform:" .. index] then platforms[index] = true end
+            if rank == 1 and not idle.failed["platform:" .. index] then
+                platforms[index] = true
+                local p = graph.platforms[index]
+                centers[index] = (p.left + p.right) / 2
+            end
         end
         if next(platforms) then
             options.target_platforms = platforms
+            if #graph.shortcuts > 0 then options.goal_x = centers end
             local _, _, selected = terrain.plan(graph, here, nil, options)
             if selected then return {kind = "platform", platform = selected} end
-            options.target_platforms = nil
+            options.target_platforms, options.goal_x = nil, nil
         end
     end
 
