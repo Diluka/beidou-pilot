@@ -107,6 +107,8 @@ class _Service:
         fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
         if any(current.get(key) != page.get(key) for key in fields):
             raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
+        if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") != 1:
+            raise ClientError("dialog_changed", "脚本中心不是当前唯一聚焦的对话。")
         if link is not None:
             rect = _option(current, link).get("game_rect")
             if not isinstance(rect, dict):
@@ -137,8 +139,10 @@ class _Service:
         until = time.monotonic() + _WAIT
         while True:
             page = self.backend.read("dialog")
-            if closing and _closed(page):
-                return page
+            if _closed(page):
+                if closing:
+                    return page
+                raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
             if page.get("dialog_open") is True:
                 if page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
                     raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
@@ -174,6 +178,9 @@ class _Service:
         gain, credit = (int(value) * 10000 for value in reward.groups())
         if not gain or not credit or self.mesos() != mesos:
             raise ClientError("offer_changed", "奖励数值或角色余额异常。")
+        # 服务端先记已领取，再发放；溢出后无法靠重试补领。
+        if mesos + gain > 2_147_483_647 or cash + credit > 2_147_483_647:
+            raise ClientError("reward_overflow", "当前余额无法完整接收奖励，未确认领取。")
         self.click(offer, button=6, commit=True)
         receipt = self.wait_page(offer)
         expected = f"恭喜您获得：{reward[1]}万金币{reward[2]}万点券祝您游戏愉快！"
@@ -229,7 +236,10 @@ class _Service:
                     if mesos - after == fare:
                         return "arrived"
             except ClientError as error:
-                if error.code not in {"stale_bridge_state", "native_observation_timeout"} or time.monotonic() >= until:
+                if (
+                    error.code not in {"stale_bridge_state", "native_observation_timeout", "backend_failed"}
+                    or time.monotonic() >= until
+                ):
                     raise
                 time.sleep(0.05)
                 continue

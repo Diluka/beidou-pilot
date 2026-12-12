@@ -28,6 +28,8 @@ def page(
     return {
         "npc_id": 9900001,
         "dialog_open": True,
+        "focused_talk_dialog_open": True,
+        "registered_talk_count": 1,
         "dialog_type": kind,
         "lines": lines,
         "game_rect": {"left": 10, "top": 10, "right": 540, "bottom": 400},
@@ -275,6 +277,41 @@ class TestQuickService(TestCase):
         self.pages = [home(1200, 300), MENU, TOWNS, lost_after_arrival]
         result = self.apply()
         self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
+        self.assertEqual(len(self.commands), 4)
+
+    def test_closed_page_cannot_be_replaced_by_a_new_dialog(self):
+        self.pages = [home(1200, 300), MENU, CLOSED]
+        with patch("beidou_pilot.quick_service._WAIT", 3):
+            self.assertEqual(self.apply()["reason"], "dialog_closed")
+        self.assertEqual(len(self.commands), 3)
+
+    def test_reject_unfocused_or_ambiguous_destination_before_payment(self):
+        for change in ({"focused_talk_dialog_open": False}, {"registered_talk_count": 2}):
+            self.dialog = CLOSED
+            self.pages = [home(1200, 300), MENU, {**TOWNS, **change}]
+            self.assertEqual(teleport_apply(self.backend, destination=101000000)["reason"], "dialog_changed")
+        self.assertEqual(len(self.commands), 6)
+
+    def test_cannot_accept_reward_above_either_wallet_limit(self):
+        for self.mesos, cash in ((2_147_000_000, 0), (0, 2_147_000_000)):
+            self.dialog = CLOSED
+            self.pages = [home(self.mesos, cash), OFFER]
+            self.assertEqual(claim_newbie(self.backend)["reason"], "reward_overflow")
+        self.assertEqual(len(self.commands), 4)
+
+    def test_read_only_wallet_retry_after_arrival(self):
+        failures = [ClientError("backend_failed", "首次读取角色超时")]
+
+        def read(domain):
+            if domain == "character" and self.state["map_id"] == 101000000 and failures:
+                raise failures.pop()
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+        with patch("beidou_pilot.quick_service._WAIT", 1):
+            self.assertEqual(self.apply()["status"], "arrived")
+        self.assertFalse(failures)
         self.assertEqual(len(self.commands), 4)
 
     def test_missing_arrival_or_wrong_charge_is_unknown(self):
