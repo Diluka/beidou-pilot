@@ -54,6 +54,85 @@ def _window(backend: Backend, marker: str) -> UIWindow | None:
     return window
 
 
+def check_login_guide(backend: Backend) -> None:
+    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev" or not os.environ.get(TOKEN_ENV):
+        raise ClientError("pet_window_blocked", "登录核验仅由开发服主控交接。")
+    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    source = bridge.snapshot()
+    actor = source["character"]
+    if not actor or not source["ready"]:
+        raise ClientError("pet_preflight_failed", "提示页尚未绑定角色。")
+    require_workflow_character(actor["id"])
+
+    def check() -> None:
+        require_input_idle(bridge, source["instance_id"], source["run_id"])
+        state = bridge.snapshot()
+        if (
+            not state["ready"]
+            or not state["character"]
+            or state["character"]["id"] != actor["id"]
+            or any(state[k] != source[k] for k in ("pid", "instance_id", "run_id", "map_id", "scene_generation"))
+        ):
+            raise ClientError("pet_scene_changed", "登录核对期间场景已变化。")
+
+    check()
+    # 1 级角色每次登录都可能停在同一张基础操作提示页，不能把它当作普通弹窗一律确认。
+    # 开始自动交接时原生可能刚入图，提示页和按钮稍后才登记。等待稳定页面，不重放关闭。
+    until = time.monotonic() + 2
+    guide = backend.read("dialog")
+    while time.monotonic() < until:
+        if guide.get("dialog_open") is True:
+            if guide.get("npc_id") != 9010000:
+                raise ClientError("pet_window_blocked", "登录时存在其他对话，未操作。")
+            buttons = guide.get("buttons")
+            if (
+                guide.get("focused_talk_dialog_open")
+                and guide.get("registered_talk_count") == 1
+                and isinstance(buttons, list)
+                and any(b.get("control_id") == 2 and b.get("layout_y") for b in buttons)
+            ):
+                break
+        time.sleep(0.1)
+        check()
+        guide = backend.read("dialog")
+
+    # 首次读到提示时窗口还可能在滑动；初读只绑定页面，不锁住移动中的按钮坐标。
+    # act 在选中按钮和真正点击前分别调用校验。两次实际命中矩形须一致。
+    button_rect = None
+
+    def verify_guide(page: JsonObject) -> None:
+        nonlocal button_rect
+        check()
+        if (
+            page.get("npc_id") != 9010000
+            or page.get("dialog_type") != 0
+            or page.get("lines") != [" 冒险岛ONLINE 基本操作法"]
+            or page.get("choices") != []
+            or page.get("focused_talk_dialog_open") is not True
+            or page.get("registered_talk_count") != 1
+            or not page.get("dialog_address")
+            or page.get("dialog_address") != guide.get("dialog_address")
+        ):
+            raise ClientError("pet_window_blocked", "当前不是已核实的登录操作提示页，未关闭。")
+
+        # 大图入场镜头仍在平移，uncalibrated_vector_x/y 会跟着变化。只认实际命中的结束按钮矩形。
+        buttons = [b.get("root_rect") for b in page["buttons"] if b["control_id"] == 2]
+        if len(buttons) != 1 or not buttons[0] or (button_rect is not None and button_rect != buttons[0]):
+            raise ClientError("pet_window_blocked", "登录提示的结束按钮已变化，未点击。")
+        button_rect = buttons[0]
+
+    if guide.get("dialog_open") is True:
+        # 已能读到按钮不表示登录过渡已经放开输入。与脚本中心同样先等过 NPC 冷却，
+        # 再由 act 两次核对同一张页面和已定位的结束按钮，绝不重复点击。
+        time.sleep(0.6)
+        dialogs.act(backend, "end", before_dispatch=verify_guide)
+        until = time.monotonic() + 1.5
+        while backend.read("dialog").get("registered_talk_count") != 0:
+            if time.monotonic() >= until:
+                raise ClientError("pet_guide_not_closed", "未确认登录提示已关闭，不继续召唤。")
+            time.sleep(0.1)
+
+
 def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, login: bool = False) -> JsonObject:
     if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
         raise ClientError("unsupported_capability", "单宠出战核验只适用于开发服。")
@@ -100,7 +179,37 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
         ui.focus_game(backend)
         backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
 
+    original_instance = None
+
     def read_active() -> bool | None:
+        nonlocal original_instance
+        # 先用本次完整登录和后续出战快照。旧版桥没有该字段时才使用已校准的空装饰格。
+        report = backend.read("character")
+        if "pet_care" in report:
+            facts = report["pet_care"]
+            if (
+                not isinstance(facts, dict)
+                or facts.get("character_id") != actor["id"]
+                or report.get("instance_id") != source["instance_id"]
+                or report.get("scene_generation") != source["scene_generation"]
+                or facts.get("inventory_complete") is not True
+                or not isinstance(facts.get("pets"), list)
+                or len(facts["pets"]) != 1
+            ):
+                return None
+            row = facts["pets"][0]
+            if (
+                not isinstance(row, dict)
+                or row.get("item_id") != item_id
+                or row.get("slot") != slot
+                or not row.get("instance")
+                or type(row.get("active")) is not bool
+                or facts.get("active_count") != int(row["active"])
+                or (original_instance and row["instance"] != original_instance)
+            ):
+                return None
+            original_instance = row["instance"]
+            return row["active"]
         panel = _window(backend, _PANEL)
         if not panel or {b["control_id"] for b in panel["buttons"]} != {2000, 2001, 2002, 2003}:
             return None
@@ -134,63 +243,9 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
     if any(w["vtables"][0] in (_EQUIP, _PANEL, _BAG) for w in windows):
         raise ClientError("pet_window_blocked", "已有装备窗或背包，未接管外部窗口。")
     if login:
-        if not os.environ.get(TOKEN_ENV) or summon:
-            raise ClientError("pet_window_blocked", "登录核验仅由主控交接。")
-        # 1 级角色每次登录都可能停在同一张基础操作提示页，不能把它当作普通弹窗一律确认。
-        # 开始自动交接时原生可能刚入图，提示页和按钮稍后才登记。等待稳定页面，不重放关闭。
-        until = time.monotonic() + 2
-        guide = backend.read("dialog")
-        while time.monotonic() < until:
-            if guide.get("dialog_open") is True:
-                if guide.get("npc_id") != 9010000:
-                    raise ClientError("pet_window_blocked", "登录时存在其他对话，未操作。")
-                buttons = guide.get("buttons")
-                if (
-                    guide.get("focused_talk_dialog_open")
-                    and guide.get("registered_talk_count") == 1
-                    and isinstance(buttons, list)
-                    and any(b.get("control_id") == 2 and b.get("layout_y") for b in buttons)
-                ):
-                    break
-            time.sleep(0.1)
-            check()
-            guide = backend.read("dialog")
-
-        # 首次读到提示时窗口还可能在滑动；初读只绑定页面，不锁住移动中的按钮坐标。
-        # act 在选中按钮和真正点击前分别调用校验。两次实际命中矩形须一致。
-        button_rect = None
-
-        def verify_guide(page: JsonObject) -> None:
-            nonlocal button_rect
-            check()
-            if (
-                page.get("npc_id") != 9010000
-                or page.get("dialog_type") != 0
-                or page.get("lines") != [" 冒险岛ONLINE 基本操作法"]
-                or page.get("choices") != []
-                or page.get("focused_talk_dialog_open") is not True
-                or page.get("registered_talk_count") != 1
-                or not page.get("dialog_address")
-                or page.get("dialog_address") != guide.get("dialog_address")
-            ):
-                raise ClientError("pet_window_blocked", "当前不是已核实的登录操作提示页，未关闭。")
-
-            # 大图入场镜头仍在平移，uncalibrated_vector_x/y 会跟着变化。只认实际命中的结束按钮矩形。
-            buttons = [b.get("root_rect") for b in page["buttons"] if b["control_id"] == 2]
-            if len(buttons) != 1 or not buttons[0] or (button_rect is not None and button_rect != buttons[0]):
-                raise ClientError("pet_window_blocked", "登录提示的结束按钮已变化，未点击。")
-            button_rect = buttons[0]
-
-        if guide.get("dialog_open") is True:
-            # 已能读到按钮不表示登录过渡已经放开输入。与脚本中心同样先等过 NPC 冷却，
-            # 再由 act 两次核对同一张页面和已定位的结束按钮，绝不重复点击。
-            time.sleep(0.6)
-            dialogs.act(backend, "end", before_dispatch=verify_guide)
-            until = time.monotonic() + 1.5
-            while backend.read("dialog").get("registered_talk_count") != 0:
-                if time.monotonic() >= until:
-                    raise ClientError("pet_guide_not_closed", "未确认登录提示已关闭，不继续召唤。")
-                time.sleep(0.1)
+        if summon:
+            raise ClientError("pet_window_blocked", "登录核验不能同时召唤。")
+        check_login_guide(backend)
     equip = bag = None
     changed = False
     try:

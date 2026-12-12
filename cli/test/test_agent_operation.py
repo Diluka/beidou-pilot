@@ -367,6 +367,41 @@ class AgentOperationTest(unittest.TestCase):
         self.assertFalse(self.actions)
         self.assertFalse(self.resumes[0]["result"]["ok"])
 
+    def test_pet_return_from_shop_requires_new_scene_and_original_map(self):
+        self.handoff["operation"] = {"kind": "pet_offers_login"}
+        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.response["data"] = {"character_id": 7, "status": "quoted", "credit": 0, "offers": {}}
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "login-offers"]])
+        self.assertEqual(self.resumes[0]["result"]["credit"], 0)
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+
+    def test_pet_feed_checks_both_effects(self):
+        self.handoff["operation"] = {
+            "kind": "pet_feed",
+            "item_id": 2120000,
+            "slot": 10,
+            "pet_id": 5000003,
+            "instance": 4,
+            "fullness": 31,
+            "before": 198,
+        }
+        self.handoff["resume"] = {"kind": "feed"}
+        self.response["data"] = {
+            "character_id": 7,
+            "pet_id": 5000003,
+            "instance": 4,
+            "status": "fed",
+            "before": 198,
+            "after": 197,
+            "fullness_before": 31,
+            "fullness_after": 61,
+        }
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "feed", "2120000"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "fed")
+
     def test_claim_passes_cash_balance(self):
         self.handoff["operation"] = {"kind": "claim_newbie"}
         self.response["data"] = {"status": "claimed", "character_id": 7, "request_id": SESSION, "cash_after": 20100}

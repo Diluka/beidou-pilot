@@ -133,7 +133,7 @@ class PetTest(unittest.TestCase):
             before_dispatch({**guide, "buttons": [{**settled, "uncalibrated_vector_x": 2874}]})
 
         act.side_effect = close
-        self.backend.read.side_effect = [{"dialog_open": False}, guide, {"registered_talk_count": 0}, keys, keys]
+        self.backend.read.side_effect = [{"dialog_open": False}, guide, {"registered_talk_count": 0}, keys, {}, keys]
         self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=False, login=True)["status"], "stored")
         guide["lines"] = ["另一个对话"]
         self.backend.read.side_effect = [guide]

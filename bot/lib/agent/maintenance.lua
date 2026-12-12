@@ -3,6 +3,7 @@ local supplies = require("lib.supply.plan")
 local trade = require("lib.supply.trade")
 local inventory_catalog = require("lib.agent.supply_catalog")
 local pet = require("lib.care.pet")
+local startup = require("lib.care.startup")
 local medicine = require("lib.care.medicine")
 local query = require("lib.navigation.query")
 local route = require("lib.navigation.route")
@@ -80,10 +81,16 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
-    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe"
+    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "fed"
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
+        self.restocked = reason == "ready" or reason == "active"
+        self.medicine.next_at = 0
+        self.report.supply = "watching"
+    elseif job.kind == "feed" then
+        self.medicine.checks.feed = reason == "fed" and "confirmed" or "unconfirmed"
+        self.medicine.next_at = context.tick.time + self.medicine.interval
         self.report.supply = "watching"
     elseif job.kind == "supply" then
         self.report.supply = reason
@@ -148,11 +155,6 @@ end
 local function observe(self, context, now)
     local game = context.game
     local has_pet = ownership(game.inventory)
-    if not self.pet.done and not has_pet and not self.job then
-        pet.step(self.pet, {owned = has_pet})
-        self.report.pet = self.pet.reason
-        io_module.event(context, "agent/pet", {reason = self.pet.reason})
-    end
     self.report.pet = self.pet.reason
     if not self.catalog then return end
     local receipt = self.receipt
@@ -165,8 +167,42 @@ local function observe(self, context, now)
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
-    -- 已知持有与能确认出战/药品栏是不同事实。当前桥缺少的字段保持未知。
-    medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked})
+    local facts = game.character.pet_care
+    if facts and facts.character_id ~= game.character.id then facts = nil end
+    self.report.login_hp_item, self.report.login_mp_item = facts and facts.login_hp_item, facts and facts.login_mp_item
+    self.report.active_pets = facts and facts.active_count
+    local target, count = nil, 0
+    if has_pet and facts and facts.inventory_complete and facts.pets then
+        local slots = {}
+        for _, row in ipairs(game.inventory.items) do
+            if row.inventory_type == 5 then slots[row.slot] = row.item_id end
+        end
+        for _, row in ipairs(facts.pets) do
+            if row.active and slots[row.slot] == row.item_id and row.fullness and tonumber(row.instance) then
+                count = count + 1
+                if not target or row.fullness < target.fullness then target = row end
+            end
+        end
+    end
+    if count ~= self.report.active_pets then target = nil end
+    self.report.fullness = target and target.fullness
+    local can_feed = self.pet.done and not self.job and not self.suppress and not game.world.dead
+        and game.character.hp and game.character.hp > 0 and not (game.dialog and game.dialog.dialog_open)
+        and not (game.shop and game.shop.open)
+    local action = medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked,
+        active = can_feed and target ~= nil, fullness = self.report.fullness})
+    if action and action.kind == "feed" then
+        local slot
+        for index, row in pairs(p.slots) do
+            if row.item_id == action.item_id and row.quantity and row.quantity > 0 and (not slot or index < slot) then
+                slot = index
+            end
+        end
+        if slot then
+            self.feed = {kind = "pet_feed", item_id = action.item_id, slot = slot, before = action.before,
+                pet_id = target.item_id, instance = tonumber(target.instance), fullness = target.fullness}
+        end
+    end
     self.report.medicine, self.restocked = self.medicine.checks, nil
     self.shortage = p.low and table.concat({p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
@@ -416,9 +452,15 @@ local function check_pet(self, context, busy)
         self.receipt = nil
         local op, result = receipt.operation, receipt.result
         if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
-            or result.scene_generation ~= game.world.scene_generation or op.item_id ~= id or op.slot ~= slot then
+            or result.scene_generation ~= game.world.scene_generation then
             return finish(self, context, "pet_target_changed")
         end
+        if self.job.purchase then
+            local next_op, reason = startup.step(self.job, game, op, result)
+            if next_op then return handoff(self, context, next_op) end
+            return finish(self, context, reason or "purchase_unconfirmed")
+        end
+        if op.item_id ~= id or op.slot ~= slot then return finish(self, context, "pet_target_changed") end
         if not result.ok or (result.status ~= "active" and result.status ~= "stored") then
             return finish(self, context, result.reason or "summon_unconfirmed")
         end
@@ -432,7 +474,11 @@ local function check_pet(self, context, busy)
         end
         return finish(self, context, self.pet.reason)
     end
-    if not id or not slot or not context.agent_maintenance then
+    local facts = game.character.pet_care
+    local inspect_locker = not owned and facts and facts.character_id == game.character.id and facts.inventory_complete
+        and facts.pets and #facts.pets == 0 and facts.active_count == 0
+        and game.inventory.status == "ok" and game.inventory.checksums_valid
+    if (not inspect_locker and (not id or not slot)) or not context.agent_maintenance then
         pet.step(self.pet, {owned = owned})
         self.report.pet = self.pet.reason
         io_module.event(context, "agent/pet", {reason = self.pet.reason})
@@ -440,6 +486,10 @@ local function check_pet(self, context, busy)
         and (not (game.dialog and game.dialog.dialog_open) or (context.agent_login and game.dialog.npc_id == 9010000))
         and not (game.shop and game.shop.open) then
         self.job = {kind = "pet", auto = true}
+        if inspect_locker then
+            self.job.purchase = true
+            return handoff(self, context, {kind = context.agent_login and "pet_offers_login" or "pet_offers"})
+        end
         return handoff(self, context, {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot})
     end
 end
@@ -463,12 +513,27 @@ function M.step(self, context, status, busy, has_request)
         local result = check_pet(self, context, busy or has_request or self.suppress)
         if result then return result end
     end
+    if self.receipt and self.job.kind == "feed" then
+        local receipt = self.receipt
+        local op, result = receipt.operation, receipt.result
+        local confirmed = op.kind == "pet_feed" and result.ok and result.status == "fed"
+            and receipt.character_id == game.character.id and result.map_id == game.world.map_id
+            and result.scene_generation == game.world.scene_generation and result.instance == op.instance
+            and self.report.food == op.before - 1 and result.fullness_after > op.fullness
+        return finish(self, context, confirmed and "fed" or result.reason or "feed_unconfirmed")
+    end
     if self.receipt then
         local reason = return_from_operation(self, context)
         if reason then return finish(self, context, reason) end
     end
     local job = self.job
     if not job then
+        if self.feed then
+            local request = self.feed
+            self.feed, self.medicine.pending = nil, nil
+            if not busy and not self.suppress then return {kind = "start_feed", request = request} end
+            self.medicine.checks.feed = "deferred"
+        end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
         elseif not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
@@ -479,6 +544,7 @@ function M.step(self, context, status, busy, has_request)
         return
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
+    if job.kind == "feed" then return handoff(self, context, job.request) end
     if not self.scroll and not self.live and game.dialog and game.dialog.dialog_open then
         return finish(self, context, "dialog_blocked")
     end

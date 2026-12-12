@@ -795,13 +795,17 @@ local function handle_maintenance(context, state, result)
         child.request_id = context.tick.script_id .. "-leg-" .. state.leg
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
-    elseif result.kind == "start_supply" then
+    elseif result.kind == "start_supply" or result.kind == "start_feed" then
         local previous = state.active_request
         if previous then
             state.pending_moves[previous.request_id] = nil
-            cancel_active(context, state, "restock")
+            cancel_active(context, state, result.kind == "start_feed" and "feeding" or "restock")
         end
-        maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
+        if result.kind == "start_feed" then
+            worker.job = {kind = "feed", auto = true, request = result.request}
+        else
+            maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
+        end
         worker.job.previous = previous
     elseif result.kind == "finish" then
         state.active_request = nil

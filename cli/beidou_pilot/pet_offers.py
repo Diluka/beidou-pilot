@@ -1,0 +1,267 @@
+"""开发服单宠商城报价。调用者持有 control；这里只切换已校准的页签与翻页。"""
+
+from collections import Counter
+from collections.abc import Iterator
+import os
+import time
+
+from . import cashshop as shop
+from .backend import Backend
+from .bridge import BridgeSnapshot, require_input_idle
+from .control_lease import require_workflow_character
+from .errors import ClientError, JsonObject
+
+# 1280×720 原版商城：宠物、宠物装备两个链接相对 tabs 的横坐标。
+_TABS = (18, 65)
+
+
+def _preflight(backend: Backend, source: BridgeSnapshot, cid: int) -> None:
+    actor = backend.read("character")
+    care = actor.get("pet_care")
+    if (
+        actor.get("character_id") != cid
+        or actor.get("action_idle") is not True
+        or actor.get("native_values_valid") is not True
+        or not isinstance(care, dict)
+        or care.get("character_id") != cid
+        or care.get("inventory_complete") is not True
+        or type(care.get("active_count")) is not int
+        or care["active_count"] != 0
+        or care.get("pets") != []
+        or care.get("login_equipment") != {}
+    ):
+        raise ClientError("pet_inventory_not_empty_or_unknown", "未确认空闲角色无宠物和宠物装备。")
+
+    bag = backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
+    for report in (actor, bag):
+        if (
+            report.get("instance_id") != source["instance_id"]
+            or report.get("scene_generation") != source["scene_generation"]
+        ):
+            raise ClientError("pet_scene_changed", "背包或角色观察不属于当前场景。")
+    items, worn, caps = bag.get("items"), bag.get("equipped"), bag.get("capacities")
+    if (
+        bag.get("native_values_valid") is not True
+        or bag.get("checksums_valid") is not True
+        or bag.get("unavailable") != []
+        or not isinstance(items, list)
+        or not isinstance(worn, list)
+        or not isinstance(caps, dict)
+    ):
+        raise ClientError("inventory_unavailable", "未确认装备栏和现金栏。")
+    used = Counter()
+    for row in items + worn:
+        if not isinstance(row, dict) or type(row.get("item_id")) is not int or row["item_id"] <= 0:
+            raise ClientError("inventory_unavailable", "背包物品身份未知。")
+        if row["item_id"] // 10000 in (180, 181, 500):
+            raise ClientError("pet_items_present", "已有宠物或宠物装备。")
+    for row in items:
+        if type(row.get("inventory_type")) is not int or row["inventory_type"] not in range(1, 6):
+            raise ClientError("inventory_unavailable", "背包物品栏位未知。")
+        if type(row.get("slot")) is not int or row["slot"] <= 0:
+            raise ClientError("inventory_unavailable", "未核实物品原槽位。")
+        if row["slot"] <= 24:
+            used[row["inventory_type"]] += 1
+    for kind, needed in ((1, 9), (5, 1)):
+        capacity = caps.get(str(kind))
+        if type(capacity) is not int or min(capacity, 24) - used[kind] < needed:
+            raise ClientError("pet_capacity_unavailable", "未确认装备栏和现金栏有足够空位。")
+
+
+class _Browser:
+    def __init__(self, backend: Backend):
+        if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
+            raise ClientError("unsupported_capability", "宠物报价仅适用于开发服。")
+        self.backend = backend
+        self.bridge = shop._bridge(backend)
+        self.source = self.bridge.snapshot()
+        self.cid = backend.runtime.character_id
+        if not self.cid or self.cid <= 0 or self.source["run_id"] != backend.runtime.run_id:
+            raise ClientError("character_unavailable", "当前实例未绑定角色。")
+        require_workflow_character(self.cid)
+        self.balances = None
+        self.locker = None
+        self.generation = None
+
+    def check(self, *, field: bool = False, returned: bool = False) -> None:
+        source = self.source
+        require_input_idle(self.bridge, source["instance_id"], source["run_id"])
+        state = self.bridge.snapshot()
+        actor = state["character"]
+        if any(state[k] != source[k] for k in ("instance_id", "run_id", "pid")) or (actor and actor["id"] != self.cid):
+            raise ClientError("identity_changed", "商城浏览期间客户端或角色已变化。")
+        if field and (
+            not source["ready"]
+            or not source["character"]
+            or source["character"]["id"] != self.cid
+            or not state["ready"]
+            or not actor
+            or state.get("dead")
+            or source["map_id"] is None
+            or state["map_id"] != source["map_id"]
+            or (returned and state["scene_generation"] <= source["scene_generation"])
+            or (not returned and state["scene_generation"] != source["scene_generation"])
+        ):
+            raise ClientError("pet_scene_changed", "未确认同一角色的原地图与场景。")
+
+    def verify(self, state: JsonObject) -> JsonObject:
+        self.check()
+        shop._require_clean(state)
+        locker = state.get("locker")
+        client = state.get("client")
+        if (
+            state.get("instance_id") != self.source["instance_id"]
+            or not isinstance(client, dict)
+            or client.get("run_id") != self.source["run_id"]
+            or type(state.get("scene_generation")) is not int
+            or not isinstance(locker, dict)
+            or locker.get("character_id") != self.cid
+            or locker.get("complete") is not True
+            or not isinstance(locker.get("items"), list)
+        ):
+            raise ClientError("locker_unavailable", "无法确认当前角色的完整保管箱。")
+        balances = shop._balances(state)
+        if self.locker is None:
+            self.locker, self.balances, self.generation = locker, balances, state["scene_generation"]
+        elif (locker, balances, state["scene_generation"]) != (self.locker, self.balances, self.generation):
+            raise ClientError("cashshop_changed", "商城场景、保管箱或余额已变化。")
+        return state
+
+    def tab(self, state: JsonObject, sub: int | None) -> JsonObject:
+        geometry = state.get("game_geometry")
+        if not isinstance(geometry, dict) or (geometry.get("width"), geometry.get("height")) != (1280, 720):
+            raise ClientError("cashshop_layout_unavailable", "未核实当前商城分辨率。")
+        x, y = shop._origin(state, "tabs")
+        if (x, y) != (512, 77):
+            raise ClientError("cashshop_layout_unavailable", "商城分类绘制原点与校准不符。")
+        if sub is None:
+            shop._click(self.backend, x + shop.CATEGORY_TAB_OFFSETS[6], y + shop.CATEGORY_TAB_ROW_OFFSET)
+        else:
+            shop._click(self.backend, x + _TABS[sub], y + shop.SUBCATEGORY_ROW_OFFSET)
+        page = shop._wait(
+            self.backend,
+            lambda p: shop._category(p) == 6 and (sub is None or shop._subcategory(p) == sub),
+            timeout=3,
+        )
+        return self.verify(page)
+
+    def pages(self, sub: int) -> Iterator[JsonObject]:
+        state = self.verify(shop._observe_retry(self.backend))
+        if shop._category(state) != 6:
+            state = self.tab(state, None)
+        if shop._subcategory(state) != sub:
+            state = self.tab(state, sub)
+        first = shop._page(state)
+        for _ in range(shop.PAGE_MAX_STEPS):
+            page = shop._page(state)
+            if page is None or page < 0:
+                raise ClientError("cashshop_page_unavailable", "无法核实商城页码。")
+            yield state
+            shop.win32_input.cashshop_key(self.backend, shop.VK_PAGE_DOWN)
+            state = self.verify(shop._wait(self.backend, lambda p: shop._page(p) not in (None, page), timeout=3))
+            current = shop._page(state)
+            if shop._category(state) != 6 or shop._subcategory(state) != sub or current not in (page + 1, 0):
+                raise ClientError("cashshop_page_changed", "商城分类或翻页顺序不符。")
+            if current == first:
+                return
+        raise ClientError("cashshop_page_unavailable", "未确认浏览完整分类。")
+
+
+def _entries(state: JsonObject) -> Iterator[tuple[int, int, int]]:
+    grid = shop._window(state, "grid")
+    window = shop._window_of(grid, "window")
+    rows = grid.get("items")
+    if not isinstance(rows, list) or len(rows) != 10:
+        raise ClientError("cashshop_layout_unavailable", "商城商品格不完整。")
+    for slot, row in enumerate(rows):
+        if row is None:
+            continue
+        if not isinstance(row, dict) or row.get("slot") != slot or row.get("control_id_candidate") != 2000 + 3 * slot:
+            raise ClientError("cashshop_layout_unavailable", "商品格和购买按钮不一致。")
+        item, sn, price = row.get("item_id_candidate"), row.get("sn_candidate"), row.get("price_candidate")
+        if (
+            row.get("secure_value_checksum_valid") is True
+            and type(item) is int
+            and type(sn) is int
+            and type(price) is int
+            and price > 0
+            and item // 10000 in (500, 180, 181)
+            and shop._subcategory(state) == (0 if item // 10000 == 500 else 1)
+            and sn // 100000 == 600 + shop._subcategory(state)
+            and shop._button(window, 2000 + 3 * slot).get("enabled") is True
+        ):
+            yield item, sn, price
+
+
+def _quote(browser: _Browser) -> JsonObject:
+    state = browser.verify(shop._observe_retry(browser.backend))
+    locker = state["locker"]["items"]
+    if locker:
+        if any(isinstance(i, dict) and type(i.get("item_id")) is int and i["item_id"] // 10000 == 500 for i in locker):
+            return {"status": "stored_in_locker", "character_id": browser.cid}
+        raise ClientError("locker_not_empty", "保管箱非空，不能确认空箱取出顺序。")
+    rows = [entry for sub in (0, 1) for page in browser.pages(sub) for entry in _entries(page)]
+    ids = Counter(item for item, _, _ in rows)
+    sns = Counter(sn for _, sn, _ in rows)
+    offers: JsonObject = {}
+    alternatives: JsonObject = {}
+    for item, sn, price in rows:
+        if sns[sn] != 1:
+            continue
+        quote = {"item_id": item, "sn": sn, "price": price}
+        if ids[item] == 1:
+            offers[str(item)] = quote
+        else:
+            alternatives[str(sn)] = quote
+    result: JsonObject = {
+        "status": "quoted",
+        "character_id": browser.cid,
+        "credit": shop._balances(state)[0],
+        "offers": offers,
+    }
+    if alternatives:
+        result["ambiguous_offers"] = alternatives
+    return result
+
+
+def scan(backend: Backend) -> JsonObject:
+    """仅为无宠、无相关装备且保管箱为空的角色报价，回到原地图后才交付结果。"""
+    try:
+        browser = _Browser(backend)
+        browser.check(field=True)
+        _preflight(backend, browser.source, browser.cid)
+        browser.check(field=True)
+        opened = shop.open_shop(backend)
+        if opened["already_open"]:
+            raise ClientError("cashshop_already_open", "商城不是本次操作打开的。")
+        try:
+            result = _quote(browser)
+        finally:
+            browser.check()
+            shop.close_shop(backend)
+            browser.check(field=True, returned=True)
+        return result
+    except ClientError as error:
+        return {"status": "unavailable", "reason": error.code}
+
+
+def locate(backend: Backend, *, item_id: int, sn: int, price: int) -> JsonObject:
+    """定位已报价项并返回复核后的原生页面，不触碰购买按钮。"""
+    browser = _Browser(backend)
+    sub = 0 if item_id // 10000 == 500 else 1
+    if item_id // 10000 not in (180, 181, 500) or sn // 100000 != 600 + sub or price <= 0:
+        raise ClientError("cashshop_invalid_target", "商品不属于已校准的宠物报价。")
+    for page in browser.pages(sub):
+        if (item_id, sn, price) in _entries(page):
+            # 沿用原版商城命中区域刷新时间，重新读取身份、售价与按钮状态。
+            time.sleep(0.25)
+            state = browser.verify(shop._observe_retry(backend))
+            if (
+                shop._category(state) == 6
+                and shop._page(state) == shop._page(page)
+                and (item_id, sn, price) in _entries(state)
+                and shop._matching_item(state, sn, None) is not None
+            ):
+                return state
+            break
+    raise ClientError("cashshop_item_unverified", "未确认唯一的目标商品及原报价。")

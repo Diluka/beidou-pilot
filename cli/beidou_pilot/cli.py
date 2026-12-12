@@ -286,9 +286,12 @@ def parser() -> Parser:
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
     q = command("pet", "在开发服通过原版装备窗口核对或激活唯一宠物")
-    q.add_argument("action", choices=["check", "summon", "login-check"])
-    q.add_argument("item", type=int)
-    q.add_argument("--slot", type=int, required=True)
+    q.add_argument(
+        "action", choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed"]
+    )
+    q.add_argument("item", type=int, nargs="?")
+    for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before"):
+        q.add_argument("--" + name, type=int)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
     q = command("bind", "正常拖动技能或物品到指定快捷键，并核对映射")
     q.add_argument("kind", choices=["item", "skill"])
@@ -1321,7 +1324,53 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             return input_status(backend)
         return backend.read("ui")
     if cmd == "pet":
-        from .pet import inspect_pet
+        from .pet import inspect_pet, check_login_guide
+        from .control_lease import TOKEN_ENV
+
+        provided = {
+            name: getattr(args, name)
+            for name in ("item", "slot", "sn", "price", "credit", "pet_id", "pet_instance", "fullness", "before")
+            if getattr(args, name) is not None
+        }
+        required = {
+            "offers": set(),
+            "login-offers": set(),
+            "buy": {"item", "sn", "price", "credit", "pet_id"},
+            "wear": {"item", "slot", "pet_id", "pet_instance"},
+            "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
+        }
+        if set(provided) != required.get(args.action, {"item", "slot"}):
+            raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
+        if args.action in ("buy", "login-offers") and not os.environ.get(TOKEN_ENV):
+            raise ClientError("pet_preflight_failed", "首次购买必须由原主控的整套预算交接。")
+        if args.action in ("offers", "login-offers"):
+            from .pet_offers import scan
+
+            if args.action == "login-offers":
+                check_login_guide(backend)
+            return scan(backend)
+        if args.action == "buy":
+            from .pet_purchase import checkout
+
+            return checkout(
+                backend, item_id=args.item, sn=args.sn, price=args.price, credit=args.credit, pet_id=args.pet_id
+            )
+        if args.action == "wear":
+            from .pet_wear import wear
+
+            return wear(backend, item_id=args.item, slot=args.slot, pet_id=args.pet_id, instance=args.pet_instance)
+        if args.action == "feed":
+            from .pet_feed import feed
+
+            return feed(
+                backend,
+                item_id=args.item,
+                slot=args.slot,
+                pet_id=args.pet_id,
+                instance=args.pet_instance,
+                fullness=args.fullness,
+                before=args.before,
+            )
 
         return inspect_pet(
             backend, args.item, args.slot, summon=args.action == "summon", login=args.action == "login-check"

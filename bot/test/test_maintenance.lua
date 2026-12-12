@@ -57,6 +57,26 @@ local verified=reply(summon,{ok=true,status="active"})
 assert(maintenance.step(verified,context).status=="active" and verified.pet.done)
 local uncertain=reply(summon,{ok=true,status="stored"})
 assert(maintenance.step(uncertain,context).status=="summon_unconfirmed" and not uncertain.handoff)
+do
+    local care=init()
+    care.pet.done,care.pet.reason=true,"active"
+    local row={item_id=5000001,slot=1,instance="4",active=true,fullness=70}
+    game.character.pet_care={character_id=42,inventory_complete=true,generation=3,active_count=1,
+        login_hp_item=0,login_mp_item=2000003,pets={row}}
+    assert(not maintenance.step(care,context) and care.report.fullness==70)
+    context.tick.time,row.fullness=13,69
+    local food=maintenance.step(care,context)
+    assert(food.kind=="start_feed" and food.request.slot==4 and food.request.before==200 and food.request.instance==4)
+    care.job={kind="feed",auto=true,request=food.request}
+    local serving=action(care,"pet_feed")
+    game.inventory.items[5].quantity,row.fullness=199,99
+    local fed=reply(serving,{ok=true,status="fed",instance=4,fullness_after=99})
+    assert(maintenance.step(fed,context).status=="fed" and fed.medicine.checks.feed=="confirmed")
+    context.tick.time=14
+    assert(not maintenance.step(fed,context))
+    game.inventory.items[5].quantity,context.tick.time=200,3
+    game.character.pet_care=nil
+end
 context.agent_maintenance=nil
 local worker=init()
 assert(not maintenance.step(worker,context))
