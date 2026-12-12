@@ -6,11 +6,13 @@ import time
 from typing import Literal, cast
 import uuid
 
+from . import recharge_quote
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient
 from .catalog import Catalog
 from .control_lease import require_workflow_character
 from .engines.character import CharacterSnapshot
+from .engines.inventory import InventorySnapshot
 from .engines.shop import ShopSnapshot
 from .items import read_inventory
 from .workflow_window import interaction_line
@@ -298,8 +300,63 @@ def _verify_shop_closed(backend: Backend) -> None:
         )
 
 
-def buy(backend: Backend, item_id: int, count: int = 1) -> JsonObject:
-    return _trade(backend, "buy", item_id, count)
+def buy(
+    backend: Backend,
+    item_id: int,
+    count: int = 1,
+    *,
+    expect_npc: int | None = None,
+    expect_unit_price: int | None = None,
+) -> JsonObject:
+    return _trade(backend, "buy", item_id, count, expect_npc=expect_npc, expect_unit_price=expect_unit_price)
+
+
+def buy_group(backend: Backend, *, npc_id: int, item_id: int, capacity: int, cost: int) -> JsonObject:
+    """只买一组基础补充品。商店数量为 1，消费栏新增数量取当前角色的整组上限。"""
+    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
+        raise ClientError("unsupported_capability", "整组购买仅在隔离开发服启用。")
+    if type(item_id) is not int or item_id not in (2070000, 2330000):
+        raise ClientError("shop_item_unsupported", "仅支持购买基础海星镖或基础子弹整组。")
+    if (
+        type(npc_id) is not int
+        or not 0 < npc_id <= 0xFFFFFFFF
+        or type(cost) is not int
+        or not 0 < cost <= 0x7FFFFFFF
+        or type(capacity) is not int
+        or not 0 < capacity <= 0x7FFF
+        or recharge_quote.capacities(backend).get(item_id) != capacity
+    ):
+        raise ClientError("shop_quote_changed", "整组商店、价格或当前角色的容量未确认，未提交购买。")
+    return _trade(backend, "buy", item_id, 1, expect_npc=npc_id, expect_unit_price=cost, group_capacity=capacity)
+
+
+def _group_slots(
+    inventory: InventorySnapshot, wallet: CharacterSnapshot, identity: JsonObject, item_id: int
+) -> dict[int, tuple[int, int] | None]:
+    """保留全部已占用的消费栏槽位，并按原槽记录同类补充品，含余量为零的组。"""
+    limit = inventory.get("capacities", {}).get("2")
+    if (
+        type(limit) is not int
+        or limit <= 0
+        or wallet.get("character_id") != identity["character_id"]
+        or any(
+            inventory.get(key) != identity[key] or wallet.get(key) != identity[key]
+            for key in ("instance_id", "scene_generation")
+        )
+    ):
+        raise ClientError("inventory_unavailable", "整组购买的角色、场景或消费栏容量未确认。")
+    slots: dict[int, tuple[int, int] | None] = {}
+    for row in inventory["items"]:
+        slot, item = row["slot"], row["item_id"]
+        if row["inventory_type"] != 2 or type(slot) is not int or not 1 <= slot <= limit or slot in slots:
+            raise ClientError("inventory_unavailable", "消费栏槽位无法唯一确认。")
+        slots[slot] = None
+        if item // 10000 == item_id // 10000:
+            quantity = row["quantity"]
+            if type(quantity) is not int or quantity < 0:
+                raise ClientError("inventory_unavailable", "原槽补充品余量未知。")
+            slots[slot] = (item, quantity)
+    return slots
 
 
 def sell(
@@ -493,6 +550,10 @@ def _trade(
     dominator_slot: int | None = None,
     dominator_fingerprint: str | None = None,
     max_proceeds: int | None = None,
+    *,
+    expect_npc: int | None = None,
+    expect_unit_price: int | None = None,
+    group_capacity: int | None = None,
 ) -> JsonObject:
     if not 1 <= count <= 1000:
         raise ClientError("invalid_count", "单次交易数量须为 1 至 1000。")
@@ -509,7 +570,7 @@ def _trade(
     inventory_type = item_id // 1000000
     if inventory_type not in (1, 2, 3, 4):
         raise ClientError("shop_item_unsupported", "只支持普通装备、消费、设置和其他物品。")
-    if item_id // 10000 in (207, 233):
+    if item_id // 10000 in (207, 233) and group_capacity is None:
         raise ClientError("shop_price_unsupported", "当前交易不支持飞镖或子弹补充物品。")
 
     wallet = cast(CharacterSnapshot, backend.read("character"))
@@ -517,6 +578,24 @@ def _trade(
         raise ClientError("mesos_unavailable", "当前金币读数不可用。")
     money_before = wallet["mesos"]
     inventory = read_inventory(backend, inventory_type)
+    if group_capacity is not None:
+        state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        character = state["character"]
+        if (
+            not state["ready"]
+            or not character
+            or any(snapshot.get(key) != state[key] for key in ("instance_id", "scene_generation"))
+        ):
+            raise ClientError("shop_unavailable", "商店与角色不在同一场景，未购买整组。")
+        group_identity: JsonObject = {
+            "character_id": character["id"],
+            "instance_id": state["instance_id"],
+            "scene_generation": state["scene_generation"],
+        }
+        before_slots = _group_slots(inventory, wallet, group_identity, item_id)
+        slot_limit = inventory["capacities"]["2"]
+        if len(before_slots) == slot_limit:
+            raise ClientError("inventory_full", "消费栏没有空槽，无法购买新的一组。")
     quantities = [entry["quantity"] for entry in inventory["items"] if entry["item_id"] == item_id]
     if any(quantity is None for quantity in quantities):
         raise ClientError("inventory_unavailable", "交易物品的库存数量未知。")
@@ -535,7 +614,15 @@ def _trade(
             )
         item = matches[0]
         price = item["unit_price"]
+        if (expect_npc is not None and snapshot["npc_id"] != expect_npc) or (
+            expect_unit_price is not None and price != expect_unit_price
+        ):
+            raise ClientError("shop_quote_changed", "商店或单价与补给交接时不同，未提交购买。")
         raw_price = item["raw_price"]
+        if group_capacity is not None and (
+            snapshot["busy"] is not False or item["bundle_quantity"] != 1 or raw_price != price
+        ):
+            raise ClientError("shop_price_unsupported", "无法确认普通商店的整组报价。")
         if price is None or price < 0 or item["bundle_quantity"] > 1 or not isinstance(raw_price, int) or raw_price < 0:
             raise ClientError("shop_price_unsupported", "当前商品涉及未覆盖的折扣、补充或成组交易。")
         if money_before < price * count:
@@ -595,7 +682,8 @@ def _trade(
         )
     if direction == "sell":
         price = native_quote
-    expected_quantity = quantity_before + (count if direction == "buy" else -count)
+    units = group_capacity if group_capacity is not None else count
+    expected_quantity = quantity_before + (units if direction == "buy" else -units)
     expected_money = money_before + (price * count if direction == "sell" else -price * count)
     deadline = time.monotonic() + 2.0
     while True:
@@ -613,6 +701,10 @@ def _trade(
                 raise ClientError("shop_trade_identity_changed", "交易提交后实例、场景或角色已变化。")
             inventory = read_inventory(backend, inventory_type)
             wallet = cast(CharacterSnapshot, backend.read("character"))
+            if group_capacity is not None:
+                after_slots = _group_slots(inventory, wallet, group_identity, item_id)
+                if inventory["capacities"]["2"] != slot_limit:
+                    raise ClientError("inventory_unavailable", "交易期间消费栏容量改变，不能确认原空槽。")
         except ClientError as error:
             raise ClientError(
                 "shop_trade_not_confirmed",
@@ -645,7 +737,17 @@ def _trade(
         money_after = wallet["mesos"] if wallet["mesos_checksum_valid"] else None
         slot_quantity_after: int | None = None
         slot_confirmed = direction != "sell"
-        if direction == "sell":
+        if group_capacity is not None:
+            added = after_slots.keys() - before_slots.keys()
+            inventory_slot = next(iter(added)) if len(added) == 1 else None
+            slot_confirmed = (
+                inventory_slot is not None
+                and before_slots.items() <= after_slots.items()
+                and after_slots[inventory_slot] == (item_id, group_capacity)
+            )
+            if slot_confirmed:
+                slot_quantity_after = group_capacity
+        elif direction == "sell":
             slot_entries = [entry for entry in inventory["items"] if entry.get("slot") == inventory_slot]
             if not slot_entries:
                 slot_quantity_after = 0
@@ -691,6 +793,8 @@ def _trade(
         "trade_result": "unknown",
         "slot_cleared": slot_cleared,
     }
+    if group_capacity is not None:
+        details.update(npc_id=expect_npc, capacity=group_capacity, slot=inventory_slot)
     if not postcondition_confirmed:
         raise ClientError(
             "shop_trade_not_confirmed", "交易提交后金币与库存未同时符合预期；请核对现场，勿重放交易。", details

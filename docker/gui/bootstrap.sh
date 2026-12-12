@@ -60,6 +60,11 @@ desktop_pids+=("$quest_supervisor_pid")
 python3 -m beidou_pilot.supply_supervisor >>"$run_dir/supply-supervisor.log" 2>&1 &
 supply_supervisor_pid=$!
 desktop_pids+=("$supply_supervisor_pid")
+if [ "${BEIDOU_WORKBENCH_ENV:-}" = dev ]; then
+  python3 -m beidou_pilot.agent_routes >>"$run_dir/agent-routes.log" 2>&1 &
+  routes_pid=$!
+  desktop_pids+=("$routes_pid")
+fi
 
 cd "$CLIENT_ROOT/client"
 /opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1920x1080 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
@@ -70,5 +75,6 @@ while true; do
     exit 0
   fi
   kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"
+  if [ -n "${routes_pid:-}" ]; then kill -0 "$routes_pid"; fi
   sleep 0.2
 done

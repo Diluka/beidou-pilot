@@ -22,6 +22,7 @@ function M.start(ctx, world)
     local resume = ctx.advance_resume
     if handoff.matches(resume, previous, world) then
         plan.resume = previous.active_request
+        plan.pet_reason = previous.pet_reason
         if plan.resume and plan.resume.kind == "hunt" then plan.hunt = previous.hunt end
         io_module.event(ctx, "agent/advance", {job = previous.job, status = resume.status, reason = resume.reason})
     end

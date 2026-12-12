@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import subprocess
@@ -567,6 +568,13 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(100, result["actual_total_price"])
         self.assertEqual(IDENTITY["request_id"], result["request_id"])
 
+    def test_changed_supply_shop_or_price_does_not_buy(self) -> None:
+        for npc, price in ((11101, 50), (11100, 49)):
+            with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
+                shop.buy(FakeBackend(snapshot()), 2000000, expect_npc=npc, expect_unit_price=price)
+            self.assertEqual("shop_quote_changed", error.exception.code)
+            native.assert_not_called()
+
     def test_purchase_pending_dialog_does_not_publish_or_confirm(self) -> None:
         backend = FakeBackend(snapshot(quantity_dialog={"window": {}, "value": 1}))
         with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
@@ -754,6 +762,152 @@ class ShopNativeContract(unittest.TestCase):
                 shop.sell(backend, 2070000, 1, 1)
         self.assertEqual("shop_price_unsupported", raised.exception.code)
         native.assert_not_called()
+
+
+class ShopGroupContract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev"))
+        self.enterContext(patch.object(shop, "BridgeClient", FakeBridgeClient))
+        self.enterContext(patch.object(shop, "read_inventory", side_effect=lambda backend, _: backend.inventory))
+        self.enterContext(patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 1)))
+        self.enterContext(patch.object(shop.time, "sleep"))
+        self.capacities = self.enterContext(
+            patch.object(shop.recharge_quote, "capacities", return_value={2070000: 500, 2330000: 800})
+        )
+        self.native = self.enterContext(patch.object(shop, "_native_trade_request", side_effect=self.dispatch))
+        scene = {"instance_id": "instance-1", "scene_generation": 7}
+        self.rows = [
+            {
+                "item_id": item,
+                "index": index,
+                "quantity": capacity,
+                "unit_price": price,
+                "raw_price": price,
+                "bundle_quantity": 1,
+            }
+            for item, index, capacity, price in ((2070000, 24, 500, 500), (2330000, 25, 800, 600))
+        ]
+        self.backend = FakeBackend(snapshot(**scene, npc_id=1011100, buy_items=self.rows))
+        self.backend.character.update(scene, character_id=123)
+        self.backend.inventory = {
+            **scene,
+            "capacities": {"2": 24},
+            "items": [
+                {"inventory_type": 2, "item_id": 2070000, "slot": 1, "quantity": 200},
+                {"inventory_type": 2, "item_id": 2070001, "slot": 2, "quantity": 0},
+                {"inventory_type": 2, "item_id": 2000000, "slot": 3, "quantity": 10},
+            ],
+        }
+        self.order = {"npc_id": 1011100, "item_id": 2070000, "capacity": 500, "cost": 500}
+
+    def dispatch(self, backend, _snapshot, direction, item_id, target, count, price, *_):
+        self.assertEqual((direction, item_id, count, price), ("buy", self.order["item_id"], 1, self.order["cost"]))
+        backend.inventory["items"].append(
+            {"inventory_type": 2, "slot": 5, "item_id": item_id, "quantity": self.order["capacity"]}
+        )
+        backend.character["mesos"] -= price
+        return {**IDENTITY, "quote": price}
+
+    def test_buy_one_group_confirms_new_full_slot_and_price_not_individual_units(self) -> None:
+        result = shop.buy_group(self.backend, **self.order)
+        self.native.assert_called_once()
+        self.assertEqual(self.native.call_args.args[4:7], (24, 1, 500))
+        self.assertEqual((result["quantity_before"], result["quantity_after"]), (200, 700))
+        self.assertEqual((result["mesos_before"], result["mesos_after"]), (1000, 500))
+        self.assertEqual((result["slot"], result["inventory_slot"], result["slot_quantity_after"]), (5, 5, 500))
+        self.assertEqual((result["npc_id"], result["item_id"], result["capacity"]), (1011100, 2070000, 500))
+        self.assertTrue(result["completed"] and result["trade_result"])
+        for field in ("instance_id", "run_id", "character_id", "scene_generation", "request_id"):
+            self.assertEqual(IDENTITY[field], result[field])
+
+    def test_first_bullet_group_uses_mastery_capacity_instead_of_list_maximum(self) -> None:
+        self.capacities.return_value[2330000] = 900
+        self.order.update(item_id=2330000, capacity=900, cost=600)
+        result = shop.buy_group(self.backend, **self.order)
+        self.native.assert_called_once()
+        self.assertEqual(self.native.call_args.args[4:7], (25, 1, 600))
+        self.assertEqual((result["count"], result["quantity_after"], result["shop_quote"]), (1, 900, 600))
+
+    def test_new_group_must_use_a_slot_available_before_purchase(self) -> None:
+        def changed_inventory(*args):
+            result = self.dispatch(*args)
+            self.backend.inventory["capacities"]["2"] = 28
+            self.backend.inventory["items"][-1]["slot"] = 25
+            return result
+
+        self.native.side_effect = changed_inventory
+        with self.assertRaises(shop.ClientError) as raised:
+            shop.buy_group(self.backend, **self.order)
+        self.native.assert_called_once()
+        self.assertEqual(raised.exception.details["trade_result"], "unknown")
+
+    def test_regular_buy_and_sell_keep_rejecting_rechargeables(self) -> None:
+        for item in (2070000, 2070001, 2330000, 2330001):
+            for action in (shop.buy, shop.sell):
+                with self.subTest(item=item, action=action.__name__), self.assertRaises(shop.ClientError) as raised:
+                    action(self.backend, item)
+                self.assertEqual(raised.exception.code, "shop_price_unsupported")
+        self.native.assert_not_called()
+
+    def test_only_dev_and_exact_positive_quotes_with_valid_inventory_can_dispatch(self) -> None:
+        for target, overrides in (
+            (os.environ, {"BEIDOU_WORKBENCH_ENV": "live"}),
+            (self.order, {"item_id": 2070001}),
+            (self.order, {"item_id": 2330001}),
+            (self.order, {"item_id": 2000000}),
+            (self.order, {"capacity": 501}),
+            (self.order, {"npc_id": 123}),
+            (self.order, {"cost": 499}),
+            (self.order, {"cost": 0}),
+            (self.order, {"cost": True}),
+            (self.backend.state, {"busy": None}),
+            (self.backend.state, {"scene_generation": 8}),
+            (self.backend.state, {"buy_items": self.rows + [self.rows[0]]}),
+            (self.rows[0], {"bundle_quantity": 0}),
+            (self.rows[0], {"bundle_quantity": 2}),
+            (self.rows[0], {"raw_price": 0}),
+            (self.rows[0], {"unit_price": 0}),
+            (self.backend.character, {"character_id": 5}),
+            (self.backend.character, {"mesos": 499}),
+            (self.backend.inventory, {"capacities": {"2": 3}}),
+            (self.backend.inventory, {"scene_generation": 8}),
+            (self.backend.inventory["items"][1], {"quantity": None}),
+            (self.backend.inventory["items"][1], {"slot": 1}),
+        ):
+            with self.subTest(overrides=overrides), patch.dict(target, overrides), self.assertRaises(shop.ClientError):
+                shop.buy_group(self.backend, **self.order)
+        self.native.assert_not_called()
+
+    def test_wrong_slot_or_wallet_changes_after_one_dispatch_remain_unknown(self) -> None:
+        original = self.backend.inventory["items"]
+        first, other, potion = original
+        full = {**first, "slot": 5, "quantity": 500}
+        for after, money in (
+            ([*original, {**full, "quantity": 1}], 500),
+            ([{**first, "quantity": 700}, other, potion], 500),
+            ([{**first, "quantity": 201}, other, potion, {**full, "quantity": 499}], 500),
+            ([first, {**other, "quantity": 1}, potion, full], 500),
+            ([first, {**other, "quantity": None}, potion, full], 500),
+            ([first, other, {**full, "slot": 3}], 500),
+            ([*original, full, {**full, "slot": 6, "item_id": 2070001}], 500),
+            ([*original, full], 501),
+        ):
+
+            def dispatch(*_):
+                self.backend.inventory["items"] = after
+                self.backend.character["mesos"] = money
+                return {**IDENTITY, "quote": 500}
+
+            with self.subTest(after=after, money=money):
+                self.backend.inventory["items"] = original
+                self.backend.character["mesos"] = 1000
+                self.native.reset_mock()
+                self.native.side_effect = dispatch
+                with self.assertRaises(shop.ClientError) as raised:
+                    shop.buy_group(self.backend, **self.order)
+                self.native.assert_called_once()
+                self.assertEqual(raised.exception.code, "shop_trade_not_confirmed")
+                self.assertEqual(raised.exception.details["trade_result"], "unknown")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
--- movement 执行体（P2 M2 版）：同图 A→B 的闭环导航，含跳/落/下跳边。
+-- movement 执行体：同图 A→B 的闭环导航，或接近并通过一个指定跨图门户。
 --
 -- 只持有 move 槽，只写移动输入；规划与重规划调用 lib.terrain 纯函数，
 -- 执行体负责目标解析、执行位置、观测、偏差/失败恢复和终态上报。
@@ -7,6 +7,7 @@ local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
+local crossing = require("lib.movement.crossing")
 local movement_graph = require("lib.movement.graph")
 
 local M = {}
@@ -233,7 +234,17 @@ end
 
 local function finish(state, env, status, reason)
     local task_id = state.task_id
+    local releasing = state.crossing and not crossing.released(env.player)
     release_owned(env)
+    if releasing then
+        state.finishing = state.finishing or {status = status, reason = reason, since = env.now}
+        if status == "cancelled" then state.finishing.status, state.finishing.reason = status, reason end
+        if env.now - state.finishing.since < 3 then
+            publish_state(state, env, "releasing", reason)
+            return
+        end
+        status, reason = "failed", "portal_release_unconfirmed"
+    end
     if status == "arrived" and state.params.position_topic then
         state.plan, state.edge_index, state.edge_state = nil, nil, nil
         publish_state(state, env, "holding", "in_position")
@@ -261,6 +272,7 @@ local function finish(state, env, status, reason)
         event(env, "movement.result", value)
     end
     state.finished_task_id = task_id
+    state.crossing, state.finishing = nil, nil
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     state.task_id, state.params, state.task_map_id = nil, nil, nil
     state.phase, state.plan, state.edge_index, state.edge_state = "idle", nil, nil, nil
@@ -293,6 +305,10 @@ local function accept_task(state, fact, env)
         request_id = fact.request_id,
     }
     state.task_map_id = fact.map_id
+    if fact.goal_kind == "crossing" then
+        state.crossing = {from = fact.map_id, to = fact.target_map_id, name = fact.portal, x = fact.x, y = fact.y}
+        state.params.tolerance = 6
+    end
     state.walk_to, state.brake, state.last_brake_x = nil, nil, nil
     state.retry_x = nil
     state.started_at, state.hp_loss, state.previous_hp = env.now, nil, nil
@@ -843,16 +859,38 @@ local function tick(state, env)
         finish(state, env, "cancelled", "goal_cancelled")
         return true
     end
+    if state.finishing then
+        local pending = state.finishing
+        if pending.status == "arrived" then
+            local world = env.observe()
+            if not world or not world.ready or world.map_id ~= state.crossing.to then
+                pending.status, pending.reason = "failed", "portal_result_unconfirmed"
+            end
+        end
+        finish(state, env, pending.status, pending.reason)
+        return true
+    end
     if control and control.action == "pause" and state.task_id and control.task_id == state.task_id then
         return wait_for_input(state, env, "paused", "control_pause")
     end
     if task then
+        if task.value.goal_kind == "crossing" and control and control.action == "cancel"
+            and control.task_id == task.value.task_id then
+            if state.task_id then finish(state, env, "cancelled", "superseded") end
+            return true
+        end
         if state.finished_task_id and task.value.task_id == state.finished_task_id then
             -- 调度会话已停止发布前，旧的共享事实最多还会存活一个 TTL；终态后不得重放。
             release_move(env)
             return true
         end
-        if task.value.task_id ~= state.task_id then accept_task(state, task.value, env) end
+        if task.value.task_id ~= state.task_id then
+            if state.crossing then
+                finish(state, env, "cancelled", "superseded")
+                return true
+            end
+            accept_task(state, task.value, env)
+        end
         if control and control.action == "cancel" and control.task_id == state.task_id then
             finish(state, env, "cancelled", "goal_cancelled")
             return true
@@ -870,6 +908,17 @@ local function tick(state, env)
     end
     if not state.task_id then return true end
     local world = env.observe()
+    local leg = state.crossing
+    if leg then
+        local status, reason = crossing.observe(leg, env, world, state.started_at)
+        if status == "waiting_portal" then
+            publish_state(state, env, status)
+            return true
+        elseif status then
+            finish(state, env, status, reason)
+            return true
+        end
+    end
     if type(world) ~= "table" or not world.ready or not world.character or not world.map_id
         or type(world.scene_generation) ~= "number" then
         return wait_for_input(state, env, "waiting_observation", "world_unavailable")
@@ -1053,7 +1102,17 @@ local function tick(state, env)
         state.last_hp = character.hp
     end
     local goal_platform, target_reason
-    if not params.rope then
+    if leg then
+        if not leg.generation then
+            local stand, reason = crossing.prepare(leg, scene, world, graph)
+            if not stand then
+                finish(state, env, "blocked", reason)
+                return true
+            end
+            params.x, params.platform = stand.x, stand.index
+        end
+        goal_platform = params.platform
+    elseif not params.rope then
         goal_platform, target_reason = target_platform(graph, params)
         if not goal_platform then
             finish(state, env, "blocked", target_reason)
@@ -1067,9 +1126,19 @@ local function tick(state, env)
         state.params.x = (platform.left + platform.right) / 2
     end
     if arrived(state, character, character.platform, goal_platform) then
+        if leg then
+            local ok, reason = crossing.activate(leg, env, scene, character)
+            if not ok then
+                finish(state, env, "blocked", reason)
+            else
+                publish_state(state, env, leg.sent_at and "waiting_portal" or "settling")
+            end
+            return true
+        end
         finish(state, env, "arrived")
         return true
     end
+    if leg then leg.settling = nil end
     if not state.plan then
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
         if not planned then

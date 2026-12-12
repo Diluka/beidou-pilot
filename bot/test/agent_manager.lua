@@ -168,3 +168,50 @@ commands = {{id = "again", kind = "stay", _ok = true}}
 manager.step(context, state)
 assert(published["agent.goal.request"].epoch == "again", "stop while idle restarts the delay")
 print("agent manager integration tests passed")
+
+-- 自动补给结束后，即便没有更换主控，也不能重用已取消的内部请求。
+local worker = require("lib.agent.maintenance")
+local original = worker.step
+local current = manager.new()
+current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous"}
+current.pending_moves["old-fight"] = {}
+current.maintenance = {catalog={},report={}}
+context.tick.script_id = string.rep("b",32)
+context.game.world = {map_id=101000000}
+worker.step = function() return {kind="start_supply"} end
+manager.step(context,current)
+assert(current.active_request==nil and current.maintenance.job.previous.request_id=="old-fight")
+assert(published["agent.goal.request"].kind=="maintenance", "waiting for the shop route is not idle")
+worker.step = function(self)
+    local previous=self.job.previous
+    self.job=nil
+    return {kind="finish",ok=true,previous=previous}
+end
+manager.step(context,current)
+local resumed=current.active_request.request_id
+assert(resumed~="old-fight")
+worker.step = function() end
+facts["agent.goal.status"]={value={request_id="old-fight",state="cancelled"}}
+manager.step(context,current)
+assert(current.active_request.request_id==resumed and not results["external-id"])
+facts["agent.goal.status"]={value={request_id=resumed,state="done"}}
+manager.step(context,current)
+assert(results["external-id"]=="ok")
+-- 狩猎的旧场景已经失效，回原图后应重建狩猎，不写成移动回执。
+context.game.character = {id=42,hp=50,max_hp=100}
+current.active_request = {kind="hunt",request_id="old-hunt",character_id=42,map_id=101000000,
+    scene_generation=1,hp_floor=0.3,avoid_damage=true}
+current.hunt = {request_id="old-hunt",phase="starting"}
+worker.step = function(_,_,_,busy) assert(not busy); return {kind="start_supply"} end
+manager.step(context,current)
+assert(current.hunt.phase=="stopped" and not current.active_request)
+context.game.world.scene_generation=3
+worker.step = function(self)
+    local previous=self.job.previous
+    self.job=nil
+    return {kind="finish",ok=true,previous=previous}
+end
+manager.step(context,current)
+assert(current.hunt.request_id~="old-hunt" and current.active_request.request_id==current.hunt.request_id)
+assert(current.active_request.scene_generation==3 and not current.pending_moves[current.hunt.request_id])
+worker.step = original

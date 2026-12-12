@@ -7,7 +7,7 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .bot_package import behavior_worker, is_bot_sidecar
+from .bot_package import behavior_worker, is_agent_manager, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
@@ -50,7 +50,9 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
             bot = json.loads((queue.parent / "state.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             bot = None
-        if active:
+        if len(active) == 1 and is_agent_manager(active[0]):
+            publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], expected_character_id)
+        elif active:
             if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
                 raise ClientError("input_busy", "其他脚本正在运行，未请求补给。")
             controller = active[0]["id"]
@@ -90,7 +92,7 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
                 raise ClientError("supply_handoff_unavailable", "机器人未运行，也没有可确认的撤退交接；未执行补给。")
 
     if arrived_session is None:
-        progress("补给请求已提交，等待安全撤退与购买确认。")
+        progress("补给请求已提交，等待本轮补给结果。")
     try:
         if arrived_session is None:
             supervisor._process(None, None, request)
@@ -101,6 +103,9 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
         raise ClientError("supply_not_confirmed", error.message, {"request_id": request_id}) from error
     outcomes = {
         "already-full": "already_full",
+        "agent:complete": "completed",
+        "agent:partial_safe": "partial",
+        "agent:partial_unsafe": "partial",
         "cycle:resume_requested": "completed",
         "cycle:partial_resumed": "partial",
     }

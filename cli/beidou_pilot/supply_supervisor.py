@@ -164,6 +164,7 @@ class SupplySupervisor:
         self.progress = progress
         self.character_check = character_check
         self.active: set[Path] = set()
+        self.consume_slots = consume_slots
         self._last_auto_handoff: str | None = None
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
@@ -392,9 +393,20 @@ class SupplySupervisor:
         reported_recovery: set[str] = set()
         while True:
             self._validate_identity(request)
+            # 聊天请求由固定槽监听器等待，不能在等待期间堵住同一个监听器的单次操作入口。
+            if self.consume_slots and os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
+                from . import agent_operation
+
+                agent_operation.poll(self)
             rejected = self.bot_root / "queue/rejected" / request.request_id
             if rejected.is_file():
                 raise SupplySupervisorError("机器人拒绝了补给撤退指令：" + rejected.read_text(encoding="utf-8").strip())
+            result_path = self.bot_root / "queue/move-results" / request.request_id
+            if (
+                result_path.is_file()
+                and result_path.read_text(encoding="utf-8").strip() == "rejected=agent_handoff_failed"
+            ):
+                raise SupplySupervisorError("主控交接未完成，未继续操作。", uncertain=True)
             command = None
             retreat = None
             for event in self._events():
@@ -411,6 +423,16 @@ class SupplySupervisor:
                         reported_recovery.add(reason)
                 if data.get("request_id") != request.request_id:
                     continue
+                if event.get("type") == "agent/supply":
+                    outcome = data.get("status")
+                    messages = {
+                        "complete": "已核对全部适用物资，补给完成。",
+                        "partial_safe": "补给部分完成，仍有未补齐项目。",
+                        "partial_unsafe": "补给部分完成，尚未达到安全库存。",
+                    }
+                    if not isinstance(outcome, str) or outcome not in messages:
+                        raise SupplySupervisorError(f"新版补给停止：{outcome}")
+                    return None, messages[outcome], {"agent_result": outcome}
                 if event.get("type") == "supply/command":
                     command = data
                 elif event.get("type") == "supply/retreat":
@@ -602,7 +624,8 @@ class SupplySupervisor:
             if self.character_check is not None:
                 self.character_check()
             if session_id is None:
-                self._write_fence(request, "completed", "already-full", message)
+                outcome = arrival.get("agent_result") if arrival else None
+                self._write_fence(request, "completed", f"agent:{outcome}" if outcome else "already-full", message)
             else:
                 scoped = arrival is not None and arrival.get("handoff_mode") == "scoped"
                 if not scoped:
@@ -869,6 +892,11 @@ class SupplySupervisor:
         return True
 
     def poll_once(self) -> bool:
+        if os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
+            from . import agent_operation
+
+            if agent_operation.poll(self):
+                return True
         try:
             if self._poll_quick("advance") or self._poll_quick("reward"):
                 return True
@@ -930,4 +958,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # 与 agent_operation 共用包内的 SupplySupervisorError 类型。
+    from .supply_supervisor import main as run_supervisor
+
+    raise SystemExit(run_supervisor())

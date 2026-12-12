@@ -2329,7 +2329,7 @@ bool ApplyOwnedKeys(BeiDouBridge::NativeKeyInput& target, const std::vector<unsi
 // NativeItemUse slot and cancellation/dispatched facts.
 bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiDouBridge::NativeItemUse& target,
                        std::string& error) {
-    if (kind == MapleControl::ActionKind::ReturnScroll && itemId != 2030004) {
+    if (kind == MapleControl::ActionKind::ReturnScroll && itemId != 2030004 && itemId != 2030000) {
         error = "unsupported: verified return scroll required";
         return false;
     }

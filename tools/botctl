@@ -401,13 +401,14 @@ def main(argv=None):
     plugins = [
         script
         for script in active
-        if has_bundled_module(script, "lib.growth_admission")
-        and not has_bundled_module(script, "lib.plugin_host")
+        if has_bundled_module(script, "lib.growth_admission") and not has_bundled_module(script, "lib.plugin_host")
     ]
     managers = [script for script in active if has_bundled_module(script, "lib.agent.manager")]
     agent_sidecars = [script for script in active if has_bundled_module(script, AGENT_EXECUTORS)]
     if managers:
-        if len(managers) != 1 or any(script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars):
+        if len(managers) != 1 or any(
+            script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars
+        ):
             print("新执行框架会话身份不唯一；未执行取消", file=sys.stderr)
             return 1
         sessions = [script.get("id") for script in (*managers, *agent_sidecars)]
@@ -443,10 +444,7 @@ def main(argv=None):
         other = [
             script
             for script in active
-            if script not in protection
-            and script not in behavior
-            and script not in growth
-            and script not in plugins
+            if script not in protection and script not in behavior and script not in growth and script not in plugins
         ]
         if (
             len(protection) != 1

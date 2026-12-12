@@ -1,0 +1,585 @@
+"""离线覆盖主控退出、CLI 独占事务、单次续启的完整交接。"""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from beidou_pilot.agent_operation import poll
+from beidou_pilot.cli import parser
+from beidou_pilot.control_lease import CHARACTER_ENV, TOKEN_ENV
+from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
+
+
+SESSION = "ab" * 16
+BUY = {"kind": "shop_buy", "npc_id": 123, "item_id": 2000001, "count": 4, "unit_price": 50}
+
+
+class AgentOperationTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.enterContext(patch.dict(os.environ, RUN_ID="run", BEIDOU_WORKBENCH_ENV="dev"))
+        self.enterContext(patch("sys.stderr"))
+        self.supervisor = SupplySupervisor(root, runner=self.run_cli, consume_slots=False)
+        self.wake = self.supervisor.bot_root / "agent-operation.request"
+        self.wake.write_text(SESSION + "\n")
+        self.handoff = {
+            "done": True,
+            "kind": "agent_operation",
+            "created_ms": self.supervisor.now_ms(),
+            "character_id": 7,
+            "map_id": 100,
+            "scene_generation": 6,
+            "operation": BUY,
+            "resume": {"phase": "sales"},
+        }
+        self.controller = {
+            "id": SESSION,
+            "status": "completed",
+            "reason": "script_returned",
+            "control_released": True,
+            "return_reason": "agent_handoff",
+            "return_value": self.handoff,
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.agent.manager"}],
+        }
+        self.state = {
+            "run_id": "run",
+            "instance_id": "instance",
+            "ready": True,
+            "character": {"id": 7},
+            "scene_generation": 6,
+            "map_id": 100,
+            "held_keys": [],
+            "script": self.controller,
+            "command": {"status": "completed", "reason": "script_returned"},
+            "scripts": [self.controller, {"id": "worker", "status": "cancelled", "control_released": True}],
+        }
+        (root / "runtime/bridge").mkdir(parents=True)
+        (root / "state").mkdir()
+        (root / "runtime/bridge/state.json").write_text(json.dumps(self.state))
+        self.shop = {
+            "open": True,
+            "npc_id": 123,
+            "busy": False,
+            "unavailable": [],
+            "quantity_dialog": None,
+            "buy_items": [{"item_id": 2000001, "unit_price": 50, "bundle_quantity": 1, "name": "药水"}],
+            "window": {"address": "private"},
+        }
+        self.response = {
+            "ok": True,
+            "data": {
+                "trade_result": True,
+                "completed": True,
+                "direction": "buy",
+                "shop_quote": 50,
+                "count": 4,
+                "item_id": 2000001,
+                "character_id": 7,
+                "run_id": "run",
+                "instance_id": "instance",
+                "scene_generation": 6,
+                "mesos_before": 500,
+                "mesos_after": 300,
+                "quantity_after": 10,
+            },
+        }
+        self.actions = []
+        self.resumes = []
+        self.after = {}
+
+    def run_cli(self, args, timeout):
+        if args in (["script", "status"], ["bridge", "status"]):
+            return {"ok": True, "data": self.state}
+        lease = json.loads(self.supervisor.control_lease_path.read_text())
+        self.assertEqual(lease["token"], os.environ[TOKEN_ENV])
+        self.assertEqual("7", os.environ[CHARACTER_ENV])
+        if args in (["shop", "read"], ["shop", "read", "--include-recharges"]):
+            return {"ok": True, "data": self.shop}
+        if args == ["script", "start"]:
+            self.resumes.append(json.loads(os.environ["BEIDOU_AGENT_RESUME"]))
+            return {"ok": True, "data": {"status": "running"}}
+        self.actions.append(args)
+        parser().parse_args(args)
+        self.assertEqual("processing", self.fence()["status"])
+        self.state.update(self.after)
+        if isinstance(self.response, SupplySupervisorError):
+            raise self.response
+        return self.response
+
+    def fence(self):
+        (path,) = self.supervisor.fences.glob("*.json")
+        return json.loads(path.read_text())
+
+    def move(self):
+        self.handoff["resume"] = {"kind": "move", "id": "move-1"}
+        self.handoff["operation"] = {"kind": "teleport", "destination": 200}
+        self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}
+        self.after = {"scene_generation": 7, "map_id": 200}
+        return self.supervisor.bot_root / "queue/move-results/move-1"
+
+    def test_busy_admission_keeps_original_wakeup_until_single_dispatch(self):
+        result = self.move()
+        stamp = self.wake.stat().st_mtime_ns
+        for path in (
+            self.supervisor.workflow_lock_path,
+            self.supervisor.input_lock_path,
+            self.supervisor.bridge_lock_path,
+        ):
+            with self.subTest(lock=path), path.open("a+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertFalse(poll(self.supervisor))
+                self.assertEqual(stamp, self.wake.stat().st_mtime_ns)
+                self.assertEqual(self.wake.read_text(), SESSION + "\n")
+                self.assertFalse(self.actions)
+                self.assertFalse(self.supervisor.control_lease_path.exists())
+                self.assertFalse(self.supervisor.fences.exists())
+                self.assertFalse(result.exists())
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(len(self.resumes), 1)
+        self.assertFalse(result.exists())
+
+    def test_stale_first_status_waits_for_fresh_sample_without_consuming(self):
+        stamp = self.wake.stat().st_mtime_ns
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        with patch.object(self.supervisor, "runner", return_value=stale) as runner:
+            self.assertFalse(poll(self.supervisor))
+            runner.assert_called_once_with(["script", "status"], 10)
+        self.assertEqual(self.wake.stat().st_mtime_ns, stamp)
+        self.assertFalse(self.supervisor.fences.exists())
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_stale_status_expires_and_cannot_publish_an_unverified_move_result(self):
+        result = self.move()
+        self.supervisor.now_ms = lambda: self.wake.stat().st_mtime_ns // 1_000_000 + 30_001
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        with patch.object(self.supervisor, "runner", return_value=stale):
+            self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertFalse(result.exists())
+
+    def test_stale_error_after_admission_does_not_replay(self):
+        self.response = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_only_explicit_supply_reports_expiry_in_queue(self):
+        self.handoff["created_ms"] -= 60_000
+        self.handoff["resume"] = {"kind": "supply", "auto": True}
+        self.assertTrue(poll(self.supervisor))
+        directory = self.supervisor.bot_root / "queue/move-results"
+        self.assertFalse(directory.exists())
+        self.wake.write_text(SESSION + "\n")
+        self.handoff["resume"] = {"kind": "supply", "id": "supply-2"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual((directory / "supply-2").read_bytes(), b"rejected=agent_handoff_failed\n")
+        self.assertFalse(self.actions)
+
+    def test_busy_lock_expires_with_original_move_and_reports_failure(self):
+        result = self.move()
+        with self.supervisor.input_lock_path.open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(poll(self.supervisor))
+            self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 30_001
+            self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(result.read_bytes(), b"rejected=agent_handoff_failed\n")
+        self.assertFalse(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        self.assertFalse(self.resumes)
+
+    def test_previous_fence_is_not_a_waitable_lock_failure(self):
+        self.move()
+        request = SupplyRequest(SESSION, "agent-operation", self.handoff["created_ms"], "run", "instance", 7)
+        for status in ("processing", "unknown", "completed"):
+            with self.subTest(status=status), self.supervisor.input_lock_path.open("a+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.supervisor._write_fence(request, status, "agent:dispatch", "test", SESSION)
+                self.wake.write_text(SESSION + "\n")
+                self.assertTrue(poll(self.supervisor))
+                self.assertFalse(self.wake.exists())
+                self.assertFalse(self.actions)
+                self.assertEqual(self.fence()["status"], status)
+
+    def test_ambiguous_dispatch_never_waits_on_lock_and_rejects_move(self):
+        result = self.move()
+        error = SupplySupervisorError("timeout", uncertain=True)
+        error.__cause__ = BlockingIOError()
+        self.response = error
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(result.read_bytes(), b"rejected=agent_handoff_failed\n")
+        self.assertFalse(self.resumes)
+
+    def test_final_failure_never_overwrites_a_completed_move(self):
+        result = self.move()
+        result.parent.mkdir(parents=True)
+        result.write_text("ok\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(result.read_text(), "ok\n")
+        self.assertFalse(self.actions)
+
+    def test_missing_lock_evidence_stops_instead_of_retrying(self):
+        result = self.move()
+        with patch.object(self.supervisor, "_workflow_control", side_effect=SupplySupervisorError("busy")):
+            self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(result.read_bytes(), b"rejected=agent_handoff_failed\n")
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+
+    def test_unsafe_result_directory_cannot_receive_move_failure(self):
+        result = self.move()
+        result.parent.parent.mkdir(parents=True)
+        result.parent.symlink_to(self.supervisor.client_root)
+        self.handoff["created_ms"] -= 60_000
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(result.exists())
+        self.assertFalse(self.actions)
+
+    def test_unverified_controller_or_unsafe_move_id_cannot_write_result(self):
+        result = self.move()
+        with patch.dict(self.controller, {"return_reason": "user_stop"}):
+            self.assertTrue(poll(self.supervisor))
+        self.assertFalse(result.exists())
+        self.wake.write_text(SESSION + "\n")
+        self.handoff["resume"]["id"] = "../../invalid"
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse((self.supervisor.bot_root / "invalid").exists())
+        self.assertFalse(self.actions)
+
+    def test_failed_restart_does_not_delete_next_session_wakeup(self):
+        result = self.move()
+
+        def start(args, timeout):
+            if args == ["script", "start"]:
+                self.wake.write_text("d" * 32 + "\n")
+                raise SupplySupervisorError("启动回执未知", uncertain=True)
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = start
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.wake.read_text(), "d" * 32 + "\n")
+        self.assertFalse(result.exists())
+
+    def test_buy_and_resume_once_inside_lease(self):
+        os.environ["BEIDOU_AGENT_RESUME"] = "outer"
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(
+            self.actions,
+            [["shop", "buy", "2000001", "--count", "4", "--expect-npc", "123", "--expect-unit-price", "50"]],
+        )
+        (payload,) = self.resumes
+        self.assertEqual(payload["previous_session"], SESSION)
+        self.assertEqual(payload["character_id"], 7)
+        self.assertEqual(payload["operation"], BUY)
+        self.assertEqual(payload["resume"], self.handoff["resume"])
+        self.assertEqual(payload["result"]["mesos_after"], 300)
+        self.assertEqual(payload["result"]["quantity_after"], 10)
+        self.assertEqual(
+            payload["result"]["shop"],
+            {
+                "open": True,
+                "npc_id": 123,
+                "busy": False,
+                "buy_items": [{"item_id": 2000001, "unit_price": 50, "bundle_quantity": 1}],
+            },
+        )
+        self.assertEqual(os.environ["BEIDOU_AGENT_RESUME"], "outer")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(poll(self.supervisor))
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(len(self.resumes), 1)
+
+    def test_wait_for_native_terminal_and_return_open_quote(self):
+        self.controller["status"] = "running"
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(self.actions, [])
+        self.controller["status"] = "completed"
+        self.handoff["operation"] = {"kind": "shop_open", "npc_id": 123, "object_id": 8}
+        self.response["data"] = {"opened": True, "npc_id": 123}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["shop", "open", "--npc-template-id", "123", "--npc-object-id", "8"]])
+        self.assertEqual(self.resumes[0]["result"]["shop"]["npc_id"], 123)
+
+    def test_close_matches_current_shop(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response["data"] = {"closed": True}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "closed")
+
+    def test_zero_quantity_recharges_the_same_slot_and_reads_remaining_quotes(self):
+        self.handoff["resume"]["needs_groups"] = True
+        self.handoff["operation"] = {
+            "kind": "shop_recharge",
+            "npc_id": 123,
+            "item_id": 2070000,
+            "slot": 7,
+            "quantity": 0,
+            "cost": 157,
+            "capacity": 500,
+        }
+        self.shop["recharges"] = [{"item_id": 2070000, "slot": 8, "quantity": 300, "cost": 63, "capacity": 500}]
+        self.response["data"].update(
+            npc_id=123, item_id=2070000, slot=7, quantity_before=0, quantity_after=500, mesos_after=343
+        )
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][-4:], ["--slot", "7", "--quantity-before", "0"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "recharged")
+        self.assertEqual(self.resumes[0]["result"]["shop"]["recharges"], self.shop["recharges"])
+
+    def test_group_purchase_is_one_group_and_requires_full_capacity(self):
+        self.handoff["operation"] = {
+            "kind": "shop_buy_group",
+            "npc_id": 123,
+            "item_id": 2330000,
+            "cost": 600,
+            "capacity": 800,
+        }
+        self.response["data"].update(
+            npc_id=123, item_id=2330000, slot=5, count=1, capacity=800, shop_quote=600, mesos_before=900
+        )
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["shop", "buy-group", "2330000"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "bought_group")
+
+    def test_close_wrong_npc_is_not_sent(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 99}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+
+    def test_pet_return_from_shop_requires_new_scene_and_original_map(self):
+        self.handoff["operation"] = {"kind": "pet_offers_login"}
+        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.response["data"] = {"character_id": 7, "status": "quoted", "credit": 0, "offers": {}}
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "login-offers"]])
+        self.assertEqual(self.resumes[0]["result"]["credit"], 0)
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+
+    def test_confirmed_checkout_rejection_after_shop_exit_still_resumes(self):
+        self.handoff["operation"] = {
+            "kind": "pet_buy",
+            "item_id": 1812002,
+            "sn": 60100036,
+            "price": 1800,
+            "credit": 1770300,
+            "pet_id": 5000002,
+        }
+        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.response = {"ok": False, "error": {"code": "pet_purchase_rejected", "details": {"cause": "quote_changed"}}}
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "buy", "1812002"])
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_configure_potion_requires_correct_original_slot_and_new_scene(self):
+        self.handoff["operation"] = {
+            "kind": "pet_mp",
+            "item_id": 2010003,
+            "previous": 0,
+            "slot": 2,
+            "pet_id": 5000020,
+            "instance": 4,
+        }
+        self.handoff["resume"] = {"kind": "potion"}
+        self.response["data"] = {
+            "character_id": 7,
+            "status": "bound",
+            "column": "mp",
+            "item_id": 2010003,
+            "previous": 0,
+            "slot": 2,
+            "pet_id": 5000020,
+            "instance": 4,
+        }
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "mp", "2010003"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "bound")
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+
+    def test_pet_feed_checks_both_effects(self):
+        self.handoff["operation"] = {
+            "kind": "pet_feed",
+            "item_id": 2120000,
+            "slot": 10,
+            "pet_id": 5000003,
+            "instance": 4,
+            "fullness": 31,
+            "before": 198,
+        }
+        self.handoff["resume"] = {"kind": "feed"}
+        self.response["data"] = {
+            "character_id": 7,
+            "pet_id": 5000003,
+            "instance": 4,
+            "status": "fed",
+            "before": 198,
+            "after": 197,
+            "fullness_before": 31,
+            "fullness_after": 61,
+        }
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "feed", "2120000"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "fed")
+
+    def test_claim_passes_cash_balance(self):
+        self.handoff["operation"] = {"kind": "claim_newbie"}
+        self.response["data"] = {"status": "claimed", "character_id": 7, "request_id": SESSION, "cash_after": 20100}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "claim", "newbie", "--request-id", SESSION]])
+        self.assertEqual(self.resumes[0]["result"]["cash_after"], 20100)
+
+    def test_pet_check_requires_the_same_slot_and_actor(self):
+        self.handoff["operation"] = {"kind": "pet_check", "item_id": 5000003, "slot": 1}
+        self.handoff["resume"] = {"kind": "pet"}
+        self.response["data"] = {"status": "stored", "character_id": 7, "slot": 1, "item_id": 5000003}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "check", "5000003", "--slot", "1"]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "stored")
+
+    def test_teleport_requires_new_scene(self):
+        self.handoff["operation"] = {"kind": "teleport", "destination": 200}
+        self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}
+        self.after = {"scene_generation": 7, "map_id": 200}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(
+            self.actions, [["quick", "teleport", "apply", "--destination", "200", "--request-id", SESSION]]
+        )
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 7)
+
+    def test_pre_dispatch_rejection_returns_to_lua(self):
+        self.response = {"ok": False, "error": {"code": "shop_quote_changed"}}
+        self.assertTrue(poll(self.supervisor))
+        result = self.resumes[0]["result"]
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "shop_quote_changed")
+
+    def test_lost_next_quote_does_not_erase_completed_purchase(self):
+        self.shop = None
+        self.assertTrue(poll(self.supervisor))
+        result = self.resumes[0]["result"]
+        self.assertTrue(result["ok"])
+        self.assertIn("shop_error", result)
+        self.assertNotIn("shop", result)
+        self.assertEqual(result["quantity_after"], 10)
+
+    def test_failed_restart_does_not_reopen_the_transaction(self):
+        def failed_start(args, timeout):
+            if args == ["script", "start"]:
+                raise SupplySupervisorError("启动未确认", uncertain=True)
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = failed_start
+        os.environ.pop("BEIDOU_AGENT_RESUME", None)
+        self.assertTrue(poll(self.supervisor))
+        self.assertNotIn("BEIDOU_AGENT_RESUME", os.environ)
+        self.assertEqual(self.fence()["status"], "completed")
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_teleport_report_alone_does_not_confirm_a_new_scene(self):
+        self.handoff["operation"] = {"kind": "teleport", "destination": 200}
+        self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}
+        self.after = {"map_id": 200}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes)
+
+    def test_ambiguous_claim_never_requests_a_second_claim(self):
+        self.handoff["operation"] = {"kind": "claim_newbie"}
+        self.response["data"] = {"status": "unknown", "character_id": 7, "request_id": SESSION}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes)
+
+    def test_post_dispatch_receipt_must_use_same_scene(self):
+        self.response["data"]["scene_generation"] += 1
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes)
+
+    def test_unknown_never_replays_or_resumes(self):
+        self.response = {"ok": False, "error": {"code": "shop_trade_not_confirmed"}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertFalse(self.resumes)
+
+    def test_interrupted_write_retains_lease(self):
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(poll(self.supervisor))
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertFalse(self.resumes)
+
+    def test_manual_stop_after_dispatch_prevents_restart(self):
+        self.after = {"command": {"status": "completed", "reason": "stopped"}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+
+    def test_only_fresh_released_manager_may_request_an_operation(self):
+        for target, changes in (
+            (self.controller, {"reason": "stopped"}),
+            (self.controller, {"status": "cancelled"}),
+            (self.controller, {"return_reason": "user_stop"}),
+            (self.controller, {"modules": []}),
+            (self.controller, {"module_root": "/work/scripts"}),
+            (self.controller, {"id": "a" * 32}),
+            (self.state["scripts"][1], {"control_released": False}),
+            (self.state, {"held_keys": [38]}),
+            (self.state, {"character": {"id": 8}}),
+            (self.state, {"run_id": "stale"}),
+            (self.state, {"instance_id": "different"}),
+            (self.state, {"scene_generation": 7}),
+            (self.state, {"map_id": 101}),
+            (self.handoff, {"created_ms": 0}),
+            (self.handoff, {"resume": {"goal": {"__truncated": True}}}),
+            (self.handoff, {"resume": {"goal": "[depth limit]"}}),
+            (self.handoff, {"done": False}),
+            (self.handoff, {"operation": {**BUY, "count": True}}),
+            (self.handoff, {"operation": {**BUY, "count": 1001}}),
+            (self.handoff, {"operation": {**BUY, "extra": "--unknown"}}),
+            (self.handoff, {"operation": {"kind": "sell"}}),
+        ):
+            with self.subTest(changes=changes), patch.dict(target, changes):
+                self.wake.write_text(SESSION + "\n")
+                self.assertTrue(poll(self.supervisor))
+                self.assertFalse(self.actions)
+                self.assertFalse(self.resumes)
+                self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_file_is_not_an_action_and_live_is_never_processed(self):
+        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+            self.assertFalse(poll(self.supervisor))
+        self.wake.write_text(SESSION + "\nshop buy 2000001\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        self.assertFalse(self.resumes)

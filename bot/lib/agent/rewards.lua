@@ -29,6 +29,7 @@ function M.start(ctx, world)
     local result = ctx.reward_resume
     if handoff.matches(result, previous, world) then
         plan.resume, plan.hunt = previous.active_request, previous.hunt
+        plan.pet_reason = previous.pet_reason
     else
         -- 普通重启不能还原旧目标，也不能把中断当成未发放。
         result = {status = "unknown", reason = "interrupted"}

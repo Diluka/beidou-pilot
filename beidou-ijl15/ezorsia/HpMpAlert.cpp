@@ -4,6 +4,7 @@
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
 #include "NativeCombatRewards.h"
+#include "NativePetFacts.h"
 #include "NativeRemoteAttacks.h"
 
 namespace {
@@ -153,6 +154,7 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
             if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                 BeiDouBridge::NativeCombatRewards::Record(exp);
             BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size);
+            BeiDouBridge::NativePetFacts::Observe(data, size, GetTickCount64());
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }

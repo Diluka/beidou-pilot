@@ -328,6 +328,8 @@ class _Service:
             raise ClientError("unknown_destination", "目标不在超级传送目录内。")
         if target.map_id == self.source["map_id"]:
             raise ClientError("already_there", "角色已在目标地图。")
+        if target.requires_scroll:
+            raise ClientError("target_offscreen", "目标不在城镇首屏，当前无法核对滚动后的选项，未打开菜单。")
         home, mesos, _ = self.center()
         menu = self.advance(home, 71, "超级传送")
         page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index])
