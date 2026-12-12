@@ -631,7 +631,10 @@ local function plan(graph, from_index, to_index, options, all_landings)
         return nil, "invalid_platform"
     end
     if target_platforms and target_platforms[from_index] == best_rank then return {}, "same_platform", from_index end
-    if not all_landings and from_index == to_index then return {}, "same_platform" end
+    -- 新版有门的场景需比较同台直走与经其他平台返回的路径。端点搜索会按每个
+    -- 实际落点计算走到下一动作的时间，绳边不能再提前计入起点的步行距离。
+    local scene_endpoints = graph.portals and #graph.shortcuts > 0 and type(options.goal_x) == "table"
+    if not all_landings and from_index == to_index and not scene_endpoints then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
@@ -757,7 +760,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         cost = 0.8 + math.abs(rise) / 100
                         -- 调用方提供实际起点/终点时，绳边要计入走到绳所在 x 的距离；
                         -- 否则只按平台中心计费会让同一平台上的多条绳全部同价。
-                        if from == from_index and finite_number(options.start_x) then
+                        if not scene_endpoints and from == from_index and finite_number(options.start_x) then
                             cost = cost + math.abs(x - options.start_x) / effective_speed
                         end
                         if to == to_index and finite_number(options.goal_x) then
@@ -792,12 +795,14 @@ local function plan(graph, from_index, to_index, options, all_landings)
 
     for _, shortcut in ipairs(graph.shortcuts or {}) do
         local from, to = shortcut.from, shortcut.to
-        if shortcut.kind == "portal" and valid_platform(from) and valid_platform(to) and from ~= to
+        if shortcut.kind == "portal" and valid_platform(from) and valid_platform(to)
+            and (from ~= to or shortcut.source_index)
             and finite_number(shortcut.x) and finite_number(shortcut.destination)
             and finite_number(shortcut.y) and finite_number(shortcut.target_y)
             and finite_number(shortcut.trigger_cost) and shortcut.trigger_cost >= 0
             and type(shortcut.shortcut_id) == "string" and type(shortcut.name) == "string"
             and type(shortcut.target_name) == "string" and shortcut.activation == "up"
+            and not (shortcut.source_index and blocked[shortcut.shortcut_id])
             and not edge_blocked(from, to) then
             local cost = shortcut.trigger_cost
                 + (math.abs(shortcut.x - platform_x[from]) + math.abs(shortcut.destination - platform_x[to]))
@@ -805,6 +810,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             local edge = {
                 kind = "portal",
                 shortcut_id = shortcut.shortcut_id,
+                source_index = shortcut.source_index,
                 catalog_version = shortcut.catalog_version,
                 from = from,
                 to = to,
@@ -817,10 +823,11 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 name = shortcut.name,
                 target_name = shortcut.target_name,
                 activation = "up",
+                reuse_delay = shortcut.reuse_delay,
                 timeout = shortcut.timeout,
                 landing_radius = shortcut.landing_radius,
                 cost = cost,
-                provenance = "verified_shortcut",
+                provenance = shortcut.source_index and "scene_portal" or "verified_shortcut",
             }
             shortcut_costs[edge] = shortcut.trigger_cost
             adjacency[from] = adjacency[from] or {}
@@ -1030,7 +1037,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 edge_launch.target={platform=nil,node=entry.node,x=rope.x,y=grab_y}
                             end
                             local cost = 0.3 + horizontal / effective_speed + math.abs(rise) / 200
-                            if from == from_index and finite_number(options.start_x) then
+                            if not scene_endpoints and from == from_index and finite_number(options.start_x) then
                                 cost = cost + math.abs(corridor_launch_x - options.start_x) / effective_speed
                             end
                             add_edge({kind="rope_grab", from=from, to=entry.node, x=launch_x,
@@ -1215,12 +1222,13 @@ local function plan(graph, from_index, to_index, options, all_landings)
         end)
     end
 
-    -- Compare verified shortcuts with walking using the same endpoint-aware cost.
-    -- Only expand arrival positions when both ends are known and a verified
+    -- Compare shortcuts with walking using the same endpoint-aware cost.
+    -- Only expand arrival positions when both ends are known and a
     -- shortcut is in the graph; other callers/maps keep the platform search.
     local start_x, goal_x = options.start_x, options.goal_x
-    local positioned = all_landings or next(shortcut_costs) ~= nil and not rope_targets and finite_number(start_x)
-        and height_range(platforms[from_index], start_x, start_x) ~= nil and type(goal_x) == "table"
+    local positioned = all_landings or (scene_endpoints or next(shortcut_costs) ~= nil) and not rope_targets
+        and finite_number(start_x) and height_range(platforms[from_index], start_x, start_x) ~= nil
+        and type(goal_x) == "table"
     if positioned and not all_landings then
         for index in pairs(target_platforms or {[to_index] = true}) do
             local x = goal_x[index]
@@ -1329,6 +1337,10 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         local action = motion[edge]
                         local cost = action and action.cost + math.abs(current.x - action.align_x) / effective_speed
                             or edge.cost
+                        -- 连续按门的间隔扣除上一段已计入的传送时间，走到入口的时间可抵等待。
+                        if action and edge.kind == "portal" and current.edge and current.edge.reuse_delay then
+                            cost = math.max(cost, current.edge.reuse_delay - shortcut_costs[current.edge] + action.cost)
+                        end
                         local distance = current.cost + cost
                         if distances[key] == nil or distance < distances[key] then
                             distances[key] = distance

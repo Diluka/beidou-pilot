@@ -3,6 +3,7 @@
 -- 只负责把一条边执行完并报告 done/failed；目标规划、失败重试/临时不可达、
 -- 中断恢复由 lib.agent 层的 movement 执行体负责。输入只使用 move 槽。
 local terrain = require("lib.terrain")
+local movement_graph = require("lib.movement.graph")
 
 local M = {}
 
@@ -157,6 +158,7 @@ function M.new(edge, graph, character, now, options)
         phase_at = now or 0,
         started_at = now or 0,
         offset = options.offset or 0,
+        portal_ready_at = options.portal_ready_at,
         status = "running",
         rope = {
             active = options.rope_active == true,
@@ -886,8 +888,17 @@ local function step_portal(state, now, character, player, _velocity, await_verti
         or type(world.scene_generation) ~= "number" then
         return fail(state, player, "scene_changed")
     end
-    if state.portal_generation == nil then state.portal_generation = world.scene_generation end
+    if state.portal_generation == nil then
+        state.portal_generation = world.scene_generation
+        -- 按接近起点冻结预算；用剩余距离会在长平台快走到门前时提前超时。
+        local speed = state.motion and state.motion.speed
+        state.approach_timeout = finite(speed) and speed > 0
+            and math.min(120, 10 + 2 * math.abs(edge.x - character.x) / speed) or 10
+    end
     if world.scene_generation ~= state.portal_generation then return fail(state, player, "scene_changed") end
+    if not state.pressed_at and now - state.started_at >= state.approach_timeout then
+        return fail(state, player, "timeout")
+    end
     local platform = character.on_ground == true
         and terrain.platform_at(state.graph, character.x, character.y, 20) or nil
     if state.phase == "align" then
@@ -898,9 +909,6 @@ local function step_portal(state, now, character, player, _velocity, await_verti
             release(player)
             state.phase, state.phase_at = "settle", now
             return "running"
-        end
-        if now - state.started_at > 10 + 2 * math.abs(edge.x - character.x) / 100 then
-            return fail(state, player, "timeout")
         end
         if not player.move(character.x < edge.x and "right" or "left") then
             return fail(state, player, "move_rejected")
@@ -917,19 +925,23 @@ local function step_portal(state, now, character, player, _velocity, await_verti
             state.phase, state.phase_at = "align", now
             return "running"
         end
-        if now - state.phase_at < 0.15 then return "running" end
+        if now - state.phase_at < 0.15 or (state.portal_ready_at and now < state.portal_ready_at) then
+            return "running"
+        end
         if await_vertical and not await_vertical() then return "running" end
+        if not movement_graph.can_enter(state.graph, edge, character) then
+            return fail(state, player, "portal_entrance_ambiguous")
+        end
         if not player.move("up", "protected") then return fail(state, player, "move_rejected") end
-        state.phase, state.phase_at = "press", now
+        state.phase, state.pressed_at = "press", now
         return "running"
     end
     if state.phase == "press" then
         release(player)
-        state.phase, state.phase_at = "wait", now
+        state.phase = "wait"
         return "running"
     end
     if state.phase == "wait" then
-        release(player)
         local dx, dy = character.x - edge.destination, character.y - edge.target_y
         local radius = finite(edge.landing_radius) and edge.landing_radius or 40
         if character.on_ground == true and platform == edge.to
@@ -937,8 +949,9 @@ local function step_portal(state, now, character, player, _velocity, await_verti
             return done(state, player)
         end
         local timeout = finite(edge.timeout) and edge.timeout or 3
-        if now - state.phase_at >= timeout then
-            return fail(state, player, "portal_landing_mismatch")
+        if now - state.pressed_at >= timeout then
+            return fail(state, player, platform and platform ~= edge.from
+                and "portal_landing_mismatch" or "portal_timeout")
         end
         return "running"
     end
