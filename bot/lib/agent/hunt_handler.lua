@@ -145,9 +145,14 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         s.redirect_at = env.now + REDIRECT_COOLDOWN
         return issue(goal, env, better.eta == 0 and "fight" or "travel", "better_field", better)
     end
-    -- 同群漂移不是换区。只调整有实质变化的接战脚点，不因为细微抖动重置导航。
-    if not better and move.can_redirect and current.eta > 0
-        and (math.abs(current.x - s.field.x) >= 48 or math.abs(current.y - s.field.y) >= 24) then
+    -- 同一群可能有多个近似等价的跨层落点。原落点仍能接战，或尚未到达
+    -- 最后一段平台时，不因怪物来回走动而重启长途路线。换区不受此限制。
+    if not better and move.can_redirect and current.eta > 0 and env.now >= (s.adjust_at or 0)
+        and (math.abs(current.x - s.field.x) >= 48 or math.abs(current.y - s.field.y) >= 24)
+        and (here == terrain.platform_at(s.graph, s.field.x, s.field.y, 12)
+            or here == terrain.platform_at(s.graph, current.x, current.y, 12))
+        and not fields.covers(s.graph, world, shot, s.field, current) then
+        s.adjust_at = env.now + REDIRECT_COOLDOWN
         return issue(goal, env, "travel", "field_moved", current)
     end
     s.challenger = better

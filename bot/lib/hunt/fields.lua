@@ -29,6 +29,17 @@ function M.members(graph, world, field, skip_ids)
     return group(graph, world, field, skip_ids)[field.platform] or {}
 end
 
+-- 目标群中只要还有可从原落点接战的怪，就没必要反复重算最后一段路。
+-- 这只是保留路线的依据，不能授予出手许可。
+function M.covers(graph, world, shot, field, current)
+    local stance = {x = field.x, y = field.y, magic_origin_is_caster = world.character.magic_origin_is_caster}
+    for _, mob in ipairs(M.members(graph, world, field)) do
+        if current.ids[tonumber(mob.object_id)] and (range.may_overlap(shot, stance, mob, "left")
+            or range.may_overlap(shot, stance, mob, "right")) then return true end
+    end
+    return false
+end
+
 -- 只保留最近一张静态图的边和一个起点的落点表，不缓存活怪、选区或攻击判断。
 -- 临时禁边会随执行进展原地变化，有禁边的请求不复用。
 local cache

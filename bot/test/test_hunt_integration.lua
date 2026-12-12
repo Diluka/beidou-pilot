@@ -142,7 +142,10 @@ e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
 e.c.x = 250; e.world.monsters_complete = false
 assert(e.step().phase == "paused")
 e.mobs(1, 6, 3); e.world.monsters_complete = true
-assert(e.step().phase == "travel" and e.direction == "right")
+local restored = e.step()
+assert(restored.phase == "travel" and e.direction == "right")
+e.world.mobs = {}; pack(e.world.mobs, 10, 1010, 6)
+assert(e.step(12).version == restored.version, "keep an approach that still covers the same group")
 e.world.mobs = {}; pack(e.world.mobs, 10, 1220, 6)
 local moved = e.step(12)
 assert(moved.reason == "field_moved" and moved.x > a.x + 70 and moved.region_left == a.region_left)
