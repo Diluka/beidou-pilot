@@ -77,6 +77,7 @@ local function transition_goal(state, goal, next_state, reason, env)
     goal.updated_at = env.now
     publish_event(env, protocol.GOAL_STATE_TOPIC, goal_event_value(goal, next_state, reason))
     if next_state ~= "pending" and next_state ~= "active" then
+        goal.runtime = nil -- 终态只保留结果，释放策略持有的地形与现场缓存。
         publish_event(env, protocol.GOAL_RESULT_TOPIC, goal_event_value(goal, next_state, reason))
     end
 end
@@ -292,6 +293,32 @@ local function activate_pending(state, env)
     end
 end
 
+-- 长期目标的处理器可在所有任务拿到槽后按拍更新指令。调度器不参与业务选点。
+local function update_handlers(state, env)
+    for _, id in ipairs(state.goal_order) do
+        local goal = state.goals[id]
+        local handler = goal and goal.state == "active" and state.handlers[goal.spec.kind]
+        if handler and handler.update then
+            local ready = true
+            for _, task_id in ipairs(goal.tasks) do
+                local task = state.tasks[task_id]
+                if not task or task.state ~= "active" then ready = false; break end
+            end
+            if ready then
+                local ok, decision = pcall(handler.update, goal, env)
+                if not ok then
+                    publish_event(env, "agent.handler_error", {goal_id = id, reason = tostring(decision):sub(1, 240)})
+                    decision = {status = "failed", reason = "handler_error"}
+                end
+                if decision then
+                    transition_goal(state, goal, decision.status, decision.reason, env)
+                    cancel_remaining_tasks(state, goal, env)
+                end
+            end
+        end
+    end
+end
+
 local function finish_cancelling(state, env)
     for _, goal_id in ipairs(state.goal_order) do
         local goal = state.goals[goal_id]
@@ -320,6 +347,7 @@ function M.step(state, env)
     finish_cancelling(state, env)
     check_liveness(state, env)
     activate_pending(state, env)
+    update_handlers(state, env)
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then

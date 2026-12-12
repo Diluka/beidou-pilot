@@ -6,6 +6,7 @@ import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-s
 import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
+import HuntForm from "./hunt-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
 import QuestPicker from "./quest-picker";
@@ -13,11 +14,12 @@ import RemoteConsole from "./remote-console";
 
 type Environment = WorkbenchEnvironment;
 
-type QuickTab = "move" | "combat" | "supply" | "revive" | "quest" | "bot";
+type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quest" | "bot";
 
 const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "move", label: "移动" },
   { id: "combat", label: "战斗" },
+  { id: "hunt", label: "狩猎" },
   { id: "supply", label: "补给" },
   { id: "revive", label: "复活" },
   { id: "quest", label: "任务" },
@@ -134,8 +136,10 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗|狩猎)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
+  if (job.status === "accepted") return { title: "狩猎请求已受理", icon: "→" };
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
@@ -176,7 +180,9 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
-  const trackingProgress = job?.status === "running" && (job.action === "combat" || job.action === "move");
+  // 狩猎作业只等待受理；此后由狩猎页继续跟踪游戏进展。
+  const trackingProgress = (quickTab === "hunt" && selected?.running) ||
+    (job?.status === "running" && (job.action === "combat" || job.action === "move"));
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     .map((candidate) => candidate.id)
@@ -589,6 +595,11 @@ export default function Dashboard() {
                       <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
                         run={(preference) => void submitAction({ action: "combat", ...preference })} />
                     )}
+                    {quickTab === "hunt" && (
+                      <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick}
+                        targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId}
+                        run={(preference) => void submitAction({ action: "hunt", ...preference })} />
+                    )}
                     {quickTab === "supply" && (
                       <div className="tab-actions">
                         <button disabled={!availability.supply}
@@ -622,7 +633,7 @@ export default function Dashboard() {
                           <button disabled={!followTarget.trim() || !availability.botCommands}
                             onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
                         </div>
-                        <p className="hint">状态/打猎/跟随走旧行为机器人邮箱；新执行框架暂不支持这些指令。</p>
+                        <p className="hint">这里保留旧行为机器人的邮箱指令。使用新框架时，请到「狩猎」页设置并查看全图狩猎。</p>
                       </div>
                     )}
                   </div>

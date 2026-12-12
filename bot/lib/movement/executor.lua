@@ -4,6 +4,7 @@
 -- 执行体负责目标解析、执行位置、观测、偏差/失败恢复和终态上报。
 -- 跨会话只通过 env.read/publish/event 读写扁平标量，不直接调用调度会话。
 local protocol = require("lib.agent.protocol")
+local hunt_order = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local shortcut = require("lib.shortcut")
@@ -164,6 +165,14 @@ local function release_owned(env)
     end
 end
 
+-- 地面对齐仍然是行走；从准备起跳/按门到落脚，以及抓、爬、离绳之间都不能换边。
+local function committed(state)
+    local ml = state.edge_state and state.edge_state.ml
+    if ml then return ml.phase ~= "align" or not state.grounded end
+    local edge = state.plan and state.plan[state.edge_index]
+    return state.on_rope and edge and edge.kind:match("^rope") ~= nil
+end
+
 local function state_value(state, phase, reason)
     local value = {
         task_id = state.task_id,
@@ -180,10 +189,20 @@ local function state_value(state, phase, reason)
     if edge then value.edge = tostring(edge.kind) end
     local holder = state.edge_state
     if holder and holder.ml and holder.ml.phase then value.edge_phase = tostring(holder.ml.phase) end
-    if state.params.avoid_damage then
+    if state.params.avoid_damage or state.params.hunt then
         value.goal_id, value.request_id = state.params.goal_id, state.params.request_id
         value.map_id, value.scene_generation = state.task_map_id, state.graph_generation
         if phase == "executing" then value.walk_to = state.walk_to end
+    end
+    if state.params.hunt then
+        value.hunt_version = state.hunt_order_version or 0
+        value.on_rope = state.on_rope == true
+        value.can_redirect = state.grounded == true and not committed(state)
+        if state.finishing_edge and phase ~= "stopped" then
+            value.phase, value.reason, value.walk_to = "executing", "finishing_edge", nil
+        else
+            value.target_id = state.target_id
+        end
     end
     return value
 end
@@ -197,6 +216,13 @@ local function publish_state(state, env, phase, reason)
         state.walk_to and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
 end
 
+-- 狩猎可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
+local function wait_for_input(state, env, phase, reason)
+    if state.params.hunt then release_owned(env) else release_move(env) end
+    publish_state(state, env, phase, reason)
+    return true
+end
+
 local function finish(state, env, status, reason)
     local task_id = state.task_id
     release_owned(env)
@@ -205,8 +231,14 @@ local function finish(state, env, status, reason)
         publish_state(state, env, "holding", "in_position")
         return
     end
+    if task_id and state.params.hunt and (status == "arrived" or status == "blocked") then
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        if status == "blocked" then state.blocked_reason = reason end
+        publish_state(state, env, status, reason)
+        return
+    end
     if task_id then
-        if state.params.avoid_damage then publish_state(state, env, "stopped", reason) end
+        if state.params.avoid_damage or state.params.hunt then publish_state(state, env, "stopped", reason) end
         local value = {
             task_id = task_id,
             executor = "movement",
@@ -237,7 +269,9 @@ local function accept_task(state, fact, env)
         finish(state, env, "cancelled", "superseded")
     end
     state.task_id = fact.task_id
+    state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
     state.params = {
+        hunt = fact.hunt,
         goal_kind = fact.goal_kind,
         x = tonumber(fact.x),
         y = tonumber(fact.y),
@@ -372,6 +406,7 @@ local function plan_from(state, graph, character, goal_platform, env)
             return false, "unsupported_edge:" .. tostring(edge.kind)
         end
         if not jump_contract_usable(edge) then
+            local key = edge_key(edge)
             state.avoid[key] = env.now + AVOID_TTL
             event(env, "movement.edge_avoid", {
                 task_id = state.task_id,
@@ -676,6 +711,13 @@ local function edge_step(state, env, world, character, graph)
     return true
 end
 
+local function matching_combat(state, combat)
+    return combat and combat.goal_id == state.params.goal_id and (not state.params.hunt
+        or (combat.request_id == state.params.request_id and combat.hunt_version == state.applied_version
+            and combat.map_id == state.task_map_id and combat.scene_generation == state.graph_generation
+            and (not state.combat_id or combat.task_id == state.combat_id)))
+end
+
 -- 只有投射技的原版判定要求站稳。短暂松开方向，不回头、不等击杀；
 -- 同一个位置不能反复请求刹停，事实失效或更换路段则立即恢复原行走。
 local function escort_walk(state, env, character)
@@ -693,7 +735,7 @@ local function escort_walk(state, env, character)
     end
     local fact = env.read(protocol.state_topic("combat"))
     local combat = fact and fact.value
-    if not combat or combat.goal_id ~= state.params.goal_id or combat.request_id ~= state.params.request_id
+    if not matching_combat(state, combat) or combat.request_id ~= state.params.request_id
         or combat.scene_generation ~= state.graph_generation or combat.brake_to ~= x
         or combat.reason ~= "projectile_stance_settling" then
         state.brake = nil
@@ -706,18 +748,70 @@ local function escort_walk(state, env, character)
     if state.brake and state.brake.edge == edge and env.now < state.brake.until_time then release_move(env) end
 end
 
+local function apply_hunt(state, env, task, world)
+    local order, reason = hunt_order.read(state, task, world, env)
+    local params = state.params
+    local version = order and order.version
+    local idle = not order or order.phase == "wait" or order.phase == "paused"
+    if not idle and version ~= state.applied_version and committed(state) then
+        -- 指挥与执行的观察可相差一拍。只完成手上这一段，下拍重读最新指令。
+        state.finishing_edge = true
+        return true
+    end
+    if version ~= state.applied_version then
+        if not idle then release_owned(env) end
+        state.applied_version, state.blocked_reason, state.target_id = version, nil, nil
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        state.walk_to, state.brake, state.last_brake_x, state.retry_x = nil, nil, nil, nil
+        state.attempts, state.replans, state.platform_changes, state.edge_misses = 0, 0, 0, {}
+        state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+        state.last_hp, state.airborne_since = nil, nil
+        params.goal_kind, params.x, params.y = "point", nil, nil
+        params.position_topic, params.avoid_damage, params.leave_rope = nil, false, false
+        if not idle then
+            state.combat_id = order.combat_id
+            if order.phase == "fight" then
+                params.position_topic = protocol.state_topic("combat")
+            else
+                params.x, params.y, params.avoid_damage = order.x, order.y, task.avoid_damage ~= false
+                params.leave_rope = order.phase == "scout" and order.leave_rope
+            end
+        end
+    end
+    if idle then
+        release_owned(env)
+        publish_state(state, env, order and order.phase or "waiting_directive", order and order.reason or reason)
+        return false
+    end
+    if state.blocked_reason then
+        publish_state(state, env, "blocked", state.blocked_reason)
+        return false
+    end
+    if params.leave_rope and state.grounded then
+        finish(state, env, "arrived")
+        return false
+    end
+    return true
+end
+
+local function airborne_timeout(state, env)
+    state.airborne_since = state.airborne_since or env.now
+    if env.now - state.airborne_since <= 10 then return false end
+    finish(state, env, "blocked", "airborne_timeout")
+    return true
+end
+
 local function tick(state, env)
     state.walk_to = nil
+    state.grounded, state.finishing_edge = false, false
     local task = read_task(env)
     local control = read_control(env)
-    if control and control.action == "cancel" and control.task_id == state.task_id then
+    if control and control.action == "cancel" and state.task_id and control.task_id == state.task_id then
         finish(state, env, "cancelled", "goal_cancelled")
         return true
     end
-    if control and control.action == "pause" and control.task_id == state.task_id then
-        release_move(env)
-        publish_state(state, env, "paused", "control_pause")
-        return true
+    if control and control.action == "pause" and state.task_id and control.task_id == state.task_id then
+        return wait_for_input(state, env, "paused", "control_pause")
     end
     if task then
         if state.finished_task_id and task.value.task_id == state.finished_task_id then
@@ -726,6 +820,10 @@ local function tick(state, env)
             return true
         end
         if task.value.task_id ~= state.task_id then accept_task(state, task.value, env) end
+        if task.value.hunt and control and control.action == "cancel" and control.task_id == state.task_id then
+            finish(state, env, "cancelled", "goal_cancelled")
+            return true
+        end
         state.task_missing_since = nil
     elseif state.task_id then
         state.task_missing_since = state.task_missing_since or env.now
@@ -733,9 +831,7 @@ local function tick(state, env)
             finish(state, env, "cancelled", "task_lost")
             return true
         end
-        release_move(env)
-        publish_state(state, env, "waiting_task", "task_missing")
-        return true
+        return wait_for_input(state, env, "waiting_task", "task_missing")
     else
         return true
     end
@@ -743,15 +839,11 @@ local function tick(state, env)
     local world = env.observe()
     if type(world) ~= "table" or not world.ready or not world.character or not world.map_id
         or type(world.scene_generation) ~= "number" then
-        release_move(env)
-        publish_state(state, env, "waiting_observation", "world_unavailable")
-        return true
+        return wait_for_input(state, env, "waiting_observation", "world_unavailable")
     end
     local scene = env.scene()
     if type(scene) ~= "table" or not scene.terrain or scene.terrain.status ~= "available" then
-        release_move(env)
-        publish_state(state, env, "waiting_observation", "terrain_unavailable")
-        return true
+        return wait_for_input(state, env, "waiting_observation", "terrain_unavailable")
     end
     if state.task_map_id == nil then
         state.task_map_id = world.map_id
@@ -765,20 +857,56 @@ local function tick(state, env)
     state.previous_hp = hp
     local graph, graph_reason = ensure_graph(state, world, scene)
     if not graph then
-        release_move(env)
-        publish_state(state, env, "waiting_observation", graph_reason)
-        return true
+        return wait_for_input(state, env, "waiting_observation", graph_reason)
     end
     local character = world.character
+    local params = state.params
     if character.hp ~= nil and character.hp <= 0 then
-        finish(state, env, "blocked", "character_dead")
+        finish(state, env, params.hunt and "unsafe" or "blocked", "character_dead")
         return true
     end
-    local params = state.params
+    local floor = params.hunt and (task.value.hp_floor or 0.3)
+    if floor and floor > 0 and character.hp and character.max_hp and character.max_hp > 0
+        and character.hp / character.max_hp <= floor then
+        finish(state, env, "unsafe", "hp_floor")
+        return true
+    end
+    character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
+    -- 不能因为几何距离把已落地角色误判成绳上。
+    if character.on_ground == true then
+        state.on_rope, state.rope_index = false, nil
+    else
+        local rope = rope_at(graph, character)
+        if character.on_rope == true or (rope and not params.hunt) then
+            state.on_rope, state.rope_index = true, rope and rope.index or state.rope_index
+        else
+            state.on_rope = false
+        end
+    end
+    if params.hunt then
+        state.x, state.y, state.platform = character.x, character.y, character.platform
+        state.grounded = character.on_ground == true and character.platform ~= nil
+        if not apply_hunt(state, env, task.value, world) then return true end
+        -- 下落边可能一直等不到接地样本，沿用无路线时的滞空上限，避免指挥永久等候。
+        if character.on_ground or state.on_rope then
+            state.airborne_since = nil
+        elseif state.plan and airborne_timeout(state, env) then
+            return true
+        end
+        -- 已提交的跨平台边自行判定落点和超时。空中可能没有平台投影，
+        -- 此时不能用地面站位或旧终点重新规划，更不能因未投影而跳过本拍控制。
+        if committed(state) then
+            state.last_hp = character.hp
+            if edge_step(state, env, world, character, graph) then publish_state(state, env, "executing") end
+            return true
+        end
+    end
     if params.position_topic then
         local fact = env.read(params.position_topic)
         local desired = fact and fact.value
-        if desired and desired.goal_id ~= params.goal_id then desired = nil end
+        if not matching_combat(state, desired) then desired = nil end
+        if params.hunt then state.target_id = desired and desired.target_id end
         if not desired or desired.phase ~= "positioning" then
             release_owned(env)
             params.x, params.y = nil, nil
@@ -812,19 +940,6 @@ local function tick(state, env)
             params.x, params.y = desired.x, desired.y
         end
     end
-    character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
-    -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
-    -- 不能因为几何距离把已落地角色误判成绳上。
-    if character.on_ground == true then
-        state.on_rope, state.rope_index = false, nil
-    else
-        local rope = rope_at(graph, character)
-        if rope or character.on_rope == true then
-            state.on_rope, state.rope_index = true, rope and rope.index or state.rope_index
-        else
-            state.on_rope = false
-        end
-    end
     if state.on_rope then
         local edge = state.plan and state.plan[state.edge_index]
         if not edge or not tostring(edge.kind):match("^rope") then
@@ -834,17 +949,17 @@ local function tick(state, env)
                 finish(state, env, "blocked", reason)
                 return true
             end
+            -- 绳上启动的探路没有地面目的地，只需按实际出口安全离绳。
+            if params.leave_rope then
+                local exit = state.plan[1]
+                params.goal_kind, params.platform, params.x = "platform", exit.to, exit.destination
+            end
             state.replans = state.replans + 1
             publish_state(state, env, "executing", "rope_recovery")
         end
     end
     if not state.plan and character.on_ground ~= true and state.on_rope ~= true then
-        state.airborne_since = state.airborne_since or env.now
-        if env.now - state.airborne_since > 10 then
-            release_move(env)
-            finish(state, env, "blocked", "airborne_timeout")
-            return true
-        end
+        if airborne_timeout(state, env) then return true end
         release_move(env)
         publish_state(state, env, "waiting_observation", "character_airborne")
         return true

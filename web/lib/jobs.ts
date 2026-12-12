@@ -6,7 +6,7 @@ import { repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
 import { quickJobReceipt } from "./quick-actions.ts";
 
-export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "accepted" | "succeeded" | "failed" | "cancelled";
 
 export interface JobSnapshot {
   id: string;
@@ -17,6 +17,7 @@ export interface JobSnapshot {
   output: string;
   exitCode: number | null;
   resultMessage?: string;
+  huntRequestId?: string;
   errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
@@ -36,7 +37,7 @@ const store = (globalJobs.__beidouWorkbenchJobs ??= {
 });
 const maximumJobOutput = 256 * 1024;
 const INTERRUPTIBLE_ACTIONS = new Set<ActionRequest["action"]>([
-  "move", "combat", "supply", "revive", "quest", "idle",
+  "move", "combat", "hunt", "supply", "revive", "quest", "idle",
 ]);
 
 function append(job: JobSnapshot, text: string): void {
@@ -102,11 +103,12 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
       if (step.quickReceipt) {
         let receipt = null;
         try {
-          receipt = quickJobReceipt(JSON.parse(receiptText));
+          receipt = quickJobReceipt(JSON.parse(receiptText), job.action === "hunt");
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
         }
         job.errorCode = receipt?.errorCode;
+        if (code === 0 && receipt?.huntRequestId) job.huntRequestId = receipt.huntRequestId;
         job.resultMessage = receipt && (code === 0 || !receipt.confirmed)
           ? receipt.message : "未收到可确认的操作结果，请检查完整输出和角色状态。";
         if (code === 0 && !receipt?.confirmed) {
@@ -127,11 +129,12 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
       const code = await runStep(job, step);
       job.exitCode = code;
       if (code !== 0) {
-        job.status = (job.action === "combat" || job.action === "move") && job.errorCode === "cancelled" ? "cancelled" : "failed";
+        const cancellable = job.action === "combat" || job.action === "move" || job.action === "hunt";
+        job.status = cancellable && job.errorCode === "cancelled" ? "cancelled" : "failed";
         return;
       }
     }
-    job.status = "succeeded";
+    job.status = job.huntRequestId ? "accepted" : "succeeded";
   } catch (error) {
     append(job, `\n${error instanceof Error ? error.message : "后台作业失败。"}\n`);
     job.exitCode = 1;

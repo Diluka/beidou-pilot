@@ -1,0 +1,126 @@
+"""全图狩猎的命令、身份和受理回执。"""
+
+import contextlib
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from beidou_pilot.backend import ClientError
+from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.bridge import BridgeClient
+
+
+class QuickHuntTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.queue = Path(tmp.name) / "queue"
+        (self.queue / "done").mkdir(parents=True)
+        (self.queue / "rejected").mkdir()
+        self.manager = {
+            "id": "session",
+            "status": "running",
+            "module_root": "Z:\\opt\\beidou-pilot\\bot",
+            "modules": [{"name": "lib.agent.manager"}],
+        }
+        self.state = {
+            "scripts": [self.manager],
+            "instance_id": "instance",
+            "run_id": "run",
+            "ready": True,
+            "character": {"id": 7},
+            "map_id": 100,
+        }
+        self.observed = dict(self.state, native_values_valid=True, map_checksum_valid=True)
+        self.backend = SimpleNamespace(
+            root=Path(tmp.name), name="beidou", instance="default", read=lambda _: self.observed
+        )
+        self.parser = parser()
+
+    def submit(self, *args, final=None, refusal=None, timeout=False):
+        def reply(_):
+            self.fields = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+            path = self.queue / ("rejected" if refusal else "done") / self.fields["id"]
+            path.write_text(f"rejected={refusal}\n" if refusal else "ok\n")
+
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch.object(BridgeClient, "snapshot", side_effect=[self.state, final or self.state]),
+            patch("beidou_pilot.quick_hunt.bot_mailbox", return_value=self.queue),
+            patch("beidou_pilot.quick_hunt.time") as clock,
+        ):
+            clock.time_ns.return_value = 123000000
+            clock.monotonic.side_effect = [0, 18] if timeout else [0, 0, 0.1, 18]
+            clock.sleep.side_effect = reply
+            return dispatch(self.backend, self.parser.parse_args(["quick", "hunt", *args]))
+
+    def test_default_command_returns_on_acceptance(self):
+        result = self.submit()
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual("已受理全图狩猎，请查看实时状态。", result["message"])
+        self.assertEqual(
+            {
+                "kind": "hunt",
+                "id": result["request_id"],
+                "source": "cli",
+                "created_ms": "123",
+                "ttl": "15",
+                "session_id": "session",
+                "character_id": "7",
+                "map_id": "100",
+                "avoid_damage": "1",
+                "hp_floor": "0.3",
+            },
+            self.fields,
+        )
+
+    def test_explicit_skill_without_defense(self):
+        self.submit("--skill-id", "4001344", "--no-avoid-damage", "--hp-floor", "0")
+        self.assertEqual("4001344", self.fields["skill_id"])
+        self.assertEqual("0", self.fields["avoid_damage"])
+        self.assertEqual("0.0", self.fields["hp_floor"])
+
+    def test_invalid_options_do_not_publish(self):
+        for option, values in [
+            ("--skill-id", ["0", "2147483648", "1.5"]),
+            ("--hp-floor", ["nan", "inf", "-0.1", "1.1"]),
+            ("--proximity-range", ["100"]),
+        ]:
+            for value in values:
+                with self.subTest(option=option, value=value), self.assertRaises(ClientError):
+                    self.submit(option, value)
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+
+    def test_identity_changes_do_not_publish(self):
+        for change in [
+            {"instance_id": "other"},
+            {"run_id": "other"},
+            {"character": {"id": 8}},
+            {"map_id": 101},
+            {"scripts": [dict(self.manager, id="other")]},
+            {"scripts": [self.manager, self.manager]},
+        ]:
+            with self.subTest(change=change), self.assertRaises(ClientError):
+                self.submit(final={**self.state, **change})
+        self.observed["map_checksum_valid"] = False
+        with self.assertRaisesRegex(ClientError, "地图"):
+            self.submit()
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+
+    def test_legacy_manager_is_ineligible(self):
+        self.manager["modules"] = [{"name": "lib.idle"}]
+        with self.assertRaisesRegex(ClientError, "新执行框架"):
+            self.submit()
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+
+    def test_rejection_preserves_reason(self):
+        with self.assertRaisesRegex(ClientError, "尚未学习") as error:
+            self.submit("--skill-id", "4001344", refusal="skill_not_learned")
+        self.assertEqual("skill_not_learned", error.exception.code)
+
+    def test_timeout_is_not_acceptance(self):
+        with self.assertRaisesRegex(ClientError, "不要重复提交") as error:
+            self.submit(timeout=True)
+        self.assertEqual("hunt_not_confirmed", error.exception.code)

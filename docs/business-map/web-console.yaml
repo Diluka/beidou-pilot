@@ -107,6 +107,7 @@ flows:
       - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧输入、任务列表和选择。}
       - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；待命只结束当前 Bot 的动态动作。}
       - {id: choose-target, kind: action, name: 选择目的地或精确任务, summary: 新框架同图移动可选尽量少受伤，预览自动攻击或手选技能。, notes: 减伤以到达为主，不保证无伤。旧版目的地可以是地图、同图 NPC 或已配置地点；任务可以用名称或编号。}
+      - {id: hunt, kind: action, name: 开始当前地图狩猎, summary: 受理后查看狩猎阶段、转场与暂停原因，随时可停止。, concept: hunt.loop}
       - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、静态条件符合、条件未知与查询失败。}
       - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
       - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
@@ -116,6 +117,8 @@ flows:
     transitions:
       - {from: select-role, to: choose-action}
       - {from: choose-action, to: choose-target, when: 要前往目的地或已知精确任务}
+      - {from: choose-action, to: hunt, when: 要持续全图狩猎}
+      - {from: hunt, to: result}
       - {from: choose-target, to: request}
       - {from: choose-action, to: list-quests, when: 打开或刷新任务}
       - {from: list-quests, to: list-result}

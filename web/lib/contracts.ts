@@ -21,6 +21,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 export type MoveKind = "map" | "npc" | "point" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
+export type HuntPreference = { skillId?: number; hpFloor?: number; avoidDamage?: boolean };
 
 export type ActionRequest =
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
@@ -41,6 +42,7 @@ export type ActionRequest =
       action: "combat"; mode: CombatMode; halfWidth: number; halfHeight: number;
       objectIds?: string; skillId?: number; proximityRange?: number; hpFloor?: number;
     }
+  | ({ action: "hunt" } & HuntPreference)
   | { action: "idle" }
   | { action: "click"; x: number; y: number; double: boolean };
 
@@ -203,6 +205,14 @@ function parseOptionalSkillId(value: unknown): number | undefined {
   return value;
 }
 
+function parseOptionalHpFloor(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error("HP 下限须为 0 至 1 的比例。");
+  }
+  return value;
+}
+
 function parseOptionalProximityRange(value: unknown, skillId: number | undefined): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2000) {
@@ -299,6 +309,20 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ...(proximityRange !== undefined ? { proximityRange } : {}),
     };
   }
+  if (input.action === "hunt") {
+    exactKeys(input, ["action", "avoidDamage", "skillId", "hpFloor"]);
+    if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
+      throw new Error("转场沿途防御偏好必须是布尔值。");
+    }
+    const skillId = parseOptionalSkillId(input.skillId);
+    const hpFloor = parseOptionalHpFloor(input.hpFloor);
+    return {
+      action: "hunt",
+      ...(input.avoidDamage !== undefined ? { avoidDamage: input.avoidDamage } : {}),
+      ...(skillId !== undefined ? { skillId } : {}),
+      ...(hpFloor !== undefined ? { hpFloor } : {}),
+    };
+  }
   if (input.action === "combat") {
     exactKeys(input, ["action", "mode", "halfWidth", "halfHeight", "objectIds", "skillId", "proximityRange", "hpFloor"]);
     if (input.mode !== "area_continuous" && input.mode !== "area_single" && input.mode !== "objects") {
@@ -319,13 +343,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
     }
     const skillId = parseOptionalSkillId(input.skillId);
     const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
-    let hpFloor: number | undefined;
-    if (input.hpFloor !== undefined) {
-      if (typeof input.hpFloor !== "number" || !Number.isFinite(input.hpFloor) || input.hpFloor < 0 || input.hpFloor > 1) {
-        throw new Error("HP 下限须为 0 至 1 的比例。");
-      }
-      hpFloor = input.hpFloor;
-    }
+    const hpFloor = parseOptionalHpFloor(input.hpFloor);
     return {
       action: "combat", mode: input.mode, halfWidth, halfHeight,
       ...(objectIds !== undefined ? { objectIds } : {}),

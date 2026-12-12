@@ -1,0 +1,230 @@
+-- 同一任务切换战场、探路与交战。使用真实选技、射程、站位和指令读取，只替换现场与输入边界。
+local protocol = require("lib.agent.protocol")
+local combat = require("lib.combat.executor")
+local skills = require("lib.combat.skills")
+local range = require("lib.hunt_range")
+local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
+nav.platforms = {
+    {index = 1, left = -500, right = 980, segments = {-500, 980, 100, 100}},
+    {index = 2, left = -500, right = 980, segments = {-500, 980, 60, 60}},
+}
+local function mob(id, x, y)
+    y = y or 100
+    return {object_id = id, x = x, y = y, hp_percent = 100, active = true,
+        attack_rect = {left = x - 16, right = x + 16, top = y - 30, bottom = y}}
+end
+
+local function setup(defense)
+    local c = {x = 0, y = 100, hp = 100, max_hp = 100, mp = 30, job = 200, on_ground = true, action_idle = true,
+        magic_origin_is_caster = true, skills_complete = true, skills = {
+            ["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}},
+        }}
+    local w = {map_id = 1, scene_generation = 8, character = c, ready = true, monsters_complete = true, mobs = {}}
+    local task = {executor = "combat", task_id = "c1", goal_id = "g1", request_id = "r1", map_id = 1,
+        scene_generation = 8, hunt = true, directive_topic = "agent.combat.directive", hp_floor = 0.3, avoid_damage = defense}
+    local state, facts = {}, {[protocol.task_topic("combat")] = {value = task}}
+    local e = {now = 0, task = task, c = c, w = w, facts = facts, accepts = 0, casts = 0, face = "right", clear = true}
+    e.observe = function() return w end
+    e.navigation = function() return nav end
+    e.facing = function() return e.face end
+    e.aim, e.resolve = range.aim, skills.choose
+    e.attack_terrain = function() return function() return e.clear end end
+    e.read = function(topic) return facts[topic] end
+    e.publish = function(topic, value)
+        assert(protocol.flat(value)); facts[topic] = {value = value}
+    end
+    e.event = function(topic, value)
+        if topic == "combat.accept" then e.accepts = e.accepts + 1 end
+        if topic == "combat.result" then e.result = value end
+    end
+    e.player = {skill = function(id)
+        e.held = id
+        if id then e.casts = e.casts + 1 end
+        return true
+    end}
+    function e.order(version, phase)
+        local order = {version = version, goal_id = "g1", request_id = "r1", map_id = 1, scene_generation = 8,
+            combat_id = task.task_id, movement_id = "m1", phase = phase}
+        if phase == "travel" or phase == "fight" then
+            order.platform, order.mode = 1, "area_continuous"
+            order.region_left, order.region_right, order.region_top, order.region_bottom = -200, 200, -20, 220
+        end
+        if phase == "travel" or phase == "scout" then order.x, order.y = 500, 100 end
+        facts[task.directive_topic] = {value = order}
+        return order
+    end
+    function e.move(version, phase)
+        local move = {hunt_version = version, goal_id = "g1", request_id = "r1", map_id = 1, scene_generation = 8,
+            task_id = "m1", phase = phase, x = 0, platform = 1, walk_to = 250}
+        facts[protocol.state_topic("movement")] = {value = move}
+        return move
+    end
+    function e.step(dt)
+        e.now = e.now + (dt or 0.2)
+        assert(combat.step(state, e))
+        local report = facts[protocol.state_topic("combat")].value
+        assert(report.task_id == task.task_id and report.request_id == "r1" and report.goal_id == "g1")
+        assert(report.map_id == 1 and report.scene_generation == 8)
+        return report
+    end
+    return e
+end
+
+-- 固定窗口与平台；只在附近首战允许原地打邻层。列表不全不出手、不报清空。
+local e = setup()
+e.order(1, "fight").local_area = true
+e.w.mobs = {mob(1, 140, 60), mob(2, 190), mob(3, 210)}
+local s = e.step()
+assert(s.target_id == 2 and s.count == 1 and e.held == 2001004)
+e.w.mobs[2].hp_percent = 60
+assert(e.step().hits == 1)
+e.w.monsters_complete = false
+assert(e.step().phase == "waiting_observation" and not e.held)
+e.w.monsters_complete, e.w.mobs = true, {mob(1, 140, 60), mob(3, 210)}
+assert(e.step().target_id == 1)
+e.order(2, "fight")
+s = e.step(0.01)
+assert(s.hunt_version == 2 and s.phase == "area_empty" and s.count == 0 and not e.held)
+assert(e.step(20).phase == "area_empty" and not e.result)
+e.w.mobs = {mob(4, -150)}
+s = e.step()
+assert(s.phase == "need_facing" and s.reason == "left")
+e.face = "left"
+s = e.step()
+assert(s.phase == "engaged" and s.attacks == e.casts and s.hits == 1)
+e.facts[e.task.directive_topic] = nil
+assert(e.step().phase == "waiting_directive" and not e.held)
+e.order(1, "fight")
+assert(e.step().reason == "directive_stale" and not e.held)
+e.order(3, "wait")
+assert(e.step().phase == "wait" and not e.held)
+e.order(4, "paused")
+assert(e.step().phase == "paused" and e.accepts == 1 and not e.result)
+
+-- 邻层目标原地反复未命中后交还指挥，不为它请求跨层站位。
+e = setup()
+e.order(1, "fight").local_area = true
+e.w.mobs = {mob(1, 140, 60)}
+for _ = 1, 3 do assert(e.step(1.1).phase == "engaged") end
+s = e.step(1.1)
+assert(s.phase == "blocked" and s.reason == "dead_zone" and not s.x and not e.held)
+
+-- 转场直至接战：只有同行走段、同任务、同版的前方威胁可攻击。改道撤下旧意图。
+e = setup()
+local order = e.order(1, "travel")
+order.region_left, order.region_right = 400, 800
+e.w.mobs = {mob(1, -140), mob(2, 120, 60), mob(3, 180), mob(4, 260), mob(5, 550)}
+local move = e.move(1, "executing")
+for key, invalid in pairs({task_id = "old", request_id = "old", goal_id = "old", scene_generation = 7,
+    map_id = 2, hunt_version = 2, walk_to = 140, phase = "arrived", can_redirect = false}) do
+    local saved = move[key]
+    move[key] = invalid
+    assert(not e.step().can_engage and not e.held)
+    move[key] = saved
+end
+s = e.step()
+assert(s.target_id == 3 and s.count == 1 and e.casts == 1)
+e.order(2, "scout")
+assert(e.step().hunt_version == 2 and not e.held)
+e.move(2, "executing")
+assert(not e.step().can_engage and e.casts == 1)
+e.c.x = 50
+assert(e.step().target_id == 3 and e.casts == 2)
+e.order(3, "travel")
+e.w.mobs = {mob(6, -150)}
+assert(e.step().can_engage and not e.held)
+e.c.on_ground = false
+assert(not e.step(0.01).can_engage)
+e.c.on_ground, e.clear = true, false
+assert(not e.step().can_engage)
+e.clear = true
+e.order(4, "fight")
+e.c.on_ground = false
+assert(e.step().phase == "waiting_position" and not e.held)
+e.c.on_ground = true
+assert(e.step().phase == "need_facing" and e.accepts == 1)
+
+-- 即使关闭沿途防御仍能提前通知可接战，投射技能站稳前绝不直接施放。
+local function thief(defense)
+    local t = setup(defense)
+    t.c.job, t.c.attack_profile = 400, {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 2}
+    t.c.skills = {["4001344"] = {level = 10, resource = {mpCon = 11, damage = 100, bulletCount = 2}}}
+    t.w.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1472061}},
+        items = {{item_id = 2070015, quantity = 4}}}
+    t.w.mobs = {mob(7, 160)}
+    return t
+end
+e = setup(false)
+e.order(1, "travel")
+e.move(1, "executing")
+e.w.mobs = {mob(7, 160)}
+assert(e.step().can_engage and e.casts == 0)
+e = thief(false)
+e.order(1, "travel")
+e.move(1, "executing")
+assert(e.step().can_engage and not e.held)
+e.order(2, "fight")
+assert(e.step().phase == "waiting_position" and not e.held)
+e.c.attack_profile.move_action = 4
+assert(e.step().phase == "engaged" and e.held == 4001344)
+e.w.inventory_info.items = {}
+assert(e.step().phase == "paused" and not e.held and not e.result)
+local scout = thief(true)
+scout.order(1, "scout")
+move = scout.move(1, "executing")
+s = scout.step()
+assert(s.reason == "projectile_stance_settling" and s.brake_to == move.walk_to and s.hunt_version == 1)
+scout.order(2, "travel")
+s = scout.step(0.01)
+assert(s.hunt_version == 2 and not s.brake_to and not scout.held)
+scout.w.map_id = 2
+scout.step()
+assert(scout.result.reason == "map_changed" and not scout.held)
+
+-- 站位请求不跨版；同版受阻持续反馈直到指挥跳过该对象，新版恢复原任务。
+e = setup()
+order = e.order(1, "fight")
+order.region_right = 600
+e.w.mobs = {mob(8, 510)}
+s = e.step()
+assert(s.phase == "positioning" and s.x and s.y and s.target_id == 8)
+move = e.move(1, "executing")
+move.can_redirect = false
+e.w.mobs = {mob(8, 120)}
+local held = e.step()
+assert(held.phase == "positioning" and held.x == s.x and held.y == s.y and not e.held)
+move = e.move(1, "blocked")
+move.target_id, move.reason = 8, "no_progress"
+s = e.step()
+assert(s.phase == "blocked" and s.target_id == 8 and not s.x)
+e.facts[protocol.state_topic("movement")] = nil
+e.w.mobs = {mob(8, 110), mob(9, 160)}
+assert(e.step(18).phase == "blocked" and e.casts == 0)
+e.order(2, "fight").skip_ids = "7,8"
+s = e.step()
+assert(s.target_id == 9 and s.count == 1 and e.casts == 1)
+e.c.mp = 1
+assert(e.step().reason == "mp_insufficient" and not e.held)
+e.c.mp = 30
+assert(e.step(20).phase == "engaged")
+e.order(3, "fight")
+e.w.mobs = {mob(10, 110)}
+e.w.mobs[1].attack_rect = nil
+s = e.step()
+assert(s.phase == "blocked" and s.target_id == 10 and not e.result)
+e.order(4, "fight")
+e.w.mobs = {mob(11, 175)}
+assert(e.step().phase == "engaged")
+assert(e.step(16).reason == "attack_stalled" and not e.result)
+e.order(5, "fight")
+assert(e.step().phase == "engaged" and e.accepts == 1)
+e.facts[protocol.control_topic("combat")] = {value = {task_id = "c1", action = "cancel"}}
+e.step()
+assert(not e.held and e.result.status == "cancelled")
+e.task.task_id = "c2"
+e.order(1, "fight")
+assert(e.step().hunt_version == 1 and e.accepts == 2 and e.held)
+e.c.hp = 30
+e.step()
+assert(not e.held and e.result.reason == "hp_floor")
+print("hunt combat directive and coordination tests passed")

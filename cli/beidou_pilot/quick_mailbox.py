@@ -31,7 +31,8 @@ def quick_observe(backend: Backend, instance_id: str, character_id: int) -> tupl
 
 
 def publish_quick_command(
-    queue: Path, kind: Literal["supply", "revive", "stop", "move", "combat"], request_id: str, created_ms: int, session_id: str,
+    queue: Path, kind: Literal["supply", "revive", "stop", "move", "combat", "hunt"], request_id: str,
+    created_ms: int, session_id: str,
     character_id: int, *, move_kind: str | None = None, target: str | None = None, route_path: str | None = None,
     extra: Mapping[str, str | int | float] | None = None,
 ) -> None:
