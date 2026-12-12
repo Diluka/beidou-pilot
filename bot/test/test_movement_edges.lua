@@ -60,6 +60,11 @@ local state = edges.new(edge, graph, character, 0, {})
 local jumped = false
 local flight_ticks = 0
 local status, reason = run(state, character, player, function(now, _)
+    if state.phase == "align" then
+        assert(state.walk_to == state.runup_start, "only the approach to the runup is a walk")
+    else
+        assert(not state.walk_to, "settling, runup and jumping must not authorize a travel attack")
+    end
     if state.phase == "align" or state.phase == "settle" or state.phase == "runup" then
         local direction = player.last_direction
         if direction == "right" then character.x = character.x + 4 end

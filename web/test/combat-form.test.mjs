@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import * as quickActions from "../lib/quick-actions.ts";
 
 const source = readFileSync(new URL("../app/combat-form.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -11,7 +12,7 @@ const exports = {};
 new Function("exports", "require", compiled)(exports, (name) => {
   if (name === "react") return { useState: (initial) => { const i = index++; if (hooks[i] === undefined) hooks[i] = initial; return [hooks[i], (value) => { hooks[i] = value; }]; } };
   if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
-  if (name === "@/lib/quick-actions") return { combatReason: (reason) => reason };
+  if (name === "@/lib/quick-actions") return quickActions;
   throw new Error(name);
 });
 function render(props) { index = 0; return exports.default(props); }

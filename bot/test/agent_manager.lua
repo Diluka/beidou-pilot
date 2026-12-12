@@ -122,4 +122,13 @@ context.tick.time = 7
 manager.step(context, state)
 file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"); file:close()
 assert(not text:find('"combat":', 1, true), "never show the state of a different request")
+commands = {{id = "safe", kind = "move", move_kind = "platform", target = "1", avoid_damage = "1", _ok = true}}
+manager.step(context, state)
+assert(state.active_request.avoid_damage == 1 and state.active_request.map_id == 1)
+progress.request_id, progress.phase, progress.reason = "safe", "travelling", "route_clear"
+context.tick.time = 9
+manager.step(context, state)
+file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"); file:close()
+assert(text:find('"escort":{"request_id":"safe","phase":"travelling"', 1, true)
+    and not text:find('"combat":', 1, true), "travel defense must not masquerade as a combat goal")
 print("agent manager integration tests passed")

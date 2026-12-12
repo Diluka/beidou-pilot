@@ -36,6 +36,7 @@ test("战斗状态新字段与旧数据兼容", () => {
   const targets = parseMoveTargets({ map_id: 1, platforms: [], auto_skill_id: 0,
     skills: [{ id: 1, level: 1, unavailable_reason: "武器不符" }],
     combat: { phase: "positioning", reason: "out_of_range_x", skill_id: 0, target_id: 7, attacks: 2, hits: 1, request_id: "abc" },
+    escort: { phase: "travelling", reason: "route_clear", skill_id: 0, target_id: 0, attacks: 0, hits: 0, request_id: "move" },
   });
   assert.equal(targets?.autoSkillId, 0);
   const area = parseMoveTargets({ map_id: 1, platforms: [], character_x: -120, character_y: 575,
@@ -46,6 +47,9 @@ test("战斗状态新字段与旧数据兼容", () => {
   assert.equal(targets?.skills[0].unavailableReason, "武器不符");
   assert.deepEqual(targets?.combat, { phase: "positioning", reason: "out_of_range_x", skillId: 0, targetId: 7, attacks: 2, hits: 1, requestId: "abc" });
   assert.equal(parsedMoveTargets(targets)?.combat?.requestId, "abc");
+  assert.deepEqual(parsedMoveTargets(targets)?.escort, {
+    phase: "travelling", reason: "route_clear", skillId: 0, targetId: 0, attacks: 0, hits: 0, requestId: "move",
+  });
 });
 
 test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () => {
@@ -139,8 +143,11 @@ test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", 
     { confirmed: false, message: "尚未确认购买。", errorCode: "unknown" });
 });
 
-test("战斗与顺路清怪映射到 quick 命令及偏好参数", () => {
+test("战斗与移动减伤映射到 quick 命令，自动选择不固定技能，开发接口仍可指定射程", () => {
   const role = parseRole("dev", "test-role");
+  const automatic = parseActionRequest({ action: "move", kind: "platform", target: "5", avoidDamage: true });
+  assert.throws(() => parseActionRequest({ action: "move", kind: "platform", target: "5", skillId: 2001005 }), /勾选/);
+  assert.deepEqual(actionSteps(role, automatic).steps[0].arguments, ["dev/test-role", "quick", "move", "platform", "5", "--avoid-damage"]);
   const moving = parseActionRequest({ action: "move", kind: "npc", target: "向导",
     avoidDamage: true, skillId: 4001002, proximityRange: 90 });
   assert.deepEqual(actionSteps(role, moving).steps[0].arguments, ["dev/test-role", "quick", "move", "npc", "向导",

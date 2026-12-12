@@ -17,6 +17,8 @@ local ATTACK_EVENT_INTERVAL = 1
 local TASK_LOST_SECONDS = 2
 local HP_FLOOR_DEFAULT = 0
 local PROXIMITY_VERTICAL = 60
+-- 不在一次原生动作结束后原地连打；前进一段再争取下一次出手机会。
+local ESCORT_STRIDE = 48
 
 local function scalar(value)
     local kind = type(value)
@@ -72,9 +74,22 @@ local function publish_state(state, env, phase, reason)
     state.phase, state.reason = phase, reason
     if phase ~= "positioning" then state.stance = nil end
     if not state.task_id then return end
-    if not changed and state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
+    local brake = state.params.escort and reason == "projectile_stance_settling"
+    if not brake and not changed and state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
     state.last_state_at = env.now
-    publish(env, protocol.state_topic("combat"), state_value(state, phase, reason), protocol.STATE_TTL_MS)
+    local value = state_value(state, phase, reason)
+    if brake then
+        value.brake_to = state.directive.walk_to
+        value.scene_generation = state.directive.scene_generation
+    end
+    publish(env, protocol.state_topic("combat"), value, brake and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
+end
+
+local function travel(state, env, reason)
+    release_skill(env)
+    state.target_id, state.skill_id = nil, nil
+    publish_state(state, env, "travelling", reason)
+    return true
 end
 
 local function finish(state, env, status, reason)
@@ -113,7 +128,7 @@ local function accept_task(state, fact, env)
     state.goal_id = fact.goal_id
     state.stance, state.reason, state.skill_id = nil, nil, nil
     state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
-    state.attack_event_at, state.last_mp = nil, nil
+    state.attack_event_at, state.last_mp, state.last_shot_x = nil, nil, nil
     state.params = {}
     for key, value in pairs(fact) do
         if key ~= "task_id" and key ~= "executor" and key ~= "slots" and key ~= "version" and key ~= "goal_id" then
@@ -216,15 +231,16 @@ local function observe_hit(state, world, env)
     local hp = mob.hp_percent
     if hp and pending.hp and hp < pending.hp then
         state.pending_hit = nil
-        dead_zone.record_hit(state.dead_zone)
+        if not state.params.escort then dead_zone.record_hit(state.dead_zone) end
         state.progress_at = env.now
         state.hits = state.hits + 1
         event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = hp <= 0 and 1 or 0})
         return
     end
     -- 原版弹道及 HP 回包需要时间，不能把施法后的下一帧当成未命中。
-    if state.params.positioning and env.now - pending.since < 1 then return end
+    if (state.params.positioning or state.params.escort) and env.now - pending.since < 1 then return end
     state.pending_hit = nil
+    if state.params.escort then return end  -- 赶路中不把移动目标的血量用于学习站位死区。
     if not hp or not pending.hp or pending.ambiguous then return end
     local skill_id = state.skill_id or 0
     local caster = pending.caster
@@ -271,6 +287,7 @@ local function swing(state, env, shot, direction, world, target)
     state.attacks = (state.attacks or 0) + 1
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
+    if state.params.escort then state.last_shot_x = world.character.x end
     local caster, target_region = attack_region(shot, world.character, target, direction)
     state.pending_hit = {
         target_id = state.target_id,
@@ -350,8 +367,9 @@ local function tick(state, env)
     end
     state.dead_zone = state.dead_zone or dead_zone.new()
     if type(world.map_id) == "number" then dead_zone.observe(state.dead_zone, world.map_id) end
-    local directive, directive_reason = directive_module.resolve(state, state.params or {}, world, env)
+    local directive, directive_reason = directive_module.resolve(state, task, world, env)
     if not directive then
+        if task.escort then return travel(state, env, directive_reason) end
         if task.positioning and directive_reason == "map_mismatch" then
             finish(state, env, "failed", "map_changed")
             return true
@@ -365,6 +383,7 @@ local function tick(state, env)
     local list = directive_module.candidates(world, directive)
     local target = select_target(state, world, directive, list)
     if not target then
+        if task.escort then return travel(state, env, "route_clear") end
         if world.monsters_complete ~= true then
             release_skill(env)
             publish_state(state, env, "waiting_observation", "monsters_incomplete")
@@ -379,10 +398,14 @@ local function tick(state, env)
         end
         return true
     end
-    if task.positioning and state.pending_hit then
+    if (task.positioning or task.escort) and state.pending_hit then
         release_skill(env)
         publish_state(state, env, "engaged", "waiting_hit")
         return true
+    end
+    if task.escort and (character.action_idle ~= true or character.attacking
+        or (state.last_shot_x and math.abs(character.x - state.last_shot_x) < ESCORT_STRIDE)) then
+        return travel(state, env, "movement_priority")
     end
     state.target_id = target.object_id
     local facing = env.facing()
@@ -395,6 +418,7 @@ local function tick(state, env)
     if task.proximity_range and task.skill_id then
         -- 仅为显式 dev 代理保留；正常命令一律按当前角色、技能等级和背包决策。
         if character.mp and character.mp < 10 then
+            if task.escort then return travel(state, env, "mp_insufficient") end
             finish(state, env, "need_escape", "mp_insufficient")
             return true
         end
@@ -403,6 +427,7 @@ local function tick(state, env)
         shot, resolve_reason = env.resolve(character, world.inventory_info, task.skill_id)
     end
     if not shot then
+        if task.escort then return travel(state, env, resolve_reason) end
         finish(state, env, resolve_reason == "mp_insufficient" and "need_escape" or "failed", resolve_reason)
         return true
     end
@@ -426,14 +451,15 @@ local function tick(state, env)
         end
     else
         -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
-        if task.positioning and directive.mode == "area_continuous" and #list > 1 then
+        local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
+        if continuous and #list > 1 then
             shot.interchangeable = {}
             for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
         end
         range_status, range_reason, direction =
             env.aim(shot, character, target, facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
-        if task.positioning and directive.mode == "area_continuous" and range_status ~= "inside" then
+        if continuous and range_status ~= "inside" then
             for _, other in ipairs(list) do
                 if other ~= target and positioning.may_hit(shot, character, other) then
                     local status, why, face = env.aim(shot, character, other, facing, env.attack_terrain(), world)
@@ -448,6 +474,7 @@ local function tick(state, env)
         direction = direction or facing
     end
     if range_status ~= "inside" then
+        if task.escort and range_status ~= "settling" then return travel(state, env, range_reason) end
         release_skill(env)
         if task.positioning and range_status ~= "settling" then
             state.stance = positioning.plan(state, env, world, target, shot)
@@ -463,12 +490,13 @@ local function tick(state, env)
         return true
     end
     if direction ~= facing then
+        if task.escort then return travel(state, env, "movement_priority") end
         release_skill(env)
         publish_state(state, env, "need_facing", direction)
         return true
     end
     local caster, target_region = attack_region(shot, character, target, direction)
-    if dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, target_region) then
+    if not task.escort and dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, target_region) then
         release_skill(env)
         event(env, "combat.dead_zone_blocked", {
             task_id = state.task_id,

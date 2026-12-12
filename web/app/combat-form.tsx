@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { CombatMode } from "@/lib/contracts";
-import { combatReason, type MoveTargets } from "@/lib/quick-actions";
+import { attackSkillChoices, combatReason, type MoveTargets } from "@/lib/quick-actions";
 
 export type CombatPreference = {
   mode: CombatMode;
@@ -35,7 +35,7 @@ export default function CombatForm({ disabled, targets, run }: {
   const selectedObject = objectId || String(mobs[0]?.objectId ?? "");
   const width = positiveInteger(halfWidth);
   const height = positiveInteger(halfHeight);
-  const skillId = skillText === "" ? null : Number(skillText);
+  const { options, skillId, unavailable } = attackSkillChoices(targets, skillText);
   const hpFloor = hpFloorText.trim() === "" ? null : Number(hpFloorText);
   const regionValid = mode === "objects" || (width !== null && height !== null && width >= 16 && width <= 2000 && height >= 16 && height <= 1000);
   const objectsValid = mode !== "objects" || mobs.some((mob) => String(mob.objectId) === selectedObject);
@@ -44,11 +44,7 @@ export default function CombatForm({ disabled, targets, run }: {
     ? offsets.filter((offset) => offset.x <= width && offset.y <= height).length : null;
   const nearest = count === 0 ? offsets.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))[0] : null;
   const hpValid = hpFloor === null || (Number.isFinite(hpFloor) && hpFloor >= 0 && hpFloor <= 1);
-  const selectedSkill = skills.find((skill) => skill.id === skillId);
-  const unavailable = skillId === null ? targets?.combatUnavailable
-    : selectedSkill ? selectedSkill.unavailableReason : "skill_not_learned";
   const canStart = !disabled && regionValid && objectsValid && hpValid && !unavailable;
-  const automatic = targets?.autoSkillId;
   const combat = targets?.combat;
   const phases: Record<string, string> = {
     starting: "准备战斗", positioning: "正在走位", need_facing: "正在转身", need_position: "正在寻找站位",
@@ -60,7 +56,7 @@ export default function CombatForm({ disabled, targets, run }: {
       mode, halfWidth: mode === "objects" ? 200 : width ?? 200, halfHeight: mode === "objects" ? 120 : height ?? 120,
     };
     if (mode === "objects") preference.objectIds = selectedObject;
-    if (skillId !== null) preference.skillId = skillId;
+    if (skillId !== undefined) preference.skillId = skillId;
     if (hpFloor !== null) preference.hpFloor = hpFloor;
     run(preference);
   }
@@ -109,12 +105,8 @@ export default function CombatForm({ disabled, targets, run }: {
         <label className="field-label">
           攻击技能
           <select value={skillText} disabled={disabled} onChange={(event) => setSkillText(event.target.value)}>
-            <option value="">自动选择{automatic === undefined ? "" : automatic === 0 ? " · 新手普攻" :
-              ` · ${skills.find((skill) => skill.id === automatic)?.name ?? automatic}`}</option>
-            {skills.map((skill) => (
-              <option key={skill.id} value={String(skill.id)} disabled={!!skill.unavailableReason}>
-                {skill.name} · Lv {skill.level}{skill.unavailableReason ? ` · ${combatReason(skill.unavailableReason)}` : ""}
-              </option>
+            {options.map((option) => (
+              <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
             ))}
           </select>
         </label>
@@ -132,7 +124,7 @@ export default function CombatForm({ disabled, targets, run }: {
         {nearest ? `选区内暂时没有怪物。最近一只相距横向 ${Math.ceil(nearest.x)}、纵向 ${Math.ceil(nearest.y)} 像素，建议扩大选区或先靠近。`
           : "当前未看到怪物，请先前往有怪物的地方。"}
       </p>}
-      {skillId === null && targets && automatic === undefined && !unavailable && (
+      {!skillText && targets && targets.autoSkillId === undefined && !unavailable && (
         <p className="hint warning">当前客户端未报告自动选技结果，请更新客户端后再使用自动战斗。</p>
       )}
       {unavailable && <p className="hint warning">{combatReason(unavailable)}</p>}

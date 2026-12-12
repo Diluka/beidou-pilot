@@ -58,8 +58,9 @@ local function request_spec(request)
         if type(request.platform) == "number" then target.platform = request.platform end
         if type(request.block) == "string" then target.block = request.block end
         -- 顺路清怪偏好由 Handler 扩展成并发 combat 任务。
-        if request.avoid_damage then
+        if request.avoid_damage == 1 then
             target.avoid_damage = true
+            target.map_id = request.map_id
             copy_directive_fields(request, target)
             if type(request.skill_id) == "number" then target.combat_skill_id = request.skill_id end
             if type(request.proximity_range) == "number" then
@@ -236,4 +237,3 @@ function main(context)
     end
     return true
 end
-

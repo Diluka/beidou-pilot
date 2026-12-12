@@ -135,7 +135,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     if (request.avoidDamage) args.push("--avoid-damage");
     if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
     if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
-    const label = request.avoidDamage ? `前往 ${request.target}（顺路清怪）· ${role.id}` : `前往 ${request.target} · ${role.id}`;
+    const label = `前往 ${request.target}${request.avoidDamage ? "（尽量不受伤害）" : ""} · ${role.id}`;
     return { label, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
   }

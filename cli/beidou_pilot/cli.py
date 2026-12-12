@@ -171,7 +171,9 @@ def parser() -> Parser:
         if name == "move":
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
             action.add_argument("target")
-            action.add_argument("--avoid-damage", action="store_true", help="顺路清怪，尽量降低到达时的 HP 损失")
+            action.add_argument(
+                "--avoid-damage", action="store_true", help="尽量少受伤：仅在行进前方顺势攻击，无法出手时继续赶路"
+            )
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
         if name == "combat":

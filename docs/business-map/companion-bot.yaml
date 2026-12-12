@@ -17,6 +17,17 @@ nodes:
       - kind: document
         value: bot/README.md
         description: 当前已实现模块、配置、事件和运行限制。
+  - id: companion-bot.travel-defense
+    kind: scenario
+    name: 前往目的地时尽量少受伤
+    aliases: [移动减伤, 顺路清怪, 沿途防御, avoid_damage]
+    summary: 可选偏好，只在当前路段处理挡路怪，移动仍以到达原目的地为准。
+    anchors:
+      - {kind: file, value: web/app/move-form.tsx, description: 前往时选择减伤偏好和可选技能。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_move.py, value: quick_move, description: 提交同图目的地和可选偏好。}
+      - {kind: file, value: bot/lib/agent/navigate_handler.lua, description: 移动决定终态，战斗只协助通过。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 提供当前可协同的行走段，掌握移动输入。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 仅使用技能槽，按实时射程和行走方向清障。}
   - id: companion-bot.quick-combat
     kind: scenario
     name: 用已学技能完成指定范围的战斗
@@ -146,6 +157,9 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.travel-defense, type: part_of, to: companion-bot, summary: 由同一导航目标协调移动和战斗。}
+  - {from: companion-bot.travel-defense, type: reads, to: game-observation.facts, summary: 按当前行走段、实际怪物位置和技能资料判断能否清障。}
+  - {from: companion-bot.travel-defense, type: constrained_by, to: field-play.effect, summary: 减伤是偏好，提交攻击不等于命中或无伤。}
   - {from: companion-bot.quick-combat, type: part_of, to: companion-bot, summary: 快捷战斗由机器人执行。}
   - {from: companion-bot.quick-combat, type: reads, to: game-resources.catalog, summary: 原生桥按已学等级提供本地技能名称和数值，实际射程由 Lua 结合角色和装备核对。}
   - {from: companion-bot.quick-combat, type: constrained_by, to: field-play.effect, summary: 请求受理不代表已出手，出手不代表已命中。}
@@ -173,6 +187,31 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.travel-defense.flow
+    name: 向目的地行进时处理挡路怪
+    scenario: companion-bot.travel-defense
+    summary: 不追怪、不等清场，不让攻击抢占跳跃、攀绳和过门。
+    startsAt: depart
+    steps:
+      - {id: depart, kind: decision, name: 前往时是否勾选尽量少受伤, summary: 默认仅移动，开启后仍使用原目的地。}
+      - {id: plain, kind: outcome, name: 按普通导航执行, summary: 不派发战斗任务。}
+      - {id: progress, kind: decision, name: 移动是否还在进行, summary: 到达、失败或取消都结束本次协同。}
+      - {id: road, kind: decision, name: 当前行走段前方有挡路怪吗, summary: 只看同一次移动、同场景的地面路段，不回头或追到别处。}
+      - {id: skill, kind: decision, name: 能否顺势出手, summary: 按当前朝向、射程、地形和资源选择可用攻击。, notes: 可手选技能。不能用时继续移动，不擅自换招。助跑、跳跃、攀绳和过门等关键动作优先。}
+      - {id: defend, kind: action, name: 沿前进方向攻击, summary: 不等待击杀，随时让出动作给移动。}
+      - {id: walk, kind: action, name: 继续赶路并重新观察, summary: 空路、未知或无法出手时撤下攻击，后续仍可清障。}
+      - {id: end, kind: outcome, name: 收回移动和攻击输入, summary: 按移动结果反馈，不以清怪数量判断到达。}
+    transitions:
+      - {from: depart, to: plain, when: 未开启}
+      - {from: depart, to: progress, when: 已开启}
+      - {from: progress, to: end, when: 已结束}
+      - {from: progress, to: road, when: 行进中}
+      - {from: road, to: walk, when: 没有或不能确认}
+      - {from: road, to: skill, when: 有}
+      - {from: skill, to: defend, when: 可以}
+      - {from: skill, to: walk, when: 不能}
+      - {from: defend, to: walk}
+      - {from: walk, to: progress}
   - id: companion-bot.quick-combat.flow
     name: 自动选技并持续调整攻击站位
     summary: 按提交时圈定的区域或指定怪物执行；移动到位不等于战斗完成。
