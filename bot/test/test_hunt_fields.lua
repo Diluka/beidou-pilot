@@ -72,6 +72,44 @@ assert(fields.refresh(graph, world, shot, near, {speed = 250}).eta == near.eta /
 c.x = 100
 assert(fields.scan(graph, world, shot, options)[1].ids[1])
 
+-- 同一受击框：地面怪跳起和来源不明不能脱离脚下平台，已知飞行怪从角色站位即可打。
+local function flyer(id, x, y)
+    local m = mob(id, x, y)
+    m.can_fly = true
+    return m
+end
+local air = flyer(31, 290, 54)
+local jumping = mob(32, 290, 54)
+jumping.can_fly = false
+local missing = flyer(33, 280, 45)
+missing.attack_rect = nil
+world.mobs = {air, air, jumping, mob(34, 280, 54), missing, flyer(35, 260, -180)}
+local current = assert(fields.scan(graph, world, shot, options)[1])
+assert(current.platform == 1 and current.eta == 0 and current.count == 1 and current.ids[31])
+assert(#fields.scan(graph, world, shot, {skip_ids = {[31] = true}}) == 0)
+world.mobs[#world.mobs + 1] = mob(36, 240, 100)
+local mixed = assert(fields.refresh(graph, world, shot, current, options))
+assert(mixed.count == 2 and mixed.ids[31] and mixed.ids[36] and fields.covers(graph, world, shot, current, mixed))
+world.mobs = {flyer(31, 290, -60)}
+assert(not fields.refresh(graph, world, shot, current, options), "do not follow a stale aerial position")
+air = flyer(31, 1300, 55)
+world.mobs = {air, air}
+local distant = assert(fields.scan(graph, world, shot, options)[1])
+assert(distant.count == 1 and distant.platform == 1 and distant.y == 100 and distant.x < air.x and distant.eta > 0)
+assert(range.aim(shot, {x=distant.x, y=distant.y, magic_origin_is_caster=true}, air) == "inside")
+world.mobs = {flyer(31, 450, -640)}
+assert(#fields.scan(graph, world, shot, options) == 0, "a valid stance on an unreachable floor is not a field")
+
+-- 空中同一对象可从不同高度接战；每个平台独立评估，不能把同一个落点和耗时套在两层上。
+world.mobs = {flyer(31, 1500, 370)}
+local levels = fields.scan(graph, world, shot, options)
+assert(#levels == 2 and levels[1].platform ~= levels[2].platform)
+for _, level in ipairs(levels) do
+    assert(level.count == 1 and level.ids[31] and level.eta > 0)
+    assert(terrain.platform_at(graph, level.x, level.y, 12) == level.platform)
+    assert(fields.refresh(graph, world, shot, level, options).eta == level.eta)
+end
+
 -- 刷怪记录只用于探路，按脚点投影，过滤已访问和不可达位置。
 world.mobs = {}
 local spawns = {{x = 600, y = -600}, {x = 1450, y = 306}, {x = 1500, y = 415, foothold = 102}, {x = 700, y = 100}}

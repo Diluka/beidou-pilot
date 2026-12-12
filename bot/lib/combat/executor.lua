@@ -308,21 +308,19 @@ local function swing(state, env, shot, direction, world, target)
     }
     if not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
         state.attack_event_at = env.now
-        event(env, "combat.attack", {
+        local attack = {
             task_id = state.task_id,
             target_id = state.target_id or 0,
             action = shot.action,
             skill_id = shot.skill_id or 0,
             direction = direction,
-        })
+        }
+        if target.can_fly == true then
+            attack.can_fly, attack.target_x, attack.target_y = true, target.x, target.y
+        end
+        event(env, "combat.attack", attack)
     end
     return true
-end
-
-local function interchangeable(shot, list)
-    if #list < 2 then return end
-    shot.interchangeable = {}
-    for _, mob in ipairs(list) do shot.interchangeable[mob.object_id] = true end
 end
 
 local function blocked(state, env, reason)
@@ -400,13 +398,14 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.phase ~= "scout" then
-        local list, direct_only = directive_module.hunt_candidates(order, world, graph, shot, env)
+        local list, direct_only, flight_points = directive_module.hunt_candidates(order, world, graph, shot, env)
         state.hunt_count = #list
         if order.phase == "fight" then
-            return {mode = order.mode, focus_object_id = order.focus_object_id, direct_only = direct_only}, list, shot
+            return {mode = order.mode, focus_object_id = order.focus_object_id,
+                direct_only = direct_only, flight_points = flight_points}, list, shot
         end
         -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
-        interchangeable(shot, list)
+        directive_module.interchangeable(shot, list)
         for _, mob in ipairs(list) do
             local status = env.aim(shot, c, mob, env.facing(), env.attack_terrain(), world)
             if status == "inside" or status == "settling" then
@@ -425,7 +424,7 @@ local function prepare_hunt(state, task, world, env)
         travel(state, env, route_reason)
         return
     end
-    return route, directive_module.candidates(world, route), shot
+    return route, nil, shot
 end
 
 local function tick(state, env)
@@ -514,7 +513,11 @@ local function tick(state, env)
     end
     state.directive = directive
     observe_hit(state, world, env)
-    list = list or directive_module.candidates(world, directive)
+    if task.escort and not shot and not task.proximity_range then
+        shot, resolve_reason = env.resolve(character, world.inventory_info, task.skill_id)
+        if not shot then return travel(state, env, resolve_reason) end
+    end
+    list = list or directive_module.candidates(world, directive, shot)
     local target = select_target(state, world, directive, list)
     if not target then
         if task.escort then return travel(state, env, "route_clear") end
@@ -594,7 +597,7 @@ local function tick(state, env)
     else
         -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
         local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
-        if continuous then interchangeable(shot, list) end
+        if continuous then directive_module.interchangeable(shot, list) end
         range_status, range_reason, direction =
             env.aim(shot, character, target, facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。

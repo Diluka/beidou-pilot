@@ -183,10 +183,12 @@ assert(attack_events[#attack_events].target_id == 9, "epoch change reselects cur
 -- 3) objects 模式：只打显式 object_ids。
 env, state = fake_env(), {}
 env.world.mobs = {mob(7, 140, 0, 100), mob(9, 110, 0, 100)}
+env.world.mobs[1].can_fly = true
 set_task(env, {mode = "objects", object_ids = "7"})
 step(env, state)
 attack_events = events_named(env, "combat.attack")
 assert(#attack_events == 1 and attack_events[1].target_id == 7, "objects mode must use explicit ids")
+assert(attack_events[1].can_fly and attack_events[1].target_x == 140 and attack_events[1].target_y == 0)
 env.world.mobs = {mob(9, 110, 0, 100)}
 step(env, state)
 local result = results(env)[1]

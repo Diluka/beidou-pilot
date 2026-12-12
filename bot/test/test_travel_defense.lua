@@ -162,4 +162,17 @@ assert(e.direction == "right" and #e.casts == 0)
 e.c.action_idle = false
 for _ = 1, 200 do e.step() end
 assert(e.status() == "failed" and e.events["movement.result"].reason == "no_progress")
+
+-- 当前地面行走段前方的飞行目标无需脚下平台。不能折返、追出终点或无视实际弹道。
+e = route(2001004, 0)
+e.world.mobs = {mob(30, -100, 80), mob(31, 245, 80), mob(32, 110, -35), mob(33, 120, 80)}
+for i = 1, 3 do e.world.mobs[i].can_fly = true end
+assert(e.step().reason == "route_clear" and e.direction == "right")
+e.world.mobs[4].can_fly, e.clear = true, false
+assert(e.step().reason == "terrain_blocked" and e.direction == "right" and not e.current)
+e.clear = true
+assert(e.step().target_id == 33 and e.current == 2001004 and e.direction == "right")
+assert(e.events["combat.attack"].can_fly and e.events["combat.attack"].target_y == 80)
+e.cancel()
+assert(e.status() == "cancelled" and not e.current and not e.direction)
 print("travel defense coordination tests passed")
