@@ -79,12 +79,19 @@ class TickCliContract(unittest.TestCase):
             code = main(["--json", "--root", str(self.files.root), *arguments])
         return code, json.loads(output.getvalue())
 
-    def test_autostart_distinguishes_verified_supply_handoff_from_script_exit(self) -> None:
+    def test_autostart_distinguishes_released_handoffs_from_script_exit(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        for reason, released in ((None, True), ("supply_handoff", False), ("supply_handoff", True)):
+        for reason, released in (
+            (None, True),
+            ("supply_handoff", False),
+            ("supply_handoff", True),
+            ("advance_handoff", True),
+            ("reward_handoff", True),
+            ("reward_handoff", False),
+        ):
             with (
                 self.subTest(reason=reason, released=released),
                 patch(
@@ -96,13 +103,34 @@ class TickCliContract(unittest.TestCase):
                 ),
             ):
                 (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
-                if reason == "supply_handoff" and released:
+                if reason and released:
                     result = start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
-                    self.assertEqual(result["handoff"], "supply")
+                    self.assertEqual(result["handoff"], reason.removesuffix("_handoff"))
                 else:
                     with self.assertRaises(ClientError) as raised:
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
+
+    def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
+        bot = self.files.root / "image" / "bot"
+        (bot / "lib").mkdir(parents=True)
+        (bot / "lib/helper.lua").write_text("return {}")
+        entry = bot / "agent_main.lua"
+        entry.write_text(TICK_SOURCE)
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.time.time", return_value=1234),
+            patch("beidou_pilot.cli.launch_script", return_value={"status": "running"}) as launch,
+        ):
+            for action in ("run", "start"):
+                code, result = self.cli("script", action, str(entry), "--seconds", "10")
+                self.assertEqual(code, 0, result)
+                context = launch.call_args.kwargs["extra_context"]
+                self.assertEqual(context["bot_deadline_ms"], 1244000)
+                self.assertEqual(context["plugin_root"], str(bot))
+                self.assertEqual(context["plugin_package_root"], "Z:" + str(bot).replace("/", "\\"))
+            self.assertEqual(self.cli("script", "start", str(entry), "--continuous")[0], 0)
+            self.assertNotIn("bot_deadline_ms", launch.call_args.kwargs["extra_context"])
 
     def test_default_bot_launches_only_controller_and_discovers_hosted_sessions(self) -> None:
         from types import SimpleNamespace

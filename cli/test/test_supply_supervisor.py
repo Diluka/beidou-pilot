@@ -141,16 +141,16 @@ class SupplySupervisorContract(unittest.TestCase):
         self.addCleanup(supervisor.lock_file.close)
         return supervisor
 
-    def test_advance_requires_a_released_bundled_manager_and_resumes_once(self) -> None:
+    def quick_handoff(self, kind, **target):
         session = "c" * 32
-        path = self.root / "bot/advance.request"
+        path = self.root / f"bot/{kind}.request"
         action = {
             "session": session,
             "character_id": 7,
             "map_id": 104000000,
             "scene_generation": 4,
             "before": 100,
-            "job": 110,
+            **target,
             "done": True,
             "created_ms": 99000,
             "deadline_ms": 107000,
@@ -162,7 +162,7 @@ class SupplySupervisorContract(unittest.TestCase):
             "control_released": True,
             "module_root": r"Z:\opt\beidou-pilot\bot",
             "modules": [{"name": "lib.agent.manager"}],
-            "return_reason": "advance_handoff",
+            "return_reason": f"{kind}_handoff",
             "return_value": action,
         }
         state = {
@@ -177,6 +177,10 @@ class SupplySupervisorContract(unittest.TestCase):
             "scripts": [controller],
             "held_keys": [],
         }
+        return path, session, state, controller, action
+
+    def test_advance_requires_a_released_bundled_manager_and_resumes_once(self) -> None:
+        path, session, state, controller, action = self.quick_handoff("advance", job=110)
         writes = []
 
         def run(args, timeout):
@@ -215,23 +219,87 @@ class SupplySupervisorContract(unittest.TestCase):
             ):
                 path.write_text(session + "\n")
                 with self.subTest(key=key), patch.dict(obj, {key: bad}), self.assertRaises(SupplySupervisorError):
-                    supervisor._poll_advance()
+                    supervisor._poll_quick("advance")
             self.assertFalse(writes)
             path.write_text(session + "\n")
             with patch.dict(controller, {"status": "running"}):
-                self.assertFalse(supervisor._poll_advance())
+                self.assertFalse(supervisor._poll_quick("advance"))
                 self.assertTrue(path.exists())
             with hold_workflow_lock(supervisor.workflow_lock_path), self.assertRaises(SupplySupervisorError):
-                supervisor._poll_advance()
+                supervisor._poll_quick("advance")
             self.assertTrue(path.exists())
             self.assertFalse(writes)
             self.assertTrue(supervisor.poll_once())
-            self.assertFalse(supervisor._poll_advance())
+            self.assertFalse(supervisor._poll_quick("advance"))
             self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)
         self.assertEqual(
             writes,
             [["quick", "advance", "--job", "110", "--request-id", session], ["script", "start", "--seconds", "7.0"]],
         )
+        self.assertFalse(supervisor.control_lease_path.exists())
+
+    def test_reward_uses_only_a_released_manager_and_one_exact_tier(self):
+        path, session, state, controller, action = self.quick_handoff("reward", reward="daily")
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+        writes, resumes = [], []
+        receipt = {"request_id": session, "character_id": 7, "reward": "daily", "status": "claimed"}
+
+        def run(args, timeout):
+            if args in (["bridge", "status"], ["script", "status"]):
+                return response(state)
+            self.assertTrue(os.environ[TOKEN_ENV])
+            if args[0] == "quick":
+                writes.append(args)
+                if receipt.get("status") == "timeout":
+                    raise SupplySupervisorError("客户端命令结果未知。", uncertain=True)
+                return response(receipt)
+            self.assertEqual(args, ["script", "start", "--seconds", "7.0"])
+            resumes.append(json.loads(os.environ["BEIDOU_REWARD_RESUME"]))
+            return response({"status": "running"})
+
+        supervisor.runner = run
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            for obj, bad in (
+                (controller, {"return_reason": "advance_handoff"}),
+                (state, {"held_keys": ["left"]}),
+                (action, {"character_id": 8}),
+                (action, {"reward": "newbie"}),
+                (action, {"tier": 10}),
+                (action, {"reward": "online"}),
+                (action, {"reward": "online", "tier": 11}),
+            ):
+                path.write_text(session + "\n")
+                with patch.dict(obj, bad), self.assertRaises(SupplySupervisorError):
+                    supervisor._poll_quick("reward")
+            self.assertFalse(writes)
+            path.write_text(session + "\n")
+            self.assertTrue(supervisor.poll_once())
+            self.assertEqual(writes, [["quick", "claim", "daily", "--request-id", session]])
+            self.assertEqual(resumes[-1]["status"], "claimed")
+            action.update(reward="online", tier=60)
+            receipt.update(reward="online", tier=60, online_minutes=63, claimed_tiers=[10, 60])
+            # 主控之后接纳的短脚本结束了，顶层 script 仍是它；它不是交接发起者。
+            probe = {"id": "d" * 32, "status": "completed", "control_released": True, "reason": "script_returned"}
+            state.update(script=probe, scripts=[controller, probe])
+            with patch.dict(state, {"scripts": [controller, {**controller, "id": "f" * 32}]}):
+                path.write_text(session + "\n")
+                with self.assertRaises(SupplySupervisorError):
+                    supervisor._poll_quick("reward")
+            path.write_text(session + "\n")
+            self.assertTrue(supervisor.poll_once())
+            self.assertEqual(writes[-1], ["quick", "claim", "online", "--request-id", session, "--tier", "60"])
+            self.assertEqual(resumes[-1]["claimed_tiers"], [10, 60])
+            self.assertEqual(resumes[-1]["online_minutes"], 63)
+            for changes in ({"tier": 30}, {"character_id": 8}, {"status": "duplicate"}, {"status": "timeout"}):
+                path.write_text(session + "\n")
+                with patch.dict(receipt, changes):
+                    self.assertTrue(supervisor.poll_once())
+                    self.assertEqual(resumes[-1]["status"], "unknown")
+                    self.assertFalse(path.exists())
+                    self.assertFalse(supervisor._poll_quick("reward"))
+                    self.assertNotIn("BEIDOU_REWARD_RESUME", os.environ)
+        self.assertEqual(len(writes), 6)
         self.assertFalse(supervisor.control_lease_path.exists())
 
     def test_scoped_supply_reuses_controller_and_freezes_only_unknown_handoff(self) -> None:
