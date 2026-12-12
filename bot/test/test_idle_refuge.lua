@@ -21,9 +21,11 @@ local function scenario(root)
     local facts, queue = {["agent.goal.request"] = {kind = "idle", epoch = "boot"}}, {}
     local e = {scene = scene, data = data, mobs = mobs, c = c, game = game, facts = facts, accepts = 0}
     local shared = {
-        read = function(topic) if facts[topic] ~= nil then return {value = facts[topic]} end end,
+        read = function(topic)
+            if facts[topic] ~= nil then return {value = facts[topic], session_id = e.scheduler_id} end
+        end,
         publish = function(topic, value)
-            assert(topic ~= "agent.task.combat", "refuge must not start combat")
+            assert(topic ~= "agent.task.combat" or e.hunting, "refuge must not start combat")
             facts[topic] = value
             return true
         end,
@@ -48,6 +50,7 @@ local function scenario(root)
             game = game, scene = scene, shared = shared, events = events}
     end
     local s, m = context("scheduler"), context("movement")
+    e.context = context
     function e.tick(time, skip_move)
         s.tick.time, m.tick.time = time, time
         assert(schedule(s))
@@ -142,6 +145,77 @@ config:write("idle_refuge_delay=0\n")
 config:close()
 e = scenario(root)
 assert(not e.tick(0) and not e.tick(100), "automatic refuge can be disabled")
+
+-- 转职不等空闲倒计时，也不受普通待机关停影响。原狩猎请求不能因内部撤单而结算。
+do
+    local manager = require("lib.agent.manager")
+    local config_file = assert(io.open(root .. "/config.conf", "a"))
+    config_file:write("target_job=232\nresident_rewards_enabled=0\n")
+    config_file:close()
+    local f = scenario(root)
+    local ctx, state = f.context(string.rep("a", 32)), manager.new()
+    local stopped, released = {}, false
+    ctx.plugin_root, ctx.plugin_package_root = "bot", "bot"
+    ctx.plugins = {
+        start = function(id) return id end,
+        stop = function(id, why) assert(why == "profession"); stopped[id] = true; return true end,
+    }
+    ctx.tick.session_status = function(id)
+        return {status = stopped[id] and "cancelled" or "running", control_released = released}
+    end
+    local function control(t)
+        ctx.tick.time, ctx.tick.index = t, (ctx.tick.index or 0) + 1
+        return manager.step(ctx, state)
+    end
+    f.c.level, f.c.job = 29, 200
+    f.hunting = true
+    state.active_request = {kind = "hunt", request_id = "carry", character_id = 7,
+        map_id = 1, scene_generation = 1, hp_floor = 0.3}
+    state.hunt = {request_id = "carry", phase = "starting", version = 0}
+    assert(control(0))
+    f.scheduler_id = state.sessions["agent:scheduler"].session_id
+    f.tick(0)
+    assert(f.facts["agent.goal.status"].state == "active")
+    f.c.level, f.hunting = 30, false
+    assert(control(0.1) and not next(stopped))
+    assert(f.tick(0.1).platform == 2 and f.facts["agent.control.combat"].action == "cancel")
+    assert(f.facts["agent.goal.status"].state == "active")
+    f.c.x, f.c.y = 150, 40
+    f.tick(0.2); f.tick(0.3); f.tick(0.4)
+    assert(f.reason == "safe_platform" and control(0.4) and not next(stopped))
+    f.c.hp = 90
+    f.tick(1.5)
+    assert(control(1.5) and not next(stopped), "damage restarts the stability check")
+    f.tick(2.6)
+    local publisher = f.scheduler_id
+    f.scheduler_id = "stale"
+    assert(control(2.6) and not next(stopped), "another scheduler cannot approve an advance")
+    f.scheduler_id = publisher
+    assert(control(2.7) and next(stopped) and not io.open(root .. "/advance.request"))
+    f.facts["agent.profession.refuge"] = nil -- 执行体退出时运行时收回其事实。
+    released = true
+    local action, reason = control(2.8)
+    assert(action.job == 230 and reason == "advance_handoff")
+    local path = root .. "/growth-advance.receipt.lua"
+    local pending = assert(require("lib.profession.growth_receipt").load(path))
+    assert(pending.active_request.request_id == "carry" and pending.hunt.request_id == "carry")
+    assert(os.remove(root .. "/advance.request"))
+    assert(os.remove(path))
+end
+do
+    -- 仅有刷怪平台且无绳：不能把「没有输入」误作安全；换图后旧请求也不能授权。
+    local f = scenario(root)
+    f.data.monster_spawns = {{x = 150, y = 40}}
+    f.facts["agent.goal.request"] = {kind = "advance_refuge", epoch = "a", map_id = 1,
+        scene_generation = 1, character_id = 7}
+    assert(not f.tick(0) and not f.tick(1.1))
+    local reply = f.facts["agent.profession.refuge"]
+    assert(not reply.ready and reply.reason == "no_refuge")
+    f.scene.scene_generation = 2
+    f.data.monster_spawns = {}
+    f.facts["agent.profession.refuge"] = nil
+    assert(not f.tick(2.2) and not f.facts["agent.profession.refuge"])
+end
 assert(os.remove(root .. "/config.conf"))
 
 -- 高台只能经本图门户到达，选点和执行必须使用相同的场景图。

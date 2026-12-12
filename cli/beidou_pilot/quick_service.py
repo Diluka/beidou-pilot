@@ -14,6 +14,7 @@ from .teleport_catalog import destination_for
 
 _CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
 _WAIT = 20.0
+_CAMERA_WAIT = 3.0
 _UNCONFIRMED = {"script_center_not_confirmed", "script_center_publish_failed"}
 # 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
 _JOB_MENU = {
@@ -110,10 +111,23 @@ class _Service:
                 self.close(page, verified=True)
             raise
 
-    def center(self) -> tuple[JsonObject, int, int]:
-        if not _closed(self.backend.read("dialog")) or self.backend.read("shop").get("open") is not False:
-            raise ClientError("window_blocked", "对话或商店未确认关闭。")
-        self.check()
+    def center(self, *, settle_camera: bool = False) -> tuple[JsonObject, int, int]:
+        # 角色已挂稳时镜头仍可能滑动，导致首页按钮向量随之变化。开窗前只读等待，
+        # 不放宽 click 对当前页面、选项和完整按钮布局的复核，也不重发开窗请求。
+        previous = None
+        until = time.monotonic() + _CAMERA_WAIT
+        while True:
+            dialog = self.backend.read("dialog")
+            if not _closed(dialog) or self.backend.read("shop").get("open") is not False:
+                raise ClientError("window_blocked", "对话或商店未确认关闭。")
+            self.check()
+            viewport = dialog.get("camera_viewport")
+            if not settle_camera or (viewport is not None and viewport == previous):
+                break
+            if time.monotonic() >= until:
+                raise ClientError("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。")
+            previous = viewport
+            time.sleep(0.2)
         page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
         text = _text(page)
         balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", text)
@@ -255,7 +269,7 @@ class _Service:
         label = _JOB_MENU.get(before, {}).get(job)
         if not label:
             raise ClientError("invalid_job", "目标不是当前冒险家的下一转职业。")
-        home, _, _ = self.center()
+        home, _, _ = self.center(settle_camera=True)
         guide = self.advance(home, 69, "快速转职")
         if guide["dialog_type"] != 0 or _text(guide) != "嗨，我是全职业转职官我可以帮助你快速转职哦~~！":
             raise ClientError("guide_changed", "未见转职官引导页。", {"lines": guide["lines"]})
