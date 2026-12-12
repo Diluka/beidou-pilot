@@ -120,7 +120,7 @@ class PetTest(unittest.TestCase):
             "registered_talk_count": 1,
             "focused_talk_dialog_open": True,
             "choices": [],
-            "buttons": [{"control_id": 2, "layout_y": 247}],
+            "buttons": [{"control_id": 2, "layout_y": 247, "root_rect": {"left": 708, "top": 588}}],
         }
         keys = self.backend.read.return_value
         self.enterContext(patch.dict(os.environ, {pet.TOKEN_ENV: "test"}))
@@ -128,7 +128,7 @@ class PetTest(unittest.TestCase):
 
         def close(backend, command, *, before_dispatch):
             self.assertEqual(command, "end")
-            before_dispatch(guide)
+            before_dispatch({**guide, "buttons": [{**guide["buttons"][0], "uncalibrated_vector_x": 2874}]})
 
         act.side_effect = close
         self.backend.read.side_effect = [{"dialog_open": False}, guide, {"registered_talk_count": 0}, keys, keys]

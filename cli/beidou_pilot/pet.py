@@ -167,9 +167,16 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
                 or page.get("registered_talk_count") != 1
                 or not page.get("dialog_address")
                 or page.get("dialog_address") != guide.get("dialog_address")
-                or page.get("buttons") != guide.get("buttons")
             ):
                 raise ClientError("pet_window_blocked", "当前不是已核实的登录操作提示页，未关闭。")
+
+            # 大图入场镜头仍在平移，uncalibrated_vector_x/y 会跟着变化。只认实际命中的结束按钮矩形。
+            def end_button(value: JsonObject):
+                return [b.get("root_rect") for b in value["buttons"] if b["control_id"] == 2]
+
+            expected = end_button(guide)
+            if len(expected) != 1 or not expected[0] or expected != end_button(page):
+                raise ClientError("pet_window_blocked", "登录提示的结束按钮已变化，未点击。")
 
         if guide.get("dialog_open") is True:
             dialogs.act(backend, "end", before_dispatch=verify_guide)
