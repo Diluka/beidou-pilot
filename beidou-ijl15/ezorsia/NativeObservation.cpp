@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "NativeObservation.h"
 #include "NativeEquipAction.h"
+#include "NativePetFacts.h"
 #include "NativeRemoteAttacks.h"
 #include "../../shared/lua-runtime/WorldMapImage.h"
 
@@ -128,6 +129,11 @@ MapleControl::Observation Collect(const std::string& domain) {
         const auto started = std::chrono::steady_clock::now();
         try {
             result.data = selected();
+            if (domain == "character" && equipmentCharacter != 0
+                && result.data["character_id"].Number() == equipmentCharacter)
+                result.data["pet_care"] = BeiDouBridge::NativePetFacts::Character(equipmentCharacter, GetTickCount64());
+            if (domain == "cashshop" && result.data["grid_count"].Number() == 1)
+                result.data["locker"] = BeiDouBridge::NativePetFacts::Locker();
             result.data["read_seconds"] =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         } catch (const ReadError& failure) {

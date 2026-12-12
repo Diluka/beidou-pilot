@@ -210,6 +210,9 @@
     <ClInclude Include="HpMpAlert.h" />
     <ClInclude Include="NativeChatBroadcast.h" />
     <ClInclude Include="NativeBuffs.h" />
+    <ClInclude Include="CashLockerFacts.h" />
+    <ClInclude Include="PetInventoryFacts.h" />
+    <ClInclude Include="NativePetFacts.h" />
     <ClInclude Include="NativeCombatRewards.h" />
     <ClInclude Include="NativeRemoteAttacks.h" />
     <ClInclude Include="NativeChatQueue.h" />
@@ -255,6 +258,7 @@
     <ClCompile Include="AgentBridge.cpp" />
     <ClCompile Include="LoginAction.cpp" />
     <ClCompile Include="NativeObservation.cpp" />
+    <ClCompile Include="NativePetFacts.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard>stdcpp17</LanguageStandard></ClCompile>
     <ClCompile Include="NativeMotion.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="NativeSceneTerrain.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard>stdcpp17</LanguageStandard></ClCompile>
     <!-- Keep the decoder's existing UTF-8 conversion; acknowledge only its C++17 codecvt deprecation. -->
@@ -302,5 +306,4 @@
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>
-
 
