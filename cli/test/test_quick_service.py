@@ -13,6 +13,7 @@ from beidou_pilot.instances import InstancePaths
 from beidou_pilot.quick_service import advance_job, claim_newbie, teleport_apply
 
 CLOSED = {
+    "camera_viewport": {"left": -606, "top": -88, "right": 674, "bottom": 632},
     "dialog_open": None,
     "script_dialog_open": False,
     "focused_talk_dialog_open": False,
@@ -139,6 +140,33 @@ class TestQuickService(QuickServiceCase):
             self.assertEqual(
                 advance_job(self.backend, job=target, request_id=result["request_id"])["status"], "duplicate"
             )
+
+    def test_advance_waits_for_camera_before_opening_once(self):
+        self.state["character"]["job"] = 100
+        self.pages = [home(1200, 300), GUIDE, JOBS, page(0, ["你还没有满足转职条件！"], buttons=(1,)), CLOSED]
+        views = iter((-82, -86, -88, -88))
+
+        def read(domain):
+            if domain == "dialog" and not self.commands:
+                top = next(views)
+                return {**CLOSED, "camera_viewport": {"left": -606, "top": top, "right": 674, "bottom": top + 720}}
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service.time.sleep"):
+            self.assertEqual(advance_job(self.backend, job=110)["reason"], "requirements_not_met")
+        self.assertEqual(list(views), [])
+        self.assertEqual([action for action, _, _ in self.commands], ["open", "click", "click", "click", "click"])
+
+    def test_advance_never_opens_on_unknown_camera_or_intervening_dialog(self):
+        self.state["character"]["job"] = 100
+        self.dialog = {**CLOSED, "camera_viewport": None}
+        with patch("beidou_pilot.quick_service._CAMERA_WAIT", 0):
+            self.assertEqual(advance_job(self.backend, job=110)["reason"], "camera_unsettled")
+        self.dialog = CLOSED
+        with patch("beidou_pilot.quick_service.time.sleep", side_effect=lambda _: setattr(self, "dialog", GUIDE)):
+            self.assertEqual(advance_job(self.backend, job=110)["reason"], "window_blocked")
+        self.assertEqual(self.commands, [])
 
     def test_advance_waits_for_initial_button_layout_without_a_second_click(self):
         self.state["character"]["job"] = 100

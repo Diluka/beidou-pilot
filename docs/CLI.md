@@ -424,7 +424,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 - `claim online` 必须传 `--tier`，可选 `10/30/60/120/240/360/480` 分钟，其他两类领取不能传。只点击本档“领取”，确认清单后核对金币、点券、指导书和高档位的绝对音感，再重读同档已领标记。菜单已领时返回 `already_claimed`，时长不够返回 `rejected/insufficient_time`，背包不足返回 `rejected/inventory_full` 并保留原提示。已识别的菜单返回 `online_minutes`、`claimed_tiers`。领取前的失败若能确认尚未提交发奖，会标记 `reward_submitted=false`。
 
   签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[新版 Bot](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
-- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
+- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。以当前页面核对的名称和标价为准，余额不足、无可核验价格或选项不在可点击范围时不确认。只有到达目标地图且扣款与页面价格一致才返回 `arrived`。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
