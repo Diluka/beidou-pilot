@@ -298,8 +298,15 @@ def _verify_shop_closed(backend: Backend) -> None:
         )
 
 
-def buy(backend: Backend, item_id: int, count: int = 1) -> JsonObject:
-    return _trade(backend, "buy", item_id, count)
+def buy(
+    backend: Backend,
+    item_id: int,
+    count: int = 1,
+    *,
+    expect_npc: int | None = None,
+    expect_unit_price: int | None = None,
+) -> JsonObject:
+    return _trade(backend, "buy", item_id, count, expect_npc=expect_npc, expect_unit_price=expect_unit_price)
 
 
 def sell(
@@ -493,6 +500,9 @@ def _trade(
     dominator_slot: int | None = None,
     dominator_fingerprint: str | None = None,
     max_proceeds: int | None = None,
+    *,
+    expect_npc: int | None = None,
+    expect_unit_price: int | None = None,
 ) -> JsonObject:
     if not 1 <= count <= 1000:
         raise ClientError("invalid_count", "单次交易数量须为 1 至 1000。")
@@ -535,6 +545,10 @@ def _trade(
             )
         item = matches[0]
         price = item["unit_price"]
+        if (expect_npc is not None and snapshot["npc_id"] != expect_npc) or (
+            expect_unit_price is not None and price != expect_unit_price
+        ):
+            raise ClientError("shop_quote_changed", "商店或单价与补给交接时不同，未提交购买。")
         raw_price = item["raw_price"]
         if price is None or price < 0 or item["bundle_quantity"] > 1 or not isinstance(raw_price, int) or raw_price < 0:
             raise ClientError("shop_price_unsupported", "当前商品涉及未覆盖的折扣、补充或成组交易。")

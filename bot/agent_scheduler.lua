@@ -18,6 +18,7 @@ ensure_package_path()
 local protocol = require("lib.agent.protocol")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
+local crossing = require("lib.movement.crossing")
 local attack_handler = require("lib.agent.attack_handler")
 local dev_goal = require("lib.agent.dev_goal")
 local io_module = require("lib.io")
@@ -57,6 +58,9 @@ local function request_spec(request)
         if type(request.y) == "number" then target.y = request.y end
         if type(request.platform) == "number" then target.platform = request.platform end
         if type(request.block) == "string" then target.block = request.block end
+        if target.kind == "crossing" then
+            target.map_id, target.target_map_id, target.portal = request.map_id, request.target_map_id, request.portal
+        end
         -- 顺路清怪偏好由 Handler 扩展成并发 combat 任务。
         if request.avoid_damage == 1 then
             target.avoid_damage = true
@@ -173,6 +177,8 @@ function main(context)
     if request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         local spec = request_spec(request)
+        state.agent_crossing = spec and spec.target and spec.target.kind == "crossing"
+        state.crossing_generation = state.agent_crossing and context.tick.scene_generation or nil
         if not spec then
             state.agent_request_id = request.request_id
             state.agent_goal_id = nil
@@ -206,15 +212,25 @@ function main(context)
     if cancel and type(cancel.request_id) == "string" and cancel.request_id == state.agent_request_id then
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         state.agent_cancelled_request_id = cancel.request_id
-        context.shared.publish(STATUS_TOPIC, {
-            request_id = state.agent_request_id,
-            goal_id = state.agent_goal_id or "",
-            state = "cancelled",
-            reason = "cancelled",
-        }, SHARED_TTL_MS, "role")
+        if not state.agent_crossing or not state.agent_goal_id then
+            context.shared.publish(STATUS_TOPIC, {
+                request_id = state.agent_request_id,
+                goal_id = state.agent_goal_id or "",
+                state = "cancelled",
+                reason = "cancelled",
+            }, SHARED_TTL_MS, "role")
+        end
     end
     local env = env_of(context)
     env.now = now
+    -- 换图暂停所有 main，但共享心跳 TTL 仍会到期。首次恢复只重开当前单段的心跳窗口，
+    -- 仍由 movement 核实落点并返回结果，未恢复的执行器照常超时。
+    if state.crossing_generation and state.crossing_generation ~= context.tick.scene_generation then
+        state.crossing_generation = nil
+        local goal = agent.goals[state.agent_goal_id]
+        local task = goal and agent.tasks[goal.tasks[1]]
+        if task and task.state == "active" then task.last_seen = now end
+    end
     local ok, reason = scheduler.step(agent, env)
     if not ok then
         context.state.agent_error = tostring(reason)
@@ -227,10 +243,14 @@ function main(context)
     if state.agent_request_id and state.agent_goal_id then
         local status = scheduler.goal_status(agent, state.agent_goal_id)
         if status then
+            -- 内核取消即释放逻辑槽；原生移动键可能仍在释放，主控此时不能开始下一段。
+            local releasing = state.agent_crossing and status.state == "cancelled"
+                and not crossing.released(context.game.player)
+            if status.state == "cancelled" and not releasing then state.agent_crossing = nil end
             context.shared.publish(STATUS_TOPIC, {
                 request_id = state.agent_request_id,
                 goal_id = status.id,
-                state = status.state,
+                state = releasing and "cancelling" or status.state,
                 reason = tostring(status.reason or ""),
             }, SHARED_TTL_MS, "role")
         end

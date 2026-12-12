@@ -132,3 +132,32 @@ file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"
 assert(text:find('"escort":{"request_id":"safe","phase":"travelling"', 1, true)
     and not text:find('"combat":', 1, true), "travel defense must not masquerade as a combat goal")
 print("agent manager integration tests passed")
+
+-- 自动补给结束后，即便没有更换主控，也不能重用已取消的内部请求。
+local worker = require("lib.agent.maintenance")
+local original = worker.step
+local current = manager.new()
+current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous"}
+current.pending_moves["old-fight"] = {}
+current.maintenance = {catalog={},report={}}
+context.tick.script_id = string.rep("b",32)
+context.game.world = {map_id=101000000}
+worker.step = function() return {kind="start_supply"} end
+manager.step(context,current)
+assert(current.active_request==nil and current.maintenance.job.previous.request_id=="old-fight")
+worker.step = function(self)
+    local previous=self.job.previous
+    self.job=nil
+    return {kind="finish",ok=true,previous=previous}
+end
+manager.step(context,current)
+local resumed=current.active_request.request_id
+assert(resumed~="old-fight")
+worker.step = function() end
+facts["agent.goal.status"]={value={request_id="old-fight",state="cancelled"}}
+manager.step(context,current)
+assert(current.active_request.request_id==resumed and not results["external-id"])
+facts["agent.goal.status"]={value={request_id=resumed,state="done"}}
+manager.step(context,current)
+assert(results["external-id"]=="ok")
+worker.step = original

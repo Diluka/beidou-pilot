@@ -14,6 +14,7 @@ local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
+local maintenance = require("lib.agent.maintenance")
 
 local M = {}
 
@@ -119,7 +120,9 @@ local function step_sessions(context, state, now)
             goto continue
         end
         entry.sequence = entry.sequence + 1
-        local id = session_id_for(spec.id, entry.sequence)
+        -- 交还操作权后主控会在同一运行实例续启；不能复用历史插件会话 ID。
+        local id = session_id_for((context.tick.script_id or "") .. spec.id, entry.sequence)
+        entry.stopping = nil
         local ok, started, start_reason = pcall(
             context.plugins.start, id, source, context.plugin_package_root)
         if not ok or not started then
@@ -572,6 +575,20 @@ local function handle_combat(context, state, command, now)
 end
 
 cancel_active = function(context, state, reason)
+    if state.maintenance and state.maintenance.job then
+        local job = state.maintenance.job
+        if job.kind == "supply" then
+            io_module.event(context, "agent/supply", {status = reason or "cancelled", request_id = job.id})
+        elseif job.id then
+            state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
+        end
+        if job.previous then
+            state.pending_moves[job.previous.request_id] = {
+                command_id = job.previous.command_id, result_reason = reason or "cancelled",
+            }
+        end
+        maintenance.cancel(state.maintenance)
+    end
     local request = state.active_request
     if not request then return end
     local cancel_id = "cancel-" .. tostring(state.cancel_seq or 0)
@@ -589,10 +606,31 @@ end
 
 local function handle_cancel(context, state, command)
     cancel_active(context, state, "cancelled")
+    if state.maintenance then state.maintenance.suppress = true end
     accept_command(context, command)
 end
 
 local function handle_command(context, state, command, now)
+    if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
+        local worker = state.maintenance
+        if not worker then return reject_command(context, command, "agent_maintenance_unavailable") end
+        local actor, world = context.game.character, context.game.world
+        if not world.ready or (command.session_id and command.session_id ~= context.tick.script_id)
+            or (command.character_id and tonumber(command.character_id) ~= actor.id) then
+            return reject_command(context, command, "identity_changed")
+        end
+        if command.kind == "supply" and worker.job and worker.job.kind == "supply" then
+            if worker.job.id then return reject_command(context, command, "supply_busy") end
+            worker.job.id = command.id
+            return accept_command(context, command)
+        end
+        if command.kind == "supply" and not worker.catalog then
+            return reject_command(context, command, "supply_catalog_unavailable")
+        end
+        cancel_active(context, state, "superseded")
+        maintenance.start(worker, command.kind, command.id, tonumber(command.target))
+        return accept_command(context, command)
+    end
     if command.kind == "move" then return handle_move(context, state, command, now) end
     if command.kind == "combat" then return handle_combat(context, state, command, now) end
     if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
@@ -632,7 +670,7 @@ local function finish_pending(context, state, status)
             return
         end
     end
-    if not io_module.move_result(context, status.request_id, pending.result_reason or nil) then return end
+    if not io_module.move_result(context, pending.command_id or status.request_id, pending.result_reason or nil) then return end
     state.pending_moves[status.request_id] = nil
     if state.active_request and state.active_request.request_id == status.request_id then
         state.active_request = nil
@@ -642,6 +680,48 @@ end
 local function publish_active_request(context, state)
     if not state.active_request then return end
     context.shared.publish(REQUEST_TOPIC, state.active_request, REQUEST_TTL_MS, "role")
+end
+
+local function handle_maintenance(context, state, result)
+    if not result then return end
+    local worker = state.maintenance
+    if result.kind == "move" then
+        local child = result.request
+        state.leg = (state.leg or 0) + 1
+        child.command_id = worker.job.id or "supply"
+        child.request_id = context.tick.script_id .. "-leg-" .. state.leg
+        child.kind, child.version = "navigate", protocol.VERSION
+        publish_request(context, state, child)
+    elseif result.kind == "start_supply" then
+        local previous = state.active_request
+        if previous then
+            state.pending_moves[previous.request_id] = nil
+            cancel_active(context, state, "restock")
+        end
+        maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
+        worker.job.previous = previous
+    elseif result.kind == "finish" then
+        state.active_request = nil
+        if result.id then
+            local pending = {result_reason = false}
+            if not result.ok or result.status == "partial_safe" then pending.result_reason = result.status end
+            state.pending_moves[result.id] = pending
+        end
+        local previous = result.previous
+        if previous then
+            if result.ok and previous.mode ~= "objects" then
+                -- 外部回执仍属于原命令，调度器必须看到新的请求，不能吃到旧取消回执。
+                state.leg = (state.leg or 0) + 1
+                previous.request_id = context.tick.script_id .. "-resume-" .. state.leg
+                previous.published_at = nil
+                state.pending_moves[previous.request_id] = {command_id = previous.command_id}
+                publish_request(context, state, previous)
+            else
+                state.pending_moves[previous.request_id] = {command_id = previous.command_id,
+                    result_reason = result.ok and "target_changed" or result.status}
+            end
+        end
+    end
 end
 
 function M.new()
@@ -658,10 +738,32 @@ function M.step(context, state)
     if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
     context.state.bot_root = context.state.bot_root or "/work/bot"
     local now = now_of(context)
-    step_sessions(context, state, now)
+    if context.agent_maintenance and not state.maintenance then
+        state.maintenance = maintenance.new(context)
+    end
+    local worker = state.maintenance
+    if not worker or not worker.handoff then step_sessions(context, state, now) end
     update_targets(context, state)
     poll_commands(context, state, now)
-    finish_pending(context, state, read_status(context))
+    if worker and worker.handoff then
+        if #receipts.pending(context) > 0 then
+            io_module.publish(context, world_module.observe(context), now, "agent")
+            if #receipts.pending(context) > 0 then return true end
+        end
+        local result = maintenance.release(worker, context, state.sessions)
+        if result and result.done then return result end
+        handle_maintenance(context, state, result)
+        return true
+    end
+    local status = read_status(context)
+    finish_pending(context, state, status)
+    if worker then
+        local child = worker.child
+        local busy = state.active_request and state.active_request.mode ~= "area_continuous"
+        local result = maintenance.step(worker, context, status, busy)
+        if child and worker.child ~= child then state.active_request = nil end
+        handle_maintenance(context, state, result)
+    end
     for request_id, pending in pairs(state.pending_moves) do
         if pending.result_reason ~= nil then
             finish_pending(context, state, {request_id = request_id})

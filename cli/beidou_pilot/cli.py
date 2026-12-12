@@ -287,6 +287,8 @@ def parser() -> Parser:
     q.add_argument("--max-proceeds", type=int, help="sell 成交总收入上限（正整数，最大 uint32）")
     q.add_argument("--npc-object-id", type=int)
     q.add_argument("--npc-template-id", type=int)
+    q.add_argument("--expect-npc", type=int, help="buy 交接时核对商店 NPC 模板")
+    q.add_argument("--expect-unit-price", type=int, help="buy 交接时核对已选单价")
     q.add_argument("--subject-fingerprint")
     q.add_argument("--dominator-slot", type=int)
     q.add_argument("--dominator-fingerprint")
@@ -561,6 +563,31 @@ def start_default_bot(
     if use_legacy and (IMAGE_BOT_ROOT / "legacy" / "plugins.conf").is_file():
         plugin_root = IMAGE_BOT_ROOT / "legacy"
     plugin_package_root = "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")
+    context: JsonObject = {"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root}
+    if not use_legacy and os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
+        from . import supply_catalog
+        from .control_lease import TOKEN_ENV, require_workflow_character
+
+        # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
+        context["agent_maintenance"] = seconds is None
+        catalog_path = backend.runtime.run_dir / "agent-supply.tsv"
+        try:
+            supply_catalog.prepare(backend, catalog_path)
+        except ClientError as error:
+            if error.code != "supply_catalog_unavailable":
+                raise
+            context["supply_error"] = error.code
+        else:
+            context["supply_catalog"] = str(catalog_path)
+        resume = os.environ.get("BEIDOU_AGENT_RESUME")
+        if resume:
+            payload = json.loads(resume)
+            if not isinstance(payload, dict) or not os.environ.get(TOKEN_ENV) or seconds is not None:
+                raise ClientError("agent_resume_invalid", "仅接受同一角色的补给交接。")
+            require_workflow_character(payload.get("character_id"))
+            if not state["character"] or state["character"]["id"] != payload.get("character_id"):
+                raise ClientError("agent_resume_invalid", "续启角色与原主控不符。")
+            context["agent_resume"] = payload
     report = launch_script(
         bridge,
         entry,
@@ -569,7 +596,7 @@ def start_default_bot(
         package_root=package_root,
         seconds=seconds,
         wait_for_start=True,
-        extra_context={"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root},
+        extra_context=context,
     )
     if report.get("status") == "running":
         if use_legacy:
@@ -1221,6 +1248,15 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         sale_guard = (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint)
         npc_target = (args.npc_object_id, args.npc_template_id)
+        if args.expect_npc is not None or args.expect_unit_price is not None:
+            if (
+                args.action != "buy"
+                or not args.expect_npc
+                or args.expect_npc < 0
+                or not args.expect_unit_price
+                or args.expect_unit_price < 0
+            ):
+                raise ClientError("usage", "shop buy 预期商店与单价须同时指定为正整数。")
         if args.action != "sell" and args.max_proceeds is not None:
             raise ClientError("usage", "成交金额上限只适用于 shop sell。")
         if args.action != "sell" and any(value is not None for value in sale_guard):
@@ -1243,7 +1279,9 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.item is None:
             raise ClientError("usage", "shop buy/sell需要物品ID。")
         return (
-            shop.buy(backend, args.item, args.count)
+            shop.buy(
+                backend, args.item, args.count, expect_npc=args.expect_npc, expect_unit_price=args.expect_unit_price
+            )
             if args.action == "buy"
             else shop.sell(
                 backend,

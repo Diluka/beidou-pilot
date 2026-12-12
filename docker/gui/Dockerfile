@@ -103,7 +103,7 @@ LABEL org.opencontainers.image.title="beidou-pilot-gui" \
 ENV LANG=zh_CN.UTF-8 DISPLAY=:97 WINEPREFIX=/work/runtime/prefix WINEARCH=win32 \
     CLIENT_ROOT=/work MAPLE_BACKEND=beidou MAPLE_RESOURCES_CONFIG=/work/config/resources.json \
     BEIDOU_QUEST_ROOT=/work/bot/quest BEIDOU_SUPPLY_ROOT=/work/bot/supply LD_LIBRARY_PATH=/opt/beidou-pilot/lib \
-    PYTHONPATH=/opt/beidou-pilot/cli PYTHONDONTWRITEBYTECODE=1
+    PYTHONPATH=/opt/beidou-pilot/cli:/opt/beidou-pilot PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["python3", "/opt/beidou-pilot/entrypoint.py"]

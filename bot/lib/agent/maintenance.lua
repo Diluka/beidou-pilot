@@ -1,0 +1,372 @@
+-- 新主控的任务交接。库存、宠物、药品各有独立状态；这里只编排本轮到店或跨图行程。
+local supplies = require("lib.supply.plan")
+local trade = require("lib.supply.trade")
+local inventory_catalog = require("lib.agent.supply_catalog")
+local pet = require("lib.care.pet")
+local medicine = require("lib.care.medicine")
+local query = require("lib.navigation.query")
+local route = require("lib.navigation.route")
+local io_module = require("lib.io")
+local M = {}
+
+-- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
+local function ownership(inventory)
+    if inventory.status ~= "ok" or not inventory.checksums_valid then return nil end
+    for _, item in ipairs(inventory.items or {}) do
+        if item.inventory_type == 5 and item.item_id // 10000 == 500 then return true end
+    end
+end
+
+local function new_cycle(job)
+    local cycle = trade.new()
+    cycle.skipped = job.visited or {}
+    job.visited = cycle.skipped
+    return cycle
+end
+
+function M.new(context)
+    local data, reason = inventory_catalog.read(context.supply_catalog)
+    local self = {
+        catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(),
+        next_check = 0, report = {supply = reason or "watching", catalog_error = context.supply_error},
+    }
+    context.state.maintenance = self.report
+    local receipt = context.agent_resume
+    if receipt then
+        self.job, self.receipt = receipt.resume, receipt
+        self.pet.done, self.pet.reason = true, self.job.pet_reason
+        if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
+        self.report.supply = self.job.kind
+    end
+    return self
+end
+
+function M.cancel(self)
+    if self.query then query.cancel(self.query) end
+    self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
+    self.cycle, self.live, self.handoff = nil, nil, nil
+    self.last_shortage = self.shortage
+    self.report.supply = "cancelled"
+end
+
+function M.start(self, kind, id, target, origin)
+    if kind == "supply" and not self.catalog then return nil, "supply_catalog_unavailable" end
+    self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
+    if kind == "supply" then
+        self.cycle = new_cycle(self.job)
+        self.report.supply = "planning"
+    end
+    return true
+end
+
+local function finish(self, context, reason)
+    local job = self.job
+    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe"
+    if self.query then query.cancel(self.query) end
+    if job.kind == "supply" then
+        self.report.supply = reason
+        self.restocked = true
+        -- 本轮未买齐时保留结果。相同的缺货事实不导致无限往返；新指令仍可主动补给。
+        self.last_shortage = self.shortage
+    end
+    self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
+    self.cycle, self.live, self.handoff = nil, nil, nil
+    io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto})
+    return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
+end
+
+local function handoff(self, context, operation)
+    local world = context.game.world
+    self.job.pet_reason = self.pet.reason
+    self.handoff = {
+        done = true, kind = "agent_operation", character_id = context.game.character.id,
+        map_id = world.map_id, scene_generation = world.scene_generation, operation = operation, resume = self.job,
+    }
+    return {kind = "yield"}
+end
+
+-- 只有主控观察到全部子会话释放输入，才允许唤醒宿主。文件不带任何操作参数。
+function M.release(self, context, sessions)
+    local action = self.handoff
+    local game = context.game
+    if game.character.id ~= action.character_id or game.world.map_id ~= action.map_id
+        or game.world.scene_generation ~= action.scene_generation then
+        return finish(self, context, "handoff_scene_changed")
+    end
+    local waiting = context.tick.control_release_pending
+    for _, entry in pairs(sessions) do
+        if entry.session_id then
+            local status = context.tick.session_status(entry.session_id)
+            if not status then return finish(self, context, "session_unknown") end
+            if status.status == "running" or status.status == "starting" then
+                if not entry.stopping then
+                    local ok = context.plugins.stop(entry.session_id, "agent_handoff")
+                    if not ok then return finish(self, context, "plugin_stop_failed") end
+                    entry.stopping = true
+                end
+                waiting = true
+            elseif not status.control_released then
+                waiting = true
+            end
+        end
+    end
+    if waiting then return end
+    local path = context.state.bot_root .. "/agent-operation.request"
+    local file = io.open(path .. ".tmp", "wb")
+    if not file then return finish(self, context, "handoff_write_failed") end
+    local written = file:write(context.tick.script_id, "\n")
+    if not file:close() or not written or not os.rename(path .. ".tmp", path) then
+        return finish(self, context, "handoff_publish_failed")
+    end
+    action.created_ms = os.time() * 1000
+    return action
+end
+
+local function observe(self, context, now)
+    local game = context.game
+    local has_pet = ownership(game.inventory)
+    if not self.pet.done then
+        pet.step(self.pet, {owned = has_pet})
+        self.report.pet = self.pet.reason
+        io_module.event(context, "agent/pet", {reason = self.pet.reason})
+    end
+    self.report.pet = self.pet.reason
+    if not self.catalog then return end
+    local p = supplies.plan(game, self.catalog, has_pet)
+    self.stock = p
+    self.report.inventory_error = p.error
+    if p.error then return end
+    self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
+    self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
+    self.report.food = p.roles.food and p.roles.food.have
+    -- 已知持有与能确认出战/药品栏是不同事实。当前桥缺少的字段保持未知。
+    medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked})
+    self.report.medicine, self.restocked = self.medicine.checks, nil
+    self.shortage = p.low and table.concat({p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
+        p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
+        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?"}, ":") or nil
+    if not p.low then self.last_shortage = nil end
+end
+
+local function request_routes(self, context, goals, batch)
+    if not self.query then
+        local state, error = query.new(context, context.game.world.map_id, goals, {batch = batch})
+        if not state then return nil, error end
+        self.query = state
+    end
+    local routes, reason = query.poll(context, self.query)
+    if reason ~= "pending" then self.query = nil end
+    return routes, reason
+end
+
+local function plan_route(self, game, target, options)
+    options.teleport_ready = not self.job.no_teleport
+    local actor = game.character
+    options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
+    options.scroll_count = self.report.scrolls
+    -- 只有原版实测命中的卷轴落点才可作为边。不能从地图名或 returnMap 推断。
+    return route.plan(game.world.map_id, target, options)
+end
+
+local function move(self, request)
+    self.child = request
+    return {kind = "move", request = request}
+end
+
+local function travel(self, context)
+    local job, game = self.job, context.game
+    if not self.plan then
+        local routes, why = request_routes(self, context, {job.target}, false)
+        if not routes then
+            if why ~= "pending" then return finish(self, context, why) end
+            return
+        end
+        local plan, reason = plan_route(self, game, job.target, routes[job.target])
+        if not plan then return finish(self, context, reason) end
+        self.plan = plan
+    end
+    local result = route.step(self.plan, {map_id = game.world.map_id, scroll_count = self.report.scrolls,
+        mesos = game.character.mesos_checksum_valid and game.character.mesos or nil})
+    if result.status == "arrived" then self.plan = nil; return end
+    if result.status ~= "action" then return finish(self, context, result.reason or result.status) end
+    local leg = result.leg
+    if leg.kind == "teleport" then
+        return handoff(self, context, {kind = "teleport", destination = leg.to})
+    elseif leg.kind == "portal" then
+        local point = leg.portal_at[1]
+        return move(self, {target_kind = "crossing", map_id = leg.from, target_map_id = leg.to,
+            portal = leg.portal, x = point[1], y = point[2]})
+    end
+    return finish(self, context, "scroll_not_verified")
+end
+
+local function select_shop(self, context)
+    local maps = {}
+    for _, shop in ipairs(self.catalog.shops) do maps[#maps + 1] = shop.map_id end
+    local routes, why = request_routes(self, context, maps, true)
+    if not routes then return nil, why end
+    local evaluated = {}
+    for _, shop in ipairs(self.catalog.shops) do
+        local id = shop.map_id
+        if evaluated[id] == nil then evaluated[id] = plan_route(self, context.game, id, routes[id]) or false end
+        shop.reachable, shop.cost = not not evaluated[id], evaluated[id] and evaluated[id].cost or nil
+    end
+    observe(self, context, context.tick.time)
+    return trade.choose(self.cycle, self.stock, self.catalog.shops)
+end
+
+local function shop_target(game, npc_id)
+    local found
+    for _, npc in ipairs(game.scene.npcs or {}) do
+        if npc.template_id == npc_id then
+            if found then return nil end
+            found = npc
+        end
+    end
+    return found
+end
+
+local function return_from_operation(self, context)
+    local receipt = self.receipt
+    local job, result, op = self.job, receipt.result, receipt.operation
+    self.receipt = nil
+    if context.game.character.id ~= receipt.character_id or context.game.world.map_id ~= result.map_id
+        or context.game.world.scene_generation ~= result.scene_generation then return "resume_identity_changed" end
+    if op.kind == "teleport" then
+        -- 交接结束后只走余程；明确拒绝时同样不能重复点击。
+        job.no_teleport = true
+        if not result.ok then return result.reason or "teleport_rejected" end
+        if result.map_id ~= op.destination then return "teleport_unconfirmed" end
+        return
+    end
+    if job.kind ~= "supply" or job.npc ~= op.npc_id then return "invalid_supply_resume" end
+    if not self.stock or self.stock.error then return self.stock and self.stock.error or "supply_catalog_unavailable" end
+    if op.kind == "shop_close" then
+        if not result.ok then return result.reason or "shop_close_failed" end
+        trade.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited")
+        job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
+        return
+    end
+    if op.kind == "shop_buy" then
+        self.cycle.pending, job.tx = job.tx, nil
+        if not result.ok then
+            trade.reject(self.cycle, result.reason)
+            job.close = true
+        else
+            local ok, reason = trade.confirm(self.cycle, self.stock)
+            if not ok then return reason end
+            job.batches = (job.batches or 0) + 1
+        end
+    elseif op.kind ~= "shop_open" or not result.ok then
+        return result.reason or "shop_open_failed"
+    end
+    self.live = result.shop
+    if not self.live then return result.shop_error or "shop_unconfirmed" end
+end
+
+local function supply_step(self, context)
+    local job, p, game = self.job, self.stock, context.game
+    if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
+    if not job.target then
+        local shop, reason
+        -- 没有金币或所有待购物品都装不下时，换商店也无济于事。已有组可原槽充值。
+        local possible = false
+        for _, order in ipairs(p.orders) do
+            if order.kind == "recharge" or p.free_slots > 0 then possible = true; break end
+            if order.kind == "buy" and order.stack_max then
+                for _, row in pairs(p.slots) do
+                    if row.item_id == order.item_id and row.quantity and row.quantity < order.stack_max then
+                        possible = true
+                        break
+                    end
+                end
+            end
+        end
+        if possible and (p.mesos or 0) > 0 and not job.out_of_budget then
+            shop, reason = select_shop(self, context)
+            if reason == "pending" then return end
+            p = self.stock
+        end
+        if not shop then
+            if reason and reason ~= "partial" and reason ~= "complete" then return finish(self, context, reason) end
+            job.outcome = p.complete and "complete" or (p.safe_to_resume and "partial_safe" or "partial_unsafe")
+            if not p.safe_to_resume or not job.origin or game.world.map_id == job.origin then
+                return finish(self, context, job.outcome)
+            end
+            job.returning, job.target = true, job.origin
+            return
+        end
+        job.target, job.npc = shop.map_id, shop.npc_id
+        self.report.supply = "travel"
+    end
+    if game.world.map_id ~= job.target then return travel(self, context) end
+    self.plan = nil
+    if job.returning then return finish(self, context, job.outcome) end
+    if not self.live then
+        local npc = shop_target(game, job.npc)
+        if not npc or not npc.object_id or not npc.x or not npc.y then return finish(self, context, "npc_unavailable") end
+        local c = game.character
+        if (c.x - npc.x)^2 + (c.y - npc.y)^2 > 100^2 then
+            if job.approached then return finish(self, context, "npc_out_of_range") end
+            job.approached = true
+            return move(self, {target_kind = "point", x = npc.x, y = npc.y, tolerance = 25})
+        end
+        return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
+    end
+    self.report.supply = "shopping"
+    local shop
+    for _, candidate in ipairs(self.catalog.shops) do
+        if candidate.map_id == job.target and candidate.npc_id == job.npc then shop = candidate; break end
+    end
+    if not shop then return finish(self, context, "shop_unconfirmed") end
+    local tx = not job.close and trade.step(self.cycle, p, shop, self.live)
+    if tx and tx.kind == "buy" then
+        job.tx = tx
+        return handoff(self, context, {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
+            count = tx.count, unit_price = tx.cost // tx.count})
+    end
+    if tx and tx.kind == "wait" then return finish(self, context, tx.reason) end
+    if tx and tx.kind == "hold" then return finish(self, context, tx.reason) end
+    for _, reason in pairs(self.cycle.reasons) do
+        if reason == "insufficient_mesos" then job.out_of_budget = true end
+    end
+    job.close = nil
+    return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
+end
+
+function M.step(self, context, status, busy)
+    local now, game = context.tick.time, context.game
+    if not game.world.ready or not game.character.id then return end
+    if self.job and self.child then
+        if not status or status.request_id ~= self.child.request_id then return end
+        if status.state == "failed" or status.state == "cancelled" then
+            return finish(self, context, status.reason or status.state)
+        end
+        if status.state ~= "done" then return end
+        self.child = nil
+    end
+    if now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
+        observe(self, context, now)
+        self.next_check = now + 1
+    end
+    if self.receipt then
+        local reason = return_from_operation(self, context)
+        if reason then return finish(self, context, reason) end
+    end
+    local job = self.job
+    if not job then
+        if self.suppress then
+            self.suppress, self.last_shortage = nil, self.shortage
+        elseif not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
+            and self.shortage ~= self.last_shortage and (self.stock.mesos or 0) > 0 then
+            return {kind = "start_supply"}
+        end
+        return
+    end
+    if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
+    if job.kind == "supply" then return supply_step(self, context) end
+    if game.world.map_id == job.target then return finish(self, context, "arrived") end
+    return travel(self, context)
+end
+
+return M

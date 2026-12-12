@@ -567,6 +567,13 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(100, result["actual_total_price"])
         self.assertEqual(IDENTITY["request_id"], result["request_id"])
 
+    def test_changed_supply_shop_or_price_does_not_buy(self) -> None:
+        for npc, price in ((11101, 50), (11100, 49)):
+            with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
+                shop.buy(FakeBackend(snapshot()), 2000000, expect_npc=npc, expect_unit_price=price)
+            self.assertEqual("shop_quote_changed", error.exception.code)
+            native.assert_not_called()
+
     def test_purchase_pending_dialog_does_not_publish_or_confirm(self) -> None:
         backend = FakeBackend(snapshot(quantity_dialog={"window": {}, "value": 1}))
         with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:

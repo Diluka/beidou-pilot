@@ -3,14 +3,14 @@
 -- Handler 只做拆解和终态判定，不写动作；movement 独占 move 槽，combat 独占 skill 槽。
 local M = {}
 
-local KINDS = {point = true, platform = true}
+local KINDS = {point = true, platform = true, crossing = true}
 
 function M.start(goal, _now)
     local spec = goal.spec
     local target = type(spec.target) == "table" and spec.target or {}
     local kind = target.kind or "point"
     if not KINDS[kind] then error("invalid_target_kind:" .. tostring(kind)) end
-    if kind == "point" then
+    if kind == "point" or kind == "crossing" then
         if type(target.x) ~= "number" or type(target.y) ~= "number" then error("invalid_target_point") end
     elseif type(target.platform) ~= "number" then
         error("invalid_target_platform")
@@ -24,12 +24,21 @@ function M.start(goal, _now)
         stay_after_arrival = target.stay_after_arrival == true,
     }
     if type(target.block) == "string" and target.block ~= "" then params.block = target.block end
+    if kind == "crossing" then
+        if type(target.map_id) ~= "number" or target.map_id <= 0 or target.map_id >= 999999999
+            or type(target.target_map_id) ~= "number" or target.target_map_id <= 0 or target.target_map_id >= 999999999
+            or target.target_map_id == target.map_id or type(target.portal) ~= "string" or target.portal == "" then
+            error("invalid_crossing")
+        end
+        params.map_id, params.target_map_id, params.portal = target.map_id, target.target_map_id, target.portal
+        params.request_id = spec.request_id
+    end
     local tasks = {{
         executor = "movement",
         slots = {"move"},
         params = params,
     }}
-    if target.avoid_damage == true then
+    if kind ~= "crossing" and target.avoid_damage == true then
         params.avoid_damage, params.request_id = true, spec.request_id
         params.map_id = target.map_id
         tasks[#tasks + 1] = {

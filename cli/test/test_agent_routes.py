@@ -1,0 +1,186 @@
+"""主控路线邮箱只读投影合同，不需要运行中的游戏。"""
+
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from beidou_pilot import agent_routes
+from beidou_pilot.errors import ClientError
+
+
+def _route(start, goal, *, timeout):
+    report = {
+        "source": "native_world_map",
+        "start": start,
+        "goal": goal,
+        "status": "no_route",
+        "error": "no_route",
+        "legs": [],
+    }
+    if start in (100, 101000000):
+        report.update(
+            status="ok",
+            error=None,
+            legs=[
+                {
+                    "from": start,
+                    "to": goal,
+                    "portal": "east00",
+                    "portal_at": [[-1, 2], [3, 4]],
+                    "receiver_at": [[9, 10]],
+                }
+            ],
+        )
+    return report
+
+
+class AgentRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.backend = Mock(root=self.root)
+        self.request = self.root / "agent-routes.request"
+        self.result = self.root / "agent-routes.result"
+        self.session = "a" * 32
+        self.script = {
+            "id": self.session,
+            "status": "running",
+            "module_root": "/opt/beidou-pilot/bot",
+            "modules": [{"name": "lib.agent.manager"}],
+        }
+        self.state = {
+            "instance_id": "native-1",
+            "scene_generation": 4,
+            "ready": True,
+            "map_id": 100,
+            "character": {"id": 7},
+            "scripts": [self.script],
+        }
+        self.bridge = self.enterContext(patch.object(agent_routes, "BridgeClient")).return_value
+        self.bridge.snapshot.return_value = self.state
+        self.observer = self.enterContext(patch.object(agent_routes, "NativeObserver")).return_value
+        self.observer.route.side_effect = _route
+
+    def publish(self, goals="5", mode="full", lifetime=90):
+        text = f"R1\tnative-1\t{self.session}\t7\t4\t100\t{int(time.time()) + lifetime}\t1\t{mode}\t{goals}\n"
+        self.request.write_text(text)
+        return text
+
+    def serve(self):
+        return agent_routes.serve_routes(self.backend, self.root)
+
+    def test_preselection_only_queries_distinct_external_maps(self):
+        goals = [*range(1, 50), 101000000, 101000000, 100]
+        header = self.publish("\t".join(map(str, goals)), "batch")
+        self.assertTrue(self.serve())
+        self.assertFalse(self.serve())
+        calls = self.observer.route.call_args_list
+        self.assertEqual([(100, goal) for goal in goals[:50]], [call.args for call in calls])
+        self.assertTrue(3 < calls[0].kwargs["timeout"] <= 20)
+        text = self.result.read_text()
+        self.assertTrue(text.startswith(header + "G\t1\nL\t100\t1\teast00\t-1,2;3,4\t9,10\n"))
+        self.assertTrue(text.endswith("T\t101000000\t800\ttown\nG\t100\nend\n"))
+        self.assertEqual(1, text.count("\nT\t"))
+        self.assertEqual([], self.backend.mock_calls)
+
+    def test_full_plan_projects_walk_and_all_valid_remaining_legs(self):
+        header = self.publish()
+        self.assertTrue(self.serve())
+        self.assertEqual(57, self.observer.route.call_count)
+        self.assertEqual(
+            header
+            + "G\t5\nL\t100\t5\teast00\t-1,2;3,4\t9,10\nT\t101000000\t800\ttown\n"
+            + "L\t101000000\t5\teast00\t-1,2;3,4\t9,10\nend\n",
+            self.result.read_text(),
+        )
+
+    def test_instance_direct_does_not_require_walk(self):
+        header = self.publish("109080000")
+        self.observer.route.return_value = _route(42, 109080000, timeout=1) | {"start": 100}
+        self.observer.route.side_effect = None
+        self.assertTrue(self.serve())
+        self.assertEqual(header + "G\t109080000\nT\t109080000\t0\tactivity\nend\n", self.result.read_text())
+        self.assertEqual(1, self.observer.route.call_count)
+
+    def test_rejects_unknown_identity_and_stopped_or_unrelated_session(self):
+        self.publish()
+        for changes in (
+            {"instance_id": "another"},
+            {"ready": False},
+            {"character": {"id": 8}},
+            {"map_id": 101},
+            {"scene_generation": 5},
+            {"scripts": []},
+            {"scripts": [self.script | {"status": "completed"}]},
+            {"scripts": [self.script | {"modules": [{"name": "lib.agent.scheduler"}]}]},
+        ):
+            with self.subTest(changes=changes):
+                self.bridge.snapshot.return_value = self.state | changes
+                self.assertFalse(self.serve())
+        self.observer.route.assert_not_called()
+        self.assertFalse(self.result.exists())
+
+    def test_rechecks_scene_before_publishing(self):
+        self.publish("101000000")
+        self.bridge.snapshot.side_effect = [self.state, self.state | {"scene_generation": 5}]
+        self.assertFalse(self.serve())
+        self.assertFalse(self.result.exists())
+
+    def test_replacement_stops_ongoing_teleport_fanout(self):
+        self.publish()
+
+        def replace(start, goal, *, timeout):
+            if start != 100:
+                self.publish("6")
+            return _route(start, goal, timeout=timeout)
+
+        self.observer.route.side_effect = replace
+        self.assertFalse(self.serve())
+        self.assertEqual(2, self.observer.route.call_count)
+        self.assertFalse(self.result.exists())
+        self.assertTrue(self.request.read_text().endswith("\t6\n"))
+
+    def test_rejects_invalid_or_expired_requests_before_observation(self):
+        for goals in ("0", "999999999", "return {}", "1\t2", "-5"):
+            self.publish(goals)
+            self.assertFalse(self.serve())
+        self.publish("\t".join(map(str, range(1, 66))), "batch")
+        self.assertFalse(self.serve())
+        self.publish(lifetime=-1)
+        self.assertFalse(self.serve())
+        self.bridge.snapshot.assert_not_called()
+        self.observer.route.assert_not_called()
+
+    def test_native_timeout_is_a_terminal_error_not_a_partial_ranking(self):
+        header = self.publish()
+        self.observer.route.side_effect = [_route(100, 5, timeout=1), ClientError("native_observation_timeout", "超时")]
+        self.assertTrue(self.serve())
+        self.assertEqual(header + "error\tnative_observation_timeout\n", self.result.read_text())
+        self.assertFalse(self.serve())
+
+    def test_daemon_waits_for_a_request_then_retries_registration(self):
+        def advance(_):
+            if not self.request.exists():
+                constructor.assert_not_called()
+                self.publish("101000000")
+            elif self.result.exists():
+                raise KeyboardInterrupt
+            elif constructor.call_count > 1:
+                self.fail("未能在注册恢复后响应")
+
+        with (
+            patch.dict(os.environ, CLIENT_ROOT=str(self.root), BEIDOU_BOT_ROOT=str(self.root)),
+            patch.object(
+                agent_routes,
+                "Backend",
+                side_effect=[ClientError("container_runtime_unavailable", "未登记"), self.backend],
+            ) as constructor,
+            patch.object(time, "sleep", side_effect=advance),
+            patch("sys.stderr"),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            agent_routes.main()
+        self.assertEqual(2, constructor.call_count)
+        self.assertTrue(self.result.exists())

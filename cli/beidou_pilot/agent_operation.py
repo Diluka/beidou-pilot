@@ -1,0 +1,380 @@
+"""开发服默认主控主动退出后的单次交接。文件只唤醒，动作和恢复点只取自原生终态。"""
+
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from typing import cast
+
+from .bot_package import is_agent_manager
+from .bridge import BridgeScript
+from .errors import ClientError, JsonObject, JsonValue
+from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
+
+
+_FIELDS = {
+    "claim_newbie": (),
+    "teleport": ("destination",),
+    "shop_open": ("npc_id", "object_id"),
+    "shop_buy": ("npc_id", "item_id", "count", "unit_price"),
+    "shop_close": ("npc_id",),
+}
+_TTL_MS = 30_000
+_RESUME = "BEIDOU_AGENT_RESUME"
+
+
+def _complete(value: JsonValue) -> bool:
+    # TickRuntime::LuaResult 将过深、循环和超长返回值替换为标记，不能拿损坏的恢复点发起交易。
+    if isinstance(value, dict):
+        return "__truncated" not in value and all(_complete(child) for child in value.values())
+    if isinstance(value, str):
+        return value not in ("[depth limit]", "[cycle]", "[truncated]") and not value.endswith("...[truncated]")
+    return not isinstance(value, list)
+
+
+def _arguments(operation: JsonObject, session: str) -> list[str]:
+    kind = operation.get("kind")
+    if not isinstance(kind, str) or kind not in _FIELDS or set(operation) != {"kind", *_FIELDS[kind]}:
+        raise SupplySupervisorError("未知主控操作或字段。")
+    for key in _FIELDS[kind]:
+        value = operation[key]
+        if type(value) is not int or not 1 <= value <= (1000 if key == "count" else 0xFFFFFFFF):
+            raise SupplySupervisorError(f"主控操作参数无效：{key}")
+    if kind == "claim_newbie":
+        return ["quick", "claim", "newbie", "--request-id", session]
+    if kind == "teleport":
+        return ["quick", "teleport", "apply", "--destination", str(operation["destination"]), "--request-id", session]
+    npc = str(operation["npc_id"])
+    if kind == "shop_open":
+        return ["shop", "open", "--npc-template-id", npc, "--npc-object-id", str(operation["object_id"])]
+    if kind == "shop_close":
+        return ["shop", "close"]
+    return [
+        "shop",
+        "buy",
+        str(operation["item_id"]),
+        "--count",
+        str(operation["count"]),
+        "--expect-npc",
+        npc,
+        "--expect-unit-price",
+        str(operation["unit_price"]),
+    ]
+
+
+def _check_scene(
+    supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject, *, arrived: bool = False
+) -> JsonObject:
+    state = supervisor._data(["bridge", "status"])
+    actor, command = state.get("character"), state.get("command")
+    scene = state.get("scene_generation")
+    target = cast(JsonObject, handoff["operation"])["destination"] if arrived else handoff["map_id"]
+    if (
+        state.get("run_id") != request.run_id
+        or state.get("instance_id") != request.instance_id
+        or state.get("ready") is not True
+        or not isinstance(actor, dict)
+        or actor.get("id") != request.character_id
+        or state.get("map_id") != target
+        or type(scene) is not int
+        or scene <= 0
+        or (scene == handoff["scene_generation"] if arrived else scene != handoff["scene_generation"])
+        or not isinstance(command, dict)
+        or command.get("status") != "completed"
+        or command.get("reason") != "script_returned"
+        or not supervisor._released(state, request.request_id)
+    ):
+        raise SupplySupervisorError("主控交接的实例、角色、场景或放键状态变化。")
+    return {"map_id": target, "scene_generation": scene}
+
+
+def _shop(supervisor: SupplySupervisor, npc: JsonValue) -> JsonObject | None:
+    shop = supervisor._data(["shop", "read"])
+    rows = shop.get("buy_items")
+    if (
+        shop.get("open") is not True
+        or shop.get("npc_id") != npc
+        or shop.get("unavailable") != []
+        or shop.get("quantity_dialog") is not None
+        or not isinstance(rows, list)
+        or not all(isinstance(row, dict) for row in rows)
+    ):
+        return None
+    return {
+        "open": True,
+        "npc_id": npc,
+        "busy": shop.get("busy"),
+        "buy_items": [
+            {key: item.get(key) for key in ("item_id", "unit_price", "bundle_quantity")}
+            for item in cast(list[JsonObject], rows)
+        ],
+    }
+
+
+def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) -> JsonObject:
+    operation = cast(JsonObject, handoff["operation"])
+    data, error = response.get("data"), response.get("error")
+    if response.get("ok") is False and isinstance(error, dict):
+        # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
+        code = error.get("code")
+        if code in (
+            "shop_action_rejected",
+            "shop_lifecycle_rejected",
+            "shop_action_publish_failed",
+            "shop_lifecycle_publish_failed",
+            "shop_open_npc_out_of_range",
+            "shop_open_npc_changed",
+            "shop_open_scene_unavailable",
+            "shop_blocks_open",
+            "dialog_blocks_shop_open",
+            "shop_closed",
+            "shop_unavailable",
+            "shop_window_unavailable",
+            "shop_item_unsupported",
+            "shop_item_missing",
+            "shop_item_ambiguous",
+            "shop_price_unsupported",
+            "insufficient_mesos",
+            "mesos_unavailable",
+            "inventory_unavailable",
+            "shop_quote_changed",
+            "shop_transaction_pending",
+            "shop_quantity_dialog_open",
+            "reservation_failed",
+            "input_busy",
+        ):
+            return {"ok": False, "status": "rejected", "reason": code}
+    if response.get("ok") is not True or not isinstance(data, dict):
+        raise SupplySupervisorError("主控操作缺少明确回执。")
+    kind = operation["kind"]
+    if kind in ("claim_newbie", "teleport"):
+        status = data.get("status")
+        if data.get("request_id") != request.request_id or data.get("character_id") != request.character_id:
+            raise SupplySupervisorError("快捷服务回执身份不匹配。")
+        if status == "rejected":
+            return {"ok": False, "status": status, "reason": data.get("reason")}
+        if kind == "teleport":
+            if status != "arrived" or data.get("map_id") != operation["destination"]:
+                raise SupplySupervisorError("传送结果未确认。")
+        elif status not in ("claimed", "already_claimed"):
+            raise SupplySupervisorError("新人福利结果未确认。")
+    elif kind == "shop_open" and data.get("opened") is True and data.get("npc_id") == operation["npc_id"]:
+        status = "opened"
+    elif kind == "shop_close" and data.get("closed") is True:
+        status = "closed"
+    elif (
+        kind == "shop_buy"
+        and data.get("completed") is True
+        and data.get("trade_result") is True
+        and data.get("direction") == "buy"
+        and data.get("item_id") == operation["item_id"]
+        and data.get("count") == operation["count"]
+        and data.get("shop_quote") == operation["unit_price"]
+        and data.get("character_id") == request.character_id
+        and data.get("run_id") == request.run_id
+        and data.get("instance_id") == request.instance_id
+        and data.get("scene_generation") == handoff["scene_generation"]
+    ):
+        status = "bought"
+    else:
+        raise SupplySupervisorError("商店回执与本次操作不符。")
+    result: JsonObject = {"ok": True, "status": status}
+    for key in ("cash_before", "cash_after", "mesos_before", "mesos_after", "quantity_after", "close_error", "price"):
+        if key in data:
+            result[key] = data[key]
+    return result
+
+
+def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject) -> JsonObject:
+    session = request.request_id
+    operation = cast(JsonObject, handoff["operation"])
+    args = _arguments(operation, session)
+    kind = operation["kind"]
+    shop = _shop(supervisor, operation["npc_id"]) if kind == "shop_close" else None
+    _check_scene(supervisor, request, handoff)
+    if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
+        raise SupplySupervisorError("主控交接已过期。")
+    supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
+    try:
+        if kind == "shop_close" and (not shop or shop["busy"] is not False):
+            result: JsonObject = {"ok": False, "status": "rejected", "reason": "shop_changed"}
+        else:
+            response = supervisor.runner(args, 150 if args[0] == "quick" else 20)
+            result = _receipt(response, handoff, request)
+        if kind in ("shop_open", "shop_buy"):
+            # 后续报价缺失不能抹掉已确认的本次成交或明确拒绝，也不能沿用旧报价。
+            try:
+                result["shop"] = _shop(supervisor, operation["npc_id"])
+            except SupplySupervisorError as error:
+                result["shop_error"] = error.message
+        result.update(_check_scene(supervisor, request, handoff, arrived=result["status"] == "arrived"))
+    except SupplySupervisorError as error:
+        supervisor._write_fence(request, "unknown", "agent:stopped", error.message, session)
+        raise SupplySupervisorError(error.message, uncertain=True, retain_lease=True) from error
+
+    # 落盘先于续启。即使续启回执丢失，也不可重做已完成的交易。
+    supervisor._write_fence(request, "completed", "agent:" + str(result["status"]), str(kind), session)
+    return {
+        "previous_session": session,
+        "character_id": request.character_id,
+        "resume": handoff["resume"],
+        "operation": operation,
+        "result": result,
+    }
+
+
+def _resume(supervisor: SupplySupervisor, payload: JsonObject) -> None:
+    previous = os.environ.get(_RESUME)
+    os.environ[_RESUME] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    try:
+        started = supervisor._data(["script", "start"])
+        if started.get("status") not in ("running", "completed"):
+            raise SupplySupervisorError("续启主控未运行。")
+    finally:
+        if previous is None:
+            os.environ.pop(_RESUME, None)
+        else:
+            os.environ[_RESUME] = previous
+
+
+def _reject_handoff(destination: Path) -> None:
+    # 原子发布且不覆盖已经到达的结果。
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+        temporary = Path(output.name)
+        output.write(b"rejected=agent_handoff_failed\n")
+    try:
+        os.link(temporary, destination)
+    except FileExistsError:
+        return
+    finally:
+        temporary.unlink()
+
+
+def poll(supervisor: SupplySupervisor) -> bool:
+    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
+        return False
+    path = supervisor.bot_root / "agent-operation.request"
+    queue_result = None
+    consumed = False
+    try:
+        try:
+            with path.open("rb") as wake:
+                signal = wake.read(35)
+                wake_ms = os.fstat(wake.fileno()).st_mtime_ns // 1_000_000
+        except FileNotFoundError:
+            return False
+        if not re.fullmatch(rb"[0-9a-f]{32}\r?\n", signal):
+            path.unlink()
+            return True
+        session = signal[:32].decode("ascii")
+        # _data 会丢失具体错误码。仅初读快照过旧允许等下次采样，不能把写入后的同名错误当未派发。
+        response = supervisor.runner(["script", "status"], 10)
+        age = supervisor.now_ms() - wake_ms
+        report = response.get("data")
+        if response.get("ok") is not True or not isinstance(report, dict):
+            failure = response.get("error")
+            if (
+                response.get("ok") is False
+                and isinstance(failure, dict)
+                and failure.get("code") == "stale_bridge_state"
+                and 0 <= age <= _TTL_MS
+            ):
+                return False
+            raise SupplySupervisorError("未能取得当前主控终态。")
+        script = report.get("script")
+        if (
+            age <= _TTL_MS
+            and isinstance(script, dict)
+            and script.get("id") == session
+            and script.get("status") == "running"
+        ):
+            # 唤醒先于 Lua return，等原生完成发布，不能在此窗口派发。
+            return False
+        if not supervisor._released(report, session):
+            raise SupplySupervisorError("主控未正常结束或尚有输入未释放。")
+        controller = cast(BridgeScript, script)
+        handoff = controller.get("return_value")
+        if (
+            not is_agent_manager(controller)
+            or controller.get("reason") != "script_returned"
+            or controller.get("return_reason") != "agent_handoff"
+            or not isinstance(handoff, dict)
+            or handoff.get("kind") != "agent_operation"
+            or handoff.get("done") is not True
+            or not isinstance(handoff.get("operation"), dict)
+            or not isinstance(handoff.get("resume"), dict)
+            or not _complete(handoff)
+        ):
+            raise SupplySupervisorError("没有已确认的镜像主控交接。")
+        character, scene, origin = handoff.get("character_id"), handoff.get("scene_generation"), handoff.get("map_id")
+        created = handoff.get("created_ms")
+        run, instance = supervisor._identity()
+        if (
+            type(character) is not int
+            or character <= 0
+            or type(scene) is not int
+            or scene <= 0
+            or type(origin) is not int
+            or origin < 0
+            or type(created) is not int
+            or report.get("run_id") != run
+            or report.get("instance_id") != instance
+            or report.get("scene_generation") != scene
+        ):
+            raise SupplySupervisorError("主控交接身份不匹配。")
+        request = SupplyRequest(session, "agent-operation", created, run, instance, character)
+        if supervisor._read_fence(request) is not None:
+            path.unlink()
+            return True
+        resume = cast(JsonObject, handoff["resume"])
+        identifier = resume.get("id")
+        if resume.get("kind") == "move" or (resume.get("kind") == "supply" and identifier not in (None, "")):
+            if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier):
+                raise SupplySupervisorError("交接回执 ID 无效。")
+            directory = supervisor.bot_root / "queue/move-results"
+            if directory.resolve() != supervisor.bot_root.resolve() / "queue/move-results":
+                raise SupplySupervisorError("交接回执目录不属于当前机器人邮箱。")
+            queue_result = directory / identifier
+            if queue_result.exists():
+                path.unlink()
+                return True
+        if age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS:
+            raise SupplySupervisorError("主控交接已过期。")
+        try:
+            with supervisor._workflow_control(request, session, None):
+                # 取得独占租约才消费唤醒。续启可能立即发布下一条，退出时不能再删同名文件。
+                path.unlink()
+                consumed = True
+                if supervisor._read_fence(request) is not None:
+                    return True
+                payload = _execute(supervisor, request, handoff)
+                try:
+                    _resume(supervisor, payload)
+                    queue_result = None
+                except SupplySupervisorError as error:
+                    if error.uncertain:
+                        # 续启回执丢失不能证明新主控没有接手，避免与其真实结果冲突。
+                        queue_result = None
+                    raise
+        except SupplySupervisorError as error:
+            cause = error.__cause__
+            if isinstance(cause, ClientError) and cause.code == "input_busy":
+                cause = cause.__cause__
+            if not consumed and not error.uncertain and isinstance(cause, BlockingIOError):
+                # 只等锁，不重写文件和授权时间。每轮都重新核验同一原生终态与防重记录。
+                return False
+            raise
+    except (OSError, SupplySupervisorError) as error:
+        print(f"主控交接停止：{error}", file=sys.stderr)
+        try:
+            if not consumed:
+                path.unlink(missing_ok=True)
+            if queue_result is not None:
+                _reject_handoff(queue_result)
+        except OSError as failure:
+            print(f"主控交接清理或写入回执失败：{failure}", file=sys.stderr)
+            return False
+    return True

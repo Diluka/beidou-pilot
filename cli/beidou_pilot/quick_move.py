@@ -92,7 +92,13 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         route_path = None
         combat_extra: dict[str, int] = {}
-        if agent:
+        if agent and move_kind == "map":
+            start = observed.get("map_id")
+            if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
+                raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
+            if avoid_damage:
+                raise ClientError("avoid_damage_unavailable", "跨图行程暂不支持沿途攻击。")
+        elif agent:
             targets_path = queue.parent / "targets.json"
             try:
                 targets = json.loads(targets_path.read_text(encoding="utf-8"))
@@ -107,8 +113,6 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             ):
                 raise ClientError("targets_stale", "当前地图可移动对象与现场不一致，请刷新后再试。")
             start = observed["map_id"]
-            if move_kind == "map":
-                raise ClientError("cross_map_unavailable", "新执行框架暂不支持跨图快捷移动。")
             pool = {"platform": "platforms", "npc": "npcs", "player": "players", "portal": "portals"}.get(move_kind)
             if pool is None:
                 raise ClientError("invalid_target", "移动目标类型不受支持。")

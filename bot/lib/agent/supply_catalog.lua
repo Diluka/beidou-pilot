@@ -1,0 +1,74 @@
+-- 只在装载时读取。首行：协议版本、食品 ID、物品行数、商店行数。只接受十进制数字和 TSV 分隔符。
+local M = {}
+
+local function parse(text)
+    if not text or text:sub(-1) ~= "\n" then return end
+    local lines = text:gmatch("([^\n]*)\n")
+    local function row()
+        local line = lines()
+        if not line then return end
+        local fields = {}
+        for token in (line .. "\t"):gmatch("([^\t]*)\t") do
+            if not token:match("^%d+$") then return end
+            local value = tonumber(token)
+            if not value or value > 2147483647 then return end
+            fields[#fields + 1] = value
+        end
+        return fields
+    end
+
+    local header = row()
+    if not header or #header ~= 4 or header[1] ~= 1 or header[2] ~= 2120000 or header[4] == 0 then return end
+    local result = { food_id = header[2], items = {}, shops = {} }
+    local known, locations = {}, {}
+    for i = 1, header[3] do
+        local fields = row()
+        if not fields or #fields ~= 7 then return end
+        local id, stack, level, hp, mp, hpR, mpR = table.unpack(fields)
+        if known[id] or stack == 0 then return end
+        local group = id // 10000
+        local item = { item_id = id, req_level = level }
+        if group >= 200 and group <= 202 then
+            if hp + mp + hpR + mpR == 0 then return end
+            item.recovery = { hp = hp, mp = mp, hpR = hpR, mpR = mpR }
+        elseif hp + mp + hpR + mpR ~= 0 or (group ~= 206 and group ~= 207 and group ~= 233
+            and id ~= 2030000 and id ~= result.food_id) then
+            return
+        end
+        if group == 207 or group == 233 then
+            item.base_stack_max = stack
+        else
+            item.stack_max = stack
+        end
+        known[id] = true
+        result.items[i] = item
+    end
+    for i = 1, header[4] do
+        local fields = row()
+        if not fields or #fields < 5 or fields[4] ~= #fields - 4 then return end
+        local map, npc, shop = fields[1], fields[2], fields[3]
+        local location = map .. ":" .. npc
+        if npc == 0 or shop == 0 or locations[location] then return end
+        locations[location] = true
+        local ids = {}
+        for j = 5, #fields do
+            if not known[fields[j]] or (j > 5 and fields[j] <= fields[j - 1]) then return end
+            ids[j - 4] = fields[j]
+        end
+        result.shops[i] = { map_id = map, npc_id = npc, shop_id = shop, items = ids, recharge = false }
+    end
+    if not lines() then return result end
+end
+
+function M.read(path)
+    if type(path) ~= "string" or path == "" then return nil, "supply_catalog_unavailable" end
+    local file = io.open(path, "rb")
+    if not file then return nil, "supply_catalog_unavailable" end
+    local text = file:read("*a")
+    file:close()
+    local catalog = parse(text)
+    if not catalog then return nil, "supply_catalog_invalid" end
+    return catalog
+end
+
+return M

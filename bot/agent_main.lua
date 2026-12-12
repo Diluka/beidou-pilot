@@ -43,6 +43,7 @@ function main(context)
     local state = context.state
     state.agent_manager = state.agent_manager or manager.new()
     local ok, reason = manager.step(context, state.agent_manager)
+    if type(ok) == "table" and ok.kind == "agent_operation" then return ok, "agent_handoff" end
     if not ok then
         context.state.agent_main_error = tostring(reason)
         context.events.publish("agent.error", {scope = "manager", reason = tostring(reason)}, {
