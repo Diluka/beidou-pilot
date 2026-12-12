@@ -20,9 +20,9 @@ local executor = require("lib.movement.executor")
 local world_module = require("lib.world")
 local io_module = require("lib.io")
 
-local function env_of(context)
+local function env_of(context, now)
     return {
-        now = tonumber(context.tick and context.tick.time) or 0,
+        now = now,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
         facing = function()
@@ -61,12 +61,16 @@ function main(context)
         context.state.movement_unavailable = "shared_events_or_game_unavailable"
         return "done"
     end
+    local now = protocol.active_time(context)
+    if not now then
+        context.game.player.stop("owned")
+        return true
+    end
     local state = context.state
     state.movement = state.movement or {avoid = {}}
-    local env = env_of(context)
+    local env = env_of(context, now)
     local ok, reason = executor.step(state.movement, env)
     local movement = state.movement
-    local now = tonumber(context.tick and context.tick.time) or 0
     if movement.task_id and now - (state.agent_movement_audit_at or -1) >= 1 then
         state.agent_movement_audit_at = now
         io_module.event(context, "agent/movement_state", {

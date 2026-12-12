@@ -14,6 +14,19 @@ from .teleport_catalog import destination_for
 
 _CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
 _WAIT = 20.0
+# 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
+_JOB_MENU = {
+    0: {100: "战士", 200: "法师", 300: "弓箭手", 400: "飞侠", 500: "海盗"},
+    100: {110: "勇士", 120: "准骑士", 130: "枪战士"},
+    200: {210: "法师(火,毒)", 220: "法师(冰,雷)", 230: "牧师"},
+    300: {310: "猎手", 320: "弩弓手"},
+    400: {410: "刺客", 420: "侠客"},
+    500: {510: "拳手", 520: "火枪手"},
+}
+for _first in _JOB_MENU[0]:
+    for _second in _JOB_MENU[_first]:
+        _JOB_MENU[_second] = {_second + 1: "我要进行3转"}
+        _JOB_MENU[_second + 1] = {_second + 2: "我要进行4转"}
 
 
 def _closed(page: JsonObject) -> bool:
@@ -148,8 +161,13 @@ class _Service:
                 if page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
                     raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
                 if not closing and page.get("lines") and page["lines"] != previous["lines"]:
-                    self.check()
-                    return page
+                    # 转职页首帧文字先到，结束按钮的局部坐标仍为 (0, 0)。等布局就绪后
+                    # 才锁定本页，click 仍逐项复核，不能把后续真实漂移当作初始化。
+                    if not any(
+                        b.get("layout_x") == b.get("layout_y") == 0 for b in cast(list[JsonObject], page["buttons"])
+                    ):
+                        self.check()
+                        return page
             if time.monotonic() >= until:
                 raise ClientError("page_not_confirmed", "未确认脚本中心页面切换。", {"lines": page.get("lines")})
             time.sleep(0.05)
@@ -198,6 +216,56 @@ class _Service:
             raise ClientError("reward_mismatch", "金币或点券变化与确认页不符。")
         self.close(home, verified=True)
         return "claimed"
+
+    def change_job(self, job: int) -> str:
+        actor = self.source["character"]
+        assert actor is not None
+        before = actor["job"]
+        self.result.update(before=before, target=job)
+        label = _JOB_MENU.get(before, {}).get(job)
+        if not label:
+            raise ClientError("invalid_job", "目标不是当前冒险家的下一转职业。")
+        home, _, _ = self.center()
+        guide = self.advance(home, 69, "快速转职")
+        if guide["dialog_type"] != 0 or _text(guide) != "嗨，我是全职业转职官我可以帮助你快速转职哦~~！":
+            raise ClientError("guide_changed", "未见转职官引导页。", {"lines": guide["lines"]})
+        self.click(guide, button=8193)
+        menu = self.wait_page(guide)
+        if not _text(menu).startswith("你想转职为一名？") or _option(menu, job)["text"] != label:
+            raise ClientError("choice_changed", "转职选项与目标不符。", {"lines": menu["lines"]})
+        current = self.check()["character"]
+        if not current or current["job"] != before:
+            raise ClientError("job_changed", "选择前职业已变化。")
+        try:
+            self.click(menu, link=job, commit=True)
+        except ClientError as error:
+            if error.code != "script_center_not_confirmed":
+                raise
+            self.sent = True
+        until = time.monotonic() + _WAIT
+        while True:
+            page = self.backend.read("dialog")
+            current = self.check()["character"]
+            assert current is not None
+            after = current["job"]
+            self.result.update(after=after)
+            if _closed(page):
+                if after == job:
+                    return "changed"
+            elif page.get("dialog_open") is True and page.get("lines") != menu["lines"]:
+                if (
+                    page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID
+                    and page.get("dialog_type") == 0
+                    and _text(page) == "你还没有满足转职条件！"
+                    and after == before
+                ):
+                    self.result.update(reason="requirements_not_met", message=_text(page))
+                    self.close(page, verified=True)
+                    return "rejected"
+                raise ClientError("receipt_changed", "转职结果页无法确认。", {"lines": page.get("lines")})
+            if after not in (before, job) or time.monotonic() >= until:
+                raise ClientError("job_not_confirmed", "未确认目标职业和转职对话结束。")
+            time.sleep(0.05)
 
     def teleport(self, destination: int) -> str:
         target = destination_for(destination)
@@ -279,6 +347,10 @@ def _run(backend: Backend, request_id: str | None, action: Callable[[_Service], 
 
 def claim_newbie(backend: Backend, *, request_id: str | None = None) -> JsonObject:
     return _run(backend, request_id, _Service.claim)
+
+
+def advance_job(backend: Backend, *, job: int, request_id: str | None = None) -> JsonObject:
+    return _run(backend, request_id, lambda service: service.change_job(job))
 
 
 def teleport_apply(backend: Backend, *, destination: int, request_id: str | None = None) -> JsonObject:

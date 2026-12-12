@@ -149,6 +149,14 @@ nodes:
         file: cli/beidou_pilot/cli.py
         value: start_default_bot
         description: 先受理或复用唯一生存会话，再受理动态会话。
+  - id: character-care.profession
+    kind: scenario
+    name: 按四转目标自动培养冒险家
+    aliases: [职业模块, 自动转职, 四转目标]
+    summary: 新版机器人只接受一个明确的冒险家四转职业。转职和技能加点共用这条职业链，能力值由原版自动分配。
+    anchors:
+      - {kind: file, value: bot/lib/profession/init.lua, description: 校验路线并依角色事实决定转职或加点。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 启动前检查职业计划，交接快捷服务。}
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
@@ -163,7 +171,7 @@ nodes:
         value: bot/legacy/lib/growth_resident.lua
         description: 独立会话的授权和结果观察。
       - kind: file
-        value: bot/legacy/lib/growth_receipt.lua
+        value: bot/lib/profession/growth_receipt.lua
         description: 持久保存已尝试的 AP/SP 提交，重启后只以角色事实确认。
   - id: character-care.auto-ap
     kind: scenario
@@ -172,7 +180,7 @@ nodes:
     aliases: [auto-ap, AP自动分配]
     anchors:
       - kind: file
-        value: bot/legacy/lib/ap_guard.lua
+        value: bot/lib/profession/ap_guard.lua
         description: 常驻 AP 请求、确认、超时与 unknown 防重放。
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
@@ -187,10 +195,10 @@ nodes:
     aliases: [skill-up, SP自动分配, 技能加点]
     anchors:
       - kind: file
-        value: bot/legacy/lib/skill_allocator.lua
+        value: bot/lib/profession/skill_allocator.lua
         description: 路线选择、阶段容量、单点确认和 unknown 处理。
       - kind: file
-        value: bot/legacy/skill_templates.lua
+        value: bot/lib/profession/skill_templates.lua
         description: 十二条冒险家一至四转绝对技能目标和默认武器路线。
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
@@ -202,10 +210,10 @@ nodes:
     aliases: [阶段SP上限, 技能模板]
     anchors:
       - kind: file
-        value: bot/legacy/lib/skill_allocator.lua
+        value: bot/lib/profession/skill_allocator.lua
         description: 计算本阶累计投入、等级上限和等待转职条件。
       - kind: file
-        value: bot/legacy/skill_templates.lua
+        value: bot/lib/profession/skill_templates.lua
         description: 固化攻略中的分阶段目标、预算和职业链。
   - id: character-care.confirmation
     kind: invariant
@@ -232,6 +240,8 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
+  - {from: character-care.profession, type: part_of, to: character-care, summary: 新版机器人统一调度转职和加点。}
+  - {from: character-care.profession, type: constrained_by, to: character-care.skill-route, summary: 只沿同一条职业链分配技能点。}
   - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
   - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
   - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
@@ -272,6 +282,35 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.profession.flow
+    name: 从初心者培养到指定四转职业
+    summary: 先核对唯一目标，再根据实际职业逐阶转职和加点；已提交的动作未确认前不再提交。
+    scenario: character-care.profession
+    startsAt: [plan]
+    steps:
+      - {id: plan, kind: decision, name: 四转目标明确且与角色相符吗？, summary: 初心者可选任一冒险家路线，已转职角色必须在指定链上。}
+      - {id: invalid, kind: outcome, name: 报告配置错误，不启动机器人, summary: 不猜测分支，也不沿用旧版的自动技能模板。}
+      - {id: due, kind: decision, name: 已达到下一阶段的转职等级吗？, summary: 法师一转 8 级，其余一转 10 级，后续为 30、70、120 级。}
+      - {id: advance, kind: decision, name: 交接快速转职后职业相符吗？, summary: 停手放键，只选紧邻的下一职业，核对角色实际变化。, concept: world-interaction.quick-service}
+      - {id: points, kind: decision, name: 是否有可分配的点数？, summary: 一转后按开关先分配 AP，再分配 SP。}
+      - {id: ap, kind: action, name: 让原版分配剩余能力值, summary: 记录四项属性和分配前总点数。, concept: character-care.auto-ap}
+      - {id: sp, kind: action, name: 按同一职业模板加一点技能, summary: 核对已投入点数和当前阶段上限。, concept: character-care.auto-sp}
+      - {id: check, kind: decision, name: 属性或技能变化已确认吗？, summary: 同角色属性增量覆盖 AP，或目标技能恰好加一级。, concept: character-care.confirmation}
+      - {id: wait, kind: outcome, name: 等待新的角色事实，不重复提交, summary: 仍有未决收据时只观察实际变化。}
+    transitions:
+      - {from: plan, when: 否, to: invalid}
+      - {from: plan, when: 是, to: due}
+      - {from: due, when: 已达级, to: advance}
+      - {from: due, when: 未达级或已四转, to: points}
+      - {from: advance, when: 相符, to: due}
+      - {from: advance, when: 被拒或未确认, to: wait}
+      - {from: points, when: 可分配 AP, to: ap}
+      - {from: points, when: 可分配 SP, to: sp}
+      - {from: points, when: 无可分配点数, to: wait}
+      - {from: ap, to: check}
+      - {from: sp, to: check}
+      - {from: check, when: 是, to: due}
+      - {from: check, when: 否, to: wait}
   - id: character-care.survival.flow
     name: 动态脚本异常后继续用药保护
     summary: 默认 Bot 用不同的 Lua 会话分别执行用药和动态行为，二者可以共享同一角色而各自释放输入。

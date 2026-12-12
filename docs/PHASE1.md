@@ -155,6 +155,7 @@ bot/
 | `resident_equipment_safe_maps` | `""` |
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
+| `target_job` | `0` |
 | `skill_template` | `"auto"` |
 
 表中没有的键会被 `bot/legacy/lib/state.lua` 忽略。开关类键 `0` 关闭，回退语义、事件总线前提与读取时机见 [`bot/README.md`](../bot/README.md#角色可选开关) 的“角色可选开关”。

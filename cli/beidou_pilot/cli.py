@@ -196,6 +196,9 @@ def parser() -> Parser:
             action.add_argument("--instance-id", required=True)
             action.add_argument("--character-id", type=int, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
+    advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
+    advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
+    advance.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复转职")
     claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取脚本中心新人福利")
     claim.add_argument("reward", choices=["newbie"])
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
@@ -463,15 +466,34 @@ def _agent_session_ids(scripts: list[JsonObject], package_root: Path) -> JsonObj
 
 
 def _await_agent_sessions(
-    bridge: "BridgeClient", scripts: list[JsonObject], *, package_root: Path = IMAGE_BOT_ROOT
+    bridge: "BridgeClient", scripts: list[JsonObject], *, controller_id: str, package_root: Path = IMAGE_BOT_ROOT
 ) -> JsonObject:
     expected = set(AGENT_SESSIONS)
     found = _agent_session_ids(scripts, package_root)
     deadline = time.monotonic() + AGENT_SESSION_WAIT_SECONDS
     while not expected.issubset(found) and time.monotonic() < deadline:
+        controller = next((item for item in scripts if item.get("id") == controller_id), None)
+        if controller:
+            if controller.get("status") == "failed":
+                raise _agent_start_error(controller)
+            if controller.get("return_reason") == "advance_handoff":
+                return {"agent_sessions": found, "handoff": "advance"}
+            value = controller.get("return_value")
+            if isinstance(value, dict) and "profession" in value:
+                return {"agent_sessions": found, "profession": value["profession"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
-        found = _agent_session_ids(bridge.snapshot().get("scripts", []), package_root)
+        scripts = bridge.snapshot().get("scripts", [])
+        found = _agent_session_ids(scripts, package_root)
     return {"agent_sessions": found}
+
+
+def _agent_start_error(script: JsonObject) -> ClientError:
+    reason = script.get("return_reason") or script.get("error")
+    return ClientError(
+        "bot_start_failed",
+        f"新版 Bot 启动失败：{reason}。请核对 /work/bot/config.conf 的唯一冒险家四转目标 target_job 和当前职业。",
+        {"reason": reason, "script_id": script.get("id")},
+    )
 
 
 def _is_agent_bot(script: JsonObject, package_root: Path) -> bool:
@@ -519,7 +541,7 @@ def start_default_bot(
         hosted = (
             _await_hosted_sessions(bridge, scripts, package_root=package_root)
             if use_legacy
-            else _await_agent_sessions(bridge, scripts, package_root=package_root)
+            else _await_agent_sessions(bridge, scripts, controller_id=bots[0][1]["id"], package_root=package_root)
         )
         return {
             "status": "running",
@@ -567,16 +589,33 @@ def start_default_bot(
     if use_legacy and (IMAGE_BOT_ROOT / "legacy" / "plugins.conf").is_file():
         plugin_root = IMAGE_BOT_ROOT / "legacy"
     plugin_package_root = "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\")
-    report = launch_script(
-        bridge,
-        entry,
-        source,
-        options,
-        package_root=package_root,
-        seconds=seconds,
-        wait_for_start=True,
-        extra_context={"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root},
-    )
+    extra: JsonObject = {"plugin_root": str(plugin_root), "plugin_package_root": plugin_package_root}
+    if not use_legacy:
+        if seconds is not None:
+            extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
+        if resume := os.environ.get("BEIDOU_ADVANCE_RESUME"):
+            extra["advance_resume"] = json.loads(resume)
+    try:
+        report = launch_script(
+            bridge,
+            entry,
+            source,
+            options,
+            package_root=package_root,
+            seconds=seconds,
+            wait_for_start=True,
+            extra_context=extra,
+        )
+    except ClientError as error:
+        script = error.details.get("script")
+        if (
+            not use_legacy
+            and error.code == "bridge_script_error"
+            and isinstance(script, dict)
+            and script.get("return_reason")
+        ):
+            raise _agent_start_error(script) from error
+        raise
     if report.get("status") == "running":
         if use_legacy:
             report.update(
@@ -585,18 +624,22 @@ def start_default_bot(
             report["growth_status"] = "running"
         else:
             report.update(
-                _await_agent_sessions(bridge, bridge.snapshot().get("scripts", []), package_root=package_root)
+                _await_agent_sessions(
+                    bridge,
+                    bridge.snapshot().get("scripts", []),
+                    controller_id=report["script_id"],
+                    package_root=package_root,
+                )
             )
-    if automatic and report["status"] != "running":
+    if report["status"] == "completed":
         completed = report.get("script")
-        if not (
-            report["status"] == "completed"
-            and isinstance(completed, dict)
-            and completed.get("return_reason") == "supply_handoff"
-            and completed.get("control_released") is True
-        ):
-            raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
-        report["handoff"] = "supply"
+        if isinstance(completed, dict) and completed.get("control_released") is True:
+            if completed.get("return_reason") == "advance_handoff":
+                report["handoff"] = "advance"
+            elif completed.get("return_reason") == "supply_handoff":
+                report["handoff"] = "supply"
+    if automatic and report["status"] != "running" and not report.get("handoff"):
+        raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
     return report
 
 
@@ -701,7 +744,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if destination_for(args.to) is not None:
             return teleport_plan(args.to)
         return teleport_plan(args.to, NativeObserver(backend.root, backend.name, backend.instance).route)
-    if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport"}:
+    if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport", "advance"}:
         from . import script_center
 
         # 一次服务可跨多页，单步菜单操作也必须使用同一输入锁。
@@ -712,8 +755,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 return script_center.choose(backend, args.selector)
             if args.quick_action == "click":
                 return script_center.click(backend, args.selector)
-            from .quick_service import claim_newbie, teleport_apply
+            from .quick_service import advance_job, claim_newbie, teleport_apply
 
+            if args.quick_action == "advance":
+                return advance_job(backend, job=args.job, request_id=args.request_id)
             if args.quick_action == "claim":
                 return claim_newbie(backend, request_id=args.request_id)
             return teleport_apply(backend, destination=args.destination, request_id=args.request_id)

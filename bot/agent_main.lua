@@ -49,7 +49,8 @@ function main(context)
             level = "urgent",
             ttl_ms = 2000,
         })
-        return "done"
+        return "failed", tostring(reason)
     end
+    if type(ok) == "table" then return ok, reason end
     return true
 end
