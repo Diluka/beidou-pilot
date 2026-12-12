@@ -892,7 +892,7 @@ function M.step(context, state)
         worker.suppress = true
     end
     local paused, handoff
-    if not worker or not (worker.job or worker.feeding) then paused, handoff = growth.step(context, state, world) end
+    if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
     if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
@@ -907,7 +907,7 @@ function M.step(context, state)
         end
     end
     local service = "advance"
-    if not paused and not state.profession.refuge and not (worker and (worker.job or worker.feeding)) then
+    if not paused and not state.profession.refuge and not (worker and worker.job) then
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end

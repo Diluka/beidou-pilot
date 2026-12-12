@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "TickRuntime.h"
@@ -1743,7 +1743,6 @@ end)lua"));
   assert(p.attack())
   local ok,r=p.skill(1001004); assert(not ok and r=='unsupported')
   ok,r=p.use_item(2000000); assert(not ok and r=='unsupported')
-  ok,r=p.use_item(2120000,'once'); assert(not ok and r=='unsupported')
   ok,r=p.return_scroll(2030004); assert(not ok and (r=='unsupported' or r=='input_busy'))
   assert(p.status().input_action=='attack')
   ok,r=p.skill(nil); assert(ok and r==nil and p.status().input_action==nil)
@@ -1765,12 +1764,7 @@ end)lua"));
                             "p.skill(false)",
                             "p.skill({})",
                             "p.use_item()",
-                            "p.use_item(nil, 'once')",
-                            "p.use_item(2000000, 'once')",
-                            "p.use_item(2120001, 'once')",
-                            "p.use_item('2120000', 'once')",
-                            "p.use_item(2120000, 'once\\0')",
-                            "p.use_item(2120000, 'once', 'protected')",
+
                             "p.use_item(2147483648)",
                             "p.return_scroll(nil)",
                             "p.return_scroll(2147483648)",

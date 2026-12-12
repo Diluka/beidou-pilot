@@ -189,8 +189,6 @@ struct Action {
     // one-shot request; the destination is the exact negative body slot.
     std::string equipmentReference;
     std::int32_t equipmentDestination = 0;
-    // UseItem retains the ordinary item slot, but pet food can opt out of repeats.
-    bool itemOnce = false;
 };
 
 struct SkillResult {

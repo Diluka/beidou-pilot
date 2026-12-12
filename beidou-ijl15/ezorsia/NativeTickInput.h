@@ -38,7 +38,7 @@ struct NativeTickAction {
 
     static bool SameIntent(const MapleControl::Action& left, const MapleControl::Action& right) {
         return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
-               && left.itemOnce == right.itemOnce && left.equipmentReference == right.equipmentReference
+               && left.equipmentReference == right.equipmentReference
                && left.equipmentDestination == right.equipmentDestination;
     }
 
@@ -144,7 +144,7 @@ struct NativeTickAction {
     void RepeatDue(std::uint64_t now, const NativeRepeatSettings& settings, bool itemAllowed) {
         if (!dispatched || dispatchPending) return;
         if (intent.kind == MapleControl::ActionKind::UseItem) {
-            if (!intent.itemOnce && itemAllowed) dispatchPending = true;
+            if (itemAllowed) dispatchPending = true;
         } else if (settings.known
                    && (intent.kind == MapleControl::ActionKind::Pickup
                        || (intent.kind == MapleControl::ActionKind::Attack && retryUnstartedAttack
