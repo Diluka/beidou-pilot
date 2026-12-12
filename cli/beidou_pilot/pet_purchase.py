@@ -14,12 +14,10 @@ def _instance(row: JsonObject) -> str:
 def _field(
     browser: pet_offers._Browser, item_id: int, pet_id: int, *, returned: bool
 ) -> tuple[dict[tuple[int, int], int], str | None, int]:
-    browser.check(field=True, returned=returned)
-    scene = browser.bridge.snapshot()["scene_generation"]
+    scene = browser.check(field=True, returned=returned)["scene_generation"]
     actor = browser.backend.read("character")
     bag = browser.backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
-    browser.check(field=True, returned=returned)
-    if browser.bridge.snapshot()["scene_generation"] != scene:
+    if browser.check(field=True, returned=returned)["scene_generation"] != scene:
         raise ClientError("pet_scene_changed", "读取背包期间场景已变化。")
     for report in (actor, bag):
         client = report.get("client")
@@ -139,7 +137,7 @@ def checkout(backend: Backend, *, item_id: int, sn: int, price: int, credit: int
         credit_after = credit - price
 
         def check_shop(state: JsonObject) -> JsonObject:
-            browser.check()
+            snapshot = browser.check(page=state)
             current = state.get("locker")
             client = state.get("client")
             geometry = state.get("game_geometry")
@@ -148,7 +146,7 @@ def checkout(backend: Backend, *, item_id: int, sn: int, price: int, credit: int
                 or not isinstance(client, dict)
                 or client.get("run_id") != browser.source["run_id"]
                 or state.get("scene_generation") != initial.get("scene_generation")
-                or state.get("scene_generation") != browser.bridge.snapshot()["scene_generation"]
+                or state.get("scene_generation") != snapshot["scene_generation"]
                 or not isinstance(current, dict)
                 or current.get("character_id") != browser.cid
                 or current.get("generation") != locker["generation"]

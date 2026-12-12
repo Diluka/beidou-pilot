@@ -287,10 +287,11 @@ def parser() -> Parser:
     q.add_argument("item")
     q = command("pet", "在开发服通过原版装备窗口核对或激活唯一宠物")
     q.add_argument(
-        "action", choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed"]
+        "action",
+        choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed", "hp", "mp"],
     )
     q.add_argument("item", type=int, nargs="?")
-    for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before"):
+    for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before", "previous"):
         q.add_argument("--" + name, type=int)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
     q = command("bind", "正常拖动技能或物品到指定快捷键，并核对映射")
@@ -1329,7 +1330,18 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         provided = {
             name: getattr(args, name)
-            for name in ("item", "slot", "sn", "price", "credit", "pet_id", "pet_instance", "fullness", "before")
+            for name in (
+                "item",
+                "slot",
+                "sn",
+                "price",
+                "credit",
+                "pet_id",
+                "pet_instance",
+                "fullness",
+                "before",
+                "previous",
+            )
             if getattr(args, name) is not None
         }
         required = {
@@ -1338,6 +1350,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             "buy": {"item", "sn", "price", "credit", "pet_id"},
             "wear": {"item", "slot", "pet_id", "pet_instance"},
             "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
+            "hp": {"item", "slot", "pet_id", "pet_instance", "previous"},
+            "mp": {"item", "slot", "pet_id", "pet_instance", "previous"},
         }
         if set(provided) != required.get(args.action, {"item", "slot"}):
             raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
@@ -1359,6 +1373,18 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             from .pet_wear import wear
 
             return wear(backend, item_id=args.item, slot=args.slot, pet_id=args.pet_id, instance=args.pet_instance)
+        if args.action in ("hp", "mp"):
+            from .pet_potion import bind
+
+            return bind(
+                backend,
+                item_id=args.item,
+                slot=args.slot,
+                pet_id=args.pet_id,
+                instance=args.pet_instance,
+                column=args.action,
+                previous=args.previous,
+            )
         if args.action == "feed":
             from .pet_feed import feed
 

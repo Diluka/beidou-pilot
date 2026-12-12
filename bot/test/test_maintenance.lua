@@ -66,7 +66,7 @@ do
     assert(not maintenance.step(care,context) and care.report.fullness==70)
     context.tick.time,row.fullness=13,69
     local food=maintenance.step(care,context)
-    assert(food.kind=="start_feed" and food.request.slot==4 and food.request.before==200 and food.request.instance==4)
+    assert(food.kind=="start_care" and food.request.slot==4 and food.request.before==200 and food.request.instance==4)
     care.job={kind="feed",auto=true,request=food.request}
     local serving=action(care,"pet_feed")
     game.inventory.items[5].quantity,row.fullness=199,99
@@ -74,6 +74,17 @@ do
     assert(maintenance.step(fed,context).status=="fed" and fed.medicine.checks.feed=="confirmed")
     context.tick.time=14
     assert(not maintenance.step(fed,context))
+    context.tick.time=24
+    game.character.pet_care.login_equipment={["24"]=1812002,["25"]=1812003}
+    local hp=assert(maintenance.step(fed,context))
+    assert(hp.kind=="start_care" and hp.request.kind=="pet_hp" and hp.request.previous==0 and hp.request.slot==2)
+    fed.job={kind="potion",auto=true,request=hp.request}
+    local binding=action(fed,"pet_hp")
+    game.character.pet_care.login_hp_item=2000001
+    local bound=reply(binding,{ok=true,status="bound",instance=4,column="hp"})
+    assert(maintenance.step(bound,context).status=="bound")
+    assert(not maintenance.step(bound,context))
+    assert(bound.report.medicine.hp=="correct" and bound.report.medicine.mp=="correct")
     game.inventory.items[5].quantity,context.tick.time=200,3
     game.character.pet_care=nil
 end

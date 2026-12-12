@@ -170,6 +170,62 @@ class PetPurchase(unittest.TestCase):
         self.assertEqual(self.checkout()["slot"], 2)
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
 
+    def test_stale_modal_snapshot_recovers_without_replaying_input(self):
+        stale = {"before", "page", "modal", "dismissed"}
+
+        def snapshot():
+            if self.phase in stale:
+                stale.remove(self.phase)
+                raise ClientError("stale_bridge_state", "过期")
+            return self.snapshot()
+
+        self.bridge.snapshot.side_effect = snapshot
+        self.change = lambda phase, p: p.update(
+            seq=shop._observe.call_count, read_seconds=shop._observe.call_count / 100
+        )
+        self.assertEqual(self.checkout()["status"], "delivered")
+        self.assertFalse(stale)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
+        self.backend.desktop.assert_called_once()
+
+    def test_delayed_native_shop_reads_do_not_reopen_or_rebuy(self):
+        delayed = {"before", "page", "modal"}
+
+        def observe(backend):
+            if self.phase in delayed:
+                delayed.remove(self.phase)
+                raise ClientError("native_observation_not_ready", "未采样")
+            return self.observe(backend)
+
+        shop._observe.side_effect = observe
+        self.assertEqual(self.checkout()["status"], "delivered")
+        self.bridge.cashshop_open.assert_called_once_with()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
+
+    def test_changed_modal_during_stale_wait_never_confirmed(self):
+        def snapshot():
+            if self.phase == "modal":
+                self.bridge.snapshot.side_effect = self.snapshot
+                self.change = lambda phase, p: p["modal"]["items"][0].update(price_candidate=1)
+                raise ClientError("stale_bridge_state", "过期")
+            return self.snapshot()
+
+        self.bridge.snapshot.side_effect = snapshot
+        self.fails()
+        self.assertEqual(self.clicks, [BUY])
+        self.backend.desktop.assert_not_called()
+
+    def test_stale_from_input_is_not_a_read_retry(self):
+        def fail_confirm(*args):
+            self.click(*args)
+            if self.phase == "paid":
+                raise ClientError("stale_bridge_state", "过期")
+
+        shop._click.side_effect = fail_confirm
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM])
+        self.backend.desktop.assert_not_called()
+
     def test_reject_before_open(self):
         for data, change in (
             (self.request, {"sn": 60100000}),

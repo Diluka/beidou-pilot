@@ -74,7 +74,7 @@ class _Browser:
             raise ClientError("unsupported_capability", "宠物报价仅适用于开发服。")
         self.backend = backend
         self.bridge = shop._bridge(backend)
-        self.source = self.bridge.snapshot()
+        self.source = self._snapshot()
         self.cid = backend.runtime.character_id
         if not self.cid or self.cid <= 0 or self.source["run_id"] != backend.runtime.run_id:
             raise ClientError("character_unavailable", "当前实例未绑定角色。")
@@ -83,10 +83,32 @@ class _Browser:
         self.locker = None
         self.generation = None
 
-    def check(self, *, field: bool = False, returned: bool = False) -> None:
+    def _snapshot(self, source: BridgeSnapshot | None = None, page: JsonObject | None = None) -> BridgeSnapshot:
+        # 切换场景时桥可能暂停采样。只等新的 1 秒内读数，绝不包住点击、按键或购买。
+        until = time.monotonic() + 3
+        waited = False
+        while True:
+            try:
+                if source is not None:
+                    require_input_idle(self.bridge, source["instance_id"], source["run_id"])
+                state = self.bridge.snapshot()
+                break
+            except ClientError as error:
+                if error.code != "stale_bridge_state" or time.monotonic() >= until:
+                    raise
+                waited = True
+                time.sleep(0.05)
+        if waited and page is not None:
+            # 不能沿用等待前的商品、按钮或确认窗；忽略每次采样都会变化的序号和时间。
+            current = shop._observe_retry(self.backend)
+            fields = (current.keys() | page.keys()) - {"seq", "observed_at", "read_seconds"}
+            if any(current.get(k) != page.get(k) for k in fields):
+                raise ClientError("cashshop_changed", "等待新鲜采样期间商城页面已变化，未继续操作。")
+        return state
+
+    def check(self, *, field: bool = False, returned: bool = False, page: JsonObject | None = None) -> BridgeSnapshot:
         source = self.source
-        require_input_idle(self.bridge, source["instance_id"], source["run_id"])
-        state = self.bridge.snapshot()
+        state = self._snapshot(source, page)
         actor = state["character"]
         if any(state[k] != source[k] for k in ("instance_id", "run_id", "pid")) or (actor and actor["id"] != self.cid):
             raise ClientError("identity_changed", "商城浏览期间客户端或角色已变化。")
@@ -103,9 +125,10 @@ class _Browser:
             or (not returned and state["scene_generation"] != source["scene_generation"])
         ):
             raise ClientError("pet_scene_changed", "未确认同一角色的原地图与场景。")
+        return state
 
     def verify(self, state: JsonObject) -> JsonObject:
-        self.check()
+        self.check(page=state)
         shop._require_clean(state)
         locker = state.get("locker")
         client = state.get("client")

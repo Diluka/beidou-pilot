@@ -175,6 +175,25 @@ class PetOffers(unittest.TestCase):
         self.close.side_effect = stale
         self.assertEqual(pet_offers.scan(self.backend)["reason"], "pet_scene_changed")
 
+    def test_stale_snapshot_wait_is_bounded_and_does_not_relax_age(self):
+        self.bridge.snapshot.side_effect = ClientError("stale_bridge_state", "过期")
+        with patch.object(pet_offers.time, "monotonic", side_effect=[0, 1, 3]), patch.object(pet_offers.time, "sleep"):
+            self.assertEqual(pet_offers.scan(self.backend)["reason"], "stale_bridge_state")
+        self.assertEqual(self.bridge.snapshot.call_count, 2)
+        self.bridge.snapshot.assert_called_with()
+        self.open.assert_not_called()
+
+    def test_stale_after_idle_requires_new_idle_check(self):
+        self.bridge.snapshot.side_effect = [
+            self.field,
+            self.field,
+            ClientError("stale_bridge_state", "过期"),
+            dict(self.field, held_keys=[1]),
+        ]
+        with patch.object(pet_offers.time, "sleep"):
+            self.assertEqual(pet_offers.scan(self.backend)["reason"], "input_busy")
+        self.open.assert_not_called()
+
     def test_unverified_layout_never_clicks(self):
         report = self.observe(self.backend)
         report["layout"]["tabs"]["left"] += 10

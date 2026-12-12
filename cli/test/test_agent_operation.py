@@ -396,6 +396,32 @@ class AgentOperationTest(unittest.TestCase):
         self.assertEqual(self.fence()["status"], "completed")
         self.assertFalse(self.supervisor.control_lease_path.exists())
 
+    def test_configure_potion_requires_correct_original_slot_and_new_scene(self):
+        self.handoff["operation"] = {
+            "kind": "pet_mp",
+            "item_id": 2010003,
+            "previous": 0,
+            "slot": 2,
+            "pet_id": 5000020,
+            "instance": 4,
+        }
+        self.handoff["resume"] = {"kind": "potion"}
+        self.response["data"] = {
+            "character_id": 7,
+            "status": "bound",
+            "column": "mp",
+            "item_id": 2010003,
+            "previous": 0,
+            "slot": 2,
+            "pet_id": 5000020,
+            "instance": 4,
+        }
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "mp", "2010003"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "bound")
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+
     def test_pet_feed_checks_both_effects(self):
         self.handoff["operation"] = {
             "kind": "pet_feed",
