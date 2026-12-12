@@ -1,6 +1,9 @@
 """现金商城观察、原生进出与已校验的点击购买事务。"""
 
 from collections.abc import Callable
+import hashlib
+import os
+import subprocess
 import time
 from typing import cast
 
@@ -324,9 +327,29 @@ def _find_item(backend: Backend, sn: int, item_id: int | None) -> tuple[JsonObje
     )
 
 
+def _pet_only_warning(notice: JsonObject) -> bool:
+    # 两种提示都用 6/7 按钮。只比对“这些装备只有宠物能用。还想购买吗？”正文，
+    # 原版指针在边框上，不读窗口之外的区域；任何其他文本仍按重复购买提示拒绝。
+    window = _window_of(notice, "window")
+    rect = window.get("root_rect")
+    if (window.get("vtables") != ["0xb3bb24", "0xb3bad8", "0xb3bad4"] or window.get("width") != 506
+        or window.get("height") != 116 or not isinstance(rect, dict)
+        or type(rect.get("left")) is not int or type(rect.get("top")) is not int
+        or rect["left"] < 0 or rect["top"] < 0):
+        return False
+    crop = f"188x34+{rect['left']+38}+{rect['top']+26}"
+    try:
+        content = subprocess.run(["import","-silent","-window","root","-crop",crop,"-depth","8","rgb:-"],
+            env=dict(os.environ,DISPLAY=":97"),check=True,capture_output=True,timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return hashlib.sha256(content).hexdigest() == "e765695967467bcdfde78a07ce6c4baa7bdf38a49e63f9f379f931919c36a192"
+
+
 def _wait_modal(backend: Backend, sn: int, item_id: int | None, price: int, *,
                 timeout: float, guard: PurchaseGuard | None = None) -> tuple[JsonObject, JsonObject]:
     until = time.monotonic() + timeout
+    warned = False
     while True:
         state = _observe_retry(backend)
         if guard:
@@ -348,6 +371,15 @@ def _wait_modal(backend: Backend, sn: int, item_id: int | None, price: int, *,
             controls = _notice_controls(_window_of(notice, "window"))
             if {6, 7} <= controls:
                 if guard:
+                    if not warned and controls == {6, 7} and item_id and item_id // 10000 == 180 and _pet_only_warning(notice):
+                        fresh = _observe_retry(backend)
+                        guard(fresh, "buy")
+                        if fresh.get("notice") != notice or _count(fresh,"modal_count") or not _pet_only_warning(notice):
+                            raise ClientError("cashshop_notice_changed", "配饰提示已变化，不继续操作。")
+                        warned = True
+                        _click_notice_control(backend, notice, 6)
+                        _wait(backend, lambda page: _count(page,"notice_count")==0, timeout=2)
+                        continue
                     if controls == {6, 7}:
                         _click_notice_control(backend, notice, 7)
                         _wait(backend, lambda page: _count(page, "notice_count") == 0, timeout=2.0)

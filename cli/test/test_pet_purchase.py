@@ -170,6 +170,25 @@ class PetPurchase(unittest.TestCase):
         self.assertEqual(self.checkout()["slot"], 2)
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
 
+    def test_pet_accessory_warning_still_requires_standard_confirmation(self):
+        self.equipment()
+        self.request["item_id"] = self.new["item_id"] = 1802020
+        self.duplicate = True
+        original = shop._click_notice_control
+
+        def notice_click(backend, page, code):
+            if self.phase == "duplicate" and code == 6:
+                self.advance("modal")
+                return
+            original(backend, page, code)
+
+        with (
+            patch.object(shop, "_pet_only_warning", return_value=True),
+            patch.object(shop, "_click_notice_control", side_effect=notice_click),
+        ):
+            self.assertEqual(self.checkout()["status"], "delivered")
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
+
     def test_stale_modal_snapshot_recovers_without_replaying_input(self):
         stale = {"before", "page", "modal", "dismissed"}
 
