@@ -58,6 +58,7 @@ class _Service:
         self.bridge = BridgeClient(backend.root, backend.name, backend.instance)
         self.result: JsonObject = {"request_id": request_id}
         self.sent = False
+        self.reward_reset_at: int | None = None
 
     def bind(self) -> None:
         self.source = self.bridge.snapshot()
@@ -99,6 +100,16 @@ class _Service:
             raise ClientError("wallet_unavailable", "未读到同一角色的金币。")
         return amount
 
+    def check_balance(self, page: JsonObject, mesos: int) -> None:
+        try:
+            if self.mesos() != mesos:
+                raise ClientError("wallet_changed", "页面金币与角色余额不符。")
+        except ClientError:
+            # 自动领奖失败也要交还角色。只尝试结束本事务已核实、仍聚焦且未变化的页面。
+            if self.reward_reset_at is not None:
+                self.close(page, verified=True)
+            raise
+
     def center(self) -> tuple[JsonObject, int, int]:
         if not _closed(self.backend.read("dialog")) or self.backend.read("shop").get("open") is not False:
             raise ClientError("window_blocked", "对话或商店未确认关闭。")
@@ -109,8 +120,7 @@ class _Service:
         if page["dialog_type"] != 4 or "BeiDou脚本中心" not in text or len(balance) != 1:
             raise ClientError("center_changed", "脚本中心首页或余额不匹配。", {"lines": page["lines"]})
         cash, mesos = map(int, balance[0])
-        if self.mesos() != mesos:
-            raise ClientError("wallet_changed", "首页金币与角色余额不符。")
+        self.check_balance(page, mesos)
         return page, mesos, cash
 
     def click(
@@ -141,6 +151,11 @@ class _Service:
         if not bounds or not (bounds["left"] <= x < bounds["right"] and bounds["top"] <= y < bounds["bottom"]):
             raise ClientError("target_offscreen", "目标不在当前对话窗口内。")
         self.check()
+        # 在线奖励确认会把打开菜单时的领取标记写回当天。原生点击有效期为两秒，
+        # 这段时间内即将重置或已经跨日时，只结束旧页，不能替新的一天提交。
+        if commit and self.reward_reset_at is not None and time.time() + 2 >= self.reward_reset_at:
+            self.close(page, verified=True)
+            raise ClientError("reward_day_changed", "奖励即将重置或已跨日，未提交领取。")
         try:
             self.bridge.script_center("click", x=x, y=y)
         except ClientError as error:
@@ -150,24 +165,22 @@ class _Service:
             raise
         self.sent |= commit
 
-    def advance(
-        self, page: JsonObject, link: int, label: str, *, commit: bool = False, opening_reward: bool = False
-    ) -> JsonObject:
+    def advance(self, page: JsonObject, link: int, label: str, *, commit: bool = False) -> JsonObject:
         if _option(page, link)["text"] != label:
             raise ClientError("choice_changed", "选项编号与名称不匹配。", {"lines": page["lines"]})
         self.click(page, link=link, commit=commit)
-        return self.wait_page(page, opening_reward=opening_reward)
+        return self.wait_page(page)
 
-    def wait_page(self, previous: JsonObject, *, closing: bool = False, opening_reward: bool = False) -> JsonObject:
+    def wait_page(self, previous: JsonObject, *, closing: bool = False) -> JsonObject:
         started = time.monotonic()
         while True:
             page = self.backend.read("dialog")
             if _closed(page):
                 if closing:
                     return page
-                # 在线奖励由首页 dispose 后另开 NPC，实测两页之间可能有一帧无对话。
-                # 只在进入奖励脚本时允许短暂空窗，后继页面仍须核对原 NPC、角色与完整正文。
-                if not opening_reward or time.monotonic() - started >= 1:
+                # 真机在进入在线列表和领取后显示清单前都出现过无对话帧。仅奖励流程
+                # 容许这一秒的只读等待，后继页面仍须核对原 NPC、角色与完整正文。
+                if not self.result.get("reward") or time.monotonic() - started >= 1:
                     raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
                 self.check()
             if page.get("dialog_open") is True:
@@ -358,6 +371,9 @@ def _run(
     service = _Service(backend, request_id)
     if reward:
         service.result.update(reward=reward)
+    if reward in ("daily", "online"):
+        day = (int(time.time()) + 8 * 3600) // 86400
+        service.reward_reset_at = (day + 1) * 86400 - 8 * 3600
     # 首次输入之前占用事务号；进程退出或后验未知也不能让同号再发。
     marker = backend.paths.runtime_directory / "quick-service" / request_id
     try:

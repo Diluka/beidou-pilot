@@ -41,6 +41,7 @@ class TestQuickRewards(QuickServiceCase):
     def setUp(self):
         super().setUp()
         self.enterContext(patch("beidou_pilot.quick_service.time.sleep"))
+        self.clock = self.enterContext(patch("beidou_pilot.quick_service.time.time", return_value=1234))
         self.books = {"inventory_type": 2, "item_id": 2430033, "slot": 1, "quantity": 5}
         self.notes = {"inventory_type": 4, "item_id": 4310000, "slot": 1, "quantity": 2}
         self.inventory = {
@@ -110,6 +111,67 @@ class TestQuickRewards(QuickServiceCase):
             result = claim_online(self.backend, tier=10)
         self.assertEqual((result["status"], result["claimed_tiers"]), ("already_claimed", [10]))
         self.assertEqual(self.commands, [("open", None, None), ("click", 40, 60), ("click", 70, 190)])
+
+    def test_confirmation_waits_for_receipt_after_short_empty_frame(self):
+        def grant():
+            self.books["quantity"] += 5
+            self.mesos += 10000
+            return CLOSED
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and len(self.commands) == 4 and current == CLOSED:
+                self.dialog = page(0, TEN, buttons=(1, 2))
+            return current
+
+        self.pages = [
+            home(1200, 300),
+            menu(10, "10分钟"),
+            offer(10, TEN),
+            grant,
+            CLOSED,
+            home(11200, 300),
+            menu(10, "10分钟", (10,)),
+            CLOSED,
+        ]
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._WAIT", 1):
+            self.assertEqual(claim_online(self.backend, tier=10)["status"], "claimed")
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_midnight_cannot_confirm_a_previous_days_offer(self):
+        midnight = 86400 - 8 * 3600
+
+        def late_page():
+            self.clock.return_value = midnight + 1
+            return offer(10, TEN)
+
+        self.pages = [home(1200, 300), menu(10, "10分钟"), late_page, CLOSED]
+        result = claim_online(self.backend, tier=10)
+        self.assertEqual((result["reason"], result["reward_submitted"]), ("reward_day_changed", False))
+        self.assertNotIn(("click", 190, 190), self.commands)
+        self.assertEqual(self.dialog, CLOSED)
+        self.clock.return_value = midnight - 1
+        self.pages = [home(1200, 300), CLOSED]
+        self.assertEqual(claim_daily(self.backend)["reason"], "reward_day_changed")
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_wallet_drift_releases_only_the_recognized_page(self):
+        self.pages = [home(1199, 300), CLOSED]
+        self.assertEqual(claim_daily(self.backend)["reason"], "wallet_changed")
+        self.assertEqual(self.dialog, CLOSED)
+        self.pages = [home(1200, 300), menu(10, "10分钟"), offer(10, TEN), CLOSED]
+
+        def read(domain):
+            if domain == "character" and self.dialog.get("dialog_type") == 1:
+                raise ClientError("wallet_unavailable", "未能读取金币。")
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        result = claim_online(self.backend, tier=10)
+        self.assertEqual((result["reason"], result["reward_submitted"]), ("wallet_unavailable", False))
+        self.assertNotIn(("click", 190, 190), self.commands)
+        self.assertEqual(self.dialog, CLOSED)
 
     def test_menu_returns_duration_and_previous_tiers_without_clicking_view(self):
         for mins, clock, done in ((0, " 0分钟", ()), (60, "  1小时", (10,)), (62, "  1小时 2分钟", (10, 60))):

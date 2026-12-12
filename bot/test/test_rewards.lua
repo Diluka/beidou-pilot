@@ -137,6 +137,16 @@ now = now + 2
 take(10)
 report = start({status = "rejected", reason = "insufficient_time", online_minutes = 0, claimed_tiers = {}})
 assert(report.reward == "daily" and report.next_at == now + 298)
+-- 正在交接时跨日，未决签到可能已经登记在新的一天，不能跨日重放。
+now = midnight + 3 * 86400 - 1
+take()
+now = now + 2
+report = start({status = "unknown", reason = "receipt_changed"})
+assert(report.daily == "unknown" and report.tier == 10 and not report.online_minutes)
+now = now + 2
+take(10)
+report = start({status = "rejected", reason = "insufficient_time", online_minutes = 3, claimed_tiers = {}})
+assert(report.next_at == now + 420)
 configure("resident_rewards_enabled=0\n")
 assert(start().status == "disabled")
 now = now + 3600

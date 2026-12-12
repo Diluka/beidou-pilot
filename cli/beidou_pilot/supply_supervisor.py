@@ -747,6 +747,17 @@ class SupplySupervisor:
             "claimed_tiers": claimed,
         }
 
+    @staticmethod
+    def _quick_manager(report: JsonObject, session: str) -> BridgeScript | None:
+        # 顶层 script 是最后接纳的外部脚本，可能是更晚执行且已经结束的短探针。
+        # 按原生接纳顺序只认最后一个镜像主控，不能从历史记录复活被接管的主控。
+        scripts = report.get("scripts")
+        if isinstance(scripts, list):
+            for script in reversed(scripts):
+                if isinstance(script, dict) and is_agent_manager(cast(BridgeScript, script)):
+                    return cast(BridgeScript, script) if script.get("id") == session else None
+        return None
+
     def _poll_quick(self, kind: str) -> bool:
         """复用现有 GUI 编排进程和工作流锁。文件只唤醒，操作参数取自原生主控终态。"""
         path = self.bot_root / f"{kind}.request"
@@ -760,17 +771,15 @@ class SupplySupervisor:
             raise SupplySupervisorError("快捷服务交接会话号无效。")
         session = signal[:32].decode("ascii")
         state = self._data(["bridge", "status"])
-        script = state.get("script")
-        if isinstance(script, dict) and script.get("id") == session and script.get("status") == "running":
+        controller = self._quick_manager(state, session)
+        if controller and controller.get("status") == "running":
             return False  # 本次 tick 尚未返回。
-        if not self._released(state, session):
+        if not controller or controller.get("status") != "completed" or not self._released(state):
             path.unlink()
             raise SupplySupervisorError("快捷服务主控未正常结束或输入未释放。")
-        controller = cast(BridgeScript, script)
         action = controller.get("return_value")
         if (
-            not is_agent_manager(controller)
-            or controller.get("reason") != "script_returned"
+            controller.get("reason") != "script_returned"
             or controller.get("return_reason") != f"{kind}_handoff"
             or not isinstance(action, dict)
             or action.get("session") != session
@@ -806,10 +815,16 @@ class SupplySupervisor:
             current = self._data(["bridge", "status"])
             actor = current.get("character")
             command = current.get("command")
+            manager = self._quick_manager(current, session)
             durable_unlink(path)
             if (
-                not self._released(current, session)
+                not manager
+                or manager.get("status") != "completed"
+                or manager.get("return_reason") != controller.get("return_reason")
+                or manager.get("return_value") != action
+                or not self._released(current)
                 or not isinstance(command, dict)
+                or command != state.get("command")
                 or command.get("status") != "completed"
                 or command.get("reason") != "script_returned"
                 or current.get("ready") is not True

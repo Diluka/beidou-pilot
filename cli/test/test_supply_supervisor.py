@@ -279,6 +279,13 @@ class SupplySupervisorContract(unittest.TestCase):
             self.assertEqual(resumes[-1]["status"], "claimed")
             action.update(reward="online", tier=60)
             receipt.update(reward="online", tier=60, online_minutes=63, claimed_tiers=[10, 60])
+            # 主控之后接纳的短脚本结束了，顶层 script 仍是它；它不是交接发起者。
+            probe = {"id": "d" * 32, "status": "completed", "control_released": True, "reason": "script_returned"}
+            state.update(script=probe, scripts=[controller, probe])
+            with patch.dict(state, {"scripts": [controller, {**controller, "id": "f" * 32}]}):
+                path.write_text(session + "\n")
+                with self.assertRaises(SupplySupervisorError):
+                    supervisor._poll_quick("reward")
             path.write_text(session + "\n")
             self.assertTrue(supervisor.poll_once())
             self.assertEqual(writes[-1], ["quick", "claim", "online", "--request-id", session, "--tier", "60"])

@@ -59,7 +59,7 @@ def _daily(service: _Service) -> str:
     before, _ = _inventory(service, signing=True)
     service.result.update(item="北斗卫星指导书", item_id=_BOOK, quantity_before=before)
     home, _, _ = service.center()
-    page = service.advance(home, 1, "每日签到", commit=True, opening_reward=True)
+    page = service.advance(home, 1, "每日签到", commit=True)
     text = _text(page)
     if page["dialog_type"] != 0 or page["choices"] or text not in ("签到成功", "您已经签到过了，请明天再来"):
         raise ClientError("receipt_changed", "未识别每日签到结果。", {"lines": page["lines"]})
@@ -84,7 +84,7 @@ def _duration(tier: int) -> str:
 
 
 def _online_menu(service: _Service, home: JsonObject) -> tuple[JsonObject, int, list[int]]:
-    page = service.advance(home, 2, "在线奖励", opening_reward=True)
+    page = service.advance(home, 2, "在线奖励")
     if page["dialog_type"] == 0 and _text(page) == "在线奖励正在初始化中，请稍后再试...":
         service.close(page, verified=True)
         raise ClientError("reward_initializing", _text(page), {"lines": page["lines"]})
@@ -157,9 +157,7 @@ def _online(service: _Service, tier: int) -> str:
     question = f"【{_duration(tier)}】在线奖励列表{rewards}你已满足领取条件，是否领取奖励？"
     if offer["dialog_type"] != 1 or offer["choices"] or _text(offer) != question:
         raise ClientError("offer_changed", "在线奖励确认页与指定档位不符。", {"lines": offer["lines"]})
-    if service.mesos() != mesos:
-        service.close(offer, verified=True)
-        raise ClientError("wallet_changed", "确认在线奖励前金币已变化。")
+    service.check_balance(offer, mesos)
     service.click(offer, button=6, commit=True)
     receipt = service.wait_page(offer)
     text = _text(receipt)

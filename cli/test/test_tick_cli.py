@@ -111,6 +111,24 @@ class TickCliContract(unittest.TestCase):
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
 
+    def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
+        bot = self.files.root / "image" / "bot"
+        (bot / "lib").mkdir(parents=True)
+        (bot / "lib/helper.lua").write_text("return {}")
+        entry = bot / "agent_main.lua"
+        entry.write_text(TICK_SOURCE)
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.time.time", return_value=1234),
+            patch("beidou_pilot.cli.launch_script", return_value={"status": "running"}) as launch,
+        ):
+            for action in ("run", "start"):
+                code, result = self.cli("script", action, str(entry), "--seconds", "10")
+                self.assertEqual(code, 0, result)
+                self.assertEqual(launch.call_args.kwargs["extra_context"], {"bot_deadline_ms": 1244000})
+            self.assertEqual(self.cli("script", "start", str(entry), "--continuous")[0], 0)
+            self.assertIsNone(launch.call_args.kwargs["extra_context"])
+
     def test_default_bot_launches_only_controller_and_discovers_hosted_sessions(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot

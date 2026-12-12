@@ -35,6 +35,13 @@ function M.start(ctx, world)
     end
     local history = previous.history
     if not saved or saved.session ~= previous.session then
+        -- 交接最多等待 30 秒，领取命令最长 150 秒。若未决动作可能落在新的一天，
+        -- 仅保留这一项的未知结果，不能把昨天的累计时长和其他档位带过来。
+        if result.status == "unknown" and result.reward_submitted ~= false and history.day ~= game_day(now)
+            and game_day(previous.created_ms // 1000 + 180) == game_day(now) then
+            history = {day = game_day(now), character_id = previous.character_id, online = {}}
+            result = {status = "unknown", reason = result.reason}
+        end
         history.session = previous.session
         history.last = {reward = previous.reward, tier = previous.tier, status = result.status, reason = result.reason}
         local deferred = result.status == "rejected" or (result.status == "unknown" and result.reward_submitted == false)

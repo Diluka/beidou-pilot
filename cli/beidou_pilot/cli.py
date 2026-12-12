@@ -1001,6 +1001,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             raise ClientError(
                 "script_package_root_invalid", "镜像公共 Bot 入口与依赖必须使用同一镜像包，不能与工作台脚本混用。"
             )
+        extra = None
+        if resolved_entry == IMAGE_BOT_ROOT / "agent_main.lua" and seconds is not None:
+            # 显式限时运行镜像主控也可能交接；续启不能把剩余期限变成无限期。
+            extra = {"bot_deadline_ms": int((time.time() + seconds) * 1000)}
         return launch_script(
             bridge,
             entry_file,
@@ -1010,6 +1014,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             seconds=seconds,
             wait_for_start=args.action == "start",
             admission_control=control(backend, "script " + args.action),
+            extra_context=extra,
         )
     if cmd == "notifications":
         from .notifications import read_notifications, respond
