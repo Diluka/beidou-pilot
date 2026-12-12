@@ -105,6 +105,7 @@ local function ordinary(p, name, id, stack, target, have, low, current_safe)
     end
     -- 同一瓶兼作红蓝药时先合并目标、再扣一次库存。安全线仍按每一栏检查。
     order.target = order.target + target
+    p.roles[name].missing = math.min(target, math.max(0, order.target - have))
     if not safe then order.needed = math.max(order.needed, low - have) end
     if order.target > have then
         if not order.count then add_order(p, order) end
@@ -115,39 +116,70 @@ end
 -- 同档药品先取过量恢复较少的，同值固定按物品号，避免候选顺序影响宠物栏。
 local function prefer(item, value, priority, best, best_value, best_priority)
     if not best then return true end
-    if priority ~= best_priority then return priority end
+    if priority ~= best_priority then return priority > best_priority end
     return value < best_value or (value == best_value and item.item_id < best.item_id)
 end
 
-local function medicine(p, catalog, c, name)
+-- 开店后的货单只保留唯一、有正价、普通单件出售的商品。续启不会继承出发时的路线代价。
+local function local_goods(shop, live)
+    if not shop then return end
+    local goods = {}
+    for _, id in ipairs(shop.items) do goods[id] = true end
+    if not live then return goods end
+    local priced = {}
+    if live.npc_id ~= shop.npc_id then return priced end
+    for _, row in ipairs(live.buy_items or {}) do
+        local id = row.item_id
+        if goods[id] then
+            priced[id] = priced[id] == nil and row.bundle_quantity == 1 and positive(row.unit_price) or false
+        end
+    end
+    return priced
+end
+
+local function medicine(p, catalog, c, name, goods)
     local maximum = c["max_" .. name]
     if not positive(maximum) then return gap(p, name, "maximum_unavailable") end
-    local current, available, current_value, available_value, current_safe, can_reach
+    local options = {}
+    local current, available, current_value, available_value, current_rank, can_reach
     for _, item in ipairs(catalog.medicines) do
         local id, r = item.item_id, item.recovery
         local value = (r[name] or 0) + maximum * (r[name .. "R"] or 0) / 100
         if value * 2 >= maximum and (item.req_level or 0) <= c.level then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
-            local safe = count * 20 >= item.stack_max * 4
-            if count > 0 and prefer(item, value, safe, current, current_value, current_safe) then
-                current, current_value, current_safe = item, value, safe
+            local target = item.stack_max * 4
+            local reserved = p.items[id] and p.items[id].target or 0
+            local rank = count >= target + reserved and 2 or (count * 20 >= target and 1 or 0)
+            if count > 0 and prefer(item, value, rank, current, current_value, current_rank) then
+                current, current_value, current_rank = item, value, rank
             end
-            local reachable = offered(catalog, id)
-            if catalog.sold[id] and prefer(item, value, reachable, available, available_value, can_reach) then
-                available, available_value, can_reach = item, value, reachable
+            if catalog.sold[id] then
+                options[id] = true
+                if not goods or goods[id] then
+                    local reachable = (goods or offered(catalog, id)) and 1 or 0
+                    if prefer(item, value, reachable, available, available_value, can_reach) then
+                        available, available_value, can_reach = item, value, reachable
+                    end
+                end
             end
         end
     end
     p[name .. "_item"] = current and current.item_id
+    p.medicines[name] = options
     local selected = current
-    if not current or (not offered(catalog, current.item_id) and p.counts[current.item_id] < current.stack_max * 4) then
+    local sold = current and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id))
+    if not current or (not sold and current_rank < 2) then
         selected = available or current
     end
-    if not selected then return gap(p, name, "medicine_unavailable") end
+    if not selected then
+        if goods and next(options) then p.low = true end
+        return gap(p, name, "medicine_unavailable")
+    end
     local id, target = selected.item_id, selected.stack_max * 4
     -- 购药候选与仍在用的药可能不同。此时低库存和返程只看实际可用的那一种。
-    ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20, current_safe)
+    local safe = current_rank and current_rank > 0
+    ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20, safe)
 end
 
 local function arrows(p, catalog, family, level)
@@ -235,8 +267,8 @@ local function rechargeable(p, catalog, c, family)
         count = ammo.missing_groups, target = capacity(c, basic) })
 end
 
-function M.plan(game, catalog, has_pet)
-    local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {},
+function M.plan(game, catalog, has_pet, shop, live)
+    local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {}, medicines = {},
         orders = {}, unknown = {}, counts = {}, slots = {} }
     p.error = snapshot(game, p)
     if p.error then return p end
@@ -248,8 +280,9 @@ function M.plan(game, catalog, has_pet)
     if not positive(c.level) then
         gap(p, "character", "level_unavailable")
     else
-        medicine(p, catalog, c, "hp")
-        medicine(p, catalog, c, "mp")
+        local goods = local_goods(shop, live)
+        medicine(p, catalog, c, "hp", goods)
+        medicine(p, catalog, c, "mp", goods)
         if not p.weapon_id then
             gap(p, "ammo", "weapon_unavailable")
         else

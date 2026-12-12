@@ -25,6 +25,15 @@ local function new_cycle(job)
     return cycle
 end
 
+local function selected_shop(self)
+    local job = self.job
+    if job and job.npc then
+        for _, shop in ipairs(self.catalog.shops) do
+            if shop.map_id == job.target and shop.npc_id == job.npc then return shop end
+        end
+    end
+end
+
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
     local self = {
@@ -133,7 +142,10 @@ local function observe(self, context, now)
     end
     self.report.pet = self.pet.reason
     if not self.catalog then return end
-    local p = supplies.plan(game, self.catalog, has_pet)
+    local receipt = self.receipt
+    local live = receipt and receipt.result.shop or self.live
+    local shop = not (receipt and receipt.operation.kind == "shop_close") and selected_shop(self) or nil
+    local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
     self.report.inventory_error = p.error
     if p.error then return end
@@ -329,10 +341,7 @@ local function supply_step(self, context)
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
     self.report.supply = "shopping"
-    local shop
-    for _, candidate in ipairs(self.catalog.shops) do
-        if candidate.map_id == job.target and candidate.npc_id == job.npc then shop = candidate; break end
-    end
+    local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
     local tx = not job.close and trade.step(self.cycle, p, shop, self.live)
     if tx and tx.kind == "buy" then

@@ -283,4 +283,90 @@ do
     assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
 end
 
+-- 射手村：特殊药品能兼作红蓝药，但只卖特殊药的店不能掩盖另一家店的红蓝药和卷。
+do
+    local game, data, _, luna = fixture()
+    local red, special = 2000000, 2000004
+    local event = store(9000069, 0, { special })
+    event.map_id = 100000000
+    luna.map_id, luna.npc_id, luna.cost = 100000102, 1011100, 1
+    luna.items = { red, hp, mp, scroll }
+    data.items[2].recovery = { mp = 100 }
+    data.items[#data.items + 1] = { item_id = red, stack_max = 100, recovery = { hp = 50 } }
+    data.items[#data.items + 1] = { item_id = special, stack_max = 100, recovery = { hpR = 50, mpR = 50 } }
+    data.shops = { event, luna }
+    game.world.map_id, game.character.level = event.map_id, 1
+    game.character.max_hp, game.character.max_mp = 50, 5
+    game.inventory.items = {}
+    local catalog = supply.compile(data)
+    local p = supply.plan(game, catalog, false)
+    assert(p.items[special].count == 800 and #p.orders == 2)
+    assert(trade.choose(trade.new(), p, data.shops) == luna)
+    luna.reachable = false
+    assert(trade.choose(trade.new(), p, data.shops) == event)
+    local cycle = trade.new()
+    local free = live(event, special, 0)
+    p = supply.plan(game, catalog, false, event, free)
+    assert(p.low and not p.safe_to_resume and not p.hp_item and not p.mp_item)
+    assert(trade.step(cycle, p, event, free).kind == "next_shop")
+    trade.skip(cycle, event, "visited")
+    luna.reachable = true
+    game.inventory.items[1] = { inventory_type = 2, slot = 1, item_id = scroll, quantity = 20 }
+    p = supply.plan(game, catalog, false)
+    assert(trade.choose(cycle, p, data.shops) == luna)
+    game.world.map_id = luna.map_id
+    assert(trade.choose(trade.new(), p, data.shops) == event) -- 旧盘点仍在活动商店地图。
+    p = supply.plan(game, catalog, false)
+    assert(trade.choose(trade.new(), p, data.shops) == luna)
+
+    -- 每笔交易后重启主控，只有现场货单和最新背包，没有上一轮路径可达性。
+    local window = live(luna, red, 25)
+    window.buy_items[2] = { item_id = mp, unit_price = 50, bundle_quantity = 1 }
+    luna.reachable, luna.cost = nil, nil
+    game.character.mesos = 100000
+    local bought = { [red] = 0, [mp] = 0 }
+    for _ = 1, 4 do
+        p = supply.plan(game, supply.compile(data), false, luna, window)
+        assert(p.roles.hp.item_id == red and p.roles.mp.item_id == mp)
+        local resumed = trade.new()
+        local tx = trade.step(resumed, p, luna, window)
+        assert(tx.kind == "buy" and bought[tx.item_id])
+        bought[tx.item_id] = bought[tx.item_id] + tx.count
+        game.character.mesos = game.character.mesos - tx.cost
+        local slots = game.inventory.items
+        local remaining = tx.count
+        for _, row in ipairs(slots) do
+            if row.item_id == tx.item_id then
+                local delta = math.min(remaining, 100 - row.quantity)
+                row.quantity, remaining = row.quantity + delta, remaining - delta
+            end
+        end
+        while remaining > 0 do
+            local count = math.min(remaining, 100)
+            slots[#slots + 1] = { inventory_type = 2, slot = #slots + 1, item_id = tx.item_id, quantity = count }
+            remaining = remaining - count
+        end
+        assert(trade.confirm(resumed, supply.plan(game, catalog, false)))
+    end
+    p = supply.plan(game, catalog, false)
+    assert(p.complete and p.hp_item == red and p.mp_item == mp and bought[red] == 400 and bought[mp] == 400)
+
+    -- 兼用药仅够一栏时，不重复抵扣，也不能因已有特殊药而忽略有价替代品。
+    for i = 2, 9 do game.inventory.items[i] = nil end
+    for i = 2, 5 do
+        game.inventory.items[i] = { inventory_type = 2, slot = i, item_id = special, quantity = 100 }
+    end
+    luna.items[#luna.items + 1] = special
+    window.buy_items[3] = { item_id = special, unit_price = 0, bundle_quantity = 1 }
+    p = supply.plan(game, catalog, false, luna, window)
+    assert(#p.orders == 1 and p.orders[1].item_id == mp and p.orders[1].count == 400)
+    game.inventory.items = { game.inventory.items[1] }
+    p = supply.plan(game, catalog, false, luna, window)
+    assert(p.items[red].count == 400 and p.items[mp].count == 400 and not p.items[special])
+    window.buy_items[3].unit_price = 1
+    window.buy_items[4] = window.buy_items[3]
+    p = supply.plan(game, catalog, false, luna, window)
+    assert(p.roles.hp.item_id == red and p.roles.mp.item_id == mp)
+end
+
 print("agent supply: ok")

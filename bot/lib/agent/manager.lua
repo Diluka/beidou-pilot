@@ -617,7 +617,7 @@ cancel_active = function(context, state, reason)
         elseif job.id then
             state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
         end
-        if job.previous then
+        if job.previous and job.previous.kind ~= "hunt" then
             state.pending_moves[job.previous.request_id] = {
                 command_id = job.previous.command_id, result_reason = reason or "cancelled",
             }
@@ -638,6 +638,14 @@ cancel_active = function(context, state, reason)
     end
     if request.kind == "hunt" then finish_hunt(state, reason or "cancelled") end
     state.active_request = nil
+end
+
+local function publish_hunt(context, state, request)
+    state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
+        hits = 0, skill_id = request.skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
+        avoid_damage = request.avoid_damage}
+    state.targets_at = nil
+    publish_request(context, state, request)
 end
 
 local function handle_hunt(context, state, command)
@@ -668,10 +676,7 @@ local function handle_hunt(context, state, command)
     end
     local avoid = command.avoid_damage ~= "0"
     cancel_active(context, state, "superseded")
-    state.hunt = {request_id = command.id, phase = "starting", version = 0, count = 0, attacks = 0,
-        hits = 0, skill_id = skill_id or 0, target_id = 0, hp_floor = floor, avoid_damage = avoid}
-    state.targets_at = nil
-    publish_request(context, state, {
+    publish_hunt(context, state, {
         kind = "hunt", request_id = command.id, version = protocol.VERSION,
         map_id = world.map_id, scene_generation = world.scene_generation, character_id = c.id,
         skill_id = skill_id, hp_floor = floor, avoid_damage = avoid,
@@ -789,7 +794,16 @@ local function handle_maintenance(context, state, result)
             state.pending_moves[result.id] = pending
         end
         local previous = result.previous
-        if previous then
+        if previous and previous.kind == "hunt" then
+            local world, actor = context.game.world, context.game.character
+            if result.ok and previous.map_id == world.map_id and previous.character_id == actor.id
+                and actor.hp and actor.max_hp and actor.hp > previous.hp_floor * actor.max_hp then
+                state.leg = (state.leg or 0) + 1
+                previous.request_id = context.tick.script_id .. "-hunt-" .. state.leg
+                previous.scene_generation, previous.published_at = world.scene_generation, nil
+                publish_hunt(context, state, previous)
+            end
+        elseif previous then
             if result.ok and previous.mode ~= "objects" then
                 -- 外部回执仍属于原命令，调度器必须看到新的请求，不能吃到旧取消回执。
                 state.leg = (state.leg or 0) + 1
@@ -840,7 +854,8 @@ function M.step(context, state)
     finish_pending(context, state, status)
     if worker then
         local child = worker.child
-        local busy = state.active_request and state.active_request.mode ~= "area_continuous"
+        local busy = state.active_request and state.active_request.kind ~= "hunt"
+            and state.active_request.mode ~= "area_continuous"
         local result = maintenance.step(worker, context, status, busy)
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)

@@ -47,6 +47,12 @@ function M.choose(cycle, p, shops)
     local reason = bind(cycle, p)
     if reason then return nil, reason end
     local best, coverage = nil, 0
+    -- 盘点只读一次背包。按仍缺的用途算覆盖，不让全局预选药号或同药合单遮蔽其他店。
+    local medicines = {}
+    for role, options in pairs(p.medicines) do
+        local entry = p.roles[role]
+        if not entry or entry.missing > 0 then medicines[role] = options end
+    end
     for _, order in ipairs(p.orders) do
         local k = key(order)
         if not cycle.reasons[k] then
@@ -54,20 +60,40 @@ function M.choose(cycle, p, shops)
         end
     end
     for _, shop in ipairs(shops) do
-        local count = 0
+        local id = store(shop)
+        if cycle.skipped[id] then goto continue end
+        local reachable = shop.reachable == true and type(shop.cost) == "number" and shop.cost >= 0
+        local covered, count = {}, 0
+        local rejected = cycle.rejected[id]
+        for role, options in pairs(medicines) do
+            for _, item in ipairs(shop.items) do
+                if options[item] and not (rejected and rejected["buy:" .. item .. ":0"]) then
+                    covered[role], count = true, count + 1
+                    break
+                end
+            end
+        end
         for _, order in ipairs(p.orders) do
-            if supports(cycle, p, shop, order) then
-                if shop.reachable == true and type(shop.cost) == "number" and shop.cost >= 0 then
-                    count = count + 1
+            local role = order.role
+            local medicine = p.medicines[role] ~= nil
+            if (medicine and covered[role]) or (not medicine and supports(cycle, p, shop, order)) then
+                if reachable then
+                    if not covered[role] then count = count + 1 end
+                    covered[role] = true
                     cycle.reasons[key(order)] = nil
                 elseif cycle.reasons[key(order)] then
                     cycle.reasons[key(order)] = "unreachable"
                 end
             end
         end
-        if count > coverage or (count > 0 and count == coverage and shop.cost < best.cost) then
+        -- 同等覆盖选同图，其次按导航代价。两瓶兼用药仍只覆盖 HP、MP 两类，不抵额外缺卷。
+        local nearby = shop.map_id == p.map_id
+        local best_nearby = best and best.map_id == p.map_id
+        if reachable and count > 0 and (count > coverage or (count == coverage
+            and ((nearby and not best_nearby) or (nearby == best_nearby and shop.cost < best.cost)))) then
             best, coverage = shop, count
         end
+        ::continue::
     end
     if best then return best end
     return nil, p.complete and "complete" or "partial"
