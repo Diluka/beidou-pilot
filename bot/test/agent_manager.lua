@@ -3,6 +3,7 @@ local commands, receipts, facts, published, starts = {}, {}, {}, {}, 0
 local results = {}
 local can_write_result = false
 package.loaded["lib.io"] = {
+    encode = require("lib.io").encode,
     poll = function() local result = commands; commands = {}; return result end,
     publish = function() return true end,
     move_result = function(_, id, reason)
@@ -15,7 +16,7 @@ package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipt
 package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1, monsters_complete = true,
         mobs = {{object_id = 7, x = 15, y = 25, active = true, hp_percent = 50}},
-        character = {id = 1, x = 1, y = 2, job = 200, level = 12, hp = 40, mp = 40, skills_complete = true,
+        character = {id = 42, x = 1, y = 2, job = 200, level = 12, hp = 90, max_hp = 100, mp = 40, skills_complete = true,
             skills = {
                 ["4001334"] = {level = 3, name = "二连击", resource = {damage = 102, mpCon = 8, attackCount = 2}},
                 ["4101004"] = {level = 20, name = "轻功", resource = {mpCon = 30}},
@@ -29,7 +30,7 @@ package.loaded["lib.terrain"] = {
 local manager = require("lib.agent.manager")
 local context = {
     state = {bot_root = "tmp/bot-test-build"},
-    tick = {time = 1, session_status = function() return {status = "running"} end},
+    tick = {time = 1, script_id = "main", session_status = function() return {status = "running"} end},
     plugin_root = "bot", plugin_package_root = "bot",
     plugins = {start = function(id) starts = starts + 1; return id end},
     events = {publish = function() end},
@@ -134,4 +135,27 @@ manager.step(context, state)
 file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"); file:close()
 assert(text:find('"escort":{"request_id":"safe","phase":"travelling"', 1, true)
     and not text:find('"combat":', 1, true), "travel defense must not masquerade as a combat goal")
+-- 启动只返回受理，不伪造移动终态。拒绝过期身份不能中断现有目标。
+commands = {{id = "wrong-run", kind = "hunt", _ok = true, session_id = "old"}}
+manager.step(context, state)
+assert(receipts[#receipts]._reason == "session_changed" and state.active_request.request_id == "safe")
+commands = {{id = "hunt1", kind = "hunt", _ok = true, source = "cli", session_id = "main", character_id = "42",
+    map_id = "1", skill_id = "2001005", hp_floor = "0.4", avoid_damage = "0"}}
+manager.step(context, state)
+assert(state.active_request.kind == "hunt" and not state.active_request.avoid_damage and state.active_request.hp_floor == 0.4)
+assert(not state.pending_moves.hunt1 and results.safe == "superseded" and receipts[#receipts]._ok)
+facts["agent.combat.directive"] = {value = {request_id = "hunt1", phase = "fight", version = 3, combat_id = "t7"}}
+facts["agent.state.combat"] = {value = {task_id = "t7", request_id = "hunt1", hunt_version = 2, target_id = 77}}
+context.tick.time = 11
+manager.step(context, state)
+assert(state.hunt.phase == "fight" and state.hunt.target_id == 0)
+facts["agent.goal.status"] = {value = {request_id = "hunt1", state = "failed", reason = "hp_floor"}}
+manager.step(context, state)
+assert(not state.active_request and state.hunt.phase == "stopped" and state.hunt.reason == "hp_floor")
+commands = {{id = "hunt2", kind = "hunt", source = "host", _ok = true}}
+manager.step(context, state)
+assert(state.active_request.avoid_damage and state.active_request.hp_floor == 0.3)
+commands = {{id = "stop", kind = "stop", _ok = true}}
+manager.step(context, state)
+assert(not state.active_request and state.hunt.reason == "cancelled" and published["agent.goal.cancel"].request_id == "hunt2")
 print("agent manager integration tests passed")

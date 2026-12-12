@@ -164,7 +164,7 @@ def parser() -> Parser:
     command("stop", "显式释放当前客户端遗留控制")
     q = command("quick", "网页快捷操作", allow_abbrev=False)
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
-    for name in ("quests", "quest", "supply", "revive", "idle", "move", "targets", "combat"):
+    for name in ("quests", "quest", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
         action = actions.add_parser(name, parents=[common], allow_abbrev=False)
         if name == "quest":
             action.add_argument("quest_id")
@@ -176,6 +176,12 @@ def parser() -> Parser:
             )
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
+        if name == "hunt":
+            action.add_argument("--skill-id", type=int, help="只用指定的已学技能，默认自动选择")
+            action.add_argument(
+                "--hp-floor", type=float, default=0.3, help="停止狩猎的 HP 比例下限（0 至 1，默认 0.3）"
+            )
+            action.add_argument("--no-avoid-damage", action="store_true", help="关闭转场途中的沿途防御")
         if name == "combat":
             action.add_argument(
                 "--mode", choices=["area_continuous", "area_single", "objects"], default="area_continuous"
@@ -708,6 +714,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             avoid_damage=args.avoid_damage,
             skill_id=args.skill_id,
             proximity_range=args.proximity_range,
+        )
+    if cmd == "quick" and args.quick_action == "hunt":
+        from .quick_hunt import quick_hunt
+
+        return quick_hunt(
+            backend, skill_id=args.skill_id, hp_floor=args.hp_floor, avoid_damage=not args.no_avoid_damage
         )
     if cmd == "quick" and args.quick_action == "combat":
         from .quick_combat import quick_combat

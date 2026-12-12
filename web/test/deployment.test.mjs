@@ -71,6 +71,8 @@ test("快捷指令按标签页组织：保留旧版目的地移动、参照物�
   assert.match(dashboard, /<LegacyMoveForm disabled=\{!availability\.move\}/);
   assert.match(dashboard, /<MoveForm disabled=\{!availability\.move\}/);
   assert.match(dashboard, /<CombatForm disabled=\{!availability\.combat\}/);
+  assert.match(dashboard, /id: "hunt", label: "狩猎"/);
+  assert.match(dashboard, /<HuntForm[\s\S]*submitAction\(\{ action: "hunt", \.\.\.preference \}\)/);
   assert.match(dashboard, /<QuestPicker/);
   assert.match(dashboard, /action: "bot"/);
   assert.match(dashboard, /role="tablist"/);
@@ -87,6 +89,8 @@ test("停止按钮独立于快捷指令标签容器", () => {
 });
 
 test("工作台作业最终结果使用明显的成功或失败提示", () => {
+  assert.match(dashboard, /job\.status === "accepted".*狩猎请求已受理/);
+  assert.match(styles, /\.job-result\.accepted,/);
   assert.match(dashboard, /title: `\$\{operation\}成功`, icon: "✓"/);
   assert.match(dashboard, /title: `\$\{operation\}失败`, icon: "!"/);
   assert.match(dashboard, /className=\{`job-result \$\{job\.status\}`\}/);

@@ -674,6 +674,7 @@ details pre {
   color: #b7c5ce;
 }
 
+.job-result.accepted,
 .job-result.running {
   border-color: var(--cyan);
   background: rgb(76 216 218 / 10%);

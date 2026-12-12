@@ -12,13 +12,13 @@ end
 ensure_package_path()
 
 --
--- 新执行模型的调度会话（P2 dev 入口）。仅用于第一阶段隔离验收：
--- 从 /work/bot/agent-goal.conf 读取静态目标，提交给 navigate / attack Handler，
--- 由 movement 执行体会话执行。生产接线后由真实调用方提交目标，本入口退役。
+-- 默认主控发布外部请求。只有没有请求时才读取开发服静态目标。
 local protocol = require("lib.agent.protocol")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
 local attack_handler = require("lib.agent.attack_handler")
+local hunt_handler = require("lib.agent.hunt_handler")
+local world = require("lib.world")
 local dev_goal = require("lib.agent.dev_goal")
 local io_module = require("lib.io")
 
@@ -48,6 +48,7 @@ end
 
 local function request_spec(request)
     if type(request) ~= "table" or type(request.request_id) ~= "string" then return nil end
+    if request.kind == "hunt" then return request end
     if request.kind == "navigate" then
         local target = {
             kind = request.target_kind or "point",
@@ -97,6 +98,9 @@ end
 local function env_of(context)
     return {
         now = 0,
+        observe = function() return world.observe(context) end,
+        scene = function() return context.scene end,
+        movement = function() return context.game.character.movement end,
         publish = function(topic, value, ttl_ms)
             if not protocol.flat(value) then return false, "invalid_value" end
             return context.shared.publish(topic, value, ttl_ms, "role")
@@ -106,7 +110,7 @@ local function env_of(context)
         end,
         event = function(topic, value, options)
             if not protocol.flat(value) then return false, "invalid_value" end
-            local ok, seq = context.events.publish(topic, value, options)
+            local ok, seq = context.events.publish(topic, value, options or {})
             if ok then io_module.event(context, "agent/" .. topic:gsub("%.", "/"), value) end
             return ok, seq
         end,
@@ -120,7 +124,8 @@ local function ensure_state(context)
     local state = context.state
     if not state.agent then
         state.agent = scheduler.new({
-            handlers = {navigate = navigate_handler, attack = attack_handler},
+            session_id = context.tick.script_id,
+            handlers = {navigate = navigate_handler, attack = attack_handler, hunt = hunt_handler},
         })
     end
     state.agent_dev = state.agent_dev or {
@@ -195,6 +200,11 @@ function main(context)
             })
         end
     elseif not request and now >= dev.next_check_at then
+        local current = scheduler.goal_status(agent, state.agent_goal_id)
+        if current and current.kind == "hunt" and current.state == "active" then
+            -- 主控已不再续订本轮狩猎；不能依靠最后一次区域指令无人指挥地运行。
+            scheduler.cancel_goal(agent, state.agent_goal_id, now)
+        end
         dev.next_check_at = now + GOAL_CHECK_INTERVAL
         local parsed = dev_goal.read(GOAL_PATH)
         if parsed then

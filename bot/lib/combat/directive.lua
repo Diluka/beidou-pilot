@@ -62,16 +62,23 @@ local function build(source)
     return directive
 end
 
--- 导航中的选区跟随本拍地面行走段，而不是覆盖起终点的固定矩形。
--- 路段失效只是这拍不能攻击，不能把前方暂时没怪当作整段导航已清场。
-local function escort_directive(task, world, env)
+function M.movement(task, world, env, order)
     local fact = env.read(protocol.state_topic("movement"))
     local move = fact and fact.value
-    local c = world.character
     if not move or move.goal_id ~= task.goal_id or move.request_id ~= task.request_id
-        or move.phase ~= "executing" or not move.walk_to or not move.platform
         or move.map_id ~= world.map_id or move.scene_generation ~= world.scene_generation
-        or (task.map_id and task.map_id ~= world.map_id) or c.on_ground ~= true or c.on_rope then
+        or (task.map_id and task.map_id ~= world.map_id) then return nil end
+    if order and (move.hunt_version ~= order.version
+        or (order.movement_id and move.task_id ~= order.movement_id)) then return nil end
+    return move
+end
+
+-- 导航中的选区跟随本拍地面行走段，而不是覆盖起终点的固定矩形。
+-- 路段失效只是这拍不能攻击，不能把前方暂时没怪当作整段导航已清场。
+function M.escort_directive(task, world, env, move)
+    local c = world.character
+    if not move or move.phase ~= "executing" or not move.walk_to or not move.platform
+        or c.on_ground ~= true or c.on_rope then
         return nil, "movement_priority"
     end
     local sign = move.walk_to > move.x and 1 or -1
@@ -105,7 +112,7 @@ end
 -- 解析当前 directive：内联参数优先；否则读共享事实。
 -- 归属（goal_id/task_id）与地图不匹配时返回 nil,reason，执行体只释放 skill 并等待。
 function M.resolve(state, task, world, env)
-    if task.escort then return escort_directive(task, world, env) end
+    if task.escort then return M.escort_directive(task, world, env, M.movement(task, world, env)) end
     local source = inline_directive(task)
     if source then
         local directive, reason = build(source)
@@ -171,6 +178,28 @@ function M.candidates(world, directive)
         end
     end
     return result
+end
+
+-- 附近首战先清本平台。邻层只纳入原地能打到的对象，不为它规划跨层追击。
+function M.hunt_candidates(order, world, graph, shot, env)
+    local skip, here, nearby = {}, {}, {}
+    for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
+    for _, mob in ipairs(M.candidates(world, {region = region_from(order)})) do
+        if not skip[tonumber(mob.object_id)] then
+            local platform = terrain.platform_at(graph, mob.x, mob.y, 12)
+            if platform == order.platform then
+                here[#here + 1] = mob
+            elseif platform and order.local_area then
+                nearby[#nearby + 1] = mob
+            end
+        end
+    end
+    if #here > 0 then return here, false end
+    for _, mob in ipairs(nearby) do
+        local status = env.aim(shot, world.character, mob, env.facing(), env.attack_terrain(), world)
+        if status == "inside" then here[#here + 1] = mob end
+    end
+    return here, true
 end
 
 return M

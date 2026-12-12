@@ -143,6 +143,23 @@ test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", 
     { confirmed: false, message: "尚未确认购买。", errorCode: "unknown" });
 });
 
+test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场防御并单独指定技能", () => {
+  const role = parseRole("dev", "hunter");
+  const plan = (options = {}) => actionSteps(role, parseActionRequest({ action: "hunt", ...options })).steps[0];
+  const base = [role.id, "quick", "hunt"];
+  assert.deepEqual(plan().arguments, base);
+  assert.equal(plan().quickReceipt, true);
+  assert.deepEqual(plan({ avoidDamage: true, hpFloor: 1 }).arguments, [...base, "--hp-floor", "1"]);
+  assert.deepEqual(plan({ avoidDamage: false, skillId: 4001344, hpFloor: 0 }).arguments,
+    [...base, "--skill-id", "4001344", "--hp-floor", "0", "--no-avoid-damage"]);
+  for (const hpFloor of [-1, 1.1, NaN, "0.3", null]) assert.throws(() => plan({ hpFloor }), /HP 下限/);
+  for (const skillId of [0, -1, 1.2, "1", 2_147_483_648]) assert.throws(() => plan({ skillId }), /技能 ID/);
+  assert.throws(() => plan({ avoidDamage: 0 }), /布尔/);
+  assert.throws(() => plan({ skillId: 123, proximityRange: 200 }), /未知字段/);
+  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0].arguments,
+    ["send", role.id, "--kind", "hunt", "--ttl", "10"]);
+});
+
 test("战斗与移动减伤映射到 quick 命令，自动选择不固定技能，开发接口仍可指定射程", () => {
   const role = parseRole("dev", "test-role");
   const automatic = parseActionRequest({ action: "move", kind: "platform", target: "5", avoidDamage: true });

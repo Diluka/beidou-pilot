@@ -461,6 +461,15 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 新执行框架要求当前唯一活动机器人。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
+`workbenches/workbench dev/NAME quick hunt [--skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。提交时自动核对实例、角色、地图和机器人会话。
+
+- 默认自动选择技能，转场时沿途防御。`--skill-id ID` 指定已学技能，`--no-avoid-damage` 关闭沿途防御。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止。
+- 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
+- 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
+- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。
+
+如果只需移动到指定地点，可单独使用快捷移动：
+
 - `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位，不主动进门。默认只赶路。旧行为机器人的地图和配置地点移动不支持减伤偏好。
 - `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方同平台的挡路怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
 - `tools/botctl targets dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
