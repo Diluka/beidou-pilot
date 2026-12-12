@@ -7,7 +7,9 @@ local session = string.rep("c", 32)
 local starts, stops, released, requests = {}, {}, false, {}
 local ctx = {
     state = {bot_root = root}, plugin_root = "bot", plugin_package_root = "bot",
-    game = {character = actor, world = {ready = true, map_id = 104000000, scene_generation = 4}},
+    scene = {terrain = {status = "available", monster_spawns = {}}},
+    game = {character = actor, world = {ready = true, map_id = 104000000, scene_generation = 4},
+        scene = {monsters_complete = true, monsters = {}}},
     tick = {time = 1, script_id = session, session_status = function(id)
         return {status = stops[id] and "cancelled" or "running", control_released = released}
     end},

@@ -165,6 +165,7 @@ nodes:
     anchors:
       - {kind: file, value: bot/lib/profession/init.lua, description: 校验路线并依角色事实决定转职或加点。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 启动前检查职业计划，交接快捷服务。}
+      - {kind: file, value: bot/lib/agent/profession.lua, description: 野图中等到避险就位才退出执行体，保留原目标交接转职。}
   - id: character-care.resident-allocation
     kind: scenario
     name: 常驻调度角色维护
@@ -250,6 +251,7 @@ nodes:
 relations:
   - {from: character-care.profession, type: part_of, to: character-care, summary: 新版机器人统一调度转职和加点。}
   - {from: character-care.profession, type: constrained_by, to: character-care.skill-route, summary: 只沿同一条职业链分配技能点。}
+  - {from: character-care.profession, type: invokes, to: companion-bot.idle-refuge, summary: 在野图转职前立即寻找安全位置，不等空闲计时。}
   - {from: character-care.rewards, type: part_of, to: character-care, summary: 新版机器人负责按日领取角色签到与账号在线奖励。}
   - {from: character-care.rewards, type: invokes, to: world-interaction.quick-service, summary: 一次只执行本次签到或指定时长档位。}
   - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
@@ -323,6 +325,9 @@ flows:
       - {id: plan, kind: decision, name: 四转目标明确且与角色相符吗？, summary: 初心者可选任一冒险家路线，已转职角色必须在指定链上。}
       - {id: invalid, kind: outcome, name: 报告配置错误，不启动机器人, summary: 不猜测分支，也不沿用旧版的自动技能模板。}
       - {id: due, kind: decision, name: 已达到下一阶段的转职等级吗？, summary: 法师一转 8 级，其余一转 10 级，后续为 30、70、120 级。}
+      - {id: place, kind: decision, name: 当前地图确认无刷点且无怪吗？, summary: 普通加点不打开转职菜单，无须避险。}
+      - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}
+      - {id: retry, kind: action, name: 保留目标并重新观察, summary: 换图、掉落或再次受击后不沿用旧位置。}
       - {id: advance, kind: decision, name: 交接快速转职后职业相符吗？, summary: 停手放键，只选紧邻的下一职业，核对角色实际变化。, concept: world-interaction.quick-service}
       - {id: points, kind: decision, name: 是否有可分配的点数？, summary: 一转后按开关先分配 AP，再分配 SP。}
       - {id: ap, kind: action, name: 让原版分配剩余能力值, summary: 记录四项属性和分配前总点数。, concept: character-care.auto-ap}
@@ -332,7 +337,12 @@ flows:
     transitions:
       - {from: plan, when: 否, to: invalid}
       - {from: plan, when: 是, to: due}
-      - {from: due, when: 已达级, to: advance}
+      - {from: due, when: 已达级, to: place}
+      - {from: place, when: 是, to: advance}
+      - {from: place, when: 否或未知, to: refuge}
+      - {from: refuge, when: 已停稳并确认安全, to: advance}
+      - {from: refuge, when: 尚未确认, to: retry}
+      - {from: retry, to: due}
       - {from: due, when: 未达级或已四转, to: points}
       - {from: advance, when: 相符, to: due}
       - {from: advance, when: 被拒或未确认, to: wait}
