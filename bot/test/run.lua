@@ -8,6 +8,7 @@ local expected = {
         approach_points = 5,
         portal_stands = 3,
         plan = 4,
+        arrivals = 2,
     },
     move = {
         await_vertical = 1,
@@ -26,6 +27,7 @@ local expected = {
         resolve = 1,
     },
     io = {
+        encode = 1,
         poll = 2,
         publish = 4,
         event = 3,
@@ -75,6 +77,7 @@ end
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
+    "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields",
     "lib.movement.executor", "lib.movement.edges",
     "lib.combat.executor", "lib.combat.directive", "lib.combat.dead_zone", "lib.combat.skills", "lib.combat.positioning",
 }) do
@@ -346,4 +349,8 @@ dofile("bot/test/test_movement_portal.lua")
 dofile("bot/test/test_combat_executor.lua")
 dofile("bot/test/test_quick_combat.lua")
 dofile("bot/test/test_travel_defense.lua")
+dofile("bot/test/test_hunt_fields.lua")
+dofile("bot/test/test_hunt_movement.lua")
+dofile("bot/test/test_hunt_combat.lua")
+dofile("bot/test/test_hunt_integration.lua")
 print(("bot smoke ok: %d modules"):format(module_count))

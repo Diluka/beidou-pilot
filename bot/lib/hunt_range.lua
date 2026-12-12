@@ -147,13 +147,38 @@ local function spatial_overlap(attack, stance, mob, direction)
     return "inside", nil, effect.obstruction
 end
 
+-- 选区重叠时，同拍、同技能、同脚点和朝向的挥击与投射几何不变。只缓存
+-- 可能被选中的对象，不缓存“可以攻击”：每个窗口仍须核对自己的允许集合。
+local function cached_candidates(attack, stance, mob, direction)
+    local row = attack.scan_cache[direction][stance.x]
+    if not row then return end
+    local hits = row[stance.y]
+    if hits == nil then return end
+    if hits == false then return false, "projectile_melee_fallback_possible" end
+    for _, id in ipairs(hits) do
+        if id ~= mob.object_id and not attack.interchangeable[id] then return false, "projectile_target_varies" end
+    end
+    return true
+end
+
 -- A physical skill can swing instead of shooting. With a complete scene, reject
 -- any overlap with the ordinary swing boxes, and don't guess the native target
 -- when different filters/orderings could choose another intersecting object.
 local function physical_candidates_clear(attack, stance, mob, direction, scene, threats)
     local g = attack.effects[1].geometry
     if not scene or scene.monsters_complete ~= true then return nil, "projectile_scene_incomplete" end
+    local cache = attack.scan_cache
+    local row, hits
+    if cache then
+        local clear, why = cached_candidates(attack, stance, mob, direction)
+        if clear ~= nil then return clear, why end
+        local facing = cache[direction]
+        row = facing[stance.x]
+        if not row then row = {}; facing[stance.x] = row end
+        hits = {}
+    end
     local sign = direction == "left" and -1 or 1
+    local varies = false
     for _, other in ipairs(threats or scene.mobs) do
         if other.active ~= false then
             local r = other.attack_rect
@@ -163,16 +188,22 @@ local function physical_candidates_clear(attack, stance, mob, direction, scene, 
             local top, bottom = r.top - stance.y, r.bottom - stance.y
             for _, box in ipairs(g.melee_guard) do
                 if left < box[3] and right > box[1] and top < box[4] and bottom > box[2] then
+                    if row then row[stance.y] = false end
                     return false, "projectile_melee_fallback_possible"
                 end
             end
-            if other.object_id ~= mob.object_id
-                and not (attack.interchangeable and attack.interchangeable[other.object_id])
+            local allowed = other.object_id == mob.object_id
+                or (attack.interchangeable and attack.interchangeable[other.object_id])
+            if (hits or not allowed) and (not hits or right > 0 and left < g.far_x)
                 and spatial_overlap(attack, stance, other, direction) ~= "outside" then
-                return false, "projectile_target_varies"
+                if not hits or not other.object_id then return false, "projectile_target_varies" end
+                hits[#hits + 1] = other.object_id
+                if not allowed then varies = true end
             end
         end
     end
+    if row then row[stance.y] = hits end
+    if varies then return false, "projectile_target_varies" end
     return true
 end
 
@@ -252,6 +283,15 @@ function M.approach(attack, stance, mob, platform, scene, threats)
                     magic_origin_is_caster = stance.magic_origin_is_caster}
                 local facing = mob.x < x and "left" or "right"
                 local function valid(point, direction)
+                    if attack.scan_cache then
+                        -- 投射带只覆盖身前。不能仅按脚点排除反向，受击框可能跨过站位。
+                        if direction == "left" and target.left >= point.x
+                            or direction == "right" and target.right <= point.x then return false end
+                        local clear = cached_candidates(attack, point, mob, direction)
+                        if clear ~= nil then
+                            return clear and spatial_overlap(attack, point, mob, direction) == "inside"
+                        end
+                    end
                     return spatial_overlap(attack, point, mob, direction) == "inside"
                         and (not g.melee_guard or physical_candidates_clear(attack, point, mob, direction, scene, threats))
                 end
