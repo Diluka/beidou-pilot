@@ -92,7 +92,7 @@ flows:
       - {id: budget, kind: decision, name: 随机选一只，点券够买整套吗？, summary: 合计宠物、缺失能力的功能装备和配饰。, notes: 只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
       - {id: buy, kind: decision, name: 按原清单逐件购买，全部到账了吗？, summary: 每笔核对商品、报价和点券扣减。若进入保管箱，须按同一实例取出并确认到包，单有扣费不算到账。}
-      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 已有与新购都要确认出战；收起时必须能确定目标。}
+      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 已有与新购都要确认出战；收起时必须能确定目标。, notes: 自动登录只处理已核验的基本操作提示。首展面板按原版装备窗定位，只有三个空装饰格的状态均可确认时才判断，歧义不召唤。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
       - {id: origin, kind: decision, name: 是本次新购的宠物吗？, summary: 已有宠物只需激活，不追加消费或改装。}
       - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 按前置顺序逐件穿戴并回读，技能靠装备生效。}
