@@ -58,6 +58,45 @@ assert(maintenance.step(verified,context).status=="active" and verified.pet.done
 local uncertain=reply(summon,{ok=true,status="stored"})
 assert(maintenance.step(uncertain,context).status=="summon_unconfirmed" and not uncertain.handoff)
 context.agent_maintenance=nil
+-- 仅同一角色、现金原槽和出战宠物均吻合才允许一次性食品。
+do
+    local care=init()
+    care.pet.done, care.pet.reason=true,"active"
+    local pet={item_id=5000001,slot=1,instance="one",active=true,fullness=70}
+    game.character.pet_care={character_id=42,inventory_complete=true,generation=3,active_count=1,
+        login_hp_item=0,login_mp_item=2000003,pets={pet}}
+    local sent,cleared=0,0
+    game.player={status=function() return {slots={item={}}} end,
+        use_item=function(id,mode)
+            if id then assert(id==2120000 and mode=="once");sent=sent+1 else cleared=cleared+1 end
+            return true
+        end}
+    local function tick(t)
+        context.tick.time=t
+        assert(not maintenance.step(care,context))
+    end
+    tick(3)
+    assert(sent==0 and care.report.fullness==70 and care.report.login_hp_item==0)
+    pet.fullness=69
+    tick(13)
+    assert(sent==1 and care.feeding)
+    tick(13.1);tick(13.2)
+    assert(sent==1 and cleared==1)
+    game.inventory.items[5].quantity=199
+    tick(13.3)
+    assert(care.feeding, "食品减少不能替代饱满度确认")
+    pet.fullness=99
+    tick(13.4)
+    assert(not care.feeding and care.report.medicine.feed=="confirmed")
+    pet.fullness,pet.slot=50,2
+    tick(24)
+    assert(sent==1 and not care.report.fullness)
+    pet.slot=1
+    tick(35);tick(40);tick(60)
+    assert(sent==2 and cleared==2 and care.unconfirmed_food, "超时后不能按旧饱满度再次投喂")
+    game.character.pet_care,game.player=nil,nil
+    game.inventory.items[5].quantity,context.tick.time=200,3
+end
 local worker=init()
 assert(not maintenance.step(worker,context))
 assert(worker.pet.reason=="summon_unconfirmed" and not worker.job)

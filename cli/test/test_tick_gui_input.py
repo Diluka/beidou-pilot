@@ -78,6 +78,9 @@ class TickGuiInputContract(unittest.TestCase):
     def test_lua_potion_churn_cannot_reset_actual_native_guard_or_delay_cancel(self) -> None:
         subprocess.run([str(self.executable), "potion-churn"], check=True, timeout=10)
 
+    def test_pet_food_once_suppresses_repeats_without_resetting_the_shared_guard(self) -> None:
+        subprocess.run([str(self.executable), "pet-food-once"], check=True, timeout=10)
+
     def test_same_dose_handoff_preserves_native_guard_and_feedback_owner(self) -> None:
         subprocess.run([str(self.executable), "potion-handoff"], check=True, timeout=10)
 

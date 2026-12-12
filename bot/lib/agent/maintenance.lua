@@ -4,6 +4,7 @@ local trade = require("lib.supply.trade")
 local inventory_catalog = require("lib.agent.supply_catalog")
 local pet = require("lib.care.pet")
 local medicine = require("lib.care.medicine")
+local resident = require("lib.care.resident")
 local query = require("lib.navigation.query")
 local route = require("lib.navigation.route")
 local scroll = require("lib.navigation.scroll")
@@ -161,13 +162,18 @@ local function observe(self, context, now)
     local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
     self.report.inventory_error = p.error
-    if p.error then self.report.scrolls, self.shortage = nil, nil; return end
+    if p.error then
+        self.report.scrolls, self.shortage = nil, nil
+        if self.feeding and now - self.feeding.started >= 4 then
+            self.unconfirmed_food, self.feeding = self.feeding, nil
+            self.medicine.pending, self.medicine.checks.feed = nil, "unconfirmed"
+        end
+        return
+    end
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
-    -- 已知持有与能确认出战/药品栏是不同事实。当前桥缺少的字段保持未知。
-    medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked})
-    self.report.medicine, self.restocked = self.medicine.checks, nil
+    resident.check(self, context, now, has_pet)
     self.shortage = p.low and table.concat({p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
         p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?"}, ":") or nil
@@ -446,6 +452,10 @@ end
 
 function M.step(self, context, status, busy, has_request)
     local now, game = context.tick.time, context.game
+    if self.feeding and self.feeding.release then
+        game.player.use_item(nil)
+        self.feeding.release = nil
+    end
     if not game.world.ready or not game.character.id then return end
     if self.job and self.child then
         if not status or status.request_id ~= self.child.request_id then return end
@@ -455,10 +465,11 @@ function M.step(self, context, status, busy, has_request)
         if status.state ~= "done" then return end
         self.child = nil
     end
-    if now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
+    if now >= self.next_check or self.receipt or self.restocked or self.feeding or (self.job and not self.stock) then
         observe(self, context, now)
         self.next_check = now + 1
     end
+    if self.feeding then return end
     if not self.pet.done and (not self.job or self.job.kind == "pet") then
         local result = check_pet(self, context, busy or has_request or self.suppress)
         if result then return result end

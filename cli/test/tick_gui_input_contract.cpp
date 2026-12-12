@@ -994,6 +994,44 @@ end
     Check(native.itemCalls == 3, "cancelled potion was delivered after protection elapsed");
 }
 
+void PetFoodOnce() {
+    DeferredNativeAdapter native;
+    MapleControl::TickRuntime runtime(native);
+    std::string error;
+    Check(runtime.Start("feed", R"lua(-- @tick.gear 4
+function main(c)
+    local p, step = c.game.player, c.tick.index
+    if step == 1 or step == 3 or step == 201 or step == 403 then
+        assert(p.use_item(2120000, 'once'))
+    elseif step == 2 or step == 604 then
+        assert(not p.status().slots.item.protected)
+        assert(p.use_item(nil))
+    elseif step == 302 then
+        assert(p.use_item(2120000))
+    end
+end
+)lua",
+                        1000, error),
+          error.c_str());
+    const auto& item = native.input[ActionSlot::Item];
+    native.Advance(runtime);
+    Check(item.Intent().itemId == 2120000 && item.Result().dispatched, "pet food did not use the item slot");
+    native.Advance(runtime);
+    Check(!item.HasIntent(), "next tick did not withdraw pet food");
+    while (native.frame < 604) native.Advance(runtime);
+    Check(native.itemEntries
+              == std::vector<std::pair<std::uint32_t, std::uint64_t>>{{2120000, 1},
+                                                                      {2120000, 101},
+                                                                      {2120000, 302},
+                                                                      {2120000, 402},
+                                                                      {2120000, 502}},
+          "held food repeated, ordinary use stopped repeating, or a mode change reset the item guard");
+    Check(runtime.Running() && !item.HasIntent(), "pet food clear failed or script ended unexpectedly");
+    runtime.CancelAll("cleanup");
+    for (unsigned frame = 0; frame < 5; ++frame) native.Advance(runtime);
+    Check(native.input.AllReleased(), "food left an outstanding release");
+}
+
 void PotionOwnerHandoff() {
     DeferredNativeAdapter native;
     MapleControl::TickRuntime runtime(native);
@@ -1182,6 +1220,8 @@ int main(int argc, char** argv) {
         RejectedAttackRecovery();
     else if (test == "potion-churn")
         PotionIntentChurn();
+    else if (test == "pet-food-once")
+        PetFoodOnce();
     else if (test == "potion-handoff")
         PotionOwnerHandoff();
     else if (test == "return-scroll-gate")

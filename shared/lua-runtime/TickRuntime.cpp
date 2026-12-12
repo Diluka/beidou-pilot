@@ -104,7 +104,7 @@ const char* ActionName(const Action& action) {
 
 bool SameAction(const Action& left, const Action& right) {
     return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
-           && left.equipmentReference == right.equipmentReference
+           && left.itemOnce == right.itemOnce && left.equipmentReference == right.equipmentReference
            && left.equipmentDestination == right.equipmentDestination;
 }
 
@@ -1346,15 +1346,20 @@ struct TickRuntime::Impl {
         const bool idRequired = skillIdRequired || itemIdRequired;
         const auto slot = SlotIndex(kind);
         const bool toggle = kind == ActionKind::Jump || kind == ActionKind::Pickup;
-        const bool protect = kind == ActionKind::UseItem && lua_gettop(lua) == 2;
-        if (protect
-            && (lua_type(lua, 2) != LUA_TSTRING || lua_rawlen(lua, 2) != 9
-                || std::memcmp(lua_tostring(lua, 2), "protected", 9) != 0))
-            return luaL_error(lua, "invalid item protection mode");
-        if (!protect && (toggle ? lua_gettop(lua) > 1 : lua_gettop(lua) != (idRequired ? 1 : 0)))
+        bool protect = false;
+        bool itemOnce = false;
+        if (kind == ActionKind::UseItem && lua_gettop(lua) == 2) {
+            std::size_t length = 0;
+            const auto* mode = lua_type(lua, 2) == LUA_TSTRING ? lua_tolstring(lua, 2, &length) : nullptr;
+            protect = length == 9 && std::memcmp(mode, "protected", 9) == 0;
+            itemOnce = length == 4 && std::memcmp(mode, "once", 4) == 0;
+            if (!protect && !itemOnce) return luaL_error(lua, "invalid item protection mode");
+        } else if (toggle ? lua_gettop(lua) > 1 : lua_gettop(lua) != (idRequired ? 1 : 0)) {
             return luaL_error(lua, "invalid player action arguments");
+        }
         bool clear = (skill || kind == ActionKind::UseItem) && lua_isnil(lua, 1);
         if (protect && clear) return luaL_error(lua, "cannot protect a clear action");
+        if (itemOnce && clear) return luaL_error(lua, "cannot clear with once mode");
         if (toggle && lua_gettop(lua) == 1) {
             if (!lua_isboolean(lua, 1)) return luaL_error(lua, "action toggle must be boolean");
             clear = !lua_toboolean(lua, 1);
@@ -1394,6 +1399,7 @@ struct TickRuntime::Impl {
             if (!lua_isinteger(lua, 1)) return luaL_error(lua, "action id must be an integer");
             id = lua_tointeger(lua, 1);
             if (id < 1 || id > 2147483647) return luaL_error(lua, "action id must be between 1 and 2147483647");
+            if (itemOnce && id != 2120000) return luaL_error(lua, "once requires pet food 2120000");
         }
         if (kind == ActionKind::ReturnScroll && session.returnScrollRequested)
             return Reply(lua, true, "already_requested");
@@ -1415,6 +1421,7 @@ struct TickRuntime::Impl {
         requested.kind = kind;
         requested.skillId = skillIdRequired ? static_cast<std::uint32_t>(id) : 0;
         requested.itemId = itemIdRequired ? static_cast<std::uint32_t>(id) : 0;
+        requested.itemOnce = itemOnce;
         requested.sessionId = session.id;
         if (kind == ActionKind::AutoAp) {
             const auto& state = runtime.adapter.Observe();

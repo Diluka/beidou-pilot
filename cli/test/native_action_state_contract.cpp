@@ -480,6 +480,26 @@ void PotionConsumptionBoundary() {
     for (std::size_t index = 1; index < calls.size(); ++index)
         Check(calls[index].second - calls[index - 1].second >= 100, "actual native potion calls violated 100ms guard");
 
+    // Reenter the dispatch loop from the native callback after the shared guard expires.
+    Action food;
+    food.kind = ActionKind::UseItem;
+    food.itemId = 2120000;
+    food.itemOnce = true;
+    food.sessionId = "feed";
+    input.SetIntent(food, User);
+    input.TakeDispatch(902);
+    input.item.Request({User, 1, 0x1234, 2, food.itemId});
+    const auto beforeFood = calls.size();
+    input.ConsumeItem(User, 1, 0x1234, 902, [&](const BeiDouBridge::NativeItemUse::Item& item) {
+        calls.emplace_back(item.itemId, 902);
+        food.sessionId = "next-owner";
+        input.SetIntent(food, User);
+        pump(1902);
+    });
+    Check(calls.size() == beforeFood + 1 && calls.back().first == 2120000 && input.Result().dispatched
+              && input.Result().sessionId == "feed" && input.Intent().sessionId == "next-owner",
+          "reentry or ownership transfer replayed pet food or relabeled its dispatch");
+
     NativeTickInput cancelled;
     cancelled.SetIntent(a, User);
     cancelled.TakeDispatch(0);
