@@ -60,31 +60,17 @@ def _is_legacy_manager(script: JsonObject) -> bool:
     return any(marker in modules for marker in LEGACY_MAIN_MARKERS)
 
 
-def _combat_region(character: dict, target: dict) -> dict[str, int]:
-    """顺路清怪区域：覆盖角色到目标平台的包围盒，留出竖直余量。"""
-    cx = character["x"]
-    cy = character["y"]
-    tx = target.get("center", target.get("x", cx))
-    ty = target.get("y", cy)
-    if not isinstance(tx, (int, float)):
-        tx = cx
-    if not isinstance(ty, (int, float)):
-        ty = cy
-    return {
-        "region_left": int(min(cx, tx) - 200),
-        "region_top": int(min(cy, ty) - 150),
-        "region_right": int(max(cx, tx) + 200),
-        "region_bottom": int(max(cy, ty) + 150),
-    }
-
-
 def quick_move(backend: Backend, move_kind: str, target: str, *,
                avoid_damage: bool = False, skill_id: int | None = None,
                proximity_range: int | None = None) -> JsonObject:
     from .cli import control
 
-    if proximity_range is not None and skill_id is None:
-        raise ClientError("invalid_combat_option", "指定清怪射程时必须同时指定技能 ID。")
+    if (skill_id is not None or proximity_range is not None) and not avoid_damage:
+        raise ClientError("invalid_combat_option", "指定沿途攻击参数时请开启 --avoid-damage。")
+    if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
+        raise ClientError("invalid_combat_option", "技能 ID 必须是正整数且不超过 2147483647。")
+    if proximity_range is not None and (skill_id is None or proximity_range <= 0):
+        raise ClientError("invalid_combat_option", "开发服代理射程必须为正数，并同时指定技能 ID。")
 
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
@@ -140,12 +126,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             if match is None:
                 raise ClientError("target_not_found", "所选目标已不在当前地图，请刷新后重选。")
             if avoid_damage:
-                character_state = state.get("character")
-                if not isinstance(character_state, dict) or not all(
-                    isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
-                ):
-                    raise ClientError("character_unavailable", "无法确认当前角色位置，未请求移动。")
-                combat_extra = _combat_region(character_state, match)
+                # 经过哪些平台由执行中的路线决定，起终点的包围盒不代表行走范围。
                 combat_extra["avoid_damage"] = 1
                 if skill_id is not None:
                     combat_extra["skill_id"] = skill_id
@@ -224,7 +205,8 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             if content == "ok":
                 return {"status": "arrived", "message": "已到达目标。", "request_id": request_id}
             reason = content.removeprefix("rejected=")
-            raise ClientError(reason, f"移动未完成（{reason}）。", {"request_id": request_id})
+            message = "已停止移动。" if reason == "cancelled" else f"移动未完成（{reason}）。"
+            raise ClientError(reason, message, {"request_id": request_id})
         if rejected.is_file():
             reason = rejected.read_text(encoding="utf-8").strip().removeprefix("rejected=")
             raise ClientError(reason, f"移动请求未受理（{reason}）。", {"request_id": request_id})

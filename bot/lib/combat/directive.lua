@@ -2,6 +2,8 @@
 --
 -- directive 表达执行期间可以高频变化、可丢弃的内容（区域、模式、目标、锁定纪元）；
 -- combat Goal 只表示一场战斗会话。解析只做字段归一与归属校验，不持有时序状态。
+local protocol = require("lib.agent.protocol")
+local terrain = require("lib.terrain")
 local M = {}
 
 M.DEFAULT_TOPIC = "agent.combat.directive"
@@ -60,6 +62,34 @@ local function build(source)
     return directive
 end
 
+-- 导航中的选区跟随本拍地面行走段，而不是覆盖起终点的固定矩形。
+-- 路段失效只是这拍不能攻击，不能把前方暂时没怪当作整段导航已清场。
+local function escort_directive(task, world, env)
+    local fact = env.read(protocol.state_topic("movement"))
+    local move = fact and fact.value
+    local c = world.character
+    if not move or move.goal_id ~= task.goal_id or move.request_id ~= task.request_id
+        or move.phase ~= "executing" or not move.walk_to or not move.platform
+        or move.map_id ~= world.map_id or move.scene_generation ~= world.scene_generation
+        or (task.map_id and task.map_id ~= world.map_id) or c.on_ground ~= true or c.on_rope then
+        return nil, "movement_priority"
+    end
+    local sign = move.walk_to > move.x and 1 or -1
+    local direction = sign == 1 and "right" or "left"
+    if (move.walk_to - c.x) * sign <= 0 or env.facing() ~= direction then return nil, "movement_priority" end
+    local nav = env.navigation()
+    if not nav or terrain.platform_at(nav, c.x, c.y, nav.model.stand_height) ~= move.platform then
+        return nil, "movement_priority"
+    end
+    if world.monsters_complete ~= true then return nil, "monsters_incomplete" end
+    local region = region_from(task)
+    if task.region_left and not region then return nil, "region_invalid" end
+    return {
+        mode = "area_continuous", region = region, direction = direction, walk_to = move.walk_to,
+        platform = move.platform, navigation = nav, scene_generation = move.scene_generation,
+    }
+end
+
 local function task_value(env)
     local fact = type(env.read) == "function" and env.read(env.task_topic) or nil
     if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
@@ -75,6 +105,7 @@ end
 -- 解析当前 directive：内联参数优先；否则读共享事实。
 -- 归属（goal_id/task_id）与地图不匹配时返回 nil,reason，执行体只释放 skill 并等待。
 function M.resolve(state, task, world, env)
+    if task.escort then return escort_directive(task, world, env) end
     local source = inline_directive(task)
     if source then
         local directive, reason = build(source)
@@ -108,6 +139,15 @@ function M.contains_region(region, x, y)
     return x >= region.left and x <= region.right and y >= region.top and y <= region.bottom
 end
 
+local function along_route(directive, origin, mob)
+    local dx = mob.x - origin.x
+    local ahead = directive.direction == "right" and dx > 0 and mob.x <= directive.walk_to
+        or directive.direction == "left" and dx < 0 and mob.x >= directive.walk_to
+    -- 脚点只用于判断是否挡路；能否出手由受击框和原版弹道另行核验。
+    return ahead and terrain.platform_at(directive.navigation, mob.x, mob.y, 12) == directive.platform
+        and (not directive.region or M.contains_region(directive.region, mob.x, mob.y))
+end
+
 function M.candidates(world, directive)
     local result = {}
     local wanted
@@ -118,9 +158,16 @@ function M.candidates(world, directive)
     for _, mob in ipairs(world.mobs or {}) do
         local id = tonumber(mob.object_id)
         if id and id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
-            and type(mob.x) == "number" and type(mob.y) == "number"
-            and ((wanted and wanted[id]) or (not wanted and M.contains_region(directive.region, mob.x, mob.y))) then
-            result[#result + 1] = mob
+            and type(mob.x) == "number" and type(mob.y) == "number" then
+            local include
+            if wanted then
+                include = wanted[id]
+            elseif directive.walk_to then
+                include = along_route(directive, world.character, mob)
+            else
+                include = M.contains_region(directive.region, mob.x, mob.y)
+            end
+            if include then result[#result + 1] = mob end
         end
     end
     return result

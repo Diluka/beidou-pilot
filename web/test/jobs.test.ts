@@ -34,9 +34,8 @@ async function interruptCase(action: "move" | "combat") {
     const idle = await startJob(role, "idle", "停止", [idleStep]);
     assert.equal(idle.interrupt, true, `${action} 作业应允许停止打断`);
     assert.equal(idle.job.resultMessage, "已待命。");
-    const expected = action === "combat" ? "cancelled" : "failed";
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== expected; i++) await setTimeout(10);
-    assert.equal(getJob(job.id)?.status, expected);
+    for (let i = 0; i < 100 && getJob(job.id)?.status !== "cancelled"; i++) await setTimeout(10);
+    assert.equal(getJob(job.id)?.status, "cancelled");
     assert.equal(getJob(job.id)?.resultMessage, "已取消。");
   } finally {
     await rm(root, { recursive: true, force: true });

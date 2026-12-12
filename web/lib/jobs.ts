@@ -127,7 +127,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
       const code = await runStep(job, step);
       job.exitCode = code;
       if (code !== 0) {
-        job.status = job.action === "combat" && job.errorCode === "cancelled" ? "cancelled" : "failed";
+        job.status = (job.action === "combat" || job.action === "move") && job.errorCode === "cancelled" ? "cancelled" : "failed";
         return;
       }
     }

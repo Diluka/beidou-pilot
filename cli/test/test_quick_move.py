@@ -63,6 +63,7 @@ class QuickMoveTests(unittest.TestCase):
             with self.assertRaises(ClientError) as error:
                 quick_move(self.backend, "map", "200")
             self.assertEqual("cancelled", error.exception.code)
+            self.assertIn("已停止移动", str(error.exception))
             self.assertTrue(error.exception.details["request_id"])
 
     def test_agent_move_rejects_changed_map_before_publish(self):
@@ -133,13 +134,8 @@ class QuickMoveTests(unittest.TestCase):
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
             self.assertEqual("idle", quick_idle(self.backend)["status"])
 
-    def test_agent_move_with_avoid_damage_publishes_combat_region(self):
-        agent_state = {
-            "scripts": [{"status": "running", "id": "session",
-                         "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                         "modules": [{"name": "lib.agent.manager"}]}],
-            "character": {"x": 10, "y": 20},
-        }
+    def test_agent_move_keeps_destination_and_optional_defense_preferences(self):
+        agent_state = self.agent_state
         (self.queue.parent / "targets.json").write_text(json.dumps({
             "map_id": 100,
             "platforms": [{"index": 5, "left": 20, "right": 30, "center": 25, "y": 30}],
@@ -157,15 +153,20 @@ class QuickMoveTests(unittest.TestCase):
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
             bridge.return_value.snapshot.return_value = agent_state
             self.backend.read = lambda _engine: self.observed
-            result = quick_move(self.backend, "platform", "5", avoid_damage=True,
-                                skill_id=4001002, proximity_range=90)
-        self.assertEqual("arrived", result["status"])
-        extra = published["extra"]
-        self.assertEqual(1, extra["avoid_damage"])
-        self.assertEqual(4001002, extra["skill_id"])
-        self.assertEqual(90, extra["proximity_range"])
-        self.assertEqual(-190, extra["region_left"])
-        self.assertEqual(225, extra["region_right"])
+            for options in ({}, {"skill_id": 2001004}, {"skill_id": 4001002, "proximity_range": 90}):
+                with self.subTest(options=options):
+                    result = quick_move(self.backend, "platform", "5", avoid_damage=True, **options)
+                    self.assertEqual("arrived", result["status"])
+                    self.assertEqual(("platform", "5"), (published["move_kind"], published["target"]))
+                    self.assertEqual({"avoid_damage": 1, **options}, published["extra"])
+
+    def test_invalid_defense_preferences_do_not_start_movement(self):
+        for options in ({"skill_id": 2001004}, {"avoid_damage": True, "skill_id": 0},
+                        {"avoid_damage": True, "proximity_range": 90},
+                        {"avoid_damage": True, "skill_id": 2001004, "proximity_range": -10}):
+            with self.subTest(options=options), self.assertRaises(ClientError) as error:
+                quick_move(self.backend, "platform", "5", **options)
+            self.assertEqual("invalid_combat_option", error.exception.code)
 
     def test_agent_move_to_portal_resolves_targets_portal(self):
         agent_state = {

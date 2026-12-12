@@ -396,11 +396,12 @@ local function write_targets(context, state, world, graph)
         file:write(',"combat_unavailable":', json_string(reason))
     end
     local request = state.active_request
-    if request and request.kind == "combat" then
+    if request and (request.kind == "combat" or request.avoid_damage == 1) then
         local fact = context.shared.read(protocol.state_topic("combat"))
         local combat = fact and fact.value
         if combat and combat.request_id == request.request_id then
-            file:write(',"combat":{"request_id":', json_string(request.request_id),
+            local key = request.kind == "combat" and "combat" or "escort"
+            file:write(',"', key, '":{"request_id":', json_string(request.request_id),
                 ',"phase":', json_string(combat.phase), ',"reason":', json_string(combat.reason or ""),
                 ',"skill_id":', tostring(combat.skill_id), ',"target_id":', tostring(combat.target_id),
                 ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits), '}')
@@ -517,6 +518,7 @@ local function handle_move(context, state, command, now)
     end
     if tonumber(command.avoid_damage) == 1 then
         request.avoid_damage = 1
+        request.map_id = state.targets_map
         for _, field in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
             request[field] = tonumber(command[field])
         end

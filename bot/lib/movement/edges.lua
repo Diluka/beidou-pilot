@@ -50,6 +50,7 @@ local function align_towards(state, character, player, target, tolerance)
     end
     state.align_direction = direction
     if not player.move(direction) then return "rejected" end
+    state.walk_to = target
     return "moving"
 end
 
@@ -601,6 +602,7 @@ local function step_rope_grab(state, now, character, player, velocity)
         state.align_wait, state.align_x = nil, character.x
         state.align_direction = direction
         if not player.move(direction) then return fail(state, player, "move_rejected") end
+        state.walk_to = align_x
         if now - state.started_at > 10 then return fail(state, player, "rope_source_mismatch") end
         return "running"
     end
@@ -903,6 +905,7 @@ local function step_portal(state, now, character, player, _velocity, await_verti
         if not player.move(character.x < edge.x and "right" or "left") then
             return fail(state, player, "move_rejected")
         end
+        state.walk_to = edge.x
         return "running"
     end
     if state.phase == "settle" then
@@ -944,6 +947,8 @@ end
 
 function M.step(state, now, character, player, velocity, await_vertical, world)
     if type(state) ~= "table" or state.phase == "failed" then return "failed", state and state.reason end
+    -- 仅本拍真正发出的地面对齐可配合攻击。助跑、起跳、抓绳及按门都不继承它。
+    state.walk_to = nil
     if state.phase == "done" then return "done" end
     if type(character) ~= "table" or not finite(character.x) or not finite(character.y) then
         return fail(state, player, "character_unavailable")

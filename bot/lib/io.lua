@@ -149,13 +149,17 @@ local function parse_command(path)
         if fields.avoid_damage ~= nil and fields.avoid_damage ~= "0" and fields.avoid_damage ~= "1" then
             return fields, "invalid_avoid_damage"
         end
-        if fields.avoid_damage == "1" then
+        if fields.avoid_damage == "1" and (fields.region_left or fields.region_top or fields.region_right or fields.region_bottom) then
             for _, region in ipairs({"region_left", "region_top", "region_right", "region_bottom"}) do
                 if not fields[region] or not tonumber(fields[region]) then return fields, "invalid_region" end
             end
         end
-        if fields.skill_id and not tonumber(fields.skill_id) then return fields, "invalid_skill" end
-        if fields.proximity_range and not tonumber(fields.proximity_range) then
+        if fields.skill_id then
+            local skill = math.tointeger(fields.skill_id)
+            if not skill or skill < 1 or skill > 2147483647 then return fields, "invalid_skill" end
+        end
+        if fields.proximity_range and (not fields.skill_id or not tonumber(fields.proximity_range)
+            or tonumber(fields.proximity_range) <= 0) then
             return fields, "invalid_proximity_range"
         end
     elseif fields.kind == "combat" then

@@ -7,6 +7,8 @@ local M = {}
 M.VERSION = 1
 M.TASK_TTL_MS = 1000
 M.STATE_TTL_MS = 500
+-- 只供当前行走段和一次站稳协商使用，不能沿用普通状态的半秒缓存。
+M.ESCORT_TTL_MS = 150
 M.ACK_TTL_MS = 1000
 M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000

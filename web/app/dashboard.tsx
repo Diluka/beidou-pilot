@@ -138,7 +138,7 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
-  if (job.status === "cancelled") return { title: `${operation}已停止`, icon: "■" };
+  if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
 }
@@ -164,7 +164,7 @@ export default function Dashboard() {
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
   const [quickTab, setQuickTab] = useState<QuickTab>("move");
-  const [moveMode, setMoveMode] = useState<"legacy" | "reference">("legacy");
+  const [moveChoice, setMoveMode] = useState<"legacy" | "reference" | null>(null);
   const [followTarget, setFollowTarget] = useState("");
   const [error, setError] = useState("");
 
@@ -176,7 +176,7 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
-  const combatActive = job?.action === "combat" && job.status === "running";
+  const trackingProgress = job?.status === "running" && (job.action === "combat" || job.action === "move");
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     .map((candidate) => candidate.id)
@@ -186,6 +186,7 @@ export default function Dashboard() {
   const idleMessage = idleFeedback[selectedId];
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
+  const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "legacy");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
   const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
@@ -282,14 +283,14 @@ export default function Dashboard() {
       const nextStatus = await loadStatus(role);
       if (!active) return;
       setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
-      timer = window.setTimeout(() => void poll(), combatActive ? 1_500 : 7_000);
+      timer = window.setTimeout(() => void poll(), trackingProgress ? 1_500 : 7_000);
     };
     void poll();
     return () => {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [combatActive, selectedContainerId, selectedEnvironment, selectedId, selectedName]);
+  }, [trackingProgress, selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
@@ -579,8 +580,8 @@ export default function Dashboard() {
                         )}
                         <p className="hint">
                           {moveMode === "legacy"
-                            ? "旧行为机器人用目的地输入：地图 ID、同图 NPC 名称/模板 ID 或地点名。"
-                            : "新执行框架选择当前地图的 NPC、玩家或平台，可勾选顺路清怪偏好。"}
+                            ? "旧行为机器人用目的地输入。新框架请选「当前地图参照物」，可勾选「尽量不受伤害」。"
+                            : "选择当前地图的 NPC、玩家、平台或传送门。默认只赶路。"}
                         </p>
                       </>
                     )}

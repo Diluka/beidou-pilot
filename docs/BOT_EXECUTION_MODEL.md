@@ -1,6 +1,6 @@
 # Bot 执行模型：目标、任务、执行体与调度
 
-- 状态：P0 设计讨论稿，P1 最小内核与 P2 movement M1–M4 已按本文交付并真机验收（2026-12-03）；combat 执行体设计与协同验证待开始。
+- 状态：当前路径见下节，后文保留分期设计和历史验收。P3 已接入独立快捷战斗及导航中的可选沿途防御。
 - 适用：Bot 低级执行层（同图移动、战斗等），以及上层能力/行为如何委派与组合。
 - 关联：[脚本框架：事件驱动与插件化](BOT_FRAMEWORK.md)、[伴游机器人设计与路线](COMPANION_BOT.md)、[跑图途中清怪代价研究](TRAVEL_COMBAT_STUDY.md)、[#742 寻路自纠错](https://github.com/Diluka/beidou-pilot/issues/742)。
 - 关系：本文设计 Bot 的下一代低级执行层，不修改已收口的脚本框架、主控和插件主机；旧 `move` 与旧行为会话冻结并逐步退役。
@@ -11,7 +11,7 @@
 
 快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
 
-移动目标支持 `map|npc|point|platform|player|portal`；旧行为机器人只支持前五种，传送门由新执行框架解析成坐标点移动。移动支持 `avoid_damage` 偏好：`quick move ... --avoid-damage [--skill-id ID --proximity-range N]` 会在同一 Goal 并发 movement + combat，顺路清怪降低到达时的 HP 损失，到达后自动取消战斗任务。快捷战斗用 `quick combat --mode area_continuous|area_single|objects --half-width N --half-height N [--object-ids LIST] [--skill-id ID --proximity-range N] [--hp-floor R]`，区域以提交时的角色位置为中心；`--skill-id` + `--proximity-range` 是开发服无核验武器几何时的单体技能代理。Web 控制台「快捷指令」面板提供移动偏好开关和战斗表单，作业区显示到达/战斗终态。
+新框架 `quick move` 选择同图 NPC、玩家、平台或传送门。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。
 
 目前 follow、hunt、supply、revive、quest 尚未迁移；新路径不支持跨图，也没有常驻 survival。旧行为需要时使用 legacy。此集成尚需真实客户端验收，不能以离线测试替代。
 
@@ -561,6 +561,12 @@ observe target → verify identity/presence
 - 离线：`bot/test/test_combat_executor.lua` 覆盖三模式共用路径、directive 更新不
   accept、锁定/重选、死区记录/扩大/换图清空/HP 不可观察、MP 不足、朝向/射程等待、
   HP 下限与取消、Handler 与调度器接线。
+
+### 13.9 导航优先的沿途防御
+
+1. movement 在普通行走和长距离地面对齐时，把行走终点 `walk_to`、平台和场景写入 `agent.state.movement`。进入关键动作、重新规划或到达时不再给出行走段。combat 只接受同一 Goal、请求、地图和场景代次的短期事实，按当前前进方向和平台脚点筛选，再按已核验的攻击框与弹道检查出手条件。
+2. 空路、怪物列表不完整、无可用技能或需要回头时撤下攻击，但本场导航的辅助任务继续观察。原版投射技需要站稳时，combat 只能向 movement 建议短暂松开方向；由 movement 限制时间和再次停步的距离。施法后的下一次攻击要求实际位移，不在原地等击杀。原生动作锁只获得有上限的行走宽限，真正卡住仍走原有重试和失败回执。
+3. 以 movement 终态为准。到达、失败或取消都会收掉辅助任务。`agent/movement/result` 的 `elapsed_ms` 从移动接单计时，`hp_loss` 累计相邻可用角色 HP 样本的正下降，不抵扣回血，不代表精确伤害来源。攻击请求数不是命中数。比较偏好时用同角色同路线，同时核对现场怪群、到达、耗时和 HP，不从一次通行推断保证无伤。
 
 ## 术语
 

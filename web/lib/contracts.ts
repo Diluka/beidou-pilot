@@ -287,10 +287,11 @@ export function parseActionRequest(value: unknown): ActionRequest {
       throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
     }
     if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
-      throw new Error("顺路清怪偏好必须是布尔值。");
+      throw new Error("「尽量不受伤害」偏好必须是布尔值。");
     }
     const skillId = parseOptionalSkillId(input.skillId);
     const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
+    if (skillId !== undefined && !input.avoidDamage) throw new Error("指定沿途攻击技能时请勾选「尽量不受伤害」。");
     return {
       action: "move", kind, target,
       ...(input.avoidDamage === true ? { avoidDamage: true } : {}),

@@ -126,6 +126,11 @@ export function combatReason(reason: string): string {
   return combatReasons[reason] ?? (reason.startsWith("approach_") ? `走位失败（${reason}）` : reason);
 }
 
+type CombatProgress = {
+  phase: string; reason?: string; skillId: number; targetId: number;
+  attacks: number; hits: number; requestId: string;
+};
+
 export type MoveTargets = {
   mapId: number;
   options: MoveTargetOption[];
@@ -133,11 +138,27 @@ export type MoveTargets = {
   skills: SkillOption[];
   autoSkillId?: number;
   combatUnavailable?: string;
-  combat?: {
-    phase: string; reason?: string; skillId: number; targetId: number;
-    attacks: number; hits: number; requestId: string;
-  };
+  combat?: CombatProgress;
+  escort?: CombatProgress;
 };
+
+export function attackSkillChoices(targets: MoveTargets | null, value: string) {
+  const skills = targets?.skills ?? [];
+  const automatic = targets?.autoSkillId;
+  const preview = automatic === undefined ? "" : automatic === 0 ? " · 新手普攻" :
+    ` · ${skills.find((skill) => skill.id === automatic)?.name ?? automatic}`;
+  const options = skills.map((skill) => ({
+    value: String(skill.id), disabled: !!skill.unavailableReason,
+    label: `${skill.name} · Lv ${skill.level}${skill.unavailableReason ? ` · ${combatReason(skill.unavailableReason)}` : ""}`,
+  }));
+  const selected = skills.find((skill) => String(skill.id) === value);
+  if (value && !selected) options.push({ value, disabled: true, label: `技能 ${value} 已不在列表中` });
+  options.unshift({ value: "", disabled: false, label: `自动选择${preview}` });
+  return {
+    options, skillId: selected?.id,
+    unavailable: !value ? targets?.combatUnavailable : selected ? selected.unavailableReason : "skill_not_learned",
+  };
+}
 
 /** 校验 status 接口返回的已解析 targets（camelCase），不要再次按 targets.json 原始格式解析。 */
 export function parsedMoveTargets(value: unknown): MoveTargets | null {
@@ -216,14 +237,15 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     targets.autoSkillId = outer.auto_skill_id;
   }
   if (typeof outer.combat_unavailable === "string") targets.combatUnavailable = outer.combat_unavailable;
-  const combat = record(outer.combat);
-  if (combat && typeof combat.phase === "string" && typeof combat.request_id === "string" &&
-      typeof combat.skill_id === "number" && typeof combat.target_id === "number" &&
-      typeof combat.attacks === "number" && typeof combat.hits === "number") {
-    targets.combat = {
-      phase: combat.phase, requestId: combat.request_id,
-      skillId: combat.skill_id, targetId: combat.target_id, attacks: combat.attacks, hits: combat.hits,
-      ...(typeof combat.reason === "string" ? { reason: combat.reason } : {}),
+  for (const key of ["combat", "escort"] as const) {
+    const progress = record(outer[key]);
+    if (!progress || typeof progress.phase !== "string" || typeof progress.request_id !== "string" ||
+        typeof progress.skill_id !== "number" || typeof progress.target_id !== "number" ||
+        typeof progress.attacks !== "number" || typeof progress.hits !== "number") continue;
+    targets[key] = {
+      phase: progress.phase, requestId: progress.request_id,
+      skillId: progress.skill_id, targetId: progress.target_id, attacks: progress.attacks, hits: progress.hits,
+      ...(typeof progress.reason === "string" ? { reason: progress.reason } : {}),
     };
   }
   return targets;
