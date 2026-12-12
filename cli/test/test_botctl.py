@@ -585,6 +585,25 @@ class BotctlTests(unittest.TestCase):
             [call[-3:] for call in calls[1:3]],
         )
 
+    def test_stop_includes_current_combat_executor_after_manager(self):
+        sessions = [
+            {"id": name, "status": "running", "module_root": "/opt/beidou-pilot/bot", "modules": [{"name": name}]}
+            for name in ("lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor")
+        ]
+        terminal = [{**s, "status": "cancelled", "control_released": True} for s in sessions]
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, calls = self.run_botctl(
+                ["stop", "dev/hero"],
+                [
+                    Result(stdout=response({"scripts": sessions})),
+                    *(Result(stdout=response({})) for _ in sessions),
+                    Result(stdout=response({"scripts": terminal, "held_keys": []})),
+                ],
+                Path("/repo"),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual([s["id"] for s in sessions], [call[-1] for call in calls[1:-1]])
+
     def test_stop_includes_bound_growth_residents(self):
         package = r"Z:\opt\beidou-pilot\bot"
         scripts = [

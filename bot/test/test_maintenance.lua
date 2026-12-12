@@ -82,6 +82,9 @@ local done=assert(maintenance.step(worker,context))
 assert(done.status=="complete" and done.ok and not worker.job)
 game.inventory.items[5].quantity=9
 context.tick.time=20
+game.dialog={dialog_open=true}
+assert(not maintenance.step(worker,context), "不在教程对话中开始移动")
+game.dialog.dialog_open=false
 assert(maintenance.step(worker,context).kind=="start_supply")
 assert(maintenance.start(worker,"supply",nil))
 assert(not maintenance.step(worker,context) and worker.query)

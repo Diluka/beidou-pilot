@@ -7,6 +7,7 @@ local medicine = require("lib.care.medicine")
 local query = require("lib.navigation.query")
 local route = require("lib.navigation.route")
 local io_module = require("lib.io")
+local terrain = require("lib.terrain")
 local M = {}
 
 -- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
@@ -308,8 +309,22 @@ local function supply_step(self, context)
         local c = game.character
         if (c.x - npc.x)^2 + (c.y - npc.y)^2 > 100^2 then
             if job.approached then return finish(self, context, "npc_out_of_range") end
+            -- NPC 可能站在柜台上。选可在交互距离内落脚的平台，不要求角色跳上柜台。
+            local scene = context.scene and context.scene.terrain
+            local graph = scene and scene.navigation and terrain.build(scene.navigation)
+            if not graph then return finish(self, context, "terrain_unavailable") end
+            if not c.on_ground then return end
+            if not c.movement then return finish(self, context, "movement_unavailable") end
+            local from = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
+            local points = terrain.approach_points(graph, npc.x, npc.y, 100, 10)
+            local platforms = {}
+            for index in pairs(points) do platforms[index] = true end
+            local path, reason, target = terrain.plan(graph, from, nil, {target_platforms=platforms,
+                speed=c.movement.max_speed, max_jump_height=c.movement.max_jump_height, start_x=c.x,
+                allow_overhead_drop=true, allow_walkoff_drop=true, action_penalty=0.75, current_attributes=true})
+            if not path or not points[target] then return finish(self, context, reason or "npc_stand_unavailable") end
             job.approached = true
-            return move(self, {target_kind = "point", x = npc.x, y = npc.y, tolerance = 25})
+            return move(self, {target_kind = "point", x = points[target].x, y = points[target].y, tolerance = 10})
         end
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
@@ -358,7 +373,8 @@ function M.step(self, context, status, busy)
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
         elseif not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
-            and self.shortage ~= self.last_shortage and (self.stock.mesos or 0) > 0 then
+            and self.shortage ~= self.last_shortage and (self.stock.mesos or 0) > 0
+            and not (game.dialog and game.dialog.dialog_open) then
             return {kind = "start_supply"}
         end
         return
