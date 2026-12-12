@@ -151,6 +151,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         code = error.get("code")
         if operation["kind"] in ("pet_check", "pet_summon") and code in (
             "pet_target_invalid",
+            "pet_preflight_failed",
             "pet_target_changed",
             "pet_window_blocked",
             "pet_slot_unavailable",

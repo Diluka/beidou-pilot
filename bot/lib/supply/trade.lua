@@ -89,8 +89,10 @@ function M.choose(cycle, p, shops)
         -- 同等覆盖选同图，其次按导航代价。两瓶兼用药仍只覆盖 HP、MP 两类，不抵额外缺卷。
         local nearby = shop.map_id == p.map_id
         local best_nearby = best and best.map_id == p.map_id
+        local cheaper = reachable and best and (shop.cost < best.cost
+            or (shop.cost == best.cost and (shop.fare or 0) < (best.fare or 0)))
         if reachable and count > 0 and (count > coverage or (count == coverage
-            and ((nearby and not best_nearby) or (nearby == best_nearby and shop.cost < best.cost)))) then
+            and ((nearby and not best_nearby) or (nearby == best_nearby and cheaper)))) then
             best, coverage = shop, count
         end
         ::continue::

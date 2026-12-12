@@ -109,13 +109,25 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool) -> J
             return None
         return value
 
-    verify_slot()
-    if any(_window(backend, marker) for marker in (_EQUIP, _PANEL, _BAG)):
+    # 只读预检尚未提交任何动作。已有装备窗或背包（包括展开布局）一律不接管。
+    try:
+        verify_slot()
+        windows = ui.read_ui(backend)["windows"]
+    except ClientError as error:
+        raise ClientError(
+            "pet_preflight_failed", "出战前无法核实原宠物或窗口，未操作。", {"reason": error.code}
+        ) from error
+    if any(w["vtables"][0] in (_EQUIP, _PANEL, _BAG) for w in windows):
         raise ClientError("pet_window_blocked", "已有装备窗或背包，未接管外部窗口。")
     equip = bag = None
     changed = False
     try:
-        toggle("e", 0)
+        try:
+            toggle("e", 0)
+        except ClientError as error:
+            if error.code not in ("dialog_open", "shop_open", "scene_unavailable", "ui_blocked", "ui_unavailable"):
+                raise
+            raise ClientError("pet_window_blocked", "无法安全打开宠物装备窗，未尝试召唤。") from error
         equip = _window(backend, _EQUIP)
         if not equip:
             raise ClientError("pet_window_missing", "未能打开角色装备窗。")
@@ -125,7 +137,12 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool) -> J
             check()
             ui.click_control(backend, equip, 3002)
             time.sleep(0.25)
+        # 首次展开时原生窗口已登记，布局仍可能移动；只重读，不再点展开按钮。
+        until = time.monotonic() + 1.5
         active = read_active()
+        while active is None and time.monotonic() < until:
+            time.sleep(0.1)
+            active = read_active()
         if active is False and summon:
             toggle("i", 1)
             bag = _window(backend, _BAG)

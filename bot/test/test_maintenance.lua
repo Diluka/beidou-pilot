@@ -144,7 +144,7 @@ context.tick.time=context.tick.time+9
 assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and calls==2)
 -- 续启后不能丢失原组和剩余可购组数；空组充值一笔，下一笔才是补缺组。
 game.world.map_id,game.character.mesos=100,50000
-game.inventory.items[1].quantity,game.inventory.items[5].quantity=20,200
+game.inventory.items[1].quantity,game.inventory.items[5].quantity=19,200
 game.inventory.equipped={{slot=-11,item_id=1472000}}
 game.inventory.items[6]={inventory_type=2,slot=5,item_id=2070000,quantity=0}
 shop.items[#shop.items+1],shop.recharge=2070000,true
@@ -159,16 +159,25 @@ opened=action(worker,"shop_open")
 assert(opened.resume.new_groups==7 and opened.resume.needs_groups)
 live.recharges={{item_id=2070000,slot=5,quantity=0,capacity=500,cost=157}}
 live.groups={{item_id=2070000,capacity=500,cost=500}}
+live.buy_items[#live.buy_items+1]={item_id=2030000,unit_price=400,bundle_quantity=1}
 worker=reply(opened,{ok=true,shop=live})
 local charge=action(worker,"shop_recharge")
 assert(charge.operation.slot==5 and charge.operation.quantity==0 and charge.operation.cost==157)
 assert(charge.resume.tx.groups_before=="5:2070000:0;" and not charge.resume.tx.slots_before)
 game.character.mesos,game.inventory.items[6].quantity=49843,500
 worker=reply(charge,{ok=true,shop=live})
+local refill=action(worker,"shop_buy")
+assert(refill.operation.item_id==2030000 and refill.operation.count==1)
+game.inventory.items[1].quantity,game.character.mesos=20,49443
+worker=reply(refill,{ok=true,shop=live})
 local group=action(worker,"shop_buy_group")
 assert(group.resume.new_groups==7 and group.operation.capacity==500 and group.operation.slot==nil)
 game.inventory.items[7]={inventory_type=2,slot=6,item_id=2070000,quantity=500}
-game.character.mesos=49343
+game.character.mesos=48943
 worker=reply(group,{ok=true,shop=live})
 assert(action(worker,"shop_buy_group").resume.new_groups==6)
+local blocked=init()
+assert(maintenance.start(blocked,"move","dialog",200))
+game.dialog.dialog_open=true
+assert(maintenance.step(blocked,context).status=="dialog_blocked" and not blocked.query)
 print("maintenance: confirmed shop handoff, stock checks and cancellation passed")

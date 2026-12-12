@@ -27,6 +27,7 @@ end
 local function new_cycle(job)
     local cycle = trade.new()
     cycle.skipped = job.visited or {}
+    cycle.new_groups, cycle.family = job.new_groups, job.family
     job.visited = cycle.skipped
     return cycle
 end
@@ -239,6 +240,7 @@ local function select_shop(self, context)
         local id = shop.map_id
         if evaluated[id] == nil then evaluated[id] = plan_route(self, context.game, id, routes[id]) or false end
         shop.reachable, shop.cost = not not evaluated[id], evaluated[id] and evaluated[id].cost or nil
+        shop.fare = evaluated[id] and evaluated[id].mesos or nil
     end
     observe(self, context, context.tick.time)
     return trade.choose(self.cycle, self.stock, self.catalog.shops)
@@ -283,7 +285,6 @@ local function return_from_operation(self, context)
                 job.tx.slots_before[tonumber(slot)] = {item_id = tonumber(id), quantity = tonumber(quantity)}
             end
             job.tx.groups_before = nil
-            self.cycle.new_groups, self.cycle.family = job.new_groups, job.family
             self.cycle.character_id = job.tx.character_id
         end
         self.cycle.pending, job.tx = job.tx, nil
@@ -293,7 +294,7 @@ local function return_from_operation(self, context)
         else
             local ok, reason = trade.confirm(self.cycle, self.stock)
             if not ok then return reason end
-            job.new_groups = self.cycle.new_groups
+            if op.kind == "shop_buy_group" then job.new_groups = self.cycle.new_groups end
             job.batches = (job.batches or 0) + 1
         end
     elseif op.kind ~= "shop_open" or not result.ok then
@@ -477,6 +478,9 @@ function M.step(self, context, status, busy, has_request)
         return
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
+    if not self.scroll and not self.live and game.dialog and game.dialog.dialog_open then
+        return finish(self, context, "dialog_blocked")
+    end
     if self.scroll then
         local phase, result = scroll.step(self.scroll, context)
         if self.scroll.sent then self.scroll_used = true end

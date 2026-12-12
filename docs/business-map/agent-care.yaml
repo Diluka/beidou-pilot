@@ -11,7 +11,7 @@ nodes:
     aliases: [新版主控, 日常维护]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
-      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 现金栏只能证明持有，主控未提供出战、饱满度和药品栏。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 现金栏只能证明持有，饱满度和药品栏仍未知。}
   - id: agent-care.pet
     kind: scenario
     name: 每次登录确认宠物激活
@@ -19,6 +19,8 @@ nodes:
     aliases: [召唤宠物, 宠物首购, 宠物技能]
     anchors:
       - {kind: symbol, file: bot/lib/care/pet.lua, value: M.step, description: 锁定预设、复核预算、逐笔核实扣费与到账。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_pet, description: 单宠登录检查和已收起时的召唤决定。}
+      - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 在已校准的原版装备栏核对出战，双击之前重新确认唯一现金槽位。}
       - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 共用出战核验；只为新购宠物核对全套实际穿戴。}
       - {kind: symbol, file: bot/lib/care/catalog.lua, value: M.plan, description: 扣除自带能力，按核验报价汇总功能装备、配饰和本体。}
   - id: agent-care.medicine
@@ -37,7 +39,10 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
-      - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 实际商店目录未开放充值，也未标明可初购的基础组。}
+      - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 按分区货单筛选可补充的普通商店和基础商品。}
+      - {kind: symbol, file: cli/beidou_pilot/recharge_quote.py, value: quotes, description: 按物品单价、角色精通和原槽余量核算费用。}
+      - {kind: symbol, file: cli/beidou_pilot/shop_recharge.py, value: recharge, description: 验证原槽、可见充值行、确认框、扣款和余量。}
+      - {kind: symbol, file: cli/beidou_pilot/shop.py, value: buy_group, description: 每笔只买一组基础商品，核对新增满槽和原有组不变。}
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.confirm, description: 核对金币、数量或原槽及新组的变化。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、交接普通购买、判断返程。}
@@ -79,14 +84,14 @@ flows:
       - {from: login, to: supply}
   - id: agent-care.pet.flow
     name: 登录时确认宠物出战｜决策规则
-    summary: 当前原生接口不能确认无宠、出战、商城取出和穿戴，主控不能据此自动购宠或召唤。
+    summary: 开发服已接入单宠登录检查与召唤。保管箱完整性和穿戴效果尚未核验，首次购宠分支仅有离线决策。
     scenario: agent-care.pet
     startsAt: owns
     steps:
       - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 现金栏找到宠物可证明持有，未找到不能证明没有。}
       - {id: budget, kind: decision, name: 随机选一只，点券够买整套吗？, summary: 合计宠物、缺失能力的功能装备和配饰。, notes: 只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
-      - {id: buy, kind: decision, name: 按原清单逐件购买，全部到账了吗？, summary: 每笔核对商品、报价和点券扣减，单有扣费不算到账。}
+      - {id: buy, kind: decision, name: 按原清单逐件购买，全部到账了吗？, summary: 每笔核对商品、报价和点券扣减。若进入保管箱，须按同一实例取出并确认到包，单有扣费不算到账。}
       - {id: active, kind: decision, name: 宠物是否已激活？, summary: 已有与新购都要确认出战；收起时必须能确定目标。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
       - {id: origin, kind: decision, name: 是本次新购的宠物吗？, summary: 已有宠物只需激活，不追加消费或改装。}
@@ -138,7 +143,7 @@ flows:
       - {from: hungry, when: 否或未知, to: skip}
   - id: agent-care.supply.flow
     name: 全量补给｜一次出发，按实际缺口补货
-    summary: 指令和自动监测共用一轮补给。普通购买已接入，飞镖与枪弹的充值和新购整组仍停留在规划阶段。
+    summary: 指令和自动监测共用一轮补给。普通购买、原槽充值与基础组购买逐笔核对。
     scenario: agent-care.supply
     startsAt: [watch, request]
     steps:
@@ -158,14 +163,14 @@ flows:
         kind: action
         name: 按当前武器补适用弹药
         summary: 箭矢目标 2 组。飞镖和枪弹同一规则，各以 8 组为目标。
-        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组；可用组按实际容量在原槽充值。确实缺组且确认商店可初购合适的基础组才补新组，不能用买新组替代充值。当前主控不派发这两种交易。
-      - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 同图能配齐所需药品的店优先，再比较需求覆盖和路程。}
+        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组；可用组按实际容量在原槽充值。确实缺组且确认商店可初购合适的基础组才补新组，不能用买新组替代充值。充值核对原槽，初购核对唯一新增满组。
+      - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
       - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 委托统一跨图，到图后接近唯一匹配的商人。, concept: agent-care.travel}
       - {id: quote, kind: decision, name: 店内还有可买的物资吗？, summary: 按最新缺口、现场单价、空位和金币分批，先保安全量。, notes: 到店后可改选符合条件的药，不照搬出发时的商品号。}
       - id: trade
         kind: decision
-        name: 下一笔普通购买确认成交了吗？
-        summary: 逐笔核对库存增加和金币扣减，明确未成交才跳过该笔。
+        name: 购买或原槽充值确认成交了吗？
+        summary: 逐笔核对原槽或新增数量和金币扣减，明确未成交才跳过该笔。
         concept: world-interaction.trade
       - {id: close, kind: action, name: 关店后重选, summary: 已访商店本轮不再去；钱用尽就结束采购。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}

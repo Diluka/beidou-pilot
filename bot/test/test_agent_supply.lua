@@ -228,6 +228,9 @@ do
     assert(trade.choose(cycle, p, shops) == far)
     far.reachable = false
     assert(trade.choose(cycle, p, shops) == closer)
+    local cheaper = store(4, 1, {food})
+    closer.fare, cheaper.fare = 5000, 500
+    assert(trade.choose(cycle, p, {closer, cheaper}) == cheaper)
     game.inventory.capacities["2"] = 10
     local window = live(closer, food, 10)
     p = supply.plan(game, data, true)

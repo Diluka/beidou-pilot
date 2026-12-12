@@ -1,0 +1,107 @@
+"""登录单宠原版界面：状态未知、指示变化或已有宠物均不能反复双击。"""
+
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+from beidou_pilot import pet
+from beidou_pilot.errors import ClientError
+
+
+class PetTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev"))
+        self.enterContext(patch.object(pet, "require_input_idle"))
+        self.enterContext(patch.object(pet, "require_workflow_character"))
+        self.enterContext(patch.object(pet.time, "sleep"))
+        self.enterContext(patch.object(pet.time, "monotonic", side_effect=range(1000)))
+        bridge = self.enterContext(patch.object(pet, "BridgeClient")).return_value
+        bridge.snapshot.return_value = {
+            "ready": True,
+            "character": {"id": 6},
+            "instance_id": "i",
+            "run_id": "r",
+            "scene_generation": 2,
+            "map_id": 123,
+            "pid": 12,
+        }
+        self.pets = [{"inventory_type": 5, "item_id": 5000003, "slot": 1}]
+        self.enterContext(
+            patch.object(
+                pet,
+                "read_inventory",
+                return_value={"checksums_valid": True, "scene_generation": 2, "instance_id": "i", "items": self.pets},
+            )
+        )
+        self.backend = Mock()
+        self.backend.read.return_value = {
+            "bindings": [{"key": "i", "type": 4, "id": 1}, {"key": "e", "type": 4, "id": 0}]
+        }
+        self.backend.desktop.side_effect = self.input
+        self.bag = {
+            "instance_ref": "inventory",
+            "address": "a",
+            "vtables": [pet._BAG],
+            "inventory": {"selected_type": 5, "expanded": False, "first_slot": 1},
+            "root_rect": {"left": 10, "top": 20},
+        }
+        self.windows = {}
+        self.clicks = 0
+        self.enterContext(patch.object(pet, "_window", side_effect=lambda b, marker: self.windows.get(marker)))
+        self.ui = self.enterContext(patch.object(pet, "ui"))
+        self.ui.open_window.return_value = self.bag
+        self.ui.read_ui.side_effect = lambda _: {
+            "windows": [self.bag] if pet._BAG in self.windows else [],
+            "dialog": {"focused_window": {"address": "a"}},
+        }
+        self.indicator = self.enterContext(patch.object(pet, "_indicator", return_value=False))
+
+    def input(self, actions):
+        action = actions[0]
+        if action["action"] == "double-click":
+            self.clicks += 1
+            self.assertEqual((action["x"], action["y"]), (34, 86))
+        elif action["keys"] == ["e"]:
+            if self.windows:
+                self.windows.clear()
+            else:
+                self.windows[pet._EQUIP] = {"instance_ref": "e"}
+                self.windows[pet._PANEL] = {"buttons": [{"control_id": i} for i in range(2000, 2004)]}
+        elif pet._BAG in self.windows:
+            self.windows.pop(pet._BAG)
+        else:
+            self.windows[pet._BAG] = self.bag
+
+    def test_single_click_then_verify(self):
+        self.indicator.side_effect = lambda panel: self.clicks == 1
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual((result["status"], self.clicks, self.windows), ("active", 1, {}))
+
+    def test_check_never_toggles(self):
+        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=False)["status"], "stored")
+        self.assertEqual(self.clicks, 0)
+
+    def test_active_or_unknown_never_toggles(self):
+        for value, reason in ((True, "active"), (None, "unconfirmed")):
+            self.indicator.return_value = value
+            self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], reason)
+            self.assertFalse(self.windows)
+            self.assertEqual(self.clicks, 0)
+
+    def test_unknown_after_summon_is_not_replayed(self):
+        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], "unconfirmed")
+        self.assertEqual(self.clicks, 1)
+
+    def test_two_pets_or_changed_slot_never_open_windows(self):
+        self.pets.append(dict(self.pets[0], slot=2))
+        with self.assertRaises(ClientError):
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.backend.desktop.assert_not_called()
+
+    def test_foreign_window_refused_before_layout_validation(self):
+        self.windows[pet._BAG] = self.bag
+        self.bag.pop("instance_ref")
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(raised.exception.code, "pet_window_blocked")
+        self.backend.desktop.assert_not_called()

@@ -866,6 +866,11 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
+    -- 换图后活动 NPC 可能主动弹出对话并拦截移动。保留对话，不向窗口继续发送方向键。
+    if worker and worker.child and context.game.dialog and context.game.dialog.dialog_open then
+        cancel_active(context, state, "dialog_blocked")
+        worker.suppress = true
+    end
     local paused, handoff
     if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
     if worker and not paused then

@@ -107,6 +107,24 @@ for _, missing in ipairs({"delivered", "sn", "item_id", "price", "ok", "debit"})
     assert(not pet.step(state, obs) and state.seq == 1)
 end
 
+for _, matches in ipairs({true, false}) do
+    local state, obs = startup(550)
+    local purchase = pet.step(state, obs)
+    settle(obs, purchase)
+    obs.result.delivery, obs.result.instance = "locker", "pet-receipt"
+    local transfer = pet.step(state, obs)
+    assert(transfer.kind == "withdraw" and transfer.item_id == cat and transfer.instance == "pet-receipt")
+    assert(not pet.step(state, obs))
+    obs.result = {seq = transfer.seq, ok = true, in_inventory = true, item_id = cat,
+        instance = matches and "pet-receipt" or "other-receipt"}
+    local next_action = pet.step(state, obs)
+    if matches then
+        assert(next_action.kind == "buy" and next_action.item_id == bundle[2])
+    else
+        assert(not next_action and state.reason == "withdraw_unconfirmed")
+    end
+end
+
 local function buy_all()
     local state, obs = startup(549)
     local claim = pet.step(state, obs)

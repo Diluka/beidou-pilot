@@ -61,6 +61,23 @@ function M.step(state, obs)
                 or obs.nx_credit ~= pending.credit_before - pending.price then
                 return finish(state, "purchase_unconfirmed")
             end
+            -- 商城只确认保管箱到账时，先绑定实际物品实例取出；未进背包不继续消费。
+            if result.delivery == "locker" then
+                if type(result.instance) ~= "string" or result.instance == "" then
+                    return finish(state, "withdraw_unconfirmed")
+                end
+                return issue(state, {kind = "withdraw", item_id = pending.item_id, instance = result.instance,
+                    price = pending.price, credit = obs.nx_credit})
+            elseif result.delivery and result.delivery ~= "inventory" then
+                return finish(state, "purchase_unconfirmed")
+            end
+            state.remaining = state.remaining - pending.price
+            state.index = state.index + 1
+        elseif pending.kind == "withdraw" then
+            if result.ok ~= true or result.in_inventory ~= true or result.item_id ~= pending.item_id
+                or result.instance ~= pending.instance or obs.nx_credit ~= pending.credit then
+                return finish(state, "withdraw_unconfirmed")
+            end
             state.remaining = state.remaining - pending.price
             state.index = state.index + 1
         elseif pending.kind ~= "claim_newbie" and result.ok ~= true then
