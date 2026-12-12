@@ -165,4 +165,34 @@ e.c.y, e.c.on_ground = 100, true
 e.mobs[1] = {x = 150, y = 20}
 e.tick(10)
 assert(e.accepts == 1 and e.reason ~= "safe_rope", "occupied rope must not be selected")
+
+-- 东部草丛：有地面怪短时无法投影。不能在攀绳途中撤单，也不能从安全平台跳下去找绳。
+e = scenario()
+nav = e.data.navigation
+nav.platforms[2].segments = {100, 200, -60, -60}
+nav.candidates.jumpup = {}
+nav.ropes = {{index = 1, x = 150, y1 = -60, y2 = 100, platforms = {2, -60, 1, 100}}}
+e.tick(0)
+assert(e.tick(5).platform == 2)
+e.c.x, e.c.y, e.c.on_ground, e.c.on_rope = 150, 40, false, true
+e.mobs[1].y = -100
+e.tick(6, true)
+assert(e.facts["agent.control.movement"].action == "run", "don't interrupt the climb")
+e.c.y, e.c.on_ground, e.c.on_rope = -60, true, false
+e.mobs[1].y = 100
+e.tick(6.1); e.tick(6.2); e.tick(6.3)
+assert(e.reason == "safe_platform")
+e.mobs[1].y = -100
+e.tick(8)
+assert(e.reason == "monster_unlocated" and e.accepts == 1)
+e.mobs[1].y = 100
+e.tick(9)
+assert(e.reason == "safe_platform" and e.accepts == 1)
+e.c.y, e.c.on_ground, e.c.on_rope = -20, false, true
+e.facts["agent.goal.request"] = {kind = "idle", epoch = "stop-on-rope"}
+e.tick(10)
+assert(e.tick(15).rope == 1 and e.held == "down" and not e.jump, "resume on the same rope without jumping off")
+e.c.y = 20
+e.tick(15.1); e.tick(15.2); e.tick(15.3)
+assert(e.reason == "safe_rope" and not e.held and not e.jump)
 print("idle refuge integration tests passed")

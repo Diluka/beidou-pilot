@@ -975,7 +975,12 @@ local function tick(state, env)
     end
     if state.on_rope then
         local edge = state.plan and state.plan[state.edge_index]
-        if not edge or not tostring(edge.kind):match("^rope") then
+        if not edge and params.rope and character.on_rope and params.rope == state.rope_index then
+            -- 停止后可能仍附着在目标绳上，直接爬到目标高度，不跳回有怪的地面。
+            state.plan = {{kind = "rope_climb", from = 0, to = 0, rope_index = params.rope, x = params.x,
+                destination = params.x, target_y = params.y, rise = params.y - character.y}}
+            state.edge_index = 1
+        elseif not edge or not tostring(edge.kind):match("^rope") then
             local ok, reason = leave_rope_plan(state, graph, character)
             if not ok then
                 release_move(env)

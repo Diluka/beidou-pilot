@@ -12,6 +12,9 @@ local SCAN_INTERVAL, RETRY_SECONDS = 1, 10
 local function choose(idle, env)
     local world, scene = env.observe(), env.scene()
     local c, data = world.character, scene.terrain
+    local target = idle.target
+    -- 跳跃或攀绳中途撤销会把角色留在没有地面起点的位置。新指令和换图仍可立即取消。
+    if target and c.on_ground == false then return target end
     if not c.x or not c.y or not world.monsters_complete or not world.mobs then return nil, "observation_unavailable" end
     if not data or data.status ~= "available" or not data.monster_spawns then return nil, "terrain_unavailable" end
     local threats = {}
@@ -33,7 +36,8 @@ local function choose(idle, env)
     end
     -- 只接受最安全一档：无活怪、无刷点，且两者均无法步行或掉落到达。
     local risk = refuge.ranged_risk(graph, data.monster_spawns, threats)
-    local target = idle.target
+    -- 怪物短时腾空可能无法投影，不能据此从安全平台跳下去找绳子。
+    if not risk and c.on_ground then return nil, "monster_unlocated" end
     if target and target.platform and risk and risk[target.platform] == 1 then return target end
     local here = c.on_ground and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if here and risk and risk[here] == 1 then return nil, "safe_platform", here end
@@ -64,11 +68,15 @@ local function choose(idle, env)
         return nil, "target_unsafe"
     end
     if c.on_rope and not c.on_ground then
-        for index, point in pairs(candidates) do
-            if math.abs(c.x - point.x) <= 10 and math.abs(c.y - point.y) <= 6 then
-                return nil, "safe_rope", index
+        for _, rope in ipairs(graph.ropes) do
+            local point = candidates[rope.index]
+            if point and math.abs(c.x - rope.x) <= 10 and c.y >= math.min(rope.y1, rope.y2)
+                and c.y <= math.max(rope.y1, rope.y2) then
+                if math.abs(c.y - point.y) <= 6 then return nil, "safe_rope", rope.index end
+                return {kind = "rope", rope = rope.index, x = point.x, y = point.y}
             end
         end
+        return nil, "no_refuge"
     end
     if not here then return nil, "waiting_landing" end
     if #ropes > 0 then
@@ -79,7 +87,7 @@ local function choose(idle, env)
             return {kind = "rope", rope = selected, x = point.x, y = point.y}
         end
     end
-    return nil, risk and "no_refuge" or "monster_unlocated"
+    return nil, "no_refuge"
 end
 
 function M.step(ctx, env, epoch)
