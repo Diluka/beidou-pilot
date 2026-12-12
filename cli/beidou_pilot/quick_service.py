@@ -1,0 +1,285 @@
+"""脚本中心的单次服务。调用方持有 control；只用当前对话的窗口消息点击，不直发选择包。"""
+
+from collections.abc import Callable
+import re
+import time
+from typing import cast
+import uuid
+
+from . import script_center
+from .backend import Backend
+from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
+from .errors import ClientError, JsonObject
+from .teleport_catalog import destination_for
+
+_CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
+_WAIT = 20.0
+
+
+def _closed(page: JsonObject) -> bool:
+    # 原生观察无 CUITalk 时 dialog_open 可能为 null，需三个独立来源都确认关闭。
+    return page.get("dialog_open") is False or (
+        page.get("dialog_open") is None
+        and page.get("script_dialog_open") is False
+        and page.get("focused_talk_dialog_open") is False
+        and page.get("registered_talk_dialog_open") is False
+        and page.get("registered_talk_count") == 0
+    )
+
+
+def _text(page: JsonObject) -> str:
+    return "".join("".join(cast(list[str], page["lines"])).split())
+
+
+def _option(page: JsonObject, index: int) -> JsonObject:
+    found = [item for item in cast(list[JsonObject], page["choices"]) if item["link_id"] == index]
+    if page["dialog_type"] != 4 or len(found) != 1:
+        raise ClientError("choice_unavailable", "当前页面没有唯一的目标选项。", {"lines": page["lines"]})
+    return found[0]
+
+
+class _Service:
+    def __init__(self, backend: Backend, request_id: str) -> None:
+        self.backend = backend
+        self.bridge = BridgeClient(backend.root, backend.name, backend.instance)
+        self.result: JsonObject = {"request_id": request_id}
+        self.sent = False
+
+    def bind(self) -> None:
+        self.source = self.bridge.snapshot()
+        character = self.source["character"]
+        if not self.source["ready"] or not character or self.source["map_id"] is None:
+            raise ClientError("character_unavailable", "当前角色或地图未知。")
+        self.cid = character["id"]
+        self.result.update(character_id=self.cid, before=self.source["map_id"])
+
+    def check(self, *, arrival: bool = False) -> BridgeSnapshot:
+        require_input_idle(self.bridge, self.source["instance_id"], self.source["run_id"])
+        state = self.bridge.snapshot()
+        character = state["character"]
+        if (
+            state["pid"] != self.source["pid"]
+            or state["instance_id"] != self.source["instance_id"]
+            or state["run_id"] != self.source["run_id"]
+            or (character and character["id"] != self.cid)
+            or (state["ready"] and not character)
+        ):
+            raise ClientError("identity_changed", "脚本中心事务的客户端或角色已变化。")
+        if not arrival and (
+            not state["ready"]
+            or state["scene_generation"] != self.source["scene_generation"]
+            or state["map_id"] != self.source["map_id"]
+        ):
+            raise ClientError("scene_changed", "脚本中心事务的场景已变化。")
+        return state
+
+    def mesos(self) -> int:
+        wallet = self.backend.read("character")
+        amount = wallet.get("mesos")
+        if (
+            wallet.get("character_id") != self.cid
+            or wallet.get("mesos_checksum_valid") is not True
+            or type(amount) is not int
+            or amount < 0
+        ):
+            raise ClientError("wallet_unavailable", "未读到同一角色的金币。")
+        return amount
+
+    def center(self) -> tuple[JsonObject, int, int]:
+        if not _closed(self.backend.read("dialog")) or self.backend.read("shop").get("open") is not False:
+            raise ClientError("window_blocked", "对话或商店未确认关闭。")
+        self.check()
+        page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
+        text = _text(page)
+        balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", text)
+        if page["dialog_type"] != 4 or "BeiDou脚本中心" not in text or len(balance) != 1:
+            raise ClientError("center_changed", "脚本中心首页或余额不匹配。", {"lines": page["lines"]})
+        cash, mesos = map(int, balance[0])
+        if self.mesos() != mesos:
+            raise ClientError("wallet_changed", "首页金币与角色余额不符。")
+        return page, mesos, cash
+
+    def click(
+        self, page: JsonObject, *, link: int | None = None, button: int | None = None, commit: bool = False
+    ) -> None:
+        # 与 quick click 走同一桥。不能仅将序号传给模糊选择器：换页后相同序号可能代表另一个付费目标。
+        current = self.backend.read("dialog")
+        fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
+        if any(current.get(key) != page.get(key) for key in fields):
+            raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
+        # 原生观察优先取焦点 CUITalk；脚本中心可能不在普通对话登记表中。
+        if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") not in (0, 1):
+            raise ClientError("dialog_changed", "脚本中心不是当前唯一聚焦的对话。")
+        if link is not None:
+            rect = _option(current, link).get("game_rect")
+            if not isinstance(rect, dict):
+                raise ClientError("layout_unavailable", "选项没有游戏内矩形。")
+            x = (cast(int, rect["left"]) + cast(int, rect["right"])) // 2
+            y = (cast(int, rect["top"]) + cast(int, rect["bottom"])) // 2
+        else:
+            buttons = [b for b in cast(list[JsonObject], current["buttons"]) if b["control_id"] == button]
+            if len(buttons) != 1 or buttons[0]["game_x"] is None or buttons[0]["game_y"] is None:
+                raise ClientError("button_unavailable", "没有唯一且可定位的目标按钮。", {"button": button})
+            x = cast(int, buttons[0]["game_x"]) + cast(int, buttons[0]["width"]) // 2
+            y = cast(int, buttons[0]["game_y"]) + cast(int, buttons[0]["height"]) // 2
+        # 长列表含滚动区外的布局项，不能把它们当作当前可点击的目标。
+        bounds = cast(dict[str, int] | None, current.get("game_rect"))
+        if not bounds or not (bounds["left"] <= x < bounds["right"] and bounds["top"] <= y < bounds["bottom"]):
+            raise ClientError("target_offscreen", "目标不在当前对话窗口内。")
+        self.check()
+        self.bridge.script_center("click", x=x, y=y)
+        self.sent |= commit
+
+    def advance(self, page: JsonObject, link: int, label: str) -> JsonObject:
+        if _option(page, link)["text"] != label:
+            raise ClientError("choice_changed", "选项编号与名称不匹配。", {"lines": page["lines"]})
+        self.click(page, link=link)
+        return self.wait_page(page)
+
+    def wait_page(self, previous: JsonObject, *, closing: bool = False) -> JsonObject:
+        until = time.monotonic() + _WAIT
+        while True:
+            page = self.backend.read("dialog")
+            if _closed(page):
+                if closing:
+                    return page
+                raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
+            if page.get("dialog_open") is True:
+                if page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
+                    raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
+                if not closing and page.get("lines") and page["lines"] != previous["lines"]:
+                    self.check()
+                    return page
+            if time.monotonic() >= until:
+                raise ClientError("page_not_confirmed", "未确认脚本中心页面切换。", {"lines": page.get("lines")})
+            time.sleep(0.05)
+
+    def close(self, page: JsonObject, *, verified: bool = False) -> None:
+        try:
+            self.click(page, button=1 if page["dialog_type"] == 0 else 2)
+            self.wait_page(page, closing=True)
+        except ClientError as error:
+            if not verified:
+                raise
+            # 已有明确领取结论时，单独报告关窗失败，不让调用方误判为可以再领。
+            self.result.update(close_error=error.code)
+
+    def claim(self) -> str:
+        home, mesos, cash = self.center()
+        self.result.update(mesos_before=mesos, cash_before=cash)
+        offer = self.advance(home, 0, "新人福利")
+        text = _text(offer)
+        if offer["dialog_type"] == 0 and text == "您已经领取了新手奖励了。每个角色限领一次。":
+            self.close(offer, verified=True)
+            return "already_claimed"
+        reward = re.fullmatch(r"您确定要领取新手礼包吗？一个角色限领一次。获得奖励：([0-9]+)万金币([0-9]+)万点券", text)
+        # 上游 sendAcceptDecline 发 0x0C，但 dev 实测 CUITalk 投影为 1（是、否、结束）。
+        if offer["dialog_type"] != 1 or not reward or offer["choices"]:
+            raise ClientError("offer_unavailable", "未见新人福利确认页。", {"lines": offer["lines"]})
+        gain, credit = (int(value) * 10000 for value in reward.groups())
+        if not gain or not credit or self.mesos() != mesos:
+            raise ClientError("offer_changed", "奖励数值或角色余额异常。")
+        # 服务端先记已领取，再发放；溢出后无法靠重试补领。
+        if mesos + gain > 2_147_483_647 or cash + credit > 2_147_483_647:
+            raise ClientError("reward_overflow", "当前余额无法完整接收奖励，未确认领取。")
+        self.click(offer, button=6, commit=True)
+        receipt = self.wait_page(offer)
+        expected = f"恭喜您获得：{reward[1]}万金币{reward[2]}万点券祝您游戏愉快！"
+        if receipt["dialog_type"] != 0 or _text(receipt) != expected:
+            raise ClientError("receipt_changed", "领取结果与确认页不符。", {"lines": receipt["lines"]})
+        self.close(receipt)
+        # 开发服 NPCScriptManager.action 会刷新最后对话时间；Client.canClickNPC 要求严格超过 500 ms。
+        # 仅在领取后重查余额前等待，避免首页请求被丢弃，不重发领取动作。
+        time.sleep(0.6)
+        # 只重读首页余额，不再进入领取页。到账文字本身不能证明点券实际变化。
+        home, after, current_cash = self.center()
+        self.result.update(mesos_after=after, cash_after=current_cash)
+        if after - mesos != gain or current_cash - cash != credit:
+            raise ClientError("reward_mismatch", "金币或点券变化与确认页不符。")
+        self.close(home, verified=True)
+        return "claimed"
+
+    def teleport(self, destination: int) -> str:
+        target = destination_for(destination)
+        if target is None:
+            raise ClientError("unknown_destination", "目标不在超级传送目录内。")
+        if target.map_id == self.source["map_id"]:
+            raise ClientError("already_there", "角色已在目标地图。")
+        home, mesos, _ = self.center()
+        menu = self.advance(home, 71, "超级传送")
+        page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index])
+        text = "".join(cast(str, _option(page, target.index)["text"]).split())
+        suffix = r"适合[0-9]+~[0-9]+级玩家" if target.category == "leveling" else ""
+        price = re.fullmatch(re.escape(target.label) + r"（(?:消耗)?([0-9]+)([百千万]?)金币）" + suffix, text)
+        if not price:
+            raise ClientError("destination_changed", "目标名称或页面标价无法核实。", {"option": text})
+        fare = int(price[1]) * {"": 1, "百": 100, "千": 1000, "万": 10000}[price[2]]
+        self.result.update(destination=target.map_id, price=fare, mesos_before=mesos)
+        if self.mesos() != mesos:
+            raise ClientError("wallet_changed", "传送前金币已变化。")
+        if mesos < fare:
+            raise ClientError("insufficient_mesos", "金币不足以支付页面标价，未选择目的地。")
+        try:
+            self.click(page, link=target.index, commit=True)
+        except ClientError as error:
+            if error.code != "script_center_not_confirmed":
+                raise
+            # 换图可能早于最终点击回执。此后只观察实到与扣款，绝不再点一次。
+            self.sent = True
+        until = time.monotonic() + _WAIT
+        while True:
+            try:
+                state = self.check(arrival=True)
+                if (
+                    state["ready"]
+                    and state["map_id"] == target.map_id
+                    and state["scene_generation"] != self.source["scene_generation"]
+                ):
+                    after = self.mesos()
+                    self.result.update(map_id=state["map_id"], mesos_after=after)
+                    if mesos - after == fare:
+                        return "arrived"
+            except ClientError as error:
+                if (
+                    error.code not in {"stale_bridge_state", "native_observation_timeout", "backend_failed"}
+                    or time.monotonic() >= until
+                ):
+                    raise
+                time.sleep(0.05)
+                continue
+            if time.monotonic() >= until:
+                raise ClientError("arrival_not_confirmed", "目标地图或实际扣款未确认。", {"map_id": state["map_id"]})
+            time.sleep(0.05)
+
+
+def _run(backend: Backend, request_id: str | None, action: Callable[[_Service], str]) -> JsonObject:
+    if request_id is None:
+        request_id = uuid.uuid4().hex
+    elif not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise ClientError("usage", "request-id 必须是 32 位小写十六进制。")
+    service = _Service(backend, request_id)
+    # 首次输入之前占用事务号；进程退出或后验未知也不能让同号再发。
+    marker = backend.paths.runtime_directory / "quick-service" / request_id
+    try:
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return {**service.result, "status": "duplicate"}
+    except OSError as error:
+        raise ClientError("reservation_failed", "无法保留快捷服务请求号，未发送。") from error
+    try:
+        service.bind()
+        status = action(service)
+    except ClientError as error:
+        unknown = service.sent or error.code in {"script_center_not_confirmed", "script_center_publish_failed"}
+        status = "unknown" if unknown else "rejected"
+        service.result.update(reason=error.code, message=error.message, details=error.details)
+    return {**service.result, "status": status}
+
+
+def claim_newbie(backend: Backend, *, request_id: str | None = None) -> JsonObject:
+    return _run(backend, request_id, _Service.claim)
+
+
+def teleport_apply(backend: Backend, *, destination: int, request_id: str | None = None) -> JsonObject:
+    return _run(backend, request_id, lambda service: service.teleport(destination))
