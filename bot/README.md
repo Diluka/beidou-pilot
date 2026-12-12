@@ -6,6 +6,10 @@
 
 `legacy/main.lua` 按 tick API 定义动态入口，`legacy/survival.lua` 定义全局 `main(context)` 并且只直接 `require("legacy.lib.survival")`，供 Runtime/CLI 识别独立生存会话。tick 加载器会在内部编译并包装入口，因此不需要、也不应从用户脚本返回一个模块表。两个入口都不会在顶层调用 `game` 或 `player`。
 
+## 新框架的角色维护与补给
+
+隔离开发服默认无限期主控使用 `lib.care`、`lib.supply` 和 `lib.navigation` 下的模块，独立管理宠物初始化、药品检查、补给采购和跨图行程。普通商店与脚本中心在主控退出并放键后执行单次交接。宠物槽位和充值的原生支持尚不完整，具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#开发服常驻维护与跨图导航)。
+
 ## 新框架全图狩猎
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；当前没有自动喝药或死亡恢复。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。

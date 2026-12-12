@@ -1,0 +1,219 @@
+schemaVersion: 1
+map:
+  id: agent-care
+  title: 新版伴游｜宠物、药品与全量补给
+  summary: 登录核验宠物，常驻维护药品和库存。补给往返和指定地图移动共用跨图规划。
+nodes:
+  - id: agent-care.login
+    kind: scenario
+    name: 登录后分别启动三项维护
+    summary: 宠物只准备一次，药品与补给持续查看各自需要的事实。
+    aliases: [新版主控, 日常维护]
+    anchors:
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 现金栏只能证明持有，主控未提供出战、饱满度和药品栏。}
+  - id: agent-care.pet
+    kind: scenario
+    name: 每次登录确认宠物激活
+    summary: 已有宠物只确认出战；仅在确认无宠后才考虑购买整套。
+    aliases: [召唤宠物, 宠物首购, 宠物技能]
+    anchors:
+      - {kind: symbol, file: bot/lib/care/pet.lua, value: M.step, description: 锁定预设、复核预算、逐笔核实扣费与到账。}
+      - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 共用出战核验；只为新购宠物核对全套实际穿戴。}
+      - {kind: symbol, file: bot/lib/care/catalog.lua, value: M.plan, description: 扣除自带能力，按核验报价汇总功能装备、配饰和本体。}
+  - id: agent-care.medicine
+    kind: scenario
+    name: 核对宠物药品栏并按需喂食
+    summary: 分别核对红蓝药，只用背包中实际持有的药品；喂食不依赖药栏。
+    aliases: [药品与状态, 饥饿度, 宠物食品]
+    anchors:
+      - {kind: symbol, file: bot/lib/care/medicine.lua, value: M.step, description: 定时和事件复核、逐栏回读、单次喂食与消耗确认。}
+      - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
+  - id: agent-care.supply
+    kind: scenario
+    name: 统一补足当前角色所需物资
+    summary: 独立监测库存，按全量缺口选店、分批成交，确认安全量再恢复任务。
+    aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷]
+    anchors:
+      - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
+      - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
+      - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 实际商店目录未开放充值，也未标明可初购的基础组。}
+      - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
+      - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.confirm, description: 核对金币、数量或原槽及新组的变化。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、交接普通购买、判断返程。}
+      - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 自动补给保存原任务，返程后重验恢复条件。}
+  - id: agent-care.travel
+    kind: scenario
+    name: 按完整路程选择跨图方式
+    summary: 移动与补给共享目的地规划，按实际到图推进。
+    aliases: [统一跨图, 超级传送, 普通门户, 回城卷]
+    anchors:
+      - {kind: symbol, file: bot/lib/navigation/route.lua, value: M.plan, description: 比较有向门户、传送及已验证的通用卷落点组合。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: travel, description: 目前只派发普通门户和超级传送。}
+      - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _execute, description: 交接后核验场景，执行单次传送或商店操作，未知时停止。}
+relations:
+  - {from: agent-care.login, type: part_of, to: companion-bot, summary: 新版主控维护角色，不沿用旧版生存会话。}
+  - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 一次登录只尝试一次宠物准备。}
+  - {from: agent-care.medicine, type: part_of, to: agent-care.login, summary: 宠物准备结束后仍定时照料。}
+  - {from: agent-care.pet, type: invokes, to: world-interaction.quick-service, summary: 首购预算不足时的福利请求交由同一快捷服务处理。}
+  - {from: agent-care.supply, type: part_of, to: agent-care.login, summary: 无宠或宠物状态未知时仍监测角色物资。}
+  - {from: agent-care.travel, type: part_of, to: companion-bot, summary: 新版主控统一规划跨图，不限补给用途。}
+  - {from: agent-care.supply, type: invokes, to: agent-care.travel, summary: 比较到店代价，前往商店或返回原图。}
+  - {from: agent-care.supply, type: invokes, to: world-interaction.trade, summary: 普通购买按现场单价确认。}
+  - {from: agent-care.travel, type: invokes, to: world-interaction.quick-service, summary: 选定超级传送后交给快捷服务核对实价与落点。}
+flows:
+  - id: agent-care.login.flow
+    name: 新版伴游｜登录准备与常驻维护
+    summary: 三项维护分别推进。开发服主控已接入普通商店和跨图，宠物相关操作仍受原生能力限制。
+    scenario: agent-care.login
+    startsAt: login
+    steps:
+      - {id: login, kind: action, name: 登录入图后启动日常维护, summary: 各项独立运行。交还控制权后继续原任务，不重复准备宠物。}
+      - {id: pet, kind: outcome, name: 每次登录确认一次宠物出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
+      - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，缺药与其他物资一并补给。, concept: agent-care.medicine}
+      - {id: supply, kind: outcome, name: 独立监测库存并全量补给, summary: 不论因何出发都盘点全部需求，补货后通知复核药栏。, concept: agent-care.supply}
+    transitions:
+      - {from: login, to: pet}
+      - {from: login, to: medicine}
+      - {from: login, to: supply}
+  - id: agent-care.pet.flow
+    name: 登录时确认宠物出战｜决策规则
+    summary: 当前原生接口不能确认无宠、出战、商城取出和穿戴，主控不能据此自动购宠或召唤。
+    scenario: agent-care.pet
+    startsAt: owns
+    steps:
+      - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 现金栏找到宠物可证明持有，未找到不能证明没有。}
+      - {id: budget, kind: decision, name: 随机选一只，点券够买整套吗？, summary: 合计宠物、缺失能力的功能装备和配饰。, notes: 只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
+      - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
+      - {id: buy, kind: decision, name: 按原清单逐件购买，全部到账了吗？, summary: 每笔核对商品、报价和点券扣减，单有扣费不算到账。}
+      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 已有与新购都要确认出战；收起时必须能确定目标。}
+      - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
+      - {id: origin, kind: decision, name: 是本次新购的宠物吗？, summary: 已有宠物只需激活，不追加消费或改装。}
+      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 按前置顺序逐件穿戴并回读，技能靠装备生效。}
+      - {id: ready, kind: outcome, name: 确认出战，结束宠物准备, summary: 新宠就绪后由药品模块首次核对两栏。}
+      - {id: stop, kind: outcome, name: 本次准备未完成, summary: 预算不足一件不买；结果不明不重发，本次不再尝试。}
+    transitions:
+      - {from: owns, when: 已有, to: active}
+      - {from: owns, when: 确认没有, to: budget}
+      - {from: owns, when: 不明, to: stop}
+      - {from: budget, when: 足够, to: buy}
+      - {from: budget, when: 不足, to: claim}
+      - {from: budget, when: 无法核算, to: stop}
+      - {from: claim, when: 原清单仍有效且足够, to: buy}
+      - {from: claim, when: 不够或无法确认, to: stop}
+      - {from: buy, when: 全部确认, to: active}
+      - {from: buy, when: 变价或未确认, to: stop}
+      - {from: active, when: 已出战, to: origin}
+      - {from: active, when: 已收起且目标明确, to: summon}
+      - {from: active, when: 无法确认, to: stop}
+      - {from: summon, when: 已出战, to: origin}
+      - {from: summon, when: 未确认, to: stop}
+      - {from: origin, when: 已有, to: ready}
+      - {from: origin, when: 新购, to: gear}
+      - {from: gear, when: 全部确认, to: ready}
+      - {from: gear, when: 未确认, to: stop}
+  - id: agent-care.medicine.flow
+    name: 常驻照料｜逐栏核药与定时喂食
+    summary: 日常回血回蓝交给宠物，不做极限用药。当前缺少药品栏和饱满度观测，只能跳过相应操作。
+    scenario: agent-care.medicine
+    startsAt: [timer, changed]
+    steps:
+      - {id: timer, kind: action, name: 默认每 10 秒检查一次, summary: 分别判断药品配置与喂食条件。}
+      - {id: changed, kind: action, name: 新宠就绪或补给结束, summary: 立即复核两栏，不提前喂食。}
+      - {id: slot, kind: decision, name: 这一栏需要且能够修正吗？, summary: 有宠且可配置时，分别比较 HP、MP 栏和背包中选用的药。, notes: 只认实际选用的药品，不把待购清单当库存。读不到不是空栏，一栏缺药不妨碍另一栏。}
+      - {id: fix, kind: action, name: 只改这一栏并回读, summary: 与目标一致才确认，否则本轮不再改写该栏。}
+      - {id: checked, kind: outcome, name: 完成该栏检查, summary: 即使配置正确，缺药仍由补给模块统一处理。}
+      - {id: hungry, kind: decision, name: 出战宠物饱满度低于 70 且有食品吗？, summary: 取出战宠物中最低值，恰好 70 不喂。}
+      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 回读实际消耗，剩余食品由补给模块盘点。}
+      - {id: skip, kind: outcome, name: 本轮不喂, summary: 食品不足仍可触发补给。}
+    transitions:
+      - {from: timer, to: slot}
+      - {from: timer, to: hungry}
+      - {from: changed, to: slot}
+      - {from: slot, when: 空栏或错药且有药可配, to: fix}
+      - {from: slot, when: 正确、无药、不可配或信息不足, to: checked}
+      - {from: fix, to: checked}
+      - {from: hungry, when: 是, to: feed}
+      - {from: hungry, when: 否或未知, to: skip}
+  - id: agent-care.supply.flow
+    name: 全量补给｜一次出发，按实际缺口补货
+    summary: 指令和自动监测共用一轮补给。普通购买已接入，飞镖与枪弹的充值和新购整组仍停留在规划阶段。
+    scenario: agent-care.supply
+    startsAt: [watch, request]
+    steps:
+      - id: watch
+        kind: decision
+        name: 有新的库存预警且能出发吗？
+        summary: 药品或弹药低于安全量、持宠时食品不足 10 个，或通用卷至多 10 张。
+        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活、有金币且不忙、无对话时才自动发起。相同缺货情况不反复往返。
+      - {id: wait, kind: outcome, name: 继续监测, summary: 缺口变化或收到指令后再判断。}
+      - {id: request, kind: action, name: 收到补给指令, summary: 可加入正在进行的自动补给，不重复开单。}
+      - id: list
+        kind: action
+        name: 重算全部药品、卷轴和食品缺口
+        summary: 红蓝药各 4 组，通用卷保留 10、建议补至 20，有宠食品补至 200。
+        notes: 药品须满足等级且单次恢复至少达到对应上限的一半。同药兼用时合并目标，只扣一次库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
+      - id: ammo
+        kind: action
+        name: 按当前武器补适用弹药
+        summary: 箭矢目标 2 组。飞镖和枪弹同一规则，各以 8 组为目标。
+        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组；可用组按实际容量在原槽充值。确实缺组且确认商店可初购合适的基础组才补新组，不能用买新组替代充值。当前主控不派发这两种交易。
+      - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 同图能配齐所需药品的店优先，再比较需求覆盖和路程。}
+      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 委托统一跨图，到图后接近唯一匹配的商人。, concept: agent-care.travel}
+      - {id: quote, kind: decision, name: 店内还有可买的物资吗？, summary: 按最新缺口、现场单价、空位和金币分批，先保安全量。, notes: 到店后可改选符合条件的药，不照搬出发时的商品号。}
+      - id: trade
+        kind: decision
+        name: 下一笔普通购买确认成交了吗？
+        summary: 逐笔核对库存增加和金币扣减，明确未成交才跳过该笔。
+        concept: world-interaction.trade
+      - {id: close, kind: action, name: 关店后重选, summary: 已访商店本轮不再去；钱用尽就结束采购。}
+      - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
+      - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给若中断了原任务，委托同一跨图规划返程。, concept: agent-care.travel}
+      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同角色、回到原图且生命高于原下限。}
+      - {id: stop, kind: outcome, name: 停止本轮，不自动恢复原任务, summary: 保留短缺或未确认原因，已发交易不盲目重放。}
+    transitions:
+      - {from: watch, when: 是, to: list}
+      - {from: watch, when: 否, to: wait}
+      - {from: request, to: list}
+      - {from: list, to: ammo}
+      - {from: ammo, to: shop}
+      - {from: shop, when: 有, to: travel}
+      - {from: shop, when: 无店可补或已补齐, to: safe}
+      - {from: travel, when: 已确认, to: quote}
+      - {from: travel, when: 失败或未确认, to: stop}
+      - {from: quote, when: 有, to: trade}
+      - {from: quote, when: 没有, to: close}
+      - {from: trade, when: 成交, to: quote}
+      - {from: trade, when: 明确拒绝, to: close}
+      - {from: trade, when: 结果不明, to: stop}
+      - {from: close, to: shop}
+      - {from: safe, when: 补齐或已安全, to: back}
+      - {from: safe, when: 不足或无法确认, to: stop}
+      - {from: back, when: 已回原图或无需返程, to: resume}
+      - {from: back, when: 返程失败, to: stop}
+  - id: agent-care.travel.flow
+    name: 统一跨图｜比较全程，逐段确认
+    summary: 指定地图、去店和返程共用规划。主控已接普通门户和超级传送，通用回城卷只作候选，尚不执行。
+    scenario: agent-care.travel
+    startsAt: plan
+    steps:
+      - id: plan
+        kind: decision
+        name: 到目标地图的最短可行路线怎么走？
+        summary: 比较全程换图次数；超级传送连同余程更短才选。
+        notes: 传送计一段，须付得起且直达或能从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案，由跨图统一比较，不另行决定先用卷。当前未提供可执行的卷轴路段。
+      - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。}
+      - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, concept: world-interaction.quick-service}
+      - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；传送后只走剩余路程。}
+      - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}
+      - {id: stop, kind: outcome, name: 不再推进本段行程, summary: 无可用路线、落点不符或交易不明时不重复付费。}
+    transitions:
+      - {from: plan, when: 已在目标图, to: arrived}
+      - {from: plan, when: 走门户, to: portal}
+      - {from: plan, when: 超级传送, to: teleport}
+      - {from: plan, when: 无可执行路线, to: stop}
+      - {from: portal, to: check}
+      - {from: teleport, to: check}
+      - {from: check, when: 已到目标, to: arrived}
+      - {from: check, when: 到达中转图，继续余程, to: portal}
+      - {from: check, when: 失败或结果不明, to: stop}

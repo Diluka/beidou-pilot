@@ -43,6 +43,13 @@ int main() {
     check(2000000, true, "", 3);
     check(2010007, true, "", 4);
     check(2030004, true, "", 8);
+    state.inventory.push_back({2, 9, 2030000, true, 11});
+    assert(RequestNativeItem(ActionKind::ReturnScroll, 2030000, target, error));
+    assert(target.requested.slot == 9 && target.requested.id == 2030000);
+    assert(RequestNativeItem(ActionKind::ReturnScroll, 2030004, target, error));
+    assert(target.requested.slot == 8 && target.requested.id == 2030004);
+    assert(!RequestNativeItem(ActionKind::ReturnScroll, 2030001, target, error));
+    assert(error == "unsupported: verified return scroll required");
     check(3000000, false, "item_not_in_inventory", 0);
     state.inventory = {{2, 0, 2010000, true, 1}, {2, -1, 2010000, true, 1},
                        {2, 2, 2010000, true, 0}, {2, 3, 2010000, true, -1}};

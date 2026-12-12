@@ -454,6 +454,12 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 ## 机器人补给
 
+**新版开发服**：在 `dev` 的无限期默认 Bot 中，`quick supply --instance-id INSTANCE_ID --character-id CID`、游戏内 `#补给` 及低库存请求均交给同一 Lua 补给模块。每轮检查全部适用物资，按真实库存、金币和商店报价购买；不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
+
+`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。补给选店和返程共用导航。原生实际支持范围与交接方式见[开发服常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#开发服常驻维护与跨图导航)。
+
+**旧版补给工具**：下述 `plan.conf` 和 `supply.conf` 仅用于 legacy 工作流。
+
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。在 `bot/plan.conf` 有效指定 `safe_map` 后，用 `tools/botctl plan dev/NAME --hunt-map MAP_ID` 同时准备路线和逐类补给计划。挂载的观察者只消费有效的新计划；任一类库存低于其目标 5% 才发起自动撤退。确认抵达并放键后由容器接续补货，`python3 tools/bot_supply.py supervise dev/NAME` 可跟踪新版自动交接，不会再发起第二笔交易。`bot/supply_host.json` 仍只用于可选的预算等覆盖。
 
 新执行框架要求当前唯一活动机器人。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
