@@ -15,7 +15,7 @@ const waitScript = `
   const timer = setInterval(() => {
     if (!fs.existsSync(process.argv[1])) return;
     clearInterval(timer);
-    console.log(JSON.stringify({ok:false,error:{message:'已取消。'}}));
+    console.log(JSON.stringify({ok:false,error:{code:'cancelled',message:'已取消。'}}));
     process.exitCode = 1;
   }, 10);
 `;
@@ -34,8 +34,9 @@ async function interruptCase(action: "move" | "combat") {
     const idle = await startJob(role, "idle", "停止", [idleStep]);
     assert.equal(idle.interrupt, true, `${action} 作业应允许停止打断`);
     assert.equal(idle.job.resultMessage, "已待命。");
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== "failed"; i++) await setTimeout(10);
-    assert.equal(getJob(job.id)?.status, "failed");
+    const expected = action === "combat" ? "cancelled" : "failed";
+    for (let i = 0; i < 100 && getJob(job.id)?.status !== expected; i++) await setTimeout(10);
+    assert.equal(getJob(job.id)?.status, expected);
     assert.equal(getJob(job.id)?.resultMessage, "已取消。");
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -61,7 +62,7 @@ test("作业运行期间只有停止可以提交，停止在没有活动作业�
     }
     const idle = await startJob(role, "idle", "停止", [step(idleScript, gate)]);
     assert.equal(idle.interrupt, true);
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== "failed"; i++) await setTimeout(10);
+    for (let i = 0; i < 100 && getJob(job.id)?.status !== "cancelled"; i++) await setTimeout(10);
 
     const plain = await startJob(role, "idle", "停止", [step(`
       console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));

@@ -182,12 +182,14 @@ end
 
 | 属性 | 内容与边界 |
 | --- | --- |
-| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；`max_hp/max_mp` 是客户端已应用装备与技能后的当前有效上限，不另以这两个字段发布基础上限；有效上限无法认证时角色观察保持未知，不回退成基础值。长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 是已学技能等级映射（技能 ID 字符串 → `{level,master_level}`），`skills_complete` 表明该映射是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
+| `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；`max_hp/max_mp` 是客户端已应用装备与技能后的当前有效上限，不另以这两个字段发布基础上限；有效上限无法认证时角色观察保持未知，不回退成基础值。长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 以技能 ID 字符串为键，包含已学等级 `level`、可选的 `master_level` 以及下述资源字段。`skills_complete` 只表明已学记录是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
+
+每条 `game.character.skills["技能ID"]` 还可带 `name`（名称）和 `resource`（当前已学等级的原始整数字段 `mpCon/damage/mad/attackCount/bulletCount/range`，只含实际存在的项）。原生桥按需读取本端 `String/Skill.img` 和技能所属职业分组的 IMG；按资源目录、技能 ID 和等级缓存结果，换目录或重启客户端后重新读取。名称与等级资源独立，缺文件、缺等级或字段类型损坏不会抹掉已学等级，不补零。`range` 不是通用命中距离，出手前仍须结合技能分支、被动、装备、怪物判定框和地形核验。
 
 buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok`；没有已跟踪的 buff 时是空列表。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 

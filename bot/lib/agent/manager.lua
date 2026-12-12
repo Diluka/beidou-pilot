@@ -12,7 +12,8 @@ local io_module = require("lib.io")
 local receipts = require("lib.receipts")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
-local skill_catalog = require("lib.v17_skill_catalog")
+local skills = require("lib.combat.skills")
+local directives = require("lib.combat.directive")
 
 local M = {}
 
@@ -257,22 +258,8 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
-    if type(world.character) == "table" and type(world.character.skills) == "table" then
-        for raw_id, entry in pairs(world.character.skills) do
-            local id = tonumber(raw_id)
-            local level = type(entry) == "table" and tonumber(entry.level) or tonumber(entry)
-            local master = type(entry) == "table" and tonumber(entry.master_level) or nil
-            local integer_id = id and math.floor(id)
-            local name = integer_id and skill_catalog[integer_id]
-            -- 只发布可攻击技能：V17 Skill 记录任一级 damage > 0 才算攻击技能。
-            if integer_id and name and level and level > 0 then
-                targets.skills[#targets.skills + 1] = {
-                    id = integer_id, name = name, level = level, master_level = master,
-                }
-            end
-        end
-        table.sort(targets.skills, function(left, right) return left.id < right.id end)
-    end
+    local shot, reason = skills.choose(world.character, world.inventory_info, nil, targets.skills)
+    table.sort(targets.skills, function(left, right) return left.id < right.id end)
     local runtime_scene = context.scene
     if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
         and type(runtime_scene.terrain.portals) == "table" then
@@ -319,7 +306,8 @@ local function write_targets(context, state, world, graph)
     if type(world.mobs) == "table" then
         for _, mob in ipairs(world.mobs) do
             local object_id = tonumber(mob.object_id)
-            if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number" then
+            if object_id and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+                and type(mob.x) == "number" and type(mob.y) == "number" then
                 targets.mobs[#targets.mobs + 1] = {
                     kind = "mob",
                     object_id = object_id,
@@ -358,7 +346,12 @@ local function write_targets(context, state, world, graph)
             ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
             ',"label":', json_string(entry.label), '}')
     end
-    file:write('],"mobs":[')
+    file:write(']')
+    local character = world.character
+    if world.monsters_complete and character and character.x and character.y then
+        file:write(',"character_x":', tostring(character.x), ',"character_y":', tostring(character.y))
+    end
+    file:write(',"mobs":[')
     for index, entry in ipairs(targets.mobs) do
         if index > 1 then file:write(",") end
         file:write('{"kind":"mob","object_id":', tostring(entry.object_id),
@@ -391,9 +384,29 @@ local function write_targets(context, state, world, graph)
         if entry.master_level ~= nil then
             file:write(',"master_level":', tostring(entry.master_level))
         end
+        if entry.unavailable_reason then
+            file:write(',"unavailable_reason":', json_string(entry.unavailable_reason))
+        end
         file:write('}')
     end
-    file:write(']}\n')
+    file:write(']')
+    if shot then
+        file:write(',"auto_skill_id":', tostring(shot.skill_id or 0))
+    else
+        file:write(',"combat_unavailable":', json_string(reason))
+    end
+    local request = state.active_request
+    if request and request.kind == "combat" then
+        local fact = context.shared.read(protocol.state_topic("combat"))
+        local combat = fact and fact.value
+        if combat and combat.request_id == request.request_id then
+            file:write(',"combat":{"request_id":', json_string(request.request_id),
+                ',"phase":', json_string(combat.phase), ',"reason":', json_string(combat.reason or ""),
+                ',"skill_id":', tostring(combat.skill_id), ',"target_id":', tostring(combat.target_id),
+                ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits), '}')
+        end
+    end
+    file:write('}\n')
     file:close()
     local renamed = os.rename(path .. ".tmp", path)
     if not renamed then
@@ -516,63 +529,12 @@ local function handle_move(context, state, command, now)
     accept_command(context, command)
 end
 
--- 快捷战斗的自动接近：选最近可攻击目标，算一个“目标侧 40px、目标平台高度”的落点。
-local function combat_approach_target(world, object_ids, region)
-    if type(world) ~= "table" or type(world.character) ~= "table" then return nil, "world_unavailable" end
-    local character = world.character
-    if type(character.x) ~= "number" or type(character.y) ~= "number" then
-        return nil, "character_unavailable"
-    end
-    local wanted
-    if type(object_ids) == "string" and object_ids ~= "" then
-        wanted = {}
-        for part in object_ids:gmatch("[^,]+") do
-            local value = tonumber(part)
-            if value then wanted[value] = true end
-        end
-    end
-    local best, best_distance
-    for _, mob in ipairs(world.mobs or {}) do
-        local object_id = tonumber(mob.object_id)
-        if object_id and mob.active ~= false and type(mob.x) == "number" and type(mob.y) == "number"
-            and (wanted == nil or wanted[object_id]) then
-            local inside = region == nil or (mob.x >= region.left and mob.x <= region.right
-                and mob.y >= region.top and mob.y <= region.bottom)
-            local dx, dy = mob.x - character.x, mob.y - character.y
-            local distance = dx * dx + dy * dy
-            if inside and distance <= 1200 * 1200 and (not best or distance < best_distance) then
-                best, best_distance = mob, distance
-            end
-        end
-    end
-    return best
-end
-
 local function handle_combat(context, state, command, now)
-    local mode = type(command.mode) == "string" and command.mode or "area_continuous"
-    if mode ~= "area_continuous" and mode ~= "area_single" and mode ~= "objects" then
-        reject_command(context, command, "invalid_combat_mode")
-        return
-    end
     local world = world_module.observe(context)
-    local region = nil
-    if command.mode ~= "objects" then
-        region = {
-            left = tonumber(command.region_left), top = tonumber(command.region_top),
-            right = tonumber(command.region_right), bottom = tonumber(command.region_bottom),
-        }
-        if not region.left or not region.top or not region.right or not region.bottom then
-            region = nil
-        end
-    end
-    local target, target_reason = combat_approach_target(world, command.object_ids, region)
-    if not target then
-        reject_command(context, command, target_reason or "target_not_found")
-        return
-    end
-    cancel_active(context, state, "superseded")
+    if not world or not world.ready then return reject_command(context, command, "world_unavailable") end
+    local mode = command.mode or "area_continuous"
     local request_id = command.id
-    local epoch = now_of(context) * 1000
+    local epoch = now * 1000
     local request = {
         request_id = request_id,
         kind = "combat",
@@ -591,11 +553,17 @@ local function handle_combat(context, state, command, now)
     request.proximity_range = tonumber(command.proximity_range)
     request.hp_floor = tonumber(command.hp_floor)
     if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
-    -- 先走到目标侧 40px、与目标同高度；movement 完成朝向后再由 combat 施法。
-    local dx = target.x - world.character.x
-    local direction = dx >= 0 and 1 or -1
-    request.approach_x = target.x - direction * 40
-    request.approach_y = target.y
+    request.map_id = world.map_id
+    local directive, reason = directives.resolve({}, request, world)
+    if not directive then return reject_command(context, command, reason) end
+    if #directives.candidates(world, directive) == 0 then
+        return reject_command(context, command, world.monsters_complete and "target_not_found" or "monsters_incomplete")
+    end
+    if not request.range_policy then
+        local shot, why = skills.choose(world.character, world.inventory_info, request.skill_id)
+        if not shot then return reject_command(context, command, why) end
+    end
+    cancel_active(context, state, "superseded")
     publish_request(context, state, request)
     state.pending_moves[request_id] = {command = command, started_at = now}
     accept_command(context, command)

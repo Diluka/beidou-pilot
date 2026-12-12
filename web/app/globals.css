@@ -525,17 +525,6 @@ button.ghost {
   gap: 4px;
 }
 
-.combat-advanced summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.combat-advanced {
-  display: grid;
-  gap: 8px;
-}
-
 .version-field {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -678,6 +667,7 @@ details pre {
   font-weight: 700;
 }
 
+.job-result.cancelled,
 .job-result.queued {
   border-color: #637582;
   background: rgb(99 117 130 / 10%);

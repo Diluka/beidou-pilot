@@ -57,7 +57,7 @@ nodes:
   - id: game-resources.img-parser
     kind: operation
     name: 加载共享原生 IMG 解析库
-    summary: 两端镜像打包同一份独立解析库；Python Catalog 经它直接读取原版 Data/IMG，不需要预生成中间资源文件。
+    summary: Python Catalog 和原生桥使用同一套 IMG 解析代码；已学技能按 ID 和等级读取本地名称和数值，不需要预生成中间资源文件。
     aliases: [libbeidou-img, 原生解析库]
     anchors:
       - kind: file
@@ -66,6 +66,9 @@ nodes:
       - kind: file
         value: shared/img/Makefile
         description: 定义 libbeidou-img.so 的构建目标。
+      - kind: file
+        value: beidou-ijl15/ezorsia/NativeSkillData.cpp
+        description: 对已学技能按当前等级读取、缓存本地 IMG 条目，缺失时保留角色等级。
   - id: game-resources.configure
     kind: operation
     name: 解析外部资源配置

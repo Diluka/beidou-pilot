@@ -168,4 +168,18 @@ result = state_results(env)[1]
 assert(result and result.status == "blocked", "no progress should eventually block")
 assert(result.reason == "no_progress", "blocked reason should be no_progress")
 
+-- 6) 选中的怪仍在同一目标平台移动时，不重新启动已经在执行的跨平台边。
+env, state = fake_env(), {avoid = {}}
+env.world.character.x, env.world.character.y = 130, 80
+local position = protocol.state_topic("combat")
+set_task(env, {goal_id = "combat", position_topic = position})
+env.facts[TASK_TOPIC].x, env.facts[TASK_TOPIC].y = nil, nil
+env.facts[position] = {goal_id = "combat", phase = "positioning", x = 205, y = 120}
+step(env, state)
+local plan = assert(state.plan)
+assert(plan[#plan].kind == "step")
+env.facts[position].x = 230
+step(env, state)
+assert(state.plan == plan and state.params.x == 230, "retarget without losing the active edge")
+
 print("movement executor tests passed")

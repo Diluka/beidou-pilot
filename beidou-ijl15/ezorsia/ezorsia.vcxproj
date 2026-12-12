@@ -197,6 +197,7 @@
     <ClInclude Include="NativeMobHp.h" />
     <ClInclude Include="NativeDeath.h" />
     <ClInclude Include="NativeSceneTerrain.h" />
+    <ClInclude Include="NativeImgNode.h" />
     <ClInclude Include="..\..\shared\img\ImgResources.h" />
     <ClInclude Include="..\..\shared\lua-runtime\WorldMapImage.h" />
     <ClInclude Include="..\..\shared\lua-runtime\WorldMap.h" />
@@ -262,6 +263,7 @@
     <ClCompile Include="..\..\shared\lua-runtime\WorldMapImage.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard>stdcpp17</LanguageStandard><PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="ObserveWorld.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard>stdcpp17</LanguageStandard></ClCompile>
     <ClCompile Include="ObserveCharacter.cpp" />
+    <ClCompile Include="NativeSkillData.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard>stdcpp17</LanguageStandard></ClCompile>
     <ClCompile Include="ObserveUi.cpp" />
     <ClCompile Include="ObserveCashShop.cpp" />
     <ClCompile Include="ObserveNotifications.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

@@ -108,4 +108,22 @@ function M.contains_region(region, x, y)
     return x >= region.left and x <= region.right and y >= region.top and y <= region.bottom
 end
 
+function M.candidates(world, directive)
+    local result = {}
+    local wanted
+    if directive.mode == "objects" then
+        wanted = {}
+        for _, id in ipairs(directive.object_ids) do wanted[id] = true end
+    end
+    for _, mob in ipairs(world.mobs or {}) do
+        local id = tonumber(mob.object_id)
+        if id and id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+            and type(mob.x) == "number" and type(mob.y) == "number"
+            and ((wanted and wanted[id]) or (not wanted and M.contains_region(directive.region, mob.x, mob.y))) then
+            result[#result + 1] = mob
+        end
+    end
+    return result
+end
+
 return M

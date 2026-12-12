@@ -246,48 +246,6 @@ std::string MapDescription(std::uint32_t mapId) {
     return description;
 }
 
-// Reads one skill's display name from the local String/Skill resource. Names
-// are cached per skill id; the IMG decoder returns UTF-8 text.
-std::string ReadSkillName(std::uint32_t skillId) {
-    static std::unordered_map<std::uint32_t, std::string> cache;
-    const auto cached = cache.find(skillId);
-    if (cached != cache.end()) return cached->second;
-    std::string name;
-    const std::string root = DataRoot();
-    if (!root.empty() && skillId != 0) {
-        const std::string path = root + "\\String\\Skill.img";
-        std::array<char, 512> message{};
-        BeidouImgDirectory* opened = nullptr;
-        if (beidou_img_file_open(path.c_str(), &opened, message.data(), message.size())) {
-            const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(
-                opened, beidou_img_directory_close);
-            BeidouImgNodeInfo imageRoot{};
-            BeidouImgNodeInfo skillNode{};
-            if (beidou_img_directory_node(image.get(), 0, &imageRoot)
-                && FindMapNode(image.get(), imageRoot.children, imageRoot.child_count, std::to_string(skillId),
-                               skillNode)) {
-                for (std::uint32_t child = skillNode.children; child < skillNode.children + skillNode.child_count;
-                     ++child) {
-                    BeidouImgNodeInfo property{};
-                    if (!beidou_img_directory_node(image.get(), child, &property)) continue;
-                    if (property.type != BEIDOU_IMG_NODE_STRING) continue;
-                    std::size_t propertyNameLength = 0;
-                    const char* propertyName =
-                        beidou_img_directory_string(image.get(), property.name_string_id, &propertyNameLength);
-                    std::size_t valueLength = 0;
-                    const char* value =
-                        beidou_img_directory_string(image.get(), property.value_string_id, &valueLength);
-                    if (propertyName != nullptr && value != nullptr
-                        && std::string(propertyName, propertyNameLength) == "name")
-                        name.assign(value, valueLength);
-                }
-            }
-        }
-    }
-    cache[skillId] = name;
-    return name;
-}
-
 bool ContainsKeyword(const std::string& text, const char* keyword) {
     return text.find(keyword) != std::string::npos;
 }
@@ -1046,6 +1004,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
         struct LearnedSkill {
             std::uint32_t id = 0;
             std::uint32_t level = 0;
+            std::string name;
         };
 
         std::vector<LearnedSkill> learned;
@@ -1061,7 +1020,8 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
                     if (id / 10000 == 0) continue;
                     const auto* level = Member(member.second, "level");
                     if (level == nullptr || level->Type() != MapleControl::Value::Kind::Number) continue;
-                    learned.push_back({id, static_cast<std::uint32_t>(level->Number())});
+                    const auto* name = Member(member.second, "name");
+                    learned.push_back({id, static_cast<std::uint32_t>(level->Number()), name ? name->Text() : ""});
                 }
             }
         }
@@ -1092,7 +1052,7 @@ bool HandleChatCommand(const std::string& sender, const std::string& message, co
             std::string line = prefix;
             bool firstEntry = true;
             for (const auto& skill : stages[stage]) {
-                std::string name = Utf8ToGbk(ReadSkillName(skill.id));
+                std::string name = Utf8ToGbk(skill.name);
                 if (name.empty()) name = std::to_string(skill.id);
                 const std::string entry = (firstEntry ? "" : " ") + name + std::to_string(skill.level);
                 if (line.size() + entry.size() > 100) {

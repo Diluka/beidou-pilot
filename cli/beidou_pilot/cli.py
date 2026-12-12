@@ -172,7 +172,7 @@ def parser() -> Parser:
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
             action.add_argument("target")
             action.add_argument("--avoid-damage", action="store_true", help="顺路清怪，尽量降低到达时的 HP 损失")
-            action.add_argument("--skill-id", type=int, help="顺路清怪使用的技能 ID（开发服代理）")
+            action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
         if name == "combat":
             action.add_argument(
@@ -181,9 +181,9 @@ def parser() -> Parser:
             action.add_argument("--half-width", type=int, default=200)
             action.add_argument("--half-height", type=int, default=120)
             action.add_argument("--object-ids", help="objects 模式的逗号分隔 object_id")
-            action.add_argument("--skill-id", type=int, help="单体技能 ID（开发服无武器几何时配合代理射程）")
+            action.add_argument("--skill-id", type=int, help="只用指定的已学单体技能，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="代理射程（开发服无武器几何时使用）")
-            action.add_argument("--hp-floor", type=float, help="HP 比例下限，低于后报告 need_escape")
+            action.add_argument("--hp-floor", type=float, help="HP 比例下限（0 至 1），达到或低于时停止战斗")
         if name in ("quest", "quests", "supply", "revive"):
             action.add_argument("--instance-id", required=True)
             action.add_argument("--character-id", type=int, required=True)

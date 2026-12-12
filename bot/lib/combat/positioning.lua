@@ -1,0 +1,50 @@
+-- 战斗只计算本次想去的站位；是否到位、跨平台路径和所有方向输入都由 movement 处理。
+local terrain = require("lib.terrain")
+local range = require("lib.hunt_range")
+local M = {}
+
+function M.may_hit(shot, character, mob)
+    return range.may_overlap(shot, character, mob, "left") or range.may_overlap(shot, character, mob, "right")
+end
+
+function M.plan(state, env, world, mob, shot)
+    local c = world.character
+    local previous = state.stance
+    -- 保留一小段已规划的路，避免对移动目标逐帧重置导航边；每拍仍先核对当前位置能否出手。
+    if previous and previous.target == mob.object_id and previous.until_time > env.now then return previous end
+    local point
+    if state.params.proximity_range then
+        local offset = state.params.proximity_range / 2
+        point = {x = mob.x + (c.x < mob.x and -offset or offset), y = mob.y}
+    else
+        -- 只需原版平台和坡段，不在战斗会话重复构造导航边。
+        local graph = env.navigation()
+        if not graph then return end
+        local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
+        local there = terrain.platform_at(graph, mob.x, mob.y, graph.model.stand_height)
+        -- 预选只查几何和近身挥击；到站后由 aim 查询真实弹道，不把预计通畅当成命中。
+        local function candidate(index)
+            return range.approach(shot, c, mob, graph.platforms[index], world)
+        end
+        point = candidate(here)
+        if not point and here ~= there then point = candidate(there) end
+        if not point then
+            local best_distance
+            for index in ipairs(graph.platforms) do
+                if index ~= here and index ~= there then
+                    local other = candidate(index)
+                    if other then
+                        local distance = (c.x - other.x)^2 + (c.y - other.y)^2
+                        if not best_distance or distance < best_distance then point, best_distance = other, distance end
+                    end
+                end
+            end
+        end
+    end
+    if point then
+        point.target, point.until_time = mob.object_id, env.now + 0.35
+        return point
+    end
+end
+
+return M

@@ -190,6 +190,11 @@ end
 local function finish(state, env, status, reason)
     local task_id = state.task_id
     release_owned(env)
+    if status == "arrived" and state.params.position_topic then
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        publish_state(state, env, "holding", "in_position")
+        return
+    end
     if task_id then
         local value = {
             task_id = task_id,
@@ -226,6 +231,8 @@ local function accept_task(state, fact, env)
         platform = tonumber(fact.platform),
         tolerance = tonumber(fact.tolerance) or ARRIVAL_TOLERANCE,
         stay_after_arrival = fact.stay_after_arrival == true,
+        position_topic = fact.position_topic,
+        goal_id = fact.goal_id,
     }
     state.task_map_id = nil
     state.phase = "starting"
@@ -705,6 +712,44 @@ local function tick(state, env)
     if character.hp ~= nil and character.hp <= 0 then
         finish(state, env, "blocked", "character_dead")
         return true
+    end
+    local params = state.params
+    if params.position_topic then
+        local fact = env.read(params.position_topic)
+        local desired = fact and fact.value
+        if desired and desired.goal_id ~= params.goal_id then desired = nil end
+        if not desired or desired.phase ~= "positioning" then
+            release_owned(env)
+            params.x, params.y = nil, nil
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            state.x, state.y = character.x, character.y
+            if desired and desired.phase == "engaged" then
+                -- 已经到达能出手的站位；同一场战斗下一次走位不累计上一次的失败。
+                state.attempts, state.replans = 0, 0
+                state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+            end
+            if desired and desired.phase == "need_facing"
+                and (desired.reason == "left" or desired.reason == "right") and character.on_ground
+                and env.facing() ~= desired.reason then
+                player(env).move(desired.reason)
+                publish_state(state, env, "turning", desired.reason)
+            else
+                publish_state(state, env, "holding", "awaiting_position")
+            end
+            return true
+        end
+        if not params.x or (character.on_ground and (math.abs(desired.x - params.x) > params.tolerance
+            or math.abs(desired.y - params.y) > params.tolerance)) then
+            -- 移动的怪物只改变最终站位；同一平台上的目标漂移不打断已开始的跨平台边。
+            local destination = terrain.platform_at(graph, desired.x, desired.y, graph.model.stand_height)
+            if state.plan and destination == state.goal_platform then
+                local last = state.plan[#state.plan]
+                if last.kind == "walk" then last.destination = desired.x end
+            else
+                state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            end
+            params.x, params.y = desired.x, desired.y
+        end
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
     -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时

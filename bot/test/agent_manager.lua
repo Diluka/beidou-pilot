@@ -13,9 +13,14 @@ package.loaded["lib.io"] = {
 }
 package.loaded["lib.receipts"] = {offer = function(_, command) receipts[#receipts + 1] = command end}
 package.loaded["lib.world"] = {observe = function()
-    return {ready = true, map_id = 1, scene_generation = 1,
+    return {ready = true, map_id = 1, scene_generation = 1, monsters_complete = true,
         mobs = {{object_id = 7, x = 15, y = 25, active = true, hp_percent = 50}},
-        character = {x = 1, y = 2, skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}}}}
+        character = {x = 1, y = 2, job = 200, mp = 40, skills_complete = true,
+            skills = {
+                ["4001334"] = {level = 3, name = "二连击", resource = {damage = 102, mpCon = 8, attackCount = 2}},
+                ["4101004"] = {level = 20, name = "轻功", resource = {mpCon = 30}},
+                ["2001005"] = {level = 20, name = "魔法双击", resource = {mad = 40, mpCon = 20, attackCount = 2}},
+            }}}
 end}
 package.loaded["lib.terrain"] = {
     build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end,
@@ -76,8 +81,7 @@ local fight = published["agent.goal.request"]
 assert(fight.request_id == "fight" and fight.kind == "combat" and fight.mode == "area_continuous")
 assert(fight.region_left == 10 and fight.region_right == 30 and fight.skill_id == 4001002)
 assert(fight.range_policy == "proximity" and fight.proximity_range == 90)
-assert(fight.approach_x == -25 and fight.approach_y == 25,
-    "combat should approach 40px on the near side of the nearest target")
+assert(fight.map_id == 1, "combat must bind the goal to the observed map")
 assert(state.pending_moves.fight, "combat request should track a pending result")
 facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
 manager.step(context, state)
@@ -100,4 +104,22 @@ assert(portal_move.request_id == "portal-move" and portal_move.kind == "navigate
     and portal_move.target_kind == "point" and portal_move.x == 5 and portal_move.y == 6,
     "portal move should resolve to its coordinates")
 
+assert(text:find('"auto_skill_id":2001005', 1, true) and text:find('"character_x":1', 1, true))
+commands = {{id = "wrong", kind = "combat", mode = "objects", object_ids = "7", skill_id = "4001344", _ok = true}}
+manager.step(context, state)
+assert(receipts[#receipts]._reason == "skill_not_learned" and state.active_request == portal_move)
+commands = {{id = "auto", kind = "combat", mode = "objects", object_ids = "7", _ok = true}}
+manager.step(context, state)
+assert(state.active_request.request_id == "auto" and not state.active_request.proximity_range)
+local progress = {request_id = "auto", phase = "engaged", skill_id = 2001005, target_id = 7, attacks = 1, hits = 0}
+facts["agent.state.combat"] = {value = progress}
+context.tick.time = 5
+manager.step(context, state)
+file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"); file:close()
+assert(text:find('"combat":{"request_id":"auto","phase":"engaged"', 1, true))
+progress.request_id = "old"
+context.tick.time = 7
+manager.step(context, state)
+file = assert(io.open("tmp/bot-test-build/targets.json")); text = file:read("*a"); file:close()
+assert(not text:find('"combat":', 1, true), "never show the state of a different request")
 print("agent manager integration tests passed")

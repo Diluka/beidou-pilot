@@ -15,6 +15,28 @@ from .quick_mailbox import bot_mailbox, publish_quick_command
 from .quick_move import _active_scripts, _current_context
 
 COMBAT_MODES = ("area_continuous", "area_single", "objects")
+COMBAT_ERRORS = {
+    "no_attack_skill": "没有可用的自动攻击方案",
+    "skill_not_learned": "尚未学习该技能",
+    "skill_range_unverified": "无法确认技能射程",
+    "skills_unavailable": "未读全角色技能，请刷新状态",
+    "skill_resource_unavailable": "未读到该等级的技能数据，请检查客户端技能资源和桥版本",
+    "job_mismatch": "当前职业不能使用所选技能",
+    "weapon_unknown": "无法确认已装备的武器",
+    "mp_unknown": "无法确认角色当前魔力值",
+    "cancelled": "已停止战斗",
+    "map_changed": "角色已换图，停止战斗",
+    "weapon_mismatch": "当前武器不适合该技能",
+    "projectile_ammo_unverified": "无法确认投射物或弹药",
+    "mp_insufficient": "魔力不足",
+    "attack_stance_unavailable": "未能找到可出手的站位",
+    "target_not_found": "所选范围内没有可见目标，请调整区域或改选怪物",
+    "target_left_region": "目标仍存活但已走出选怪区域，已停止追击",
+    "monsters_incomplete": "怪物列表未读全，请等场景更新后再试",
+    "target_gone": "目标已不在当前范围",
+    "attack_stalled": "攻击未能取得进展",
+    "hp_floor": "生命值达到停止战斗的下限",
+}
 
 
 def quick_combat(
@@ -37,6 +59,8 @@ def quick_combat(
     if mode == "objects":
         if not object_ids or not all(part.strip().isdigit() and 0 < int(part) <= 4294967295 for part in object_ids.split(",")):
             raise ClientError("invalid_object_ids", "指定对象模式需要逗号分隔的正整数 object_id。")
+    if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
+        raise ClientError("invalid_combat_option", "技能 ID 必须是正整数。")
     if proximity_range is not None and skill_id is None:
         raise ClientError("invalid_combat_option", "指定代理射程时必须同时指定技能 ID。")
     if proximity_range is not None and not 1 <= proximity_range <= 2000:
@@ -100,12 +124,15 @@ def quick_combat(
         if result.is_file():
             content = result.read_text(encoding="utf-8").strip()
             if content == "ok":
-                return {"status": "cleared", "message": "战斗结束，目标已清除。", "request_id": request_id}
+                message = "区域内已无可见目标。" if mode == "area_continuous" else "所选目标已不在场。"
+                return {"status": "cleared", "message": message, "request_id": request_id}
             reason = content.removeprefix("rejected=")
-            raise ClientError(reason, f"战斗未完成（{reason}）。", {"request_id": request_id})
+            detail = COMBAT_ERRORS.get(reason, "接近目标失败" if reason.startswith("approach_") else "战斗未完成")
+            raise ClientError(reason, f"{detail}（{reason}）。", {"request_id": request_id})
         if rejected.is_file():
             reason = rejected.read_text(encoding="utf-8").strip().removeprefix("rejected=")
-            raise ClientError(reason, f"战斗请求未受理（{reason}）。", {"request_id": request_id})
+            detail = COMBAT_ERRORS.get(reason, "接近目标失败" if reason.startswith("approach_") else "战斗请求未受理")
+            raise ClientError(reason, f"{detail}（{reason}）。", {"request_id": request_id})
         time.sleep(0.1)
     raise ClientError(
         "combat_not_confirmed", "战斗结果未确认，请核对机器人状态，不要重复提交。", {"request_id": request_id}

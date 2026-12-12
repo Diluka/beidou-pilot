@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
@@ -35,20 +36,6 @@ type Role = {
 };
 
 type RoleDisplayStatus = Role["status"] | "loading";
-
-type Job = {
-  id: string;
-  role: string;
-  label: string;
-  status: "queued" | "running" | "succeeded" | "failed";
-  output: string;
-  exitCode: number | null;
-  resultMessage?: string;
-  moveAccepted?: boolean;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
 
 type Session = {
   configured: boolean;
@@ -149,7 +136,9 @@ function roleStatusText(status: RoleDisplayStatus): string {
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
   const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
+  if (job.status === "cancelled") return { title: `${operation}已停止`, icon: "■" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
 }
@@ -187,6 +176,7 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
+  const combatActive = job?.action === "combat" && job.status === "running";
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     .map((candidate) => candidate.id)
@@ -292,14 +282,14 @@ export default function Dashboard() {
       const nextStatus = await loadStatus(role);
       if (!active) return;
       setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
-      timer = window.setTimeout(() => void poll(), 7_000);
+      timer = window.setTimeout(() => void poll(), combatActive ? 1_500 : 7_000);
     };
     void poll();
     return () => {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
+  }, [combatActive, selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
@@ -325,7 +315,7 @@ export default function Dashboard() {
       await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
         .then(async (response) => {
           if (!active) return;
-          if (response.job.status === "succeeded" || response.job.status === "failed") {
+          if (response.job.status !== "queued" && response.job.status !== "running") {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
             if (!active) return;
@@ -595,11 +585,8 @@ export default function Dashboard() {
                       </>
                     )}
                     {quickTab === "combat" && (
-                      <>
-                        <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
-                          run={(preference) => void submitAction({ action: "combat", ...preference })} />
-                        <p className="hint">新执行框架按当前角色位置发起战斗；旧行为机器人不支持该指令。</p>
-                      </>
+                      <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
+                        run={(preference) => void submitAction({ action: "combat", ...preference })} />
                     )}
                     {quickTab === "supply" && (
                       <div className="tab-actions">
@@ -658,7 +645,7 @@ export default function Dashboard() {
                       {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命|战斗)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
-                    {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
+                    {job.status !== "cancelled" && job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
                   </div>
                   {job.output && <pre className="terminal-output">{job.output}</pre>}
                 </>

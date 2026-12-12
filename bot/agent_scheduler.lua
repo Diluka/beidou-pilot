@@ -87,8 +87,7 @@ local function request_spec(request)
             range_policy = type(request.range_policy) == "string" and request.range_policy or nil,
             proximity_range = type(request.proximity_range) == "number" and request.proximity_range or nil,
             hp_floor = type(request.hp_floor) == "number" and request.hp_floor or nil,
-            approach_x = type(request.approach_x) == "number" and request.approach_x or nil,
-            approach_y = type(request.approach_y) == "number" and request.approach_y or nil,
+            positioning = true,
         }
     end
     return nil

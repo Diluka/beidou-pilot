@@ -1,6 +1,6 @@
 # 伴游机器人 Lua 包
 
-> 目录结构（2026-12-04 起）：新执行框架入口是 `agent_main.lua` 与 `agent_*.lua`，执行体与协议在 `lib/agent/`、`lib/movement/`；共享原语仍在 `lib/`（terrain、world、io、move、target、shortcut、hunt_range、skill_range 等）。旧行为主控、业务会话、旧模块、旧测试与插件清单位于 `legacy/`：入口是 `legacy/main.lua`，模块 `legacy.lib.x` 对应 `legacy/lib/x.lua`，清单是 `legacy/plugins.conf`。本文其余部分描述旧行为包，其中 `legacy/main.lua`/`legacy/survival.lua` 等入口与 `legacy.lib.*` 模块均位于 `legacy/` 下。
+> 目录结构（2026-12-04 起）：新执行框架入口是 `agent_main.lua` 与 `agent_*.lua`，执行体与协议在 `lib/agent/`、`lib/movement/`、`lib/combat/`；共享原语仍在 `lib/`（terrain、world、io、move、target、shortcut、hunt_range、skill_range 等）。旧行为主控、业务会话、旧模块、旧测试与插件清单位于 `legacy/`：入口是 `legacy/main.lua`，模块 `legacy.lib.x` 对应 `legacy/lib/x.lua`，清单是 `legacy/plugins.conf`。本文其余部分描述旧行为包，其中 `legacy/main.lua`/`legacy/survival.lua` 等入口与 `legacy.lib.*` 模块均位于 `legacy/` 下。
 
 该目录的公共 tick 脚本随同一源码提交构建到客户端镜像的 `/opt/beidou-pilot/bot`。角色临时脚本位于 `/work/scripts`，仅在显式指定路径时执行。`lib.io`、`legacy.lib.state`、`lib.world` 与 `legacy/main.lua` 提供指令邮箱、状态/事件发布、基础世界投影和动态主流程；`legacy/survival.lua` 通过唯一直接依赖 `legacy.lib.survival` 提供独立 HP/MP 生存会话。`lib.terrain` 提供只读地形构图、平台定位与 A* 路径规划。`lib.move`、`legacy.lib.follow`、`legacy.lib.idle`、`legacy.lib.refuge`、`legacy.lib.combat`、`legacy.lib.sustain`、`legacy.lib.return_scroll` 与 `legacy.lib.loot` 实现其各自当前覆盖的行为；具体限制以模块和离线/真实场景验收为准。机器人从 `/work/bot` 读取配置与命令，并写状态、事件和回执。
 
@@ -16,6 +16,7 @@
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
 | `legacy.lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
 | `lib.skill_range` | `resolve(request)`；基于原版 V17 证据返回只读攻击效果，不派发动作 |
+| `lib.combat.skills` | `choose(character, inventory, requested, options)`；快捷战斗和 Web 选项共用。原生桥按已学等级从本机 IMG 提供名称和 `resource`，Lua 比较可用单体技能的攻击系数，缺失必要数值时拒绝该技能。 |
 | `legacy.lib.idle` | `step(ctx, world, graph, ensure_mover)` |
 | `legacy.lib.refuge` | `find(ctx, world, graph, options)` |
 | `legacy.lib.sustain` | `step(ctx, world)` |

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "NativeObservation.h"
+#include "NativeImgNode.h"
+
+#include <array>
+#include <filesystem>
+#include <iomanip>
+#include <memory>
+#include <sstream>
+
+namespace NativeObservation {
+using BeiDouBridge::ImgNode;
+
+// The client update thread owns the cache. Only the small projections survive an observation;
+// decode each needed IMG at most once per batch of newly learned or levelled skills.
+Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, std::uint32_t>& levels,
+                    const std::map<std::uint32_t, std::uint32_t>& masters) {
+    static std::string cachedRoot;
+    static std::map<std::pair<std::uint32_t, std::uint32_t>, Value> cache;
+    if (dataRoot != cachedRoot) {
+        cachedRoot = dataRoot;
+        cache.clear();
+    }
+    using Image = std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)>;
+    std::map<std::string, Image> images;
+    const auto image = [&](const std::string& relative) -> ImgNode {
+        const auto found = images.find(relative);
+        if (found != images.end()) return {found->second.get(), 0};
+        const auto path = (std::filesystem::u8path(dataRoot) / relative).u8string();
+        std::array<char, 512> message{};
+        BeidouImgDirectory* opened = nullptr;
+        beidou_img_file_open(path.c_str(), &opened, message.data(), message.size());
+        images.emplace(relative, Image(opened, &beidou_img_directory_close));
+        return {opened, 0};
+    };
+    auto skills = Value::Object();
+    for (const auto& [id, level] : levels) {
+        const auto [entry, fresh] = cache.try_emplace(std::make_pair(id, level), Value::Object());
+        if (fresh && !dataRoot.empty() && id && level) {
+            std::ostringstream key, group;
+            key << std::setfill('0') << std::setw(7) << id;
+            group << "Skill/" << std::setfill('0') << std::setw(3) << id / 10000 << ".img";
+            std::string name;
+            if (image("String/Skill.img")[key.str()]["name"].String(name) && !name.empty())
+                entry->second["name"] = name;
+            const auto row = image(group.str())["skill"][key.str()]["level"][std::to_string(level)];
+            if (row) {
+                auto resource = Value::Object();
+                for (const auto* field : {"mpCon", "damage", "mad", "attackCount", "bulletCount", "range"}) {
+                    const auto property = row[field];
+                    if (!property) continue;
+                    std::int64_t value;
+                    if (!property.Integer(value)) {
+                        // A malformed count must not be mistaken for an omitted count.
+                        resource = Value{};
+                        break;
+                    }
+                    resource[field] = value;
+                }
+                if (resource.Type() == Value::Kind::Object) entry->second["resource"] = std::move(resource);
+            }
+        }
+        auto record = entry->second;
+        record["level"] = level;
+        const auto master = masters.find(id);
+        record["master_level"] = master == masters.end() ? Value{} : Value(master->second);
+        skills[std::to_string(id)] = std::move(record);
+    }
+    return skills;
+}
+}

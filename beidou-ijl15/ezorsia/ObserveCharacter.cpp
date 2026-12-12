@@ -122,7 +122,7 @@ Value Character() {
         {"skill_point_books_complete", false}, {"read_seconds", 0},
         {"velocity", Value{}}, {"physics", Value{}}, {"movement", Value{}}, {"on_ground", Value{}},
         {"on_rope", Value{}}, {"action_idle", Value{}},
-        {"not_covered", StringArray({"skill_names", "skill_requirements", "skill_effects",
+        {"not_covered", StringArray({"skill_requirements", "skill_effects",
             "skill_expirations", "master_level_when_absent_from_client_records"})}
     });
     const auto character = CurrentCharacter();
@@ -175,15 +175,7 @@ Value Character() {
         if (!masterValues.emplace(At<Address>(record.bytes, 8), At<Address>(record.bytes, 12)).second)
             throw ReadError("skill master records contain a duplicate ID");
     }
-    auto skills = Value::Object();
-    for (const auto& record : levelValues) {
-        const auto master = masterValues.find(record.first);
-        skills[std::to_string(record.first)] = Value::Object({
-            {"level", record.second},
-            {"master_level", master == masterValues.end() ? Value{} : Value(master->second)}
-        });
-    }
-    result["skills"] = std::move(skills);
+    result["skills"] = LearnedSkills(EquipmentDataRoot(), levelValues, masterValues);
     result["skills_complete"] = true;
     try {
         const auto records = MapRecords(character + 0x47F, 0xAF2074, 0xAF3314, 16);

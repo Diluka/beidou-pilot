@@ -78,10 +78,26 @@ class QuickCombatTests(unittest.TestCase):
             quick_combat(self.backend, mode="objects")
         self.assertEqual("invalid_object_ids", error.exception.code)
 
+    def test_explicit_skill_is_independent_of_dev_range(self):
+        calls, result = self.run_combat("ok", mode="objects", object_ids="7", skill_id=4001344, hp_floor=0.3)
+        self.assertEqual({"mode": "objects", "object_ids": "7", "skill_id": 4001344, "hp_floor": 0.3},
+                         calls[0][1]["extra"])
+        self.assertIn("所选目标", result["message"])
+        with self.assertRaisesRegex(ClientError, "走出选怪区域"):
+            self.run_combat("rejected=target_left_region")
+        with self.assertRaisesRegex(ClientError, "技能 ID"):
+            quick_combat(self.backend, skill_id=0)
+
     def test_failed_goal_surfaces_reason(self):
         with self.assertRaises(ClientError) as error:
             self.run_combat("rejected=need_escape")
         self.assertEqual("need_escape", error.exception.code)
+        with self.assertRaises(ClientError) as error:
+            self.run_combat("rejected=mp_insufficient")
+        self.assertEqual("mp_insufficient", error.exception.code)
+        self.assertIn("魔力不足", str(error.exception))
+        with self.assertRaisesRegex(ClientError, "技能资源和桥版本"):
+            self.run_combat("rejected=skill_resource_unavailable")
 
     def test_legacy_bot_is_rejected(self):
         legacy = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
