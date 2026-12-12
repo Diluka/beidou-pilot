@@ -164,6 +164,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
+  const [huntRuns, setHuntRuns] = useState<Record<string, string>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
@@ -371,6 +372,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setHuntRuns({});
     setIdleFeedback({});
     setCheckVersion(true);
     setSkipCi(false);
@@ -399,6 +401,9 @@ export default function Dashboard() {
         setIdleFeedback((current) => ({ ...current, [roleId]: response.job.resultMessage ?? "机器人已停止当前任务。" }));
         void refreshStatus();
       } else {
+        if (body.action === "hunt" && quick) {
+          setHuntRuns((current) => ({ ...current, [roleId]: quick.runId }));
+        }
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
     } catch (requestError) {
@@ -597,7 +602,7 @@ export default function Dashboard() {
                     )}
                     {quickTab === "hunt" && (
                       <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick}
-                        targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId}
+                        targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={huntRuns[selectedId]}
                         run={(preference) => void submitAction({ action: "hunt", ...preference })} />
                     )}
                     {quickTab === "supply" && (

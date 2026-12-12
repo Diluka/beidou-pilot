@@ -70,7 +70,10 @@ test("未就绪、旧版、角色或地图不匹配时，不显示残留进度�
 
 test("受理不代表出手；显示最新一轮的真实改道、战斗、等待、暂停与停止原因", () => {
   reset();
-  const options = { ...props, acceptedId: "hunt1" };
+  const options = { ...props, acceptedId: "hunt1", submittedRun: "run" };
+  const rebuilt = render({ ...options, quick: { ...quick, runId: "new-run" } });
+  assert.doesNotMatch(JSON.stringify(rebuilt), /尚未读到进展/);
+  assert.equal(nodes(rebuilt, "button")[0].props.disabled, false);
   const pending = render(options);
   assert.match(JSON.stringify(pending), /已受理.*尚未读到进展/);
   assert.doesNotMatch(JSON.stringify(pending), /已停止|已请求攻击|完成/);

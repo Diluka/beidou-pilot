@@ -22,12 +22,13 @@ const reasons: Record<string, string> = {
   handler_error: "狩猎指挥异常，请查看机器人日志", failed: "狩猎任务失败，请查看机器人日志",
 };
 
-export default function HuntForm({ disabled, botReady, quick, targets, acceptedId, run }: {
+export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, run }: {
   disabled: boolean;
   botReady: boolean;
   quick: QuickContext;
   targets: MoveTargets | null;
   acceptedId?: string;
+  submittedRun?: string;
   run: (preference: HuntPreference) => void;
 }) {
   const [skillText, setSkillText] = useState("");
@@ -40,6 +41,8 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
     return <p className="hint warning">狩猎状态与当前角色或地图不符，等待更新。</p>;
   }
 
+  // 同名工作台重建后，旧运行的受理回执不能再阻止新实例启动狩猎。
+  const acceptedId = submittedRun === quick.runId ? receiptId : undefined;
   // 新一轮刚受理时，上一轮的停止回执可能还在目标快照里。
   const hunt = acceptedId && targets.hunt?.phase === "stopped" && acceptedId !== targets.hunt.requestId
     ? undefined : targets.hunt;
