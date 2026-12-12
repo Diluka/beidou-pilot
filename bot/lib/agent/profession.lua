@@ -29,6 +29,50 @@ function M.start(ctx, world)
     return plan
 end
 
+-- 转职菜单只能在所有执行体退出后打开。先借用调度器的避险移动，不能先停掉它。
+local function ready_to_advance(ctx, state, world, report)
+    local plan, actor = state.profession, world.character
+    local data = ctx.scene and ctx.scene.terrain
+    if data and data.status == "available" and data.monster_spawns and #data.monster_spawns == 0
+        and world.monsters_complete and world.mobs and #world.mobs == 0 then
+        plan.refuge, plan.landing = nil, nil
+        return true
+    end
+    report.status, report.reason = "waiting", "advance_refuge"
+    -- 无避险点时仍允许用户指定位置离开，停止命令也先让出移动控制。
+    if state.active_request and state.active_request.kind == "navigate"
+        or plan.resume_at and ctx.tick.time < plan.resume_at then
+        plan.refuge, plan.landing = nil, nil
+        return false
+    end
+    local request = plan.refuge
+    if not request or request.map_id ~= world.map_id or request.scene_generation ~= world.scene_generation then
+        plan.refuge = {kind = "advance_refuge", epoch = ctx.tick.script_id .. ":" .. ctx.tick.index,
+            character_id = actor.id, map_id = world.map_id, scene_generation = world.scene_generation}
+        plan.landing = nil
+        return false
+    end
+    -- 调度会话退出时其共享事实随即撤销。只为放键交接保留已核实的落点，受击或移位即失效。
+    if not plan.landing then
+        local fact = ctx.shared.read(protocol.REFUGE_TOPIC)
+        local scheduler = state.sessions["agent:scheduler"]
+        if not fact or not scheduler or fact.session_id ~= scheduler.session_id
+            or fact.value.epoch ~= request.epoch then return false end
+        report.refuge = fact.value.reason
+        if not fact.value.ready then return false end
+        plan.landing = fact.value
+    end
+    local point = plan.landing
+    local attached = point.reason == "safe_rope" and actor.on_rope and not actor.on_ground
+    if not world.monsters_complete or not actor.hp or actor.x ~= point.x or actor.y ~= point.y or actor.hp < point.hp
+        or not (attached or point.reason == "safe_platform" and actor.on_ground) then
+        request.epoch = ctx.tick.script_id .. ":" .. ctx.tick.index
+        plan.landing = nil
+        return false
+    end
+    return true
+end
+
 function M.step(ctx, state, world)
     local plan, actor = state.profession, world.character
     local report = {target_job = plan.target_job, job = actor and actor.job, level = actor and actor.level}
@@ -48,10 +92,13 @@ function M.step(ctx, state, world)
     end
     local wants = profession.wants(ctx, plan, world)
     local exiting = wants and profession.due(plan, actor) ~= nil
+    if not exiting then plan.refuge, plan.landing = nil, nil end
     if wants and ((ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open)) then
+        plan.refuge, plan.landing = nil, nil
         report.status, report.reason = "waiting", "window_blocked"
         return false
     end
+    if exiting and not ready_to_advance(ctx, state, world, report) then return false end
     if not exiting and next(state.sessions) and (wants or plan.allocating) then
         local published, reason = ctx.shared.publish(protocol.ALLOCATION_TOPIC, true, protocol.STATE_TTL_MS, "role")
         if not published or not plan.allocating then

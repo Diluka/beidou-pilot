@@ -2640,6 +2640,7 @@ bool Publish(const MapleControl::State& state) {
                 monster.templateKnown ? MapleControl::Value(monster.templateId) : MapleControl::Value{};
             document["name"] = monster.name.empty() ? MapleControl::Value{} : MapleControl::Value(monster.name);
             document["active"] = monster.active;
+            monster.AddFlightFact(document);
             monster.AddHpFacts(document);
             out << document.Dump();
         }
@@ -3600,6 +3601,7 @@ void Tick() {
     trajectoryMobs.clear();
     trajectoryPool = 0;
     MapleControl::State state = CaptureState(native, true);
+    if (state.monstersKnown) NativeObservation::ObserveMobFlight(sceneDataRoot, state.monsters);
     const bool changed = haveScene
                          && (native.field != currentNative.field || native.stats != currentNative.stats
                              || native.user != currentNative.user || state.mapKnown != previousState.mapKnown

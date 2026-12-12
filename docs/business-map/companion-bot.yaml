@@ -43,10 +43,10 @@ nodes:
     kind: scenario
     name: 在野图找安全位置待机
     aliases: [idle, 野外待命, 安全位置]
-    summary: 默认机器人在同一场景持续空闲后才行动。优先避开刷怪点和活怪能到达的平台，无路再找绳内点，不主动打怪。
+    summary: 默认机器人在同一场景持续空闲后才行动，野图转职前则立即避险。优先避开刷怪点和活怪能到达的平台，无路再找绳内点，不主动打怪。
     anchors:
       - {kind: file, value: bot/lib/agent/manager.lua, description: 区分主控待命与外部请求，停止时重新计时。}
-      - {kind: file, value: bot/agent_scheduler.lua, description: 空闲时才允许选择避险点，指令优先。}
+      - {kind: file, value: bot/agent_scheduler.lua, description: 区分空闲与转职前避险，交接时不结算原目标。}
       - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 延迟选点、跟进移动并复核落点。}
       - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
@@ -209,7 +209,7 @@ flows:
       - {id: depart, kind: decision, name: 前往时是否勾选尽量少受伤, summary: 默认仅移动，开启后仍使用原目的地。}
       - {id: plain, kind: outcome, name: 按普通导航执行, summary: 不派发战斗任务。}
       - {id: progress, kind: decision, name: 移动是否还在进行, summary: 到达、失败或取消都结束本次协同。}
-      - {id: road, kind: decision, name: 当前行走段前方有挡路怪吗, summary: 只看同一次移动、同场景的地面路段，不回头或追到别处。}
+      - {id: road, kind: decision, name: 当前行走段前方有挡路怪吗, summary: 只看行走段前方，不回头或追到别处。, notes: 地面怪需要在同一平台；已确认的飞行怪不要求脚下有平台，但要在当前行走段前方、当前攻击几何内。飞得过高、身后或终点外的怪不打。}
       - {id: skill, kind: decision, name: 能否顺势出手, summary: 按当前朝向、射程、地形和资源选择可用攻击。, notes: 可手选技能。不能用时继续移动，不擅自换招。助跑、跳跃、攀绳和过门等关键动作优先。}
       - {id: defend, kind: action, name: 沿前进方向攻击, summary: 不等待击杀，随时让出动作给移动。}
       - {id: walk, kind: action, name: 继续赶路并重新观察, summary: 空路、未知或无法出手时撤下攻击，后续仍可清障。}
@@ -364,7 +364,7 @@ flows:
     scenario: companion-bot.idle-refuge
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 同一场景是否持续空闲满设定时间？, summary: 加点暂停时间不计入空闲。}
+      - {id: idle, kind: decision, name: 需要转职避险或持续空闲到期了吗？, summary: 加点暂停不计时，转职避险不等空闲时限。}
       - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
       - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
       - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台，再找有顶部出口和足够净空的绳段。}
@@ -372,8 +372,8 @@ flows:
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
       - {id: wait, kind: action, name: 放键待机并定期复核, summary: 观察不全不确认安全。被击落后从新落点重选。}
     transitions:
-      - {from: idle, to: yield, when: 未到期、关闭避险或已有任务}
-      - {from: idle, to: observe, when: 持续空闲到期}
+      - {from: idle, to: yield, when: 无转职需求且不满足待机条件}
+      - {from: idle, to: observe, when: 转职前避险或持续空闲到期}
       - {from: observe, to: wait, when: 无风险、已在安全点或观察不足}
       - {from: observe, to: choose, when: 当前站处有风险且可以规划}
       - {from: choose, to: move, when: 有可达位置}

@@ -8,6 +8,7 @@
 --
 -- 只做接线和协议翻译，不自己写游戏输入；旧 main.lua 保留为手动启动入口。
 local protocol = require("lib.agent.protocol")
+local defaults = require("defaults")
 local io_module = require("lib.io")
 local receipts = require("lib.receipts")
 local world_module = require("lib.world")
@@ -693,6 +694,10 @@ end
 local function handle_cancel(context, state, command)
     cancel_active(context, state, "cancelled")
     if state.maintenance then state.maintenance.suppress = true end
+    if state.profession.refuge then
+        state.profession.refuge, state.profession.landing = nil, nil
+        state.profession.resume_at = now_of(context) + defaults.idle_refuge_delay
+    end
     state.idle_epoch = command.id -- 已在待机途中再次停止，也要撤销移动并重新计时。
     accept_command(context, command)
 end
@@ -715,6 +720,7 @@ local function handle_command(context, state, command, now)
             return reject_command(context, command, "supply_catalog_unavailable")
         end
         cancel_active(context, state, "superseded")
+        state.profession.refuge, state.profession.landing = nil, nil
         maintenance.start(worker, command.kind, command.id, tonumber(command.target))
         return accept_command(context, command)
     end
@@ -773,7 +779,8 @@ end
 local function publish_active_request(context, state)
     -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
     -- 等待路线、用卷和商店交接期间不是待机，不能再启动避险移动。
-    local request = state.active_request or (state.maintenance and state.maintenance.job and {kind = "maintenance"})
+    local request = state.profession.refuge or state.active_request
+        or (state.maintenance and state.maintenance.job and {kind = "maintenance"})
         or {kind = "idle", epoch = state.idle_epoch or context.tick.script_id}
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
 end
@@ -886,7 +893,7 @@ function M.step(context, state)
     end
     local paused, handoff
     if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
-    if worker and not paused then
+    if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.mode ~= "area_continuous"
@@ -900,7 +907,7 @@ function M.step(context, state)
         end
     end
     local service = "advance"
-    if not paused and not (worker and worker.job) then
+    if not paused and not state.profession.refuge and not (worker and worker.job) then
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end

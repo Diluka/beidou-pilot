@@ -260,7 +260,7 @@ function M.aim(attack, stance, mob, facing, terrain_query, scene, threats)
 end
 
 -- Search only the selected platform, with room for the walk controller's stopping tolerance.
-function M.approach(attack, stance, mob, platform, scene, threats)
+function M.approach(attack, stance, mob, platform, scene, threats, max_distance)
     local effect = attack.effects and attack.effects[1]
     if not effect or (effect.obstruction ~= "ignore_terrain" and effect.obstruction ~= "directed_terrain")
         or not is_rect(mob.attack_rect) or not platform or not platform.segments then return end
@@ -278,7 +278,8 @@ function M.approach(attack, stance, mob, platform, scene, threats)
             local slope = (y2 - y1) / (b - a)
             local function keep(x)
                 local distance = math.abs(x - stance.x)
-                if distance <= tolerance or (best_distance and distance >= best_distance) then return end
+                if (not stance.landings and distance <= tolerance) or (max_distance and distance > max_distance)
+                    or (best_distance and distance >= best_distance) then return end
                 local candidate = {x = x, y = y1 + (x - a) * slope,
                     magic_origin_is_caster = stance.magic_origin_is_caster}
                 local facing = mob.x < x and "left" or "right"
@@ -305,6 +306,13 @@ function M.approach(attack, stance, mob, platform, scene, threats)
                     if not valid(edge, facing) then return end
                 end
                 best, best_distance = candidate, distance
+            end
+            -- 规划中的到达点不是当前脚点。传送或落地后可能无需再走就能攻击，
+            -- 尤其是只有很窄一段能覆盖高处受击框时，不能跳过入口附近的候选。
+            if stance.landings then
+                for _, landing in ipairs(stance.landings) do
+                    if landing.x >= left and landing.x <= right then keep(landing.x) end
+                end
             end
             keep(right)
             for x = left, right, stride do keep(x) end

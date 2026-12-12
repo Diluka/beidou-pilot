@@ -2,6 +2,7 @@
 local config = require("lib.config")
 local defaults = require("defaults")
 local refuge = require("lib.refuge")
+local protocol = require("lib.agent.protocol")
 local scheduler = require("lib.agent.scheduler")
 local movement_graph = require("lib.movement.graph")
 local terrain = require("lib.terrain")
@@ -94,7 +95,7 @@ local function choose(idle, env)
     return nil, "no_refuge"
 end
 
-function M.step(ctx, env, epoch)
+function M.step(ctx, env, epoch, advance)
     local state, now = ctx.state, env.now
     local idle, agent = state.idle_refuge, state.agent
     if not epoch and not idle then return end
@@ -111,7 +112,7 @@ function M.step(ctx, env, epoch)
         local delay = tonumber(settings.idle_refuge_delay) or defaults.idle_refuge_delay
         local clearance = tonumber(settings.idle_rope_clearance) or defaults.idle_rope_clearance
         idle = {epoch = epoch, map_id = scene.map_id, generation = scene.scene_generation,
-            character_id = scene.character_id, next_scan = delay > 0 and now + delay or math.huge,
+            character_id = scene.character_id, next_scan = advance and now or delay > 0 and now + delay or math.huge,
             failed = {}, clearance = clearance > 0 and clearance or defaults.idle_rope_clearance}
         state.idle_refuge = idle
     end
@@ -132,6 +133,17 @@ function M.step(ctx, env, epoch)
         if now >= expiry then idle.failed[key] = nil end
     end
     local target, reason, anchor = choose(idle, env)
+    if advance then
+        -- 击退和镜头跟随都会改变脚本中心读到的按钮位置；连续两轮复核后才允许交接。
+        local safe = reason == "safe_platform" or reason == "safe_rope"
+        local last = idle.landing
+        local stable = safe and last and last.reason == reason and last.anchor == anchor
+            and last.x == c.x and last.y == c.y and c.hp >= last.hp
+        local sample = {epoch = epoch, reason = reason or "moving", anchor = anchor,
+            x = c.x, y = c.y, hp = c.hp, ready = stable == true}
+        idle.landing = safe and sample or nil
+        ctx.shared.publish(protocol.REFUGE_TOPIC, sample, protocol.STATE_TTL_MS, "scene")
+    end
     if target and target == idle.target then return end
     if idle.goal_id then
         scheduler.cancel_goal(agent, idle.goal_id, now)

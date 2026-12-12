@@ -184,13 +184,23 @@ function main(context)
     local state = context.state
     -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
     local request = read_shared(context, REQUEST_TOPIC)
-    local idle_epoch
+    local idle_epoch, advance
     if request and request.kind == "idle" then
         idle_epoch, request = request.epoch, nil
     end
     local cancel = read_shared(context, CANCEL_TOPIC) or state.paused_cancel
     state.paused_cancel = nil
-    if request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
+    if request and request.kind == "advance_refuge" then
+        -- 主控仍持有原请求，转职后由新会话恢复。只撤下当前执行，不回写原请求取消。
+        if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
+        state.agent_goal_id, state.agent_request_id = nil, nil
+        cancel_dev_goal(agent, dev, now)
+        local scene = context.scene
+        if scene and scene.map_id == request.map_id and scene.scene_generation == request.scene_generation
+            and scene.character_id == request.character_id then
+            idle_epoch, advance = request.epoch, true
+        end
+    elseif request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         local spec = request_spec(request)
         state.agent_crossing = spec and spec.target and spec.target.kind == "crossing"
@@ -252,7 +262,7 @@ function main(context)
         local task = goal and agent.tasks[goal.tasks[1]]
         if task and task.state == "active" then task.last_seen = now end
     end
-    idle_refuge.step(context, env, not dev.goal_id and idle_epoch or nil)
+    idle_refuge.step(context, env, not dev.goal_id and idle_epoch or nil, advance)
     local ok, reason = scheduler.step(agent, env)
     if not ok then
         context.state.agent_error = tostring(reason)

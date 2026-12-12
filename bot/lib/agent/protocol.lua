@@ -13,6 +13,7 @@ M.ACK_TTL_MS = 1000
 M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000
 M.ALLOCATION_TOPIC = "agent.profession.allocating"
+M.REFUGE_TOPIC = "agent.profession.refuge"
 
 -- 限时主控被原生运行时终止时已经不能执行清理；执行体自行结束，避免阻塞下次启动。
 function M.bounded(run, controller)
