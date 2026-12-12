@@ -169,6 +169,7 @@ function main(context)
         context.state.agent_unavailable = "shared_or_events_unavailable"
         return "done"
     end
+    if protocol.allocating(context) then return true end
     local agent, dev = ensure_state(context)
     local state = context.state
     local now = tonumber(context.tick and context.tick.time) or 0

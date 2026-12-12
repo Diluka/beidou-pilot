@@ -16,7 +16,7 @@ local ctx = {
         stop = function(id) assert(starts[id] and not stops[id]); stops[id] = true; return true end,
     },
     events = {publish = function() end},
-    shared = {read = function() end, publish = function(topic, value) requests[topic] = value end},
+    shared = {read = function() end, publish = function(topic, value) requests[topic] = value; return true end},
 }
 local state = manager.new()
 local ok, reason = manager.step(ctx, state)
@@ -25,7 +25,20 @@ local config = assert(io.open(root .. "/config.conf", "w"))
 config:write("target_job=112\n")
 config:close()
 assert(manager.step(ctx, state) and next(starts))
-state.active_request = {kind = "combat", request_id = "hunt"}
+state.active_request = {kind = "hunt", request_id = "hunt"}
+state.hunt = {phase = "starting", request_id = "hunt", hp_floor = 0.3, avoid_damage = true}
+-- 升级加点只短暂停手，不能每级重建三个执行体或让未放键时的请求进入原生事务槽。
+local points = 0
+ctx.game.player = {stop = function() end, auto_ap = function() points = points + 1; return true end}
+actor.strength, actor.dexterity, actor.intelligence, actor.luck, actor.ap = 12, 5, 4, 4, 5
+assert(manager.step(ctx, state) and requests["agent.profession.allocating"] == true)
+assert(manager.step(ctx, state) and points == 0 and not next(stops))
+released = true
+assert(manager.step(ctx, state) and points == 1)
+actor.ap, actor.strength = 0, 17
+assert(manager.step(ctx, state) and manager.step(ctx, state))
+assert(requests["agent.profession.allocating"] == false and not next(stops))
+released = false
 actor.level = 30
 assert(manager.step(ctx, state) and next(stops) and not io.open(wake))
 assert(manager.step(ctx, state) and not io.open(wake))
@@ -41,6 +54,7 @@ ctx.advance_resume = {status = "unknown", session = session}
 local resumed = manager.new()
 assert(manager.step(ctx, resumed) and not io.open(wake))
 assert(ctx.state.profession_report.status == "unknown" and requests["agent.goal.request"].request_id == "hunt")
+assert(resumed.hunt.request_id == "hunt" and resumed.hunt.hp_floor == 0.3 and not next(resumed.pending_moves))
 assert(manager.step(ctx, resumed) and not io.open(wake))
 actor.job = 110
 assert(manager.step(ctx, resumed) and not io.open(receipt))

@@ -12,6 +12,12 @@ M.ESCORT_TTL_MS = 150
 M.ACK_TTL_MS = 1000
 M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000
+M.ALLOCATION_TOPIC = "agent.profession.allocating"
+
+function M.allocating(context)
+    local fact = context.shared.read(M.ALLOCATION_TOPIC)
+    return fact and fact.value == true
+end
 
 local EXECUTOR_PATTERN = "^[a-z][a-z0-9_]*$"
 

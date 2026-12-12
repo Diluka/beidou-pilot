@@ -103,7 +103,7 @@ local function step_sessions(context, state, now)
             goto continue
         end
         if entry.session_id and (not status or status.status ~= "starting") then
-            entry.session_id = nil
+            entry.session_id, entry.stopping = nil, nil
             entry.faults = entry.faults + 1
             if entry.faults >= SESSION_MAX_FAULTS then
                 if not entry.disabled_at then
@@ -747,7 +747,11 @@ function M.step(context, state)
         state.profession = plan
         if plan.resume then
             state.active_request = plan.resume
-            state.pending_moves[plan.resume.request_id] = {started_at = now}
+            if plan.resume.kind == "hunt" then
+                state.hunt = plan.hunt
+            else
+                state.pending_moves[plan.resume.request_id] = {started_at = now}
+            end
         end
     end
     update_targets(context, state)

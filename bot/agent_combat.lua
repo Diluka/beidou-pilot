@@ -57,6 +57,10 @@ function main(context)
         context.state.combat_unavailable = "shared_events_or_game_unavailable"
         return "done"
     end
+    if protocol.allocating(context) then
+        context.game.player.stop("owned")
+        return true
+    end
     local state = context.state
     state.combat = state.combat or {}
     local env = env_of(context)

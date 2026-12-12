@@ -631,16 +631,15 @@ def start_default_bot(
                     package_root=package_root,
                 )
             )
-    if automatic and report["status"] != "running":
+    if report["status"] == "completed":
         completed = report.get("script")
-        if not (
-            report["status"] == "completed"
-            and isinstance(completed, dict)
-            and completed.get("return_reason") in ("supply_handoff", "advance_handoff")
-            and completed.get("control_released") is True
-        ):
-            raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
-        report["handoff"] = "advance" if completed.get("return_reason") == "advance_handoff" else "supply"
+        if isinstance(completed, dict) and completed.get("control_released") is True:
+            if completed.get("return_reason") == "advance_handoff":
+                report["handoff"] = "advance"
+            elif completed.get("return_reason") == "supply_handoff":
+                report["handoff"] = "supply"
+    if automatic and report["status"] != "running" and not report.get("handoff"):
+        raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
     return report
 
 

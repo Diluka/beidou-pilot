@@ -2,6 +2,7 @@
 local profession = require("lib.profession")
 local receipt = require("lib.profession.growth_receipt")
 local io_module = require("lib.io")
+local protocol = require("lib.agent.protocol")
 local M = {}
 
 function M.start(ctx, world)
@@ -16,20 +17,23 @@ function M.start(ctx, world)
     if resume and previous and previous.session == resume.session and previous.character_id == plan.character_id
         and previous.map_id == world.map_id and previous.scene_generation == world.scene_generation then
         plan.resume = previous.active_request
+        if plan.resume and plan.resume.kind == "hunt" then plan.hunt = previous.hunt end
         plan.rejected = resume.status == "rejected"
         io_module.event(ctx, "agent/advance", {job = previous.job, status = resume.status, reason = resume.reason})
     end
     return plan
 end
 
--- 保留主控的当前请求，停止三个执行会话并等原生确认放键。续启时重新按现场规划。
-local function release(ctx, sessions)
+-- 原生菜单必须退出全部动作会话；AP/SP 只需暂时放键，不为每次升级重建执行体。
+local function release(ctx, sessions, exiting)
     local waiting = ctx.tick.control_release_pending
     for _, entry in pairs(sessions) do
         if entry.session_id then
             local status = ctx.tick.session_status(entry.session_id)
             if not status then return false, "session_unknown" end
-            if status.status == "running" or status.status == "starting" then
+            if not exiting then
+                if not status.control_released then waiting = true end
+            elseif status.status == "running" or status.status == "starting" then
                 if not entry.stopping then
                     local ok, reason = ctx.plugins.stop(entry.session_id, "profession")
                     if not ok then return false, reason end
@@ -51,7 +55,8 @@ local function handoff(ctx, state, world, job)
     local request = {
         done = true, session = ctx.tick.script_id, character_id = actor.id, before = actor.job, job = job,
         level = actor.level, map_id = world.map_id, scene_generation = world.scene_generation,
-        created_ms = os.time() * 1000, deadline_ms = ctx.bot_deadline_ms, active_request = state.active_request,
+        created_ms = os.time() * 1000, deadline_ms = ctx.bot_deadline_ms,
+        active_request = state.active_request, hunt = state.hunt,
     }
     local saved, reason = receipt.record(plan.path, request)
     if not saved then return nil, reason end
@@ -61,7 +66,7 @@ local function handoff(ctx, state, world, job)
     if file then
         local written = file:write(request.session, "\n")
         if file:close() and written and os.rename(path .. ".tmp", path) then
-            request.active_request = nil
+            request.active_request, request.hunt = nil, nil
             return request
         end
     end
@@ -87,12 +92,21 @@ function M.step(ctx, state, world)
         end
     end
     local wants = profession.wants(ctx, plan, world)
-    if wants then
-        if (ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open) then
-            report.status, report.reason = "waiting", "window_blocked"
-            return false
+    local exiting = wants and profession.due(plan, actor) ~= nil
+    if wants and ((ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open)) then
+        report.status, report.reason = "waiting", "window_blocked"
+        return false
+    end
+    if not exiting and next(state.sessions) and (wants or plan.allocating) then
+        local published, reason = ctx.shared.publish(protocol.ALLOCATION_TOPIC, true, protocol.STATE_TTL_MS, "role")
+        if not published or not plan.allocating then
+            plan.allocating = published
+            report.status, report.reason = "waiting", reason or "release_pending"
+            return published
         end
-        local released, reason = release(ctx, state.sessions)
+    end
+    if wants then
+        local released, reason = release(ctx, state.sessions, exiting)
         if not released then
             report.status, report.reason = "waiting", reason
             return true
@@ -107,7 +121,12 @@ function M.step(ctx, state, world)
         return true, request
     end
     -- 确认后再看下一拍的剩余点数，避免在连续加点间反复启动执行体。
-    return result.block_dynamic or result.reason == "ap_confirmed" or result.reason == "skill_confirmed"
+    local paused = result.block_dynamic or result.reason == "ap_confirmed" or result.reason == "skill_confirmed"
+    if plan.allocating and not paused then
+        ctx.shared.publish(protocol.ALLOCATION_TOPIC, false, protocol.STATE_TTL_MS, "role")
+        plan.allocating = false
+    end
+    return paused
 end
 
 return M
