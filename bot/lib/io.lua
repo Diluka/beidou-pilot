@@ -332,6 +332,7 @@ function M.publish(ctx, world, now, mode)
             trigger = retreat.reason, request_id = retreat.request_id, resume_kind = retreat.resume_kind} or JSON_NULL,
         resident = bot.resident or JSON_NULL, last_error = bot.last_error or JSON_NULL,
         maintenance = ctx.state and ctx.state.maintenance,
+        profession = ctx.state and ctx.state.profession_report,
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
     local root = root_for(ctx)

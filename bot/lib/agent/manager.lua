@@ -15,6 +15,7 @@ local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
+local growth = require("lib.agent.profession")
 local hunt_order = require("lib.agent.hunt_order")
 
 local M = {}
@@ -103,7 +104,7 @@ local function step_sessions(context, state, now)
             goto continue
         end
         if entry.session_id and (not status or status.status ~= "starting") then
-            entry.session_id = nil
+            entry.session_id, entry.stopping = nil, nil
             entry.faults = entry.faults + 1
             if entry.faults >= SESSION_MAX_FAULTS then
                 if not entry.disabled_at then
@@ -833,16 +834,29 @@ function M.step(context, state)
     if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
     context.state.bot_root = context.state.bot_root or "/work/bot"
     local now = now_of(context)
+    local world = world_module.observe(context)
+    if not state.profession then
+        local plan, reason = growth.start(context, world)
+        if not plan then return false, reason end
+        state.profession = plan
+        if plan.resume then
+            state.active_request = plan.resume
+            if plan.resume.kind == "hunt" then
+                state.hunt = plan.hunt
+            else
+                state.pending_moves[plan.resume.request_id] = {started_at = now}
+            end
+        end
+    end
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
     end
     local worker = state.maintenance
-    if not worker or not worker.handoff then step_sessions(context, state, now) end
     update_targets(context, state)
     poll_commands(context, state, now)
     if worker and worker.handoff then
         if #receipts.pending(context) > 0 then
-            io_module.publish(context, world_module.observe(context), now, "agent")
+            io_module.publish(context, world, now, "agent")
             if #receipts.pending(context) > 0 then return true end
         end
         local result = maintenance.release(worker, context, state.sessions)
@@ -852,7 +866,9 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
-    if worker then
+    local paused, handoff
+    if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
+    if worker and not paused then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.mode ~= "area_continuous"
@@ -865,11 +881,11 @@ function M.step(context, state)
             finish_pending(context, state, {request_id = request_id})
         end
     end
+    if not paused and not (worker and worker.handoff) then step_sessions(context, state, now) end
     publish_active_request(context, state)
-    local world = world_module.observe(context)
-    if type(world) == "table" then
-        io_module.publish(context, world, now, "agent")
-    end
+    io_module.publish(context, world, now, "agent")
+    if handoff then return handoff, "advance_handoff" end
+    if paused then return {profession = context.state.profession_report} end
     return true
 end
 
