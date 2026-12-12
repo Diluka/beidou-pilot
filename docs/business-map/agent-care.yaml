@@ -49,7 +49,8 @@ nodes:
     aliases: [统一跨图, 超级传送, 普通门户, 回城卷]
     anchors:
       - {kind: symbol, file: bot/lib/navigation/route.lua, value: M.plan, description: 比较有向门户、传送及已验证的通用卷落点组合。}
-      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: travel, description: 目前只派发普通门户和超级传送。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: travel, description: 只派发已选路段，复核实到地图后继续。}
+      - {kind: symbol, file: bot/lib/navigation/scroll.lua, value: M.step, description: 单次用卷，核对角色、场景、目标和实际消耗。}
       - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _execute, description: 交接后核验场景，执行单次传送或商店操作，未知时停止。}
 relations:
   - {from: agent-care.login, type: part_of, to: companion-bot, summary: 新版主控维护角色，不沿用旧版生存会话。}
@@ -193,7 +194,7 @@ flows:
       - {from: back, when: 返程失败, to: stop}
   - id: agent-care.travel.flow
     name: 统一跨图｜比较全程，逐段确认
-    summary: 指定地图、去店和返程共用规划。主控已接普通门户和超级传送，通用回城卷只作候选，尚不执行。
+    summary: 指定地图、去店和返程共用规划。普通门户、已实测的通用回城卷路段与超级传送统一比较。
     scenario: agent-care.travel
     startsAt: plan
     steps:
@@ -201,7 +202,8 @@ flows:
         kind: decision
         name: 到目标地图的最短可行路线怎么走？
         summary: 比较全程换图次数；超级传送连同余程更短才选。
-        notes: 传送计一段，须付得起且直达或能从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案，由跨图统一比较，不另行决定先用卷。当前未提供可执行的卷轴路段。
+        notes: 传送计一段，须付得起且直达或能从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案。同样长的路线优先用卷。
+      - {id: scroll, kind: action, name: 用一张通用卷回城, summary: 仅限 100030000 到 100000000。同一主控会话最多一次，确认换场和扣卷才继续。}
       - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。}
       - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, concept: world-interaction.quick-service}
       - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；传送后只走剩余路程。}
@@ -210,6 +212,8 @@ flows:
     transitions:
       - {from: plan, when: 已在目标图, to: arrived}
       - {from: plan, when: 走门户, to: portal}
+      - {from: plan, when: 用通用卷, to: scroll}
+      - {from: scroll, to: check}
       - {from: plan, when: 超级传送, to: teleport}
       - {from: plan, when: 无可执行路线, to: stop}
       - {from: portal, to: check}

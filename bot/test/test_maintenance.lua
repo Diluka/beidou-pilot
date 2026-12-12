@@ -97,4 +97,33 @@ game.character.mesos=0
 context.tick.time=24
 assert(maintenance.start(worker,"supply","empty"))
 assert(maintenance.step(worker,context).status=="partial_safe" and not worker.query)
+-- 真实来源的通用卷优先于同样一跳的付费传送，只认换场和精确扣卷两项证据。
+local function prepare_scroll(n)
+    game.world.map_id, game.world.scene_generation = 100030000, 7
+    game.inventory.items[1].quantity = n
+    game.character.mesos, game.character.on_ground, game.character.action_idle = 50000, true, true
+    local test = init()
+    assert(maintenance.start(test, "move", "test-scroll", 100000000))
+    assert(not maintenance.step(test,context))
+    local query = test.query
+    local data = assert(io.open(query.path..".result", "wb"))
+    assert(data:write(query.header,"\nG\t100000000\nT\t100000000\t800\ttown\nend\n")); assert(data:close())
+    maintenance.step(test,context)
+    return test
+end
+local calls=0
+game.player={status=function() return {busy=false,held={},slots={}} end,
+    return_scroll=function(id) assert(id==2030000); calls=calls+1; return true end}
+assert(prepare_scroll(10).handoff.operation.kind=="teleport")
+local scroll=prepare_scroll(11)
+assert(scroll.scroll and not maintenance.step(scroll,context) and calls==1)
+game.world.map_id,game.world.scene_generation=100000000,8
+assert(not maintenance.step(scroll,context) and scroll.job)
+game.inventory.items[1].quantity=10
+assert(not maintenance.step(scroll,context))
+assert(maintenance.step(scroll,context).status=="arrived" and calls==1)
+local timeout=prepare_scroll(12)
+assert(not maintenance.step(timeout,context))
+context.tick.time=context.tick.time+9
+assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and calls==2)
 print("maintenance: confirmed shop handoff, stock checks and cancellation passed")

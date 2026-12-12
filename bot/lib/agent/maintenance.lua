@@ -6,6 +6,7 @@ local pet = require("lib.care.pet")
 local medicine = require("lib.care.medicine")
 local query = require("lib.navigation.query")
 local route = require("lib.navigation.route")
+local scroll = require("lib.navigation.scroll")
 local io_module = require("lib.io")
 local terrain = require("lib.terrain")
 local M = {}
@@ -56,6 +57,7 @@ function M.cancel(self)
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
     self.last_shortage = self.shortage
+    self.scroll = nil
     self.report.supply = "cancelled"
 end
 
@@ -81,6 +83,7 @@ local function finish(self, context, reason)
     end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
+    self.scroll = nil
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
@@ -148,7 +151,7 @@ local function observe(self, context, now)
     local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
     self.report.inventory_error = p.error
-    if p.error then return end
+    if p.error then self.report.scrolls, self.shortage = nil, nil; return end
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
@@ -177,7 +180,7 @@ local function plan_route(self, game, target, options)
     local actor = game.character
     options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
     options.scroll_count = self.report.scrolls
-    -- 只有原版实测命中的卷轴落点才可作为边。不能从地图名或 returnMap 推断。
+    options.scrolls = not self.scroll_used and scroll.edges or nil
     return route.plan(game.world.map_id, target, options)
 end
 
@@ -199,7 +202,9 @@ local function travel(self, context)
         self.plan = plan
     end
     local result = route.step(self.plan, {map_id = game.world.map_id, scroll_count = self.report.scrolls,
+        transaction = self.scroll_confirmed and "confirmed" or nil,
         mesos = game.character.mesos_checksum_valid and game.character.mesos or nil})
+    self.scroll_confirmed = nil
     if result.status == "arrived" then self.plan = nil; return end
     if result.status ~= "action" then return finish(self, context, result.reason or result.status) end
     local leg = result.leg
@@ -210,7 +215,9 @@ local function travel(self, context)
         return move(self, {target_kind = "crossing", map_id = leg.from, target_map_id = leg.to,
             portal = leg.portal, x = point[1], y = point[2]})
     end
-    return finish(self, context, "scroll_not_verified")
+    local pending, reason = scroll.begin(context, leg)
+    if not pending then return finish(self, context, reason) end
+    self.scroll = pending
 end
 
 local function select_shop(self, context)
@@ -389,6 +396,16 @@ function M.step(self, context, status, busy)
         return
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
+    if self.scroll then
+        local phase, result = scroll.step(self.scroll, context)
+        if self.scroll.sent then self.scroll_used = true end
+        if phase == "failed" then return finish(self, context, result) end
+        if phase ~= "confirmed" then return end
+        io_module.event(context, "agent/scroll", {before = self.scroll.before, after = result, map_id = game.world.map_id})
+        self.scroll, self.report.scrolls, self.next_check = nil, result, 0
+        self.scroll_confirmed = true
+        return travel(self, context)
+    end
     if job.kind == "supply" then return supply_step(self, context) end
     if game.world.map_id == job.target then return finish(self, context, "arrived") end
     return travel(self, context)

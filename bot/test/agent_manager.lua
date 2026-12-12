@@ -187,4 +187,21 @@ assert(current.active_request.request_id==resumed and not results["external-id"]
 facts["agent.goal.status"]={value={request_id=resumed,state="done"}}
 manager.step(context,current)
 assert(results["external-id"]=="ok")
+-- 狩猎的旧场景已经失效，回原图后应重建狩猎，不写成移动回执。
+context.game.character = {id=42,hp=50,max_hp=100}
+current.active_request = {kind="hunt",request_id="old-hunt",character_id=42,map_id=101000000,
+    scene_generation=1,hp_floor=0.3,avoid_damage=true}
+current.hunt = {request_id="old-hunt",phase="starting"}
+worker.step = function(_,_,_,busy) assert(not busy); return {kind="start_supply"} end
+manager.step(context,current)
+assert(current.hunt.phase=="stopped" and not current.active_request)
+context.game.world.scene_generation=3
+worker.step = function(self)
+    local previous=self.job.previous
+    self.job=nil
+    return {kind="finish",ok=true,previous=previous}
+end
+manager.step(context,current)
+assert(current.hunt.request_id~="old-hunt" and current.active_request.request_id==current.hunt.request_id)
+assert(current.active_request.scene_generation==3 and not current.pending_moves[current.hunt.request_id])
 worker.step = original
