@@ -425,7 +425,7 @@ local function check_pet(self, context, busy)
         if op.kind == "pet_summon" then
             return finish(self, context, result.status == "active" and "active" or "summon_unconfirmed")
         end
-        if op.kind ~= "pet_check" then return finish(self, context, "pet_target_changed") end
+        if op.kind ~= "pet_check" and op.kind ~= "pet_login" then return finish(self, context, "pet_target_changed") end
         local action = pet.step(self.pet, {owned = owned, pet_id = id, active = result.status == "active"})
         if action and action.kind == "summon" then
             return handoff(self, context, {kind = "pet_summon", item_id = id, slot = slot})
@@ -437,9 +437,10 @@ local function check_pet(self, context, busy)
         self.report.pet = self.pet.reason
         io_module.event(context, "agent/pet", {reason = self.pet.reason})
     elseif not busy and not game.world.dead and game.character.hp ~= 0
-        and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
+        and (not (game.dialog and game.dialog.dialog_open) or (context.agent_login and game.dialog.npc_id == 9010000))
+        and not (game.shop and game.shop.open) then
         self.job = {kind = "pet", auto = true}
-        return handoff(self, context, {kind = "pet_check", item_id = id, slot = slot})
+        return handoff(self, context, {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot})
     end
 end
 

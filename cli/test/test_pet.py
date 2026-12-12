@@ -65,8 +65,11 @@ class PetTest(unittest.TestCase):
             if self.windows:
                 self.windows.clear()
             else:
-                self.windows[pet._EQUIP] = {"instance_ref": "e"}
-                self.windows[pet._PANEL] = {"buttons": [{"control_id": i} for i in range(2000, 2004)]}
+                self.windows[pet._EQUIP] = {"instance_ref": "e", "root_rect": {"right": 546, "bottom": 471}}
+                self.windows[pet._PANEL] = {
+                    "buttons": [{"control_id": i} for i in range(2000, 2004)],
+                    "root_rect": {"left": 393, "top": 290, "bottom": 471},
+                }
         elif pet._BAG in self.windows:
             self.windows.pop(pet._BAG)
         else:
@@ -79,6 +82,7 @@ class PetTest(unittest.TestCase):
 
     def test_check_never_toggles(self):
         self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=False)["status"], "stored")
+        self.assertEqual(self.indicator.call_args.args[0]["root_rect"]["left"], 543)
         self.assertEqual(self.clicks, 0)
 
     def test_active_or_unknown_never_toggles(self):
@@ -105,3 +109,33 @@ class PetTest(unittest.TestCase):
             pet.inspect_pet(self.backend, 5000003, 1, summon=True)
         self.assertEqual(raised.exception.code, "pet_window_blocked")
         self.backend.desktop.assert_not_called()
+
+    def test_only_exact_login_guide_can_be_dismissed(self):
+        guide = {
+            "npc_id": 9010000,
+            "dialog_address": "page1",
+            "dialog_type": 0,
+            "dialog_open": True,
+            "lines": [" 冒险岛ONLINE 基本操作法"],
+            "registered_talk_count": 1,
+            "focused_talk_dialog_open": True,
+            "choices": [],
+            "buttons": [{"control_id": 2}],
+        }
+        keys = self.backend.read.return_value
+        self.enterContext(patch.dict(os.environ, {pet.TOKEN_ENV: "test"}))
+        act = self.enterContext(patch.object(pet.dialogs, "act"))
+
+        def close(backend, command, *, before_dispatch):
+            self.assertEqual(command, "end")
+            before_dispatch(guide)
+
+        act.side_effect = close
+        self.backend.read.side_effect = [guide, {"registered_talk_count": 0}, keys, keys]
+        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=False, login=True)["status"], "stored")
+        guide["lines"] = ["另一个对话"]
+        self.backend.read.side_effect = [guide]
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=False, login=True)
+        self.assertEqual(raised.exception.code, "pet_window_blocked")
+        self.assertEqual(self.clicks, 0)

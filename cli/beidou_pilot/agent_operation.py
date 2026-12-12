@@ -18,6 +18,7 @@ _FIELDS = {
     "claim_newbie": (),
     "teleport": ("destination",),
     "pet_check": ("item_id", "slot"),
+    "pet_login": ("item_id", "slot"),
     "pet_summon": ("item_id", "slot"),
     "shop_open": ("npc_id", "object_id"),
     "shop_buy": ("npc_id", "item_id", "count", "unit_price"),
@@ -50,6 +51,8 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
             raise SupplySupervisorError(f"主控操作参数无效：{key}")
     if kind == "claim_newbie":
         return ["quick", "claim", "newbie", "--request-id", session]
+    if kind == "pet_login":
+        return ["pet", "login-check", str(operation["item_id"]), "--slot", str(operation["slot"])]
     if kind in ("pet_check", "pet_summon"):
         return [
             "pet",
@@ -149,7 +152,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
-        if operation["kind"] in ("pet_check", "pet_summon") and code in (
+        if operation["kind"] in ("pet_check", "pet_summon", "pet_login") and code in (
             "pet_target_invalid",
             "pet_preflight_failed",
             "pet_target_changed",
@@ -205,7 +208,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
             raise SupplySupervisorError("新人福利结果未确认。")
-    elif kind in ("pet_check", "pet_summon"):
+    elif kind in ("pet_check", "pet_summon", "pet_login"):
         if (
             data.get("character_id") != request.character_id
             or data.get("item_id") != operation["item_id"]

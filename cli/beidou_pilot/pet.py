@@ -5,10 +5,10 @@ import os
 import subprocess
 import time
 
-from . import ui
+from . import dialogs, ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
-from .control_lease import require_workflow_character
+from .control_lease import TOKEN_ENV, require_workflow_character
 from .engines.ui import UIWindow
 from .items import read_inventory
 
@@ -54,7 +54,7 @@ def _window(backend: Backend, marker: str) -> UIWindow | None:
     return window
 
 
-def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool) -> JsonObject:
+def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, login: bool = False) -> JsonObject:
     if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
         raise ClientError("unsupported_capability", "单宠出战核验只适用于开发服。")
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
@@ -104,8 +104,22 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool) -> J
         panel = _window(backend, _PANEL)
         if not panel or {b["control_id"] for b in panel["buttons"]} != {2000, 2001, 2002, 2003}:
             return None
-        value = _indicator(panel)
-        if value is None or panel != _window(backend, _PANEL) or _indicator(panel) != value:
+        # 首次展开时，原生可能仍报告滑出动画途中的子窗横坐标，即使画面已不再移动。
+        # V17 实测装备窗与宠物窗底部对齐、边框重叠 3 像素。只从父窗定位只读采样，不据此点击。
+        parent = _window(backend, _EQUIP)
+        if not parent or not equip or parent.get("instance_ref") != equip.get("instance_ref"):
+            return None
+        anchor = parent["root_rect"]
+        if not anchor or not panel["root_rect"] or anchor["bottom"] != panel["root_rect"]["bottom"]:
+            return None
+        sample = {**panel, "root_rect": {**panel["root_rect"], "left": anchor["right"] - 3}}
+        value = _indicator(sample)
+        if (
+            value is None
+            or parent != _window(backend, _EQUIP)
+            or panel != _window(backend, _PANEL)
+            or _indicator(sample) != value
+        ):
             return None
         return value
 
@@ -119,6 +133,31 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool) -> J
         ) from error
     if any(w["vtables"][0] in (_EQUIP, _PANEL, _BAG) for w in windows):
         raise ClientError("pet_window_blocked", "已有装备窗或背包，未接管外部窗口。")
+    if login:
+        if not os.environ.get(TOKEN_ENV) or summon:
+            raise ClientError("pet_window_blocked", "登录核验仅由主控交接。")
+        # 1 级角色每次登录都可能停在同一张基础操作提示页，不能把它当作普通弹窗一律确认。
+        guide = backend.read("dialog")
+
+        def verify_guide(page: JsonObject) -> None:
+            check()
+            if (
+                page.get("npc_id") != 9010000
+                or page.get("dialog_type") != 0
+                or page.get("lines") != [" 冒险岛ONLINE 基本操作法"]
+                or page.get("choices") != []
+                or page.get("focused_talk_dialog_open") is not True
+                or page.get("registered_talk_count") != 1
+                or not page.get("dialog_address")
+                or page.get("dialog_address") != guide.get("dialog_address")
+                or page.get("buttons") != guide.get("buttons")
+            ):
+                raise ClientError("pet_window_blocked", "当前不是已核实的登录操作提示页，未关闭。")
+
+        if guide.get("dialog_open") is True:
+            dialogs.act(backend, "end", before_dispatch=verify_guide)
+            if backend.read("dialog").get("registered_talk_count") != 0:
+                raise ClientError("pet_window_blocked", "未确认登录提示已关闭，不继续召唤。")
     equip = bag = None
     changed = False
     try:

@@ -284,7 +284,7 @@ def parser() -> Parser:
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
     q = command("pet", "在开发服通过原版装备窗口核对或激活唯一宠物")
-    q.add_argument("action", choices=["check", "summon"])
+    q.add_argument("action", choices=["check", "summon", "login-check"])
     q.add_argument("item", type=int)
     q.add_argument("--slot", type=int, required=True)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
@@ -610,6 +610,7 @@ def start_default_bot(
 
         # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
         context["agent_maintenance"] = seconds is None
+        context["agent_login"] = automatic
         catalog_path = backend.runtime.run_dir / "agent-supply.tsv"
         try:
             supply_catalog.prepare(backend, catalog_path)
@@ -1307,7 +1308,9 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "pet":
         from .pet import inspect_pet
 
-        return inspect_pet(backend, args.item, args.slot, summon=args.action == "summon")
+        return inspect_pet(
+            backend, args.item, args.slot, summon=args.action == "summon", login=args.action == "login-check"
+        )
     if cmd == "equip":
         from . import items
 
