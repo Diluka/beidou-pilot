@@ -169,12 +169,18 @@ function main(context)
         context.state.agent_unavailable = "shared_or_events_unavailable"
         return "done"
     end
+    local now = protocol.active_time(context)
+    if not now then
+        -- 取消只发布一次；加点期间也要记住它，不能让原目标因取消事实到期而恢复。
+        context.state.paused_cancel = read_shared(context, CANCEL_TOPIC) or context.state.paused_cancel
+        return true
+    end
     local agent, dev = ensure_state(context)
     local state = context.state
-    local now = tonumber(context.tick and context.tick.time) or 0
     -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
     local request = read_shared(context, REQUEST_TOPIC)
-    local cancel = read_shared(context, CANCEL_TOPIC)
+    local cancel = read_shared(context, CANCEL_TOPIC) or state.paused_cancel
+    state.paused_cancel = nil
     if request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         local spec = request_spec(request)

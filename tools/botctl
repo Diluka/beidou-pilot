@@ -63,6 +63,7 @@ BEHAVIOR_MODULES = tuple(
 )
 PLUGIN_HOST_MODULES = tuple(prefix + "lib.plugin_host" for prefix in LEGACY_PREFIX)
 GROWTH_ADMISSION_MODULES = tuple(prefix + "lib.growth_admission" for prefix in LEGACY_PREFIX)
+AGENT_EXECUTORS = ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor")
 
 
 def bot_readiness(data, state_path, now_ms):
@@ -92,10 +93,7 @@ def bot_readiness(data, state_path, now_ms):
         and not has_bundled_module(candidate, SURVIVAL_MODULES)
         and not has_bundled_module(candidate, GROWTH_MODULES)
         and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
-        and not any(
-            has_bundled_module(candidate, name)
-            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor")
-        )
+        and not has_bundled_module(candidate, AGENT_EXECUTORS)
         # R2：主控插件主机启动的非 legacy 调度会话不算另一个 Bot。
         and not (
             has_bundled_module(candidate, GROWTH_ADMISSION_MODULES)
@@ -407,14 +405,7 @@ def main(argv=None):
         and not has_bundled_module(script, "lib.plugin_host")
     ]
     managers = [script for script in active if has_bundled_module(script, "lib.agent.manager")]
-    agent_sidecars = [
-        script
-        for script in active
-        if any(
-            has_bundled_module(script, name)
-            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat_executor")
-        )
-    ]
+    agent_sidecars = [script for script in active if has_bundled_module(script, AGENT_EXECUTORS)]
     if managers:
         if len(managers) != 1 or any(script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars):
             print("新执行框架会话身份不唯一；未执行取消", file=sys.stderr)

@@ -12,6 +12,22 @@ M.ESCORT_TTL_MS = 150
 M.ACK_TTL_MS = 1000
 M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000
+M.ALLOCATION_TOPIC = "agent.profession.allocating"
+
+-- 加点期间三个执行会话不互发心跳。这段时间不能计入执行体失联、等槽或移动卡住的计时。
+function M.active_time(context)
+    local state, now = context.state, context.tick.time
+    local fact = context.shared.read(M.ALLOCATION_TOPIC)
+    if fact and fact.value == true then
+        state.paused_at = state.paused_at or now
+        return nil
+    end
+    if state.paused_at then
+        state.paused_seconds = (state.paused_seconds or 0) + (now - state.paused_at)
+        state.paused_at = nil
+    end
+    return now - (state.paused_seconds or 0)
+end
 
 local EXECUTOR_PATTERN = "^[a-z][a-z0-9_]*$"
 
