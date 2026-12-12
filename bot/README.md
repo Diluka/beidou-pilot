@@ -8,6 +8,12 @@
 
 新版 Bot 首次启动前，必须在角色的 `bot/config.conf` 指定一个[四转目标](#新版职业模块)，例如 `target_job=112`（英雄）。没有默认路线。
 
+## 新框架野图待机
+
+默认 Bot 在同一场景连续空闲 **5 秒** 后自动寻找待机位置。启动时没有任务、任务结束或 `quick idle` 停止后都会开始计时。需要更长的停留时间，可在角色 `bot/config.conf` 设置 `idle_refuge_delay=15`（秒）；设为 `0` 关闭。再次停止会撤销避险移动并重新计时，新任务可随时抢占。
+
+脚下平台已安全就原地待机，否则先找可达的安全平台，再考虑有顶部出口、距端点、平台交点和怪物足够远的绳内点（`idle_rope_clearance`，默认 50 像素）。无怪且无刷点、观察不足或没有可用位置时放键等待，不主动攻击或跨图。查看 `agent/idle/refuge` 事件了解选点和复核结果。这里的安全只指降低普通地面怪的接触风险，详见[执行模型](../docs/BOT_EXECUTION_MODEL.md#野图待机)。
+
 ## 新框架全图狩猎
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；当前没有自动喝药或死亡恢复。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
@@ -137,7 +143,7 @@ heal_item=2000000
 - 复用 `legacy.lib.combat`、`legacy.lib.loot`、`legacy.lib.sustain`、`lib.terrain` 和 `lib.move`。配置 `heal_item` 时覆盖本次任务的 HP 药品；技能模式低 MP、低 HP 且没有配置补给或地形不可用会返回具体原因并释放输入，近战和远程普攻不会因无 MP 停止。外部编排器在低补给原因后另行运行有界 `legacy/safe_spot.lua`，并报告安全停点是否确认。
 - NPC 接取、交付、跨图路线、实例级控制租约、未知 GUI 结果 fence 和任务状态复核均由容器内 `quest_supervisor` 负责；Lua 不点击 NPC，也不把脚本终态当成任务完成。现场验证启用 NPC 路径后，编排器会运行 `legacy/movement_probe.lua`：在地面向右、再向左做最多 2 秒的短距尝试，只有观察到至少 5 像素真实位移并释放输入才恢复后续步骤。
 
-## Idle 野外防御
+## Idle 野外防御（旧版）
 
 `idle` 不再把“停手”解释为危险地图中的绝对静止。怪物列表可读且存在活动怪物时，主流程持续执行以下顺序：
 
@@ -262,6 +268,7 @@ target_job=112
 | `pot_hp` | `60` |
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
+| `idle_refuge_delay` | `5` |
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |
@@ -385,9 +392,9 @@ tools/botctl stop dev/NAME
 
 ## 同图快捷门户
 
-Bot 在每个稳定场景从只读 `context.scene.terrain.portals` 取得原始门户记录，只把版本化白名单中已由真实 GUI 逐方向验证、且源记录和目标记录的全部已投影字段精确匹配、未标 `malformed` 的同图门户加入平台图。当前仅支持射手村 `hp01 ↔ hp01_1`；其他记录、脚本门、重复名称、同平台捷径、已知字段类型错误和字段变化都退回普通平台路径。完整身份与验证边界见[地图内快捷门户](../docs/MAP_SHORTCUTS.md)。
+新版 Movement 和 Hunt 从 `context.scene.terrain.portals` 与平台几何建立同图有向边，按入口实际指向解析，不按地图编号、名称或坐标登记。长平台可以走同台捷径；连续传送逐段核实落点。脚本、跨图、碰撞、重名和不能唯一定位平台的记录不作为按上捷径。详见[地图内快捷门户](../docs/MAP_SHORTCUTS.md)。
 
-规划成本包含走到入口和离开出口的距离，不会把传送一律当作零成本。Mover 到入口后刹停，只按一次 `up` 并在下一 tick 释放；只有同一地图中的目标平台和落点稳定接地才算完成。3 秒内未确认、意外场景变化或错误落点都会停止且不自动再次按上；会继续重规划的主流程按 `from:to:portal` 单独禁用该边，独立 travel、任务和安全点脚本则终止当前运行。普通跳跃、绳梯或行走边不受 portal 专用禁边影响。主流程、跨图 travel 走向普通出口、任务 hunt 和安全平台脚本都可在当前平台图中使用这些已验证边。
+规划计入入口和出口两侧的步行与连续按门的间隔。刹停后复核入口，按一次 `up` 并在下一 tick 释放；只有同一场景中的目标平台和落点接地才算完成。3 秒内未确认时，本任务禁用失败的传送方向，仍可改走普通路线。旧行为框架沿用原有目录。
 
 ## 跨图寻路
 

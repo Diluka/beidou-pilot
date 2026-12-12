@@ -18,6 +18,7 @@ return {
     pot_hp = 60,
     pot_mp = 30,
     loot_radius = 150,
+    idle_refuge_delay = 5, -- 新框架：连续空闲多少秒后寻找避险点，0 关闭
     idle_threat_radius = 180, -- idle 同平台近身威胁半径
     idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled

@@ -140,6 +140,7 @@ bot/
 | `pot_hp` | `60` |
 | `pot_mp` | `30` |
 | `loot_radius` | `150` |
+| `idle_refuge_delay` | `5` |
 | `idle_threat_radius` | `180` |
 | `idle_rope_clearance` | `50` |
 | `metrics_enabled` | `1` |

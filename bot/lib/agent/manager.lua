@@ -670,6 +670,7 @@ end
 
 local function handle_cancel(context, state, command)
     cancel_active(context, state, "cancelled")
+    state.idle_epoch = command.id -- 已在待机途中再次停止，也要撤销移动并重新计时。
     accept_command(context, command)
 end
 
@@ -727,8 +728,9 @@ local function finish_pending(context, state, status)
 end
 
 local function publish_active_request(context, state)
-    if not state.active_request then return end
-    context.shared.publish(REQUEST_TOPIC, state.active_request, REQUEST_TTL_MS, "role")
+    -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
+    local request = state.active_request or {kind = "idle", epoch = state.idle_epoch or context.tick.script_id}
+    context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
 end
 
 function M.new()

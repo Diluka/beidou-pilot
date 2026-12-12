@@ -83,7 +83,7 @@ take(10)
 report = start({status = "rejected", reason = "insufficient_time", online_minutes = 7, claimed_tiers = {}})
 assert(report.next_at == now + 180 and report.online_minutes == 7)
 now = now + 120
-assert(start().next_at == now + 60 and not active) -- 重启保留领取进度，但不重放目标。
+assert(start().next_at == now + 60 and active.kind == "idle") -- 重启保留领取进度，但不重放目标。
 now = now + 59
 assert(manager.step(ctx, state) and not next(stops))
 now = now + 1
@@ -124,7 +124,7 @@ state.active_request = {kind = "navigate", request_id = "old"}
 take()
 ctx.game.world.scene_generation = 5
 report = start({status = "claimed"})
-assert(not active and report.daily == "unknown" and report.tier == 10 and not report.online["10"])
+assert(active.kind == "idle" and report.daily == "unknown" and report.tier == 10 and not report.online["10"])
 now = now + 2
 take(10)
 report = start({status = "already_claimed", online_minutes = 20, claimed_tiers = {10}})

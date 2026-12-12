@@ -42,7 +42,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 人工换装、常驻装备升级、复活与快捷键绑定 | 角色维护；[equipment.lua](../../bot/legacy/lib/equipment.lua)、[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | 人工 GUI 操作与常驻窄化原生换装分别确认；未来可用或未知装备默认保护 |
 | 按当前上限和武器补足四组核心补给，并机会性补足10个回城卷 | 角色维护；[bot_supply.py](../../tools/bot_supply.py)、[补给工具说明](../../tools/BOT_SUPPLY.md) | 完整商店选择、核心同比减量、剩余额度补储备、成交确认、配置同步和安全恢复判断；飞镖/子弹不支持 |
 | 常驻分配 AP 与 SP | 角色维护；[growth_admission.lua](../../bot/legacy/lib/growth_admission.lua)、[growth_resident.lua](../../bot/legacy/lib/growth_resident.lua)、[ap_guard.lua](../../bot/legacy/lib/ap_guard.lua)、[skill_allocator.lua](../../bot/legacy/lib/skill_allocator.lua) | 养成会话自主申请动作窗口；AP 使用原版自动规则，SP 按固化冒险家路线逐点确认；unknown 不重放 |
-| idle 野外避险、击飞后回安全点与无路线时的有限反击 | 伴游机器人应用策略；[idle.lua](../../bot/legacy/lib/idle.lua)、[refuge.lua](../../bot/legacy/lib/refuge.lua) | 避险移动不中断；平台优先、绳子降级；失去锚点从新落点重规划；攻击不追击或换位 |
+| idle 野外避险与击飞后重选 | 伴游机器人应用策略；[默认待机](../../bot/lib/agent/idle_refuge.lua)、[旧版防御](../../bot/legacy/lib/idle.lua) | 默认版持续空闲后找平台或绳内点，随时让出控制；无路线时只有旧版会有限反击 |
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |

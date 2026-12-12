@@ -77,7 +77,7 @@ end
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
-    "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields",
+    "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields", "lib.agent.idle_refuge", "lib.refuge",
     "lib.movement.executor", "lib.movement.edges",
     "lib.combat.executor", "lib.combat.directive", "lib.combat.dead_zone", "lib.combat.skills", "lib.combat.positioning",
 }) do
@@ -295,6 +295,7 @@ local expected_defaults = {
     pot_hp = 60,
     pot_mp = 30,
     loot_radius = 150,
+    idle_refuge_delay = 5,
     idle_threat_radius = 180,
     idle_rope_clearance = 50,
     metrics_enabled = 1,
@@ -347,9 +348,11 @@ dofile("bot/test/test_agent_scheduler.lua")
 dofile("bot/test/test_profession.lua")
 dofile("bot/test/test_profession_handoff.lua")
 dofile("bot/test/test_rewards.lua")
+dofile("bot/test/test_idle_refuge.lua")
 dofile("bot/test/test_movement_executor.lua")
 dofile("bot/test/test_movement_edges.lua")
 dofile("bot/test/test_movement_ropes.lua")
+dofile("bot/test/test_movement_graph.lua")
 dofile("bot/test/test_movement_portal.lua")
 dofile("bot/test/test_combat_executor.lua")
 dofile("bot/test/test_quick_combat.lua")

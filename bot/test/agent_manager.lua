@@ -68,6 +68,7 @@ assert(state.pending_moves.good and not results.good)
 can_write_result = true
 manager.step(context, state)
 assert(results.good == "ok" and not state.pending_moves.good)
+assert(published["agent.goal.request"].kind == "idle", "completed movement returns to idle")
 context.tick.time = 3
 context.game.scene.npcs[1].x = 9
 commands = {{id = "next", kind = "move", move_kind = "npc", target = 'A\n"B', _ok = true}}
@@ -158,4 +159,12 @@ assert(state.active_request.avoid_damage and state.active_request.hp_floor == 0.
 commands = {{id = "stop", kind = "stop", _ok = true}}
 manager.step(context, state)
 assert(not state.active_request and state.hunt.reason == "cancelled" and published["agent.goal.cancel"].request_id == "hunt2")
+local idle = published["agent.goal.request"]
+assert(idle.kind == "idle" and idle.epoch == "stop")
+commands = {{id = "query", kind = "status", _ok = true}}
+manager.step(context, state)
+assert(published["agent.goal.request"].epoch == idle.epoch)
+commands = {{id = "again", kind = "stay", _ok = true}}
+manager.step(context, state)
+assert(published["agent.goal.request"].epoch == "again", "stop while idle restarts the delay")
 print("agent manager integration tests passed")
