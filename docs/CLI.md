@@ -378,7 +378,11 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
-| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 开发服单宠出战核验和受控召唤。会短暂打开原版装备栏，需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
+| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 开发服单宠出战核验和受控召唤。需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
+| `pet offers` | 仅开发服，核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
+| `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，重新入图确认新增装备且原槽未丢失。 |
+| `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过原版消费栏喂一次，核对同一实例饱满度上升与库存减一。 |
+| `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏，刷新后确认另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `shop read --include-recharges` | 开发服在普通商店中读取未满组的 `recharges` 和有价基础商品 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
@@ -468,6 +472,8 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 **覆盖边界**：服务器决定实体和攻击广播范围，有些地图配置下会按距离发送；不裁剪视窗不等于服务器全图覆盖。当前不包含未同步实体、其他攻击类型、键盘按键、目标玩家的背包/经验、击杀或掉落归属。攻击显示数字、怪物血量样本及对象消失是独立证据，不能互相代替。
 
 ## 机器人补给
+
+**开发服的无限期默认 Bot 在没有宠物时会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，确认整单余额后才会下单；不足时最多尝试一次新人福利并重新核对原单。单品购买仅供已放键的主控交接，独立 `pet offers` 不会下单。未知交付不能自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度和登录时的药品与装备；`cashshop read --debug` 的 `locker` 表示当前已购清单，只有 `complete=true` 才可判断是否为空。
 
 **新版开发服**：在 `dev` 的无限期默认 Bot 中，`quick supply --instance-id INSTANCE_ID --character-id CID`、游戏内 `#补给` 及低库存请求均交给同一 Lua 补给模块。每轮检查全部适用物资，按真实库存、金币和商店报价购买；不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 

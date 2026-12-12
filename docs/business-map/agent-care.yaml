@@ -11,7 +11,8 @@ nodes:
     aliases: [新版主控, 日常维护]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
-      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 现金栏只能证明持有，饱满度和药品栏仍未知。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 比对现金栏、当前出战宠物、饱满度、登录药栏和背包中可用物资。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativePetFacts.cpp, description: 从客户端收到的本人角色更新提取出战、药品和库存事实，不保留原始消息。}
   - id: agent-care.pet
     kind: scenario
     name: 每次登录确认宠物激活
@@ -20,7 +21,11 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/care/pet.lua, value: M.step, description: 锁定预设、复核预算、逐笔核实扣费与到账。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_pet, description: 单宠登录检查和已收起时的召唤决定。}
-      - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 在已校准的原版装备栏核对出战，双击之前重新确认唯一现金槽位。}
+      - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 按原宠物实例核对出战，双击之前重新确认唯一现金槽位。}
+      - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: scan, description: 已持有、保管箱非空、背包放不下或缺少真实报价时不进入首购。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_purchase.py, value: checkout, description: 逐件核实原清单、点券、唯一已购实例和回图后的实际新增物品。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_wear.py, value: wear, description: 穿一件后回图，确认目标挂件已穿戴且原有装备保留。}
       - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 共用出战核验；只为新购宠物核对全套实际穿戴。}
       - {kind: symbol, file: bot/lib/care/catalog.lua, value: M.plan, description: 扣除自带能力，按核验报价汇总功能装备、配饰和本体。}
   - id: agent-care.medicine
@@ -30,6 +35,8 @@ nodes:
     aliases: [药品与状态, 饥饿度, 宠物食品]
     anchors:
       - {kind: symbol, file: bot/lib/care/medicine.lua, value: M.step, description: 定时和事件复核、逐栏回读、单次喂食与消耗确认。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 原版背包喂食一次，同时检查食品减少和对应宠物饱满度上升。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 仅在挂件已穿时拖入一个药栏，保留警报设置，重新入图后验证两栏。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
   - id: agent-care.supply
     kind: scenario
@@ -70,7 +77,7 @@ relations:
 flows:
   - id: agent-care.login.flow
     name: 新版伴游｜登录准备与常驻维护
-    summary: 三项维护分别推进。开发服主控已接入普通商店和跨图，宠物相关操作仍受原生能力限制。
+    summary: 三项维护分别推进，独占窗口交互按顺序交接，实际结果不明时不重放。
     scenario: agent-care.login
     startsAt: login
     steps:
@@ -84,15 +91,16 @@ flows:
       - {from: login, to: supply}
   - id: agent-care.pet.flow
     name: 登录时确认宠物出战｜决策规则
-    summary: 开发服已接入单宠登录检查与召唤。保管箱完整性和穿戴效果尚未核验，首次购宠分支仅有离线决策。
+    summary: 每次登录核对出战；已持有时不重买。背包与保管箱都能确认没有宠物才开始首购。
     scenario: agent-care.pet
     startsAt: owns
     steps:
-      - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 现金栏找到宠物可证明持有，未找到不能证明没有。}
+      - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 先核对完整角色快照和现金栏，均无宠才查看商城已购清单。}
+      - {id: locker, kind: decision, name: 能确认保管箱为空且背包放得下吗？, summary: 清单截断、赠品未决、有已购物品或空格不足时均不购买。}
       - {id: budget, kind: decision, name: 随机选一只，点券够买整套吗？, summary: 合计宠物、缺失能力的功能装备和配饰。, notes: 只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
       - {id: buy, kind: decision, name: 按原清单逐件购买，全部到账了吗？, summary: 每笔核对商品、报价和点券扣减。若进入保管箱，须按同一实例取出并确认到包，单有扣费不算到账。}
-      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 已有与新购都要确认出战；收起时必须能确定目标。, notes: 自动登录只处理已核验的基本操作提示。首展面板按原版装备窗定位，只有三个空装饰格的状态均可确认时才判断，歧义不召唤。}
+      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 核对同角色的现金原槽、宠物实例和出战槽。已出战不再切换。, notes: 自动登录只关闭已核实的基本操作提示。没有原生字段的旧桥只识别已校准的空装饰格；不确定不双击。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
       - {id: origin, kind: decision, name: 是本次新购的宠物吗？, summary: 已有宠物只需激活，不追加消费或改装。}
       - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 按前置顺序逐件穿戴并回读，技能靠装备生效。}
@@ -100,7 +108,9 @@ flows:
       - {id: stop, kind: outcome, name: 本次准备未完成, summary: 预算不足一件不买；结果不明不重发，本次不再尝试。}
     transitions:
       - {from: owns, when: 已有, to: active}
-      - {from: owns, when: 确认没有, to: budget}
+      - {from: owns, when: 背包无宠, to: locker}
+      - {from: locker, when: 确认可购, to: budget}
+      - {from: locker, when: 已有或无法确认, to: stop}
       - {from: owns, when: 不明, to: stop}
       - {from: budget, when: 足够, to: buy}
       - {from: budget, when: 不足, to: claim}
@@ -120,17 +130,17 @@ flows:
       - {from: gear, when: 未确认, to: stop}
   - id: agent-care.medicine.flow
     name: 常驻照料｜逐栏核药与定时喂食
-    summary: 日常回血回蓝交给宠物，不做极限用药。当前缺少药品栏和饱满度观测，只能跳过相应操作。
+    summary: 日常回血回蓝交给宠物，不做极限用药。根据登录同步的两栏药品和最新饱满度分别判断。
     scenario: agent-care.medicine
     startsAt: [timer, changed]
     steps:
       - {id: timer, kind: action, name: 默认每 10 秒检查一次, summary: 分别判断药品配置与喂食条件。}
       - {id: changed, kind: action, name: 新宠就绪或补给结束, summary: 立即复核两栏，不提前喂食。}
       - {id: slot, kind: decision, name: 这一栏需要且能够修正吗？, summary: 有宠且可配置时，分别比较 HP、MP 栏和背包中选用的药。, notes: 只认实际选用的药品，不把待购清单当库存。读不到不是空栏，一栏缺药不妨碍另一栏。}
-      - {id: fix, kind: action, name: 只改这一栏并回读, summary: 与目标一致才确认，否则本轮不再改写该栏。}
+      - {id: fix, kind: action, name: 只改这一栏并回读, summary: 只拖放一件已有恢复品。取消随附设置框，不改警报阈值，再回图确认目标栏和另一栏。}
       - {id: checked, kind: outcome, name: 完成该栏检查, summary: 即使配置正确，缺药仍由补给模块统一处理。}
       - {id: hungry, kind: decision, name: 出战宠物饱满度低于 70 且有食品吗？, summary: 取出战宠物中最低值，恰好 70 不喂。}
-      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 回读实际消耗，剩余食品由补给模块盘点。}
+      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 背包原槽减一且同一宠物饱满度上升才算成功，剩余食品由补给模块盘点。}
       - {id: skip, kind: outcome, name: 本轮不喂, summary: 食品不足仍可触发补给。}
     transitions:
       - {from: timer, to: slot}

@@ -193,6 +193,10 @@ end
 
 buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok`；没有已跟踪的 buff 时是空列表。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
+`game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。
+
+`login_hp_item`、`login_mp_item` 是登录时同步的自动药品 ID（0 为空、`nil` 为未知）；`login_equipment` 是同次完整快照的宠物装备，键为 `abs(负槽位) - 100` 的十进制字符串。三者**不是实时变更回执**，拖放或穿戴后需要新的完整登录代次核实。`player.use_item(2120000)` 不是宠物喂食协议：真实测试中会减少库存却未提升饱满度。新版主控通过独占的原版背包双击并核实两项变化。
+
 `game.scene.monsters_complete`、`game.scene.drops_complete` 分别表示本次**客户端观察列表**的完整性。`true` 表示原生列表遍历及成员复核通过；`false` 表示读取失败或确认不完整；`nil` 表示没有可判断的样本。`game.scene.status="ok"` 不保证两个列表都完整。仅空列表且对应标志为 `true` 时，才可确认本端没有观察到该类对象；这个结论不覆盖全图，也不保证每条记录的可选字段都已知。
 
 下面是最小只读探针：只在列表完整时返回计数，否则保留未知。
