@@ -1,0 +1,141 @@
+-- 待机只在需要换位置时借用一次同图导航。没有外部命令、回执或战斗任务。
+local config = require("lib.config")
+local defaults = require("defaults")
+local refuge = require("lib.refuge")
+local scheduler = require("lib.agent.scheduler")
+local shortcut = require("lib.shortcut")
+local terrain = require("lib.terrain")
+local M = {}
+
+local SCAN_INTERVAL, RETRY_SECONDS = 1, 10
+
+local function choose(idle, env)
+    local world, scene = env.observe(), env.scene()
+    local c, data = world.character, scene.terrain
+    if not c.x or not c.y or not world.monsters_complete or not world.mobs then return nil, "observation_unavailable" end
+    if not data or data.status ~= "available" or not data.monster_spawns then return nil, "terrain_unavailable" end
+    local threats = {}
+    for _, mob in ipairs(world.mobs) do
+        if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+            if not mob.x or not mob.y then return nil, "monster_unlocated" end
+            threats[#threats + 1] = mob
+        end
+    end
+    if #threats == 0 and #data.monster_spawns == 0 then return nil, "clear" end
+    if not idle.graph then
+        idle.graph = terrain.build(data.navigation)
+        if not idle.graph then return nil, "terrain_unavailable" end
+        shortcut.attach(idle.graph, world.map_id, data.portals)
+    end
+    local graph = idle.graph
+    for _, mob in ipairs(threats) do
+        mob.platform = terrain.platform_at(graph, mob.x, mob.y, graph.model.stand_height)
+    end
+    -- 只接受最安全一档：无活怪、无刷点，且两者均无法步行或掉落到达。
+    local risk = refuge.ranged_risk(graph, data.monster_spawns, threats)
+    local target = idle.target
+    if target and target.platform and risk and risk[target.platform] == 1 then return target end
+    local here = c.on_ground and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
+    if here and risk and risk[here] == 1 then return nil, "safe_platform", here end
+
+    local motion = env.movement() or {}
+    local options = {
+        start_x = c.x, speed = motion.max_speed, max_jump_height = motion.max_jump_height,
+        allow_overhead_drop = true, allow_walkoff_drop = true, current_attributes = true, action_penalty = 0.75,
+    }
+    if here and risk and not target then
+        local platforms = {}
+        for index, rank in pairs(risk) do
+            if rank == 1 and not idle.failed["platform:" .. index] then platforms[index] = true end
+        end
+        if next(platforms) then
+            options.target_platforms = platforms
+            local _, _, selected = terrain.plan(graph, here, nil, options)
+            if selected then return {kind = "platform", platform = selected} end
+            options.target_platforms = nil
+        end
+    end
+
+    -- 绳上不能用脚下的平台投影判定到达。选点也避开尚未刷出的怪物位置。
+    for _, spawn in ipairs(data.monster_spawns) do threats[#threats + 1] = spawn end
+    local ropes, candidates = refuge.rope_candidates(graph, threats, idle.clearance, idle.failed)
+    if target then
+        if target.rope and candidates[target.rope] then return target end
+        return nil, "target_unsafe"
+    end
+    if c.on_rope and not c.on_ground then
+        for index, point in pairs(candidates) do
+            if math.abs(c.x - point.x) <= 10 and math.abs(c.y - point.y) <= 6 then
+                return nil, "safe_rope", index
+            end
+        end
+    end
+    if not here then return nil, "waiting_landing" end
+    if #ropes > 0 then
+        options.rope_targets = ropes
+        local _, _, selected = terrain.plan(graph, here, nil, options)
+        if selected then
+            local point = candidates[selected]
+            return {kind = "rope", rope = selected, x = point.x, y = point.y}
+        end
+    end
+    return nil, risk and "no_refuge" or "monster_unlocated"
+end
+
+function M.step(ctx, env, epoch)
+    local state, now = ctx.state, env.now
+    local idle, agent = state.idle_refuge, state.agent
+    if not epoch and not idle then return end
+    local scene, world, c = ctx.scene, ctx.game.world, ctx.game.character
+    if not scene or not world or not world.ready or world.dead or not c or not c.hp or c.hp <= 0 then epoch = nil end
+    if idle and (not epoch or idle.epoch ~= epoch or idle.map_id ~= scene.map_id
+        or idle.generation ~= scene.scene_generation or idle.character_id ~= scene.character_id) then
+        if idle.goal_id then scheduler.cancel_goal(agent, idle.goal_id, now) end
+        state.idle_refuge, idle = nil, nil
+    end
+    if not epoch then return end
+    if not idle then
+        local settings = config.read_values(config.root(ctx)) or {}
+        local delay = tonumber(settings.idle_refuge_delay) or defaults.idle_refuge_delay
+        local clearance = tonumber(settings.idle_rope_clearance) or defaults.idle_rope_clearance
+        idle = {epoch = epoch, map_id = scene.map_id, generation = scene.scene_generation,
+            character_id = scene.character_id, next_scan = delay > 0 and now + delay or math.huge,
+            failed = {}, clearance = clearance > 0 and clearance or defaults.idle_rope_clearance}
+        state.idle_refuge = idle
+    end
+    if idle.goal_id then
+        local result = scheduler.goal_status(agent, idle.goal_id)
+        if result.state ~= "active" then
+            if result.state == "failed" then
+                local target = idle.target
+                idle.failed[target.kind .. ":" .. (target.platform or target.rope)] = now + RETRY_SECONDS
+            end
+            -- 到达事件只证明移动结束，仍须从本拍位置和怪物复核。
+            idle.goal_id, idle.target, idle.next_scan = nil, nil, now
+        end
+    end
+    if now < idle.next_scan then return end
+    idle.next_scan = now + SCAN_INTERVAL
+    for key, expiry in pairs(idle.failed) do
+        if now >= expiry then idle.failed[key] = nil end
+    end
+    local target, reason, anchor = choose(idle, env)
+    if target and target == idle.target then return end
+    if idle.goal_id then
+        scheduler.cancel_goal(agent, idle.goal_id, now)
+        idle.goal_id, idle.target = nil, nil
+    end
+    if target then
+        target.map_id, target.scene_generation = idle.map_id, idle.generation
+        idle.goal_id, reason = scheduler.submit_goal(agent, {kind = "navigate", target = target}, now)
+        if idle.goal_id then
+            idle.target, reason, anchor = target, "moving_" .. target.kind, target.platform or target.rope
+        end
+    end
+    if reason ~= idle.reason or anchor ~= idle.anchor or target then
+        idle.reason, idle.anchor = reason, anchor
+        env.event("idle.refuge", {reason = reason, anchor = anchor, map_id = idle.map_id, goal_id = idle.goal_id})
+    end
+end
+
+return M

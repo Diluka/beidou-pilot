@@ -280,6 +280,7 @@ local function accept_task(state, fact, env)
     state.params = {
         hunt = fact.hunt,
         goal_kind = fact.goal_kind,
+        rope = fact.rope,
         x = tonumber(fact.x),
         y = tonumber(fact.y),
         platform = tonumber(fact.platform),
@@ -373,6 +374,11 @@ local function params_goal_x(state)
 end
 
 local function arrived(state, character, platform, goal_platform)
+    local params = state.params
+    if params.rope then
+        return character.on_rope == true and not character.on_ground and state.rope_index == params.rope
+            and math.abs(character.x - params.x) <= 10 and math.abs(character.y - params.y) <= 6
+    end
     if character.platform ~= goal_platform then return false end
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false end
@@ -382,7 +388,7 @@ end
 local function plan_from(state, graph, character, goal_platform, env)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false, "target_x_missing" end
-    if character.platform == goal_platform then
+    if goal_platform and character.platform == goal_platform then
         if math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false then
             return true
         end
@@ -393,7 +399,11 @@ local function plan_from(state, graph, character, goal_platform, env)
     end
     local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
         allow_walkoff_drop = true, action_penalty = 0.75, current_attributes = true}
-    if type(state.params.x) == "number" then plan_options.goal_x = state.params.x end
+    if state.params.rope then
+        plan_options.rope_target = {index = state.params.rope, y = state.params.y}
+    else
+        plan_options.goal_x = goal_x
+    end
     -- 轻功/加速等会改变实际 SPEED/JUMP；规划必须使用当前角色模型，而不是静态模板。
     local motion = type(env.movement) == "function" and env.movement() or nil
     if type(motion) == "table" then
@@ -508,7 +518,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
                 return false
             end
             local goal_x = params_goal_x(state)
-            if character.platform == state.goal_platform and goal_x ~= nil then
+            if state.goal_platform and character.platform == state.goal_platform and goal_x ~= nil then
                 -- 最后一条边落在目标平台但离目标点还有距离：直接补一段终点走，
                 -- 不把“路线已用完”当成一次失败重规划。
                 state.plan = {{kind = "walk", from = character.platform, to = character.platform,
@@ -838,7 +848,7 @@ local function tick(state, env)
             return true
         end
         if task.value.task_id ~= state.task_id then accept_task(state, task.value, env) end
-        if task.value.hunt and control and control.action == "cancel" and control.task_id == state.task_id then
+        if control and control.action == "cancel" and control.task_id == state.task_id then
             finish(state, env, "cancelled", "goal_cancelled")
             return true
         end
@@ -862,6 +872,10 @@ local function tick(state, env)
     local scene = env.scene()
     if type(scene) ~= "table" or not scene.terrain or scene.terrain.status ~= "available" then
         return wait_for_input(state, env, "waiting_observation", "terrain_unavailable")
+    end
+    if task.value.scene_generation and world.scene_generation ~= task.value.scene_generation then
+        finish(state, env, "failed", "map_changed")
+        return true
     end
     if state.task_map_id == nil then
         state.task_map_id = world.map_id
@@ -1023,10 +1037,13 @@ local function tick(state, env)
         end
         state.last_hp = character.hp
     end
-    local goal_platform, target_reason = target_platform(graph, state.params)
-    if not goal_platform then
-        finish(state, env, "blocked", target_reason)
-        return true
+    local goal_platform, target_reason
+    if not params.rope then
+        goal_platform, target_reason = target_platform(graph, params)
+        if not goal_platform then
+            finish(state, env, "blocked", target_reason)
+            return true
+        end
     end
     state.goal_platform = goal_platform
     if state.params.goal_kind == "platform" and not state.params.x then

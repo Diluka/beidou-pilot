@@ -3,15 +3,16 @@
 -- Handler 只做拆解和终态判定，不写动作；movement 独占 move 槽，combat 独占 skill 槽。
 local M = {}
 
-local KINDS = {point = true, platform = true}
+local KINDS = {point = true, platform = true, rope = true}
 
 function M.start(goal, _now)
     local spec = goal.spec
     local target = type(spec.target) == "table" and spec.target or {}
     local kind = target.kind or "point"
     if not KINDS[kind] then error("invalid_target_kind:" .. tostring(kind)) end
-    if kind == "point" then
+    if kind == "point" or kind == "rope" then
         if type(target.x) ~= "number" or type(target.y) ~= "number" then error("invalid_target_point") end
+        if kind == "rope" and type(target.rope) ~= "number" then error("invalid_target_rope") end
     elseif type(target.platform) ~= "number" then
         error("invalid_target_platform")
     end
@@ -20,6 +21,9 @@ function M.start(goal, _now)
         x = tonumber(target.x),
         y = tonumber(target.y),
         platform = tonumber(target.platform),
+        rope = target.rope,
+        map_id = target.map_id,
+        scene_generation = target.scene_generation,
         tolerance = tonumber(target.tolerance) or 12,
         stay_after_arrival = target.stay_after_arrival == true,
     }
@@ -31,7 +35,6 @@ function M.start(goal, _now)
     }}
     if target.avoid_damage == true then
         params.avoid_damage, params.request_id = true, spec.request_id
-        params.map_id = target.map_id
         tasks[#tasks + 1] = {
             executor = "combat",
             slots = {"skill"},
