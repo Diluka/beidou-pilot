@@ -392,7 +392,8 @@ local function plan_from(state, graph, character, goal_platform, env)
         if math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false then
             return true
         end
-        if not graph.same_platform_portals[goal_platform] then
+        -- 同平台也可能借两扇门绕经另一层回到远端。
+        if #graph.shortcuts == 0 then
             return plan_walk(state, character, goal_x, env.now)
         end
     end

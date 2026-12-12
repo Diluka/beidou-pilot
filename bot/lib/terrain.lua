@@ -631,10 +631,10 @@ local function plan(graph, from_index, to_index, options, all_landings)
         return nil, "invalid_platform"
     end
     if target_platforms and target_platforms[from_index] == best_rank then return {}, "same_platform", from_index end
-    if not all_landings and from_index == to_index
-        and not (graph.same_platform_portals and graph.same_platform_portals[from_index]) then
-        return {}, "same_platform"
-    end
+    -- 新版有门的场景需比较同台直走与经其他平台返回的路径。端点搜索会按每个
+    -- 实际落点计算走到下一动作的时间，绳边不能再提前计入起点的步行距离。
+    local scene_endpoints = graph.portals and #graph.shortcuts > 0 and type(options.goal_x) == "table"
+    if not all_landings and from_index == to_index and not scene_endpoints then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
@@ -760,7 +760,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         cost = 0.8 + math.abs(rise) / 100
                         -- 调用方提供实际起点/终点时，绳边要计入走到绳所在 x 的距离；
                         -- 否则只按平台中心计费会让同一平台上的多条绳全部同价。
-                        if from == from_index and finite_number(options.start_x) then
+                        if not scene_endpoints and from == from_index and finite_number(options.start_x) then
                             cost = cost + math.abs(x - options.start_x) / effective_speed
                         end
                         if to == to_index and finite_number(options.goal_x) then
@@ -796,7 +796,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
     for _, shortcut in ipairs(graph.shortcuts or {}) do
         local from, to = shortcut.from, shortcut.to
         if shortcut.kind == "portal" and valid_platform(from) and valid_platform(to)
-            and (from ~= to or graph.same_platform_portals and graph.same_platform_portals[from])
+            and (from ~= to or shortcut.source_index)
             and finite_number(shortcut.x) and finite_number(shortcut.destination)
             and finite_number(shortcut.y) and finite_number(shortcut.target_y)
             and finite_number(shortcut.trigger_cost) and shortcut.trigger_cost >= 0
@@ -1037,7 +1037,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 edge_launch.target={platform=nil,node=entry.node,x=rope.x,y=grab_y}
                             end
                             local cost = 0.3 + horizontal / effective_speed + math.abs(rise) / 200
-                            if from == from_index and finite_number(options.start_x) then
+                            if not scene_endpoints and from == from_index and finite_number(options.start_x) then
                                 cost = cost + math.abs(corridor_launch_x - options.start_x) / effective_speed
                             end
                             add_edge({kind="rope_grab", from=from, to=entry.node, x=launch_x,
@@ -1226,8 +1226,9 @@ local function plan(graph, from_index, to_index, options, all_landings)
     -- Only expand arrival positions when both ends are known and a
     -- shortcut is in the graph; other callers/maps keep the platform search.
     local start_x, goal_x = options.start_x, options.goal_x
-    local positioned = all_landings or next(shortcut_costs) ~= nil and not rope_targets and finite_number(start_x)
-        and height_range(platforms[from_index], start_x, start_x) ~= nil and type(goal_x) == "table"
+    local positioned = all_landings or (scene_endpoints or next(shortcut_costs) ~= nil) and not rope_targets
+        and finite_number(start_x) and height_range(platforms[from_index], start_x, start_x) ~= nil
+        and type(goal_x) == "table"
     if positioned and not all_landings then
         for index in pairs(target_platforms or {[to_index] = true}) do
             local x = goal_x[index]

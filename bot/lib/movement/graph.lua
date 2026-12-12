@@ -31,7 +31,7 @@ end
 function M.build(data, map_id)
     local graph, reason = terrain.build(data and data.navigation)
     if not graph then return nil, reason end
-    graph.shortcuts, graph.same_platform_portals = {}, {}
+    graph.shortcuts = {}
     graph.portals = data.portals or {}
     if not map_id or map_id == 999999999 or data.map_id and data.map_id ~= map_id then return graph end
 
@@ -61,7 +61,6 @@ function M.build(data, map_id)
                 }
                 if M.can_enter(graph, edge, p) then
                     graph.shortcuts[#graph.shortcuts + 1] = edge
-                    if from == to then graph.same_platform_portals[from] = true end
                 end
             end
         end

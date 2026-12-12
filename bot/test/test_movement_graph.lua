@@ -65,4 +65,19 @@ local function route(x, goal)
 end
 assert(route(90, 1680)[1].kind == "portal")
 assert(#route(90, 120) == 0 and #route(1680, 90) == 0, "walk directly for nearby or reverse travel")
+
+local via = build(function(_, b, ps)
+    b.x, b.target_map_id, b.target_name = 900, 730, "return"
+    ps[3] = {index=8, name="return", type=1, x=1700, y=100}
+end)
+local back = assert(terrain.plan(via, 1, 1, {start_x=100, goal_x={[1]=1680}}))
+assert(#back == 2 and back[1].to == 2 and back[2].to == 1, "compare chained travel back to the same floor")
+
+-- 起步到绳子的 1400 像素只计一次，否则执行寻路会舍近求远，和选场的预计耗时不一致。
+nav.terrain_right = 4200
+for _, p in ipairs(nav.platforms) do p.right, p.segments[2] = 4200, 4200 end
+nav.ropes = {{index=1, x=1500, y1=-300, y2=75, platforms={2,-300}}}
+local rope = build(function(a, b) a.x, b.x = 3000, 1550 end)
+local climb = assert(terrain.plan(rope, 1, 2, {speed=125, start_x=100, goal_x={[2]=1500}}))
+assert(climb[1].kind == "rope_grab", "walking to the rope and climbing is faster than the distant door")
 print("scene portal graph ok")
