@@ -1,0 +1,277 @@
+"""回放脚本中心逐页观察，只有原生桥和 Backend.read 使用替身。"""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from beidou_pilot.backend import Backend
+from beidou_pilot.bridge import BridgeClient
+from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.errors import ClientError, JsonObject
+from beidou_pilot.instances import InstancePaths
+from beidou_pilot.quick_service import claim_newbie, teleport_apply
+
+CLOSED = {
+    "dialog_open": None,
+    "script_dialog_open": False,
+    "focused_talk_dialog_open": False,
+    "registered_talk_dialog_open": False,
+    "registered_talk_count": 0,
+}
+REQUEST = "e" * 32
+
+
+def page(
+    kind: int, lines: list[str], options: tuple[tuple[int, str], ...] = (), buttons: tuple[int, ...] = ()
+) -> JsonObject:
+    return {
+        "npc_id": 9900001,
+        "dialog_open": True,
+        "dialog_type": kind,
+        "lines": lines,
+        "game_rect": {"left": 10, "top": 10, "right": 540, "bottom": 400},
+        "choices": [
+            {"link_id": key, "text": label, "game_rect": {"left": x, "right": x + 20, "top": 50, "bottom": 70}}
+            for key, label in options
+            for x in (20 + key * 5,)
+        ],
+        "buttons": [
+            {"control_id": key, "game_x": key * 30, "game_y": 180, "width": 20, "height": 20} for key in buttons
+        ],
+    }
+
+
+def home(mesos: int, cash: int) -> JsonObject:
+    return page(
+        4,
+        ["欢迎来到BeiDou脚本中心", f"当前点券：{cash}", "当前抵用券：40", "当前信用券：50", f"当前金币：{mesos}"],
+        ((0, "新人福利"), (71, "超级传送"), (61, "超级传送")),
+        (2,),
+    )
+
+
+OFFER = page(
+    1, ["您确定要领取新手礼包吗？一个角色限领一次。\n\n", "获得奖励：\n580 万金币\n150 万点券"], buttons=(6, 7, 2)
+)
+RECEIPT = page(0, ["恭喜您获得：", "580 万金币", "150 万点券", "祝您游戏愉快！"], buttons=(1,))
+MENU = page(
+    4, ["尊贵的GM大人，您想去哪里呢？"], tuple(enumerate(("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")))
+)
+TOWNS = page(4, ["魔法密林（消耗8百金币）"], ((2, "魔法密林             （消耗8百金币）"),))
+
+
+class TestQuickService(TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.backend = Mock(spec=Backend, root=root, instance="default", paths=InstancePaths(root))
+        self.backend.name = "beidou"
+        self.backend.paths.runtime_directory.mkdir()
+        self.state = {
+            "instance_id": "test",
+            "run_id": "run",
+            "pid": 9,
+            "character": {"id": 42},
+            "scene_generation": 5,
+            "map_id": 100000000,
+            "ready": True,
+            "command": {"status": "idle"},
+            "held_keys": [],
+            "scripts": [],
+        }
+        self.enterContext(patch.object(BridgeClient, "snapshot", side_effect=lambda: self.state.copy()))
+        self.enterContext(patch.object(BridgeClient, "script_center", side_effect=self.dispatch))
+        self.enterContext(patch("beidou_pilot.quick_service._WAIT", 0))
+        self.backend.read.side_effect = self.read
+        self.commands = []
+        self.pages = []
+        self.dialog = CLOSED
+        self.mesos = 1200
+
+    def read(self, domain):
+        wallet = {"mesos": self.mesos, "character_id": 42, "mesos_checksum_valid": True}
+        return {"dialog": self.dialog, "shop": {"open": False}, "character": wallet}[domain]
+
+    def dispatch(self, action, *, x=None, y=None, timeout=2.0):
+        self.commands.append((action, x, y))
+        next_page = self.pages.pop(0)
+        if callable(next_page):
+            next_page = next_page()
+        self.dialog = next_page
+
+    def reward(self):
+        self.mesos += 5_800_000
+        return RECEIPT
+
+    def arrive(self):
+        self.mesos -= 800
+        self.state.update(map_id=101000000, scene_generation=6)
+        return CLOSED
+
+    def apply(self):
+        return teleport_apply(self.backend, destination=101000000, request_id=REQUEST)
+
+    def test_newbie_confirms_both_balances_without_reentering_reward(self):
+        self.pages = [home(1200, 300), OFFER, self.reward, CLOSED, home(5801200, 1500300), CLOSED]
+        result = dispatch(self.backend, parser().parse_args(["quick", "claim", "newbie", "--request-id", REQUEST]))
+        self.assertEqual(result["status"], "claimed")
+        self.assertEqual((result["mesos_after"], result["cash_after"]), (5801200, 1500300))
+        self.assertEqual(claim_newbie(self.backend, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(
+            self.commands,
+            [
+                ("open", None, None),
+                ("click", 30, 60),
+                ("click", 190, 190),
+                ("click", 40, 190),
+                ("open", None, None),
+                ("click", 70, 190),
+            ],
+        )
+
+    def test_already_claimed_never_confirms(self):
+        self.pages = [home(1200, 300), page(0, ["您已经领取了新手奖励了。每个角色限领一次。"], buttons=(1,)), CLOSED]
+        self.assertEqual(claim_newbie(self.backend)["status"], "already_claimed")
+        self.assertEqual(self.commands[-1], ("click", 40, 190))
+
+    def test_already_claimed_stays_known_when_close_button_missing(self):
+        self.pages = [home(1200, 300), page(0, ["您已经领取了新手奖励了。每个角色限领一次。"])]
+        result = claim_newbie(self.backend)
+        self.assertEqual((result["status"], result["close_error"]), ("already_claimed", "button_unavailable"))
+        self.assertEqual(len(self.commands), 2)
+
+    def test_unrecognized_confirmation_button_cannot_grant_reward(self):
+        self.pages = [home(1200, 300), {**OFFER, "buttons": []}]
+        self.assertEqual(claim_newbie(self.backend)["status"], "rejected")
+        self.assertEqual(len(self.commands), 2)
+
+    def test_unverified_dialog_type_never_confirms(self):
+        self.pages = [home(1200, 300), {**OFFER, "dialog_type": 12}]
+        self.assertEqual(claim_newbie(self.backend)["reason"], "offer_unavailable")
+        self.assertEqual(len(self.commands), 2)
+
+    def test_invalid_mesos_checksum_blocks_menu(self):
+        self.pages = [home(1200, 300)]
+        self.backend.read.side_effect = lambda domain: (
+            {**self.read(domain), "mesos_checksum_valid": False} if domain == "character" else self.read(domain)
+        )
+        self.assertEqual(self.apply()["reason"], "wallet_unavailable")
+        self.assertEqual(len(self.commands), 1)
+
+    def test_newbie_missing_balance_or_changed_receipt_is_unknown(self):
+        self.pages = [home(1200, 300), OFFER, self.reward, CLOSED, home(5801200, 300)]
+        self.assertEqual(claim_newbie(self.backend)["status"], "unknown")
+        self.dialog = CLOSED
+        self.pages = [home(5801200, 300), OFFER, page(0, ["恭喜您获得：581 万金币150 万点券祝您游戏愉快！"])]
+        self.assertEqual(claim_newbie(self.backend)["status"], "unknown")
+
+    def test_unexpected_offer_preserves_page(self):
+        for lines in (["背包空间不足，请先整理。"], ["您确定要领取其他礼包吗？"]):
+            self.dialog = CLOSED
+            self.pages = [home(1200, 300), page(0, lines)]
+            result = claim_newbie(self.backend)
+            self.assertEqual(result["status"], "rejected")
+            self.assertEqual(result["details"]["lines"], lines)
+
+    def test_arrival_uses_non_gm_link_and_actual_cost(self):
+        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+        args = parser().parse_args(
+            ["quick", "teleport", "apply", "--destination", "101000000", "--request-id", REQUEST]
+        )
+        result = dispatch(self.backend, args)
+        self.assertEqual(
+            (result["status"], result["before"], result["map_id"], result["price"]),
+            ("arrived", 100000000, 101000000, 800),
+        )
+        self.assertEqual(
+            self.commands, [("open", None, None), ("click", 385, 60), ("click", 40, 60), ("click", 40, 60)]
+        )
+        self.assertEqual(self.apply()["status"], "duplicate")
+
+    def test_insufficient_for_live_price_does_not_click_destination(self):
+        self.pages = [home(1200, 300), MENU, page(4, ["魔法密林"], ((2, "魔法密林（消耗2千金币）"),))]
+        result = self.apply()
+        self.assertEqual(
+            (result["status"], result["reason"], result["price"]), ("rejected", "insufficient_mesos", 2000)
+        )
+        self.assertEqual(len(self.commands), 3)
+
+    def test_live_price_replaces_catalog_even_on_success(self):
+        def arrival():
+            self.state.update(map_id=104040000, scene_generation=6)
+            self.mesos -= 710
+            return CLOSED
+
+        maps = page(4, ["射手训练场"], ((0, "射手训练场（710金币）　　 　　适合 1 ~ 15 级玩家"),))
+        self.pages = [home(1200, 300), MENU, maps, arrival]
+        result = teleport_apply(self.backend, destination=104040000)
+        self.assertEqual((result["status"], result["price"], result["mesos_after"]), ("arrived", 710, 490))
+
+    def test_same_map_or_unknown_destination_does_not_open_center(self):
+        for target in (100000000, 999999999):
+            self.assertEqual(teleport_apply(self.backend, destination=target)["status"], "rejected")
+        with self.assertRaises(ClientError):
+            claim_newbie(self.backend, request_id="../bad")
+        self.assertEqual(self.commands, [])
+
+    def test_offscreen_choice_and_wrong_category_do_not_dispatch(self):
+        self.pages = [
+            home(1200, 300),
+            MENU,
+            {**TOWNS, "game_rect": {"left": 70, "right": 200, "top": 10, "bottom": 400}},
+        ]
+        self.assertEqual(self.apply()["reason"], "target_offscreen")
+        self.dialog = CLOSED
+        self.pages = [home(1200, 300), page(4, ["分类"], ((2, "BOSS地图"),))]
+        self.assertEqual(teleport_apply(self.backend, destination=101000000)["reason"], "choice_changed")
+
+    def test_reject_closed_wrong_destination_or_unpriced(self):
+        for item in (CLOSED, page(4, ["其他"], ((2, "射手村（消耗8百金币）"),)), page(4, ["目标"], ((2, "魔法密林"),))):
+            self.dialog = CLOSED
+            self.pages = [home(1200, 300), MENU, item]
+            result = teleport_apply(self.backend, destination=101000000)
+            self.assertEqual(result["status"], "rejected")
+            self.assertEqual(self.pages, [])
+
+    def test_page_changes_before_click(self):
+        self.pages = [home(1200, 300), MENU, TOWNS]
+
+        def read(domain):
+            if self.dialog is TOWNS and domain == "character":
+                self.dialog = MENU
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        self.assertEqual(self.apply()["reason"], "dialog_changed")
+        self.assertEqual(len(self.commands), 3)
+
+    def test_reject_identity_change_or_lua(self):
+        self.state["scripts"] = [{"status": "running", "control_released": False}]
+        self.assertEqual(self.apply()["reason"], "input_busy")
+        self.assertEqual(self.commands, [])
+        self.state["scripts"] = []
+
+        def change():
+            self.state["scene_generation"] = 6
+            return MENU
+
+        self.pages = [home(1200, 300), change]
+        self.assertEqual(teleport_apply(self.backend, destination=101000000)["reason"], "scene_changed")
+
+    def test_unknown_not_replayed(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "未知")
+
+        self.pages = [home(1200, 300), MENU, TOWNS, lost]
+        self.assertEqual(self.apply()["status"], "unknown")
+        self.assertEqual(self.apply()["status"], "duplicate")
+        self.assertEqual(len(self.commands), 4)
+
+    def test_missing_arrival_or_wrong_charge_is_unknown(self):
+        def wrong_charge():
+            self.state.update(map_id=101000000, scene_generation=6)
+            return CLOSED
+
+        for result in (CLOSED, wrong_charge):
+            self.pages = [home(1200, 300), MENU, TOWNS, result]
+            self.assertEqual(teleport_apply(self.backend, destination=101000000)["status"], "unknown")

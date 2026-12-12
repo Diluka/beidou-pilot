@@ -190,6 +190,16 @@ def parser() -> Parser:
             action.add_argument("--instance-id", required=True)
             action.add_argument("--character-id", type=int, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
+    claim = actions.add_parser("claim", parents=[common], allow_abbrev=False, help="领取脚本中心新人福利")
+    claim.add_argument("reward", choices=["newbie"])
+    claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
+    teleport = actions.add_parser("teleport", parents=[common], allow_abbrev=False, help="查询或执行超级传送")
+    transfers = teleport.add_subparsers(dest="transfer", required=True, parser_class=Parser)
+    plan = transfers.add_parser("plan", parents=[common], allow_abbrev=False, help="只读查询落点与余程")
+    plan.add_argument("--to", type=map_number, required=True)
+    apply = transfers.add_parser("apply", parents=[common], allow_abbrev=False, help="传送到指定菜单落点")
+    apply.add_argument("--destination", type=map_number, required=True)
+    apply.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复传送")
     choose_action = actions.add_parser("choose", parents=[common], allow_abbrev=False)
     choose_action.add_argument("selector", help="当前脚本中心页面的选项文字、编号或引用")
     click_action = actions.add_parser("click", parents=[common], allow_abbrev=False)
@@ -672,18 +682,29 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .quick_move import quick_targets
 
         return quick_targets(backend)
-    if cmd == "quick" and args.quick_action == "center":
-        from .script_center import open_center
+    if cmd == "quick" and args.quick_action == "teleport" and args.transfer == "plan":
+        from .observations import NativeObserver
+        from .teleport_catalog import destination_for, teleport_plan
 
-        return open_center(backend)
-    if cmd == "quick" and args.quick_action == "choose":
-        from .script_center import choose as choose_dialog
+        if destination_for(args.to) is not None:
+            return teleport_plan(args.to)
+        return teleport_plan(args.to, NativeObserver(backend.root, backend.name, backend.instance).route)
+    if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport"}:
+        from . import script_center
 
-        return choose_dialog(backend, args.selector)
-    if cmd == "quick" and args.quick_action == "click":
-        from .script_center import click as click_dialog
+        # 一次服务可跨多页，单步菜单操作也必须使用同一输入锁。
+        with control(backend, f"quick {args.quick_action}"):
+            if args.quick_action == "center":
+                return script_center.open_center(backend)
+            if args.quick_action == "choose":
+                return script_center.choose(backend, args.selector)
+            if args.quick_action == "click":
+                return script_center.click(backend, args.selector)
+            from .quick_service import claim_newbie, teleport_apply
 
-        return click_dialog(backend, args.selector)
+            if args.quick_action == "claim":
+                return claim_newbie(backend, request_id=args.request_id)
+            return teleport_apply(backend, destination=args.destination, request_id=args.request_id)
     if cmd in {"login", "character"}:
         from .first_character import execute
 
@@ -1333,6 +1354,22 @@ def main(argv: list[str] | None = None) -> int:
             raise ClientError("usage", "script " + args.action + " 需要UTF-8 Lua文件或目录脚本包。")
         if unrecognized:
             raise ClientError("usage", "unrecognized arguments: " + " ".join(unrecognized))
+        if (
+            args.command == "quick"
+            and args.quick_action == "teleport"
+            and args.transfer == "plan"
+            and not os.environ.get("RUN_ID")
+        ):
+            # 直达落点只依赖版本化目录。宿主没有运行实例时不能查询普通门户余程。
+            from .teleport_catalog import teleport_plan
+
+            print(
+                json.dumps(
+                    {"ok": True, "command": "quick", "backend": "beidou", "data": teleport_plan(args.to)},
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         if args.command == "script" and args.action == "describe":
             if args.session is not None or args.continuous or args.seconds != 30:
                 raise ClientError("usage", "script describe只接收Lua文件和通用选择选项。")

@@ -231,7 +231,17 @@ nodes:
   - kind: document
     value: docs/LUA_API.md
     description: 公共 Lua API 的实际消费范围。
+- id: world-interaction.quick-service
+  kind: scenario
+  name: 使用脚本中心的快捷服务
+  summary: 复用同一套菜单选项核对与结果确认，提供新人福利和超级传送。
+  aliases: [新人福利, 超级传送, 帮助按钮]
+  anchors:
+  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: claim_newbie, description: 比较新人福利的实际到账和领取状态。}
+  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: teleport_apply, description: 核实菜单目的地和实际到图。}
+  - {kind: symbol, file: cli/beidou_pilot/teleport_catalog.py, value: teleport_plan, description: 提供目录落点与原生门户余程。}
 relations:
+- {from: world-interaction.quick-service, type: part_of, to: world-interaction, summary: 快捷服务负责脚本中心交互，不负责选择完整出行路线。}
 - from: world-interaction.npc-contact
   type: part_of
   to: world-interaction
@@ -389,6 +399,41 @@ relations:
   to: game-observation.truth
   summary: 未知库存、报价或钱包读数不能支持交易。
 flows:
+- id: world-interaction.quick-service.flow
+  name: 领取新人福利或传送到指定落点
+  summary: 只读查询不打开菜单。实际领取或传送时，快捷服务在原版脚本中心逐页核实选项、余额与操作结果。
+  scenario: world-interaction.quick-service
+  startsAt: [plan, request]
+  steps:
+  - {id: plan, kind: action, name: 查询目标的传送落点, summary: 直达优先，非直达只考虑城镇和练级图作为中转。}
+  - {id: candidates, kind: outcome, name: 返回落点与剩余门户路线, summary: 由调用方决定是否前往哪个落点，不发生传送或扣费。}
+  - {id: request, kind: decision, name: 可以发起本次操作吗？, summary: 请求未执行，角色已入图、控制空闲且对话和商店已关闭。}
+  - {id: select, kind: decision, name: 核对首页余额和所请求的菜单项, summary: 只操作当前页面中唯一匹配的选项。}
+  - {id: offer, kind: decision, name: 角色可领新人福利吗？, summary: 区分已领提示和含具体金币与点券的确认页。}
+  - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
+  - {id: grant, kind: action, name: 确认领取一次, summary: 核对发奖文字、金币和重新打开首页后的点券差额。}
+  - {id: price, kind: decision, name: 目的地和标价可核实且金币足够吗？, summary: 核对类别和具体落点，目录参考价不替代页面实价。}
+  - {id: transfer, kind: action, name: 选择一次目标落点, summary: 比较实到地图和实际扣费。}
+  - {id: check, kind: decision, name: 实际变化与本次操作相符吗？, summary: 不能仅凭菜单翻页或请求发出就认定成功。}
+  - {id: done, kind: outcome, name: 返回已到账或已到达, summary: 返回核实后的余额或地图。}
+  - {id: stop, kind: outcome, name: 不提交最终操作, summary: 重复请求或前置条件不符时保留原状。}
+  - {id: unknown, kind: outcome, name: 保留未确认结果, summary: 不重放领取或付费传送。}
+  transitions:
+  - {from: plan, to: candidates}
+  - {from: request, when: 可以, to: select}
+  - {from: request, when: 不可以, to: stop}
+  - {from: select, when: 新人福利, to: offer}
+  - {from: select, when: 超级传送, to: price}
+  - {from: select, when: 页面不匹配, to: stop}
+  - {from: offer, when: 已领取, to: claimed}
+  - {from: offer, when: 可领取, to: grant}
+  - {from: offer, when: 其他提示, to: stop}
+  - {from: price, when: 是, to: transfer}
+  - {from: price, when: 否, to: stop}
+  - {from: grant, to: check}
+  - {from: transfer, to: check}
+  - {from: check, when: 相符, to: done}
+  - {from: check, when: 无法确认, to: unknown}
 - id: world-interaction.fixed-taxi.flow
   name: 单次乘坐已验证固定出租车
   summary: 在任何点击前完成精确准入并建立持久 fence；开始对话后逐页匹配，最终 yes 只点击一次，换图或费用未知时保留现场且不重放。
