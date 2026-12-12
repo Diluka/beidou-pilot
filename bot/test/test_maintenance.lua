@@ -126,4 +126,33 @@ local timeout=prepare_scroll(12)
 assert(not maintenance.step(timeout,context))
 context.tick.time=context.tick.time+9
 assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and calls==2)
+-- 续启后不能丢失原组和剩余可购组数；空组充值一笔，下一笔才是补缺组。
+game.world.map_id,game.character.mesos=100,50000
+game.inventory.items[1].quantity,game.inventory.items[5].quantity=20,200
+game.inventory.equipped={{slot=-11,item_id=1472000}}
+game.inventory.items[6]={inventory_type=2,slot=5,item_id=2070000,quantity=0}
+shop.items[#shop.items+1],shop.recharge=2070000,true
+catalog.by_id[2070000]={item_id=2070000,basic=true,stack_max=500}
+catalog.sold[2070000]={shop}
+worker=init()
+assert(maintenance.start(worker,"supply","empty-group"))
+assert(not maintenance.step(worker,context))
+q=worker.query
+file=assert(io.open(q.path..".result","wb")); file:write(q.header,"\nG\t100\nend\n");file:close()
+opened=action(worker,"shop_open")
+assert(opened.resume.new_groups==7 and opened.resume.needs_groups)
+live.recharges={{item_id=2070000,slot=5,quantity=0,capacity=500,cost=157}}
+live.groups={{item_id=2070000,capacity=500,cost=500}}
+worker=reply(opened,{ok=true,shop=live})
+local charge=action(worker,"shop_recharge")
+assert(charge.operation.slot==5 and charge.operation.quantity==0 and charge.operation.cost==157)
+assert(charge.resume.tx.groups_before=="5:2070000:0;" and not charge.resume.tx.slots_before)
+game.character.mesos,game.inventory.items[6].quantity=49843,500
+worker=reply(charge,{ok=true,shop=live})
+local group=action(worker,"shop_buy_group")
+assert(group.resume.new_groups==7 and group.operation.capacity==500 and group.operation.slot==nil)
+game.inventory.items[7]={inventory_type=2,slot=6,item_id=2070000,quantity=500}
+game.character.mesos=49343
+worker=reply(group,{ok=true,shop=live})
+assert(action(worker,"shop_buy_group").resume.new_groups==6)
 print("maintenance: confirmed shop handoff, stock checks and cancellation passed")

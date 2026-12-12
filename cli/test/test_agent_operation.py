@@ -100,7 +100,7 @@ class AgentOperationTest(unittest.TestCase):
         lease = json.loads(self.supervisor.control_lease_path.read_text())
         self.assertEqual(lease["token"], os.environ[TOKEN_ENV])
         self.assertEqual("7", os.environ[CHARACTER_ENV])
-        if args == ["shop", "read"]:
+        if args in (["shop", "read"], ["shop", "read", "--include-recharges"]):
             return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
             self.resumes.append(json.loads(os.environ["BEIDOU_AGENT_RESUME"]))
@@ -325,6 +325,41 @@ class AgentOperationTest(unittest.TestCase):
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "closed")
+
+    def test_zero_quantity_recharges_the_same_slot_and_reads_remaining_quotes(self):
+        self.handoff["resume"]["needs_groups"] = True
+        self.handoff["operation"] = {
+            "kind": "shop_recharge",
+            "npc_id": 123,
+            "item_id": 2070000,
+            "slot": 7,
+            "quantity": 0,
+            "cost": 157,
+            "capacity": 500,
+        }
+        self.shop["recharges"] = [{"item_id": 2070000, "slot": 8, "quantity": 300, "cost": 63, "capacity": 500}]
+        self.response["data"].update(
+            npc_id=123, item_id=2070000, slot=7, quantity_before=0, quantity_after=500, mesos_after=343
+        )
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][-4:], ["--slot", "7", "--quantity-before", "0"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "recharged")
+        self.assertEqual(self.resumes[0]["result"]["shop"]["recharges"], self.shop["recharges"])
+
+    def test_group_purchase_is_one_group_and_requires_full_capacity(self):
+        self.handoff["operation"] = {
+            "kind": "shop_buy_group",
+            "npc_id": 123,
+            "item_id": 2330000,
+            "cost": 600,
+            "capacity": 800,
+        }
+        self.response["data"].update(
+            npc_id=123, item_id=2330000, slot=5, count=1, capacity=800, shop_quote=600, mesos_before=900
+        )
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["shop", "buy-group", "2330000"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "bought_group")
 
     def test_close_wrong_npc_is_not_sent(self):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 99}

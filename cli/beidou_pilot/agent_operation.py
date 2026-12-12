@@ -19,6 +19,8 @@ _FIELDS = {
     "teleport": ("destination",),
     "shop_open": ("npc_id", "object_id"),
     "shop_buy": ("npc_id", "item_id", "count", "unit_price"),
+    "shop_recharge": ("npc_id", "item_id", "slot", "quantity", "capacity", "cost"),
+    "shop_buy_group": ("npc_id", "item_id", "capacity", "cost"),
     "shop_close": ("npc_id",),
 }
 _TTL_MS = 30_000
@@ -40,7 +42,9 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         raise SupplySupervisorError("未知主控操作或字段。")
     for key in _FIELDS[kind]:
         value = operation[key]
-        if type(value) is not int or not 1 <= value <= (1000 if key == "count" else 0xFFFFFFFF):
+        if type(value) is not int or not (0 if key == "quantity" else 1) <= value <= (
+            1000 if key == "count" else 0xFFFFFFFF
+        ):
             raise SupplySupervisorError(f"主控操作参数无效：{key}")
     if kind == "claim_newbie":
         return ["quick", "claim", "newbie", "--request-id", session]
@@ -51,6 +55,21 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["shop", "open", "--npc-template-id", npc, "--npc-object-id", str(operation["object_id"])]
     if kind == "shop_close":
         return ["shop", "close"]
+    if kind in ("shop_recharge", "shop_buy_group"):
+        args = [
+            "shop",
+            "recharge" if kind == "shop_recharge" else "buy-group",
+            str(operation["item_id"]),
+            "--expect-npc",
+            npc,
+            "--capacity",
+            str(operation["capacity"]),
+            "--cost",
+            str(operation["cost"]),
+        ]
+        if kind == "shop_recharge":
+            args.extend(["--slot", str(operation["slot"]), "--quantity-before", str(operation["quantity"])])
+        return args
     return [
         "shop",
         "buy",
@@ -90,8 +109,8 @@ def _check_scene(
     return {"map_id": target, "scene_generation": scene}
 
 
-def _shop(supervisor: SupplySupervisor, npc: JsonValue) -> JsonObject | None:
-    shop = supervisor._data(["shop", "read"])
+def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False) -> JsonObject | None:
+    shop = supervisor._data(["shop", "read", "--include-recharges"] if groups else ["shop", "read"])
     rows = shop.get("buy_items")
     if (
         shop.get("open") is not True
@@ -106,6 +125,7 @@ def _shop(supervisor: SupplySupervisor, npc: JsonValue) -> JsonObject | None:
         "open": True,
         "npc_id": npc,
         "busy": shop.get("busy"),
+        **({"recharges": shop.get("recharges"), "groups": shop.get("groups")} if groups else {}),
         "buy_items": [
             {key: item.get(key) for key in ("item_id", "unit_price", "bundle_quantity")}
             for item in cast(list[JsonObject], rows)
@@ -121,6 +141,9 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         code = error.get("code")
         if code in (
             "shop_action_rejected",
+            "shop_recharge_rejected",
+            "inventory_full",
+            "skills_unavailable",
             "shop_lifecycle_rejected",
             "shop_action_publish_failed",
             "shop_lifecycle_publish_failed",
@@ -164,6 +187,34 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         status = "opened"
     elif kind == "shop_close" and data.get("closed") is True:
         status = "closed"
+    elif kind in ("shop_recharge", "shop_buy_group"):
+        if (
+            data.get("completed") is not True
+            or data.get("character_id") != request.character_id
+            or data.get("instance_id") != request.instance_id
+            or data.get("run_id") != request.run_id
+            or data.get("scene_generation") != handoff["scene_generation"]
+            or any(data.get(k) != operation[k] for k in ("item_id", "npc_id"))
+            or type(data.get("mesos_before")) is not int
+            or data.get("mesos_after") != data["mesos_before"] - operation["cost"]
+        ):
+            raise SupplySupervisorError("补充组的实例、槽位或扣款不符。")
+        if kind == "shop_recharge":
+            if (
+                data.get("slot") != operation["slot"]
+                or data.get("quantity_before") != operation["quantity"]
+                or data.get("quantity_after") != operation["capacity"]
+            ):
+                raise SupplySupervisorError("充值原槽或充满数量不符。")
+            status = "recharged"
+        elif (
+            data.get("capacity") == operation["capacity"]
+            and data.get("shop_quote") == operation["cost"]
+            and data.get("count") == 1
+        ):
+            status = "bought_group"
+        else:
+            raise SupplySupervisorError("未确认一笔新增一整组。")
     elif (
         kind == "shop_buy"
         and data.get("completed") is True
@@ -203,10 +254,14 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         else:
             response = supervisor.runner(args, 150 if args[0] == "quick" else 20)
             result = _receipt(response, handoff, request)
-        if kind in ("shop_open", "shop_buy"):
+        if kind in ("shop_open", "shop_buy", "shop_buy_group", "shop_recharge"):
             # 后续报价缺失不能抹掉已确认的本次成交或明确拒绝，也不能沿用旧报价。
             try:
-                result["shop"] = _shop(supervisor, operation["npc_id"])
+                result["shop"] = _shop(
+                    supervisor,
+                    operation["npc_id"],
+                    groups=cast(JsonObject, handoff["resume"]).get("needs_groups") is True,
+                )
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
         result.update(_check_scene(supervisor, request, handoff, arrived=result["status"] == "arrived"))

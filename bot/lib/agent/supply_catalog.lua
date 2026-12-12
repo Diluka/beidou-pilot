@@ -37,6 +37,7 @@ local function parse(text)
         end
         if group == 207 or group == 233 then
             item.base_stack_max = stack
+            item.basic = id == 2070000 or id == 2330000
         else
             item.stack_max = stack
         end
@@ -50,12 +51,13 @@ local function parse(text)
         local location = map .. ":" .. npc
         if npc == 0 or shop == 0 or locations[location] then return end
         locations[location] = true
-        local ids = {}
+        local ids, recharge = {}, false
         for j = 5, #fields do
             if not known[fields[j]] or (j > 5 and fields[j] <= fields[j - 1]) then return end
             ids[j - 4] = fields[j]
+            if fields[j] == 2070000 or fields[j] == 2330000 then recharge = true end
         end
-        result.shops[i] = { map_id = map, npc_id = npc, shop_id = shop, items = ids, recharge = false }
+        result.shops[i] = { map_id = map, npc_id = npc, shop_id = shop, items = ids, recharge = recharge }
     end
     if not lines() then return result end
 end

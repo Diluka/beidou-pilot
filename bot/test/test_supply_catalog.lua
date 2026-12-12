@@ -27,8 +27,9 @@ local items = catalog.by_id
 assert(#catalog.medicines == 2 and items[2000001].recovery.hp == 150 and items[2000001].stack_max == 100)
 assert(items[2000002].req_level == 10 and items[2000002].recovery.hpR == 50 and items[2000002].recovery.mpR == 25)
 assert(items[2030000].stack_max == 100 and items[2060000].stack_max == 2000 and items[2120000].stack_max == 200)
-assert(items[2070000].base_stack_max == 500 and not items[2070000].stack_max and not items[2070000].basic)
-assert(items[2330000].base_stack_max == 800 and not items[2330000].stack_max and not items[2330000].basic)
+assert(items[2070000].base_stack_max == 500 and not items[2070000].stack_max and items[2070000].basic)
+assert(items[2330000].base_stack_max == 800 and not items[2330000].stack_max and items[2330000].basic)
+assert(read((text:gsub("2120000\n$", "2330000\n"))).shops[1].recharge)
 local shop = catalog.shops[1]
 assert(shop.map_id == 1 and shop.npc_id == 10 and shop.shop_id == 20 and shop.recharge == false)
 assert(catalog.sold[2000001] and not catalog.sold[2000002] and catalog.sold[2120000])

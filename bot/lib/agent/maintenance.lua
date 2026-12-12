@@ -267,7 +267,16 @@ local function return_from_operation(self, context)
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
-    if op.kind == "shop_buy" then
+    if op.kind == "shop_buy" or op.kind == "shop_recharge" or op.kind == "shop_buy_group" then
+        if job.tx.groups_before then
+            job.tx.slots_before = {}
+            for slot, id, quantity in job.tx.groups_before:gmatch("(%d+):(%d+):(%d+);") do
+                job.tx.slots_before[tonumber(slot)] = {item_id = tonumber(id), quantity = tonumber(quantity)}
+            end
+            job.tx.groups_before = nil
+            self.cycle.new_groups, self.cycle.family = job.new_groups, job.family
+            self.cycle.character_id = job.tx.character_id
+        end
         self.cycle.pending, job.tx = job.tx, nil
         if not result.ok then
             trade.reject(self.cycle, result.reason)
@@ -275,6 +284,7 @@ local function return_from_operation(self, context)
         else
             local ok, reason = trade.confirm(self.cycle, self.stock)
             if not ok then return reason end
+            job.new_groups = self.cycle.new_groups
             job.batches = (job.batches or 0) + 1
         end
     elseif op.kind ~= "shop_open" or not result.ok then
@@ -287,6 +297,15 @@ end
 local function supply_step(self, context)
     local job, p, game = self.job, self.stock, context.game
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
+    local ammo = p.roles.ammo
+    if ammo and ammo.family and not job.family then
+        job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
+    end
+    if job.needs_groups then
+        if not ammo or job.family ~= ammo.family then return finish(self, context, "weapon_changed") end
+        self.cycle.family, self.cycle.new_groups = job.family, job.new_groups
+        self.cycle.character_id = p.character_id
+    end
     if not job.target then
         local shop, reason
         -- 没有金币或所有待购物品都装不下时，换商店也无济于事。已有组可原槽充值。
@@ -355,6 +374,20 @@ local function supply_step(self, context)
         job.tx = tx
         return handoff(self, context, {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
             count = tx.count, unit_price = tx.cost // tx.count})
+    end
+    if tx and (tx.kind == "recharge" or tx.kind == "buy_group") then
+        -- 原生终态有节点上限且会把数字键转成字符串。只携带同类组的紧凑快照。
+        local groups = {}
+        for slot, item in pairs(tx.slots_before) do
+            if item.item_id // 10000 == job.family then
+                if not item.quantity then return finish(self, context, "group_unavailable") end
+                groups[#groups+1] = ("%d:%d:%d;"):format(slot, item.item_id, item.quantity)
+            end
+        end
+        tx.groups_before, tx.slots_before = table.concat(groups), nil
+        job.tx = tx
+        return handoff(self, context, {kind = "shop_" .. tx.kind, npc_id = job.npc, item_id = tx.item_id,
+            capacity = tx.target, cost = tx.cost, slot = tx.slot, quantity = tx.slot and tx.quantity_before or nil})
     end
     if tx and tx.kind == "wait" then return finish(self, context, tx.reason) end
     if tx and tx.kind == "hold" then return finish(self, context, tx.reason) end

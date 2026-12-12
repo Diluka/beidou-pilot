@@ -289,7 +289,9 @@ def parser() -> Parser:
     q.add_argument("id", type=int)
     q.add_argument("key")
     q = command("shop", "读取当前普通商店，并执行原生开关与已指定的买卖")
-    q.add_argument("action", choices=["read", "open", "buy", "sell", "close"], default="read", nargs="?")
+    q.add_argument(
+        "action", choices=["read", "open", "buy", "sell", "close", "recharge", "buy-group"], default="read", nargs="?"
+    )
     q.add_argument("item", nargs="?", type=int)
     q.add_argument("--count", type=int, default=1)
     q.add_argument("--slot", type=int)
@@ -298,6 +300,10 @@ def parser() -> Parser:
     q.add_argument("--npc-template-id", type=int)
     q.add_argument("--expect-npc", type=int, help="buy 交接时核对商店 NPC 模板")
     q.add_argument("--expect-unit-price", type=int, help="buy 交接时核对已选单价")
+    q.add_argument("--include-recharges", action="store_true", help="read 计算当前角色的整组充值费用")
+    q.add_argument("--quantity-before", type=int, help="原槽剩余数量，允许空组")
+    q.add_argument("--capacity", type=int, help="本组充满后的预期数量")
+    q.add_argument("--cost", type=int, help="单组充值或新购的预期总价")
     q.add_argument("--subject-fingerprint")
     q.add_argument("--dominator-slot", type=int)
     q.add_argument("--dominator-fingerprint")
@@ -480,6 +486,8 @@ def _await_agent_sessions(
                 raise _agent_start_error(controller)
             if controller.get("return_reason") == "advance_handoff":
                 return {"agent_sessions": found, "handoff": "advance"}
+            if controller.get("return_reason") == "agent_handoff" and controller.get("control_released") is True:
+                return {"agent_sessions": found, "handoff": "agent"}
             value = controller.get("return_value")
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
@@ -664,6 +672,8 @@ def start_default_bot(
                 report["handoff"] = "advance"
             elif completed.get("return_reason") == "supply_handoff":
                 report["handoff"] = "supply"
+            elif completed.get("return_reason") == "agent_handoff" and context.get("agent_maintenance"):
+                report["handoff"] = "agent"
     if automatic and report["status"] != "running" and not report.get("handoff"):
         raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
     return report
@@ -1304,6 +1314,46 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         sale_guard = (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint)
         npc_target = (args.npc_object_id, args.npc_template_id)
+        if args.include_recharges and args.action != "read":
+            raise ClientError("usage", "--include-recharges 仅用于 shop read。")
+        if args.action in ("recharge", "buy-group") or args.include_recharges:
+            if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
+                raise ClientError("unsupported_capability", "补充式物品报价和交易目前仅支持开发服。")
+        if args.action in ("recharge", "buy-group"):
+            if (
+                any(
+                    value is not None for value in (*sale_guard, *npc_target, args.expect_unit_price, args.max_proceeds)
+                )
+                or args.count != 1
+                or not all(v and v > 0 for v in (args.item, args.expect_npc, args.cost, args.capacity))
+            ):
+                raise ClientError("usage", "每笔只处理一组，必须指定物品、--expect-npc、--cost 和 --capacity。")
+            if args.action == "buy-group":
+                if args.slot is not None or args.quantity_before is not None:
+                    raise ClientError("usage", "初购一组不指定已有槽位或数量。")
+                return shop.buy_group(
+                    backend, npc_id=args.expect_npc, item_id=args.item, capacity=args.capacity, cost=args.cost
+                )
+            if (
+                not args.slot
+                or args.slot < 0
+                or args.quantity_before is None
+                or not 0 <= args.quantity_before < args.capacity
+            ):
+                raise ClientError("usage", "充值需指定 --slot 和低于上限的 --quantity-before。")
+            from .shop_recharge import recharge
+
+            return recharge(
+                backend,
+                npc_id=args.expect_npc,
+                item_id=args.item,
+                slot=args.slot,
+                quantity=args.quantity_before,
+                capacity=args.capacity,
+                cost=args.cost,
+            )
+        if any(value is not None for value in (args.quantity_before, args.capacity, args.cost)):
+            raise ClientError("usage", "组容量和费用仅适用于 recharge、buy-group。")
         if args.expect_npc is not None or args.expect_unit_price is not None:
             if (
                 args.action != "buy"
@@ -1320,7 +1370,22 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.action != "open" and any(value is not None for value in npc_target):
             raise ClientError("usage", "NPC 原生身份只适用于 shop open。")
         if args.action == "read":
-            return shop.read_shop(backend)
+            view = shop.read_shop(backend)
+            if args.include_recharges and view.get("open") is True:
+                from .recharge_quote import capacities, quotes
+
+                view["recharges"] = quotes(backend)
+                limits = capacities(backend)
+                view["groups"] = [
+                    {"item_id": item["item_id"], "capacity": limits[item["item_id"]], "cost": item["unit_price"]}
+                    for item in cast(list[JsonObject], view["buy_items"])
+                    if item["item_id"] in limits
+                    and item.get("bundle_quantity") == 1
+                    and item.get("raw_price") == item.get("unit_price")
+                    and type(item["unit_price"]) is int
+                    and item["unit_price"] > 0
+                ]
+            return view
         if args.action == "open":
             if (
                 any(value is None for value in npc_target)
