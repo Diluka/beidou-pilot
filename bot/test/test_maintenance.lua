@@ -42,6 +42,22 @@ local function reply(handoff, result)
     context.agent_resume = nil
     return worker
 end
+context.agent_maintenance=true
+local checking=init()
+game.dialog={dialog_open=true}
+assert(not maintenance.step(checking,context) and not checking.pet.done)
+game.dialog.dialog_open=false
+local check=action(checking,"pet_check")
+assert(check.operation.item_id==5000001 and check.operation.slot==1)
+local already=reply(check,{ok=true,status="active"})
+assert(maintenance.step(already,context).status=="active" and not already.handoff)
+local stored=reply(check,{ok=true,status="stored"})
+local summon=action(stored,"pet_summon")
+local verified=reply(summon,{ok=true,status="active"})
+assert(maintenance.step(verified,context).status=="active" and verified.pet.done)
+local uncertain=reply(summon,{ok=true,status="stored"})
+assert(maintenance.step(uncertain,context).status=="summon_unconfirmed" and not uncertain.handoff)
+context.agent_maintenance=nil
 local worker=init()
 assert(not maintenance.step(worker,context))
 assert(worker.pet.reason=="summon_unconfirmed" and not worker.job)

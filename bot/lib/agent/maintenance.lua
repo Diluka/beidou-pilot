@@ -14,9 +14,14 @@ local M = {}
 -- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
 local function ownership(inventory)
     if inventory.status ~= "ok" or not inventory.checksums_valid then return nil end
+    local found
     for _, item in ipairs(inventory.items or {}) do
-        if item.inventory_type == 5 and item.item_id // 10000 == 500 then return true end
+        if item.inventory_type == 5 and item.item_id // 10000 == 500 then
+            if found then return true end
+            found = item
+        end
     end
+    if found then return true, found.item_id, found.slot end
 end
 
 local function new_cycle(job)
@@ -45,7 +50,7 @@ function M.new(context)
     local receipt = context.agent_resume
     if receipt then
         self.job, self.receipt = receipt.resume, receipt
-        self.pet.done, self.pet.reason = true, self.job.pet_reason
+        self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
         self.report.supply = self.job.kind
     end
@@ -53,6 +58,7 @@ function M.new(context)
 end
 
 function M.cancel(self)
+    if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason = true, "cancelled" end
     if self.query then query.cancel(self.query) end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
@@ -75,7 +81,10 @@ local function finish(self, context, reason)
     local job = self.job
     local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe"
     if self.query then query.cancel(self.query) end
-    if job.kind == "supply" then
+    if job.kind == "pet" then
+        self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
+        self.report.supply = "watching"
+    elseif job.kind == "supply" then
         self.report.supply = reason
         self.restocked = true
         -- 本轮未买齐时保留结果。相同的缺货事实不导致无限往返；新指令仍可主动补给。
@@ -138,7 +147,7 @@ end
 local function observe(self, context, now)
     local game = context.game
     local has_pet = ownership(game.inventory)
-    if not self.pet.done then
+    if not self.pet.done and not has_pet and not self.job then
         pet.step(self.pet, {owned = has_pet})
         self.report.pet = self.pet.reason
         io_module.event(context, "agent/pet", {reason = self.pet.reason})
@@ -398,7 +407,42 @@ local function supply_step(self, context)
     return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
 end
 
-function M.step(self, context, status, busy)
+local function check_pet(self, context, busy)
+    local game = context.game
+    local owned, id, slot = ownership(game.inventory)
+    if self.receipt then
+        local receipt = self.receipt
+        self.receipt = nil
+        local op, result = receipt.operation, receipt.result
+        if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
+            or result.scene_generation ~= game.world.scene_generation or op.item_id ~= id or op.slot ~= slot then
+            return finish(self, context, "pet_target_changed")
+        end
+        if not result.ok or (result.status ~= "active" and result.status ~= "stored") then
+            return finish(self, context, result.reason or "summon_unconfirmed")
+        end
+        if op.kind == "pet_summon" then
+            return finish(self, context, result.status == "active" and "active" or "summon_unconfirmed")
+        end
+        if op.kind ~= "pet_check" then return finish(self, context, "pet_target_changed") end
+        local action = pet.step(self.pet, {owned = owned, pet_id = id, active = result.status == "active"})
+        if action and action.kind == "summon" then
+            return handoff(self, context, {kind = "pet_summon", item_id = id, slot = slot})
+        end
+        return finish(self, context, self.pet.reason)
+    end
+    if not id or not slot or not context.agent_maintenance then
+        pet.step(self.pet, {owned = owned})
+        self.report.pet = self.pet.reason
+        io_module.event(context, "agent/pet", {reason = self.pet.reason})
+    elseif not busy and not game.world.dead and game.character.hp ~= 0
+        and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
+        self.job = {kind = "pet", auto = true}
+        return handoff(self, context, {kind = "pet_check", item_id = id, slot = slot})
+    end
+end
+
+function M.step(self, context, status, busy, has_request)
     local now, game = context.tick.time, context.game
     if not game.world.ready or not game.character.id then return end
     if self.job and self.child then
@@ -412,6 +456,10 @@ function M.step(self, context, status, busy)
     if now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
         observe(self, context, now)
         self.next_check = now + 1
+    end
+    if not self.pet.done and (not self.job or self.job.kind == "pet") then
+        local result = check_pet(self, context, busy or has_request or self.suppress)
+        if result then return result end
     end
     if self.receipt then
         local reason = return_from_operation(self, context)

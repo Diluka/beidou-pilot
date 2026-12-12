@@ -17,6 +17,8 @@ from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisor
 _FIELDS = {
     "claim_newbie": (),
     "teleport": ("destination",),
+    "pet_check": ("item_id", "slot"),
+    "pet_summon": ("item_id", "slot"),
     "shop_open": ("npc_id", "object_id"),
     "shop_buy": ("npc_id", "item_id", "count", "unit_price"),
     "shop_recharge": ("npc_id", "item_id", "slot", "quantity", "capacity", "cost"),
@@ -48,6 +50,14 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
             raise SupplySupervisorError(f"主控操作参数无效：{key}")
     if kind == "claim_newbie":
         return ["quick", "claim", "newbie", "--request-id", session]
+    if kind in ("pet_check", "pet_summon"):
+        return [
+            "pet",
+            "check" if kind == "pet_check" else "summon",
+            str(operation["item_id"]),
+            "--slot",
+            str(operation["slot"]),
+        ]
     if kind == "teleport":
         return ["quick", "teleport", "apply", "--destination", str(operation["destination"]), "--request-id", session]
     npc = str(operation["npc_id"])
@@ -139,6 +149,17 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
+        if operation["kind"] in ("pet_check", "pet_summon") and code in (
+            "pet_target_invalid",
+            "pet_target_changed",
+            "pet_window_blocked",
+            "pet_slot_unavailable",
+            "pet_window_missing",
+            "pet_state_changed",
+            "pet_key_changed",
+            "pet_indicator_unavailable",
+        ):
+            return {"ok": False, "status": "unconfirmed", "reason": code}
         if code in (
             "shop_action_rejected",
             "shop_recharge_rejected",
@@ -183,6 +204,15 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
             raise SupplySupervisorError("新人福利结果未确认。")
+    elif kind in ("pet_check", "pet_summon"):
+        if (
+            data.get("character_id") != request.character_id
+            or data.get("item_id") != operation["item_id"]
+            or data.get("slot") != operation["slot"]
+            or data.get("status") not in ("stored", "active", "unconfirmed")
+        ):
+            raise SupplySupervisorError("宠物出战核对的身份或状态不符。")
+        status = data["status"]
     elif kind == "shop_open" and data.get("opened") is True and data.get("npc_id") == operation["npc_id"]:
         status = "opened"
     elif kind == "shop_close" and data.get("closed") is True:

@@ -283,6 +283,10 @@ def parser() -> Parser:
     q.add_argument("action", choices=["read", "input-status"], default="read", nargs="?")
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
+    q = command("pet", "在开发服通过原版装备窗口核对或激活唯一宠物")
+    q.add_argument("action", choices=["check", "summon"])
+    q.add_argument("item", type=int)
+    q.add_argument("--slot", type=int, required=True)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
     q = command("bind", "正常拖动技能或物品到指定快捷键，并核对映射")
     q.add_argument("kind", choices=["item", "skill"])
@@ -824,6 +828,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         "dialog",
         "ui",
         "equip",
+        "pet",
         "bind",
         "shop",
         "cashshop",
@@ -1299,6 +1304,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
             return input_status(backend)
         return backend.read("ui")
+    if cmd == "pet":
+        from .pet import inspect_pet
+
+        return inspect_pet(backend, args.item, args.slot, summon=args.action == "summon")
     if cmd == "equip":
         from . import items
 

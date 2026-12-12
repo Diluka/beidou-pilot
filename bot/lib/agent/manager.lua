@@ -872,7 +872,7 @@ function M.step(context, state)
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.mode ~= "area_continuous"
-        local result = maintenance.step(worker, context, status, busy)
+        local result = maintenance.step(worker, context, status, busy, state.active_request ~= nil)
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)
     end

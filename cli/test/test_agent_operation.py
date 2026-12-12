@@ -374,6 +374,14 @@ class AgentOperationTest(unittest.TestCase):
         self.assertEqual(self.actions, [["quick", "claim", "newbie", "--request-id", SESSION]])
         self.assertEqual(self.resumes[0]["result"]["cash_after"], 20100)
 
+    def test_pet_check_requires_the_same_slot_and_actor(self):
+        self.handoff["operation"] = {"kind": "pet_check", "item_id": 5000003, "slot": 1}
+        self.handoff["resume"] = {"kind": "pet"}
+        self.response["data"] = {"status": "stored", "character_id": 7, "slot": 1, "item_id": 5000003}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "check", "5000003", "--slot", "1"]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "stored")
+
     def test_teleport_requires_new_scene(self):
         self.handoff["operation"] = {"kind": "teleport", "destination": 200}
         self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}
