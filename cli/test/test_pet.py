@@ -128,7 +128,9 @@ class PetTest(unittest.TestCase):
 
         def close(backend, command, *, before_dispatch):
             self.assertEqual(command, "end")
-            before_dispatch({**guide, "buttons": [{**guide["buttons"][0], "uncalibrated_vector_x": 2874}]})
+            settled = {**guide["buttons"][0], "root_rect": {"left": 710, "top": 590}}
+            before_dispatch({**guide, "buttons": [settled]})
+            before_dispatch({**guide, "buttons": [{**settled, "uncalibrated_vector_x": 2874}]})
 
         act.side_effect = close
         self.backend.read.side_effect = [{"dialog_open": False}, guide, {"registered_talk_count": 0}, keys, keys]

@@ -156,7 +156,12 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
             check()
             guide = backend.read("dialog")
 
+        # 首次读到提示时窗口还可能在滑动；初读只绑定页面，不锁住移动中的按钮坐标。
+        # act 在选中按钮和真正点击前分别调用校验。两次实际命中矩形须一致。
+        button_rect = None
+
         def verify_guide(page: JsonObject) -> None:
+            nonlocal button_rect
             check()
             if (
                 page.get("npc_id") != 9010000
@@ -171,12 +176,10 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
                 raise ClientError("pet_window_blocked", "当前不是已核实的登录操作提示页，未关闭。")
 
             # 大图入场镜头仍在平移，uncalibrated_vector_x/y 会跟着变化。只认实际命中的结束按钮矩形。
-            def end_button(value: JsonObject):
-                return [b.get("root_rect") for b in value["buttons"] if b["control_id"] == 2]
-
-            expected = end_button(guide)
-            if len(expected) != 1 or not expected[0] or expected != end_button(page):
+            buttons = [b.get("root_rect") for b in page["buttons"] if b["control_id"] == 2]
+            if len(buttons) != 1 or not buttons[0] or (button_rect is not None and button_rect != buttons[0]):
                 raise ClientError("pet_window_blocked", "登录提示的结束按钮已变化，未点击。")
+            button_rect = buttons[0]
 
         if guide.get("dialog_open") is True:
             # 已能读到按钮不表示登录过渡已经放开输入。与脚本中心同样先等过 NPC 冷却，
