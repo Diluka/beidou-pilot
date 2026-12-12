@@ -78,7 +78,7 @@ flows:
     steps:
       - {id: observe, kind: action, name: 按平台分开当前活怪, summary: 按实例去重，不把上下层或静态刷怪点混算。}
       - {id: window, kind: action, name: 在各平台滑动同样大的选区, summary: 统计区内有可行攻击站位的怪，按数量分组。, notes: 沿用左右各 200、上下各 120 像素。重叠窗口分别计数，不将多个窗口相加。}
-      - {id: candidate, kind: decision, name: 当前最多的这一组能走到吗, summary: 跳过刚失败的落点，检查到接战位置的路线。}
+      - {id: candidate, kind: decision, name: 当前最多的这一组能走到吗, summary: 跳过刚失败的落点，检查到接战位置的路线。, notes: 选战场与探路都避开移动刚确认走不通的路线。下跳未能离地时先有限重试，仍可走落时不封死整个平台。}
       - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 同数选预计路程代价低的，优先从来路一侧接战。, notes: 例如可达的 6 只优先于近处的 3 只；若两处都是 6 只，优先少绕路的一处。完全同分时固定顺序，避免来回换目标。}
       - {id: next, kind: action, name: 试下一档怪群, summary: 只在数量更高的候选全不可达时降低要求。}
       - {id: empty, kind: outcome, name: 暂无可达怪群, summary: 回到主流程，等待或短程探路，不报全图清空。}

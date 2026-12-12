@@ -82,7 +82,7 @@ local function preferences(s, env)
     local motion = env.movement() or {}
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
-        skip_ids = s.skipped, exclude = s.excluded}
+        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked}
 end
 
 local function select_next(goal, env, world, shot, here, options, reason)
@@ -254,6 +254,10 @@ local function direct(goal, env)
     end
     local move = s.order and feedback(env, s.order, "movement")
     local fight = s.order and feedback(env, s.order, "combat")
+    if move and move.blocked_edges ~= s.blocked_edges then
+        s.blocked_edges, s.blocked = move.blocked_edges, {}
+        for edge in (s.blocked_edges or ""):gmatch("[^,]+") do s.blocked[edge] = true end
+    end
     if not c.on_ground then
         -- 绳上没有落点或长时间未接地时，没有可用的地面起点供再次选路。
         if move and move.phase == "blocked" then return move.reason or "route_blocked" end

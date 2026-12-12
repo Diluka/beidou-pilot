@@ -15,19 +15,21 @@ nav.platforms = {{index = 1, left = -2200, right = 2200, open_left = true, open_
 nav.ropes, nav.walls = {}, {}
 for key in pairs(nav.candidates) do nav.candidates[key] = {} end
 
-local function pack(mobs, id, x, count)
+local function pack(mobs, id, x, count, y)
+    y = y or 100
     for i = 1, count do
         local px = x + i * 12
-        mobs[#mobs + 1] = {object_id = id+i, x = px, y = 100, active = true,
-            attack_rect = {left = px-16, right = px+16, top = 69, bottom = 100}}
+        mobs[#mobs + 1] = {object_id = id+i, x = px, y = y, active = true,
+            attack_rect = {left = px-16, right = px+16, top = y-31, bottom = y}}
     end
 end
-local function scenario()
+local function scenario(navigation, spawns)
+    navigation = navigation or nav
     local c = {id = 7, x = 0, y = 100, hp = 100, max_hp = 100, on_ground = true, action_idle = true,
         magic_origin_is_caster = true, job = 200, mp = 150, skills_complete = true,
         skills = {["2001005"] = {level = 20, resource = {mpCon = 20, mad = 40, attackCount = 2}}}}
     local world = {map_id = 1, scene_generation = 8, ready = true, character = c, mobs = {}, monsters_complete = true}
-    local scene = {terrain = {status = "available", navigation = nav, monster_spawns = {}}}
+    local scene = {terrain = {status = "available", navigation = navigation, monster_spawns = spawns or {}}}
     local spec = {kind = "hunt", map_id = 1, character_id = 7, scene_generation = 8,
         hp_floor = 0.3, request_id = "hunt1", avoid_damage = true}
     local s, id
@@ -41,7 +43,7 @@ local function scenario()
     env.observe = function() return world end
     env.scene = function() return scene end
     env.movement = function() return {max_speed = 125, max_jump_height = 77} end
-    env.navigation = function() return nav end
+    env.navigation = function() return navigation end
     env.facing = function() return env.face end
     env.aim, env.resolve = range.aim, skills.choose
     env.attack_terrain = function() return nil end
@@ -67,6 +69,7 @@ local function scenario()
     end
     env.poll = function() local batch = events; events = {}; return {events = batch} end
     local move_api = {move = function(d) env.direction = d; return true end,
+        jump = function(held) if held ~= false then env.jumps = (env.jumps or 0) + 1 end; return true end,
         stop = function(scope) assert(scope == "owned"); env.direction = nil end}
     local skill_api = {skill = function(sid)
         if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
@@ -174,4 +177,23 @@ e = scenario(); assert(e.step(90).phase == "wait" and e.status().state == "activ
 e.mobs(0, 3, 0); assert(e.step(12).phase == "travel")
 e.world.scene_generation = 9; e.step(2)
 assert(e.status().reason == "map_changed" and not e.direction and not e.skill)
+
+-- 两个平台只有下跳一条路。连续未离地后，整片下层和它的刷怪点都不能再被反复派发。
+local isolated = dofile("bot/test/fixtures/synthetic.lua").navigation
+isolated.platforms, isolated.walls, isolated.ropes, isolated.terrain_right = {}, {}, {}, 800
+for i, y in ipairs({100, 350}) do
+    isolated.platforms[i] = {index = i, left = 0, right = 800, open_left = false, open_right = false,
+        segments = {0, 800, y, y}}
+end
+for kind in pairs(isolated.candidates) do isolated.candidates[kind] = {} end
+e = scenario(isolated, {{x = 600, y = 350}})
+e.c.x = 200
+pack(e.world.mobs, 1, 550, 3, 350)
+local wait = e.step(120)
+assert(wait.phase == "wait" and e.jumps == 2, "retry one grounded launch, then exclude the route")
+assert(e.step(200).version == wait.version, "do not scout or reselect through a blocked edge")
+for _ = 1, 1100 do
+    if e.step().phase == "travel" then break end
+end
+assert(e.now >= 60 and e.read(orders.TOPIC).value.phase == "travel", "temporary block must expire even while waiting")
 print("hunt integration tests passed")

@@ -198,6 +198,13 @@ local function state_value(state, phase, reason)
         value.hunt_version = state.hunt_order_version or 0
         value.on_rope = state.on_rope == true
         value.can_redirect = state.grounded == true and not committed(state)
+        -- 把实际走不通的边同步给选点和探路，避免指挥连续选择同一条封路后的怪群。
+        if next(state.avoid) then
+            local keys = {}
+            for key in pairs(state.avoid) do keys[#keys + 1] = key end
+            table.sort(keys)
+            value.blocked_edges = table.concat(keys, ",")
+        end
         if state.finishing_edge and phase ~= "stopped" then
             value.phase, value.reason, value.walk_to = "executing", "finishing_edge", nil
         else
@@ -589,8 +596,19 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         return replan(state, env, "actual_platform_changed")
     end
     local failure_reason = tostring(reason or "failed")
+    if state.params.hunt and edge.kind == "downjump" and failure_reason == "downjump_unavailable"
+        and character.on_ground == true and state.edge_attempts == 0 then
+        -- 刚施法结束时原版可能未起跳。确认全程没有离地后只重试一次，不能重复发射已起跳动作。
+        state.edge_attempts, state.edge_state = 1, nil
+        event(env, "movement.edge_retry", {task_id = state.task_id, kind = edge.kind, attempt = 1, reason = failure_reason})
+        return true
+    end
     if NON_RETRYABLE_FAILURES[failure_reason] then
         local key = edge_key(edge)
+        if state.params.hunt and edge.kind == "downjump" then
+            -- 下跳不可用时仍可尝试从平台边缘走落。
+            key = string.format("%d:%d:downjump", edge.from, edge.to)
+        end
         state.avoid[key] = env.now + AVOID_TTL
         event(env, "movement.edge_avoid", {
             task_id = state.task_id,
@@ -885,6 +903,7 @@ local function tick(state, env)
         end
     end
     if params.hunt then
+        cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil
         if not apply_hunt(state, env, task.value, world) then return true end
@@ -975,7 +994,7 @@ local function tick(state, env)
     else
         state.x, state.y, state.platform = character.x, character.y, character.platform
     end
-    cleanup_avoid(state, env.now)
+    if not params.hunt then cleanup_avoid(state, env.now) end
     if type(character.hp) == "number" then
         if type(state.last_hp) == "number" and character.hp < state.last_hp then
             -- 受击/击退：不记作边失败；释放输入后从现场重算，重复中断才临时避让。

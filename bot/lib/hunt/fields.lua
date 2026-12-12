@@ -41,16 +41,22 @@ function M.covers(graph, world, shot, field, current)
 end
 
 -- 只保留最近一张静态图的边和一个起点的落点表，不缓存活怪、选区或攻击判断。
--- 临时禁边会随执行进展原地变化，有禁边的请求不复用。
+-- 同一次扫描复用落点搜索；临时禁边变化或到期后重新构图。
 local cache
 local function routes(graph, character, options)
     local here = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
     if not here then return {} end
     local speed, jump = options.speed or 100, options.max_jump_height
-    if options.blocked and next(options.blocked) then return terrain.arrivals(graph, options)(here, character.x) end
+    local blocked
+    if options.blocked and next(options.blocked) then
+        local keys = {}
+        for key in pairs(options.blocked) do keys[#keys + 1] = key end
+        table.sort(keys)
+        blocked = table.concat(keys, ",")
+    end
     if not cache or cache.graph ~= graph or cache.shortcuts ~= graph.shortcuts
-        or cache.speed ~= speed or cache.jump ~= jump then
-        cache = {graph = graph, shortcuts = graph.shortcuts, speed = speed, jump = jump,
+        or cache.speed ~= speed or cache.jump ~= jump or cache.blocked ~= blocked then
+        cache = {graph = graph, shortcuts = graph.shortcuts, speed = speed, jump = jump, blocked = blocked,
             search = terrain.arrivals(graph, options)}
     end
     if cache.here ~= here or cache.x ~= character.x then
