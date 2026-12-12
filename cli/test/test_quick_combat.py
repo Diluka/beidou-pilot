@@ -96,6 +96,8 @@ class QuickCombatTests(unittest.TestCase):
             self.run_combat("rejected=mp_insufficient")
         self.assertEqual("mp_insufficient", error.exception.code)
         self.assertIn("魔力不足", str(error.exception))
+        with self.assertRaisesRegex(ClientError, "技能资源和桥版本"):
+            self.run_combat("rejected=skill_resource_unavailable")
 
     def test_legacy_bot_is_rejected(self):
         legacy = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}

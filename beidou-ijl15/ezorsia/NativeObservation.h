@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -51,6 +52,8 @@ const std::string& EquipmentDataRoot();
 std::string EquipmentReference(std::uintptr_t item, std::uint32_t character, std::uint32_t inventoryType,
                                std::int32_t slot, const std::string& fingerprint);
 Value Character();
+Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, std::uint32_t>& levels,
+                    const std::map<std::uint32_t, std::uint32_t>& masters);
 Value Quests();
 Value Hotkeys();
 Value Dialog();

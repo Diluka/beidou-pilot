@@ -8,9 +8,20 @@ from typing import NotRequired, TypedDict, cast
 from ..observations import observe_domain
 
 
+class SkillResource(TypedDict, total=False):
+    mpCon: int
+    damage: int
+    mad: int
+    attackCount: int
+    bulletCount: int
+    range: int
+
+
 class LearnedSkill(TypedDict):
     level: int
     master_level: int | None
+    name: NotRequired[str]
+    resource: NotRequired[SkillResource]
 
 
 class CharacterSnapshot(TypedDict):

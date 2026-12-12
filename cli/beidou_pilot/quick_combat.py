@@ -20,6 +20,7 @@ COMBAT_ERRORS = {
     "skill_not_learned": "尚未学习该技能",
     "skill_range_unverified": "无法确认技能射程",
     "skills_unavailable": "未读全角色技能，请刷新状态",
+    "skill_resource_unavailable": "未读到该等级的技能数据，请检查客户端技能资源和桥版本",
     "job_mismatch": "当前职业不能使用所选技能",
     "weapon_unknown": "无法确认已装备的武器",
     "mp_unknown": "无法确认角色当前魔力值",

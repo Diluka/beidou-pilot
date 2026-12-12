@@ -98,6 +98,7 @@ const combatReasons: Record<string, string> = {
   no_attack_skill: "未学会可用的单体攻击技能",
   skill_not_learned: "尚未学习该技能",
   skills_unavailable: "未读全技能列表，请刷新状态",
+  skill_resource_unavailable: "未读到该等级的技能数据，请检查客户端技能资源和桥版本",
   skill_range_unverified: "当前技能和装备组合的射程尚未核验",
   weapon_mismatch: "请更换适合该技能的武器",
   weapon_unknown: "无法确认已装备的武器",

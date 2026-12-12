@@ -16,7 +16,11 @@ package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1, monsters_complete = true,
         mobs = {{object_id = 7, x = 15, y = 25, active = true, hp_percent = 50}},
         character = {x = 1, y = 2, job = 200, mp = 40, skills_complete = true,
-            skills = {["4001334"] = {level = 3}, ["4101004"] = {level = 20}, ["2001005"] = {level = 20}}}}
+            skills = {
+                ["4001334"] = {level = 3, name = "二连击", resource = {damage = 102, mpCon = 8, attackCount = 2}},
+                ["4101004"] = {level = 20, name = "轻功", resource = {mpCon = 30}},
+                ["2001005"] = {level = 20, name = "魔法双击", resource = {mad = 40, mpCon = 20, attackCount = 2}},
+            }}}
 end}
 package.loaded["lib.terrain"] = {
     build = function() return {platforms = {{left = 0, right = 10, segments = {0, 2}}}} end,

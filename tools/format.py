@@ -56,6 +56,7 @@ SOURCES = {
         "cli/test/test_img_resources.py",
         "cli/test/test_scene_terrain.py",
         "cli/test/test_gui_scene_terrain.py",
+        "cli/test/test_gui_skill_data.py",
     ),
     "clang-format": (
         "shared/lua-runtime/*.cpp",
@@ -87,6 +88,8 @@ SOURCES = {
         "beidou-ijl15/ezorsia/NativeDeath.h",
         "beidou-ijl15/ezorsia/NativeSceneTerrain.cpp",
         "beidou-ijl15/ezorsia/NativeSceneTerrain.h",
+        "beidou-ijl15/ezorsia/NativeImgNode.h",
+        "beidou-ijl15/ezorsia/NativeSkillData.cpp",
         "beidou-ijl15/ezorsia/ObserveNotifications.cpp",
         "beidou-ijl15/ezorsia/NativeChatBroadcast.cpp",
         "beidou-ijl15/ezorsia/NativeChatBroadcast.h",

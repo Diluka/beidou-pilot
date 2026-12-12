@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseActionRequest, parseRole } from "../lib/contracts.ts";
-import { filterQuests, parsedMoveTargets, parseMoveTargets, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
+import { combatReason, filterQuests, parsedMoveTargets, parseMoveTargets, parseQuestChoices, quickActionAvailability, quickContext, quickJobReceipt } from "../lib/quick-actions.ts";
 import { actionSteps } from "../lib/workbenches.ts";
 
 const identity = { instanceId: "20-abc-42", characterId: 22 };
@@ -32,6 +32,7 @@ test("移动目标区分已发布的空列表与缺失数据", () => {
 });
 
 test("战斗状态新字段与旧数据兼容", () => {
+  assert.match(combatReason("skill_resource_unavailable"), /技能资源和桥版本/);
   const targets = parseMoveTargets({ map_id: 1, platforms: [], auto_skill_id: 0,
     skills: [{ id: 1, level: 1, unavailable_reason: "武器不符" }],
     combat: { phase: "positioning", reason: "out_of_range_x", skill_id: 0, target_id: 7, attacks: 2, hits: 1, request_id: "abc" },

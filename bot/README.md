@@ -16,6 +16,7 @@
 | `lib.target` | `selector(target)`、`step(ctx, world, navigation, kind, name, ensure_mover)` |
 | `legacy.lib.combat` | `select(world, options)`、`step(ctx, world, mob, mover, options)`；`options.defensive=true` 禁止靠近、跨平台追击和无进展换位 |
 | `lib.skill_range` | `resolve(request)`；基于原版 V17 证据返回只读攻击效果，不派发动作 |
+| `lib.combat.skills` | `choose(character, inventory, requested, options)`；快捷战斗和 Web 选项共用。原生桥按已学等级从本机 IMG 提供名称和 `resource`，Lua 比较可用单体技能的攻击系数，缺失必要数值时拒绝该技能。 |
 | `legacy.lib.idle` | `step(ctx, world, graph, ensure_mover)` |
 | `legacy.lib.refuge` | `find(ctx, world, graph, options)` |
 | `legacy.lib.sustain` | `step(ctx, world)` |

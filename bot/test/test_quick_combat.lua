@@ -14,7 +14,9 @@ for key in pairs(nav.candidates) do nav.candidates[key] = {} end
 local inventory = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1472061}},
     items = {{item_id = 2070015, quantity = 50}}}
 local c = {x = 100, y = 100, hp = 200, max_hp = 200, mp = 60, job = 400, on_ground = true, action_idle = true,
-    skills = {["4000001"] = {level = 8}, ["4001344"] = {level = 16}}, skills_complete = true,
+    skills = {["4000001"] = {level = 8, resource = {range = 200}},
+        ["4001344"] = {level = 16, name = "双飞斩", resource = {mpCon = 14, damage = 130, bulletCount = 2}}},
+    skills_complete = true,
     attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4}}
 local shot = assert(skills.choose(c, inventory))
 assert(shot.skill_id == 4001344 and shot.mp_cost == 14 and shot.effects[1].geometry.far_x == 400)
@@ -26,10 +28,25 @@ c.mp = 13
 assert(select(2, skills.choose(c, inventory, 4001344)) == "mp_insufficient")
 c.mp = 60
 local mage = {job = 200, mp = 30, skills_complete = true, skills = {
-    ["2001004"] = {level = 1}, ["2001005"] = {level = 20}, ["2001002"] = {level = 5}}}
+    ["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}},
+    ["2001005"] = {level = 20, name = "魔法双击", resource = {mpCon = 20, mad = 40, attackCount = 2}},
+    ["2001002"] = {level = 5, resource = {mpCon = 20}}}}
 local options = {}
 assert(skills.choose(mage, nil, nil, options).skill_id == 2001005 and #options == 2)
 assert(skills.choose(mage, nil, 2001004).skill_id == 2001004)
+-- 名字独立于数值；修改当前等级的资源必须立即影响排序，不能回退到生成表。
+local bolt = mage.skills["2001004"]
+bolt.resource.mad = 81
+assert(skills.choose(mage).skill_id == 2001004)
+bolt.resource.mad = 20
+local claw = mage.skills["2001005"]
+local row = claw.resource
+claw.resource = nil
+assert(select(2, skills.choose(mage, nil, 2001005)) == "skill_resource_unavailable")
+assert(skills.choose(mage).skill_id == 2001004)
+bolt.resource.mpCon = nil
+assert(select(2, skills.choose(mage)) == "skill_resource_unavailable")
+claw.resource, bolt.resource.mpCon = row, 6
 mage.mp = 6
 assert(skills.choose(mage).skill_id == 2001004 and select(2, skills.choose(mage, nil, 2001005)) == "mp_insufficient")
 mage.skills = {}
