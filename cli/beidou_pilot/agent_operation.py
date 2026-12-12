@@ -116,12 +116,13 @@ def _check_scene(
     handoff: JsonObject,
     *,
     arrived: bool = False,
-    shop_return: bool = False,
+    shop_return: bool | None = False,
 ) -> JsonObject:
     state = supervisor._data(["bridge", "status"])
     actor, command = state.get("character"), state.get("command")
     scene = state.get("scene_generation")
     target = cast(JsonObject, handoff["operation"])["destination"] if arrived else handoff["map_id"]
+    original_scene = cast(int, handoff["scene_generation"])
     if (
         state.get("run_id") != request.run_id
         or state.get("instance_id") != request.instance_id
@@ -131,7 +132,9 @@ def _check_scene(
         or state.get("map_id") != target
         or type(scene) is not int
         or scene <= 0
-        or (scene <= handoff["scene_generation"] if arrived or shop_return else scene != handoff["scene_generation"])
+        or scene < original_scene
+        or ((arrived or shop_return) and scene == original_scene)
+        or (not arrived and shop_return is False and scene != original_scene)
         or not isinstance(command, dict)
         or command.get("status") != "completed"
         or command.get("reason") != "script_returned"
@@ -171,6 +174,10 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
+        if str(operation["kind"]).startswith("pet_"):
+            details = error.get("details")
+            cause = details.get("cause") if isinstance(details, dict) else None
+            print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if operation["kind"] in ("pet_check", "pet_summon", "pet_login", "pet_offers_login") and code in (
             "pet_target_invalid",
             "pet_preflight_failed",
@@ -360,13 +367,16 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
         shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_wear")
+        # 明确拒绝可能发生在入店前，或进入商城核价后正常返回原地图。后者场景代次已增加，
+        # 不能把一次未成交的安全退出升级为未知扣款、冻结角色。仍须同一实例、角色、地图和放键终态。
+        shop_return = (True if result["ok"] else None) if shopping else False
         result.update(
             _check_scene(
                 supervisor,
                 request,
                 handoff,
                 arrived=result["status"] == "arrived",
-                shop_return=shopping and result["ok"] is True,
+                shop_return=shop_return,
             )
         )
     except SupplySupervisorError as error:

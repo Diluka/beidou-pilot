@@ -377,6 +377,25 @@ class AgentOperationTest(unittest.TestCase):
         self.assertEqual(self.resumes[0]["result"]["credit"], 0)
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
 
+    def test_confirmed_checkout_rejection_after_shop_exit_still_resumes(self):
+        self.handoff["operation"] = {
+            "kind": "pet_buy",
+            "item_id": 1812002,
+            "sn": 60100036,
+            "price": 1800,
+            "credit": 1770300,
+            "pet_id": 5000002,
+        }
+        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.response = {"ok": False, "error": {"code": "pet_purchase_rejected", "details": {"cause": "quote_changed"}}}
+        self.after = {"scene_generation": 9}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions[0][:3], ["pet", "buy", "1812002"])
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
     def test_pet_feed_checks_both_effects(self):
         self.handoff["operation"] = {
             "kind": "pet_feed",
