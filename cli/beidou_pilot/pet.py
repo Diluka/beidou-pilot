@@ -137,7 +137,24 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
         if not os.environ.get(TOKEN_ENV) or summon:
             raise ClientError("pet_window_blocked", "登录核验仅由主控交接。")
         # 1 级角色每次登录都可能停在同一张基础操作提示页，不能把它当作普通弹窗一律确认。
+        # 开始自动交接时原生可能刚入图，提示页和按钮稍后才登记。等待稳定页面，不重放关闭。
+        until = time.monotonic() + 2
         guide = backend.read("dialog")
+        while time.monotonic() < until:
+            if guide.get("dialog_open") is True:
+                if guide.get("npc_id") != 9010000:
+                    raise ClientError("pet_window_blocked", "登录时存在其他对话，未操作。")
+                buttons = guide.get("buttons")
+                if (
+                    guide.get("focused_talk_dialog_open")
+                    and guide.get("registered_talk_count") == 1
+                    and isinstance(buttons, list)
+                    and any(b.get("control_id") == 2 and b.get("layout_y") for b in buttons)
+                ):
+                    break
+            time.sleep(0.1)
+            check()
+            guide = backend.read("dialog")
 
         def verify_guide(page: JsonObject) -> None:
             check()
@@ -156,8 +173,11 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
 
         if guide.get("dialog_open") is True:
             dialogs.act(backend, "end", before_dispatch=verify_guide)
-            if backend.read("dialog").get("registered_talk_count") != 0:
-                raise ClientError("pet_window_blocked", "未确认登录提示已关闭，不继续召唤。")
+            until = time.monotonic() + 1.5
+            while backend.read("dialog").get("registered_talk_count") != 0:
+                if time.monotonic() >= until:
+                    raise ClientError("pet_window_blocked", "未确认登录提示已关闭，不继续召唤。")
+                time.sleep(0.1)
     equip = bag = None
     changed = False
     try:
