@@ -141,6 +141,93 @@ class SupplySupervisorContract(unittest.TestCase):
         self.addCleanup(supervisor.lock_file.close)
         return supervisor
 
+    def test_advance_requires_a_released_bundled_manager_and_resumes_once(self) -> None:
+        session = "c" * 32
+        path = self.root / "bot/advance.request"
+        action = {
+            "session": session,
+            "character_id": 7,
+            "map_id": 104000000,
+            "scene_generation": 4,
+            "before": 100,
+            "job": 110,
+            "done": True,
+            "created_ms": 99000,
+            "deadline_ms": 107000,
+        }
+        controller = {
+            "id": session,
+            "status": "completed",
+            "reason": "script_returned",
+            "control_released": True,
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.agent.manager"}],
+            "return_reason": "advance_handoff",
+            "return_value": action,
+        }
+        state = {
+            "instance_id": "native-1",
+            "run_id": "run-1",
+            "ready": True,
+            "map_id": 104000000,
+            "scene_generation": 4,
+            "character": {"id": 7, "job": 100},
+            "script": controller,
+            "scripts": [controller],
+            "held_keys": [],
+        }
+        writes = []
+
+        def run(args, timeout):
+            if args in (["bridge", "status"], ["script", "status"]):
+                return response(state)
+            self.assertTrue(os.environ[TOKEN_ENV])
+            writes.append(args)
+            if args[0] == "quick":
+                return response(
+                    {
+                        "request_id": session,
+                        "character_id": 7,
+                        "before": 100,
+                        "target": 110,
+                        "after": 110,
+                        "status": "changed",
+                    }
+                )
+            self.assertEqual(json.loads(os.environ["BEIDOU_ADVANCE_RESUME"])["status"], "changed")
+            return response({"status": "running"})
+
+        supervisor = self.supervisor()
+        supervisor.runner = run
+        supervisor.now_ms = lambda: 100000
+        with patch.dict(os.environ, {"RUN_ID": "run-1"}):
+            for obj, key, bad in (
+                (controller, "control_released", False),
+                (controller, "module_root", "/work/scripts"),
+                (controller, "return_reason", "cancelled"),
+                (action, "created_ms", 1),
+                (action, "character_id", 19),
+                (action, "scene_generation", 3),
+                (action, "before", 200),
+                (state, "held_keys", ["left"]),
+            ):
+                path.write_text(session + "\n")
+                with self.subTest(key=key), patch.dict(obj, {key: bad}), self.assertRaises(SupplySupervisorError):
+                    supervisor._poll_advance()
+            self.assertFalse(writes)
+            path.write_text(session + "\n")
+            with patch.dict(controller, {"status": "running"}):
+                self.assertFalse(supervisor._poll_advance())
+                self.assertTrue(path.exists())
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse(supervisor._poll_advance())
+            self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)
+        self.assertEqual(
+            writes,
+            [["quick", "advance", "--job", "110", "--request-id", session], ["script", "start", "--seconds", "7.0"]],
+        )
+        self.assertFalse(supervisor.control_lease_path.exists())
+
     def test_scoped_supply_reuses_controller_and_freezes_only_unknown_handoff(self) -> None:
         controller, survival = "c" * 32, "d" * 32
         marker = self.root / "bot/workflow-input.conf"
