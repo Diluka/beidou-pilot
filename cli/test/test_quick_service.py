@@ -330,6 +330,10 @@ class TestQuickService(TestCase):
         self.assertEqual(self.commands, [])
 
     def test_offscreen_choice_and_wrong_category_do_not_dispatch(self):
+        for target in (551000000, 130000200):
+            result = teleport_apply(self.backend, destination=target)
+            self.assertEqual((result["status"], result["reason"]), ("rejected", "target_offscreen"))
+            self.assertEqual(self.commands, [])
         self.pages = [
             home(1200, 300),
             MENU,

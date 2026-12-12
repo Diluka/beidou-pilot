@@ -13,7 +13,7 @@ from .bot_package import is_agent_manager
 from .bridge import BridgeClient, script_by_id
 from .errors import ClientError, JsonObject, JsonValue
 from .observations import NativeObserver
-from .teleport_catalog import teleport_plan
+from .teleport_catalog import destination_for, teleport_plan
 
 
 @dataclass(frozen=True)
@@ -162,6 +162,10 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
             ):
                 raise ClientError(str(plan["reason"]), "无法取得传送余程。")
             for candidate in cast(list[JsonObject], plan["candidates"]):
+                target = destination_for(cast(int, candidate["map_id"]))
+                if not target or target.requires_scroll or target.category == "activity":
+                    # 目录展示包括当前无法定位或没有可核实金币报价的落点，不作可执行交通边。
+                    continue
                 rows.append(f"T\t{candidate['map_id']}\t{candidate['price']}\t{candidate['category']}")
                 _append_legs(rows, candidate["remaining"])
         rows.append("end")

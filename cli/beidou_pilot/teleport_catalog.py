@@ -24,6 +24,11 @@ class Destination:
     label: str
     source: str = SOURCE
 
+    @property
+    def requires_scroll(self) -> bool:
+        # V17 城镇首屏只完整显示链接 0..24。25 起矩形虽可读，但已被底栏裁切或在窗外。
+        return self.category == "town" and self.index >= 25
+
 
 # 更新时按脚本的分类及启用项原序核对，两个菜单都从 0 编号。仅记录事实：
 # 地图号、实际扣费、同版本 gms-server/wz-zh-CN/String.wz/Map.img.xml 的 mapName、菜单别名（空为同名）。

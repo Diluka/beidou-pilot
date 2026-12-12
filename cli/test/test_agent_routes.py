@@ -96,12 +96,20 @@ class AgentRoutesTest(unittest.TestCase):
             self.result.read_text(),
         )
 
+    def test_unpriced_activity_and_clipped_town_keep_ordinary_portals_only(self):
+        header = self.publish("130000200\t109080000", "batch")
+        self.assertTrue(self.serve())
+        text = self.result.read_text()
+        self.assertTrue(text.startswith(header))
+        self.assertNotIn("\nT\t", text)
+        self.assertEqual(2, text.count("\nL\t100\t"))
+
     def test_instance_direct_does_not_require_walk(self):
-        header = self.publish("109080000")
-        self.observer.route.return_value = _route(42, 109080000, timeout=1) | {"start": 100}
+        header = self.publish("230040420")
+        self.observer.route.return_value = _route(42, 230040420, timeout=1) | {"start": 100}
         self.observer.route.side_effect = None
         self.assertTrue(self.serve())
-        self.assertEqual(header + "G\t109080000\nT\t109080000\t0\tactivity\nend\n", self.result.read_text())
+        self.assertEqual(header + "G\t230040420\nT\t230040420\t380000\tboss\nend\n", self.result.read_text())
         self.assertEqual(1, self.observer.route.call_count)
 
     def test_rejects_unknown_identity_and_stopped_or_unrelated_session(self):
