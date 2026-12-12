@@ -144,7 +144,8 @@ export default function CombatForm({ disabled, targets, run }: {
         {phases[combat.phase] ?? "等待战斗状态"}{combat.reason ? `：${combatReason(combat.reason)}` : ""}
         {combat.skillId > 0 && ` · ${skills.find((skill) => skill.id === combat.skillId)?.name ?? combat.skillId}`}
         {combat.targetId > 0 && ` · ${mobs.find((mob) => mob.objectId === combat.targetId)?.label ?? `怪物 ${combat.targetId}`}`}
-        {` · 已请求攻击 ${combat.attacks} 次，观察到目标掉血 ${combat.hits} 次`}
+        {` · 已请求攻击 ${combat.attacks} 次`}
+        {combat.hits > 0 && ` · 观察到目标掉血 ${combat.hits} 次`}
       </p>}
     </form>
   );

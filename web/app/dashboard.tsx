@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
@@ -35,21 +36,6 @@ type Role = {
 };
 
 type RoleDisplayStatus = Role["status"] | "loading";
-
-type Job = {
-  id: string;
-  action: string;
-  role: string;
-  label: string;
-  status: "queued" | "running" | "succeeded" | "failed";
-  output: string;
-  exitCode: number | null;
-  resultMessage?: string;
-  moveAccepted?: boolean;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
 
 type Session = {
   configured: boolean;
@@ -152,6 +138,7 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
+  if (job.status === "cancelled") return { title: `${operation}已停止`, icon: "■" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
 }
@@ -328,7 +315,7 @@ export default function Dashboard() {
       await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
         .then(async (response) => {
           if (!active) return;
-          if (response.job.status === "succeeded" || response.job.status === "failed") {
+          if (response.job.status !== "queued" && response.job.status !== "running") {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
             if (!active) return;
@@ -658,7 +645,7 @@ export default function Dashboard() {
                       {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命|战斗)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
-                    {job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
+                    {job.status !== "cancelled" && job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}
                   </div>
                   {job.output && <pre className="terminal-output">{job.output}</pre>}
                 </>

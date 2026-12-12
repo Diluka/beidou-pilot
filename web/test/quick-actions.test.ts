@@ -135,7 +135,7 @@ test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", 
   assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "already_full", message: "无需补货。" } }),
     { confirmed: true, message: "无需补货。" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),
-    { confirmed: false, message: "尚未确认购买。" });
+    { confirmed: false, message: "尚未确认购买。", errorCode: "unknown" });
 });
 
 test("战斗与顺路清怪映射到 quick 命令及偏好参数", () => {

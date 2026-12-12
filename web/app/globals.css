@@ -667,6 +667,7 @@ details pre {
   font-weight: 700;
 }
 
+.job-result.cancelled,
 .job-result.queued {
   border-color: #637582;
   background: rgb(99 117 130 / 10%);

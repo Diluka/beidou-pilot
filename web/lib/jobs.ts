@@ -6,7 +6,7 @@ import { repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
 import { quickJobReceipt } from "./quick-actions.ts";
 
-export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface JobSnapshot {
   id: string;
@@ -17,6 +17,7 @@ export interface JobSnapshot {
   output: string;
   exitCode: number | null;
   resultMessage?: string;
+  errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
   startedAt: string | null;
@@ -105,6 +106,7 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
         }
+        job.errorCode = receipt?.errorCode;
         job.resultMessage = receipt && (code === 0 || !receipt.confirmed)
           ? receipt.message : "未收到可确认的操作结果，请检查完整输出和角色状态。";
         if (code === 0 && !receipt?.confirmed) {
@@ -125,7 +127,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
       const code = await runStep(job, step);
       job.exitCode = code;
       if (code !== 0) {
-        job.status = "failed";
+        job.status = job.action === "combat" && job.errorCode === "cancelled" ? "cancelled" : "failed";
         return;
       }
     }

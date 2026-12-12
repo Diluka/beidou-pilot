@@ -74,7 +74,7 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
   return { ...choices, accepted: choices.accepted.filter(matches), available: choices.available.filter(matches) };
 }
 
-export function quickJobReceipt(payload: unknown): { message: string; confirmed: boolean } | null {
+export function quickJobReceipt(payload: unknown): { message: string; confirmed: boolean; errorCode?: string } | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
@@ -82,7 +82,7 @@ export function quickJobReceipt(payload: unknown): { message: string; confirmed:
     return { message: data.message, confirmed: true };
   }
   if (response?.ok === false && typeof error?.message === "string") {
-    return { message: error.message, confirmed: false };
+    return { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
   }
   return null;
 }
