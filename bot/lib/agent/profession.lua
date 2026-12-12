@@ -4,6 +4,7 @@ local receipt = require("lib.profession.growth_receipt")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
+local handoff = require("lib.agent.handoff")
 local M = {}
 
 function M.start(ctx, world)
@@ -19,63 +20,13 @@ function M.start(ctx, world)
         plan.rejected = rejected and rejected.session == previous.session
     end
     local resume = ctx.advance_resume
-    if resume and previous and previous.session == resume.session and previous.character_id == plan.character_id
-        and previous.map_id == world.map_id and previous.scene_generation == world.scene_generation then
+    if handoff.matches(resume, previous, world) then
         plan.resume = previous.active_request
+        plan.pet_reason = previous.pet_reason
         if plan.resume and plan.resume.kind == "hunt" then plan.hunt = previous.hunt end
         io_module.event(ctx, "agent/advance", {job = previous.job, status = resume.status, reason = resume.reason})
     end
     return plan
-end
-
--- 原生菜单必须退出全部动作会话；AP/SP 只需暂时放键，不为每次升级重建执行体。
-local function release(ctx, sessions, exiting)
-    local waiting = ctx.tick.control_release_pending
-    for _, entry in pairs(sessions) do
-        if entry.session_id then
-            local status = ctx.tick.session_status(entry.session_id)
-            if not status then return false, "session_unknown" end
-            if not exiting then
-                if not status.control_released then waiting = true end
-            elseif status.status == "running" or status.status == "starting" then
-                if not entry.stopping then
-                    local ok, reason = ctx.plugins.stop(entry.session_id, "profession")
-                    if not ok then return false, reason end
-                    entry.stopping = true
-                end
-                waiting = true
-            elseif not status.control_released then
-                waiting = true
-            else
-                entry.session_id, entry.stopping, entry.next_at = nil, nil, nil
-            end
-        end
-    end
-    return not waiting, "release_pending"
-end
-
-local function handoff(ctx, state, world, job)
-    local plan, actor = state.profession, world.character
-    local request = {
-        done = true, session = ctx.tick.script_id, character_id = actor.id, before = actor.job, job = job,
-        level = actor.level, map_id = world.map_id, scene_generation = world.scene_generation,
-        created_ms = os.time() * 1000, deadline_ms = ctx.bot_deadline_ms,
-        active_request = state.active_request, hunt = state.hunt,
-    }
-    local saved, reason = receipt.record(plan.path, request)
-    if not saved then return nil, reason end
-    -- 文件只唤醒宿主，职业和身份取自已放键的主控终态。写失败时尚未派发。
-    local path = ctx.state.bot_root .. "/advance.request"
-    local file = io.open(path .. ".tmp", "wb")
-    if file then
-        local written = file:write(request.session, "\n")
-        if file:close() and written and os.rename(path .. ".tmp", path) then
-            request.active_request, request.hunt = nil, nil
-            return request
-        end
-    end
-    local _, err = receipt.clear(plan.path)
-    return nil, err or "advance_publish_failed"
 end
 
 function M.step(ctx, state, world)
@@ -110,7 +61,7 @@ function M.step(ctx, state, world)
         end
     end
     if wants then
-        local released, reason = release(ctx, state.sessions, exiting)
+        local released, reason = handoff.release(ctx, state.sessions, exiting and "profession")
         if not released then
             report.status, report.reason = "waiting", reason
             return true
@@ -122,9 +73,8 @@ function M.step(ctx, state, world)
         report.reason = actor.job == plan.target_job and "at_target_job" or "awaiting_level"
     end
     if result.status == "advance" then
-        local request, err = handoff(ctx, state, world, result.job)
+        local request, err = handoff.publish(ctx, state, world, "advance", plan, {job = result.job})
         if not request then report.status, report.reason = "fault", err; return false end
-        ctx.state.force_publish = true
         return true, request
     end
     -- 确认后再看下一拍的剩余点数，避免在连续加点间反复启动执行体。

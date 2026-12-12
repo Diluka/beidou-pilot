@@ -16,6 +16,7 @@ local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
 local growth = require("lib.agent.profession")
+local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
 
 local M = {}
@@ -48,6 +49,10 @@ local function read_source(context, entry)
     local source = file:read("*a")
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
+    if context.bot_deadline_ms then
+        -- plugins.start 不继承时限。沿用 Runtime 的入口表，把执行体绑定到本次限时主控。
+        source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q)\n', context.tick.script_id)
+    end
     return source
 end
 
@@ -843,6 +848,8 @@ function M.step(context, state)
         local plan, reason = growth.start(context, world)
         if not plan then return false, reason end
         state.profession = plan
+        state.rewards = rewards.start(context, world)
+        if state.rewards.resume then plan = state.rewards end
         if plan.resume then
             state.active_request = plan.resume
             if plan.resume.kind == "hunt" then
@@ -854,6 +861,8 @@ function M.step(context, state)
     end
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
+        local reason = state.rewards.pet_reason or state.profession.pet_reason
+        if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
     end
     local worker = state.maintenance
     update_targets(context, state)
@@ -890,11 +899,16 @@ function M.step(context, state)
             finish_pending(context, state, {request_id = request_id})
         end
     end
+    local service = "advance"
+    if not paused and not (worker and worker.job) then
+        paused, handoff = rewards.step(context, state, world)
+        service = "reward"
+    end
     if not paused and not (worker and worker.handoff) then step_sessions(context, state, now) end
     publish_active_request(context, state)
     io_module.publish(context, world, now, "agent")
-    if handoff then return handoff, "advance_handoff" end
-    if paused then return {profession = context.state.profession_report} end
+    if handoff then return handoff, service .. "_handoff" end
+    if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end
     return true
 end
 

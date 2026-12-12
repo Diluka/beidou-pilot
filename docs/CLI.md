@@ -370,6 +370,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
 | `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
+| `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
+| `quick claim online --tier MINUTES` | 按账号今日累计在线分钟数领取指定档位，核对到账和已领标记 |
 | `quick advance --job JOB_ID` | 从脚本中心快速转职一次，以同一角色实际转为指定职业为准 |
 | `quick teleport plan --to MAP_ID` | 只读查询超级传送候选落点、参考费用和剩余门户路线 |
 | `quick teleport apply --destination MAP_ID` | 选择指定的菜单落点，核对实际到图与扣费 |
@@ -410,6 +412,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 ```bash
 workbenches/workbench dev/NAME quick claim newbie
+workbenches/workbench dev/NAME quick claim daily
+workbenches/workbench dev/NAME quick claim online --tier 60
 workbenches/workbench dev/NAME quick advance --job 110
 workbenches/workbench dev/NAME quick teleport plan --to 101000000
 workbenches/workbench dev/NAME quick teleport apply --destination 101000000
@@ -417,9 +421,13 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
 `plan` 不打开菜单也不移动角色。目录包含 72 个不同落点，其中城镇和练级图共 56 个可中转，其余副本类落点仅可直达。目标本身在目录中时只返回零跳直达候选；也可以在仓库根用 `cli/beidou-pilot quick teleport plan --to 101000000 --json` 离线查询。其他目标按当前实例原生普通门户路线的剩余段数、参考价和地图号排序；没有运行实例或无法核实时返回 `unavailable`。选点不替代跨图路线规划。
 
-三个写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
+上述写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
 
 - `claim newbie` 只处理新人福利。确认页显示的数额必须与领取前后实际金币和点券差额都一致，才返回 `claimed`；已领页返回 `already_claimed`。已有领取结论但未能关窗时另报 `close_error`。
+- `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；只有看到成功提示且背包内 `2430033` 总数增加一本才返回 `claimed`。已签提示返回 `already_claimed`。
+- `claim online` 必须传 `--tier`，可选 `10/30/60/120/240/360/480` 分钟，其他两类领取不能传。只点击本档“领取”，确认清单后核对金币、点券、指导书和高档位的绝对音感，再重读同档已领标记。菜单已领时返回 `already_claimed`，时长不够返回 `rejected/insufficient_time`，背包不足返回 `rejected/inventory_full` 并保留原提示。已识别的菜单返回 `online_minutes`、`claimed_tiers`。领取前的失败若能确认尚未提交发奖，会标记 `reward_submitted=false`。
+
+  签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[新版 Bot](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
 - `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。以当前页面核对的名称和标价为准，余额不足、无可核验价格或选项不在可点击范围时不确认。只有到达目标地图且扣款与页面价格一致才返回 `arrived`。
 

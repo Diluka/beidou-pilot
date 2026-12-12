@@ -22,6 +22,7 @@ from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
+from .quick_rewards import TIERS
 from .workflow_window import WorkflowWindow
 
 
@@ -735,9 +736,54 @@ class SupplySupervisor:
             return True
         return False
 
-    def _poll_advance(self) -> bool:
+    def _claim_reward(self, request: SupplyRequest, action: JsonObject) -> JsonObject:
+        session = request.request_id
+        reward, tier = action["reward"], action.get("tier")
+        args = ["quick", "claim", str(reward), "--request-id", session]
+        if tier is not None:
+            args.extend(["--tier", str(tier)])
+        # 请求号已消耗。子命令退出或回执丢失时仍可续启主控，但不得再领本项。
+        unknown: JsonObject = {"session": session, "status": "unknown", "reason": "reward_unconfirmed"}
+        try:
+            result = self._data(args, timeout=150)
+        except SupplySupervisorError as error:
+            print(f"领奖未确认：{error}", file=sys.stderr, flush=True)
+            return unknown
+        minutes, claimed = result.get("online_minutes"), result.get("claimed_tiers", [])
+        if (
+            result.get("request_id") != session
+            or result.get("character_id") != request.character_id
+            or result.get("reward") != reward
+            or result.get("tier") != tier
+            or result.get("status") not in ("claimed", "already_claimed", "rejected", "unknown")
+            or (minutes is not None and (type(minutes) is not int or minutes < 0))
+            or not isinstance(claimed, list)
+            or any(type(value) is not int or value not in TIERS for value in claimed)
+        ):
+            return unknown
+        return {
+            "session": session,
+            "status": result["status"],
+            "reason": result.get("reason"),
+            "reward_submitted": result.get("reward_submitted"),
+            "online_minutes": minutes,
+            "claimed_tiers": claimed,
+        }
+
+    @staticmethod
+    def _quick_manager(report: JsonObject, session: str) -> BridgeScript | None:
+        # 顶层 script 是最后接纳的外部脚本，可能是更晚执行且已经结束的短探针。
+        # 按原生接纳顺序只认最后一个镜像主控，不能从历史记录复活被接管的主控。
+        scripts = report.get("scripts")
+        if isinstance(scripts, list):
+            for script in reversed(scripts):
+                if isinstance(script, dict) and is_agent_manager(cast(BridgeScript, script)):
+                    return cast(BridgeScript, script) if script.get("id") == session else None
+        return None
+
+    def _poll_quick(self, kind: str) -> bool:
         """复用现有 GUI 编排进程和工作流锁。文件只唤醒，操作参数取自原生主控终态。"""
-        path = self.bot_root / "advance.request"
+        path = self.bot_root / f"{kind}.request"
         try:
             with path.open("rb") as wake:
                 signal = wake.read(34)
@@ -745,34 +791,38 @@ class SupplySupervisor:
             return False
         if not re.fullmatch(rb"[0-9a-f]{32}\n", signal):
             path.unlink()
-            raise SupplySupervisorError("转职交接会话号无效。")
+            raise SupplySupervisorError("快捷服务交接会话号无效。")
         session = signal[:32].decode("ascii")
         state = self._data(["bridge", "status"])
-        script = state.get("script")
-        if isinstance(script, dict) and script.get("id") == session and script.get("status") == "running":
+        controller = self._quick_manager(state, session)
+        if controller and controller.get("status") == "running":
             return False  # 本次 tick 尚未返回。
-        if not self._released(state, session):
+        if not controller or controller.get("status") != "completed" or not self._released(state):
             path.unlink()
-            raise SupplySupervisorError("转职主控未正常结束或输入未释放。")
-        controller = cast(BridgeScript, script)
+            raise SupplySupervisorError("快捷服务主控未正常结束或输入未释放。")
         action = controller.get("return_value")
         if (
-            not is_agent_manager(controller)
-            or controller.get("reason") != "script_returned"
-            or controller.get("return_reason") != "advance_handoff"
+            controller.get("reason") != "script_returned"
+            or controller.get("return_reason") != f"{kind}_handoff"
             or not isinstance(action, dict)
             or action.get("session") != session
             or action.get("done") is not True
         ):
             path.unlink()
-            raise SupplySupervisorError("无法核对新版主控的转职交接。")
+            raise SupplySupervisorError("无法核对新版主控的快捷服务交接。")
         run, instance = self._identity()
         cid, job, created, deadline = (action.get(k) for k in ("character_id", "job", "created_ms", "deadline_ms"))
+        reward, tier = action.get("reward"), action.get("tier")
+        if kind == "advance":
+            valid_target = type(job) is int and job > 0
+        else:
+            valid_target = (reward == "daily" and tier is None) or (
+                reward == "online" and type(tier) is int and tier in TIERS
+            )
         if (
-            type(cid) is not int
+            not valid_target
+            or type(cid) is not int
             or cid <= 0
-            or type(job) is not int
-            or job <= 0
             or type(created) is not int
             or not 0 <= self.now_ms() - created <= 30_000
             or (deadline is not None and (type(deadline) is not int or deadline <= self.now_ms()))
@@ -780,18 +830,24 @@ class SupplySupervisor:
             or state.get("instance_id") != instance
         ):
             path.unlink()
-            raise SupplySupervisorError("转职交接已过期或身份无效。")
-        request = SupplyRequest(session, "advance", created, run, instance, cid)
+            raise SupplySupervisorError("快捷服务交接已过期、目标或身份无效。")
+        request = SupplyRequest(session, kind, created, run, instance, cid)
         # script start 可能尚在持有短锁等本次交接。取得工作流控制权之前保留唤醒，
         # 由下一轮重新核验；一旦可能发布 quick，就绝不再消费这次唤醒。
         with self._workflow_control(request, session, None):
             current = self._data(["bridge", "status"])
             actor = current.get("character")
             command = current.get("command")
+            manager = self._quick_manager(current, session)
             durable_unlink(path)
             if (
-                not self._released(current, session)
+                not manager
+                or manager.get("status") != "completed"
+                or manager.get("return_reason") != controller.get("return_reason")
+                or manager.get("return_value") != action
+                or not self._released(current)
                 or not isinstance(command, dict)
+                or command != state.get("command")
                 or command.get("status") != "completed"
                 or command.get("reason") != "script_returned"
                 or current.get("ready") is not True
@@ -803,34 +859,36 @@ class SupplySupervisor:
                 or actor.get("id") != cid
                 or actor.get("job") != action.get("before")
             ):
-                raise SupplySupervisorError("角色、场景、职业或主控已变化，停止转职。")
-            result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
-            status = result.get("status")
-            if (
-                result.get("request_id") != session
-                or result.get("character_id") != cid
-                or result.get("before") != action["before"]
-                or result.get("target") != job
-                or status not in ("changed", "rejected", "unknown")
-                or (status == "changed" and result.get("after") != job)
-            ):
-                raise SupplySupervisorError("转职回执不匹配，不重放。")
-            if status == "rejected":
-                atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\n")
-            # Lua 只以实际职业确认上次转职；未知结果仍可恢复其他任务，不再发起这一转。
+                raise SupplySupervisorError("角色、场景、职业或主控已变化，停止快捷服务。")
+            if kind == "reward":
+                resume = self._claim_reward(request, action)
+            else:
+                result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
+                status = result.get("status")
+                if (
+                    result.get("request_id") != session
+                    or result.get("character_id") != cid
+                    or result.get("before") != action["before"]
+                    or result.get("target") != job
+                    or status not in ("changed", "rejected", "unknown")
+                    or (status == "changed" and result.get("after") != job)
+                ):
+                    raise SupplySupervisorError("转职回执不匹配，不重放。")
+                if status == "rejected":
+                    atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\n")
+                resume = {"session": session, "status": status, "reason": result.get("reason")}
             args = ["script", "start"]
             if deadline is not None:
                 remaining = deadline - self.now_ms()
                 if remaining <= 0:
                     return True
                 args.extend(["--seconds", str(remaining / 1000)])
-            os.environ["BEIDOU_ADVANCE_RESUME"] = json.dumps(
-                {"session": session, "status": status, "reason": result.get("reason")}
-            )
+            variable = f"BEIDOU_{kind.upper()}_RESUME"
+            os.environ[variable] = json.dumps(resume)
             try:
                 self._data(args, timeout=20)
             finally:
-                del os.environ["BEIDOU_ADVANCE_RESUME"]
+                del os.environ[variable]
         return True
 
     def poll_once(self) -> bool:
@@ -840,10 +898,10 @@ class SupplySupervisor:
             if agent_operation.poll(self):
                 return True
         try:
-            if self._poll_advance():
+            if self._poll_quick("advance") or self._poll_quick("reward"):
                 return True
         except (OSError, SupplySupervisorError) as error:
-            print(f"转职交接停止：{error}", file=sys.stderr, flush=True)
+            print(f"快捷服务交接停止：{error}", file=sys.stderr, flush=True)
             return False
         for slot in SLOTS:
             processing = self.root / f"slot{slot}.processing"
