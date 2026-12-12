@@ -6,13 +6,14 @@ import { attackSkillChoices, combatReason, type MoveTargets, type QuickContext }
 
 const phases: Record<string, string> = {
   starting: "准备狩猎", fight: "清理当前区域", travel: "前往下一群", scout: "探查刷怪点",
-  wait: "等待刷新", paused: "狩猎暂停", stopped: "狩猎已停止",
+  wait: "等待目标", paused: "狩猎暂停", stopped: "狩猎已停止",
 };
 
 const reasons: Record<string, string> = {
   nearby: "先清附近的怪物", field_selected: "已选定下一群", better_field: "已改道前往更合适的怪群",
   field_moved: "怪群移动，已调整接战位置", airborne_timeout: "等待落地超时", on_rope_no_exit: "未找到离绳落点",
   field_empty: "原区域已空", route_blocked: "路线受阻", no_candidates: "暂时没有可到达的怪群",
+  no_monsters: "暂未看到活怪，等待刷新", no_reachable_field: "看得到怪物，但暂时没有可到达的攻击位置",
   scouting: "查看其他平台", world_unavailable: "等待场景信息恢复", map_changed: "已离开原地图",
   character_dead: "角色已死亡", cancelled: "已取消", superseded: "已切换到新指令",
   character_changed: "当前角色已变化", session_changed: "机器人会话已变化", goal_cancelled: "已取消狩猎",

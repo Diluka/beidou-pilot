@@ -3,7 +3,7 @@
 local protocol = require("lib.agent.protocol")
 local orders = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
-local shortcut = require("lib.shortcut")
+local movement_graph = require("lib.movement.graph")
 local skills = require("lib.combat.skills")
 local fields = require("lib.hunt.fields")
 local M = {}
@@ -105,7 +105,14 @@ local function select_next(goal, env, world, shot, here, options, reason)
         end
         s.visited, s.scout_at = {}, env.now + REST_SECONDS
     end
-    if not s.order or s.order.phase ~= "wait" then issue(goal, env, "wait", "no_candidates") end
+    local waiting = "no_monsters"
+    for _, mob in ipairs(world.mobs) do
+        if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+            waiting = "no_reachable_field"
+            break
+        end
+    end
+    if not s.order or s.order.phase ~= "wait" or s.order.reason ~= waiting then issue(goal, env, "wait", waiting) end
 end
 
 local function challenger(current, candidates)
@@ -247,9 +254,8 @@ local function direct(goal, env)
         local scene = env.scene()
         local data = scene and scene.terrain
         if not data or data.status ~= "available" then return pause(goal, env, "terrain_unavailable") end
-        s.graph = terrain.build(data.navigation)
+        s.graph = movement_graph.build(data, world.map_id)
         if not s.graph then return pause(goal, env, "terrain_unavailable") end
-        shortcut.attach(s.graph, world.map_id, data.portals)
         s.spawns = data.monster_spawns or {}
     end
     local move = s.order and feedback(env, s.order, "movement")
