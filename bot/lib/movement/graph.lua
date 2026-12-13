@@ -6,6 +6,21 @@ local M = {}
 local up_types = {[1] = true, [2] = true, [10] = true}
 local landing_radius = 40
 
+-- 选场和执行都只搜索本执行器能走的边。绳子按抓、爬、离分段，不能用整段 rope
+-- 绕过失败的分段，也不能把旧移动才支持的绳间跳跃当成捷径。
+local supported_edges = {
+    walk = true,
+    step = true,
+    jumpup = true,
+    horizontal_jump = true,
+    drop = true,
+    downjump = true,
+    rope_grab = true,
+    rope_climb = true,
+    rope_leave = true,
+    portal = true,
+}
+
 local function in_range(c, portal)
     local dy = c.y - portal.y
     return math.abs(c.x - portal.x) < 25 and dy > -100 and dy < 25
@@ -31,6 +46,7 @@ end
 function M.build(data, map_id)
     local graph, reason = terrain.build(data and data.navigation)
     if not graph then return nil, reason end
+    graph.supported_edges = supported_edges
     graph.shortcuts = {}
     graph.portals = data.portals or {}
     if not map_id or map_id == 999999999 or data.map_id and data.map_id ~= map_id then return graph end

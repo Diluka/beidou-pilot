@@ -68,7 +68,7 @@ for _, change in ipairs({
     function(_, actor) actor.on_ground = false end,
     function(_, actor) actor.on_rope = true end,
     function(_, actor) actor.action_idle = false end,
-    function(_, actor) actor.attack_profile.move_action = 2 end,
+    function(_, actor) actor.attack_profile.action_set = 3 end,
     function(_, _, target) target.x = 149 end,
     function(_, _, target) target.x = 211 end,
     function(_, _, target) target.y = 65 end,
@@ -95,6 +95,7 @@ assert(not jump.can_start(n, c, t, shot, w, "right", function() return false end
 assert(not jump.can_start(n, c, t, shot, w, "right", function() return nil end))
 assert(not jump.can_start(n, c, t, shot, w, "left", clear))
 w.mobs[1] = mob(7, 61, 100)
+c.attack_profile.move_action = 2 -- 已经停稳时按实际速度判断，不等动画切回站姿。
 assert(jump.can_start(n, c, w.mobs[1], shot, w, "left", function() return true end))
 
 local function setup()

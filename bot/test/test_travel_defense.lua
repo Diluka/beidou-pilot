@@ -20,7 +20,7 @@ local function mob(id, x, y)
     return {object_id = id, x = x, y = y, active = true,
         attack_rect = {left = x - 16, right = x + 16, top = y - 30, bottom = y}}
 end
-local function route(skill, x)
+local function route(skill, x, platform)
     local c = {x = x or -400, y = 100, hp = 200, mp = 100, job = 200, on_ground = true, action_idle = true,
         magic_origin_is_caster = true, skills_complete = true, skills = {
             ["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}},
@@ -29,7 +29,7 @@ local function route(skill, x)
     local world = {map_id = 1, scene_generation = 8, character = c, ready = true, monsters_complete = true, mobs = {}}
     local s = scheduler.new({handlers = {navigate = navigate}})
     local g = assert(scheduler.submit_goal(s, {kind = "navigate", request_id = "move-1", target = {
-        kind = "platform", platform = 1, map_id = 1, avoid_damage = true, combat_skill_id = skill,
+        kind = "platform", platform = platform or 1, map_id = 1, avoid_damage = true, combat_skill_id = skill,
     }}, 0))
     local env = {c = c, world = world, facts = {}, events = {}, now = 0, casts = {}, face = "right", clear = true}
     local queue, m, b = {}, {}, {}
@@ -141,7 +141,7 @@ assert(e.current == 2001004 and e.direction == "left")
 e.cancel()
 assert(e.status() == "cancelled" and not e.current and not e.direction)
 
--- 投射攻击只能短暂借用站稳窗口，不能一路停下来等怪死亡或反复刹停。
+-- 走路时直接投射；出手动画使角色暂时停步，移动执行体不因此放开方向。
 local function thief()
     local t = route()
     t.c.job, t.c.attack_profile = 400, {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 2}
@@ -152,13 +152,14 @@ local function thief()
     return t
 end
 e = thief()
-assert(e.step().reason == "projectile_stance_settling" and e.direction == "right")
-e.step(); assert(not e.direction and not e.current)
-e.c.attack_profile.move_action = 4; e.step(); assert(e.current == 4001344)
-e.step(); assert(e.direction == "right" and not e.current)
+assert(e.step().phase == "engaged" and e.direction == "right" and e.current == 4001344)
+e.c.action_idle, e.c.attack_profile.move_action = false, 8
+for _ = 1, 24 do e.step(); assert(e.direction == "right" and not e.current) end
+e.c.action_idle, e.c.x = true, -350
+assert(e.step().phase == "engaged" and e.current == 4001344 and e.direction == "right")
 e = thief()
 for _ = 1, 15 do e.step() end
-assert(e.direction == "right" and #e.casts == 0)
+assert(e.direction == "right" and #e.casts == 1)
 e.c.action_idle = false
 for _ = 1, 200 do e.step() end
 assert(e.status() == "failed" and e.events["movement.result"].reason == "no_progress")
@@ -175,4 +176,15 @@ assert(e.step().target_id == 33 and e.current == 2001004 and e.direction == "rig
 assert(e.events["combat.attack"].can_fly and e.events["combat.attack"].target_y == 80)
 e.cancel()
 assert(e.status() == "cancelled" and not e.current and not e.direction)
+
+-- 离起跳点尚远时就能攻击落点上的怪；同层别处的怪不引起追击。助跑后撤下意图。
+do
+    nav.candidates.jumpup = {1, 2, -195, -195, 40}
+    local approach = route(2001005, -400, 2)
+    approach.world.mobs = {mob(31, -250, 60), mob(32, -190, 60), mob(33, -180, 100)}
+    assert(approach.step().target_id == 32 and approach.current == 2001005 and approach.direction == "right")
+    approach.c.x = -195
+    approach.step()
+    assert(not approach.current and not approach.direction)
+end
 print("travel defense coordination tests passed")
