@@ -28,6 +28,7 @@ local expected = {
     },
     io = {
         encode = 1,
+        array = 1,
         poll = 2,
         publish = 4,
         event = 3,
@@ -78,6 +79,7 @@ for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
     "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields", "lib.agent.idle_refuge", "lib.refuge",
+    "lib.hunt.sampling", "lib.hunt.observations",
     "lib.movement.executor", "lib.movement.edges",
     "lib.combat.executor", "lib.combat.directive", "lib.combat.dead_zone", "lib.combat.skills", "lib.combat.positioning",
 }) do

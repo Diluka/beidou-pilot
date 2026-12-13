@@ -6,6 +6,7 @@ local can_write_result = false
 local mailbox = require("lib.io")
 package.loaded["lib.io"] = {
     encode = mailbox.encode,
+    array = mailbox.array,
     event = function() end,
     poll = function() local result = commands; commands = {}; return result end,
     publish = function() return true end,
