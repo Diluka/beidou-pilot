@@ -5,7 +5,7 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import behavior_worker, is_bot_sidecar
+from .bot_package import behavior_worker, is_agent_executor, is_agent_manager, is_bot_sidecar
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
 
@@ -29,7 +29,7 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
         ]
         if not active:
             if any(
-                script["status"] == "running" and behavior_worker(script) is not None
+                script["status"] == "running" and (behavior_worker(script) is not None or is_agent_executor(script))
                 for script in state.get("scripts", [])
             ):
                 raise ClientError("input_busy", "待命会话仍在运行；未尝试直接复活。")
@@ -37,7 +37,10 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
             if result["status"] != "revived":
                 raise ClientError("character_alive", "角色在提交前已恢复，未尝试复活。")
             return {"status": "revived", "message": "已确认当前角色复活。"}
-        if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
+        if len(active) != 1 or not (
+            is_agent_manager(active[0])
+            or any(module["name"] in ("lib.idle", "legacy.lib.idle") for module in active[0].get("modules", []))
+        ):
             raise ClientError("input_busy", "已有其他活动脚本；未尝试复活。请先核对控制状态。")
         request_id = uuid.uuid4().hex
         publish_quick_command(queue, "revive", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)

@@ -1,0 +1,363 @@
+-- 新主控的角色状态管理。只读当前拍的角色和背包，不用来源编号推断效果强度。
+local catalog = require("lib.agent.condition_catalog")
+local skills = require("lib.agent.condition_skills")
+local supply = require("lib.agent.supply_catalog")
+local config = require("lib.config")
+local defaults = require("defaults")
+local handoff = require("lib.agent.handoff")
+local protocol = require("lib.agent.protocol")
+local revive = require("lib.care.revive")
+local io_module = require("lib.io")
+local M = {}
+
+function M.new(ctx, worker, character_id)
+    local enabled = config.flag(ctx.state.bot_root, "resident_condition_enabled", defaults.resident_condition_enabled)
+        ~= 0
+    local report = { status = enabled and "watching" or "disabled" }
+    ctx.state.condition_report = report
+    local self =
+        { enabled = enabled, actor = character_id, report = report, cooldown = {}, unknown = {}, next_scan = 0 }
+    if enabled then
+        self.catalog, report.catalog_error = catalog.read(ctx.condition_catalog)
+        if worker then
+            self.items = worker.catalog and worker.catalog.by_id
+        elseif ctx.supply_catalog then
+            local data = supply.read(ctx.supply_catalog)
+            if data then self.items = require("lib.supply.plan").compile(data).by_id end
+        end
+    end
+    return self
+end
+
+local function record(self, ctx, action, status, reason)
+    local actor = ctx.game.character
+    local event = {
+        kind = action.kind,
+        id = action.id,
+        priority = action.priority,
+        status = status,
+        reason = reason,
+        hp = actor and actor.hp,
+        mp = actor and actor.mp,
+        character_id = self.actor,
+    }
+    self.report.status, self.report.last = status, event
+    io_module.event(ctx, "agent/condition", event)
+end
+
+-- 技能与攻击共用同一槽。先让调度和两个执行体暂停一拍，再核对原生放键。
+local function exclusive(self, ctx, sessions)
+    local ok = ctx.shared.publish(protocol.CONDITION_TOPIC, true, protocol.STATE_TTL_MS, "role")
+    local started = self.exclusive
+    if not ok then
+        self.exclusive = nil
+        return false
+    end
+    self.exclusive = started or ctx.tick.time
+    return started and handoff.release(ctx, sessions)
+end
+
+local function release(self, ctx)
+    if self.exclusive then
+        ctx.shared.publish(protocol.CONDITION_TOPIC, false, protocol.STATE_TTL_MS, "role")
+        self.exclusive = nil
+    end
+end
+
+local function withdraw(self, ctx)
+    local pending = self.pending
+    if pending and pending.held then
+        if pending.kind == "skill" then
+            ctx.game.player.skill(nil)
+        else
+            ctx.game.player.use_item(nil)
+        end
+        pending.held = nil
+    end
+    release(self, ctx)
+end
+
+function M.recover(self, ctx, sessions, world)
+    local death = self.death
+    if not death.started_at then
+        withdraw(self, ctx)
+        self.pending = nil
+        death.started_at = world.now
+        record(self, ctx, death, "reviving")
+    end
+    local ready = exclusive(self, ctx, sessions)
+    local ok, reason
+    if ready or death.submitted or (world.character and world.character.hp and world.character.hp > 0) then
+        ok, reason = revive.step(ctx, world, death)
+    elseif world.now - death.started_at >= 3 then
+        ok, reason = false, "release_pending"
+    end
+    if ok ~= nil then
+        release(self, ctx)
+        self.death = nil
+        self.failed = not ok and reason or nil
+        record(self, ctx, death, ok and "revived" or "revive_failed", reason)
+    end
+    return ok, reason
+end
+
+-- 结果为负数表示任一分量下降，0 为等效。火眼晶晶两项不得相互抵消。
+local function compare(stat, value, previous)
+    if stat == "COMBO" then return 0 end
+    if stat == "BOOSTER" then return previous - value end
+    if stat == "SHARP_EYES" then
+        if (value >> 8) < (previous >> 8) or (value & 255) < (previous & 255) then return -1 end
+    end
+    return value - previous
+end
+
+local function meets(active, effects)
+    for stat, value in pairs(effects) do
+        local entry = active[stat]
+        if not entry or compare(stat, entry.value, value) < 0 then return false end
+    end
+    return true
+end
+
+-- 必须至少提升一项，且不降低任何已有属性。先排除已有更好效果的候选，
+-- 再比较本轮可用来源，避免先用弱药再用强技能。相同效果优先技能。
+function M.choose(candidates, active)
+    local eligible = {}
+    for _, action in ipairs(candidates) do
+        local gain = 0
+        for stat, value in pairs(action.effects) do
+            local old = active[stat]
+            local delta = old and compare(stat, value, old.value) or 1
+            if delta < 0 then
+                gain = -1
+                break
+            end
+            if delta > 0 then gain = gain + 1 end
+        end
+        if gain > 0 then
+            action.gain = gain
+            eligible[#eligible + 1] = action
+        end
+    end
+    local best
+    for _, action in ipairs(eligible) do
+        local weaker = false
+        for _, other in ipairs(eligible) do
+            if action ~= other then
+                local covers, stronger = true, false
+                for stat, value in pairs(action.effects) do
+                    local alternative = other.effects[stat]
+                    if not alternative or compare(stat, alternative, value) < 0 then
+                        covers = false
+                        break
+                    end
+                    if compare(stat, alternative, value) > 0 then stronger = true end
+                end
+                if
+                    covers
+                    and (
+                        stronger
+                        or other.gain > action.gain
+                        or (other.gain == action.gain and action.kind == "item" and other.kind == "skill")
+                    )
+                then
+                    weaker = true
+                    break
+                end
+            end
+        end
+        if
+            not weaker
+            and (
+                not best
+                or action.priority < best.priority
+                or (
+                    action.priority == best.priority
+                    and (action.gain > best.gain or (action.gain == best.gain and action.id < best.id))
+                )
+            )
+        then
+            best = action
+        end
+    end
+    return best
+end
+
+local function counts(inv)
+    if not inv or inv.status ~= "ok" or not inv.checksums_valid or (inv.unavailable and #inv.unavailable > 0) then
+        return
+    end
+    local result = {}
+    for _, row in ipairs(inv.items) do
+        if row.inventory_type == 2 then
+            if not row.quantity or row.quantity < 0 or not row.slot or row.slot <= 0 then return end
+            result[row.item_id] = (result[row.item_id] or 0) + row.quantity
+        end
+    end
+    return result
+end
+
+local function potion(self, actor, stock, name, priority)
+    local maximum, current = actor["max_" .. name], actor[name]
+    if not maximum or maximum <= 0 or not current or current >= maximum then return end
+    local best, amount
+    for id, n in pairs(stock) do
+        local item = self.items[id]
+        local r = item and item.recovery
+        if r and not item.mixed and n > 0 and item.req_level <= actor.level then
+            local value = r[name] + maximum * r[name .. "R"] // 100
+            local missing = maximum - current
+            if
+                value > 0
+                and (self.cooldown[id] or 0) <= self.now
+                and (
+                    not amount
+                    or (amount < missing and value > amount)
+                    or (value >= missing and value < amount)
+                    or (value == amount and id < best.id)
+                )
+            then
+                best = { kind = "item", id = id, priority = priority, resource = name, before = current, quantity = n }
+                amount = value
+            end
+        end
+    end
+    return best
+end
+
+local function observe_buffs(actor)
+    if not actor or actor.buffs_status ~= "ok" or not actor.buffs then return end
+    local active = {}
+    for _, entry in ipairs(actor.buffs) do
+        active[entry.stat] = entry
+    end
+    return active
+end
+
+local function confirm(self, ctx, actor, pending, active, stock)
+    local now = ctx.tick.time
+    local confirmed, rejected
+    if pending.resource then
+        confirmed = stock
+            and (stock[pending.id] or 0) == pending.quantity - 1
+            and actor[pending.resource]
+            and actor[pending.resource] > pending.before
+    elseif active and meets(active, pending.effects) then
+        -- 初始值之后可能还有同属性的有效值重发，不能按第一拍的临时峰值结算。
+        confirmed = pending.observed
+        pending.observed = true
+    else
+        pending.observed = nil
+    end
+    if pending.held then
+        local slot = ctx.game.player.status().slots[pending.kind == "skill" and "attack" or "item"]
+        rejected = slot.feedback_session_id == ctx.tick.script_id and slot.effect == "rejected" and slot.reason
+        withdraw(self, ctx)
+    end
+    if not confirmed and not rejected and now - pending.sent < 2 then return true end
+    self.pending = nil
+    if confirmed then
+        self.cooldown[pending.id] = pending.sent + (pending.cooltime or 0)
+        record(self, ctx, pending, "confirmed", pending.resource)
+    elseif rejected then
+        self.cooldown[pending.id] = now + 3
+        record(self, ctx, pending, "rejected", rejected)
+    else
+        self.unknown[pending.resource or pending.id] = pending
+        record(self, ctx, pending, "unknown", "effect_unconfirmed")
+    end
+    return false
+end
+
+-- 返回 true 时只推迟其它主控事务。物品槽不暂停移动和攻击；技能只在放键和提交窗口独占。
+function M.step(self, ctx, state, world)
+    local c, now, game = world.character, ctx.tick.time, ctx.game
+    if not self.enabled then return false end
+    if not world.ready or not c or c.id ~= self.actor or not c.hp or c.hp <= 0 then
+        withdraw(self, ctx)
+        return false
+    end
+    self.now = now
+    local hp_low = c.max_hp and c.hp < c.max_hp * defaults.pot_hp / 100
+    local mp_low = c.mp and c.max_mp and c.mp < c.max_mp * defaults.pot_mp / 100
+    if not self.pending and not self.exclusive and not hp_low and not mp_low and now < self.next_scan then
+        return false
+    end
+    local active = observe_buffs(game.character)
+    local stock = self.items and (hp_low or mp_low or self.pending) and counts(game.inventory)
+    local pending = self.pending
+    if pending then
+        if confirm(self, ctx, c, pending, active, stock) then return true end
+        return state.return_hunt ~= nil and hp_low and self.unknown.hp == nil
+    end
+    if (game.dialog and game.dialog.dialog_open) or (game.shop and game.shop.open) then
+        release(self, ctx)
+        return false
+    end
+    if not hp_low then self.unknown.hp = nil end
+    if not mp_low then self.unknown.mp = nil end
+    local action
+    if state.return_hunt and hp_low and stock and now < (self.next_item or 0) then return true end
+    if stock and now >= (self.next_item or 0) then
+        if hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
+        if not action and mp_low and not self.unknown.mp then action = potion(self, c, stock, "mp", 2) end
+    end
+    local worker = state.maintenance
+    if not action and (self.exclusive or now >= self.next_scan) then
+        self.next_scan = now + 0.5
+        if
+            active
+            and c.skills_complete
+            and c.on_ground
+            and not c.on_rope
+            and not state.profession.refuge
+            and not state.profession.allocating
+            and not (worker and worker.job)
+            and not state.return_hunt
+            and self.catalog
+            and c.action_idle
+        then
+            local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
+            local candidates = skills.candidates(c, self.catalog, active, game.inventory, floor)
+            local ready = {}
+            for _, option in ipairs(candidates) do
+                local unknown = self.unknown[option.id]
+                if unknown and meets(active, unknown.effects) then self.unknown[option.id] = nil end
+                if not self.unknown[option.id] and now >= (self.cooldown[option.id] or 0) then
+                    ready[#ready + 1] = option
+                end
+            end
+            action = M.choose(ready, active)
+        end
+    end
+    if not action then
+        release(self, ctx)
+        return false
+    end
+    local ok, reason
+    if action.kind == "skill" then
+        if not exclusive(self, ctx, state.sessions) then
+            if self.exclusive and now - self.exclusive >= 1 then
+                release(self, ctx)
+                return false
+            end
+            return self.exclusive ~= nil
+        end
+        ok, reason = game.player.skill(action.id)
+    else
+        release(self, ctx)
+        ok, reason = game.player.use_item(action.id)
+        self.next_item = now + 0.2
+    end
+    if not ok then
+        release(self, ctx)
+        self.cooldown[action.id] = now + 3
+        record(self, ctx, action, "rejected", reason)
+        return false
+    end
+    action.sent, action.held, self.pending = now, true, action
+    record(self, ctx, action, "submitted", action.resource)
+    return true
+end
+
+return M

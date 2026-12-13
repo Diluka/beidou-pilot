@@ -21,6 +21,8 @@ local function read(contents)
 end
 
 local data = assert(read(text))
+local mixed = assert(read((text:gsub("150\t0\t0\t0\n", "150\t0\t0\t0\t1\n"))))
+assert(mixed.items[1].mixed and not mixed.items[2].mixed)
 assert(data.food_id == 2120000 and not data.by_id and #data.items == 7 and #data.shops == 1)
 local catalog = plan.compile(data)
 local items = catalog.by_id

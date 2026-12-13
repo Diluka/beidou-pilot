@@ -119,6 +119,7 @@ class TickCliContract(unittest.TestCase):
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.supply_catalog.prepare", return_value=None) as prepare,
+            patch("beidou_pilot.condition_catalog.prepare") as condition,
             patch("beidou_pilot.cli.launch_script", return_value={"status": "completed"}) as launch,
         ):
             for env, args, enabled in (
@@ -134,6 +135,7 @@ class TickCliContract(unittest.TestCase):
                         os.environ.pop("BEIDOU_WORKBENCH_ENV", None)
                     else:
                         os.environ["BEIDOU_WORKBENCH_ENV"] = env
+                    condition.side_effect = ClientError("condition_catalog_unavailable", "无技能资料") if args else None
                     code, result = self.cli("script", "start", *args)
                     self.assertEqual(code, 0, result)
                     context = launch.call_args.kwargs["extra_context"]
@@ -141,6 +143,16 @@ class TickCliContract(unittest.TestCase):
                     if env in (None, "unknown") or "--legacy" in args:
                         prepare.assert_not_called()
                         self.assertNotIn("supply_catalog", context)
+                        condition.assert_not_called()
+                        self.assertNotIn("condition_catalog", context)
+                    elif args:
+                        self.assertEqual(context["condition_error"], "condition_catalog_unavailable")
+                        self.assertNotIn("condition_catalog", context)
+                        self.assertIn("supply_catalog", context)
+                    else:
+                        expected = Path(context["supply_catalog"]).with_name("agent-condition.tsv")
+                        self.assertEqual(context["condition_catalog"], str(expected))
+                        self.assertEqual(condition.call_args.args[1], expected)
 
     def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
         bot = self.files.root / "image" / "bot"

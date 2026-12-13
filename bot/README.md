@@ -12,6 +12,12 @@
 
 常驻服和隔离开发服的新版默认无限期主控使用 `lib.care`、`lib.supply` 和 `lib.navigation`，独立检查需求并串行推进当前目标。**无宠时会核对整套预算并消费游戏点券；已有宠物只核对激活，不追加购买。** 同版服务共用 Bot 选店资料。宠物、普通商店、逐组充值和脚本中心需要窗口操作时，主控先退出并放键，再交接一笔动作。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
+## 新版角色状态管理
+
+新版主控默认开启 `condition`，配置 `resident_condition_enabled=0` 后重启可关闭自动处理。手动 `quick revive` 仍可用；主控已在复活时共用同一笔结果。只在同角色 HP 回正、地图和位置有效时确认复活。原本待机就继续待机。死亡时仍在执行的狩猎可在恢复后重建，常驻主控能经普通门户返程，不为此付费传送或使用回城卷；生命未超过原下限、无路、被停止或已被替换时不恢复。一次性移动、攻击不重放。
+
+生命低于 60%、法力低于 30% 时，按当前缺口选背包已有的纯恢复品。增益按已学等级读取，区分防御、战斗与收益；已有属性逐项不降且至少一项变好才施放。施放技能会短暂停下移动和攻击。用药核对库存与实际恢复，技能核对实际增益。`state.json` 的 `condition` 和 `agent/condition` 事件分别显示最近状态和动作结果。适用范围见[执行模型](../docs/BOT_EXECUTION_MODEL.md#角色状态管理)。
+
 ## 新框架野图待机
 
 默认 Bot 在同一场景连续空闲 **5 秒** 后自动寻找待机位置。启动时没有任务、任务结束或 `quick idle` 停止后都会开始计时。需要更长的停留时间，可在角色 `bot/config.conf` 设置 `idle_refuge_delay=15`（秒）；设为 `0` 关闭。再次停止会撤销避险移动并重新计时，新任务可随时抢占。
@@ -26,7 +32,7 @@
 
 飞行怪按可达的攻击站位参与选场，不需要脚下有平台。只使用本端怪物动作确认的 `can_fly`，不按地图、模板编号或短时离地猜测。战斗和沿途防御都要在出手前核验本拍受击框与技能条件，不会为了抓住一个飞行目标而打断跳跃、爬绳或过门。
 
-在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；当前没有自动喝药或死亡恢复。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
+在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；自动恢复不降低狩猎安全线。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
 
 ## 模块接口
 
@@ -299,6 +305,7 @@ target_job=112
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
 | `resident_rewards_enabled` | `1` |
+| `resident_condition_enabled` | `1` |
 | `target_job` | `0` |
 | `skill_template` | `"auto"` |
 

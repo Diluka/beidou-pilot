@@ -17,7 +17,7 @@ configure("")
 local clock, midnight = os.time, 20000 * 86400 - 8 * 3600
 local now = midnight + 3600
 os.time = function() return now end
-local actor = {id = 12, job = 112, level = 120, hp = 100, ap = 0, sp = 0}
+local actor = {id = 12, job = 112, level = 120, hp = 100, ap = 0, sp = 0, x = 20, y = 50}
 local stops, released, active = {}, false, nil
 local ctx = {
     plugin_root = "bot", plugin_package_root = "bot",
@@ -72,6 +72,7 @@ assert(manager.step(ctx, state) and not next(stops))
 ctx.game.shop, actor.hp = nil, 0
 assert(manager.step(ctx, state) and not next(stops))
 actor.hp = 100
+assert(manager.step(ctx, state) and not state.condition.dead and not next(stops)) -- 同角色实际恢复后方可交接。
 state.active_request = {kind = "hunt", request_id = "carry"}
 state.hunt = {phase = "starting", request_id = "carry", hp_floor = 0.4, avoid_damage = true}
 take()

@@ -131,7 +131,7 @@ flows:
       - {from: gear, when: 未确认, to: stop}
   - id: agent-care.medicine.flow
     name: 常驻照料｜逐栏核药与定时喂食
-    summary: 日常回血回蓝交给宠物，不做极限用药。根据登录同步的两栏药品和最新饱满度分别判断。
+    summary: 根据登录同步的两栏药品和最新饱满度分别判断。低血量、低法力的即时恢复由角色状态管理独立判断。
     scenario: agent-care.medicine
     startsAt: [timer, changed]
     steps:

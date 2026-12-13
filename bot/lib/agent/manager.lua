@@ -16,6 +16,7 @@ local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
+local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
@@ -626,6 +627,7 @@ local function finish_hunt(state, reason)
 end
 
 cancel_active = function(context, state, reason)
+    state.return_hunt = nil
     if state.maintenance and state.maintenance.job then
         local job = state.maintenance.job
         if job.kind == "supply" then
@@ -712,6 +714,27 @@ local function handle_cancel(context, state, command)
 end
 
 local function handle_command(context, state, command, now)
+    if command.kind == "revive" then
+        local actor, plan = context.game.character, state.condition
+        if command.session_id and command.session_id ~= context.tick.script_id then
+            return reject_command(context, command, "session_changed")
+        end
+        if command.character_id and tonumber(command.character_id) ~= actor.id then
+            return reject_command(context, command, "character_changed")
+        end
+        if actor.id ~= plan.actor or not context.game.world.ready or actor.hp == nil then
+            return reject_command(context, command, "character_unavailable")
+        end
+        if actor.hp ~= 0 then return reject_command(context, command, "character_alive") end
+        if plan.failed then return reject_command(context, command, plan.failed) end
+        if plan.death and plan.death.command then return reject_command(context, command, "revive_busy") end
+        plan.death = plan.death or {kind = "revive", priority = 0, character_id = actor.id}
+        plan.death.command = command -- 等同一笔自动或手动复活的实际结果，再写回执。
+        return
+    end
+    if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
+    if command.kind == "status" then return accept_command(context, command) end
+    if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
         local worker = state.maintenance
         if not worker then return reject_command(context, command, "agent_maintenance_unavailable") end
@@ -736,8 +759,6 @@ local function handle_command(context, state, command, now)
     if command.kind == "hunt" then return handle_hunt(context, state, command) end
     if command.kind == "move" then return handle_move(context, state, command, now) end
     if command.kind == "combat" then return handle_combat(context, state, command, now) end
-    if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
-    if command.kind == "status" then return accept_command(context, command) end
     reject_command(context, command, "unsupported_in_agent_framework")
 end
 
@@ -888,9 +909,42 @@ function M.step(context, state)
         local reason = state.rewards.pet_reason or state.profession.pet_reason
         if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
     end
-    local worker = state.maintenance
+    local worker, actor = state.maintenance, world.character
+    state.condition = state.condition or condition.new(context, worker, state.profession.character_id)
+    local plan = state.condition
+    if not plan.dead and world.ready and actor and actor.id == plan.actor and actor.hp == 0 then
+        local previous = state.active_request
+        cancel_active(context, state, "character_dead")
+        state.profession.refuge, state.profession.landing = nil, nil
+        plan.dead = true
+        if plan.enabled then
+            plan.death = {kind = "revive", priority = 0, character_id = actor.id}
+            if previous and previous.kind == "hunt" then state.return_hunt = previous end
+        end
+    end
     update_targets(context, state)
     poll_commands(context, state, now)
+    if plan.dead then
+        local death = plan.death
+        if death then
+            local ok, reason = condition.recover(plan, context, state.sessions, world)
+            if ok ~= nil then
+                if death.command then
+                    if ok then accept_command(context, death.command) else reject_command(context, death.command, reason) end
+                end
+                if not ok then state.return_hunt = nil end
+            end
+        end
+        if not plan.death and world.ready and actor and actor.id == plan.actor and actor.hp and actor.hp > 0 then
+            plan.dead, plan.failed = nil, nil
+        end
+        for id, move in pairs(state.pending_moves) do
+            if move.result_reason then finish_pending(context, state, {request_id = id}) end
+        end
+        publish_active_request(context, state)
+        io_module.publish(context, world, now, "agent")
+        return true
+    end
     if worker and worker.handoff then
         if #receipts.pending(context) > 0 then
             io_module.publish(context, world, now, "agent")
@@ -903,9 +957,23 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
+    local caring = condition.step(plan, context, state, world)
+    if not caring and state.return_hunt and world.ready then
+        local previous = state.return_hunt
+        state.return_hunt = nil
+        if actor and actor.id == previous.character_id and actor.hp and actor.max_hp
+            and actor.hp > previous.hp_floor * actor.max_hp then
+            if world.map_id == previous.map_id then
+                handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
+            elseif worker then
+                maintenance.start(worker, "revive_return", nil, previous.map_id)
+                worker.job.previous = previous
+            end
+        end
+    end
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
-    local paused, handoff
-    if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
+    local paused, handoff = caring
+    if not paused and (not worker or not worker.job) then paused, handoff = growth.step(context, state, world) end
     if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
@@ -924,10 +992,11 @@ function M.step(context, state)
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end
-    if not paused and not (worker and worker.handoff) then step_sessions(context, state, now) end
+    if (not paused or caring) and not (worker and worker.handoff) then step_sessions(context, state, now) end
     publish_active_request(context, state)
     io_module.publish(context, world, now, "agent")
     if handoff then return handoff, service .. "_handoff" end
+    if caring then return true end
     if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end
     return true
 end
