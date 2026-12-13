@@ -1,12 +1,14 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local commands, receipts, facts, published, starts = {}, {}, {}, {}, 0
 local results = {}
+local feed
 local can_write_result = false
 local mailbox = require("lib.io")
 package.loaded["lib.io"] = {
     encode = mailbox.encode,
     poll = function() local result = commands; commands = {}; return result end,
     publish = function() return true end,
+    event = function(_, name, data) if name == "agent/feed" then feed=data end end,
     move_result = function(_, id, reason)
         if not can_write_result then return false end
         results[id] = reason or "ok"
@@ -267,6 +269,36 @@ assert(current.hunt.request_id~="old-hunt" and current.active_request.request_id
 assert(current.active_request.scene_generation==3 and not current.pending_moves[current.hunt.request_id])
 assert(current.active_request.skill_id==2001005 and current.active_request.area_skill_id==2111002)
 worker.step = original
+
+-- 喂食借用物品槽，狩猎请求和子会话继续运行。
+local hunt, cancel, started = current.active_request, published["agent.goal.cancel"], starts
+current.maintenance=worker.new(context)
+current.maintenance.catalog=require("lib.supply.plan").compile({shops={},food_id=2120000,items={}})
+current.maintenance.pet.done=true
+context.game.world.ready=true
+local pet={item_id=5000001,slot=1,instance="4",active=true,fullness=62}
+context.game.character.status="ok"
+context.game.character.pet_care={character_id=42,generation=1,inventory_complete=true,active_count=1,pets={pet}}
+local food={inventory_type=2,item_id=2120000,slot=1,quantity=5}
+context.game.inventory={status="ok",checksums_valid=true,capacities={["2"]=24},
+    items={{inventory_type=5,item_id=5000001,slot=1},food}}
+local item={}
+context.game.player={status=function() return {slots={item=item}} end,use_item=function(id)
+    item=id and {session_id=context.tick.script_id,input_action="use_item",input_item_id=id} or {}
+    return true
+end}
+assert(manager.step(context,current) and item.input_item_id==2120000)
+assert(current.active_request==hunt and published["agent.goal.request"].request_id==hunt.request_id)
+item.feedback_session_id,item.dispatched=context.tick.script_id,true
+food.quantity,pet.fullness=4,92
+assert(manager.step(context,current) and not item.input_item_id and feed.status=="fed")
+assert(current.active_request==hunt and published["agent.goal.cancel"]==cancel and starts==started)
+assert(not current.maintenance.job and not current.maintenance.handoff)
+pet.fullness,context.tick.time=62,context.tick.time+10
+assert(manager.step(context,current) and item.input_item_id==2120000)
+commands={{id="stop-meal",kind="stop",_ok=true}}
+assert(manager.step(context,current) and not item.input_item_id and not current.active_request)
+assert(feed.status=="unconfirmed" and not current.maintenance.feeding)
 
 -- 穿过实际邮箱边界：两个技能号都需为正 int32，群攻不能漏进普通战斗或赶路命令。
 assert(os.execute("mkdir -p tmp/bot-test-build/hunt-cli/queue"))

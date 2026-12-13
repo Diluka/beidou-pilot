@@ -19,7 +19,7 @@ nodes:
   - id: field-play.primitive
     kind: operation
     name: 提交方向或动作意图
-    summary: 通过 player.move/jump/attack/pickup/skill/use_item 写入持续输入意图；物品须在已知消费栏正槽中有正数量，受理和派发均不表示游戏效果已发生。
+    summary: 通过 player.move/jump/attack/pickup/skill/use_item 写入输入意图；物品按消费栏正槽和物品号使用，原版宠物食品一次意图最多派发一份。受理和派发不等于生效。
     aliases: [move, jump, attack, pickup, skill, use_item, 语义动作]
     anchors:
       - kind: document

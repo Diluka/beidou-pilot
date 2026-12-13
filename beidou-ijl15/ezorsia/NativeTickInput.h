@@ -144,7 +144,8 @@ struct NativeTickAction {
     void RepeatDue(std::uint64_t now, const NativeRepeatSettings& settings, bool itemAllowed) {
         if (!dispatched || dispatchPending) return;
         if (intent.kind == MapleControl::ActionKind::UseItem) {
-            if (itemAllowed) dispatchPending = true;
+            // Food is a single serving, including while Lua awaits the two game effects.
+            if (itemAllowed && !NativeItemUse::IsPetFood(intent.itemId)) dispatchPending = true;
         } else if (settings.known
                    && (intent.kind == MapleControl::ActionKind::Pickup
                        || (intent.kind == MapleControl::ActionKind::Attack && retryUnstartedAttack

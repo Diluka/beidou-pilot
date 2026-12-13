@@ -55,6 +55,9 @@ class NativeActionStateContract(unittest.TestCase):
     def test_actual_potion_calls_stay_spaced_across_replace_clear_other_actions_and_cancel(self) -> None:
         self.run_contract("potion-native")
 
+    def test_food_uses_its_own_entry_once_and_shares_the_item_guard(self) -> None:
+        self.run_contract("food-native")
+
     def test_return_scroll_is_one_shot_and_keeps_session_ownership(self) -> None:
         self.run_contract("return-scroll")
 

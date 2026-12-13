@@ -13,30 +13,38 @@ class NativeItemContract(unittest.TestCase):
         source = (ROOT / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text(encoding="utf-8-sig")
         start = source.index("bool RequestNativeItem(")
         end = source.index("\n}\n", start) + 2
-        harness = r'''
+        harness = (
+            r"""
 #include <cassert>
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "NativeItemUse.h"
 namespace MapleControl { enum class ActionKind { UseItem, ReturnScroll, Jump }; }
-namespace BeiDouBridge { struct NativeItemUse {
-    struct Item { unsigned character, generation, context; int slot; unsigned id; };
-    Item requested{}; void Request(Item item) { requested = item; }
-}; }
+bool petReady = false;
+bool PetFoodAvailable(unsigned id, std::string& error) {
+    assert(id == 7);
+    if (!petReady) error = "active_pet_unavailable";
+    return petReady;
+}
 struct InventoryItem { int inventoryType, slot; unsigned itemId; bool quantityKnown; int quantity; };
 struct State { bool inventoryKnown = true; std::vector<InventoryItem> inventory; struct { unsigned id = 7; } character; unsigned sceneGeneration = 1; };
 State state; State* currentState = &state;
 bool ReadAt(unsigned, std::uint32_t& value) { value = 42; return true; }
-''' + source[start:end] + r'''
+"""
+            + source[start:end]
+            + r"""
 int main() {
     using MapleControl::ActionKind;
     BeiDouBridge::NativeItemUse target; std::string error;
-    auto check = [&](unsigned id, bool expected, const char* reason, int slot) {
-        error.clear(); target.requested = {};
-        assert(RequestNativeItem(ActionKind::UseItem, id, target, error) == expected);
+    auto check = [&](unsigned id, bool expected, const char* reason, int slot, ActionKind kind = ActionKind::UseItem) {
+        error.clear(); target.Reset();
+        assert(RequestNativeItem(kind, id, target, error) == expected);
         assert(error == reason);
-        assert(target.requested.slot == slot);
-        if (expected) assert(target.requested.id == id);
+        assert(target.Pending() == expected);
+        int selected = 0;
+        target.Consume(7, 1, 42, [&](const auto& item) { selected = item.slot; assert(item.itemId == id); });
+        assert(selected == slot);
     };
     state.inventory = {{2, 3, 2000000, true, 1}, {2, 4, 2010007, true, 1},
                        {2, 8, 2030004, true, 1}, {3, 5, 3000000, true, 1}};
@@ -44,10 +52,12 @@ int main() {
     check(2010007, true, "", 4);
     check(2030004, true, "", 8);
     state.inventory.push_back({2, 9, 2030000, true, 11});
-    assert(RequestNativeItem(ActionKind::ReturnScroll, 2030000, target, error));
-    assert(target.requested.slot == 9 && target.requested.id == 2030000);
-    assert(RequestNativeItem(ActionKind::ReturnScroll, 2030004, target, error));
-    assert(target.requested.slot == 8 && target.requested.id == 2030004);
+    check(2030000, true, "", 9, ActionKind::ReturnScroll);
+    check(2030004, true, "", 8, ActionKind::ReturnScroll);
+    state.inventory.push_back({2, 11, 2120000, true, 1});
+    check(2120000, false, "active_pet_unavailable", 0);
+    petReady = true;
+    check(2120000, true, "", 11);
     assert(!RequestNativeItem(ActionKind::ReturnScroll, 2030001, target, error));
     assert(error == "unsupported: verified return scroll required");
     check(3000000, false, "item_not_in_inventory", 0);
@@ -64,10 +74,13 @@ int main() {
     assert(!RequestNativeItem(ActionKind::ReturnScroll, 2010000, target, error));
     assert(error == "unsupported: verified return scroll required");
 }
-'''
+"""
+        )
         with tempfile.TemporaryDirectory() as directory:
             cpp = Path(directory) / "contract.cpp"
             binary = Path(directory) / "contract"
             cpp.write_text(harness, encoding="utf-8")
-            subprocess.run(["c++", "-std=c++17", str(cpp), "-o", str(binary)], check=True)
+            subprocess.run(
+                ["c++", "-std=c++17", f"-I{ROOT / 'beidou-ijl15/ezorsia'}", str(cpp), "-o", str(binary)], check=True
+            )
             subprocess.run([str(binary)], check=True)

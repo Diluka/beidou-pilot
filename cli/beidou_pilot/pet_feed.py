@@ -1,13 +1,58 @@
-"""独占控制期间，通过原版消费栏给唯一最饿的出战宠物喂一次食品。"""
+"""独占控制期间，提交一次食品意图，核对原槽库存与同一出战宠物的饱满度。"""
 
 import time
 from typing import cast
 
-from . import pet, ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
+from .strategies import compile_strategy
+from .strategy_scene import scene_context
+
+
+_FEED = """local submitted = false
+local function main(context)
+    local game, original = context.game, context.options
+    local player = game.player
+    local item = player.status().slots.item
+    if submitted then
+        if item.session_id == context.tick.script_id then player.use_item(nil) end
+        return "done", "submitted"
+    end
+    local care, inventory = game.character.pet_care, game.inventory
+    if item.input_action or context.tick.scene_generation ~= original.scene_generation
+        or game.character.id ~= original.character_id or not care or care.character_id ~= original.character_id
+        or care.generation ~= original.generation
+        or not care.inventory_complete or inventory.status ~= "ok" or not inventory.checksums_valid
+        or #inventory.unavailable > 0 then return "done", "rejected" end
+    local found, active = false, 0
+    for _, pet in ipairs(care.pets) do
+        if pet.active then
+            active = active + 1
+            if pet.instance == original.instance then
+                if found or pet.slot ~= original.pet_slot or pet.item_id ~= original.pet_id
+                    or pet.fullness ~= original.fullness then return "done", "rejected" end
+                found = true
+            elseif not pet.fullness or pet.fullness <= original.fullness then return "done", "rejected" end
+        end
+    end
+    if not found or active ~= care.active_count then return "done", "rejected" end
+    -- use_item 按库存顺序选择第一个可用食品槽，不能指定别的槽。
+    local total, cash = 0, false
+    for _, row in ipairs(inventory.items) do
+        if row.inventory_type == 5 and row.slot == original.pet_slot then
+            cash = row.item_id == original.pet_id
+        elseif row.inventory_type == 2 and row.item_id == 2120000 then
+            if not row.quantity or row.quantity ~= original.stacks[tostring(math.tointeger(row.slot))]
+                or (total == 0 and row.slot ~= original.slot) then return "done", "rejected" end
+            total = total + row.quantity
+        end
+    end
+    if not cash or total ~= original.before or not player.use_item(2120000) then return "done", "rejected" end
+    submitted = true
+end
+"""
 
 
 def feed(
@@ -118,88 +163,51 @@ def feed(
                 raise ClientError("target_changed", "原宠物饱满度已变或不是唯一最低值。")
             return care["generation"], pet_slot, stacks, value
 
-        def toggle(expected_ref: str | None) -> None:
-            check()
-            bindings = backend.read("hotkeys")["bindings"]
-            if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
-                raise ClientError("inventory_key_changed", "原版背包键位已改变。")
-            ui.focus_game(backend)
-            current = pet._window(backend, pet._BAG)
-            if (current["instance_ref"] if current else None) != expected_ref:
-                raise ClientError("inventory_changed", "背包窗口已变化，不切换窗口。")
-            check()
-            backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
-
         generation, pet_slot, stacks, _ = observe()
-        if slot not in stacks or sum(stacks.values()) != before:
+        if not stacks or min(stacks) != slot or sum(stacks.values()) != before:
             raise ClientError("food_changed", "原食品槽位或总数已变化。")
-        if pet._window(backend, pet._BAG):
-            raise ClientError("inventory_busy", "已有背包窗口，不接管。")
-        toggle(None)
-        bag = pet._window(backend, pet._BAG)
-        if not bag:
-            raise ClientError("inventory_missing", "未确认背包已打开。")
-        try:
-            win = ui.open_window(backend, "inventory")
-            if win.get("instance_ref") != bag["instance_ref"]:
-                raise ClientError("inventory_changed", "背包窗口已变化。")
-            check()
-            ui.click_window(backend, win, 54, 34)
-            if observe() != (generation, pet_slot, stacks, fullness):
-                raise ClientError("target_changed", "原宠物或食品已变化。")
-            screen = ui.read_ui(backend)
-            check_observation(cast(JsonObject, screen))
-            focus = screen["dialog"]["focused_window"]
-            windows = screen["windows"]
-            if not windows or windows[-1].get("instance_ref") != bag["instance_ref"]:
-                raise ClientError("inventory_changed", "原背包不在前台。")
-            win = windows[-1]
-            view, rect = win["inventory"], win["root_rect"]
-            if (
-                not focus
-                or any(focus[k] != win[k] for k in ("address", "vtables", "root_rect"))
-                or not rect
-                or not view
-                or view["expanded"] is not False
-                or view["selected_type"] != 2
-                or not 0 <= slot - view["first_slot"] < 24
-            ):
-                raise ClientError("food_not_visible", "未确认原消费栏食品槽可见且取得焦点。")
-            index = slot - view["first_slot"]
-            check()
-            # 原版喂食依赖真实双击；从这里起即使桌面调用报错也不能重放。
-            attempted = True
-            backend.desktop(
-                [
-                    {
-                        "action": "double-click",
-                        "x": rect["left"] + 24 + index % 4 * 36,
-                        "y": rect["top"] + 66 + index // 4 * 34,
-                    }
-                ]
-            )
-            expected = stacks.copy()
-            expected[slot] -= 1
-            if not expected[slot]:
-                del expected[slot]
-            deadline = time.monotonic() + 3
-            while True:
-                epoch, current_slot, food, value = observe()
-                if (
-                    (epoch, current_slot) != (generation, pet_slot)
-                    or food not in (stacks, expected)
-                    or value < fullness
-                ):
-                    raise ClientError("target_changed", "喂食后宠物身份、食品槽位或饱满度变化不符。")
-                if food == expected and value > fullness:
-                    break
-                if time.monotonic() >= deadline:
-                    raise ClientError("effect_unknown", "未确认原食品减一且原宠物饱满度上升。")
-                time.sleep(0.1)
-        finally:
-            toggle(bag["instance_ref"])
-            if pet._window(backend, pet._BAG):
-                raise ClientError("inventory_not_closed", "未确认原背包已关闭。")
+        code = compile_strategy(
+            _FEED,
+            {
+                "scene_generation": start["scene_generation"],
+                "character_id": cid,
+                "generation": generation,
+                "pet_slot": pet_slot,
+                "pet_id": pet_id,
+                "instance": str(instance),
+                "fullness": fullness,
+                "slot": slot,
+                "before": before,
+                "stacks": {str(n): count for n, count in stacks.items()},
+            },
+            scene_context(start),
+        )
+        check()
+        # 发布后即使等待超时也不能重放；仅脚本明确拒绝时可确认未提交。
+        attempted = True
+        report = bridge.run_script(code=code, seconds=3, timeout=5)
+        script = report.get("script")
+        if report["status"] != "completed" or report.get("reason") != "script_returned" or not isinstance(script, dict):
+            raise ClientError("script_unconfirmed", "未确认喂食脚本正常结束。")
+        if script.get("return_reason") == "rejected":
+            attempted = False
+            raise ClientError("feed_rejected", "原宠物、食品或物品槽状态已变化，未提交喂食。")
+        if script.get("return_reason") != "submitted":
+            raise ClientError("script_unconfirmed", "未确认喂食意图已提交。")
+        expected = stacks.copy()
+        expected[slot] -= 1
+        if not expected[slot]:
+            del expected[slot]
+        deadline = time.monotonic() + 3
+        while True:
+            epoch, current_slot, food, value = observe()
+            if (epoch, current_slot) != (generation, pet_slot) or food not in (stacks, expected) or value < fullness:
+                raise ClientError("target_changed", "喂食后宠物身份、食品槽位或饱满度变化不符。")
+            if food == expected and value > fullness:
+                break
+            if time.monotonic() >= deadline:
+                raise ClientError("effect_unknown", "未确认原食品减一且原宠物饱满度上升。")
+            time.sleep(0.1)
         check()
         return {
             "status": "fed",
