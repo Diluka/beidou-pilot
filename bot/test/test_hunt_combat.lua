@@ -472,4 +472,36 @@ e.w.mobs = {typed(2,130,100100), typed(3,190,100101)}
 assert(e.step().target_id == 3 and e.held == 4001344, "intervening mob may receive the shot")
 e.w.mobs[1] = typed(2,35,100100)
 assert(e.step(1.2).phase ~= "engaged" and not e.held, "keep close swing guard for all mobs")
+
+-- 预选、提前交接和实际出手使用相同的投射替选边界。
+e = thief(false)
+e.c.attack_profile.move_action = 4
+e.c.skills[4000001] = {level=8}
+e.task.mob_ids = "100101"
+e.order(1,"travel").region_right = 400
+e.move(1,"executing")
+e.w.mobs = {typed(2,130,100100), typed(3,240,100101)}
+assert(e.step().can_engage and not e.held)
+e.order(2,"fight").region_right = 400
+assert(e.step().target_id == 3 and e.held == 4001344)
+
+-- 高台主攻在右上方，但需要向左退才能打到。不要为了右边杂怪停步或折返。
+nav.platforms = {saved[1], {index=2,left=100,right=380,segments={100,380,20,20}}}
+e = fire()
+e.task.area_skill_id, e.task.mob_ids = nil, "100101"
+e.order(1,"fight").platform = 2
+e.w.mobs = {typed(11,120,100101,20), typed(22,70,100100)}
+s = e.step()
+assert(s.phase == "positioning" and s.target_id == 11 and s.x < 0 and not e.held)
+nav.platforms = saved
+
+-- 当前朝向能打两只主攻，另一边虽有一只主攻和更多杂怪，不能牺牲主攻覆盖数。
+local melee = {job=100, mp=100, hp=100, max_hp=100, attack_profile={weapon_id=1322005, family="mace", action_set=1},
+    skills={[1001005]={level=1,resource={damage=72,hpCon=8,mpCon=6,mobCount=6}}}}
+local swing = assert(skills.loadout(melee,{status="ok",checksums_valid=true,equipped={{slot=-11,item_id=1322005}}},
+    {area_skill_id=1001005})).area
+local primary = {typed(1,46,100101),typed(2,62,100101),typed(3,-49,100101)}
+local extra = {typed(4,-58,100100),typed(5,-60,100100),typed(6,-67,100100)}
+local focus, total, direction = space.coverage(swing,primary,e.c,"left",extra)
+assert(direction == "right" and total == 2 and focus.object_id == 1)
 print("hunt combat directive and coordination tests passed")

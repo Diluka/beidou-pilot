@@ -3,6 +3,7 @@
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
+local mob_filter = require("lib.combat.mob_filter")
 local M = {}
 
 local function group(graph, world, field, skip, types)
@@ -173,10 +174,11 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
 end
 
 local function assess(graph, world, shot, field, mobs, options, arrivals, stances, minimum)
-    -- 投射技能允许原版在本区内择一。不能放宽到邻层或其他窗口，也不修改输入 shot。
+    -- 只统计主攻。和实际出手一样，已选主攻类型时允许同一发带到挡在前面的怪。
     local attack = shot
     if shot.effects[1].geometry.melee_guard then
         attack = {effects = shot.effects, interchangeable = {}, scan_cache = stances.scan_cache}
+        mob_filter.projectiles(attack, graph, options.types)
         for _, mob in ipairs(mobs) do attack.interchangeable[mob.object_id] = true end
         stances = {}
     end

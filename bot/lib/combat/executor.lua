@@ -317,7 +317,7 @@ local function swing(state, env, shot, direction, world, target)
         target_id = state.target_id,
         hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
         since = env.now,
-        ambiguous = shot.interchangeable ~= nil,
+        ambiguous = shot.interchangeable ~= nil or shot.intervening ~= nil,
         caster = caster,
         region = target_region,
     }
@@ -474,6 +474,7 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.phase ~= "scout" then
+        mob_filter.projectiles(shot, graph, state.types)
         local list, direct_only, flight_point = directive_module.hunt_candidates(order, world, graph, shot, env, state.types)
         local area, facing = loadout.area, env.facing()
         local focus
@@ -508,7 +509,7 @@ local function prepare_hunt(state, task, world, env)
                 break
             end
         end
-        shot.interchangeable = nil
+        shot.interchangeable, shot.intervening = nil, nil
     end
     if task.avoid_damage == false or not loadout.single then
         travel(state, env, "movement_priority")
@@ -698,11 +699,10 @@ local function tick(state, env)
     else
         -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
         local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
-        local blockers, ahead
-        if continuous and directive.types and type(env.navigation) == "function" then
-            blockers, ahead = directive_module.blockers(world, env.navigation(), target, directive.types, shot, directive.region)
+        if continuous and directive.types and not task.hunt and shot.effects[1].geometry.melee_guard then
+            mob_filter.projectiles(shot, env.navigation(), directive.types, directive.region)
         end
-        if continuous then directive_module.interchangeable(shot, list, blockers) end
+        if continuous then directive_module.interchangeable(shot, list) end
         range_status, range_reason, direction =
             env.aim(shot, character, target, shot.area_direction or facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
@@ -726,11 +726,16 @@ local function tick(state, env)
             end
         end
         -- 还打不到主攻时，可先从当前站位清掉挡路怪。没有出手窗口仍只为主攻找站位。
-        if blockers and not directive.direct_only and range_status ~= "inside" and range_status ~= "settling" then
+        local blockers
+        if continuous and directive.types and not directive.direct_only and range_status == "outside" then
+            blockers = directive_module.blockers(world, env.navigation(), target, directive.types, shot, directive.region, facing)
+        end
+        if blockers then
+            directive_module.interchangeable(shot, list, blockers)
             table.sort(blockers, function(a, b) return distance_squared(a, character) < distance_squared(b, character) end)
             for _, blocker in ipairs(blockers) do
-                local status, _, face = env.aim(shot, character, blocker, ahead, env.attack_terrain(), world)
-                if status == "inside" and face == ahead then
+                local status, _, face = env.aim(shot, character, blocker, facing, env.attack_terrain(), world)
+                if status == "inside" and face == facing then
                     target, state.target_id = blocker, blocker.object_id
                     range_status, range_reason, direction, clearing = status, nil, face, true
                     if task.hunt then state.tactic = "clear_path" end

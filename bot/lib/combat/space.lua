@@ -39,7 +39,7 @@ end
 -- 不为凑数量要求移动，命中上限和技能消耗由已学等级决定。
 function M.coverage(shot, list, c, facing, incidental)
     if facing ~= "left" and facing ~= "right" then return nil, 0 end
-    local best, count, direction
+    local best, count, direction, preferred = nil, 0, nil, 0
     for _, dir in ipairs({facing, facing == "right" and "left" or "right"}) do
         local first, n, seen = nil, 0, {}
         for _, mob in ipairs(list) do
@@ -50,6 +50,7 @@ function M.coverage(shot, list, c, facing, incidental)
             end
         end
         -- 主攻至少覆盖一只才考虑顺带伤害；不能只因旁边有一群别的怪就转身。
+        local primary = n
         if first and incidental and n < shot.mob_count then
             for _, other in ipairs(incidental) do
                 if other.active ~= false and (not other.hp_percent or other.hp_percent > 0)
@@ -60,10 +61,12 @@ function M.coverage(shot, list, c, facing, incidental)
                 end
             end
         end
-        if n > (count or 0) then best, count, direction = first, n, dir end
-        if shot.effects[1].facing == "independent" or n == shot.mob_count then break end
+        if primary > preferred or primary == preferred and n > count then
+            best, count, direction, preferred = first, n, dir, primary
+        end
+        if shot.effects[1].facing == "independent" or primary == shot.mob_count then break end
     end
-    return best, count or 0, direction
+    return best, count, direction
 end
 
 return M

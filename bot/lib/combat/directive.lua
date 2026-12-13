@@ -198,15 +198,17 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
--- 主攻类型决定追谁。只有已经挡在当前脚点与主攻之间的怪，才允许在原地顺带清理。
--- 复用沿途防御判定，不把身后、其他地面平台或更远的杂怪纳入主攻列表。
-function M.blockers(world, graph, target, types, shot, region)
+-- 只为走到主攻的攻击站位清障。怪在高处时可能要反向拉开，不能直接用怪物横坐标代替行走终点。
+function M.blockers(world, graph, target, types, shot, region, facing)
     local c = world.character
-    if not c.on_ground or not graph or not world.monsters_complete or target.x == c.x then return end
+    if not c.on_ground or not graph or not world.monsters_complete or target.can_fly then return end
     local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if not here then return end
-    local route = {navigation = graph, platform = here, region = region,
-        direction = target.x > c.x and "right" or "left", walk_to = target.x}
+    -- 先求不穿越平台边界的几何站位，不实际下发；若连这段路都不存在，就不为杂怪停步。
+    local point = range.approach(shot, c, target, graph.platforms[here], world)
+    if not point or (point.x - c.x) * (target.x - c.x) <= 0
+        or (point.x > c.x and "right" or "left") ~= facing then return end
+    local route = {navigation = graph, platform = here, region = region, direction = facing, walk_to = point.x}
     local result
     for _, mob in ipairs(M.candidates(world, route, shot)) do
         if mob.template_id and not types[mob.template_id] and mob.attack_rect then
@@ -214,7 +216,7 @@ function M.blockers(world, graph, target, types, shot, region)
             result[#result + 1] = mob
         end
     end
-    return result, route.direction
+    return result
 end
 
 -- 附近首战先清本平台和原地能打的飞行怪。邻层不跨层追击。
@@ -267,7 +269,7 @@ function M.hunt_candidates(order, world, graph, shot, env, types)
             return a.object_id < b.object_id
         end)
         local limit = (order.region_right - order.region_left) / 2
-        local probe = {effects = shot.effects, interchangeable = {}}
+        local probe = {effects = shot.effects, interchangeable = {}, intervening = shot.intervening}
         if shot.effects[1].geometry.melee_guard then probe.scan_cache = {left = {}, right = {}} end
         for _, mob in ipairs(flying) do probe.interchangeable[mob.object_id] = true end
         for _, mob in ipairs(flying) do
