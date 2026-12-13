@@ -105,6 +105,7 @@ local function env_of(context)
     return {
         now = 0,
         real_now = context.tick.time,
+        character = context.game and context.game.character,
         observe = function() return world.observe(context) end,
         scene = function() return context.scene end,
         movement = function() return context.game.character.movement end,

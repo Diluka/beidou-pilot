@@ -209,6 +209,7 @@
     <ClInclude Include="BossHP.h" />
     <ClInclude Include="HpMpAlert.h" />
     <ClInclude Include="NativeChatBroadcast.h" />
+    <ClInclude Include="NativePartyFacts.h" />
     <ClInclude Include="NativeBuffs.h" />
     <ClInclude Include="CashLockerFacts.h" />
     <ClInclude Include="PetInventoryFacts.h" />

@@ -328,6 +328,7 @@ local function coordination_snapshot(sample)
     local out = {}
     for key, value in pairs(sample) do out[key] = value end
     for _, key in ipairs({"character_id", "request_id", "goal_id", "reason", "applied",
+        "party_id", "party_generation", "party_member_ids",
         "terrain_left", "terrain_right", "visible_ids", "players_complete"}) do
         if out[key] == nil then out[key] = JSON_NULL end
     end

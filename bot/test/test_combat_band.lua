@@ -21,9 +21,11 @@ local function setup(cut, scope, phase)
         action_idle = true, magic_origin_is_caster = true, skills_complete = true,
         skills = {[2001004] = {level = 1, resource = {mpCon = 6, mad = 20}}}}
     local w = {map_id = 1, scene_generation = 8, character = c, ready = true, monsters_complete = true, mobs = {}}
+    c.id, c.party = 7, {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
     local task = {executor = "combat", task_id = "c1", goal_id = "g1", request_id = "r1", map_id = 1,
         scene_generation = 8, hunt = true, directive_topic = "agent.combat.directive", hp_floor = 0.3}
     local a = {goal_id = "g1", request_id = "r1", map_id = 1, scene_generation = 8, revision = 4, scope_seq = 3,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
         generation = 2, phase = "active", deadline = 40, terrain_left = -500, x_min = -500,
         x_max = cut, x_max_inclusive = false, assist_px = 20}
     local order = {goal_id = "g1", request_id = "r1", combat_id = "c1", movement_id = "m1", map_id = 1,
@@ -36,7 +38,7 @@ local function setup(cut, scope, phase)
     local facts = {[protocol.task_topic("combat")] = task, [task.directive_topic] = order,
         [protocol.state_topic("movement")] = move, [band.TOPIC] = a}
     local e = {now = 0, real_now = 1, c = c, w = w, task = task, order = order, move = move, a = a,
-        facts = facts, casts = 0, events = 0, aim = range.aim}
+        character = c, facts = facts, casts = 0, events = 0, aim = range.aim}
     e.observe = function() return w end
     e.facing = function() return "right" end
     e.navigation = function() return nav end
@@ -86,6 +88,13 @@ e.order.phase, e.order.reason, e.order.scope_seq, e.order.version = "paused", "c
 s = e.step(.01)
 assert(s.phase == "paused" and s.target_id == 0 and not e.held and not s.x and s.scope_seq == 4)
 assert(e.events == 2 and e.audit.primary_sent == 2 and e.audit.scope_seq == 3)
+
+-- 共享指令未变，退队仍当拍放键，不把旧分区的目标当成独立狩猎目标。
+e = setup(100, "primary")
+e.w.mobs = {mob(1, 90)}
+assert(e.step().phase == "engaged" and e.held)
+e.c.party = nil
+assert(e.step(.01).phase == "waiting_directive" and not e.held and e.casts == 1)
 
 -- 同一个窗口持续刷新，旧目标离场与新目标出现之间可能没有空拍。
 -- 即使没有扣蓝或可比较的 HP，连续换怪也不能误报同一目标停滞。
