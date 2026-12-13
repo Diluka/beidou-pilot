@@ -487,18 +487,55 @@ class FleetTest(unittest.TestCase):
         self.attach()
         a, b = self.bots
         for bot in self.bots:
-            self.states[bot]["coordination"].update(party_status="none", eligible=False, reason="not_joined")
+            self.ack(bot, "rejected", reason="identity_changed")
+            self.states[bot]["coordination"].update(
+                party_id=None, party_status="none", party_member_ids=None, eligible=False, reason="not_joined"
+            )
         self.assertEqual(self.step(500)["groups"]["7:42"]["phase"], "detaching")
-        for bot in self.bots:
-            self.ack(bot, "released")
         self.assertFalse(self.step(500)["groups"])
         for bot in self.bots:
             c = self.states[bot]["coordination"]
-            c.update(party_status="joined", party_id=23, party_generation=c["party_generation"] + 1, eligible=True)
+            c.update(
+                party_status="joined",
+                party_id=23,
+                party_generation=c["party_generation"] + 2,
+                party_member_ids=[1, 2],
+                eligible=True,
+                reason=None,
+            )
         self.step(500)
         self.assertEqual(self.step(1000)["groups"]["23:42"]["phase"], "attaching")
         self.assertEqual(self.wire(a)["request_id"], "hunt-1")
         self.assertEqual(self.wire(b)["phase"], "hold")
+
+    def test_remaining_pair_regroups_after_confirmed_departure(self):
+        self.configure(3)
+        self.attach()
+        a, b, c = self.bots
+        for bot in self.bots:
+            # The manager revokes locally, then no longer reads coord.conf for a departed party.
+            self.ack(bot, "rejected", reason="identity_changed")
+            sample = self.states[bot]["coordination"]
+            sample.update(party_member_ids=[1, 2], party_generation=sample["party_generation"] + 1)
+        self.states[c]["coordination"].update(
+            party_id=None, party_member_ids=None, party_status="none", eligible=False, reason="not_joined"
+        )
+        self.assertEqual(self.step(500)["groups"]["7:42"]["phase"], "detaching")
+        self.assertEqual(self.step(500)["groups"]["7:42"]["reason"], "stabilizing")
+        self.assertEqual(self.step(1000)["groups"]["7:42"]["phase"], "attaching")
+        for bot in (a, b):
+            self.assertEqual(self.wire(bot)["participants"], "1,2")
+            self.assertEqual(self.wire(bot)["phase"], "hold")
+
+    def test_wrong_departure_receipt_does_not_skip_release(self):
+        self.attach()
+        a, b = self.bots
+        self.ack(a, "rejected", reason="identity_changed", party_generation=77)
+        self.states[a]["coordination"].update(eligible=False, reason="not_joined")
+        self.step(500)
+        self.assertEqual(self.wire(a)["phase"], "release")
+        self.ack(b, "released")
+        self.assertEqual(self.step(500)["groups"]["7:42"]["reason"], "previous_lease")
 
     def test_applied_must_match_party_generation_and_participants(self):
         self.service.directory.mkdir(parents=True)

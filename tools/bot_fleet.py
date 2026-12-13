@@ -316,9 +316,15 @@ class Fleet:
     def release(self, bot, msg, now):
         if msg["lease_until_ms"] <= now:
             return
+        # Leaving a party closes the local assignment before our next poll. The manager will
+        # not accept a new release for the old party. Only trust its exact terminal receipt.
+        sample = self.samples.get(bot)
+        if sample and sample.session == msg["session_id"] and now - sample.stamp <= FRESH:
+            ack = sample.applied
+            if matches(ack, msg) and ack.get("result") == "rejected" and ack.get("reason") == "identity_changed":
+                return
         release = dict(msg, **EMPTY._asdict(), phase="release", issued_ms=now, revision=msg["revision"] + 1)
         self.draining[bot] = release
-        sample = self.samples.get(bot)
         if not sample or sample.session != msg["session_id"]:
             return
         try:

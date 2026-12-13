@@ -1,6 +1,6 @@
-# Bot 协调服务 v1：同图分区狩猎
+# Bot 协调服务：按游戏队伍动态分区狩猎
 
-新版 [Hunt](BOT_EXECUTION_MODEL.md#持续狩猎) 的可选协作方式，对应[里程碑 #2](https://github.com/Diluka/beidou-pilot/milestone/2)。用法见[操作者入口](#31-操作者入口)。需使用包含本版 Lua 的客户端镜像；旧版没有协调观察，仍独立运行。
+新版 [Hunt](BOT_EXECUTION_MODEL.md#持续狩猎) 的可选协作方式，对应[里程碑 #2](https://github.com/Diluka/beidou-pilot/milestone/2)。**在游戏里组队，宿主不用填队名、工作台名单或角色编号。** 同图但未组队时各自狩猎；组队后自动分区，退队后自动解除。用法见[操作者入口](#31-操作者入口)。
 
 两个角色各自开始全图狩猎，一人负责左侧、一人负责右侧。主区无缝相接。左侧暂时没怪时，左侧角色可以从本区补打分界线附近的怪，不跟着右侧角色追远处的怪群。操作者仍能随时单独叫停任一角色。
 
@@ -8,7 +8,8 @@
 
 ## 1. 承诺什么
 
-- 单宿主、同一分区、显式编队名单。只协调新版默认主控下已在执行的同图 `hunt`，不替角色登录、组队、开战或换图。支持每组 2～6 个 Bot，首个真机验收场景用两个。配置队伍不代表服务端队伍。
+- 单宿主、同一分区，按**当前游戏队号和地图**分组。只有同队、同图、相互可见且已在执行新版 `hunt` 的 2～6 个本地 Bot 参与。队伍中的真人、未开始狩猎或在其他地图的角色不占本组分区。不同队伍在同一张图也各自独立，不承诺队伍之间互相避让。
+- 服务不替角色登录、组队、邀请、接受邀请、开猎或换图。原生桥已有的自动接受邀请行为不受协调开关控制。邀请、聊天、队友血量消息和同图互见本身都不能证明已经入队。
 - `steady` 表示本轮成员均已确认同一计划，且已进入各自主区。**主区覆盖整张图，不留空隙；只有边界补位的选怪范围可以交叉。** 清障对象、最终接战站位和探路目的地仍在主区内。具体判定见第 4.2 节。
 - **分区不等于单怪独占。** 路径、传送、击退可能越界；原版会自行选中对象，群攻可能波及邻区，怪物会移动，两个客户端看到的坐标也会不同。允许短时共同攻击边界怪，不承诺角色始终分开、绝不抢怪或经验均分。尚未认领、已脱离、独立行动的角色不在保证内。
 - 只在普通、可互见的野图工作。多频道自动配队、实例副本、平台或密度均衡、外部玩家礼让、单拾取者、PQ/BOSS 和跨宿主都不计入本轮验收。新版 Hunt 自身不派拾取任务。
@@ -64,68 +65,50 @@
                        └── 版本、阶段、放键 ──▶ manager
 ```
 
-- `botfleet` 只管理清单、分组、确定性区间、租期和回执。以角色目录交换低频快照，不读取账号或桥目录，不操作 Docker、游戏输入、指令邮箱、脚本生命周期或角色计划。不根据实时怪群给角色下发移动点、对象或技能。
+- `botfleet` 只发现当前工作台、按游戏队伍分组、计算范围、维护租期和回执。以角色目录交换低频快照，不读取账号或桥目录，不操作 Docker、游戏输入、指令邮箱、脚本生命周期或角色计划。不根据实时怪群给角色下发移动点、对象或技能。
 - 每个角色仍由自己的 Lua 主控负责。主控核对现场和协调文件，经本端共享事实向 Hunt 提供约束。Hunt 负责选区和重评；movement 与 combat 各自执行、撤回自己的输入。外部失联不阻塞任何回调、自保或最新指令。
 - 分配不是第四种命令来源。CLI、Web、游戏内指令沿用现有同权规则；`quick combat`（含两种区域模式及指定实例）、独立移动、待机和 legacy 不受分区控制。协调器不能把它们切回 Hunt。
 
 ### 3.1 操作者入口
 
-宿主需 Python 3.14、Git 和本地文件锁。先在主检出创建 `private/botfleet/alpha.ini`，把示例工作台名换成实际目录名。链接工作树运行工具时，配置与角色路径仍以主检出为准。
-
-```ini
-[party]
-schema = 1
-id = alpha
-environment = dev
-
-[bot "a"]
-workbench = dev/BotA
-
-[bot "b"]
-workbench = dev/BotB
-```
+宿主需 Python 3.14、Git 和本地文件锁。一个分区只要一个进程，可以先启动服务再登录、组队或开猎。角色用原有 Web、CLI 或游戏内指令开始狩猎，队伍成员进出时无须重启服务或重发 `hunt`。
 
 ```bash
-# 现有入口：两个已入图、已启动新版主控且职业目标配置正确的开发角色
-workbenches/workbench dev/BotA quick hunt
-workbenches/workbench dev/BotB quick hunt
-tools/botctl targets dev/BotA
+# 只读预览，或前台运行。Ctrl+C 只解除协同。
+tools/botfleet plan dev
+tools/botfleet run dev
 
-# 在宿主校验、只读预览，然后前台运行。Ctrl+C 只解除协同。
-tools/botfleet validate private/botfleet/alpha.ini
-tools/botfleet plan private/botfleet/alpha.ini
-tools/botfleet run private/botfleet/alpha.ini
-
-# 另开终端查状态
-tools/botfleet status private/botfleet/alpha.ini
-
-# 现有入口：只叫停 A，B 的请求仍然有效
-workbenches/workbench dev/BotA quick idle
+# 另开终端查看分区状态；单个角色仍用自己的工作台启动和停止
+tools/botfleet status dev
+workbenches/workbench dev/NAME quick hunt
+workbenches/workbench dev/NAME quick idle
 ```
 
-`validate` 只校验配置和路径。`plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已稳定或已接管。`status` 读最近服务状态和各端反馈，标明年龄；服务心跳陈旧或已确认租期不足时不得沿用旧 `steady`。只有 `run` 能发布分配，退出时尽力解除。不提供只能写完 `hold` 就退出的 `once`。退出码：成功 0，参数/配置 2，锁冲突 3，路径或持久化不可用 4。单组暂时不合格仅反馈原因，不阻止其他组运行。
+`plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已接管。`status` 读取服务状态和各端反馈；心跳陈旧或已确认租期不足时不沿用旧 `steady`。只有 `run` 发布分配。退出码：成功 0，参数 2，锁冲突 3，路径或持久化不可用 4。
 
-- 按主检出解析 `private/workbenches/{dev,live}/NAME/bot/`。配置 ID 与文件名一致，工作台和别名唯一，拒绝未知键、重复段、跨分区、目录逃逸及链接。不提供留白配置。`live` 另需独立授权和 `run --allow-live`；本轮只验 `dev`。
-- 运行时先独占 `private/botfleet/alpha/.lock`，再按工作台 ID 排序独占每个 `bot/coord.lock`，任一冲突则全部释放、未写分配即退出。只保证单宿主单写者。配置只在启动时读取。
-- 角色 `bot/config.conf` 的 `coordination=auto`（默认）允许已配置的服务接入；`coordination=off` 不读分配、不参加。修改后重启主控。没有协调器无需配置、创建目录或等待。
+- 每轮只发现主检出 `private/workbenches/<分区>/NAME/bot/state.json`。运行时独占 `private/botfleet/<分区>/.lock`。一个分区可以同时有多队，各组独立握手、续租和退出。`live` 需另行授权及 `run live --allow-live`，开发只用 `dev`。
+- 角色 `bot/config.conf` 的 `coordination=auto`（默认）允许该角色随实际队伍协作；`coordination=off` 不读分配、不参加。修改此偏好后重启角色主控，普通入退队不需要重启。
+- **升级**：先停掉旧的名单服务，再更新宿主工具、桥和客户端镜像。新版本不读取 INI，不接受旧协议。旧角色上报 `unsupported`，不回退到按同图或配置认领。旧文件留存不需要迁移。
 
-`plan` 和 `status` 输出 JSON。看 `maps[地图号].phase`、`ranges`、`waiting`、`renewals` 和 `bots[工作台].reason/applied`。例如 `standby` 且 `member_count` 先核对两端是否都在狩猎；`peer_unconfirmed` 检查实际频道和玩家列表；`unknown` 表示当前证据不足，不能当成已分区。`bots` 中的历史回执不是服务仍在运行的证明。配置变更需停止后重新 `run`，不要用第二个进程抢同一角色。
+`plan` 和 `status` 输出 JSON。看 `groups["队号:地图号"].phase`、`ranges`、`waiting`、`renewals` 和 `bots[工作台].reason/applied`。`party_unknown` 表示尚无可信名册，`not_joined` 表示已确认离队，`party_unconfirmed` 表示候选名单无法互证，`member_count` 表示本组人数不足或超限，`peer_unconfirmed` 需检查同场互见。`unknown` 不算稳定分区，历史回执不能证明服务仍在运行。
 
 ## 4. 同场与分区
 
-### 4.1 先有本端资格，再看双向互见
+### 4.1 先确认在队，再核实同场
 
-每个 Bot 的本轮身份为 `(工作台, manager session_id, character_id, request_id, goal_id, map_id, scene_generation)`。`goal_id` 含调度会话前缀，能区分调度器重启后重建的同号请求。`instance_id` 标识本地客户端，`scene_generation` 标识本端入场，二者都不能作跨端相等条件。
+主控从 [game.character.party](LUA_TICK_API.md#独立只读领域) 读取本次登录的实际队号和成员。收到加入或完整队伍更新后，必须能在名册中唯一找到本人。未收到可信更新时保持独立；不能用角色名、历史文件或同图玩家代替队伍事实。
+
+每份分配绑定工作台、主控会话、角色、请求、Goal、地图、场景代次、队号、队伍代次及本轮参与者。`goal_id` 含调度会话前缀。队号在同一环境内比较；`party_generation`、`scene_generation` 和 `instance_id` 都是本端事实，不跨端比较。即使退队后立即加入原队且 Hunt 请求未变，旧分配也不再有效。
 
 候选须有新鲜协调观察、`auto`、当前有效 Hunt、匹配的活动 Goal 和两个执行任务，角色、地图、代次、位置、地形已知，世界就绪且生命高于原请求下限，不在死亡、撤退或交接中。初次接入要能实际运行；纯等刷新仍合格。无协调协议、`off` 或身份不明的角色不参与。组内候选少于 2 或多于 6 时不分区，不私自截取名单。
 
-以配置分区、编队和地图号初分组。对该组全部候选，要求角色 ID 各异、规范化边界一致，且各端 `players_complete=true` 并各见其余每名角色 ID 恰好一次。两次不同发布、间隔至少 1 秒、身份和证据均稳定后才认领。不能把 A 见 B、B 见 C 当成 A 见 C。证据不齐不猜子组、不按名字配对、不把缺样当离场。已知成员离图或完整名单明确不再互见即脱离；临时缺样不延长最后正向证据的时效。
+按实际队号和地图号初分组。组内各端名册必须都包含全部候选 CID，允许有其他未参与成员。要求候选 CID 各异、规范化边界一致，且各端 `players_complete=true` 并各见其余候选恰好一次。两次不同发布、间隔至少 1 秒且身份和证据均稳定才认领。成员变动先解除原计划，再按现状重新认领；若已不足两人就继续独立。只有队长变更、槽位重排或同名册刷新时不重新分段。
 
 [原生阶段观察](../beidou-ijl15/ezorsia/ObserveWorld.cpp) 有 `world_id/channel`，当前 [tick 领域](LUA_TICK_API.md#独立只读领域) 没有可依赖的对应字段，双 GUI 的 `game.world` 中也均为 `nil`。同图号、账号配置中的频道或本地场景代次都不能证明同场。互见只是本轮普通野图的正向证据，不推导真实队伍关系或副本归属。
 
 ### 4.2 主区无缝，边界补位
 
-取 [`context.scene.terrain.navigation`](LUA_TICK_API.md#当前静态场景与跨图) 的 `L=floor(terrain_left)`、`R=ceil(terrain_right)`，要求 `L<R`。按完整工作台 ID 排序，N 人用 `c[i]=L+floor((R-L)×i/N)`，`i=0..N`。第 i 个主区是 `[c[i], c[i+1])`，仅最后一段包含 `R`。**相邻主区共用同一个切点，切点归右侧。** 每个坐标恰有一个主责方。出现空段时整组不认领，不丢弃某段。能否站立和到达由各端 Lua 核实。
+取 [`context.scene.terrain.navigation`](LUA_TICK_API.md#当前静态场景与跨图) 的 `L=floor(terrain_left)`、`R=ceil(terrain_right)`，要求 `L<R`。按参与角色 ID 数值升序排列，N 人用 `c[i]=L+floor((R-L)×i/N)`，`i=0..N`。第 i 个主区是 `[c[i], c[i+1])`，仅最后一段包含 `R`。**相邻主区共用同一个切点，切点归右侧。** 每个坐标恰有一个主责方。出现空段时整组不认领，不丢弃某段。能否站立和到达由各端 Lua 核实。
 
 跨端观察可能相反：左侧看见怪在 `992`，右侧看见它在 `975`，按 `990` 硬切就会双方让过。允许相邻角色从自己的主区补打。首轮每侧取 `h=min(20, floor((R-L)/(2×N)))` 像素：正常宽度下合计 40 px 可覆盖本次 37 px 的坐标差，窄图最多借相邻最小段宽的一半。每个内部切点 `c` 左方可补 `[c, c+h)`，右方可补 `[c-h, c)`；地图外端不扩。只用本端当拍怪物 x 判断归属，未知不选，受击框仍用于技能几何。
 
@@ -152,11 +135,13 @@ workbenches/workbench dev/BotA quick idle
 
 ```json
 {
-  "schema": 1, "policy": "auto", "sample_seq": 42,
+  "schema": 2, "policy": "auto", "sample_seq": 42,
+  "party_status": "joined", "party_id": 123, "party_generation": 2, "party_member_ids": [101, 102, 103],
   "character_id": 101, "request_id": "hunt-a", "goal_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:g1",
   "eligible": true, "reason": null, "players_complete": true, "visible_ids": [102],
   "terrain_left": -669, "terrain_right": 2649,
   "applied": {
+    "party_id": 123, "party_generation": 2, "participants": "101,102",
     "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "generation": 4, "revision": 9,
     "phase": "active", "result": "active", "lease_until_ms": 1800000008000,
     "x_min": -669, "x_max": 990, "x_max_inclusive": false, "assist_px": 20,
@@ -170,8 +155,10 @@ workbenches/workbench dev/BotA quick idle
 **宿主 → Bot**：每个工作台只读自己 `/work/bot/coord.conf` 的完整快照。宿主写同目录临时文件后原子替换。固定、扁平的 UTF-8 `key=value`，每键一次，拒绝重复、未知、缺失、非法值或不相容版本；不能套用会忽略坏行的普通角色配置读取器。
 
 ```ini
-schema=1
-party_id=alpha
+schema=2
+party_id=123
+party_generation=2
+participants=101,102
 bot_id=dev/BotA
 session_id=cccccccccccccccccccccccccccccccc
 character_id=101
@@ -191,6 +178,7 @@ x_max_inclusive=0
 assist_px=20
 ```
 
+- `participants` 是宿主根据当前观察生成的本轮参与者 ID，按数值升序，以逗号连接，不是人工配置。参与者必须全在本端名册中并包含自己。上例中 103 也是队友，但不参与本图狩猎。Lua 根据本人在其中的位置核对主区，回执原样携带 `participants`、`party_id`、`party_generation`。
 - `epoch` 是每次启动生成的 32 位小写十六进制串；`generation` 是本进程每轮新计划的递增号，`revision` 是该进程对该角色每次发布（含续租）的递增号。均不同于 Hunt 本地指令 `version`。工作台路径由宿主绑定，Lua 校验本端主控、角色、请求、Goal、地图和代次。`hold/release` 的四个范围值全为 0；`active` 的 `x_min/x_max` 只表示非空主区，右端标志只取 0/1。`assist_px` 为第 4.2 节的整数 h，只向内部切点外延，和主区一起确认，续租时不得改变。
 - 只有新一轮 `hold` 能建立认领。同一 epoch 不接受代次倒退和旧 revision；重复读同一份文件不续命。新 epoch 必须重新 `hold`，旧进程回执不能使用。`active` 只接受同一轮已确认的 `hold` 后的首次激活，或本轮同区间的续租。先判旧租期是否已过，再处理在途续租。`release`、过期、本地退出或拒绝即封闭该轮，保留已处理版本；更高 revision 的在途 `active` 也不能重新激活。重启主控以新的 `session_id` 隔离遗留文件。
 
@@ -203,7 +191,7 @@ assist_px=20
 | `activating` | 写入各自的 `active`。执行体采用该区间，未入区时只走向区内锚点 | 每端精确回报本轮 `positioning` 或 `active`。全部接受但尚未到位时显示 `positioning`，可续租，不宣称已分开。 |
 | `positioning` | 至少一个角色还在入区，已到位的可在本区作战 | 全员回报 `active` 才进入 `steady`；超时或不可达则全组解除。 |
 | `steady` | 全员已确认到位，按第 6 节独立作战 | 继续核对各端反馈。被击出区时该端停止出手并重定位，服务退回 `positioning`，不换区。 |
-| `detaching` | 停全组续租，向所有可能收到本轮快照的角色尽力写更高 revision 的 `release` | 对每人看到解除回执、原身份已失效，或最后**已发出**租期上界已过，才结束旧轮。之后重新检查资格。 |
+| `detaching` | 停全组续租，向仍可能使用旧轮的角色尽力写更高 revision 的 `release` | 对每人看到解除回执、原身份已失效（包括本轮精确匹配的 `rejected/identity_changed`），或最后**已发出**租期上界已过，才结束旧轮。之后重新检查资格。 |
 
 所有回执都须新鲜且匹配本端身份、epoch、代次、预期 revision、阶段及范围。文件写成功、指令受理、状态显示 `paused` 或等待若干秒都不能代替回执。一次只保留一笔待确认续租；已写未确认的期限只用于清退上界，不能作为继续协调的依据。
 
@@ -217,7 +205,7 @@ assist_px=20
 - 协议时间为同宿主 Unix 毫秒。只接受 `0 < lease_until_ms - issued_ms <= 8000` 的快照。接收时用 `(os.time()+1)×1000` 作墙钟上界，剩余量取原租长和截止减上界的较小值；不为正则拒绝。以**原始** `context.tick.time` 加剩余秒数得到本地截止，墙钟上界或本地截止任一到期即撤销。墙钟回拨不延长旧期限，异常时不采纳新租期。不能用会扣掉加点、补技能暂停时间的 [`protocol.active_time`](../bot/lib/agent/protocol.lua)。
 - 宿主按单调时钟计时，按各端最近**已确认**的保守有效期判断续租。旧期限扣除秒级误差和一次检查周期前仍没收到新回执，整组解除。正常退出发 `release`，崩溃由本地截止兜底；若客户端本身停顿，恢复后的首个决策先判过期，不承诺停顿期间能执行 Lua。
 - 认领超时、反复丢失互见或不可达不能造成周期性全员停手。沿用原方案按稳定成员身份组合记录失败，10 秒起指数退避，连续 3 次失败暂停该组合的自动接入；普通重启保留 `attach-state.json`，稳定身份变化或 `run --retry-attach` 可重试。失败记录不可用时不认领，角色仍独立运行。到位后才算接入成功；不因短暂缺样清空失败计数。
-- `service-state.json` 至少每秒刷新，按地图列出服务心跳、候选与排除原因、计划、等待谁的哪份回执、已发/已确认期限和下次重试时间。`events.jsonl` 按 1 MiB 轮转，记录认领、回执、到位、成员变化、解除和失败原因，纯续租合并计数。文件都在 `private/botfleet/alpha/`，不把私有记录提交仓库。
+- `service-state.json` 至少每秒刷新，按队号和地图列出服务心跳、候选与排除原因、计划、等待谁的哪份回执、已发/已确认期限和下次重试时间。`events.jsonl` 按 1 MiB 轮转，记录认领、回执、到位、成员变化、解除和失败原因，纯续租合并计数。文件都在 `private/botfleet/<分区>/`，不把私有记录提交仓库。
 
 | 典型原因 | 处理与恢复 |
 | --- | --- |
@@ -254,6 +242,7 @@ assist_px=20
 
 ### 6.3 退出优先级
 
+- 退队、被踢、换队、解散或名册变化时，主控、选场和两个执行体在本端复核队伍身份，不再使用旧分配，不等宿主下一次轮询。原狩猎仍有效时继续独立选场。重新认领须匹配新队号、代次及参与者。
 - 停止、有效新指令、生命下限、换图、换角色、死亡、补给接管和需要退出的维护交接，优先于认领与续租。立即撤销旧约束、报告原因，按既有取消、保护或交接逻辑走，不等待协调器回信。
 - 新主控续启、调度重启、换图后回到同图，或复活/补给后由主控合法重建 Hunt，都需按新身份重新认领。即使请求号保留，也不在恢复记录里保存分配。低血已终止、已被叫停或替换的任务不复活。
 - `release`、租约到期、协调不可达只移除协同状态与关联指令。原 Hunt 仍有效时，从当前位置和原偏好重新决策；若仍缺资源则维持原有暂停。**协调器停机不是 `quick idle`，也不是重发 `quick hunt`。**
@@ -265,14 +254,14 @@ assist_px=20
 - 在[现有 Hunt 集成场景](../bot/test/test_hunt_integration.lua)中用同一对正式执行体先跑自由 → 暂停 → 入区 → 分区 → 解除。覆盖两端同起点、右端点、空区、只有区外怪、跨界飞行、邻台、投射替选、群攻、跳镖及借道。无附件及 `off` 的决策序列应与原基线一致。
 - 验证 2～6 人主区并集覆盖 `[L,R]`，内部切点仅归右侧。以 `970/989/990/1009/1010` 分别作为唯一可达、可打的主攻怪位置，不能两端都等刷新。再给同号怪两种读数：左见 `992`、右见 `975` 时至少一端能补打；对调时允许双方主攻。主区有怪不为补位改道，补位中主区刷新优先回归，越出补位带不续追。检查两端站位和探路点始终在各自主区。
 - 主控集成覆盖先收到 `hold` 但 movement 未放键、旧版本反馈、调度重启、共享发布失败、暂停跨过租期、在途续租遇到停止、死亡返程和维护交接。每个反例分别核对无提前回执、无旧目标重放、无越权取消，正常条件恢复可继续。
-- 宿主用临时角色目录和可控时钟重放 0/1/2/3/6 人、不同地图、同图不互见、单向缺样、同端重复观察、不同场景代次、边界冲突、空段、重复进程与角色锁。模拟部分写入、延迟回执、租约到期、服务重启、退避和再次认领。逐态断言未全员 `hold` 不发 `active`，未全员到位不报 `steady`，失联不对剩余成员扩区。
-- 执行 `bash bot/test/run.sh` 和 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_botfleet` 分别复验角色执行和宿主协议。
+- 宿主用临时角色目录和可控时钟重放工作台动态增减、同图多队、同队多图、单向名册、未参战队友、退队重入、旧协议、分区锁及异常回执。逐态断言未全员 `hold` 不发 `active`，未全员到位不报 `steady`，失联不对剩余成员扩区。
+- 执行 `bash bot/test/run.sh` 和 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_party_facts test.test_botfleet` 分别复验角色执行、原生观察和宿主协议。
 
 ### 双 GUI 验收
 
 按[双实例验收约定](CI.md#版本与实例隔离验收)记录提交、镜像、两端运行身份、实际角色条件、频道、地图、请求和任务对。首选 `104000100`，现场先确认两侧都有可打目标、可达锚点及远端互见；排除自动维护准备对结果的干扰。用第 3 节入口，受理和实际结果分别记录。
 
-1. **独立基线**：两端同侧启动，无协调器，各自有转场或接战证据。随后 `plan` 不改任务，`run` 先全员停手确认，再激活、到位；记录双方首次分开的实际位置和第一只主动选择的怪。
+1. **动态入队**：先开服务，两端同图未组队各自狩猎，互见也不分区。在游戏中建队、邀请，核实双方收到相同队号且名册互含，再确认停手、激活和到位。队员离队后各自独立，再次加入、解散、互换建队者，核对不沿用旧回执，服务和有效 Hunt 无须重启。
 2. **持续分区**：连续 10 分钟同轮有效，无反复脱离、无允许范围外的主动目标或最终目的地。两端都要有非零选择、出手和实际游戏进展证据。观察主区暂空时不追邻区深处的怪、切点附近有可打目标时能接战、主区刷新后优先回归。补位单独记录 `target_scope`、切点、目标与站位，合法补打不计越界。补位、续租、转场不重建任务对。若没有触发所需场景，补可复跑样本，不能以无违规日志判通过。
 3. **抢占与失联**：A 执行 `quick idle`，核实其旧任务放键且不复活，B 原请求独立继续。再开 A 后重新认领；模拟 A 停止发布、单端换图重入、协调器正常停止、强杀与重启。验证未收到解除的活跃端最迟在最后租期结束后的首个有效决策退出旧区，重启不能继承旧回执。停止一个客户端不影响另一个或开发服。
 4. **证据**：每次计划保留身份、区间、认领/激活/到位/退出的时序与原因；每端在实际选择和出手路径累计已检查数、越界拦截数和违规提交数，分开记录主攻、清障、沿途防御、站位与探路。抽样记录本拍角色 x、目标 x、模板、战术、指令版本及计划代次；已拦截的候选不是违规提交。当前攻击日志有节流，不能只靠它证明零违规。结合实际位移、资源消耗、经验变化或[旁观录制](CLI.md#旁观录制地图)复核；攻击计数、HP 下降和对象消失都不独立证明击杀归属。最终确认两端放键、回安全图或关闭。

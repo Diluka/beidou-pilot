@@ -35,7 +35,7 @@
 - [伴游机器人设计与路线](COMPANION_BOT.md)：运行时自主决策、非实时外部工具、内容包、LLM 参谋、多机器人编队和 P0–P9 阶段。
 - [脚本框架：事件驱动与插件化](BOT_FRAMEWORK.md)：插件独立会话、跨会话事件总线、主控仲裁（一般评分 / 紧急抢占）、公共配置与运行中自适应、域协调器预留、T4.3 主控退役规划。
 - [Bot 执行模型：目标、任务、执行体与调度](BOT_EXECUTION_MODEL.md)：下一代低级执行层设计；目标协议、任务调度、执行体/动作槽、偏好与运行时组合、新旧迁移和分期。
-- [Bot 协调服务 v1](BOT_COORDINATION_SERVICE.md)：新版 Hunt 同图分区的[编队清单与启动方法](BOT_COORDINATION_SERVICE.md#31-操作者入口)、边界补位、双执行体停手确认和失联恢复。
+- [Bot 协调服务](BOT_COORDINATION_SERVICE.md)：新版 Hunt [按游戏队伍动态分区](BOT_COORDINATION_SERVICE.md#31-操作者入口)、边界补位、双执行体停手确认和退队或失联恢复。
 - [伴游机器人第一期](PHASE1.md)：第一期能跟能打 MVP 的任务、顺序、共享接口和 GUI 验收边界（历史拆分，后端前提待重新确认）。
 - [多动作并发迁移记录](MULTI_ACTION_PROPOSAL.md)：五槽意图从单槽迁移的历史设计记录，现行语义见 tick API。
 - [Issue 分类与筛选](ISSUE_LABELS.md)：维护者需要建单/筛选时使用；旧单只作历史参考。
