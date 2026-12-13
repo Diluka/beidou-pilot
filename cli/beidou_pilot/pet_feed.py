@@ -1,13 +1,12 @@
-"""开发服独占控制期间，通过原版消费栏给唯一最饿的出战宠物喂一次食品。"""
+"""独占控制期间，通过原版消费栏给唯一最饿的出战宠物喂一次食品。"""
 
-import os
 import time
 from typing import cast
 
 from . import pet, ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
-from .control_lease import require_workflow_character
+from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
 
 
@@ -16,8 +15,7 @@ def feed(
 ) -> JsonObject:
     attempted = False
     try:
-        if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-            raise ClientError("unsupported_capability", "原版背包喂食仅适用于开发服。")
+        require_maintenance()
         if (
             item_id != 2120000
             or slot <= 0

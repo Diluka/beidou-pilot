@@ -143,6 +143,7 @@ class PetPurchase(unittest.TestCase):
         self.bag["items"] = [dict(inventory_type=5, slot=1, item_id=PET)]
         self.care["pets"] = [dict(slot=1, item_id=PET, instance="333")]
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_pet_one_purchase_exact_debit_unique_withdrawal_and_instance(self):
         self.assertEqual(
             self.checkout(),
@@ -280,7 +281,7 @@ class PetPurchase(unittest.TestCase):
         ):
             with self.subTest(change=change), patch.dict(data, change):
                 self.fails("pet_purchase_rejected")
-        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="unknown"):
             self.fails()
         with patch.dict(os.environ, BEIDOU_CONTROL_LEASE_CHARACTER_ID="43"):
             self.fails()

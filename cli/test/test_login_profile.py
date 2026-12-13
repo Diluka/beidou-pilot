@@ -222,6 +222,67 @@ class LoginProfileContract(unittest.TestCase):
             )
             self.assertEqual(1, launch.call_count)
 
+    def test_live_open_starts_maintenance_and_resumes_without_repeating_login(self) -> None:
+        from .img_fixture import write_img
+
+        bot = self.root / "image/bot"
+        bot.mkdir(parents=True)
+        (bot / "agent_main.lua").write_text("local function main(context)\nend\n")
+        mailbox = self.root / "bot"
+        (mailbox / "queue/done").mkdir(parents=True)
+        (mailbox / "queue/rejected").mkdir()
+        write_img(self.root / "Data/Item/Consume/0212.img", {"02120000": {"info": {"slotMax": 200}}})
+        self.files.state["character"]["id"] = 7
+        report = {
+            "status": "completed",
+            "script_id": "original",
+            "script_file": str(bot / "agent_main.lua"),
+            "instance_id": self.files.state["instance_id"],
+            "run_id": self.files.state["run_id"],
+            "script": {"return_reason": "agent_handoff", "control_released": True},
+        }
+        command = ["--root", str(self.root), "--json"]
+        output = io.StringIO()
+        with (
+            patch.dict(
+                os.environ, BEIDOU_WORKBENCH_ENV="live", BEIDOU_SHOP_INDEX=str(self.root / "shop-index-live.json")
+            ),
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", mailbox),
+            patch("beidou_pilot.session.open_game", return_value={"character": {"id": 7, "hp": 20}}),
+            patch.object(BridgeClient, "snapshot", return_value=self.files.state),
+            patch("beidou_pilot.cli.launch_script", return_value=report) as launch,
+        ):
+            os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
+            with redirect_stdout(output):
+                self.assertEqual(main([*command, "open", "--account", str(self.account)]), 0, output.getvalue())
+            self.assertEqual(json.loads(output.getvalue())["data"]["bot"]["handoff"], "agent")
+            context = launch.call_args.kwargs["extra_context"]
+            self.assertIsNone(launch.call_args.kwargs["seconds"])
+            self.assertTrue(context["agent_maintenance"])
+            self.assertTrue(context["agent_login"])
+            self.assertNotIn("agent_resume", context)
+            self.assertEqual(context["supply_error"], "supply_catalog_unavailable")
+            self.assertEqual(
+                Path(context["supply_catalog"]).read_text(), "2\t2120000\t1\t0\n2120000\t200\t0\t0\t0\t0\t0\n"
+            )
+
+            resume = {"character_id": 7, "previous_session": "original", "result": {"status": "stored"}}
+            os.environ.update(BEIDOU_AGENT_RESUME=json.dumps(resume), BEIDOU_CONTROL_LEASE_CHARACTER_ID="7")
+            os.environ.pop("BEIDOU_CONTROL_LEASE_TOKEN", None)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main([*command, "script", "start"]), 2)
+                os.environ["BEIDOU_CONTROL_LEASE_TOKEN"] = "fixture"
+                self.assertEqual(main([*command, "script", "start", "--seconds", "5"]), 2)
+                with patch.dict(os.environ, BEIDOU_CONTROL_LEASE_CHARACTER_ID="8"):
+                    self.assertEqual(main([*command, "script", "start"]), 2)
+                launch.assert_called_once()
+                self.assertEqual(main([*command, "script", "start"]), 0)
+            context = launch.call_args.kwargs["extra_context"]
+            self.assertTrue(context["agent_maintenance"])
+            self.assertFalse(context["agent_login"])
+            self.assertEqual(context["agent_resume"], resume)
+
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
         bot.mkdir(parents=True)

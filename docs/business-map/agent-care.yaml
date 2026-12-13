@@ -46,7 +46,8 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
-      - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 按分区货单筛选可补充的普通商店和基础商品。}
+      - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
+      - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 区分完整选店资料和仅限背包物品的资料。}
       - {kind: symbol, file: cli/beidou_pilot/recharge_quote.py, value: quotes, description: 按物品单价、角色精通和原槽余量核算费用。}
       - {kind: symbol, file: cli/beidou_pilot/shop_recharge.py, value: recharge, description: 验证原槽、可见充值行、确认框、扣款和余量。}
       - {kind: symbol, file: cli/beidou_pilot/shop.py, value: buy_group, description: 每笔只买一组基础商品，核对新增满槽和原有组不变。}
@@ -77,11 +78,11 @@ relations:
 flows:
   - id: agent-care.login.flow
     name: 新版伴游｜登录准备与常驻维护
-    summary: 三项维护分别推进，独占窗口交互按顺序交接，实际结果不明时不重放。
+    summary: 常驻服和开发服的新版无限期主控共用一套维护规则。单一当前目标，独占操作依次执行，结果不明不重放。
     scenario: agent-care.login
     startsAt: login
     steps:
-      - {id: login, kind: action, name: 登录入图后启动日常维护, summary: 各项独立运行。交还控制权后继续原任务，不重复准备宠物。}
+      - {id: login, kind: action, name: 登录入图后启动日常维护, summary: 分别检查三项需求，由主控安排执行顺序。交还控制权后继续原任务，不重复准备宠物。, notes: 相同服务版本共用 Bot 商店目录，实际交易逐笔验价。核实无宠且整套预算足够时，新版主控会实际花费游戏点券。}
       - {id: pet, kind: outcome, name: 每次登录确认一次宠物出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
       - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，缺药与其他物资一并补给。, concept: agent-care.medicine}
       - {id: supply, kind: outcome, name: 独立监测库存并全量补给, summary: 不论因何出发都盘点全部需求，补货后通知复核药栏。, concept: agent-care.supply}
@@ -176,6 +177,9 @@ flows:
         notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组；可用组按实际容量在原槽充值。确实缺组且确认商店可初购合适的基础组才补新组，不能用买新组替代充值。充值核对原槽，初购核对唯一新增满组。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
       - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 委托统一跨图，到图后接近唯一匹配的商人。, concept: agent-care.travel}
+      - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
+      - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
+      - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
       - {id: quote, kind: decision, name: 店内还有可买的物资吗？, summary: 按最新缺口、现场单价、空位和金币分批，先保安全量。, notes: 到店后可改选符合条件的药，不照搬出发时的商品号。}
       - id: trade
         kind: decision
@@ -196,6 +200,12 @@ flows:
       - {from: shop, when: 有, to: travel}
       - {from: shop, when: 无店可补或已补齐, to: safe}
       - {from: travel, when: 已确认, to: quote}
+      - {from: travel, when: 对话临时占用, to: dialog}
+      - {from: dialog, when: 可安全结束, to: dismiss}
+      - {from: dialog, when: 其他或不确定, to: paused}
+      - {from: dismiss, to: paused}
+      - {from: paused, when: 原目标且窗口已释放, to: travel}
+      - {from: paused, when: 取消、被取代或身份不符, to: stop}
       - {from: travel, when: 失败或未确认, to: stop}
       - {from: quote, when: 有, to: trade}
       - {from: quote, when: 没有, to: close}
@@ -221,7 +231,7 @@ flows:
       - {id: scroll, kind: action, name: 用一张通用卷回城, summary: 仅限 100030000 到 100000000。同一主控会话最多一次，确认换场和扣卷才继续。}
       - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。}
       - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, concept: world-interaction.quick-service}
-      - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；传送后只走剩余路程。}
+      - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；落地对话结束后只走剩余路程。, notes: 已核实的意外探索说明页只点一次结束，其他窗口释放前不再发出移动、传送或用卷。继续观察已派发步骤的结果。}
       - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}
       - {id: stop, kind: outcome, name: 不再推进本段行程, summary: 无可用路线、落点不符或交易不明时不重复付费。}
     transitions:

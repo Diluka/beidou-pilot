@@ -5,7 +5,7 @@ local function positive(n)
     return type(n) == "number" and math.tointeger(n) and n > 0
 end
 
--- 静态资料按分区装载一次。商店的可达性和代价由导航在选店前另行更新。
+-- 同版服务共享静态选店资料。可达性与代价按本角色当前位置计算。
 function M.compile(data)
     local catalog = { food_id = data.food_id, shops = data.shops or {}, by_id = {}, sold = {}, medicines = {} }
     for _, shop in ipairs(catalog.shops) do

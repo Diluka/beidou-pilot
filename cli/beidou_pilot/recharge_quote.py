@@ -1,4 +1,4 @@
-"""按开发服的原版 IMG、精通等级和消费栏原槽计算整组充值费用，不操作商店。"""
+"""按原版 IMG、精通等级和消费栏原槽计算整组充值费用，不操作商店。"""
 
 from functools import cache
 from pathlib import Path

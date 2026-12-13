@@ -177,6 +177,7 @@ class PetPotionTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "pet_potion_unconfirmed" if attempted else "pet_potion_rejected")
         self.assertEqual(len(self.drags), int(attempted))
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_hp_cancel_settings_and_refresh_despite_transient_stale_read(self):
         self.assertEqual(pet_potion.bind(self.backend, **self.args), dict(status="bound", character_id=9, **self.args))
         self.assertEqual(self.events, ["e", 3002, "i", "drag", 2, "i", "e", "enter", "exit"])
@@ -193,7 +194,7 @@ class PetPotionTest(unittest.TestCase):
         self.assertEqual(self.events.count(2), 1)
 
     def test_reject_before_window_open(self):
-        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="unknown"):
             self.failed()
         for data, change in (
             (self.args, dict(previous=2010000)),

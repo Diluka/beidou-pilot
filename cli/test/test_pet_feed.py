@@ -87,6 +87,7 @@ class FeedTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "pet_feed_unconfirmed" if attempted else "pet_feed_rejected")
         self.assertEqual(len(self.clicks), int(attempted))
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_calibrated_food_and_pet(self):
         self.assertEqual(
             pet_feed.feed(self.backend, **self.args),
@@ -122,8 +123,8 @@ class FeedTest(unittest.TestCase):
         self.assertEqual(pet_feed.feed(self.backend, **self.args)["after"], 197)
         self.assertEqual(self.clicks, [{"action": "double-click", "x": 70, "y": 86}])
 
-    def test_no_input_on_live_or_busy_client_or_wrong_owner(self):
-        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+    def test_no_input_on_unknown_partition_or_busy_client_or_wrong_owner(self):
+        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="unknown"):
             self.failed()
         self.idle.side_effect = ClientError("input_busy", "busy")
         self.failed()

@@ -1,4 +1,4 @@
-"""开发服默认主控主动退出后的单次交接。文件只唤醒，动作和恢复点只取自原生终态。"""
+"""默认主控主动退出后的单次交接。文件只唤醒，动作和恢复点只取自原生终态。"""
 
 import json
 import os
@@ -10,11 +10,13 @@ from typing import cast
 
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
+from .control_lease import maintenance_supported
 from .errors import ClientError, JsonObject, JsonValue
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
 _FIELDS = {
+    "dismiss_notice": ("npc_id",),
     "claim_newbie": (),
     "teleport": ("destination",),
     "pet_check": ("item_id", "slot"),
@@ -56,6 +58,10 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
             1000 if key == "count" else 0xFFFFFFFF
         ):
             raise SupplySupervisorError(f"主控操作参数无效：{key}")
+    if kind == "dismiss_notice":
+        if operation["npc_id"] != 9000066:
+            raise SupplySupervisorError("不是可核实的任务提示。")
+        return ["dialog", "dismiss-notice", "--npc-id", str(operation["npc_id"])]
     if kind == "claim_newbie":
         return ["quick", "claim", "newbie", "--request-id", session]
     if kind in ("pet_offers", "pet_offers_login"):
@@ -176,6 +182,9 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
+        if operation["kind"] == "dismiss_notice" and code in ("agent_notice_rejected", "agent_notice_unconfirmed"):
+            # 只恢复观察。原任务会记住这次尝试，不再对该页点击或代答。
+            return {"ok": False, "status": "unconfirmed", "reason": code}
         if str(operation["kind"]).startswith("pet_"):
             details = error.get("details")
             cause = details.get("cause") if isinstance(details, dict) else None
@@ -232,7 +241,15 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is not True or not isinstance(data, dict):
         raise SupplySupervisorError("主控操作缺少明确回执。")
     kind = operation["kind"]
-    if kind in ("claim_newbie", "teleport"):
+    if kind == "dismiss_notice":
+        if (
+            data.get("status") not in ("dismissed", "already_closed")
+            or data.get("character_id") != request.character_id
+            or data.get("npc_id") != operation["npc_id"]
+        ):
+            raise SupplySupervisorError("任务说明页回执不属于当前角色或原窗口。")
+        status = data["status"]
+    elif kind in ("claim_newbie", "teleport"):
         status = data.get("status")
         if data.get("request_id") != request.request_id or data.get("character_id") != request.character_id:
             raise SupplySupervisorError("快捷服务回执身份不匹配。")
@@ -433,7 +450,7 @@ def _reject_handoff(destination: Path) -> None:
 
 
 def poll(supervisor: SupplySupervisor) -> bool:
-    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
+    if not maintenance_supported():
         return False
     path = supervisor.bot_root / "agent-operation.request"
     queue_result = None

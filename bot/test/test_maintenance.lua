@@ -210,5 +210,58 @@ assert(action(worker,"shop_buy_group").resume.new_groups==6)
 local blocked=init()
 assert(maintenance.start(blocked,"move","dialog",200))
 game.dialog.dialog_open=true
-assert(maintenance.step(blocked,context).status=="dialog_blocked" and not blocked.query)
+assert(maintenance.step(blocked,context).kind=="wait" and not blocked.query and blocked.job.id=="dialog")
+game.dialog.dialog_open=false
+assert(not maintenance.step(blocked,context) and blocked.query and blocked.job.id=="dialog")
+game.dialog.dialog_open=true
+assert(maintenance.step(blocked,context).kind=="wait" and not blocked.query)
+maintenance.cancel(blocked)
+game.dialog.dialog_open=false
+assert(not maintenance.step(blocked,context) and not blocked.job)
+
+-- 自动传送已经确认落地。遇到探索提示时保留原补给和返程目标；关窗后只走余程。
+local function landing()
+    local target = {kind="supply",auto=false,id="restock",target=100,npc=11,origin=120,
+        pet_reason="active",previous={kind="hunt",request_id="hunt",map_id=120}}
+    return reply({operation={kind="teleport",destination=100},resume=target}, {ok=true,status="arrived"})
+end
+game.dialog={dialog_open=true,npc_id=9000066,dialog_type=0,script_dialog_open=false,
+    registered_talk_count=1,focused_talk_dialog_open=true,choices={},lines={"探索说明"}}
+local arrival=landing()
+local notice=action(arrival,"dismiss_notice")
+assert(notice.resume.id=="restock" and notice.resume.previous.request_id=="hunt" and notice.resume.no_teleport)
+local pending=reply(notice,{ok=false,reason="agent_notice_unconfirmed"})
+assert(maintenance.step(pending,context).kind=="wait" and not pending.handoff)
+context.tick.time=context.tick.time+11
+assert(maintenance.step(pending,context).status=="agent_notice_unconfirmed" and not pending.job)
+context.agent_maintenance=true
+assert(not maintenance.step(pending,context) and not pending.handoff, "同一页未确认时不能换主控重发")
+local completed=reply(notice,{ok=true,status="dismissed"})
+game.dialog.dialog_open=false
+local next_step=action(completed,"shop_open")
+assert(next_step.operation.npc_id==11 and next_step.resume.id=="restock" and next_step.resume.no_teleport)
+
+game.dialog.dialog_open=true
+game.dialog.choices={{link_id=5}}
+local other=landing()
+assert(maintenance.step(other,context).kind=="wait" and not other.handoff)
+game.world.scene_generation=game.world.scene_generation+1
+assert(maintenance.step(other,context).status=="dialog_scene_changed")
+game.dialog.choices={}
+local midway=init()
+assert(maintenance.start(midway,"supply","original"))
+midway.job.npc,midway.job.target,midway.job.approached=11,100,true
+midway.child={request_id="leg"}
+assert(maintenance.step(midway,context,{request_id="leg",state="failed",reason="dialog_open"}).kind=="yield")
+assert(not midway.child and not midway.job.approached and midway.job.id=="original" and midway.handoff.operation.kind=="dismiss_notice")
+game.dialog.dialog_open=false
+local offline=init()
+offline.catalog=supply.compile({shops={},food_id=2120000,items={catalog.by_id[2000001],catalog.by_id[2000003],catalog.by_id[2120000]}})
+offline.pet.done,offline.pet.reason=true,"active"
+game.inventory.items[5].quantity=4
+game.character.pet_care={character_id=42,inventory_complete=true,active_count=1,
+    pets={{item_id=5000001,slot=1,instance="4",active=true,fullness=69}}}
+local meal=assert(maintenance.step(offline,context))
+assert(meal.kind=="start_care" and meal.request.kind=="pet_feed" and offline.report.hp_item==2000001)
+assert(not maintenance.start(offline,"supply","unavailable") and not maintenance.step(offline,context))
 print("maintenance: confirmed shop handoff, stock checks and cancellation passed")

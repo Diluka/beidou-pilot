@@ -55,39 +55,48 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
     return items
 
 
-def prepare(backend: Backend, path: Path) -> None:
-    """生成成功才发布。失败时调用方应跳过本轮目录，不能转用其他分区或旧文件。"""
+def _shops(items: dict[int, tuple[int, ...]]) -> list[tuple[int, ...]]:
+    source = os.environ.get("BEIDOU_SHOP_INDEX")
+    if not source:
+        return []
     try:
-        source = os.environ.get("BEIDOU_SHOP_INDEX")
-        if not source:
-            raise ValueError("未配置当前分区商店索引")
         index = load_index(source)
-        version = index["source_versions"].get("shops")
-        expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
-        if not isinstance(version, str) or not version or (expected and version != expected):
-            raise ValueError("商店索引版本缺失或不匹配")
-        placements = index["source_metadata"].get("placements")
-        coverage = placements.get("coverage") if isinstance(placements, dict) else None
-        maps = coverage.get("maps_without_static_mobs") if isinstance(coverage, dict) else None
-        if not isinstance(maps, list) or not all(type(mid) is int for mid in maps):
-            raise ValueError("商店地图安全覆盖未知")
-        safe = set(maps)
+    except (OSError, ValueError):
+        return []
+    version = index["source_versions"].get("shops")
+    expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
+    if not expected or version != expected:
+        return []
+    placements = index["source_metadata"].get("placements")
+    coverage = placements.get("coverage") if isinstance(placements, dict) else None
+    maps = coverage.get("maps_without_static_mobs") if isinstance(coverage, dict) else None
+    if not isinstance(maps, list) or not all(type(mid) is int for mid in maps):
+        return []
+    safe = set(maps)
+    shops = []
+    for shop in shops_at(index):
+        if shop.map_id not in safe or shop.entry != "ordinary" or not shop.items:
+            continue
+        if shop.npc_id <= 0 or shop.shop_id <= 0:
+            return []
+        ids = sorted(shop.items.intersection(items))
+        if ids:
+            shops.append((shop.map_id, shop.npc_id, shop.shop_id, len(ids), *ids))
+    return shops
+
+
+def prepare(backend: Backend, path: Path) -> str | None:
+    """仅使用匹配服务版本的 Bot 共享货单。货单不可用时仍发布客户端物品供护理。"""
+    try:
         items = _items(load_resources(backend.root).game_data)
-        shops = []
-        for shop in shops_at(index):
-            if shop.map_id not in safe or shop.entry != "ordinary" or not shop.items:
-                continue
-            if shop.npc_id <= 0 or shop.shop_id <= 0:
-                raise ValueError("商店或 NPC 标识无效")
-            ids = sorted(shop.items.intersection(items))
-            if ids:
-                shops.append((shop.map_id, shop.npc_id, shop.shop_id, len(ids), *ids))
-        if not shops:
-            raise ValueError("未找到有已核实补给品的安全普通商店")
-        # 版本、食品、物品行数、商店行数；后两段均按 ID 排序。没有交易授权字段。
-        rows = [(1, FOOD_ID, len(items), len(shops)), *sorted(items.values()), *sorted(shops)]
+        if not items:
+            raise ValueError("未找到客户端补给物品资料")
+        shops = _shops(items)
+        # 版本（1 完整、2 仅物品）、食品、物品行数、商店行数。没有交易授权字段。
+        rows = [(1 if shops else 2, FOOD_ID, len(items), len(shops)), *sorted(items.values()), *sorted(shops)]
         if any(value < 0 or value > 2147483647 for row in rows for value in row):
             raise ValueError("补给目录数值越界")
         atomic_write_text(path, "".join("\t".join(map(str, row)) + "\n" for row in rows))
+        return None if shops else "supply_catalog_unavailable"
     except (ClientError, OSError, ValueError) as error:
         raise ClientError("supply_catalog_unavailable", "补给静态目录不可用。", {"reason": str(error)}) from error

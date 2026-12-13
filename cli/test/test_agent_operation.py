@@ -124,6 +124,25 @@ class AgentOperationTest(unittest.TestCase):
         self.after = {"scene_generation": 7, "map_id": 200}
         return self.supervisor.bot_root / "queue/move-results/move-1"
 
+    def test_dismiss_landing_notice_preserves_original_supply_and_no_teleport(self):
+        self.handoff["operation"] = {"kind": "dismiss_notice", "npc_id": 9000066}
+        self.handoff["resume"] = {"kind": "supply", "target": 100, "npc": 123, "no_teleport": True}
+        self.response["data"] = {"character_id": 7, "npc_id": 9000066, "status": "dismissed"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["dialog", "dismiss-notice", "--npc-id", "9000066"]])
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "dismissed")
+
+    def test_unconfirmed_notice_only_returns_control_without_a_second_click(self):
+        self.handoff["operation"] = {"kind": "dismiss_notice", "npc_id": 9000066}
+        self.handoff["resume"] = {"kind": "supply", "notice_generation": 6}
+        self.response = {"ok": False, "error": {"code": "agent_notice_unconfirmed"}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+        self.assertEqual(self.resumes[0]["resume"]["notice_generation"], 6)
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
     def test_busy_admission_keeps_original_wakeup_until_single_dispatch(self):
         result = self.move()
         stamp = self.wake.stat().st_mtime_ns
@@ -462,6 +481,7 @@ class AgentOperationTest(unittest.TestCase):
         self.assertEqual(self.actions, [["pet", "check", "5000003", "--slot", "1"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "stored")
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_teleport_requires_new_scene(self):
         self.handoff["operation"] = {"kind": "teleport", "destination": 200}
         self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}
@@ -576,9 +596,58 @@ class AgentOperationTest(unittest.TestCase):
                 self.assertFalse(self.resumes)
                 self.assertFalse(self.supervisor.control_lease_path.exists())
 
-    def test_file_is_not_an_action_and_live_is_never_processed(self):
-        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
+    def test_live_purchase_reports_confirmed_pet_once_under_the_same_lease(self):
+        self.handoff["operation"] = {
+            "kind": "pet_buy",
+            "item_id": 5000003,
+            "sn": 60000003,
+            "price": 5100,
+            "credit": 40000,
+            "pet_id": 5000003,
+        }
+        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.response["data"] = {
+            "character_id": 7,
+            "status": "delivered",
+            "item_id": 5000003,
+            "sn": 60000003,
+            "price": 5100,
+            "credit_after": 34900,
+            "slot": 1,
+            "instance": "123",
+        }
+        self.after = {"scene_generation": 9}
+        self.assertTrue(self.supervisor.poll_once())
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(self.supervisor.poll_once())
+        (action,) = self.actions
+        self.assertEqual(action[:3], ["pet", "buy", "5000003"])
+        (resume,) = self.resumes
+        self.assertEqual(resume["character_id"], 7)
+        self.assertEqual(resume["operation"], self.handoff["operation"])
+        self.assertEqual(resume["result"]["credit_after"], 34900)
+        self.assertEqual(resume["result"]["instance"], "123")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
+    def test_live_chat_wait_processes_agent_operation_and_reads_supply_result(self):
+        self.supervisor.consume_slots = True
+        request = SupplyRequest("supply-1", "chat", self.supervisor.now_ms(), "run", "instance", 7)
+        self.handoff["resume"] = {"kind": "supply", "id": request.request_id}
+        event = {"type": "agent/supply", "data": {"request_id": request.request_id, "status": "complete"}}
+        (self.supervisor.bot_root / "events.jsonl").write_text(json.dumps(event))
+        _, _, result = self.supervisor._await_handoff(request, timeout=0)
+        self.assertEqual(result, {"agent_result": "complete"})
+        self.assertEqual(self.resumes[0]["result"]["status"], "bought")
+
+    def test_file_is_not_an_action_and_unknown_partition_never_dispatches(self):
+        with patch.dict(os.environ):
+            os.environ.pop("BEIDOU_WORKBENCH_ENV")
             self.assertFalse(poll(self.supervisor))
+            os.environ["BEIDOU_WORKBENCH_ENV"] = "unknown"
+            self.assertFalse(poll(self.supervisor))
+            self.assertTrue(self.wake.exists())
         self.wake.write_text(SESSION + "\nshop buy 2000001\n")
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.actions)
