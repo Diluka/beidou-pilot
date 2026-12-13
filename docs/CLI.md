@@ -141,7 +141,7 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 
 原生侧从客户端只读 `Data/` 的地图 IMG（`Map002/Map`，缺少 `Map002/` 时用 `Map/Map`）门户记录派生模型：只把指向其他地图的跨图门户当作有向边，排除带 script 的门户和外部目标 `999999999`；同地图内同名同目的地的门户合并为一条边，不推断反向边。路线按有向 BFS 搜索，最多 24 段。模型、路线搜索和版本化缓存都由原生实现（[WorldMap.h](../shared/lua-runtime/WorldMap.h)、[WorldMapImage.h](../shared/lua-runtime/WorldMapImage.h)）负责，Lua 侧不解析模型、不做搜索。
 
-缓存路径为 `<cache_dir>/world-map/<logic_version>/<source_fingerprint>.wmap`，当前 `logic_version=2`。`logic_version` 或来源 fingerprint（地图 IMG 的相对路径、字节数与首尾内容采样哈希；不依赖 mtime，避免 Linux 与 Wine/Windows 时间表示不同导致同一资料分叉缓存）任一变化都会使用新路径；运行时只写新文件，不删除旧版本缓存。缓存不可写时本次仍用内存模型查询（`cache="memory"`）；来源数据缺失或不可读、观察通道或实例身份异常时返回统一错误信封（`ok=false`，退出码 2），不猜测缺失资料。
+缓存路径为 `<cache_dir>/world-map/<logic_version>/<source_fingerprint>.wmap`，当前 `logic_version=2`。首次加载时以地图 IMG 的相对路径、字节数与首尾内容采样哈希计算指纹，不依赖 mtime。版本或指纹变化会使用新路径，运行时不删除旧缓存。客户端资源在运行期间只读，同一游戏线程的后续查询复用已经核实的内存模型（`cache="memory"`），不再为每间商店扫描全部 IMG。更换资源须重启客户端；切换资源根或缓存根会使旧模型失效。缓存不可写时仍可在内存查询；首次载入资料缺失、观察通道或实例身份异常时返回错误，不猜测路线。
 
 `data` 字段：
 
@@ -381,9 +381,9 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 单宠出战核验和受控召唤。需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
-| `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，重新入图确认新增装备且原槽未丢失。 |
+| `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
-| `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏，刷新后确认另一栏和药品数量不变。 |
+| `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `shop read --include-recharges` | 在普通商店中读取未满组的 `recharges` 和有价基础商品 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
@@ -476,7 +476,7 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 ## 机器人补给
 
-**`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，确认整单余额后才会下单；不足时最多尝试一次新人福利并重新核对原单。单品购买仅供已放键的主控交接，独立 `pet offers` 不会下单。未知交付不能自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度和登录时的药品与装备；`cashshop read --debug` 的 `locker` 表示当前已购清单，只有 `complete=true` 才可判断是否为空。
+**`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
 **新版补给**：Web「开始补给」调用 `quick supply --instance-id INSTANCE_ID --character-id CID`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 

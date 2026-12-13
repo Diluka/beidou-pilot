@@ -43,10 +43,10 @@ nodes:
     kind: scenario
     name: 在野图找安全位置待机
     aliases: [idle, 野外待命, 安全位置]
-    summary: 默认机器人在同一场景持续空闲后才行动，野图转职前则立即避险。优先避开刷怪点和活怪能到达的平台，无路再找绳内点，不主动打怪。
+    summary: 持续空闲后或野图转职、宠物开窗前寻找安全位置。宠物操作只接受稳定的安全地面，其他场景可找绳内点。
     anchors:
       - {kind: file, value: bot/lib/agent/manager.lua, description: 区分主控待命与外部请求，停止时重新计时。}
-      - {kind: file, value: bot/agent_scheduler.lua, description: 区分空闲与转职前避险，交接时不结算原目标。}
+      - {kind: file, value: bot/agent_scheduler.lua, description: 区分待机、转职和宠物操作前避险，交接时不结算原目标。}
       - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 延迟选点、跟进移动并复核落点。}
       - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
@@ -364,16 +364,16 @@ flows:
     scenario: companion-bot.idle-refuge
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 需要转职避险或持续空闲到期了吗？, summary: 加点暂停不计时，转职避险不等空闲时限。}
+      - {id: idle, kind: decision, name: 需要提前避险或持续空闲到期了吗？, summary: 转职和宠物操作前不等空闲时限。}
       - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
       - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
-      - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台，再找有顶部出口和足够净空的绳段。}
+      - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台。宠物开窗前不用绳段。, notes: 刷点悬空时可用地图给出的唯一落脚点确认来源。实时怪物无法定位时不宣称安全。}
       - {id: move, kind: action, name: 在本图移动或攀绳, summary: 跳跃或攀绳中途不因怪物位置变化改道，已挂绳时沿原绳就位。}
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
       - {id: wait, kind: action, name: 放键待机并定期复核, summary: 观察不全不确认安全。被击落后从新落点重选。}
     transitions:
-      - {from: idle, to: yield, when: 无转职需求且不满足待机条件}
-      - {from: idle, to: observe, when: 转职前避险或持续空闲到期}
+      - {from: idle, to: yield, when: 无提前避险需求且不满足待机条件}
+      - {from: idle, to: observe, when: 转职或宠物开窗前、持续空闲到期}
       - {from: observe, to: wait, when: 无风险、已在安全点或观察不足}
       - {from: observe, to: choose, when: 当前站处有风险且可以规划}
       - {from: choose, to: move, when: 有可达位置}

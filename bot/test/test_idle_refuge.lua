@@ -61,6 +61,18 @@ local function scenario(root)
 end
 
 local e = scenario()
+do
+    -- 原图刷点高于平台 97 像素；落脚点编号能确认来源，不能放宽实时怪物判断。
+    local high = scenario()
+    high.data.navigation.platforms[1].foothold_ids = {45}
+    high.data.monster_spawns = {{x = 20, y = 3, foothold = 45}}
+    high.tick(0)
+    assert(high.tick(5).platform == 2)
+    local unknown = scenario()
+    unknown.data.monster_spawns = {{x = 20, y = 3, foothold = 45}}
+    unknown.tick(0)
+    assert(not unknown.tick(5) and unknown.reason == "monster_unlocated")
+end
 assert(not e.tick(0) and not e.tick(4.99))
 local first = e.tick(5)
 assert(first.platform == 2 and first.slots == "move" and e.reason == "moving_platform")
