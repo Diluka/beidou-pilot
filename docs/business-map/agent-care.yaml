@@ -7,7 +7,7 @@ nodes:
   - id: agent-care.login
     kind: scenario
     name: 登录后分别启动角色维护
-    summary: 宠物只准备一次，药品与补给持续查看各自需要的事实。
+    summary: 首购和召唤只在启动时准备，之后定时核对已有宠物装备、药品和补给。
     aliases: [新版主控, 日常维护]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
@@ -21,6 +21,7 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/care/pet.lua, value: M.step, description: 锁定预设、复核预算、逐笔核实扣费与到账。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_pet, description: 单宠登录检查和已收起时的召唤决定。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_wear, description: 安全地面上定时复核已有整套装备，只接续待穿清单。}
       - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 按原宠物实例核对出战，双击之前重新确认唯一现金槽位。}
       - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
       - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: scan, description: 已持有、保管箱非空、背包放不下或缺少真实报价时不进入首购。}
@@ -86,7 +87,7 @@ relations:
   - {from: agent-care.equipment, type: part_of, to: agent-care.login, summary: 背包换装独立检查，不依赖商店。}
   - {from: agent-care.supply, type: invokes, to: agent-care.equipment, summary: 清包和采购复用装备判断，购后核对新增实例。}
   - {from: agent-care.login, type: part_of, to: companion-bot, summary: 新版主控维护角色，不沿用旧版生存会话。}
-  - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 一次登录只尝试一次宠物准备。}
+  - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 登录准备后仍可按实物续穿，不进商城补单。}
   - {from: agent-care.medicine, type: part_of, to: agent-care.login, summary: 宠物准备结束后仍定时照料。}
   - {from: agent-care.pet, type: invokes, to: world-interaction.quick-service, summary: 首购预算不足时的福利请求交由同一快捷服务处理。}
   - {from: agent-care.supply, type: part_of, to: agent-care.login, summary: 无宠或宠物状态未知时仍监测角色物资。}
@@ -128,8 +129,10 @@ flows:
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
       - {id: origin, kind: decision, name: 有可核实的整套装备待穿吗？, summary: 已有宠物不重买，只按完整持有的套装续穿。, notes: 只对唯一对应的原预设、已经穿好的前缀及背包中无重复的其余商品接续。缺件或冲突不补单。}
       - {id: outfit, kind: decision, name: 待穿清单的当前落点安全吗？, summary: 无怪图就地穿，有活怪或刷点时优先回城。按实际落点和威胁复核，不沿用商城或上次穿戴的结论。, concept: companion-bot.idle-refuge}
-      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 一次打开背包，按预设顺序逐件双击和核实。掉血、离地或移位就停下，不点下一件。, notes: 已双击的只等待结果。仅关闭本次确认的背包，回读实物与确认数量一致才重新避险并接续剩余项。连续两次未前进就停止本轮。}
-      - {id: ready, kind: outcome, name: 确认出战，结束宠物准备, summary: 新宠就绪后由药品模块首次核对两栏。}
+      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 核对原版队伍血条，按顺序在前台背包逐件双击和核实。掉血、离地或移位就停下，不点下一件。, notes: 已双击的只等待结果。仅关闭本次确认的背包，回读实物与确认数量一致才重新避险并接续剩余项。连续两次未前进就停止本轮。}
+      - {id: upkeep, kind: decision, name: 日常复核时能就地续穿吗？, summary: 每隔 10 秒检查实物、窗口和当前地面；只在无怪、无刷点且无其他操作占用时续穿。, notes: 背包与穿戴槽必须组成原宠完整套装。缺件不补购，窗口阻挡时不接管，危险地图不为日常检查另行回城。}
+      - {id: ready, kind: action, name: 确认出战，检查药栏, summary: 准备就绪后立即复核两栏，之后继续定时照料。}
+      - {id: watching, kind: outcome, name: 等待下次安全检查, summary: 继续其他维护及原任务，不为定时检查补单或抢占外部窗口。}
       - {id: stop, kind: outcome, name: 本次准备未完成, summary: 预算不足一件不买；结果不明不重发，本次不再尝试。}
     transitions:
       - {from: owns, when: 已有, to: landing}
@@ -159,6 +162,10 @@ flows:
       - {from: outfit, when: 无法确认, to: stop}
       - {from: gear, when: 全部确认, to: ready}
       - {from: gear, when: 中断且已核实进度，可接续, to: outfit}
+      - {from: gear, when: 首件双击前明确因窗口或焦点拒绝, to: upkeep}
+      - {from: ready, to: upkeep}
+      - {from: upkeep, when: 安全且有待穿装备, to: gear}
+      - {from: upkeep, when: 无需穿戴或当前不适合，继续日常维护, to: watching}
       - {from: gear, when: 未确认或连续两次无进展, to: stop}
   - id: agent-care.medicine.flow
     name: 常驻照料｜逐栏核药与定时喂食

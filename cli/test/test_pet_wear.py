@@ -175,6 +175,41 @@ class PetWearTest(unittest.TestCase):
             self.assertIs(self.windows.pop(), window)
         self.backend.desktop.assert_not_called()
 
+    def test_party_health_bars_allow_only_the_verified_display_layer(self):
+        bar = dict(vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"], width=169, height=73, buttons=[],
+                   root_rect=dict(left=730, top=400, right=899, bottom=473))
+        self.windows.append(bar)
+        party = dict(status="joined", member_ids=[3, 5, 7, 9])
+        self.failed()
+        self.state["character"]["party"] = party
+        for target, change in (
+            (party, dict(status="unknown")), (party, dict(member_ids=[1, 2, 3, 4])),
+            (bar, dict(height=56)), (bar, dict(buttons=[{"control_id": 2}])),
+            (bar, dict(vtables=["0xb3c82c", "other", "other"])), (bar, dict(root_rect=None)),
+        ):
+            with self.subTest(change=change), patch.dict(target, change):
+                self.failed()
+        self.focus = bar
+        self.failed()
+        self.focus = self.bag
+        for other in (bar, {"vtables": ["0xb389e8"]}, {"vtables": ["0xb38a70"]}):
+            self.windows.append(other)
+            self.failed()
+            self.windows.pop()
+        self.backend.desktop.assert_not_called()
+        self.prepare_set(9)
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 9)
+        self.assertEqual(len(self.clicks), 9)
+        self.assertIn(bar, self.windows)
+
+    def test_party_bar_above_bag_does_not_allow_double_click(self):
+        self.state["character"]["party"] = dict(status="joined", member_ids=[9, 12])
+        bar = dict(vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"], width=150, height=39, buttons=[],
+                   root_rect=dict(left=10, top=80, right=160, bottom=119))
+        self.tab.side_effect = lambda *_: self.windows.append(bar)
+        self.failed()
+        self.assertIn(bar, self.windows)
+
     def test_recheck_after_open_before_double_click(self):
         for data, change in (
             (self.view, dict(selected_type=2)),

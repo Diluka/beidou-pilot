@@ -919,7 +919,8 @@ local function handle_maintenance(context, state, result)
         child.request_id = context.tick.script_id .. "-leg-" .. state.leg
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
-    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice" then
+    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice"
+        or result.kind == "start_wear" then
         local previous = state.active_request
         if previous then
             state.pending_moves[previous.request_id] = nil
@@ -927,6 +928,8 @@ local function handle_maintenance(context, state, result)
         end
         if result.kind == "start_notice" then
             worker.job = {kind = "notice", auto = true}
+        elseif result.kind == "start_wear" then
+            worker.job, worker.pet_window = result.job, result.window
         elseif result.kind == "start_care" then
             worker.job = {kind = "potion", auto = true, request = result.request}
         else

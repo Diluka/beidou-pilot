@@ -12,6 +12,7 @@ from .engines.ui import UIWindow
 from .items import BAG_EQUIP_TAB
 
 _ABILITIES = tuple(range(1812000, 1812008))
+_PARTY_HP = ["0xb3c82c", "0xb3c7e0", "0xb3c7dc"]
 
 
 def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: int) -> JsonObject:
@@ -69,12 +70,17 @@ def _wear(
         last_hp = origin[2] if origin else 0
         completed = 0
         by_slot = {slot: item for item, slot in rows}
+        party_size = 0
 
         def monitor(state: BridgeSnapshot) -> None:
-            nonlocal interrupted, last_hp
+            nonlocal interrupted, last_hp, party_size
+            actor = state["character"]
+            party = actor.get("party") if actor else None
+            members = party.get("member_ids", []) if party and party.get("status") == "joined" else []
+            party_size = len(members) if isinstance(members, list) and cid in members else 0
             if not origin:
                 return
-            actor, position = state["character"], state.get("position")
+            position = state.get("position")
             if (
                 not actor
                 or not position
@@ -193,6 +199,20 @@ def _wear(
             # 穿戴前必须由背包接收双击；穿戴后客户端可主动把键盘焦点交回场景。
             ambient = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28"}
             windows = [w for w in state["windows"] if w["vtables"][0] not in ambient]
+            # 队伍血条宽度可变，原版每人一行 17 像素。只排除这一种无按钮、未聚焦的显示层；
+            # 背包仍须在真实窗口序列最上方，不能隔着血条或其他面板双击。
+            focus = state["dialog"]["focused_window"]
+            bars = [w for w in windows if w["vtables"] == _PARTY_HP]
+            if len(bars) == 1 and 1 <= party_size <= 6:
+                bar = bars[0]
+                if (
+                    bar["height"] == 5 + 17 * party_size
+                    and bar["width"] > 0
+                    and bar["buttons"] == []
+                    and bar["root_rect"]
+                    and not (focus and focus["vtables"] == _PARTY_HP)
+                ):
+                    windows.remove(bar)
             if not windows and bag_ref is None:
                 return None
             spec = ui.WINDOWS["inventory"]
@@ -208,7 +228,6 @@ def _wear(
                 raise ClientError("window_changed", "存在其他窗口或本次背包已变化。")
             win = windows[0]
             if focus_mode:
-                focus = state["dialog"]["focused_window"]
                 handler = state["dialog"].get("keyboard_handler")
                 if (
                     attempted

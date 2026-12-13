@@ -391,19 +391,21 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         if operation["kind"] == "dismiss_notice" and code in ("agent_notice_rejected", "agent_notice_unconfirmed"):
             # 只恢复观察。原任务会记住这次尝试，不再对该页点击或代答。
             return {"ok": False, "status": "unconfirmed", "reason": code}
-        if operation["kind"] == "shop_recharge" and code == "shop_recharge_rejected":
-            details = error.get("details")
-            cause = details.get("cause") if isinstance(details, dict) else None
+        details = error.get("details")
+        cause = details.get("cause") if isinstance(details, dict) else None
+        if str(operation["kind"]).startswith("pet_"):
+            print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
+        if (operation["kind"], code) in (
+            ("shop_recharge", "shop_recharge_rejected"),
+            ("pet_wear", "pet_wear_rejected"),
+            ("pet_wear_set", "pet_wear_rejected"),
+        ):
             return {
                 "ok": False,
                 "status": "rejected",
                 "reason": code,
                 **({"cause": cause} if isinstance(cause, str) and cause else {}),
             }
-        if str(operation["kind"]).startswith("pet_"):
-            details = error.get("details")
-            cause = details.get("cause") if isinstance(details, dict) else None
-            print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if operation["kind"] in (
             "pet_check",
             "pet_summon",
@@ -434,7 +436,6 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             }
         if code in (
             "pet_purchase_rejected",
-            "pet_wear_rejected",
             "shop_action_rejected",
             "shop_sale_guard_invalid",
             "shop_sale_subject_changed",
