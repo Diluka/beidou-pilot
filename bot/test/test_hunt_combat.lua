@@ -188,6 +188,19 @@ e.w.mobs[1] = mob(8, 20)
 assert(e.step(0.03).phase == "positioning" and not e.held, "late HP must not delay repositioning")
 e.w.inventory_info.items = {}
 assert(e.step().phase == "paused" and not e.held and not e.result)
+-- 两只怪交错时瞄准更近的一只，上一发的延迟掉血仍只计一次。
+e = thief(true)
+e.order(1, "fight")
+e.w.mobs = {mob(7, 163), mob(8, 165)}
+e.w.mobs[1].hp_percent = 85
+assert(e.step().target_id == 7 and e.held == 4001344)
+e.c.action_idle = false
+e.w.mobs[1] = mob(7, 166)
+e.w.mobs[1].hp_percent = 85
+assert(e.step(0.06).target_id == 8 and e.held == 4001344)
+e.w.mobs[1].hp_percent = 50
+assert(e.step(0.17).hits == 1 and e.held == 4001344)
+assert(e.step(0.2).hits == 1)
 local scout = thief(true)
 scout.order(1, "scout")
 move = scout.move(1, "executing")
