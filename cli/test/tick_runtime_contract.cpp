@@ -281,11 +281,13 @@ public:
         if (armed
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
                 || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::Equip
-                || desired.kind == ActionKind::ReturnScroll || desired.kind == ActionKind::SetPetPotion)) {
+                || desired.kind == ActionKind::ReturnScroll || desired.kind == ActionKind::SetPetPotion
+                || desired.kind == ActionKind::ShopTrade)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
             result.sessionId = desired.sessionId;
+            result.shopQuote = desired.kind == ActionKind::ShopTrade && !desired.shop.selling ? desired.shop.price : 0;
             result.reason = desired.kind == ActionKind::Revive         ? "revive_request_dispatched"
                             : desired.kind == ActionKind::ReturnScroll ? "return_scroll_request_dispatched"
                                                                        : "native_dispatched";
@@ -2005,6 +2007,154 @@ end)lua"));
               && native.requests[0].kind == ActionKind::SetPetPotion && native.requests[0].potionMp
               && native.requests[0].itemId == 2000003 && native.requests[0].previousPotion == 2010003,
           "potion must be one isolated, non-repeating transaction");
+}
+
+void ShopTradeAction() {
+    class ShopBoundary final : public NativeBoundary {
+    public:
+        bool Supports(ActionKind kind) const override { return kind != ActionKind::ShopTrade || supported; }
+
+        bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) override {
+            Check(slot == ActionSlot::Transaction, "shop request escaped the transaction slot");
+            if (refuse && action.kind == ActionKind::ShopTrade) {
+                error = "shop_changed";
+                return false;
+            }
+            return NativeBoundary::SetActionIntent(slot, action, error);
+        }
+
+        // The shop input has no key-up delay. A clear is visible to the next tick.
+        bool ActionIntentSettled(ActionSlot) const override { return !armed; }
+
+        bool refuse = false, supported = true;
+    } native;
+
+    TickRuntime runtime(native);
+    Start(runtime, "shop", Source(R"lua(
+local buy={kind='shop_buy',window_ref='0x123:0x0:0x12',npc_id=1011100,item_id=2060000,
+           index=0,buy_tab_index=1,unit_price=1,count=1000}
+local sale={kind='shop_sell',window_ref=buy.window_ref,npc_id=1011100,item_id=4000000,
+            slot=3,max_proceeds=0xffffffff,count=200}
+local gear={kind='shop_sell_equipment',window_ref=buy.window_ref,npc_id=1011100,item_id=1002008,
+            slot=2,count=1,max_proceeds=4000,subject_fingerprint=('a'):rep(32),
+            dominator_slot=-1,dominator_fingerprint=('b'):rep(32)}
+function main(c)
+  local p,n=c.game.player,c.tick.index
+  local function submit(order)
+    assert(p.shop_trade(order))
+    local s=p.status()
+    local t=s.slots.transaction
+    assert(t.input_action=='shop_trade' and t.input_item_id==order.item_id and t.session_id=='shop')
+    assert(t.feedback_session_id==nil and t.shop_quote==nil and not t.dispatched and not s.dispatched)
+    assert(t.effect=='unknown' and #s.held==0 and s.action==nil)
+    local ok,why=p.shop_trade(order)
+    assert(not ok and why=='input_busy' and not p.move('right') and not p.use_item(2000000))
+  end
+  local t=p.status().slots.transaction
+  if n==1 then
+    assert(not pcall(p.shop_trade) and not pcall(p.shop_trade, buy, nil))
+    assert(not pcall(p.shop_trade, setmetatable({}, {__index=buy})))
+    local function invalid(op, field, value)
+      local bad={}; for k,v in pairs(op) do bad[k]=v end; bad[field]=value
+      assert(not pcall(p.shop_trade,bad),tostring(field))
+    end
+    for _,op in ipairs{buy,sale,gear} do
+      for field in pairs(op) do invalid(op,field,nil) end
+      invalid(op,'extra',true); invalid(op,1,true); invalid(op,'count',0)
+      invalid(op,'window_ref',''); invalid(op,'window_ref','x\0y'); invalid(op,'window_ref',42)
+      invalid(op,'npc_id',0); invalid(op,'npc_id',0x100000000); invalid(op,'item_id','2060000')
+    end
+    invalid(buy,'count',1001); invalid(buy,'count',1.5); invalid(buy,'index',-1); invalid(buy,'index',4096)
+    invalid(buy,'buy_tab_index',2); invalid(buy,'unit_price',0); invalid(buy,'unit_price',0x80000000)
+    invalid(buy,'kind','shop_sell'); invalid(buy,'slot',3); invalid(buy,'kind','shop_buy\0')
+    for _,id in ipairs{1002008,2070000,2330000,3000001,4000000} do invalid(buy,'item_id',id) end
+    for _,id in ipairs{1002008,2070000,2330000,3000001,5000001} do invalid(sale,'item_id',id) end
+    invalid(sale,'slot',0); invalid(sale,'slot',32768); invalid(sale,'max_proceeds',0)
+    invalid(sale,'max_proceeds',0x100000000); invalid(sale,'subject_fingerprint',gear.subject_fingerprint)
+    invalid(gear,'item_id',4000000); invalid(gear,'count',2); invalid(gear,'dominator_slot',-52)
+    invalid(gear,'dominator_slot',0); invalid(gear,'subject_fingerprint',('A'):rep(32))
+    invalid(gear,'dominator_fingerprint',('c'):rep(31))
+    assert(p.move('left') and not p.shop_trade(buy)); assert(p.stop('owned'))
+    submit(buy); assert(p.stop('owned'))
+  elseif n==2 or n==5 then
+    submit(buy)
+  elseif n==3 or n==4 or n==6 then
+    assert(t.dispatched and t.shop_quote==1 and t.feedback_session_id=='shop' and t.effect=='unknown')
+    assert(not p.shop_trade(buy))
+    if n~=3 then assert(p.stop('owned')) end
+  elseif n==7 then submit(sale)
+  elseif n==8 then
+    assert(t.dispatched and t.shop_quote==0 and t.feedback_session_id=='shop')
+    assert(p.stop('owned'))
+  elseif n==9 then submit(gear)
+  elseif n==10 then
+    assert(t.dispatched and t.feedback_session_id=='shop'); assert(p.stop('owned'))
+  elseif n==11 then submit(sale)
+  elseif n==12 then
+    assert(t.feedback_session_id=='shop' and not t.dispatched and t.shop_quote==nil)
+    assert(t.reason=='shop_changed' and t.effect=='rejected')
+    local ok,why=p.shop_trade(buy); assert(not ok and why=='unsupported')
+    return 'done'
+  end
+end)lua"));
+    Step(native, runtime);
+    Check(native.requests.empty(), "withdrawn shop draft reached the adapter");
+    for (int i = 2; i <= 10; ++i) Step(native, runtime);
+    StatusIs(runtime, "shop", "running");
+    Check(native.requests.size() == 4 && native.delivered.size() == 4 && !native.actionActive,
+          "two buys, one ordinary sale and one equipment sale should each dispatch exactly once");
+    const auto& buy = native.delivered[0];
+    Check(buy.kind == ActionKind::ShopTrade && buy.itemId == 2060000 && buy.shop.npc == 1011100 && !buy.shop.selling
+              && buy.shop.windowRef == "0x123:0x0:0x12" && buy.shop.target == 0 && buy.shop.buyTab == 1
+              && buy.shop.count == 1000 && buy.shop.price == 1 && native.delivered[1].shop == buy.shop,
+          "identical orders must remain separate after an owned clear");
+    const auto& sale = native.delivered[2].shop;
+    Check(sale.selling && sale.target == 3 && sale.count == 200 && sale.price == UINT32_MAX
+              && sale.subjectFingerprint.empty() && !sale.dominatorSlot && sale.dominatorFingerprint.empty(),
+          "ordinary sale lost its exact slot, count or unsigned proceeds limit");
+    const auto& gear = native.delivered[3].shop;
+    Check(gear.selling && gear.target == 2 && gear.count == 1 && gear.subjectFingerprint == std::string(32, 'a')
+              && gear.dominatorSlot == -1 && gear.dominatorFingerprint == std::string(32, 'b'),
+          "equipment sale did not preserve both guards");
+    auto& stale = native.slotResults[static_cast<std::size_t>(ActionSlot::Transaction)];
+    stale.sessionId = "shop";
+    stale.dispatched = true;
+    stale.shopQuote = 777;
+    native.refuse = true;
+    Step(native, runtime);
+    native.supported = false;
+    Drain(native, runtime, "shop", "completed", "script_returned");
+    Check(native.delivered.size() == 4, "rejected request should not reach native dispatch");
+
+    SlotBoundary other;
+    TickRuntime pending(other);
+    Start(pending, "sale", Source(R"lua(function main(c)
+      local p=c.game.player
+      if c.tick.index==1 then
+        assert(p.shop_trade{kind='shop_sell',window_ref='0x123:0x0:0x12',npc_id=1011100,
+                            item_id=2002017,slot=1,count=1,max_proceeds=500})
+        return
+      end
+      local t=p.status().slots.transaction
+      assert(t.session_id=='sale' and t.shop_quote==nil)
+      if c.tick.index==2 then assert(t.feedback_session_id=='other')
+      else
+        assert(t.feedback_session_id=='sale' and t.effect=='rejected' and not t.dispatched)
+        assert(t.reason=='shop_sell_proceeds_limit')
+        return 'done'
+      end
+    end)lua"));
+    Step(other, pending);
+    auto& feedback = other.feedback[static_cast<std::size_t>(ActionSlot::Transaction)];
+    feedback.sessionId = "other";
+    feedback.dispatched = true;
+    feedback.shopQuote = 999;
+    Step(other, pending);
+    feedback.sessionId = "sale";
+    feedback.dispatched = false;
+    feedback.effect = "rejected";
+    feedback.reason = "shop_sell_proceeds_limit";
+    Drain(other, pending, "sale", "completed", "script_returned");
 }
 
 void EquipAction() {
@@ -4161,6 +4311,8 @@ int main(int argc, char** argv) {
         EquipAction();
     else if (scenario == "pet-potion")
         PetPotionAction();
+    else if (scenario == "shop-trade")
+        ShopTradeAction();
     else if (scenario == "held-intents")
         HeldIntents();
     else if (scenario == "idle-facts")

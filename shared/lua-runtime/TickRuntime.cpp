@@ -99,6 +99,8 @@ const char* ActionName(const Action& action) {
         return "equip";
     case ActionKind::SetPetPotion:
         return "set_pet_potion";
+    case ActionKind::ShopTrade:
+        return "shop_trade";
     default:
         return "stop";
     }
@@ -108,7 +110,8 @@ bool SameAction(const Action& left, const Action& right) {
     return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
            && left.equipmentReference == right.equipmentReference
            && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
-           && left.previousPotion == right.previousPotion;
+           && left.previousPotion == right.previousPotion
+           && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
 }
 
 void PushValue(lua_State* lua, const Value& value) {
@@ -1566,6 +1569,82 @@ struct TickRuntime::Impl {
 
     static int SkillUp(lua_State* lua) { return Submit(lua, ActionKind::SkillUp); }
 
+    static int ShopTrade(lua_State* lua) {
+        auto& session = Invocation(lua);
+        if (lua_gettop(lua) != 1 || !lua_istable(lua, 1) || lua_getmetatable(lua, 1))
+            return luaL_error(lua, "shop_trade requires one plain table");
+
+        // Require every field for the selected operation and no others. Validate before constructing
+        // the owning C++ request: argument errors can unwind the Lua stack with longjmp.
+        int fields = 0;
+        const auto integer = [&](const char* key, lua_Integer low, lua_Integer high) {
+            lua_getfield(lua, 1, key);
+            if (!lua_isinteger(lua, -1)) luaL_error(lua, "shop_trade %s must be an integer", key);
+            const auto value = lua_tointeger(lua, -1);
+            if (value < low || value > high) luaL_error(lua, "invalid shop_trade %s", key);
+            lua_pop(lua, 1);
+            ++fields;
+            return value;
+        };
+        const auto text = [&](const char* key, bool fingerprint = false) {
+            lua_getfield(lua, 1, key);
+            std::size_t length = 0;
+            const auto* value = lua_type(lua, -1) == LUA_TSTRING ? lua_tolstring(lua, -1, &length) : nullptr;
+            if (!value || !length || length > 32 || std::strlen(value) != length
+                || (fingerprint && (length != 32 || std::strspn(value, "0123456789abcdef") != 32)))
+                luaL_error(lua, "invalid shop_trade %s", key);
+            // Keep the strings on the Lua stack until their bytes are copied into the request.
+            ++fields;
+            return value;
+        };
+        const auto* kind = text("kind");
+        const bool buying = std::strcmp(kind, "shop_buy") == 0;
+        const bool equipment = std::strcmp(kind, "shop_sell_equipment") == 0;
+        if (!buying && !equipment && std::strcmp(kind, "shop_sell")) return luaL_error(lua, "invalid shop_trade kind");
+        const auto* window = text("window_ref");
+        const auto npc = integer("npc_id", 1, UINT32_MAX);
+        const auto item = integer("item_id", 1000000, 4999999);
+        const auto bag = item / 1000000;
+        const bool allowed = equipment ? bag == 1 : bag == 2 || (!buying && bag == 4);
+        if (!allowed || item / 10000 == 207 || item / 10000 == 233)
+            return luaL_error(lua, "unsupported shop_trade item");
+        const auto count = integer("count", 1, equipment ? 1 : 1000);
+        const auto target = buying ? integer("index", 0, 4095) : integer("slot", 1, 0x7fff);
+        const auto price = buying ? integer("unit_price", 1, INT32_MAX) : integer("max_proceeds", 1, UINT32_MAX);
+        const auto tab = buying ? integer("buy_tab_index", 0, 1) : 0;
+        const auto* subject = equipment ? text("subject_fingerprint", true) : "";
+        const auto dominatorSlot = equipment ? integer("dominator_slot", -51, -1) : 0;
+        const auto* dominator = equipment ? text("dominator_fingerprint", true) : "";
+        lua_pushnil(lua);
+        while (lua_next(lua, 1)) {
+            if (--fields < 0) return luaL_error(lua, "unexpected shop_trade field");
+            lua_pop(lua, 1);
+        }
+
+        auto& runtime = session.runtime;
+        if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
+        if (!runtime.adapter.Supports(ActionKind::ShopTrade)) return Reply(lua, false, "unsupported");
+        const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
+        Action request;
+        request.kind = ActionKind::ShopTrade;
+        request.sessionId = session.id;
+        request.itemId = static_cast<std::uint32_t>(item);
+        request.shop.windowRef = window;
+        request.shop.npc = static_cast<std::uint32_t>(npc);
+        request.shop.target = static_cast<std::uint32_t>(target);
+        request.shop.price = static_cast<std::uint32_t>(price);
+        request.shop.buyTab = static_cast<std::uint32_t>(tab);
+        request.shop.count = static_cast<std::uint32_t>(count);
+        request.shop.selling = !buying;
+        request.shop.subjectFingerprint = subject;
+        request.shop.dominatorSlot = static_cast<std::int32_t>(dominatorSlot);
+        request.shop.dominatorFingerprint = dominator;
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = std::move(request);
+        runtime.draft.actionOwner[slot] = &session;
+        return Reply(lua, true);
+    }
+
     static int SetPetPotion(lua_State* lua) {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 3 || lua_type(lua, 1) != LUA_TSTRING || lua_rawlen(lua, 1) != 2 || !lua_isinteger(lua, 2)
@@ -1666,6 +1745,9 @@ struct TickRuntime::Impl {
     Value Player() const {
         const auto* active = adapter.ActiveAction();
         const Action* desired = nullptr;
+        const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
+        const bool tradeDraft =
+            current && draft.actionSet[transaction] && draft.action[transaction].kind == ActionKind::ShopTrade;
         std::size_t desiredIndex = 0, count = 0;
         Value slots = Value::Object();
         Value keys = Value::Array();
@@ -1692,6 +1774,17 @@ struct TickRuntime::Impl {
                 const bool staged = current && draft.actionSet[i] && draft.actionProtected[i];
                 entry["protected"] = intent && (staged || protectionOwner[i] != nullptr);
                 entry["protection_releasing"] = protectionReleasing[i];
+            }
+            if (intent && intent->kind == ActionKind::ShopTrade) {
+                if (tradeDraft) {
+                    // A new draft has no receipt yet, even if the previous trade belonged to the same session.
+                    entry["feedback_session_id"] = Value{};
+                    entry["reason"] = "";
+                    entry["effect"] = "unknown";
+                    entry["dispatched"] = false;
+                } else if (inputError[i].empty() && result[i].dispatched && result[i].sessionId == intent->sessionId) {
+                    entry["shop_quote"] = result[i].shopQuote;
+                }
             }
             if (intent && intent->skillId) entry["input_skill_id"] = intent->skillId;
             if (intent && intent->itemId) entry["input_item_id"] = intent->itemId;
@@ -1740,6 +1833,11 @@ struct TickRuntime::Impl {
               desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].effect) : Value("unknown")},
              {"dispatched",
               desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].dispatched) : Value{}}});
+        if (tradeDraft) {
+            value["reason"] = "";
+            value["effect"] = "unknown";
+            value["dispatched"] = false;
+        }
         if (desired != nullptr && desired->skillId != 0) value["input_skill_id"] = desired->skillId;
         if (desired != nullptr && desired->itemId != 0) value["input_item_id"] = desired->itemId;
         if (active != nullptr && active->skillId != 0) value["skill_id"] = active->skillId;
@@ -2038,13 +2136,21 @@ struct TickRuntime::Impl {
         // Standard libraries are provided as-is; the runtime owns scheduling, budgets
         // and native I/O only, with no capability trimming for its own scripts.
         luaL_openlibs(lua);
-        static const luaL_Reg player[]{{"move", Move},           {"jump", Jump},
-                                       {"attack", Attack},       {"skill", Skill},
-                                       {"use_item", UseItem},    {"return_scroll", ReturnScroll},
-                                       {"pickup", Pickup},       {"revive", Revive},
-                                       {"auto_ap", AutoAp},      {"skill_up", SkillUp},
-                                       {"equip", Equip},         {"stop", Stop},
-                                       {"status", PlayerStatus}, {"set_pet_potion", SetPetPotion},
+        static const luaL_Reg player[]{{"move", Move},
+                                       {"jump", Jump},
+                                       {"attack", Attack},
+                                       {"skill", Skill},
+                                       {"use_item", UseItem},
+                                       {"return_scroll", ReturnScroll},
+                                       {"pickup", Pickup},
+                                       {"revive", Revive},
+                                       {"auto_ap", AutoAp},
+                                       {"skill_up", SkillUp},
+                                       {"equip", Equip},
+                                       {"stop", Stop},
+                                       {"status", PlayerStatus},
+                                       {"set_pet_potion", SetPetPotion},
+                                       {"shop_trade", ShopTrade},
                                        {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         if (!session.observer) {

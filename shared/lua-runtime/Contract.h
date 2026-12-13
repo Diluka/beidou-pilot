@@ -11,7 +11,7 @@
 namespace MapleControl {
 
 // Native player inputs owned by the tick engine. Movement is a held-input
-// direction; action intents are held except for one-shot maintenance, equipment and return-scroll requests.
+// direction; action intents are held except for one-shot transactions.
 enum class ActionKind {
     Jump,
     Attack,
@@ -23,7 +23,8 @@ enum class ActionKind {
     AutoAp,
     SkillUp,
     Equip,
-    SetPetPotion
+    SetPetPotion,
+    ShopTrade
 };
 
 struct AttackProfile {
@@ -186,6 +187,26 @@ struct State {
 
 enum class ActionSlot { Attack, Jump, Item, Pickup, Transaction, Count };
 
+struct ShopTradeRequest {
+    std::string windowRef;
+    std::string subjectFingerprint;
+    std::string dominatorFingerprint;
+    std::uint32_t npc = 0;
+    std::uint32_t target = 0; // Zero-based buy index or positive inventory slot.
+    std::uint32_t count = 0;
+    std::uint32_t price = 0; // Buy unit price or sell proceeds limit.
+    std::uint32_t buyTab = 0;
+    std::int32_t dominatorSlot = 0;
+    bool selling = false;
+
+    bool operator==(const ShopTradeRequest& other) const {
+        return windowRef == other.windowRef && npc == other.npc && selling == other.selling && target == other.target
+               && count == other.count && price == other.price && buyTab == other.buyTab
+               && subjectFingerprint == other.subjectFingerprint && dominatorSlot == other.dominatorSlot
+               && dominatorFingerprint == other.dominatorFingerprint;
+    }
+};
+
 struct Action {
     ActionKind kind = ActionKind::Stop;
     std::uint32_t itemId = 0;
@@ -204,6 +225,7 @@ struct Action {
     // Compare-and-set a pet auto-potion column. Zero is an explicitly empty previous value.
     bool potionMp = false;
     std::uint32_t previousPotion = 0;
+    ShopTradeRequest shop;
 };
 
 struct SkillResult {
@@ -222,6 +244,7 @@ struct ActionResult {
     bool skillRequested = false;
     SkillResult skill;
     std::string sessionId;
+    std::uint32_t shopQuote = 0;
 };
 
 // Each host supplies only native execution and its current state. The tick
