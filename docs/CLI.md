@@ -477,6 +477,24 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 **覆盖边界**：服务器决定实体和攻击广播范围，有些地图配置下会按距离发送；不裁剪视窗不等于服务器全图覆盖。当前不包含未同步实体、其他攻击类型、键盘按键、目标玩家的背包/经验、击杀或掉落归属。攻击显示数字、怪物血量样本及对象消失是独立证据，不能互相代替。
 
+## 游戏队伍
+
+从本角色的 `status` 取 `instance_id` 和角色 ID。先运行 `list`，再从结果取 `scene_generation`、`party_generation` 和邀请对象的 `players[].id`。下面后三条命令按当前身份和意图选一条；换图或队伍变化后须重新查询。
+
+```bash
+workbenches/workbench dev/NAME quick party list --instance-id INSTANCE_ID --character-id CID
+workbenches/workbench dev/NAME quick party invite --instance-id INSTANCE_ID --character-id CID \
+  --scene-generation SCENE --party-generation PARTY --target-id TARGET_ID
+workbenches/workbench dev/NAME quick party leave --instance-id INSTANCE_ID --character-id CID \
+  --scene-generation SCENE --party-generation PARTY
+workbenches/workbench dev/NAME quick party disband --instance-id INSTANCE_ID --character-id CID \
+  --scene-generation SCENE --party-generation PARTY
+```
+
+- `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
+- `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才返回 `completed`；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
+- 队伍操作直接使用原生桥，不依赖机器人，狩猎期间也能使用。旧桥未提供队伍信息时须更新客户端。操作结果不明时先重新查询，命令不会自动重发。
+
 ## 机器人补给
 
 **`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。

@@ -210,6 +210,7 @@
     <ClInclude Include="HpMpAlert.h" />
     <ClInclude Include="NativeChatBroadcast.h" />
     <ClInclude Include="NativePartyFacts.h" />
+    <ClInclude Include="NativeParty.h" />
     <ClInclude Include="NativeBuffs.h" />
     <ClInclude Include="CashLockerFacts.h" />
     <ClInclude Include="PetInventoryFacts.h" />
@@ -280,6 +281,7 @@
     <ClCompile Include="BossHP.cpp" />
     <ClCompile Include="HpMpAlert.cpp" />
     <ClCompile Include="NativeChatBroadcast.cpp" />
+    <ClCompile Include="NativeParty.cpp" />
     <ClCompile Include="NativeBuffs.cpp" />
     <ClCompile Include="NativeChatQueue.cpp" />
     <ClCompile Include="NativeChatReply.cpp" />

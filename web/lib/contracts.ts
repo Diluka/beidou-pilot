@@ -1,4 +1,4 @@
-import { parseCharacterIdentity, validMobIds, type CharacterIdentity } from "./quick-actions.ts";
+import { parseCharacterIdentity, positiveInt32, validGeneration, validMobIds, type CharacterIdentity, type PartyContext } from "./quick-actions.ts";
 
 export type WorkbenchEnvironment = "live" | "dev";
 
@@ -24,7 +24,14 @@ export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
 export type HuntPreference = MobPreference & { skillId?: number; areaSkillId?: number; hpFloor?: number; avoidDamage?: boolean };
 
+export type PartyAction = PartyContext & (
+  | { action: "party-invite"; targetId: number }
+  | { action: "party-leave" }
+  | { action: "party-disband" }
+);
+
 export type ActionRequest =
+  | PartyAction
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "close" }
   | { action: "build"; ref: string; skipCi?: boolean }
@@ -374,6 +381,20 @@ export function parseActionRequest(value: unknown): ActionRequest {
   if (input.action === "idle") {
     exactKeys(input, ["action"]);
     return { action: "idle" };
+  }
+  if (input.action === "party-invite" || input.action === "party-leave" || input.action === "party-disband") {
+    const identity = parseCharacterIdentity(input.instanceId, input.characterId);
+    const { action, sceneGeneration, partyGeneration, targetId } = input;
+    const keys = ["action", "instanceId", "characterId", "sceneGeneration", "partyGeneration"];
+    exactKeys(input, action === "party-invite" ? [...keys, "targetId"] : keys);
+    if (!validGeneration(sceneGeneration) || !validGeneration(partyGeneration)) {
+      throw new Error("无法核对地图和队伍，请刷新后再试。");
+    }
+    if (action === "party-invite") {
+      if (!positiveInt32(targetId) || targetId === identity.characterId) throw new Error("请选择其他同图玩家。");
+      return { action, ...identity, sceneGeneration, partyGeneration, targetId };
+    }
+    return { action, ...identity, sceneGeneration, partyGeneration };
   }
   if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
     const identity = parseCharacterIdentity(input.instanceId, input.characterId);

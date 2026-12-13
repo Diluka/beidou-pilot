@@ -4,6 +4,17 @@ export type CharacterIdentity = { instanceId: string; characterId: number };
 export type QuickContext = CharacterIdentity & { hp: number | null; runId: string; mapId?: number };
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
+export type PartyContext = CharacterIdentity & { sceneGeneration: number; partyGeneration: number };
+type PartyMember = { id: number; name: string | null; level: number | null };
+export type PartySnapshot = PartyContext & {
+  mapId: number;
+  role: "none" | "leader" | "member" | "unknown";
+  partyId: number | null;
+  leaderId: number | null;
+  members: PartyMember[];
+  players: (PartyMember & { name: string })[];
+  playersComplete: boolean;
+};
 
 export function quickActionAvailability({ quick, botReady, submitting, jobActive }: {
   quick: QuickContext | null;
@@ -32,7 +43,7 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function positiveInt32(value: unknown): value is number {
+export function positiveInt32(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 }
 
@@ -53,6 +64,41 @@ export function quickContext(payload: unknown): QuickContext | null {
   const hp = data.native_values_valid === true && typeof character?.hp === "number" && character.hp >= 0 ? character.hp : null;
   return { instanceId: data.instance_id, runId: data.run_id, characterId: character.id, hp,
     ...(typeof data.map_id === "number" ? { mapId: data.map_id } : {}) };
+}
+
+export function validGeneration(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+export function parseParty(data: unknown, identity: CharacterIdentity): PartySnapshot {
+  const party = record(data);
+  if (!party || party.instance_id !== identity.instanceId || party.character_id !== identity.characterId) {
+    throw new Error("队伍信息与当前角色不符，请等待刷新。");
+  }
+  const { role, party_id: partyId, leader_id: leaderId, map_id: mapId, scene_generation: sceneGeneration,
+    party_generation: partyGeneration, players_complete: playersComplete } = party;
+  if ((role !== "none" && role !== "member" && role !== "leader" && role !== "unknown") ||
+      typeof mapId !== "number" || !Number.isInteger(mapId) || mapId < 0 || !validGeneration(sceneGeneration) ||
+      !(validGeneration(partyGeneration) || (role === "unknown" && partyGeneration === 0)) ||
+      !(partyId === null || positiveInt32(partyId)) || !(leaderId === null || positiveInt32(leaderId)) ||
+      !Array.isArray(party.members) || !Array.isArray(party.players) || typeof playersComplete !== "boolean") {
+    throw new Error("队伍信息格式无效，请确认客户端版本。");
+  }
+  function member(value: unknown): PartyMember {
+    const item = record(value);
+    if (!item || !positiveInt32(item.id) || !(item.level === null || positiveInt32(item.level)) ||
+        !(item.name === null || (typeof item.name === "string" && item.name.trim()))) {
+      throw new Error("队伍玩家信息无效。");
+    }
+    return { id: item.id, name: item.name, level: item.level };
+  }
+  const members = party.members.map(member);
+  const players = party.players.map((value: unknown) => {
+    const player = member(value);
+    if (!player.name) throw new Error("无法确认同图玩家姓名。");
+    return { ...player, name: player.name };
+  });
+  return { ...identity, role, partyId, leaderId, mapId, sceneGeneration, partyGeneration, members, players, playersComplete };
 }
 
 export function parseQuestChoices(data: unknown): QuestChoices {
@@ -86,6 +132,8 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   const data = record(response?.data);
   const error = record(response?.error);
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
+    if (action === "party-invite" && data.status !== "dispatched") return null;
+    if ((action === "party-leave" || action === "party-disband") && data.status !== "completed") return null;
     if (action === "supply") {
       if (data.status !== "completed" && data.status !== "already_full" && data.status !== "partial") return null;
       return { message: data.message, confirmed: true, supplyStatus: data.status };
