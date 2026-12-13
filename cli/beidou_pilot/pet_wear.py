@@ -275,31 +275,31 @@ def _wear(
             raise ClientError("inventory_missing", "未确认本次打开的背包。")
         bag_ref = opened["instance_ref"]
         try:
-            # 原版首次展开或吸附到小地图时，窗口实例未变，但首帧坐标尚未停稳。
-            # 在第一次点装备页前只观察同一背包；锁定后不再跟随任何窗口移动。
-            rect = opened["root_rect"].copy()
-            for _ in range(5):
-                check()
-                if interrupted:
-                    break
-                current = screen(bag_ref)
-                assert current and current["root_rect"]
-                if current["root_rect"] == rect:
-                    break
-                rect = current["root_rect"].copy()
-                time.sleep(0.1)
-            else:
-                raise ClientError("window_changed", "背包位置尚未稳定，未选择装备。")
+            screen(bag_ref)
             check()
             if not interrupted:
                 win = ui.open_window(backend, "inventory")
                 if win.get("instance_ref") != bag_ref or not win["root_rect"]:
                     raise ClientError("window_changed", "激活后背包已变化。")
-                original_rect = win["root_rect"].copy()
-                screen(bag_ref, "bag")
                 check()
                 if not interrupted:
                     ui.click_window(backend, win, *BAG_EQUIP_TAB)
+            # 进城后小地图尺寸会变，激活标题栏、切到装备页时背包还可能吸附移位。
+            # 仅在首次双击之前等同一前台背包稳定，之后锁定，绝不跟随窗口移动。
+            rect = None
+            for _ in range(5):
+                check()
+                if interrupted:
+                    break
+                current = screen(bag_ref, "bag")
+                assert current and current["root_rect"]
+                if current["root_rect"] == rect:
+                    original_rect = rect
+                    break
+                rect = current["root_rect"].copy()
+                time.sleep(0.1)
+            else:
+                raise ClientError("window_changed", "背包位置尚未稳定，未双击装备。")
             for item_id, slot in rows:
                 if observe() != (generation, pet_slot, worn, refs):
                     raise ClientError("equipment_changed", "原装备、宠物或现金槽已变化。")

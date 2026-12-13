@@ -118,9 +118,9 @@ class PetWearTest(unittest.TestCase):
 
     def test_delayed_equipment_does_not_replay(self):
         self.effect = lambda: self.items.remove(self.gear)
-        pet_wear.time.sleep.side_effect = lambda _: self.care.update(equipment=self.refreshed)
+        pet_wear.time.sleep.side_effect = lambda _: self.clicks and self.care.update(equipment=self.refreshed)
         self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
-        pet_wear.time.sleep.assert_called_once_with(0.1)
+        self.assertEqual(pet_wear.time.sleep.call_count, 2)  # 开包定位和等待穿戴回执各一次
         self.assertEqual(len(self.clicks), 1)
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
@@ -343,6 +343,15 @@ class PetWearTest(unittest.TestCase):
         self.assertEqual(self.clicks[0]["y"], 86 + 3 * 34)
         self.assertNotIn(self.bag, self.windows)
 
+    def test_inventory_snaps_after_tab_change_before_first_click(self):
+        self.prepare_set()
+        self.tab.side_effect = lambda *_: self.bag["root_rect"].update(top=15)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(result["completed"], 2)
+        self.assertEqual(self.backend.desktop.call_count, 4)
+        self.assertEqual(self.clicks[0]["y"], 15 + 66 + 3 * 34)
+        self.assertNotIn(self.bag, self.windows)
+
     def test_reject_noncanonical_incomplete_or_ambiguous_suffix(self):
         self.prepare_set()
         for manifest in (
@@ -418,6 +427,8 @@ class PetWearTest(unittest.TestCase):
         self.prepare_set()
 
         def confirm(_):
+            if not self.clicks:
+                return
             self.equip_next()
             self.state["character"].update(hp=100)
 
