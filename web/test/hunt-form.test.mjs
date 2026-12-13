@@ -17,6 +17,106 @@ const progress = { request_id: "hunt1", phase: "fight", version: 1, count: 2, at
 const props = { disabled: false, botReady: true, quick, targets: parseMoveTargets(scene) };
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
 
+const single = { id: 1001004, name: "强力攻击", level: 12, kind: "single" };
+const area = { id: 1001005, name: "群体攻击", level: 10, kind: "area" };
+const loadout = { ...scene, hunt_loadout_supported: true, skills: [single, area],
+  auto_skill_id: single.id, auto_area_skill_id: area.id };
+const choose = (form, index, id) => nodes(form, "select")[index].props.onChange({ target: { value: String(id) } });
+
+test("狩猎分别展示单体和群攻，留空自动双选，手选时绝不补另一项", () => {
+  reset();
+  const calls = [];
+  const options = { ...props, targets: parsedMoveTargets(parseMoveTargets(loadout)), run: (value) => calls.push(value) };
+  const initial = render(options);
+  const [first, second] = nodes(initial, "select");
+  assert.match(JSON.stringify(first), /自动选择 · 强力攻击/);
+  assert.doesNotMatch(JSON.stringify(first), /群体攻击/);
+  assert.match(JSON.stringify(second), /自动选择 · 群体攻击/);
+  assert.doesNotMatch(JSON.stringify(second), /强力攻击/);
+  submit(initial);
+  choose(initial, 1, area.id);
+  const areaOnly = render(options);
+  assert.match(JSON.stringify(nodes(areaOnly, "select")[0]), /不使用/);
+  assert.match(JSON.stringify(nodes(areaOnly, "select")[1]), /自动选择 · 群体攻击/);
+  submit(areaOnly);
+  choose(areaOnly, 0, single.id);
+  submit(render(options));
+  choose(render(options), 1, "");
+  const singleOnly = render(options);
+  assert.doesNotMatch(JSON.stringify(nodes(singleOnly, "select")[1]), /自动选择/);
+  submit(singleOnly);
+  choose(singleOnly, 0, "");
+  submit(render(options));
+  assert.deepEqual(calls, [
+    { avoidDamage: true }, { avoidDamage: true, areaSkillId: area.id },
+    { avoidDamage: true, skillId: single.id, areaSkillId: area.id },
+    { avoidDamage: true, skillId: single.id }, { avoidDamage: true },
+  ]);
+});
+
+test("只有群攻或只有单体时也能自动开始；缺资源可等，失效的手选技能不静默替换", () => {
+  reset();
+  const calls = [];
+  const view = (changes = {}) => render({ ...props, targets: parseMoveTargets({ ...loadout, ...changes }),
+    run: (value) => calls.push(value) });
+  const onlyArea = { auto_skill_id: undefined, combat_unavailable: "no_attack_skill", skills: [area] };
+  const auto = view(onlyArea);
+  assert.equal(nodes(auto, "button")[0].props.disabled, false);
+  assert.doesNotMatch(JSON.stringify(auto), /未学会/);
+  submit(auto);
+  submit(view({ auto_area_skill_id: undefined, skills: [single] }));
+  const neither = view({ ...onlyArea, auto_area_skill_id: undefined, skills: [] });
+  assert.equal(nodes(neither, "button")[0].props.disabled, true);
+  submit(neither);
+  const lowMp = { ...onlyArea, auto_area_skill_id: undefined, skills: [{ ...area, unavailable_reason: "mp_insufficient" }] };
+  assert.match(JSON.stringify(view(lowMp)), /等待资源恢复/);
+  choose(auto, 1, area.id);
+  const manual = view(lowMp);
+  assert.equal(nodes(nodes(manual, "select")[1], "option")[1].props.disabled, false);
+  submit(manual);
+  choose(manual, 0, single.id);
+  submit(view({ skills: [single, ...lowMp.skills], auto_area_skill_id: undefined }));
+  for (const skills of [[single], [single, { ...area, kind: "single" }],
+    [single, { ...area, unavailable_reason: "weapon_mismatch" }],
+    [{ ...single, unavailable_reason: "skill_kind_mismatch" }, ...lowMp.skills]]) {
+    const form = view({ skills });
+    assert.equal(nodes(form, "button")[0].props.disabled, true);
+    submit(form);
+  }
+  assert.deepEqual(calls, [{ avoidDamage: true }, { avoidDamage: true }, { avoidDamage: true, areaSkillId: area.id },
+    { avoidDamage: true, skillId: single.id, areaSkillId: area.id }]);
+});
+
+test("按自定义 HP 下限提交群攻以便复核；回到旧客户端时只提供一个技能栏", () => {
+  reset();
+  const calls = [];
+  const run = (value) => calls.push(value);
+  const targets = parseMoveTargets({ ...loadout, auto_area_skill_id: undefined,
+    skills: [single, { ...area, unavailable_reason: "hp_floor" }] });
+  const initial = render({ ...props, targets, run });
+  assert.match(JSON.stringify(initial), /按默认 HP 下限暂不可用/);
+  choose(initial, 1, area.id);
+  nodes(initial, "input")[0].props.onChange({ target: { value: "0.15" } });
+  submit(render({ ...props, targets, run }));
+  const legacy = render({ ...props, run });
+  assert.equal(nodes(legacy, "select").length, 1);
+  assert.doesNotMatch(JSON.stringify(legacy), /群攻技能|不使用/);
+  submit(legacy);
+  assert.deepEqual(calls, [{ avoidDamage: true, areaSkillId: area.id, hpFloor: 0.15 }, { avoidDamage: true, hpFloor: 0.15 }]);
+});
+
+test("只按实际狩猎进度展示当前战术，不推测未报告的行为", () => {
+  reset();
+  for (const [tactic, label] of [["single", "单体攻击"], ["area", "群体攻击"], ["jump_throw", "跳镖"],
+    ["cross_platform", "跨台攻击"], ["spacing", "拉开距离"], [undefined, null], ["future", null]]) {
+    const targets = parseMoveTargets({ ...loadout, hunt: { ...progress, skill_id: area.id, tactic } });
+    const text = JSON.stringify(render({ ...props, targets }));
+    assert.match(text, /群体攻击.*已请求攻击/);
+    if (label) assert.ok(text.includes(`策略：${label}`));
+    else assert.doesNotMatch(text, /策略：/);
+  }
+});
+
 test("默认一键开始，无需已见活怪；可手选技能、设下限和关闭沿途防御", () => {
   reset();
   const calls = [];

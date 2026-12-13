@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseMoveTargets } from "../lib/quick-actions.ts";
 import { formFixture, nodes } from "./form-fixture.mjs";
 
 const { render, reset } = formFixture("combat-form");
+
+test("群攻只供狩猎：独立战斗不展示群攻，只有群攻可用时不能自动或手动提交", () => {
+  reset();
+  const targets = parseMoveTargets({ map_id: 1, platforms: [], hunt_loadout_supported: true,
+    combat_unavailable: "no_attack_skill", auto_area_skill_id: 1001005,
+    skills: [{ id: 1001005, name: "群体攻击", level: 10, kind: "area" }],
+  });
+  const props = { targets, disabled: false, run: () => assert.fail("不得发起群攻战斗") };
+  const form = render(props);
+  assert.doesNotMatch(JSON.stringify(form), /群体攻击/);
+  assert.equal(nodes(form, "button")[0].props.disabled, true);
+  nodes(form, "select")[1].props.onChange({ target: { value: "1001005" } });
+  render(props).props.onSubmit({ preventDefault() {} });
+});
 
 test("指定怪物保留显式技能与 HP，自动模式不传技能", () => {
   reset();

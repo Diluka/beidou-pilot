@@ -12,6 +12,7 @@ from .quick_move import _active_scripts, _current_context
 
 HUNT_ERRORS = {
     **COMBAT_ERRORS,
+    "skill_kind_mismatch": "技能类型与指定的单体或群体技能栏不符",
     "superseded": "已有更新的指令取代本次狩猎",
     "expired": "狩猎请求已过期",
     "map_changed": "角色已换图，请核对当前地图",
@@ -22,12 +23,18 @@ HUNT_ERRORS = {
 
 
 def quick_hunt(
-    backend: Backend, *, skill_id: int | None = None, hp_floor: float = 0.3, avoid_damage: bool = True
+    backend: Backend,
+    *,
+    skill_id: int | None = None,
+    area_skill_id: int | None = None,
+    hp_floor: float = 0.3,
+    avoid_damage: bool = True,
 ) -> JsonObject:
     from .cli import control
 
-    if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
-        raise ClientError("invalid_hunt_option", "技能 ID 必须是正整数且不超过 2147483647。")
+    for selected in (skill_id, area_skill_id):
+        if selected is not None and not 1 <= selected <= 2_147_483_647:
+            raise ClientError("invalid_hunt_option", "技能 ID 必须是正整数且不超过 2147483647。")
     if not 0 <= hp_floor <= 1:
         raise ClientError("invalid_hunt_option", "HP 下限须为 0 至 1 的比例。")
 
@@ -54,6 +61,8 @@ def quick_hunt(
         extra = {"map_id": map_id, "hp_floor": hp_floor, "avoid_damage": int(avoid_damage)}
         if skill_id is not None:
             extra["skill_id"] = skill_id
+        if area_skill_id is not None:
+            extra["area_skill_id"] = area_skill_id
         publish_quick_command(
             queue, "hunt", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"], extra=extra
         )

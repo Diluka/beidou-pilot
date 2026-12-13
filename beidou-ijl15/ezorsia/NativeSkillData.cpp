@@ -46,7 +46,8 @@ Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, s
             const auto row = image(group.str())["skill"][key.str()]["level"][std::to_string(level)];
             if (row) {
                 auto resource = Value::Object();
-                for (const auto* field : {"mpCon", "damage", "mad", "attackCount", "bulletCount", "range"}) {
+                for (const auto* field : {"mpCon", "hpCon", "damage", "mad", "attackCount", "mobCount", "bulletCount",
+                                          "bulletConsume", "range"}) {
                     const auto property = row[field];
                     if (!property) continue;
                     std::int64_t value;

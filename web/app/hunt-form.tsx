@@ -2,11 +2,15 @@
 
 import { useState } from "react";
 import type { HuntPreference } from "@/lib/contracts";
-import { attackSkillChoices, combatReason, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { attackSkillChoices, combatReason, temporarySkillIssue, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 
 const phases: Record<string, string> = {
   starting: "准备狩猎", fight: "清理当前区域", travel: "前往下一群", scout: "探查刷怪点",
   wait: "等待目标", paused: "狩猎暂停", stopped: "狩猎已停止",
+};
+
+const tactics: Record<string, string> = {
+  single: "单体攻击", area: "群体攻击", jump_throw: "跳镖", cross_platform: "跨台攻击", spacing: "拉开距离",
 };
 
 const reasons: Record<string, string> = {
@@ -33,6 +37,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
   run: (preference: HuntPreference) => void;
 }) {
   const [skillText, setSkillText] = useState("");
+  const [areaText, setAreaText] = useState("");
   const [hpText, setHpText] = useState("");
   const [avoidDamage, setAvoidDamage] = useState(true);
 
@@ -50,16 +55,31 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
   const pending = !!acceptedId && !hunt;
   const active = hunt && hunt.phase !== "stopped";
   const travelling = hunt?.phase === "travel" || hunt?.phase === "scout";
-  const { options, skillId, unavailable } = attackSkillChoices(targets, skillText);
+  const dual = targets.huntLoadoutSupported;
+  const manual = !!(skillText || (dual && areaText));
+  const single = attackSkillChoices(targets, skillText, dual ? { kind: "single", otherSelected: !!areaText } : undefined);
+  const area = dual ? attackSkillChoices(targets, areaText, { kind: "area", otherSelected: !!skillText }) : undefined;
+  // 手选只校验已填写的栏位。两栏都留空时，单体不可用不代表群攻也不可用。
+  const autoAvailable = !manual && (targets.autoSkillId !== undefined || targets.autoAreaSkillId !== undefined);
+  const hardError = manual && dual ? [single.unavailable, area?.unavailable].find(
+    (reason) => reason && !temporarySkillIssue(reason) && reason !== "hp_floor",
+  ) : undefined;
+  const unavailable = autoAvailable ? undefined : hardError ?? area?.unavailable ?? single.unavailable;
   const hpFloor = hpText.trim() === "" ? undefined : Number(hpText);
   const hpValid = hpFloor === undefined || (hpFloor >= 0 && hpFloor <= 1);
-  const canWait = !skillText && (unavailable === "mp_insufficient" || unavailable === "projectile_ammo_unverified");
-  const canStart = !disabled && !pending && !active && (!unavailable || canWait) && hpValid && quick.hp !== 0;
+  const canWait = (!manual || dual) && temporarySkillIssue(unavailable);
+  const hpPreview = area?.unavailable === "hp_floor" && !hardError;
+  const canStart = !disabled && !pending && !active && (!unavailable || canWait || hpPreview) && hpValid && quick.hp !== 0;
 
   return (
     <form className="combat-form" onSubmit={(event) => {
       event.preventDefault();
-      if (canStart) run({ avoidDamage, ...(skillId !== undefined && { skillId }), ...(hpFloor !== undefined && { hpFloor }) });
+      if (canStart) run({
+        avoidDamage,
+        ...(single.skillId !== undefined && { skillId: single.skillId }),
+        ...(area?.skillId !== undefined && { areaSkillId: area.skillId }),
+        ...(hpFloor !== undefined && { hpFloor }),
+      });
     }}>
       {pending && <p className="hint" role="status">狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。</p>}
       {hunt && <div role="status">
@@ -76,6 +96,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
           指令版本 {hunt.version}
         </p>
         <p className="hint">
+          {hunt.tactic && tactics[hunt.tactic] && `策略：${tactics[hunt.tactic]} · `}
           {hunt.skillId > 0 && `${targets.skills.find((item) => item.id === hunt.skillId)?.name ?? `技能 ${hunt.skillId}`} · `}
           {hunt.targetId > 0 && `${targets.mobs.find((item) => item.objectId === hunt.targetId)?.label ?? `怪物 ${hunt.targetId}`} · `}
           已请求攻击 {hunt.attacks} 次{hunt.hits > 0 && ` · 观察到目标掉血 ${hunt.hits} 次`}
@@ -83,15 +104,24 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
       </div>}
       {active ? <p className="hint">点击上方「停止」结束本轮狩猎。切换标签页不会停止狩猎。</p> : <>
         <p className="hint">先清附近，再前往当前地图上怪物集中的区域。没有合适目标时等待刷新或探路。</p>
+        {dual && <p className="hint">两栏都留空时自动选技。手选后只用选中的技能，另一栏留空就不使用。</p>}
         <div className="preference-fields">
           <label className="field-label">
-            攻击技能
+            {dual ? "单体技能" : "攻击技能"}
             <select value={skillText} disabled={disabled} onChange={(event) => setSkillText(event.target.value)}>
-              {options.map((option) => (
+              {single.options.map((option) => (
                 <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
               ))}
             </select>
           </label>
+          {area && <label className="field-label">
+            群攻技能
+            <select value={areaText} disabled={disabled} onChange={(event) => setAreaText(event.target.value)}>
+              {area.options.map((option) => (
+                <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>
+              ))}
+            </select>
+          </label>}
           <label className="field-label">
             HP 下限（默认 0.3）
             <input type="number" min="0" max="1" step="any" value={hpText} placeholder="剩余 30% 时停止"
@@ -103,8 +133,10 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
           转场时沿途防御（只打挡路怪）
         </label>
         {quick.hp === 0 && <p className="hint warning">角色已死亡，请先复活。</p>}
-        {unavailable && <p className="hint warning">
-          {combatReason(unavailable)}。{skillText && "请改为自动选择或另选技能。"}
+        {hpPreview && <p className="hint warning">群攻会消耗 HP，预览按 30% 下限判断。开始时按所填下限重新核对。</p>}
+        {unavailable && !hpPreview && <p className="hint warning">
+          {dual && unavailable === "no_attack_skill" ? "未学会可用的单体或群攻技能" : combatReason(unavailable)}。
+          {manual && !canWait && "请改为自动选择或另选技能。"}
           {canWait && "可以开始狩猎。没有可替代的攻击时将暂停，等待资源恢复。"}
         </p>}
         {!hpValid && <p className="hint warning">HP 下限请填写 0 至 1 之间的数，或留空。</p>}

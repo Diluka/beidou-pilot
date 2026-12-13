@@ -5,6 +5,7 @@
 -- 跨会话只通过 env.read/publish/event 读写扁平标量，不直接调用调度会话。
 local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
+local jump_throw = require("lib.combat.jump_throw")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
@@ -199,7 +200,10 @@ local function state_value(state, phase, reason)
     if state.params.hunt then
         value.hunt_version = state.hunt_order_version or 0
         value.on_rope = state.on_rope == true
-        value.can_redirect = state.grounded == true and not committed(state)
+        value.can_redirect = state.grounded == true and not state.jump and not committed(state)
+        if phase == "jump_throw" or phase == "holding" and reason == state.jump_reason then
+            value.jump_id = state.jump_id
+        end
         -- 把实际走不通的边同步给选点和探路，避免指挥连续选择同一条封路后的怪群。
         if next(state.avoid) then
             local keys = {}
@@ -227,6 +231,7 @@ end
 
 -- 狩猎可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
 local function wait_for_input(state, env, phase, reason)
+    if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
     if state.params.hunt then release_owned(env) else release_move(env) end
     publish_state(state, env, phase, reason)
     return true
@@ -234,6 +239,7 @@ end
 
 local function finish(state, env, status, reason)
     local task_id = state.task_id
+    if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
     local releasing = state.crossing and not crossing.released(env.player)
     release_owned(env)
     if releasing then
@@ -289,6 +295,7 @@ local function accept_task(state, fact, env)
         finish(state, env, "cancelled", "superseded")
     end
     state.task_id = fact.task_id
+    state.jump_id, state.jump_reason = nil, nil
     state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
     state.params = {
         hunt = fact.hunt,
@@ -767,6 +774,63 @@ local function matching_combat(state, combat)
             and (not state.combat_id or combat.task_id == state.combat_id)))
 end
 
+-- 仅接受 Hunt 本轮交战任务的单调行动号。拒绝也会消耗该号，旧事实不会再次按跳。
+local function combat_jump(state, env, world, graph, request)
+    local c, jump = world.character, state.jump
+    local id = request and request.phase == "jump_throw" and request.jump_id
+    if not jump and not (finite(id) and id > 0 and id % 1 == 0 and state.combat_id) then return false end
+    local reason
+    if jump and (id ~= state.jump_id or request.target_id ~= jump.target_id) then
+        reason = "jump_interrupted"
+    elseif not jump and state.jump_id and id <= state.jump_id then
+        publish_state(state, env, "holding", state.jump_reason)
+        return true
+    else
+        local target
+        for _, mob in ipairs(world.mobs or {}) do
+            if mob.object_id == request.target_id then target = mob; break end
+        end
+        local facing = env.facing()
+        if jump then
+            if c.on_ground and jump.airborne then
+                reason = "jump_landed"
+            elseif c.on_ground == nil or c.on_rope ~= false or not c.hp or c.hp < jump.hp
+                or world.monsters_complete ~= true or not target or target.active == false
+                or facing ~= jump.direction or math.abs(c.x - jump.x) > 1 then
+                reason = "jump_interrupted"
+            elseif env.now - jump.at >= 0.35 then
+                -- 沿用已验证原地跳的离地期限；即使攻击端失联也不能跨过上升期保持跳键。
+                reason = "jump_timeout"
+            elseif not c.on_ground then
+                jump.airborne = true
+            end
+        else
+            state.jump_id, state.jump_reason = id, nil
+            local edge = state.plan and state.plan[state.edge_index]
+            release_owned(env)
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            state.params.x, state.params.y = nil, nil
+            if request.skill_id ~= 4001344 or not request.jump_far_x or (edge and edge.kind ~= "walk")
+                or request.jump_x ~= c.x or request.jump_y ~= c.y or request.jump_hp ~= c.hp
+                or request.jump_direction ~= facing or not jump_throw.grounded(graph, c, target, world, facing) then
+                reason = "jump_rejected"
+            elseif not env.player.jump() then
+                reason = "jump_rejected"
+            else
+                state.jump = {target_id = request.target_id, at = env.now, x = c.x, hp = c.hp, direction = facing}
+                event(env, "movement.jump_throw", {task_id = state.task_id, jump_id = id, target_id = request.target_id,
+                    platform = c.platform, x = c.x, y = c.y})
+            end
+        end
+    end
+    if reason then
+        if jump then env.player.jump(false) end
+        state.jump, state.jump_reason = nil, reason
+    end
+    publish_state(state, env, reason and "holding" or "jump_throw", reason)
+    return true
+end
+
 -- 只有投射技的原版判定要求站稳。短暂松开方向，不回头、不等击杀；
 -- 同一个位置不能反复请求刹停，事实失效或更换路段则立即恢复原行走。
 local function escort_walk(state, env, character)
@@ -809,6 +873,7 @@ local function apply_hunt(state, env, task, world, portal)
         return true
     end
     if version ~= state.applied_version then
+        if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
         if not idle then release_owned(env) end
         state.applied_version, state.blocked_reason, state.target_id = version, nil, nil
         state.plan, state.edge_index, state.edge_state = nil, nil, nil
@@ -1006,6 +1071,7 @@ local function tick(state, env)
         local desired = fact and fact.value
         if not matching_combat(state, desired) then desired = nil end
         if params.hunt then state.target_id = desired and desired.target_id end
+        if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
         if not desired or desired.phase ~= "positioning" then
             release_owned(env)
             params.x, params.y = nil, nil

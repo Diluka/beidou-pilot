@@ -16,7 +16,8 @@ function M.start(goal)
     local common = {
         hunt = true, directive_topic = orders.TOPIC, request_id = spec.request_id,
         map_id = spec.map_id, scene_generation = spec.scene_generation,
-        hp_floor = spec.hp_floor, skill_id = spec.skill_id, avoid_damage = spec.avoid_damage,
+        hp_floor = spec.hp_floor, skill_id = spec.skill_id, area_skill_id = spec.area_skill_id,
+        avoid_damage = spec.avoid_damage,
     }
     goal.runtime = {version = 0, skipped = {}, excluded = {}, visited = {}}
     return {
@@ -248,8 +249,11 @@ local function direct(goal, env)
     if c.hp <= 0 then return "character_dead" end
     if c.hp <= spec.hp_floor * c.max_hp then return "hp_floor" end
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
-    local shot, reason = skills.choose(c, world.inventory_info, spec.skill_id)
-    if not shot then return pause(goal, env, reason) end
+    local loadout, reason = skills.loadout(c, world.inventory_info, spec)
+    if not loadout then return pause(goal, env, reason) end
+    -- 选场优先从单攻能打到的位置接战，只有另一项能覆盖时再换范围。
+    local shot = loadout.single or loadout.area
+    if loadout.single then shot.alternate = loadout.area end
     if not s.graph then
         local scene = env.scene()
         local data = scene and scene.terrain

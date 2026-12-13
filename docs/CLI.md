@@ -486,9 +486,10 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 新执行框架要求当前唯一活动机器人。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
-`workbenches/workbench dev/NAME quick hunt [--skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。提交时自动核对实例、角色、地图和机器人会话。
+`workbenches/workbench dev/NAME quick hunt [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。提交时自动核对实例、角色、地图和机器人会话。
 
-- 默认自动选择技能，转场时沿途防御。`--skill-id ID` 指定已学技能，`--no-avoid-damage` 关闭沿途防御。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止。
+- 两项都省略时，按已学技能自动选单体、群体各至多一项。`--skill-id ID` 指定单攻，`--area-skill-id ID` 指定群攻。只填一项就只用该项；例如 `workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `targets` 的 `hunt_loadout_supported`、`skills[].kind`、`auto_skill_id` 和 `auto_area_skill_id`。`hunt.skill_id` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
+- 转场时默认只用单体沿途防御，`--no-avoid-damage` 关闭。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
 - 自动识别本端资源确认的飞行怪，按可达攻击站位选区，不要求它们贴地。角色仍须接地，且在出手前核对受击框、朝向和弹道。地面怪跳起不当作飞行怪。该能力需要包含 `can_fly` 观察的新客户端桥。
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。

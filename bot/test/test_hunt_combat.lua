@@ -343,4 +343,87 @@ for _, group in ipairs({setup(), thief(false)}) do
     end
     assert(group.step().phase == "engaged" and queries == 1 and group.casts == 1)
 end
+-- 同一场狩猎里按实际可达的对象数换技能；区域人数、两段伤害都不算群攻。
+local function fire()
+    local a = setup()
+    a.c.job, a.c.mp = 212, 200
+    a.c.skills["2001005"] = {level=20, resource={mpCon=20, mad=40, attackCount=2}}
+    a.c.skills["2111002"] = {level=5, resource={mpCon=24, mad=70, mobCount=6}}
+    a.task.skill_id, a.task.area_skill_id = 2001005, 2111002
+    a.order(1, "fight")
+    return a
+end
+e = fire()
+e.w.mobs = {mob(1, 80), mob(2, 180)}
+assert(e.step().tactic == "single" and e.held == 2001005)
+e.w.mobs[2] = mob(2, -100)
+assert(e.step(1.2).tactic == "area" and e.held == 2111002 and e.attack.tactic == "area")
+e.w.mobs[2] = nil
+assert(e.step(1.2).tactic == "single" and e.held == 2001005 and e.accepts == 1)
+e.w.mobs[2] = mob(2, 110)
+e.c.mp = 20
+assert(e.step(1.2).tactic == "single" and e.held == 2001005)
+e = fire()
+e.task.skill_id = nil
+e.w.mobs = {mob(1, 10)}
+assert(e.step().tactic == "area" and e.held == 2111002)
+e = fire()
+e.task.area_skill_id = nil
+e.w.mobs = {mob(1, 75), mob(2, 95)}
+assert(e.step().tactic == "single" and e.held == 2001005)
+
+-- 单体不主动钻过近处的怪堆去追远怪；法术可打近身目标，不硬套投射下限。
+e = fire()
+e.task.area_skill_id = nil
+e.w.mobs = {mob(1, 16)}
+e.w.mobs[1].attack_rect.right = 59
+assert(e.step().phase == "engaged" and e.held == 2001005)
+local space = require("lib.combat.space")
+local clear = space.room({mobs={mob(2, 70),mob(3, 85)}}, nav.platforms[1],
+    assert(skills.choose(e.c, nil, 2001005)), mob(4,350), 0)
+assert(not clear(78,100,12) and not clear(150,100,12) and clear(30,100,12))
+
+-- 目标站在没有余地的独立小台上。角色从自己的平台靠近，不要求走到目标脚点。
+local saved = nav.platforms
+nav.platforms = {{index=1,left=485,right=535,segments={485,535,100,100}},
+    {index=2,left=-150,right=430,segments={-150,430,100,100}}}
+e = fire()
+e.task.area_skill_id = nil
+e.order(1,"fight").region_right = 550
+e.w.mobs = {mob(5,510)}
+local next_point = e.step()
+assert(next_point.tactic == "cross_platform" and next_point.x < 430 and next_point.x > 100)
+e.c.x, e.c.y = next_point.x, next_point.y
+assert(e.step().phase == "engaged" and e.attack.tactic == "cross_platform")
+nav.platforms = {saved[1]}
+-- 跳跃只由同版移动授权，初升一发。下一拍即使仍在上升也不再提交。
+local function close_star(dx)
+    local a = thief(true)
+    a.c.attack_profile.move_action, a.c.on_rope = 4, false
+    a.c.movement, a.c.physics = {max_jump_height=77}, {velocity={x=0,y=0}}
+    a.w.mobs = {mob(7,dx)}
+    a.w.mobs[1].attack_rect.top = 48
+    a.order(1,"fight")
+    a.move(1,"holding")
+    return a
+end
+e = close_star(69)
+local takeoff = e.step()
+assert(takeoff.phase == "jump_throw" and takeoff.jump_id and takeoff.jump_hp == 100 and not e.held)
+move = e.move(1,"jump_throw")
+move.jump_id, move.target_id, move.can_redirect = takeoff.jump_id, 7, false
+e.c.on_ground, e.c.physics.velocity.y, e.c.y = false,-350,87
+assert(e.step(.03).phase == "jump_throw" and not e.held)
+e.c.y = 77
+assert(e.step(.03).phase == "jump_throw" and not e.held, "tall target still in melee range")
+e.c.y = 62
+assert(e.step(.03).tactic == "jump_throw" and e.held == 4001344 and e.attack.tactic == "jump_throw")
+assert(e.step(.03).phase == "engaged" and not e.held and e.casts == 1)
+e = close_star(14)
+assert(e.step().phase == "positioning" and not e.held)
+e = close_star(68)
+assert(e.step().jump_id)
+e.c.on_ground, e.c.physics.velocity.y, e.c.y = false,-350,78
+assert(e.step(.06).reason == "jump_interrupted" and not e.held)
+nav.platforms = saved
 print("hunt combat directive and coordination tests passed")

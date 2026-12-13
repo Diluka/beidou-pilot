@@ -232,6 +232,7 @@ end
 local function hunt_progress(context, state)
     local hunt = state.hunt
     if not hunt or hunt.phase == "stopped" then return hunt end
+    hunt.tactic = nil
     local fact = context.shared.read(hunt_order.TOPIC)
     local order = fact and fact.value
     if not order or order.request_id ~= hunt.request_id then
@@ -248,6 +249,7 @@ local function hunt_progress(context, state)
         and combat.task_id == order.combat_id then
         hunt.attacks, hunt.hits = combat.attacks, combat.hits
         hunt.skill_id, hunt.target_id = combat.skill_id, combat.target_id
+        hunt.tactic = combat.tactic
         hunt.count = combat.count or hunt.count
     end
     return hunt
@@ -294,7 +296,10 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
-    local shot, reason = skills.choose(world.character, world.inventory_info, nil, targets.skills)
+    local loadout = skills.loadout(world.character, world.inventory_info, {}, targets.skills)
+    -- 快捷战斗和独立导航仍只用单体预览。仅有群攻时，不能把它的可用性冒充为单体可用。
+    local shot, reason = loadout and loadout.single
+    if not shot then shot, reason = skills.choose(world.character, world.inventory_info) end
     table.sort(targets.skills, function(left, right) return left.id < right.id end)
     local runtime_scene = context.scene
     if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
@@ -359,7 +364,8 @@ local function write_targets(context, state, world, graph)
     local file = io.open(path .. ".tmp", "w")
     if not file then return false end
     -- 只用于宿主选择列表，JSON 形状由本模块自己保证；失败不影响游戏动作。
-    file:write('{"hunt_supported":true,"session_id":', json_string(context.tick.script_id or ""),
+    file:write('{"hunt_supported":true,"hunt_loadout_supported":true,"session_id":',
+        json_string(context.tick.script_id or ""),
         ',"character_id":', tostring(world.character and world.character.id or 0), ',"map_id":', tostring(world.map_id),
         ',"scene_generation":', tostring(world.scene_generation), ',"platforms":[')
     for index, entry in ipairs(targets.platforms) do
@@ -417,7 +423,7 @@ local function write_targets(context, state, world, graph)
     for index, entry in ipairs(targets.skills) do
         if index > 1 then file:write(",") end
         file:write('{"id":', string.format("%d", entry.id), ',"name":', json_string(entry.name),
-            ',"level":', tostring(entry.level))
+            ',"level":', tostring(entry.level), ',"kind":', json_string(entry.kind))
         if entry.master_level ~= nil then
             file:write(',"master_level":', tostring(entry.master_level))
         end
@@ -431,6 +437,9 @@ local function write_targets(context, state, world, graph)
         file:write(',"auto_skill_id":', tostring(shot.skill_id or 0))
     else
         file:write(',"combat_unavailable":', json_string(reason))
+    end
+    if loadout and loadout.area then
+        file:write(',"auto_area_skill_id":', tostring(loadout.area.skill_id))
     end
     local request = state.active_request
     if state.hunt then file:write(',"hunt":', io_module.encode(hunt_progress(context, state))) end
@@ -611,7 +620,7 @@ end
 
 local function finish_hunt(state, reason)
     state.hunt.phase, state.hunt.reason = "stopped", reason
-    state.hunt.target_id = 0
+    state.hunt.target_id, state.hunt.tactic = 0, nil
     state.targets_at = nil
     state.active_request = nil
 end
@@ -649,7 +658,7 @@ end
 
 local function publish_hunt(context, state, request)
     state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
-        hits = 0, skill_id = request.skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
+        hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
         avoid_damage = request.avoid_damage}
     state.targets_at = nil
     publish_request(context, state, request)
@@ -674,20 +683,20 @@ local function handle_hunt(context, state, command)
     if not c.hp or not c.max_hp or c.max_hp <= 0 then return reject_command(context, command, "world_unavailable") end
     if c.hp <= 0 then return reject_command(context, command, "character_dead") end
     if c.hp <= floor * c.max_hp then return reject_command(context, command, "hp_floor") end
-    local skill_id = tonumber(command.skill_id)
-    if skill_id then
-        local shot, why = skills.choose(c, world.inventory_info, skill_id)
-        if not shot and why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified" then
-            return reject_command(context, command, why)
-        end
-    end
-    local avoid = command.avoid_damage ~= "0"
-    cancel_active(context, state, "superseded")
-    publish_hunt(context, state, {
+    local request = {
         kind = "hunt", request_id = command.id, version = protocol.VERSION,
         map_id = world.map_id, scene_generation = world.scene_generation, character_id = c.id,
-        skill_id = skill_id, hp_floor = floor, avoid_damage = avoid,
-    })
+        skill_id = tonumber(command.skill_id), area_skill_id = tonumber(command.area_skill_id),
+        hp_floor = floor, avoid_damage = command.avoid_damage ~= "0",
+    }
+    -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
+    local loadout, why = skills.loadout(c, world.inventory_info, request)
+    if not loadout and why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified"
+        and (request.skill_id or request.area_skill_id or why == "hp_floor") then
+        return reject_command(context, command, why)
+    end
+    cancel_active(context, state, "superseded")
+    publish_hunt(context, state, request)
     accept_command(context, command)
 end
 

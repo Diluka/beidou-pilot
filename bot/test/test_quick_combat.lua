@@ -54,6 +54,106 @@ assert(select(2, skills.choose(mage)) == "no_attack_skill")
 local novice = {job = 0, skills = {}, skills_complete = true, attack_profile = {family = "mace", weapon_id = 1322005, action_set = 1}}
 assert(skills.choose(novice, {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}).action == "attack")
 
+-- Hunt 的双槽来自同一份实时资源。单攻的段数不扩大目标数；任意手选都禁止自动补槽。
+do
+    local fire = {job = 212, mp = 50, skills_complete = true, skills = {
+        [2001004] = bolt, [2001005] = claw,
+        [2111002] = {level = 1, name = "末日烈焰", resource = {mpCon = 21, mad = 60, mobCount = 6}},
+        [2121005] = {level = 1, resource = {mpCon = 12, mad = 50, mobCount = 3}},
+        [2001002] = {level = 1, resource = {mpCon = 3}},
+    }}
+    local menu, by_id = {}, {}
+    local pair = assert(skills.loadout(fire, nil, {}, menu))
+    for _, choice in ipairs(menu) do by_id[choice.id] = choice end
+    assert(#menu == 4 and by_id[2001005].kind == "single" and by_id[2111002].kind == "area")
+    assert(not by_id[2111002].unavailable_reason and by_id[2111002].name == "末日烈焰")
+    assert(by_id[2121005].unavailable_reason == "skill_range_unverified")
+    assert(pair.single.skill_id == 2001005 and pair.single.mob_count == 1 and pair.single.power == 80)
+    assert(pair.area.skill_id == 2111002 and pair.area.mob_count == 6 and pair.area.power == 60)
+    assert(pair.area.mp_cost == 21 and pair.area.hp_cost == 0 and pair.area.effects[1].geometry.max_x == 110)
+    assert(skills.choose(fire).skill_id == 2001005)
+    assert(select(2, skills.choose(fire, nil, 2111002)) == "skill_range_unverified")
+    local only = assert(skills.loadout(fire, nil, {area_skill_id = 2111002}))
+    assert(only.area.skill_id == 2111002 and not only.single)
+    only = assert(skills.loadout(fire, nil, {skill_id = 2001004}))
+    assert(only.single.skill_id == 2001004 and not only.area)
+    local spec = {skill_id = 2001005, area_skill_id = 2111002}
+    fire.mp = 20
+    pair = assert(skills.loadout(fire, nil, spec))
+    assert(not pair.area and pair.single.skill_id == 2001005)
+    assert(select(2, skills.loadout(fire, nil, {area_skill_id = 2111002})) == "mp_insufficient")
+    fire.mp = 10
+    assert(select(2, skills.loadout(fire, nil, spec)) == "mp_insufficient")
+    assert(skills.loadout(fire, nil, {}).single.skill_id == 2001004)
+    fire.mp = 50
+    local area = fire.skills[2111002]
+    area.level, area.resource = 30, {mpCon = 50, mad = 120, mobCount = 6}
+    pair = assert(skills.loadout(fire, nil, spec))
+    assert(pair.single and pair.area.power == 120 and pair.area.effects[1].geometry.max_x == 200)
+    assert(select(2, skills.loadout(fire, nil, {skill_id = 2111002})) == "skill_kind_mismatch")
+    assert(select(2, skills.loadout(fire, nil, {skill_id = 2001004, area_skill_id = 2001005})) == "skill_kind_mismatch")
+    assert(select(2, skills.loadout(fire, nil, {skill_id = 2001004, area_skill_id = 2321008})) == "skill_not_learned")
+    assert(select(2, skills.loadout(fire, nil, {skill_id = 2001004, area_skill_id = 2121005})) == "skill_range_unverified")
+    area.level = 31
+    assert(select(2, skills.loadout(fire, nil, spec)) == "skill_level_unverified")
+    area.level = 30
+    fire.job = 222
+    assert(select(2, skills.loadout(fire, nil, spec)) == "job_mismatch")
+    fire.job = 211
+    area.resource.mobCount, area.resource.attackCount = nil, 6
+    assert(select(2, skills.loadout(fire, nil, spec)) == "skill_resource_unavailable")
+    area.resource = nil
+    menu = {}
+    assert(not skills.loadout(fire, nil, {}, menu).area)
+    for _, choice in ipairs(menu) do by_id[choice.id] = choice end
+    assert(#menu == 4 and by_id[2111002].kind == "area" and by_id[2111002].unavailable_reason == "skill_resource_unavailable")
+    assert(select(2, skills.loadout(fire, nil, spec)) == "skill_resource_unavailable")
+    local bishop = {job = 232, mp = 3500, skills_complete = true, skills = {
+        [2321008] = {level = 30, resource = {mpCon = 3500, mad = 670, mobCount = 15}},
+    }}
+    pair = assert(skills.loadout(bishop, nil, {}))
+    assert(not pair.single and pair.area.skill_id == 2321008 and pair.area.mob_count == 15)
+    assert(pair.area.effects[1].geometry.min_y == -350 and pair.area.effects[1].facing == "independent")
+    bishop.job = 231
+    assert(select(2, skills.loadout(bishop, nil, {area_skill_id = 2321008})) == "job_mismatch")
+end
+
+-- 消耗后恰到生命下限也不能用。手选群攻不能偷换单攻；双槽或自动可回退，并随血量恢复。
+do
+    local mace = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}
+    local warrior = {job = 100, hp = 38, max_hp = 100, mp = 10, skills_complete = true,
+        attack_profile = novice.attack_profile, skills = {
+            [1001004] = {level = 1, resource = {mpCon = 4, damage = 108}},
+            [1001005] = {level = 1, resource = {mpCon = 6, hpCon = 8, damage = 72, mobCount = 6}},
+        }}
+    local both = {skill_id = 1001004, area_skill_id = 1001005, hp_floor = 0.3}
+    local only = {area_skill_id = 1001005}
+    assert(select(2, skills.loadout(warrior, mace, only)) == "hp_floor")
+    local pair = assert(skills.loadout(warrior, mace, both))
+    assert(pair.single and not pair.area and not skills.loadout(warrior, mace, {}).area)
+    only.hp_floor = 0.2
+    assert(skills.loadout(warrior, mace, only).area.hp_cost == 8)
+    warrior.hp = 39
+    pair = assert(skills.loadout(warrior, mace, both))
+    assert(pair.area.mob_count == 6 and pair.area.weapon_id == 1322005 and pair.single.mob_count == 1)
+    warrior.skills[1001004].resource.mpCon, warrior.mp = 8, 6
+    pair = assert(skills.loadout(warrior, mace, both))
+    assert(pair.area and not pair.single)
+    warrior.skills[1001005].resource.hpCon = nil
+    assert(select(2, skills.loadout(warrior, mace, both)) == "skill_resource_unavailable")
+    warrior.skills[1001005].resource.hpCon = 8
+    warrior.attack_profile = nil
+    assert(select(2, skills.loadout(warrior, mace, only)) == "skill_range_unverified")
+    local basic = assert(skills.loadout(novice, mace, {}))
+    assert(not basic.area and basic.single.action == "attack" and basic.single.mob_count == 1)
+end
+
+-- 飞镖消耗与段数独立，发射两枚不代表能打两个目标。
+inventory.items[1].quantity, c.skills["4001344"].resource.bulletConsume = 1, 1
+local stars = assert(skills.loadout(c, inventory, {})).single
+assert(stars.power == 260 and stars.mob_count == 1)
+inventory.items[1].quantity, c.skills["4001344"].resource.bulletConsume = 50, nil
+
 local function monster(id, x)
     return {object_id = id, x = x, y = 100, active = true, attack_rect = {left = x-18, right = x+20, top = 74, bottom = 100}}
 end

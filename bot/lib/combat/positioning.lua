@@ -1,6 +1,7 @@
 -- 战斗只计算本次想去的站位；是否到位、跨平台路径和所有方向输入都由 movement 处理。
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
+local space = require("lib.combat.space")
 local M = {}
 
 function M.may_hit(shot, character, mob)
@@ -15,7 +16,8 @@ function M.plan(state, env, world, mob, shot)
     end
     local previous = state.stance
     -- 保留一小段已规划的路，避免对移动目标逐帧重置导航边；每拍仍先核对当前位置能否出手。
-    if previous and previous.target == mob.object_id and previous.until_time > env.now then return previous end
+    if previous and previous.target == mob.object_id and previous.skill == shot.skill_id
+        and previous.until_time > env.now then return previous end
     local point
     if state.params.proximity_range then
         local offset = state.params.proximity_range / 2
@@ -28,7 +30,12 @@ function M.plan(state, env, world, mob, shot)
         local there = terrain.platform_at(graph, mob.x, mob.y, graph.model.stand_height)
         -- 预选只查几何和近身挥击；到站后由 aim 查询真实弹道，不把预计通畅当成命中。
         local function candidate(index)
-            return range.approach(shot, c, mob, graph.platforms[index], world)
+            local platform = graph.platforms[index]
+            if not platform then return end
+            local room = state.params.hunt and space.room(world, platform, shot, mob, index == here and c.x)
+            local p = range.approach(shot, c, mob, platform, world, nil, nil, room)
+            if p then p.cross = there and index ~= there end
+            return p
         end
         point = candidate(here)
         if not point and here ~= there then point = candidate(there) end
@@ -46,7 +53,7 @@ function M.plan(state, env, world, mob, shot)
         end
     end
     if point then
-        point.target, point.until_time = mob.object_id, env.now + 0.35
+        point.target, point.skill, point.until_time = mob.object_id, shot.skill_id, env.now + 0.35
         return point
     end
 end
