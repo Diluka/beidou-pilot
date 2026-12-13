@@ -39,7 +39,8 @@ struct NativeTickAction {
     static bool SameIntent(const MapleControl::Action& left, const MapleControl::Action& right) {
         return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
                && left.equipmentReference == right.equipmentReference
-               && left.equipmentDestination == right.equipmentDestination;
+               && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
+               && left.previousPotion == right.previousPotion;
     }
 
     static const char* ReturnScrollBlockReason(const MapleControl::State& state, bool movementActive) {
@@ -80,7 +81,7 @@ struct NativeTickAction {
     static bool OneShot(MapleControl::ActionKind kind) {
         using MapleControl::ActionKind;
         return kind == ActionKind::Revive || kind == ActionKind::AutoAp || kind == ActionKind::SkillUp
-               || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll;
+               || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll || kind == ActionKind::SetPetPotion;
     }
 
     bool SetIntent(const MapleControl::Action& request, std::uint32_t user) {

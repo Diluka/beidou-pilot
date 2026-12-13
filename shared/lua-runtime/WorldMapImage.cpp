@@ -293,4 +293,28 @@ bool LoadOrBuildWorldMap(const std::string& dataRootText, std::string cacheRoot,
     return true;
 }
 
+const WorldMapModel* WorldMapForClient(const std::string& dataRoot, const std::string& cacheRoot,
+                                       std::string& cacheState, std::string& error) {
+    struct Snapshot {
+        std::string dataRoot;
+        std::string cacheRoot;
+        WorldMapModel model;
+        bool ready = false;
+    };
+
+    static thread_local Snapshot snapshot;
+    if (snapshot.ready && snapshot.dataRoot == dataRoot && snapshot.cacheRoot == cacheRoot) {
+        cacheState = "memory";
+        error.clear();
+        return &snapshot.model;
+    }
+
+    snapshot = {};
+    if (!LoadOrBuildWorldMap(dataRoot, cacheRoot, snapshot.model, cacheState, error)) return nullptr;
+    snapshot.dataRoot = dataRoot;
+    snapshot.cacheRoot = cacheRoot;
+    snapshot.ready = true;
+    return &snapshot.model;
+}
+
 } // namespace MapleControl

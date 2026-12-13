@@ -11,6 +11,23 @@
 namespace NativeObservation {
 using BeiDouBridge::ImgNode;
 
+// The pet equipment panel accepts a fixed or percentage recovery value.
+bool PotionRestores(const std::string& dataRoot, std::uint32_t item, bool mp) {
+    if (dataRoot.empty() || item < 2000000 || item >= 2030000) return false;
+    const auto path =
+        (std::filesystem::u8path(dataRoot) / "Item" / "Consume" / ("0" + std::to_string(item / 10000) + ".img"))
+            .u8string();
+    std::array<char, 512> message{};
+    BeidouImgDirectory* opened = nullptr;
+    if (!beidou_img_file_open(path.c_str(), &opened, message.data(), message.size())) return false;
+    const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(opened,
+                                                                                           beidou_img_directory_close);
+    const auto spec = ImgNode(image.get(), 0)["0" + std::to_string(item)]["spec"];
+    std::int64_t value = 0;
+    return (spec[mp ? "mp" : "hp"].Integer(value) && value > 0)
+           || (spec[mp ? "mpR" : "hpR"].Integer(value) && value > 0);
+}
+
 // The client update thread owns the cache. Only the small projections survive an observation;
 // decode each needed IMG at most once per batch of newly learned or levelled skills.
 Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, std::uint32_t>& levels,

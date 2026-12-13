@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "TickRuntime.h"
@@ -280,7 +280,7 @@ public:
         if (armed
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
                 || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::Equip
-                || desired.kind == ActionKind::ReturnScroll)) {
+                || desired.kind == ActionKind::ReturnScroll || desired.kind == ActionKind::SetPetPotion)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -1976,6 +1976,34 @@ end)lua"));
     runtime.Cancel("skill-up", "explicit_cancel");
     Drain(native, runtime, "skill-up", "cancelled");
     Check(native.delivered.size() == 1, "clearing skill up must not replay it");
+}
+
+void PetPotionAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    Start(runtime, "potion", Source(R"lua(function main(c)
+  local p=c.game.player
+  if c.tick.index==1 then
+    assert(not pcall(p.set_pet_potion,'hp',2120000,0))
+    assert(not pcall(p.set_pet_potion,'mp',2000003,2000003))
+    assert(not pcall(p.set_pet_potion,'other',2000003,0))
+    assert(p.set_pet_potion('mp',2000003,2010003))
+    local slot=p.status().slots.transaction
+    assert(slot.input_action=='set_pet_potion' and slot.input_item_id==2000003)
+    assert(not p.use_item(2000000))
+  elseif c.tick.index==2 then
+    assert(p.status().slots.transaction.dispatched)
+    assert(not p.set_pet_potion('hp',2000000,0))
+  else return 'done' end
+end)lua"));
+    Step(native, runtime);
+    Step(native, runtime);
+    Step(native, runtime);
+    Drain(native, runtime, "potion", "completed");
+    Check(native.requests.size() == 1 && native.delivered.size() == 1
+              && native.requests[0].kind == ActionKind::SetPetPotion && native.requests[0].potionMp
+              && native.requests[0].itemId == 2000003 && native.requests[0].previousPotion == 2010003,
+          "potion must be one isolated, non-repeating transaction");
 }
 
 void EquipAction() {
@@ -3981,6 +4009,8 @@ int main(int argc, char** argv) {
         SkillUpAction();
     else if (scenario == "equip")
         EquipAction();
+    else if (scenario == "pet-potion")
+        PetPotionAction();
     else if (scenario == "held-intents")
         HeldIntents();
     else if (scenario == "idle-facts")

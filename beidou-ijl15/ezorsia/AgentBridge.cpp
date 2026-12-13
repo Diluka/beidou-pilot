@@ -19,6 +19,7 @@
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
 #include "NativePetFacts.h"
+#include "PetLoadout.h"
 #include "NativeEquipment.h"
 #include "NativeEquipAction.h"
 #include "NativeObservation.h"
@@ -262,7 +263,8 @@ public:
                || (kind == MapleControl::ActionKind::AutoAp
                    && transactionInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
-               || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip;
+               || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip
+               || kind == MapleControl::ActionKind::SetPetPotion;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -295,7 +297,8 @@ public:
             result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
         if (transactionInput.Intent().kind == MapleControl::ActionKind::Equip)
             result.dispatched = result.dispatched && nativeEquipInvoked;
-        if (transactionInput.Intent().kind == MapleControl::ActionKind::Revive)
+        if (transactionInput.Intent().kind == MapleControl::ActionKind::Revive
+            || transactionInput.Intent().kind == MapleControl::ActionKind::SetPetPotion)
             result.dispatched = result.dispatched && transactionInput.result.dispatched;
         result.controlReleased = !transactionInvoking && result.controlReleased;
         return result;
@@ -2525,6 +2528,7 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
         nativeSkillUpActionInvoked = false;
         return acceptTransaction();
     }
+    if (request.kind == ActionKind::SetPetPotion) return acceptTransaction();
     if (request.kind == MapleControl::ActionKind::Equip) {
         BeiDouBridge::NativeEquipAction::Reference source;
         if (!BeiDouBridge::NativeEquipAction::ParseReference(request.equipmentReference, source)
@@ -3049,6 +3053,55 @@ bool TickTransactionIdentityMatches() {
            && liveNative.stats == transactionIdentity.native.stats;
 }
 
+// V17 CUIEquip calls CFuncKeyMappedMan before it separately opens alert settings.
+// Only invoke the binding itself, preserving the original HP/MP thresholds.
+const char* PreparePetPotion(const MapleControl::Action& request, std::uint32_t& manager) {
+    const bool mp = request.potionMp;
+    const std::array<unsigned char, 6> hpStore{{0x89, 0x86, 0xc0, 0x03, 0x00, 0x00}};
+    const std::array<unsigned char, 6> mpStore{{0x89, 0x86, 0xc4, 0x03, 0x00, 0x00}};
+    const std::array<unsigned char, 6> hpCall{{0x57, 0xe8, 0x52, 0xed, 0xd8, 0xff}};
+    const std::array<unsigned char, 6> mpCall{{0x57, 0xe8, 0x96, 0xe8, 0xd8, 0xff}};
+    if (NativeAutoApExecutableMatches() != NativeAutoApHash::Match
+        || !MatchesCode(mp ? 0x007FF80C : 0x007FF2E4, mp ? mpCall : hpCall)
+        || !MatchesCode(mp ? 0x0058E0C3 : 0x0058E057, mp ? mpStore : hpStore))
+        return "pet_potion_unsupported";
+    if (!NativeObservation::PotionRestores(NativeObservation::EquipmentDataRoot(), request.itemId, mp))
+        return "pet_potion_not_restorative";
+    NativeContext native;
+    const auto live = CaptureState(native);
+    if (!live.ready || !live.characterKnown || live.character.id != transactionIdentity.character
+        || native.user != transactionIdentity.native.user || native.stats != transactionIdentity.native.stats
+        || native.field != transactionIdentity.native.field || !live.character.known[6] || live.character.values[6] <= 0
+        || live.actionIdle != MapleControl::Fact::True || !live.inventoryKnown)
+        return "pet_potion_state_changed";
+    if (std::none_of(live.inventory.begin(), live.inventory.end(), [&](const MapleControl::Item& row) {
+            return row.inventoryType == 2 && row.slot > 0 && row.itemId == request.itemId && row.quantityKnown
+                   && row.quantity > 0;
+        }))
+        return "pet_potion_missing";
+    auto care = BeiDouBridge::NativePetFacts::Character(live.character.id, GetTickCount64());
+    if (care.Type() != MapleControl::Value::Kind::Object || care["active_count"].Number() != 1
+        || !care["inventory_complete"].Boolean() || care["pets"].Elements().size() != 1
+        || !BeiDouBridge::NativePetFacts::HasActivePet(live.character.id)
+        || care["login_hp_item"].Type() != MapleControl::Value::Kind::Number
+        || care["login_mp_item"].Type() != MapleControl::Value::Kind::Number)
+        return "pet_potion_pet_unknown";
+    try {
+        auto worn = NativeObservation::PetEquipment(live.character.id);
+        if (worn.Type() != MapleControl::Value::Kind::Object
+            || worn[mp ? "25" : "24"].Number() != (mp ? 1812003 : 1812002))
+            return "pet_potion_pendant_missing";
+        const auto columns = NativeObservation::PetPotions();
+        if (!columns.manager || (mp ? columns.mp : columns.hp) != request.previousPotion
+            || request.itemId == request.previousPotion)
+            return "pet_potion_previous_changed";
+        manager = columns.manager;
+    } catch (const NativeObservation::ReadError&) {
+        return "pet_potion_unavailable";
+    }
+    return nullptr;
+}
+
 bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
     using MapleControl::ActionKind;
     auto& input = transactionInput;
@@ -3121,6 +3174,19 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         if (!current()) return false;
         nativeAutoApConfirmed = confirmed;
         input.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
+    } else if (kind == ActionKind::SetPetPotion) {
+        std::uint32_t manager = 0;
+        const auto reason = PreparePetPotion(input.Intent(), manager);
+        if (!current()) return false;
+        if (reason) return reject(reason);
+        const auto request = input.TakeDispatch(now);
+        input.result.dispatched = true;
+        input.result.reason = "pet_potion_dispatched";
+        struct FunctionKeyManager;
+        using SetPotion = void(__thiscall*)(FunctionKeyManager*, int);
+        const auto set = reinterpret_cast<SetPotion>(request.potionMp ? 0x0058E0A8 : 0x0058E03C);
+        set(reinterpret_cast<FunctionKeyManager*>(manager), static_cast<int>(request.itemId));
+        if (!current()) return false;
     } else if (kind == ActionKind::SkillUp) {
         input.TakeDispatch(now); // Consume before validation/native entry; never replay this request.
         const char* reason = "skill_up_state_unavailable";
