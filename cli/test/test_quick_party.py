@@ -198,7 +198,7 @@ class QuickPartyTests(unittest.TestCase):
         self.reply()
 
         def leave(_):
-            self.state["character"]["party"] = dict(NONE, generation=5)
+            self.state["character"]["party"] = dict(NONE, generation=5, departure="leave")
 
         self.clock.sleep.side_effect = leave
         self.assertEqual(self.command("leave")["status"], "completed")
@@ -206,9 +206,15 @@ class QuickPartyTests(unittest.TestCase):
         self.assertTrue(self.request.read_bytes().endswith(b" leave 0\n"))
 
     def test_leader_disband(self):
-        self.reply(character={"id": 7, "party": dict(NONE, generation=5)})
+        self.reply(character={"id": 7, "party": dict(NONE, generation=5, departure="disband")})
         self.assertEqual(self.command("disband")["status"], "completed")
         self.assertTrue(self.request.read_bytes().endswith(b" disband 0\n"))
+
+    def test_leaving_is_not_confirmed_disband(self):
+        self.reply(character={"id": 7, "party": dict(NONE, generation=5, departure="leave")})
+        with self.assertRaises(ClientError) as error:
+            self.command("disband")
+        self.assertEqual(error.exception.code, "party_changed")
 
     def test_dispatched_without_departure_times_out(self):
         self.reply()

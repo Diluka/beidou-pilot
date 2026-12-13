@@ -2,6 +2,7 @@
 // Party actions use the game's existing client send path and do not control movement or combat.
 #include "stdafx.h"
 #include "NativeParty.h"
+#include "NativeObservation.h"
 #include <array>
 #include <vector>
 
@@ -89,6 +90,36 @@ bool SendPartyPacket(unsigned char operation, std::uint32_t id = 0, const std::s
     return SendPayload(payload);
 }
 
+// A bare accept leaves V17's old invitation on screen for three minutes. During that time a
+// new invite from the same party may be declined by the original client before it reaches us.
+// Prefer the verified native primary button, falling back to the old packet only *before* dispatch.
+bool AcceptNotification(std::uint32_t id) {
+    auto view = NativeObservation::Collect("notifications");
+    if (view.status != "ok") return false;
+    for (auto item : view.data["notifications"].Elements()) {
+        if (item["party_id"].Number() != id || !item["available"].Boolean()) continue;
+        for (auto button : item["buttons"].Elements()) {
+            if (button["control_id"].Number() != 2000 || !button["enabled"].Boolean()) continue;
+            std::uintptr_t address = 0;
+            std::istringstream input(item["window"]["address"].Text());
+            if (!(input >> std::hex >> address) || !address) return false;
+            using NativeObservation::Read;
+            try {
+                const auto table = Read<std::uint32_t>(address);
+                if (table != 0x00AF3BF0 || Read<std::uint32_t>(table + 0x20) != 0x00522585
+                    || Read<std::uint32_t>(address + 0xC4) != 5 || Read<std::uint32_t>(address + 0xDC) != id)
+                    return false;
+            } catch (const NativeObservation::ReadError&) {
+                return false;
+            }
+            using Respond = void(__thiscall*)(void*, int);
+            reinterpret_cast<Respond>(0x00522585)(reinterpret_cast<void*>(address), 2000);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Claim before reading. A busy or failed claim cannot dispatch, and a claimed request is never replayed.
 std::string Claim(const std::string& path) {
     if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
@@ -147,7 +178,7 @@ void Tick(const MapleControl::State& state, const std::string& directory, const 
     if (!state.ready || !state.characterKnown || directory.empty()) return;
     const auto actor = state.character.id;
     if (const auto id = party.TakeInvitation(actor)) {
-        SendPartyPacket(kPartyAcceptOperation, id);
+        if (!AcceptNotification(id)) SendPartyPacket(kPartyAcceptOperation, id);
         return;
     }
     const auto line = Claim(directory + "\\party-action.txt");

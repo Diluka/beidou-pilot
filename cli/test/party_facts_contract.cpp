@@ -21,7 +21,8 @@ Bytes Login(unsigned actor) {
     return packet;
 }
 
-Bytes Roster(unsigned char type, unsigned party, std::initializer_list<unsigned> ids, unsigned target = 0) {
+Bytes Roster(unsigned char type, unsigned party, std::initializer_list<unsigned> ids, unsigned target = 0,
+             bool offlineLeader = false) {
     Bytes packet{0x3E, 0, type};
     Int(packet, party);
     if (type == 12) {
@@ -33,7 +34,7 @@ Bytes Roster(unsigned char type, unsigned party, std::initializer_list<unsigned>
     for (auto i = ids.size(); i < 6; ++i) Int(packet, 0);
     packet.insert(packet.end(), 13 * 6, 0);
     for (int field = 0; field < 3; ++field)
-        for (int i = 0; i < 6; ++i) Int(packet, 0);
+        for (int i = 0; i < 6; ++i) Int(packet, field == 2 && !i && offlineLeader ? 0xFFFFFFFEu : 0);
     Int(packet, *ids.begin());
     for (int i = 0; i < 6; ++i) Int(packet, 100000000);
     packet.insert(packet.end(), 16 * 6, 0);
@@ -116,6 +117,10 @@ int main() {
     request.generation = party.Generation();
     assert(party.Character(11)["leader_id"].Number() == 10 && !check("invite", 12));
     assert(check("leave", 0) && !check("disband", 0));
+    observe(Roster(7, 1000000001, {10, 11}, 0, true));
+    observe({0x3E, 0, 0x1B, 11, 0, 0, 0, 0});
+    assert(!party.IsLeader(11) && !check("invite", 12) && !check("disband", 0) && check("leave", 0));
+    observe(Roster(7, 1000000001, {10, 11}));
     observe(invite);
     assert(!party.TakeInvitation(11));
     observe({0x3E, 0, 0x1B, 11, 0, 0, 0, 0});
@@ -130,6 +135,12 @@ int main() {
     observe(joined);
     observe(Roster(12, 1000000001, {10}, 11));
     assert(status() == "none" && !party.Joined(11));
+    assert(party.Character(11)["departure"].Text() == "expel");
+    observe(joined);
+    auto leave = Roster(12, 1000000001, {10}, 11);
+    leave[12] = 0;
+    observe(leave);
+    assert(party.Character(11)["departure"].Text() == "leave");
     observe(joined);
     assert(generation() > first);
     Bytes disband{0x3E, 0, 12};
@@ -139,6 +150,7 @@ int main() {
     Int(disband, 1000000001);
     observe(disband);
     assert(status() == "none");
+    assert(party.Character(11)["departure"].Text() == "disband");
     observe(Roster(7, 23, {11, 20, 21, 22, 23, 24}));
     assert(party.Character(11)["id"].Number() == 23 && party.Character(11)["member_ids"].Elements().size() == 6);
     assert(!party.CanInvite(11) && party.IsLeader(11));

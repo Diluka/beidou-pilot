@@ -127,6 +127,9 @@ class GuiMotionContract(unittest.TestCase):
                     "#include <array>",
                     "#include <iostream>",
                     "#include <sstream>",
+                    "namespace BeiDouBridge::NativeRemoteAttacks { bool ReceiveHookInstalled() { return true; } }",
+                    "namespace BeiDouBridge::NativeParty { MapleControl::Value Character(std::uint32_t cid) {",
+                    'return MapleControl::Value::Object({{"status", "joined"}, {"leader_id", cid}}); } }',
                     "int main(int argc, char**) {",
                     "MapleControl::State state; state.characterKnown = argc != 2;",
                     'state.character.id = 7; state.character.name = "observer";',
@@ -172,6 +175,7 @@ class GuiMotionContract(unittest.TestCase):
             check=True,
         )
         character = json.loads(subprocess.check_output([str(executable)], text=True))["character"]
+        self.assertEqual({"status": "joined", "leader_id": 7}, character["party"])
         self.assertEqual((7, 10.5, -2.25), (character["id"], character["x"], character["y"]))
         self.assertEqual((1500, 1550), (character["hp"], character["max_hp"]))
         self.assertEqual((800, 850), (character["mp"], character["max_mp"]))

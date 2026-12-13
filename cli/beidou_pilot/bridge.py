@@ -98,6 +98,7 @@ class BridgePhysicsPose(TypedDict, total=False):
 
 class BridgeParty(TypedDict):
     status: Literal["joined", "none", "unknown"]
+    departure: NotRequired[Literal["leave", "disband", "expel"]]
     generation: NotRequired[int]
     id: NotRequired[int]
     leader_id: NotRequired[int]

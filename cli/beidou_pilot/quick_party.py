@@ -169,6 +169,8 @@ def quick_party(
                 return {"status": "dispatched", "message": "邀请已发出，是否加入以队伍成员为准。"}
             dispatched = True
         if dispatched and observed["status"] == "none" and observed["generation"] > party["generation"]:
+            if observed.get("departure") != action:
+                raise ClientError("party_changed", "本人已不在队中，但实际离队原因与请求不符，请刷新确认。")
             return {"status": "completed", "message": "已退出队伍。" if action == "leave" else "队伍已解散。"}
         time.sleep(0.05)
     raise ClientError("party_unknown", "队伍操作结果未知，未自动重发，请刷新确认。", {"request_id": request_id})

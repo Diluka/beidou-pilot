@@ -23,6 +23,8 @@ class State {
     std::uint64_t generation = 0;
     bool known = false;
     bool awaitingRoster = false;
+    bool leaderOffline = false;
+    const char* departure = nullptr;
     Slots members{};
 
     static std::uint32_t Read(const unsigned char* data) {
@@ -35,6 +37,8 @@ class State {
         awaitingRoster = false;
         if (id || !confirmed || known) invitation = 0;
         leader = captain;
+        leaderOffline = false;
+        departure = nullptr;
         if (known == confirmed && party == id && members == slots) return;
         known = confirmed;
         party = id;
@@ -79,6 +83,9 @@ public:
             return;
         }
         if (op == 0x1B && party) {
+            // 1.12 broadcasts CHANGE_LEADER even when World.updateParty could not
+            // transfer authority after logout. The next full roster remains authoritative.
+            if (leaderOffline) return;
             const auto next = size == 6 ? Read(data + 1) : 0;
             if (!next || !Contains(next)) return Update(false);
             leader = next;
@@ -95,7 +102,12 @@ public:
         std::size_t offset = 5;
         if (op == 12) {
             if (size < 10) return Update(false);
-            if (data[9] == 0) return Update(size == 14 && Read(data + 10) == id);
+            if (data[9] == 0) {
+                if (size != 14 || Read(data + 10) != id) return Update(false);
+                Update(true);
+                departure = "disband";
+                return;
+            }
             if (data[9] != 1 || size < 11 || data[10] > 1) return Update(false);
             offset = 11;
         }
@@ -106,20 +118,28 @@ public:
         // Six IDs, fixed names, jobs/levels/channels, leader, maps, and door locations.
         constexpr std::size_t rosterBytes = 6 * (4 + 13 + 3 * 4 + 4 + 16) + 4;
         if (size != offset + rosterBytes) return Update(false);
+        constexpr std::size_t channels = 6 * (4 + 13 + 2 * 4);
+        const auto captain = Read(data + offset + channels + 6 * 4);
+        bool offline = false;
         Slots slots{};
         std::size_t count = 0;
         for (unsigned i = 0; i < slots.size(); ++i) {
             const auto cid = Read(data + offset + i * 4);
             if (!cid) continue;
+            if (cid == captain) offline = Read(data + offset + channels + i * 4) == 0xFFFFFFFEu;
             if (cid > INT32_MAX || std::find(slots.begin(), slots.end(), cid) != slots.end()) return Update(false);
             slots[count++] = cid;
         }
-        if (op == 12 && Read(data + 5) == actor) return Update(true);
+        if (op == 12 && Read(data + 5) == actor) {
+            Update(true);
+            departure = data[10] ? "expel" : "leave";
+            return;
+        }
         if (std::find(slots.begin(), slots.end(), actor) == slots.end()) return Update(false);
         std::sort(slots.begin(), slots.begin() + count);
-        const auto captain = Read(data + offset + 6 * (4 + 13 + 3 * 4));
         if (!captain || std::find(slots.begin(), slots.end(), captain) == slots.end()) return Update(false);
         Update(true, id, slots, captain);
+        leaderOffline = offline;
     }
 
     bool Joined(std::uint32_t cid) const { return cid == actor && party != 0; }
@@ -143,6 +163,7 @@ public:
         using MapleControl::Value;
         if (!known || !cid || cid != actor) return Value::Object({{"status", "unknown"}});
         auto result = Value::Object({{"status", party ? "joined" : "none"}, {"generation", generation}});
+        if (departure) result["departure"] = departure;
         if (party) {
             result["id"] = party;
             result["leader_id"] = leader;

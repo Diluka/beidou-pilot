@@ -492,7 +492,7 @@ workbenches/workbench dev/NAME quick party disband --instance-id INSTANCE_ID --c
 ```
 
 - `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
-- `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在确认本角色已无队后才返回 `completed`。`unknown` 表示无法确认队伍，只能查看。
+- `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才返回 `completed`；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
 - 队伍操作直接使用原生桥，不依赖机器人，狩猎期间也能使用。旧桥未提供队伍信息时须更新客户端。操作结果不明时先重新查询，命令不会自动重发。
 
 ## 机器人补给
