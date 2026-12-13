@@ -19,6 +19,15 @@ public:
 
     enum class Consumption { None, ContextChanged, Dispatched };
 
+    // V17 dispatches consume-tab items by their ten-thousands group. A food
+    // intent must never fall through to the character-effect routine.
+    static bool IsPetFood(std::uint32_t itemId) { return itemId / 10000 == 212; }
+
+    template <class Context, class Use> static void Invoke(const Item& item, Context* context, Use ordinary, Use food) {
+        const auto use = IsPetFood(item.itemId) ? food : ordinary;
+        use(context, item.slot, static_cast<int>(item.itemId));
+    }
+
     void Request(const Item& item) {
         requested = item;
         pending = true;

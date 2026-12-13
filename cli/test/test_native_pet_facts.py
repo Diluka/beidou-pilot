@@ -34,15 +34,17 @@ int main() {
     login[pet]=4; login[pet+1]=3; put(login,pet+2,5000003,4);login[pet+6]=1;
     put(login,pet+7,1234,8);login[pet+23+13]=1;login[pet+23+16]=69;put(login,pet+23+29,18000,4);
     observe({0x50,1,0,0,0,0}); assert(Character(42,102).Dump()=="null");
-    observe(login); assert(Character(12,103).Dump()=="null");
+    observe(login); assert(Character(12,103).Dump()=="null"); assert(!HasActivePet(42));
     std::cout << Character(42,105).Dump() << '\n';
     observe({0x50,1,0,0,0,0}); Bytes mp(6);mp[0]=0x51;mp[1]=1;put(mp,2,2000003,4);observe(mp);
     Bytes warp(27);warp[0]=0x7d;observe(warp);
     observe({0xa8,0,43,0,0,0,0,0,0}); // A different character must not change my state.
     std::cout << Character(42,108).Dump() << '\n';
     Bytes update(32);update[0]=0x1f;put(update,3,0x180008,4);put(update,7,1234,8);observe(update);
+    assert(HasActivePet(42) && !HasActivePet(12));
     std::cout << Character(42,111).Dump() << '\n';
     observe({0xa8,0,42,0,0,0,0,0,1});
+    assert(!HasActivePet(42));
     std::cout << Character(42,112).Dump() << '\n';
     Bytes shop(login.begin()+20,login.end());shop[0]=0x7f;shop[1]=0;observe(shop);
     assert(Character(42,112).Dump()=="null");
