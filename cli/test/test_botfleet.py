@@ -205,6 +205,26 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(self.wire(a)["phase"], "release")
         self.assertEqual(int(self.wire(b)["lease_until_ms"]), self.now + 5500)
 
+    def test_withdrawn_hold_cannot_combine_with_later_peer_ack(self):
+        a, b = self.bots
+        self.party.directory.mkdir()
+        self.step(0)
+        self.step(1000)
+        self.ack(a, "hold")
+        self.step(500)
+        self.states[a]["coordination"]["applied"] = None
+        self.ack(b, "hold")
+        self.assertEqual(self.step(500)["maps"]["42"]["reason"], "unconfirmed")
+        self.assertEqual(self.wire(b)["phase"], "release")
+
+    def test_unrelated_active_ack_cannot_renew_a_plan(self):
+        self.attach()
+        a, b = self.bots
+        self.step(2000)
+        self.ack(a, "active", generation=99)
+        self.assertEqual(self.step(1500)["maps"]["42"]["reason"], "unconfirmed")
+        self.assertEqual(self.wire(b)["phase"], "release")
+
     def test_positioning_timeout_despite_renewals(self):
         self.attach()
         self.ack(self.bots[0], "positioning")

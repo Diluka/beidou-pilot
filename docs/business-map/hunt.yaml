@@ -22,6 +22,18 @@ nodes:
       - {kind: file, value: bot/lib/combat/space.lua, description: 目标平台与附近平台共用站位空间判定。}
       - {kind: file, value: bot/lib/combat/jump_throw.lua, description: 专用战斗起跳与上升窗口。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
+  - id: hunt.coordination
+    kind: scenario
+    name: 多角色同图分区狩猎
+    summary: 同图成员分别狩猎，主区无缝相接；主区空闲才补打边界怪。
+    aliases: [botfleet, 编队, 边界补位, 协同狩猎]
+    anchors:
+      - {kind: document, value: docs/BOT_COORDINATION_SERVICE.md, description: 操作者入口、时间预算和协同边界。}
+      - {kind: file, value: tools/bot_fleet.py, description: 核对同图互见、确认停手、分区、到位与租期。}
+      - {kind: file, value: bot/lib/agent/coordination.lua, description: 本端决定是否参加，核对任务、执行体放键和实际采纳。}
+      - {kind: file, value: bot/lib/hunt/band.lua, description: 三个会话按同一范围和期限判断。}
+      - {kind: file, value: bot/lib/agent/hunt_handler.lua, description: 进入主区，优先接战本区怪群，无目标才补位。}
+      - {kind: file, value: bot/lib/combat/audit.lua, description: 分别累计主攻、补位、清障、沿途防御与站位检查。}
   - id: hunt.destination
     kind: scenario
     name: 选择下一处怪群
@@ -45,6 +57,7 @@ relations:
   - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
   - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。新版主控确认复活、生命与返程后才重建任务。}
   - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
+  - {from: hunt.coordination, type: part_of, to: hunt.loop, summary: 只有正在狩猎的角色才参与分区。失联不重发原任务。}
   - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
   - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
 flows:
@@ -56,6 +69,7 @@ flows:
     steps:
       - {id: start, kind: action, name: 选择单攻和群攻，开始狩猎, summary: 可只选其中一项。都不选则自动搭配可用技能。, notes: 主动指定后不自动补另一个槽。群攻按可攻击对象数识别，不能把多段单体算成群攻。每次核对当前技能等级、装备、耗蓝和生命下限。Hunt 不直接按键。切换战场不重建任务，旧战场反馈不覆盖新决定。}
       - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 停止、新命令、换图、死亡或触及 HP 下限立即结束本图执行并放键。只有死亡时仍在执行的狩猎可在复活后由主控重新安排；已因低血量停止的不重启。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
+      - {id: scope, kind: decision, name: 这次狩猎需要分区吗, concept: hunt.coordination, summary: 独立时全图选场；分区时先确认停手和实际入区。, notes: 角色始终自己决定如何移动、战斗和自保。协调中止只解除范围，停止或已被替换的任务不能重来。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
       - {id: fight, kind: action, name: 先从当前位置打，再找立足点, summary: 能覆盖多只才优先群攻，单只优先单攻。, notes: 只有群攻也能出手。单体不为追求覆盖数挤入怪堆，能近身施法不强制远离。所有职业都可从邻台接战。战斗提出站位和朝向，移动负责执行。只在已授权的拳套战斗起跳后尝试一次初升投镖，贴身先拉距。导航跳跃和攀绳不出镖。原生派发不等于命中。已接战后不因别处多刷几只就折返。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 只按主攻类型统计可达怪群，同数选好走的。, concept: hunt.destination, notes: 未选则不限。按本图怪物模板号匹配当拍实例，刷新后新出现的同类也参与。其它怪不吸引转场，不单独追击；挡路时允许清理，群攻覆盖的其它怪也能一起打。}
@@ -65,7 +79,9 @@ flows:
       - {id: end, kind: outcome, name: 结束本次狩猎, summary: 取消移动和攻击，确认放键并显示原因。}
     transitions:
       - {from: start, to: check}
-      - {from: check, to: local, when: 可以}
+      - {from: check, to: scope, when: 可以}
+      - {from: scope, to: local, when: 独立或已入区}
+      - {from: scope, to: check, when: 正在停手或入区}
       - {from: check, to: end, when: 停止或不安全}
       - {from: check, to: pause, when: 信息或资源不足}
       - {from: pause, to: check}
@@ -78,6 +94,35 @@ flows:
       - {from: travel, to: pick, when: 旧战场失效}
       - {from: travel, to: check, when: 暂停或停止条件触发}
       - {from: scout, to: check}
+  - id: hunt.coordination.flow
+    name: 同图协作｜什么时候分开打，什么时候补位
+    scenario: hunt.coordination
+    summary: 协调器仅分配区域，不接管角色。一端退场，其余角色恢复原本的狩猎。
+    startsAt: peers
+    steps:
+      - {id: peers, kind: decision, name: 名单里的角色能相互看到吗, summary: 同图有两至六人正在狩猎，逐一核对角色、地形和本端请求。, notes: 只用各端实际玩家列表。两次独立观察间隔至少一秒，坐标相距很远也不以默认画面裁剪结果判断。同图号不证明同场，两端的本地场景代次可以不同。}
+      - {id: stop, kind: decision, name: 全员都已暂停并放键吗, summary: 停止攻击，已开始的关键移动先收尾。只认本轮回执。}
+      - {id: enter, kind: decision, name: 分到主区后能实际到位吗, summary: 各自走向本区可达地点，入区途中不攻击。, notes: 主区无缝相接，切点归右。每人实际到位后就可在主区行动，全员到位才算分区稳定。}
+      - {id: target, kind: decision, name: 本区有可打的主攻怪吗, summary: 先按角色原有偏好查整个主区，再看切线另一侧。}
+      - {id: assist, kind: action, name: 从本区补打边界怪或等刷新, summary: 最多向相邻区看二十像素，不为此跨线追击。, notes: 边界允许共同出手。本区重新有目标时优先回来。两边都无合适目标才在主区探路或等刷新。}
+      - {id: fight, kind: action, name: 在主区内选站位和目标, summary: 路线允许借道，经过邻区不接战。每次出手重新核对目标。}
+      - {id: keep, kind: decision, name: 原任务和分区仍然有效吗, summary: 只续当前范围。本端停止、死亡和维护优先。, notes: 短暂缺少移动反馈不能当作退出，也不能凭旧反馈确认新租期。成员改变、失联或不可达时解除整组。}
+      - {id: leave, kind: outcome, name: 退出分区，遵循本端当前任务, summary: 原狩猎有效才继续独立选场；新命令不被覆盖。}
+      - {id: solo, kind: outcome, name: 保持独立狩猎, summary: 未配置、关闭协同或同场证据不足时照常执行。}
+    transitions:
+      - {from: peers, to: stop, when: 确认且启用}
+      - {from: peers, to: solo, when: 不参与}
+      - {from: stop, to: enter, when: 全员确认}
+      - {from: stop, to: leave, when: 超时或成员变化}
+      - {from: enter, to: target, when: 本端已到位}
+      - {from: enter, to: leave, when: 不可达或解除}
+      - {from: target, to: fight, when: 有}
+      - {from: target, to: assist, when: 无}
+      - {from: fight, to: keep}
+      - {from: assist, to: keep}
+      - {from: keep, to: target, when: 有效}
+      - {from: keep, to: enter, when: 被击出区}
+      - {from: keep, to: leave, when: 解除或失效}
   - id: hunt.destination.flow
     name: 选点｜怎样判断哪里怪多
     scenario: hunt.destination

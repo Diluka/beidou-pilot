@@ -40,6 +40,12 @@ Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；自动恢复不降低狩猎安全线。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
 
+### 同图分区狩猎
+
+让同一宿主的 2～6 个新版角色分别启动 `quick hunt`，在主检出准备[编队清单](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)。运行 `tools/botfleet plan private/botfleet/alpha.ini` 看候选，再用 `tools/botfleet run private/botfleet/alpha.ini` 启动。另开终端用 `tools/botfleet status private/botfleet/alpha.ini` 确认地图组进入 `steady`。成员需同图且互相可见，不要求游戏内组队。
+
+主区无缝相接；本区没有合适目标才从本区补打切线另一侧最多 20 像素的怪。站位、清障和探路不扩大范围，路径允许借道，群攻可能波及邻区。停止服务或租约失效时，仍有效的狩猎恢复独立选场。`quick idle` 单独叫停一人；要始终独立，在该角色 `bot/config.conf` 写 `coordination=off` 后重启主控。旧版 `domain_channel` 不参与此流程。
+
 ## 模块接口
 
 | 模块 | 函数签名 |

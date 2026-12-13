@@ -376,14 +376,21 @@ class Fleet:
         for bot, msg in plan.sent.items():
             ack = self.samples[bot].applied
             current = matches(ack, msg)
-            if not current and not matches(ack, plan.confirmed.get(bot)):
+            confirmed = plan.confirmed.get(bot)
+            if not current and not matches(ack, confirmed):
+                # A newer observation withdrew a previously confirmed assignment.
+                # Before the first active ack, the client may already have dropped its hold ack.
+                if confirmed == msg or plan.phase in ("steady", "positioning"):
+                    return "unconfirmed"
                 continue
             result = ack.get("result")
             if result in ("expired", "rejected", "released"):
                 return ack.get("reason") or result
-            if result not in (("hold",) if msg["phase"] == "hold" else ("positioning", "active")):
+            if not current and confirmed["phase"] != msg["phase"]:
                 continue
-            if current and plan.confirmed.get(bot) != msg:
+            if result not in (("hold",) if msg["phase"] == "hold" else ("positioning", "active")):
+                return "unconfirmed"
+            if current and confirmed != msg:
                 if not plan.renewals:
                     self.event(
                         now,
