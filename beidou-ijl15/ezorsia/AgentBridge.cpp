@@ -1107,8 +1107,9 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
     if (!trajectoryGameThread || !trajectoryPool || !previousState.ready) return Fact::Unknown;
     const bool magic = skill == 2001004 && farDistance == 0;
     const auto& profile = previousState.character.attackProfile;
+    // The ray uses the current origin and foothold. The avatar's movement animation is not a cast gate.
     const bool physical = farDistance > 0 && (skill == 3001004 || skill == 3001005 || skill == 4001344) && profile.known
-                          && previousState.onGround == Fact::True && profile.moveAction == 4;
+                          && previousState.onGround == Fact::True;
     if (!magic && !physical) return Fact::Unknown;
     const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
                                      [object](const auto& row) { return row.id == object; });

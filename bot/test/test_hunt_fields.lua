@@ -148,6 +148,31 @@ local landing = assert(fields.scan(ledge, world, shot, options)[1])
 assert(landing.platform == 2 and landing.x == 100 and landing.y == -300 and landing.eta == 0.2)
 assert(#fields.scan(ledge, world, shot, {blocked={["portal:0:1"]=true}}) == 0)
 
+-- 训练场Ⅰ：选场要计入绕到侧面绳子的路程；只有整段绳候选时不能把怪群算作可达。
+do
+    local movement = require("lib.movement.graph")
+    local nav = dofile("bot/test/fixtures/map_104040000.lua")
+    local training = assert(movement.build({navigation = nav}, 104040000))
+    c.x, c.y = 663, 215
+    world.mobs = {mob(1, 850, -85)}
+    local direct = assert(fields.scan(training, world, shot, options)[1])
+    local detour = {speed = 125, max_jump_height = 77.00625, blocked = {["41:6"] = true}}
+    local other = assert(fields.refresh(training, world, shot, direct, detour))
+    assert(other.platform == 6 and other.eta > direct.eta)
+    local landing = terrain.arrivals(training, detour)(1, c.x)[6][1]
+    assert(landing.x == -70 or landing.x == 1280, "enter the upper floor by either side rope")
+    detour.blocked["1:2"], detour.blocked["1:5"] = true, true
+    assert(#fields.scan(training, world, shot, detour) == 0)
+    assert(fields.scan(training, world, shot, options)[1].eta == direct.eta)
+
+    -- 旧移动支持绳间跳跃；新版没有此动作，左侧绕路被封时不应计入绳间跳跃才可达的落点。
+    local chain = dofile("bot/test/fixtures/map_103030100.lua")
+    local blocked = {blocked = {["1:15"] = true, ["15:2"] = true, ["2:3"] = true}}
+    local graph = assert(movement.build(chain, chain.map_id))
+    assert(not terrain.arrivals(graph, blocked)(1, 1267)[3])
+    assert(terrain.arrivals(assert(terrain.build(chain.navigation)), blocked)(1, 1267)[3])
+end
+
 -- 真实地形：P69 到 P33 跨多平台，P67 怪也能从 P69 的边缘接战。
 local real = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
 c.x, c.y = -3850, -505
@@ -159,7 +184,7 @@ local cross = candidates[3]
 assert(cross.platform == 67 and terrain.platform_at(real, cross.x, cross.y, 12) == 69)
 assert(terrain.plan(real, 69, terrain.platform_at(real, candidates[1].x, candidates[1].y, 12), options))
 
--- 同区两个投射候选允许原版任选；已经能出手或只等站稳时不再要求移动。
+-- 同区两个投射候选允许原版任选；行走中进入射程即可接战。
 c.x, c.y, c.job = 100, 100, 400
 c.attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4}
 c.skills = {[4001344] = {level = 16, resource = {mpCon = 14, damage = 130, bulletCount = 2}}}
@@ -215,5 +240,6 @@ assert(fields.refresh(flat, world, thrown, target, filtered).eta == 0)
 world.mobs[2].x = 398
 world.mobs[2].attack_rect = mob(22,398,100).attack_rect
 local passed = fields.scan(flat, world, thrown, filtered)[1]
-assert(not passed or passed.eta > 0, "a mob beyond the target is not in the way")
+assert(passed and passed.eta == 0 and passed.count == 1 and passed.ids[11] and not passed.ids[22],
+    "an incidental mob behind the target must not force a detour or inflate the count")
 print("hunt fields ok")

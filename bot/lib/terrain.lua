@@ -415,9 +415,9 @@ local function directional_launch(source, target, from, to, x, destination, rise
     }
     if not left then contract.unavailable="launch_unsupported"; return contract end
 
-    if mode == "jumpup" and target and rise >= 40 then
-        local adjacent = sign > 0 and math.abs(target.left - source.right) <= 2
-            or sign < 0 and math.abs(target.right - source.left) <= 2
+    if (mode == "jumpup" or mode == "horizontal_jump") and target and rise >= 40 then
+        local overlap = sign > 0 and source.right - target.left or target.right - source.left
+        local adjacent = mode == "jumpup" and math.abs(overlap) <= 2 or overlap > 0 and overlap < 2 * RUNUP_EDGE_INSET
         if adjacent then
             if not finite_number(speed) or speed <= 0 or not finite_number(max_jump_height)
                 or max_jump_height <= rise then
@@ -487,13 +487,15 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
 end
 
 local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed)
-    local rightward = source.right < target.left
-    local leftward = target.right < source.left
-    if not rightward and not leftward then return nil end
     local source_width = source.right - source.left
     local target_width = target.right - target.left
     local margin = math.min(8, source_width / 4, target_width / 4)
-    local launch = rightward and source.right - margin or source.left + margin
+    -- 两侧各退一个落脚余量后，窄重叠与小缺口一样要斜跳。起跳点留在上层侧壁外。
+    local overlap = math.min(source.right - target.left, target.right - source.left)
+    if overlap == 0 or overlap >= 2 * margin then return nil end
+    local rightward = source.right < target.right
+    local launch = rightward and math.min(source.right, target.left) - margin
+        or math.max(source.left, target.right) + margin
     local destination = rightward and target.left + margin or target.right - margin
     -- Bound the horizontal span by the jump envelope plus the actor's height.
     if math.abs(destination - launch) > max_rise + model.stand_height then return nil end
@@ -508,9 +510,10 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
     local target_y = height_range(target, destination, destination)
     if not source_y or not target_y then return nil end
     local rise = source_y - target_y
+    if overlap > 0 and rise <= 0 then return nil end
     if rise > max_rise or rise < -(model.drop_max + max_rise) then return nil end
 
-    local gap = math.abs(target_edge - source_edge)
+    local gap = math.max(0, -overlap)
     local beyond_reference
     if rise > 0 and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
         -- Best case: start at the source lip with the highest possible launch
@@ -1283,6 +1286,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
+    local supported = graph.supported_edges
     local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0)
         local landings = all_landings and {} or nil
         origin, x0 = origin or from_index, x0 or start_x
@@ -1331,7 +1335,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                     local forbidden = has_blocks and (blocked[string.format("%d:%d:%s", edge.from, edge.to, edge.kind)]
                         or blocked[tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind])
                     local key = node_key(edge.to, edge.destination)
-                    if not closed[key] and not forbidden
+                    if not closed[key] and not forbidden and (not supported or supported[edge.kind])
                         and not (avoid_descending_rope and descending_rope)
                         and not (avoid_beyond_reference and beyond_reference_edges[edge]) then
                         local action = motion[edge]

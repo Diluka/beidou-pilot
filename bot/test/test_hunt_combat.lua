@@ -152,7 +152,7 @@ assert(e.step().phase == "waiting_position" and not e.held)
 e.c.on_ground = true
 assert(e.step().phase == "need_facing" and e.accepts == 1)
 
--- 即使关闭沿途防御仍能提前通知可接战，投射技能站稳前绝不直接施放。
+-- 即使关闭沿途防御仍能提前通知可接战。进入交战后边走边给攻击意图，由原版协调。
 local function thief(defense)
     local t = setup(defense)
     t.c.job, t.c.attack_profile = 400, {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 2}
@@ -172,19 +172,30 @@ e.order(1, "travel")
 e.move(1, "executing")
 assert(e.step().can_engage and not e.held)
 e.order(2, "fight")
-assert(e.step().phase == "waiting_position" and not e.held)
-e.c.attack_profile.move_action = 4
 assert(e.step().phase == "engaged" and e.held == 4001344)
+e.c.attack_profile.move_action, e.c.action_idle = 8, false
+for _ = 1, 10 do
+    s = e.step(0.03)
+    assert(s.phase == "engaged" and e.held == 4001344 and s.attacks == 1)
+end
+e.c.action_idle = true
+assert(e.step(0.5).phase == "engaged" and e.held == 4001344)
+e.w.mobs[1].hp_percent = 45
+assert(e.step(0.05).hits == 1 and e.held == 4001344)
+e.w.mobs = {mob(8, 150)}
+assert(e.step(0.03).target_id == 8 and e.held == 4001344)
+e.w.mobs[1] = mob(8, 20)
+assert(e.step(0.03).phase == "positioning" and not e.held, "late HP must not delay repositioning")
 e.w.inventory_info.items = {}
 assert(e.step().phase == "paused" and not e.held and not e.result)
 local scout = thief(true)
 scout.order(1, "scout")
 move = scout.move(1, "executing")
 s = scout.step()
-assert(s.reason == "projectile_stance_settling" and s.brake_to == move.walk_to and s.hunt_version == 1)
+assert(s.phase == "engaged" and scout.held == 4001344 and s.hunt_version == 1)
 scout.order(2, "travel")
 s = scout.step(0.01)
-assert(s.hunt_version == 2 and not s.brake_to and not scout.held)
+assert(s.hunt_version == 2 and not scout.held)
 scout.w.map_id = 2
 scout.step()
 assert(scout.result.reason == "map_changed" and not scout.held)
@@ -259,7 +270,7 @@ e.order(3, "fight")
 e.clear = true
 assert(e.step().phase == "need_facing" and not e.held)
 e.face, e.c.action_idle = "left", false
-assert(e.step().reason == "action_busy" and e.casts == 0)
+assert(e.step().phase == "engaged" and e.held == 2001004)
 e.c.action_idle = true
 assert(e.step().phase == "engaged" and e.held == 2001004)
 assert(e.attack.can_fly and e.attack.target_id == 20 and e.attack.target_x == -140 and e.attack.target_y == 80)
@@ -306,15 +317,18 @@ assert(e.step().reason == "movement_priority" and not e.held)
 move.can_redirect = true
 assert(e.step().target_id == 24 and e.casts == 1)
 
--- 同窗口的飞行怪可以由原版替选，但窗口外的投射歧义仍然阻止出手。
+-- 狩猎窗口限制主动目标，不为同一发可能误中窗外的怪放弃攻击。
 e = thief(false)
 e.c.attack_profile.move_action = 4
 e.order(1, "fight")
 e.w.mobs = {flyer(25, 150, 80), flyer(26, 180, 80), flyer(27, 210, 80)}
-e.step()
-assert(e.casts == 0)
+s = e.step()
+assert(s.target_id == 25 and s.count == 2 and e.held == 4001344)
+e.w.mobs[2] = e.w.mobs[3]
 e.w.mobs[3] = nil
-assert(e.step().phase == "engaged" and e.held == 4001344)
+for _ = 1, 5 do
+    assert(e.step(1.1).phase == "engaged" and e.held == 4001344, "incidental hits are not a dead zone")
+end
 
 -- 密集飞行怪只申请最近一个可用短移点。弹道受阻时不改在另一个几何点反复试射。
 e = thief(false)
@@ -408,6 +422,7 @@ local function close_star(dx)
     return a
 end
 e = close_star(69)
+e.c.attack_profile.move_action = 8
 local takeoff = e.step()
 assert(takeoff.phase == "jump_throw" and takeoff.jump_id and takeoff.jump_hp == 100 and not e.held)
 move = e.move(1,"jump_throw")

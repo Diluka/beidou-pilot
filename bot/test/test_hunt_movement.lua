@@ -69,7 +69,7 @@ local function setup(x, y, fixture)
     return step, c, player, env, facts, task
 end
 
--- 目的地按脚点而不是怪物平台解析。转场/探路共用任务，刹停只采纳同版、同执行体的请求。
+-- 目的地按脚点而不是怪物平台解析。转场/探路共用任务，行走中出手不撤方向。
 do
     local step, c, p, env, facts, task = setup(40, 100)
     assert(step(1, "wait").can_redirect)
@@ -77,14 +77,11 @@ do
     assert(report.walk_to == 90 and report.platform == 1 and report.can_redirect and p.direction == "right")
     local combat = {
         goal_id = "hunt", request_id = "request", task_id = "attack", map_id = task.map_id, scene_generation = 1,
-        hunt_version = 1, brake_to = 90, reason = "projectile_stance_settling",
+        hunt_version = 2, phase = "engaged", reason = "attacking",
     }
     facts[combat_topic] = combat
     step()
     assert(p.direction == "right")
-    combat.hunt_version = 2
-    step()
-    assert(not p.direction)
     assert(step(3, "scout", 5, 100).walk_to == 5 and p.direction == "left")
     c.x = 6
     assert(step().phase == "arrived" and not p.direction)
@@ -98,9 +95,15 @@ do
     combat.phase, combat.x, combat.y = "positioning", 80, 100
     report = step()
     assert(report.target_id == 42 and p.direction == "right" and not report.walk_to)
-    combat.x = 5000
+    combat.phase, combat.x, combat.y = "engaged", nil, nil
+    c.action_idle = false
+    for _ = 1, 24 do assert(step().phase == "executing" and p.direction == "right") end
+    c.action_idle = true
+    combat.target_id = 43
+    assert(step().phase == "holding" and not p.direction, "do not follow a previous target's stance")
+    combat.phase, combat.x, combat.y = "positioning", 5000, 100
     report = step()
-    assert(report.phase == "blocked" and report.target_id == 42 and not p.direction)
+    assert(report.phase == "blocked" and report.target_id == 43 and not p.direction)
     assert(step().phase == "blocked" and #env.results == 0)
     assert(step(5, "travel", 80, 100).walk_to == 80)
     facts[directive] = nil
@@ -173,6 +176,37 @@ do
     c.on_ground, c.on_rope, c.x = true, false, 268
     assert(step().can_redirect)
     assert(step().phase == "holding" and not p.direction and env.accepts == 1 and #env.results == 0)
+end
+
+-- 训练场Ⅰ：中间绳的离绳段暂不可用时，直接走侧面绳路，不重复规划整段 rope。
+do
+    local fixture = {map_id = 104040000, navigation = dofile("bot/test/fixtures/map_104040000.lua")}
+    local terrain = require("lib.terrain")
+    local graph = assert(require("lib.movement.graph").build(fixture, fixture.map_id))
+    local options = {speed = 125, max_jump_height = 77.00625, allow_overhead_drop = true, allow_walkoff_drop = true}
+    local arrivals = terrain.arrivals(graph, options)
+    for i, source in ipairs(graph.platforms) do
+        local reachable = arrivals(i, (source.left + source.right) / 2)
+        for j in ipairs(graph.platforms) do
+            assert(i == j or reachable[j], ("training field: %d -> %d"):format(i, j))
+        end
+    end
+    local jump = assert(terrain.plan(graph, 21, 22, options))[1]
+    assert(jump.kind == "horizontal_jump" and jump.directional_launch.launch_x > graph.platforms[22].right)
+    for _, y in ipairs({-85, -325, -565}) do
+        local step, _, player, env, _, task = setup(663, 215, fixture)
+        task.block = "41:6"
+        env.movement = function() return {max_speed = 125, max_jump_height = 77.00625} end
+        local report = step(1, "travel", 675, y)
+        assert(report.phase == "executing" and report.edge == "jumpup" and report.replans == 0 and player.direction)
+    end
+
+    -- 两侧的踏脚台也被封住时，应立即报告无路，不在同一指令下反复尝试。
+    local step, _, p, _, _, task = setup(663, 215, fixture)
+    task.block = "41:6,1:2,1:5"
+    local report = step(1, "travel", 675, -85)
+    assert(report.phase == "blocked" and report.reason == "no_path" and report.replans == 0 and not p.direction)
+    assert(step().phase == "blocked")
 end
 
 -- 绳上启动先等指挥，特殊探路只按实际离绳落脚判定，不要求走回绳中间。

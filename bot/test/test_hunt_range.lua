@@ -112,10 +112,10 @@ local function clear_bow(skill, object, direction, far)
     rays = rays + 1
     return true
 end
-ch.attack_profile.move_action = 2
-assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "settling")
-ch.attack_profile.move_action = 4
-assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "inside")
+for _, pose in ipairs({2, 8, 4}) do
+    ch.attack_profile.move_action = pose
+    assert(range.evaluate(bow, ch, far_target, "right", clear_bow, complete) == "inside")
+end
 assert(range.approach(bow, ch, mob(7, 640, 153, 644, 204), {segments={0,700,200,200}}, complete))
 local edge = mob(11, 191, 193, 192, 194)
 assert(select(2, range.evaluate(bow, ch, edge, "right", nil, {monsters_complete=true, mobs={edge}}))
@@ -127,4 +127,4 @@ assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complet
 complete.mobs[2] = {object_id=9, active=true}
 assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_scene_rect_unknown")
 assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow)) == "projectile_scene_incomplete")
-assert(rays == 1, "unverified shots never query the native terrain")
+assert(rays == 3, "unverified shots never query the native terrain")

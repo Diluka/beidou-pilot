@@ -211,7 +211,7 @@ flows:
       - {id: progress, kind: decision, name: 移动是否还在进行, summary: 到达、失败或取消都结束本次协同。}
       - {id: road, kind: decision, name: 当前行走段前方有挡路怪吗, summary: 只看行走段前方，不回头或追到别处。, notes: 地面怪需要在同一平台；已确认的飞行怪不要求脚下有平台，但要在当前行走段前方、当前攻击几何内。飞得过高、身后或终点外的怪不打。}
       - {id: skill, kind: decision, name: 能否顺势出手, summary: 按当前朝向、射程、地形和资源选择可用攻击。, notes: 可手选技能。不能用时继续移动，不擅自换招。助跑、跳跃、攀绳和过门等关键动作优先。}
-      - {id: defend, kind: action, name: 沿前进方向攻击, summary: 不等待击杀，随时让出动作给移动。}
+      - {id: defend, kind: action, name: 沿前进方向攻击, summary: 不刹停等站姿或掉血，随时让出动作给移动。}
       - {id: walk, kind: action, name: 继续赶路并重新观察, summary: 空路、未知或无法出手时撤下攻击，后续仍可清障。}
       - {id: end, kind: outcome, name: 收回移动和攻击输入, summary: 按移动结果反馈，不以清怪数量判断到达。}
     transitions:
@@ -236,7 +236,7 @@ flows:
       - {id: skill, kind: decision, name: 有可用攻击吗, summary: 检查已学等级、职业、装备、弹药、蓝量及射程依据。, notes: 自动时优先选可核验的单体技能。显式选择不可用时说明原因，不换成其他攻击；仅新手无攻击技能时允许已核验普攻。}
       - {id: aim, kind: decision, name: 当前站位能否出手, summary: 比对真实怪物判定框、朝向和弹道。}
       - {id: move, kind: action, name: 重新站位或转身, summary: 由移动任务接近或拉开，怪物移动或角色被击退后复核。}
-      - {id: attack, kind: action, name: 提交攻击并观察结果, summary: 留在同一战斗任务内，区分出手和命中。}
+      - {id: attack, kind: action, name: 持续提交攻击意图, summary: 独立观察掉血，不等反馈再攻击或走位。}
       - {id: stop, kind: outcome, name: 放键并反馈结果, summary: 区分清场、取消、丢失和失败，说明受阻原因。}
     transitions:
       - {from: request, to: observe}
@@ -246,7 +246,7 @@ flows:
       - {from: skill, to: aim, when: 已选定可用攻击}
       - {from: aim, to: attack, when: 满足出手条件}
       - {from: aim, to: move, when: 需要转向或换位}
-      - {from: aim, to: observe, when: 等待站稳或现场信息暂缺}
+      - {from: aim, to: observe, when: 现场信息暂缺}
       - {from: move, to: observe}
       - {from: attack, to: observe}
   - id: companion-bot.travel-jump-recovery.flow

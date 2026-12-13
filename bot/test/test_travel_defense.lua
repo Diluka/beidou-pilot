@@ -141,7 +141,7 @@ assert(e.current == 2001004 and e.direction == "left")
 e.cancel()
 assert(e.status() == "cancelled" and not e.current and not e.direction)
 
--- 投射攻击只能短暂借用站稳窗口，不能一路停下来等怪死亡或反复刹停。
+-- 走路时直接投射；出手动画使角色暂时停步，移动执行体不因此放开方向。
 local function thief()
     local t = route()
     t.c.job, t.c.attack_profile = 400, {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 2}
@@ -152,13 +152,14 @@ local function thief()
     return t
 end
 e = thief()
-assert(e.step().reason == "projectile_stance_settling" and e.direction == "right")
-e.step(); assert(not e.direction and not e.current)
-e.c.attack_profile.move_action = 4; e.step(); assert(e.current == 4001344)
-e.step(); assert(e.direction == "right" and not e.current)
+assert(e.step().phase == "engaged" and e.direction == "right" and e.current == 4001344)
+e.c.action_idle, e.c.attack_profile.move_action = false, 8
+for _ = 1, 24 do e.step(); assert(e.direction == "right" and not e.current) end
+e.c.action_idle, e.c.x = true, -350
+assert(e.step().phase == "engaged" and e.current == 4001344 and e.direction == "right")
 e = thief()
 for _ = 1, 15 do e.step() end
-assert(e.direction == "right" and #e.casts == 0)
+assert(e.direction == "right" and #e.casts == 1)
 e.c.action_idle = false
 for _ = 1, 200 do e.step() end
 assert(e.status() == "failed" and e.events["movement.result"].reason == "no_progress")
