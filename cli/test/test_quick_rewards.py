@@ -99,6 +99,119 @@ class TestQuickRewards(QuickServiceCase):
         self.assertEqual(claim_daily(self.backend, request_id=REQUEST)["status"], "duplicate")
         self.assertEqual(len(self.commands), 3)
 
+    def test_online_home_rechecks_layout_without_reopening_or_replaying(self):
+        first, moved = home(1200, 300), home(1200, 300)
+        first["buttons"][0].update(layout_x=0, layout_y=0)
+        moved["buttons"][0].update(game_x=100, layout_x=90, layout_y=170)
+        moved["choices"][-1]["game_rect"].update(left=80, right=100)
+        self.pages = [first, menu(10, "10分钟", (10,)), CLOSED]
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and current is first:
+                self.dialog = moved
+            return current
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 1):
+            result = claim_online(self.backend, tier=10)
+        self.assertEqual(result["status"], "already_claimed")
+        self.assertEqual(self.commands, [("open", None, None), ("click", 90, 60), ("click", 70, 190)])
+
+    def test_reward_layout_timeout_only_ends_stable_bound_home(self):
+        first, moved = home(1200, 300), home(1200, 300)
+        moved["buttons"][0]["game_x"] = 105
+        frames = iter([first, moved, moved])
+        self.pages = [first, CLOSED]
+
+        def read(domain):
+            if domain == "dialog" and len(self.commands) == 1:
+                return next(frames)
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        result = claim_online(self.backend, tier=10, request_id=REQUEST)
+        self.assertEqual(
+            (result["status"], result["reason"], result["reward_submitted"]),
+            ("rejected", "reward_layout_changed", False),
+        )
+        self.assertNotIn("close_error", result)
+        self.assertEqual(self.dialog, CLOSED)
+        self.assertEqual(self.commands, [("open", None, None), ("click", 115, 190)])
+        self.assertEqual(claim_online(self.backend, tier=10, request_id=REQUEST)["status"], "duplicate")
+
+    def test_reward_cleanup_stops_on_replacement_or_scene_change(self):
+        first, moved = home(1200, 300), home(1200, 300)
+        moved["buttons"][0]["game_x"] = 105
+        for reason in ("scene_changed", "dialog_changed", "window_blocked"):
+            with self.subTest(reason=reason):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [first]
+                frames = iter([first, moved])
+
+                def read(domain):
+                    if len(self.commands) == 1:
+                        if domain == "dialog":
+                            frame = next(frames, None)
+                            if frame:
+                                self.dialog = frame
+                                return frame
+                            if reason == "scene_changed":
+                                self.state["scene_generation"] += 1
+                            return {**moved, "focused_talk_dialog_open": False}
+                        if domain == "shop" and self.dialog is moved and reason == "window_blocked":
+                            return {"open": True}
+                    return self.read(domain)
+
+                self.state["scene_generation"] = 5
+                self.backend.read.side_effect = read
+                result = claim_daily(self.backend)
+                self.assertEqual((result["reason"], result["close_error"]), ("reward_layout_changed", reason))
+                self.assertEqual(self.commands, [("open", None, None)])
+
+    def test_daily_link_without_coordinates_only_ends_its_own_page(self):
+        first = home(1200, 300)
+        first["choices"][-2]["game_rect"] = None
+        self.pages = [first, CLOSED]
+        result = claim_daily(self.backend)
+        self.assertEqual((result["status"], result["reward_submitted"]), ("rejected", False))
+        self.assertEqual(self.commands, [("open", None, None), ("click", 70, 190)])
+
+    def test_reward_drift_or_lost_focus_never_grants_or_closes(self):
+        first = home(1200, 300)
+        for change in (
+            {"dialog_address": "0x87654321"},
+            {"npc_id": 9010000},
+            {"dialog_type": 1},
+            {"lines": ["其他页面"]},
+            {"choices": first["choices"][:-1]},
+            {"buttons": [{"control_id": 6}]},
+            {"buttons": first["buttons"] * 2},
+            {"focused_talk_dialog_open": False},
+            {"focused_window": {"address": "0x87654321", "type_name": "CUITalk"}},
+            {"registered_talk_count": 2},
+            CLOSED,
+        ):
+            with self.subTest(change=change):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [first]
+
+                def read(domain):
+                    current = self.read(domain)
+                    if domain == "dialog" and current is first:
+                        self.dialog = {**first, **change}
+                    return current
+
+                self.backend.read.side_effect = read
+                result = claim_daily(self.backend)
+                self.assertEqual(
+                    (result["status"], result["reason"], result["reward_submitted"]),
+                    ("rejected", "dialog_changed", False),
+                )
+                self.assertEqual(self.commands, [("open", None, None)])
+
     def test_menu_handoff_can_have_one_empty_observation(self):
         self.pages = [home(1200, 300), CLOSED, CLOSED]
 

@@ -88,6 +88,15 @@ test("停止按钮独立于快捷指令标签容器", () => {
     "停止按钮应位于标签容器之前，保持独立操作");
 });
 
+test("客户端与机器人状态分开；停止回执和手动恢复建议显示在快捷指令顶部", () => {
+  assert.match(dashboard, /客户端：\{selectedStatusText\}/);
+  assert.match(dashboard, /controllerStatus\(selectedStatus\?\.bot/);
+  const area = dashboard.slice(dashboard.indexOf('className="panel-heading command-heading"'), dashboard.indexOf('className="command-tabs"'));
+  assert.match(area, /disabled=\{!availability\.idle\}.*submitAction\(\{ action: "idle" \}\)/);
+  assert.match(area, /role="status"[\s\S]*idle\.message[\s\S]*idle\.recovery[\s\S]*script status[\s\S]*script start/);
+  assert.doesNotMatch(dashboard, /commandLine:\s*["']script start/);
+});
+
 test("工作台作业最终结果使用明显的成功或失败提示", () => {
   assert.match(dashboard, /job\.status === "accepted".*狩猎请求已受理/);
   assert.match(styles, /\.job-result\.accepted,/);

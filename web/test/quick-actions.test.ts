@@ -155,6 +155,25 @@ test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", 
     { confirmed: false, message: "尚未确认购买。", errorCode: "unknown" });
 });
 
+test("只有待命终态才确认停止，只有明确无主控的回执才提供恢复建议", () => {
+  const stopped = (data: object) => quickJobReceipt({ ok: true, data }, "idle");
+  for (const status of ["accepted", "completed", "unknown"]) {
+    assert.equal(stopped({ status, message: "其他操作结果。" }), null);
+  }
+  assert.deepEqual(stopped({ status: "idle", message: "已待命。" }), { confirmed: true, message: "已待命。" });
+  const noManager = { confirmed: true, message: "当前任务已停止，机器人主控未运行。", noActiveManager: true };
+  assert.deepEqual(stopped({ status: "idle", message: "已待命。", manager_running: false }), noManager);
+  assert.deepEqual(stopped({ status: "idle", message: "机器人已在安全待命。" }), noManager);
+  const failed = (message: string, details?: object) => quickJobReceipt({ ok: false,
+    error: { code: "idle_not_confirmed", message, details } }, "idle");
+  for (const result of [failed("无法待命。", { reason: "no_active_session" }),
+    failed("当前没有执行会话，且协调者尚未确认安全待命。")]) {
+    assert.equal(result?.confirmed, false);
+    assert.equal(result.noActiveManager, true);
+  }
+  assert.equal(failed("待命结果未确认，请核对机器人状态。", { request_id: "sent" })?.noActiveManager, undefined);
+});
+
 test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场防御并单独指定技能", () => {
   const role = parseRole("dev", "hunter");
   const plan = (options = {}) => actionSteps(role, parseActionRequest({ action: "hunt", ...options })).steps[0];

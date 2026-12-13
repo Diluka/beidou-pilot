@@ -17,6 +17,7 @@ export interface JobSnapshot {
   output: string;
   exitCode: number | null;
   resultMessage?: string;
+  noActiveManager?: true;
   huntRequestId?: string;
   supplyStatus?: SupplyStatus;
   errorCode?: string;
@@ -109,6 +110,7 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
           if (!(error instanceof SyntaxError)) throw error;
         }
         job.errorCode = receipt?.errorCode;
+        if (receipt?.noActiveManager && (!receipt.confirmed || code === 0)) job.noActiveManager = true;
         if (code === 0 && receipt?.huntRequestId) job.huntRequestId = receipt.huntRequestId;
         if (code === 0 && receipt?.supplyStatus) job.supplyStatus = receipt.supplyStatus;
         job.resultMessage = receipt && (code === 0 || !receipt.confirmed)

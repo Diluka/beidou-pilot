@@ -32,7 +32,9 @@ function M.active_time(context)
     local fact = context.shared.read(M.ALLOCATION_TOPIC)
     if not fact or fact.value ~= true then fact = context.shared.read(M.CONDITION_TOPIC) end
     if not fact or fact.value ~= true then fact = context.shared.read(M.EQUIPMENT_TOPIC) end
-    if fact and fact.value == true then
+    -- 脚本中心可能比续启主控晚一拍出现。执行体也按当拍窗口放键，避免把输入阻塞误报为无路。
+    local dialog = context.game and context.game.dialog
+    if fact and fact.value == true or dialog and dialog.npc_id == 9900001 and dialog.dialog_open then
         state.paused_at = state.paused_at or now
         return nil
     end

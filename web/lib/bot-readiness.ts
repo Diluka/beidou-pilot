@@ -3,6 +3,12 @@ export interface BotReadiness {
   reason: string | null;
 }
 
+export function controllerStatus(readiness: BotReadiness | null) {
+  if (readiness?.ready === true) return "机器人已就绪";
+  if (readiness?.ready !== false) return "机器人状态未知";
+  return readiness.reason === "state_stale" ? "机器人状态过期" : "机器人未就绪";
+}
+
 export function parseBotctlReadiness(value: unknown): BotReadiness {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("机器人就绪状态格式无效。");
@@ -34,6 +40,13 @@ export function botCommandAvailability(readiness: BotReadiness | null): {
     };
   }
   if (readiness.ready === false) {
+    if (readiness.reason === "state_stale") {
+      return {
+        enabled: false,
+        message: "机器人状态已过期（state_stale），无法判断主控是否仍在运行。请刷新状态，入图后仍可请求停止当前动作。",
+        warning: true,
+      };
+    }
     return {
       enabled: false,
       message: `机器人未就绪：${readiness.reason || "尚无可确认的命令消费者。"}`,

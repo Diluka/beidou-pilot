@@ -912,7 +912,11 @@ class BridgeClient:
             return before, None, True
         request_id = self._publish(before, action, argument, values)
         # 等待进程不拥有原生任务；中断或观察失败不改变已发布任务。
-        result = self._wait(before, request_id, timeout, cancel_file, poll_interval, wait_for_start, script_id)
+        try:
+            result = self._wait(before, request_id, timeout, cancel_file, poll_interval, wait_for_start, script_id)
+        except ClientError as error:
+            error.details.update(script_submitted=True, request_id=request_id, script_id=script_id)
+            raise
         if result is None:
             state, _ = self._cancel(before, script_id, 2)
             return state, request_id, True
@@ -944,7 +948,12 @@ class BridgeClient:
         if wait_seconds is None:
             wait_seconds = 3 if wait_for_start else seconds + 2 if seconds is not None else None
         with admission_control or nullcontext(), self._control():
-            before = self._ready_state()
+            # 同样的快照过期也可能来自发布后的 _wait，只有发布前可以明确告知未提交。
+            try:
+                before = self._ready_state()
+            except ClientError as error:
+                error.details["script_submitted"] = False
+                raise
             character = before["character"]
             require_workflow_character(character["id"] if character is not None else None)
             script_id = uuid.uuid4().hex
@@ -982,12 +991,12 @@ class BridgeClient:
             script = script_by_id(state, script_id)
         if request_id is not None and script is None:
             raise ClientError("invalid_bridge_state", "脚本状态与本次脚本身份不符。",
-                              {"request_id": request_id, "script_id": script_id})
+                              {"request_id": request_id, "script_id": script_id, "script_submitted": True})
         if script is not None and script["status"] != "running":
             released = script.get("control_released")
             if released is not True:
                 raise ClientError("bridge_release_unconfirmed", "脚本已结束，但所属输入释放尚未确认。",
-                                  {"request_id": request_id, "script_id": script_id,
+                                  {"request_id": request_id, "script_id": script_id, "script_submitted": True,
                                    "held_keys": state["held_keys"], "script": cast(JsonObject, script)})
         cancelled = locally_cancelled or script is not None and script["status"] == "cancelled"
         report: JsonObject = {
@@ -1004,7 +1013,7 @@ class BridgeClient:
         if script is not None and (script["error"] is not None or script["status"] == "failed"):
             message = ("已受理Lua会话报告错误，尚在结束收尾；请按script_id观察终态及输入释放。"
                        if script["status"] == "running" else "原生Lua脚本执行失败，脚本已停止并释放所属输入。")
-            raise ClientError("bridge_script_error", message, report)
+            raise ClientError("bridge_script_error", message, {**report, "script_submitted": True})
         return report
 
     def _cancel(self, before: BridgeSnapshot, script_id: str, timeout: float) -> tuple[BridgeSnapshot, str]:

@@ -2,7 +2,7 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local receipt = require("lib.profession.growth_receipt")
 local root = "tmp/bot-reward-test"
-assert(os.execute("mkdir -p tmp/bot-reward-test"))
+assert(os.execute("mkdir -p tmp/bot-reward-test/queue/done tmp/bot-reward-test/queue/rejected"))
 local path, wake, ledger = root .. "/reward.receipt.lua", root .. "/reward.request", root .. "/reward-state.lua"
 os.remove(path)
 os.remove(wake)
@@ -61,6 +61,21 @@ local function take(tier)
     assert(file:read("l") == ctx.tick.script_id)
     file:close()
     assert(os.remove(wake))
+end
+
+-- 续启时结果页或脚本中心首页仍在：主控只接收控制消息，不把旧请求交给执行体。
+local function restore_blocked()
+    state.active_request = {kind = "hunt", request_id = "carry"}
+    state.hunt = {phase = "starting", request_id = "carry", hp_floor = 0.4, avoid_damage = true}
+    take(10)
+    ctx.game.dialog = {dialog_open = true, npc_id = 9900001}
+    local report = start({status = "rejected", reason = "dialog_changed", reward_submitted = false})
+    assert(report.reason == "window_blocked" and report.last.reward_submitted == false)
+    assert(active.kind == "maintenance" and not next(state.sessions))
+    ctx.game.dialog = {focused_talk_dialog_open = true}
+    assert(manager.step(ctx, state) and active.kind == "maintenance" and not next(state.sessions))
+    ctx.game.dialog, ctx.game.shop = nil, {open = true}
+    assert(manager.step(ctx, state) and active.kind == "maintenance" and not next(state.sessions))
 end
 
 assert(start().reward == "daily")
@@ -150,6 +165,37 @@ now = now + 2
 take(10)
 report = start({status = "rejected", reason = "insufficient_time", online_minutes = 3, claimed_tiers = {}})
 assert(report.next_at == now + 420)
+now = report.next_at
+restore_blocked()
+ctx.game.shop = nil
+assert(manager.step(ctx, state) and active.request_id == "carry" and next(state.sessions))
+now = now + 301
+restore_blocked()
+local function send(id, kind)
+    local f = assert(io.open(root .. "/queue/slot1.cmd", "w"))
+    f:write("id=", id, "\nkind=", kind, "\nttl=0\nsource=host\n")
+    f:close()
+end
+send("while-blocked", "hunt")
+assert(manager.step(ctx, state) and active.kind == "maintenance" and not next(state.sessions))
+local denied = assert(io.open(root .. "/queue/rejected/while-blocked"))
+assert(denied:read("l") == "rejected=window_blocked")
+denied:close()
+assert(os.remove(root .. "/queue/rejected/while-blocked"))
+send("stop-blocked", "stop")
+assert(manager.step(ctx, state) and active.kind == "maintenance" and not state.active_request)
+assert(os.remove(root .. "/queue/done/stop-blocked"))
+ctx.game.shop = nil
+assert(manager.step(ctx, state) and active.kind == "idle" and state.hunt.reason == "cancelled")
+now = now + 301
+restore_blocked()
+ctx.game.world.scene_generation, ctx.game.shop = 6, nil
+assert(manager.step(ctx, state) and active.kind == "idle" and state.hunt.reason == "reward_scene_changed")
+now = now + 301
+state.active_request = {kind="hunt", request_id="stopped-before-claim"}
+take(10)
+report = start({status="rejected", reason="cancelled", reward_submitted=false})
+assert(active.kind == "idle" and not state.active_request and report.last.reason == "cancelled")
 configure("resident_rewards_enabled=0\n")
 assert(start().status == "disabled")
 now = now + 3600
@@ -173,6 +219,15 @@ ctx.plugins.start = function(id, source, package_root)
 end
 start()
 assert(children == 3)
+-- 如果窗口比续启晚出现，移动和战斗仍各自撤下输入，避免制造无进展重规划。
+for _, name in ipairs({"movement", "combat"}) do
+    local entry = setmetatable({}, {__index = _G})
+    assert(loadfile("bot/agent_" .. name .. ".lua", "t", entry))()
+    local stopped = false
+    local game = {dialog={dialog_open=true, npc_id=9900001}, player={stop=function(scope) stopped=scope end}}
+    assert(entry.main({game=game, state={}, tick=ctx.tick, shared=ctx.shared, events=ctx.events}))
+    assert(stopped == "owned")
+end
 os.time = clock
 assert(os.remove(ledger))
 assert(os.remove(root .. "/config.conf"))

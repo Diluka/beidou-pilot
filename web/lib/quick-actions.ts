@@ -127,11 +127,18 @@ export type SupplyStatus = "completed" | "already_full" | "partial";
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"]): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
+  noActiveManager?: true;
 } | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
+    if (action === "idle") {
+      if (data.status !== "idle") return null;
+      if (data.manager_running === false || (data.manager_running === undefined && data.message === "机器人已在安全待命。")) {
+        return { message: "当前任务已停止，机器人主控未运行。", confirmed: true, noActiveManager: true };
+      }
+    }
     if (action === "party-invite" && data.status !== "dispatched") return null;
     if ((action === "party-leave" || action === "party-disband") && data.status !== "completed") return null;
     if (action === "supply") {
@@ -145,6 +152,11 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
     return { message: data.message, confirmed: true };
   }
   if (response?.ok === false && typeof error?.message === "string") {
+    // 旧镜像无执行会话和等待回执超时共用错误码，不能仅凭错误码建议重启。
+    if (action === "idle" && error.code === "idle_not_confirmed" &&
+        (record(error.details)?.reason === "no_active_session" || error.message === "当前没有执行会话，且协调者尚未确认安全待命。")) {
+      return { message: "没有运行中的机器人主控，未确认安全待命。", confirmed: false, errorCode: error.code, noActiveManager: true };
+    }
     return { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
   }
   return null;

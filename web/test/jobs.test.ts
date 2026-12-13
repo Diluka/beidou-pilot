@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { getJob, startJob } from "../lib/jobs.ts";
+import { idleNotice, type IdleFeedback } from "../lib/idle-feedback.ts";
 
 function step(script: string, ...args: string[]) {
   return { program: process.execPath, arguments: ["-e", script, ...args], display: "fixture", timeoutMs: 5_000, quickReceipt: true };
@@ -34,6 +35,10 @@ async function interruptCase(action: "move" | "combat" | "hunt") {
     const idle = await startJob(role, "idle", "停止", [idleStep]);
     assert.equal(idle.interrupt, true, `${action} 作业应允许停止打断`);
     assert.equal(idle.job.resultMessage, "已待命。");
+    const quick = { runId: "r1", instanceId: "i1", characterId: 1, hp: 100 };
+    const attempt: IdleFeedback = { kind: "interrupt", role, quick, result: idle.job };
+    assert.match(idleNotice(attempt, role, quick, job, true)?.message ?? "", /停止回执.*已待命/);
+    assert.equal(idleNotice(attempt, role, { ...quick, runId: "r2" }, job, true), null);
     for (let i = 0; i < 100 && getJob(job.id)?.status !== "cancelled"; i++) await setTimeout(10);
     assert.equal(getJob(job.id)?.status, "cancelled");
     assert.equal(getJob(job.id)?.resultMessage, "已取消。");
@@ -44,6 +49,39 @@ async function interruptCase(action: "move" | "combat" | "hunt") {
 
 test("停止可打断已受理的移动", async () => {
   await interruptCase("move");
+});
+
+test("普通停止跟踪自己的作业，跨实例、切角色或主控恢复后不显示过期提示", async () => {
+  const role = "dev/stop-stale";
+  const quick = { runId: "r1", instanceId: "i1", characterId: 1, hp: 100 };
+  const { job, interrupt } = await startJob(role, "idle", "停止", [step(`
+    console.log(JSON.stringify({ok:false,error:{code:'idle_not_confirmed',message:'未确认。',details:{reason:'no_active_session'}}}));
+    process.exitCode = 1;
+  `)]);
+  assert.equal(interrupt, false);
+  const attempt: IdleFeedback = { kind: "poll", role, quick, jobId: job.id };
+  assert.equal(idleNotice(attempt, role, quick, job, false)?.tone, "pending");
+  for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
+  const result = getJob(job.id);
+  assert.equal(result?.status, "failed");
+  const notice = idleNotice(attempt, role, quick, result, false);
+  assert.equal(notice?.tone, "failed");
+  assert.ok(notice.recovery);
+  assert.match(notice.message, /未确认停止.*机器人主控/);
+  const resumed = idleNotice(attempt, role, quick, result, true);
+  assert.match(resumed?.message ?? "", /未确认停止.*现已就绪/);
+  assert.equal(resumed?.recovery, undefined);
+  assert.equal(idleNotice(attempt, "dev/other", quick, result, false), null);
+  assert.equal(idleNotice(attempt, role, { ...quick, characterId: 2 }, result, false), null);
+  assert.equal(idleNotice(attempt, role, { ...quick, instanceId: "i2" }, result, false), null);
+  assert.equal(idleNotice(attempt, role, quick, { ...result, id: "new" }, false), null);
+  assert.equal(idleNotice({ role, quick, kind: "error", message: "请求失败" }, role, quick, null, false)?.tone, "failed");
+  const idle = { ...result, status: "succeeded" as const, resultMessage: "当前任务已停止，机器人主控未运行。" };
+  assert.ok(idleNotice(attempt, role, quick, idle, false)?.recovery);
+  assert.equal(idleNotice(attempt, role, quick, idle, true)?.recovery, undefined);
+  const interrupted: IdleFeedback = { role, quick, kind: "interrupt", result };
+  assert.equal(idleNotice(interrupted, role, quick, null, false)?.tone, "failed");
+  assert.equal(idleNotice({ ...attempt, error: "连接中断" }, role, quick, job, false)?.tone, "failed");
 });
 
 test("停止可打断进行中的战斗作业", async () => {

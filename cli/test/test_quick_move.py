@@ -257,7 +257,9 @@ class QuickMoveTests(unittest.TestCase):
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
              patch("beidou_pilot.quick_move.publish_quick_command") as publish:
-            self.assertEqual("idle", quick_idle(self.backend)["status"])
+            idle = quick_idle(self.backend)
+            self.assertEqual("idle", idle["status"])
+            self.assertIs(idle["manager_running"], False)
             for changes in (
                 {"status": "waiting_release"}, {"status": "transaction_unknown"}, {"status": "stopped"},
                 {"character_id": 8}, {"executor_session_id": "old"},
@@ -267,4 +269,34 @@ class QuickMoveTests(unittest.TestCase):
                     with self.assertRaises(ClientError) as error:
                         quick_idle(self.backend)
                     self.assertEqual("idle_not_confirmed", error.exception.code)
+                    self.assertEqual("no_active_session", error.exception.details["reason"])
+            publish.assert_not_called()
+
+    def test_idle_fences_only_pending_reward_for_the_last_released_manager(self):
+        session = "d" * 32
+        manager = dict(self.agent_state["scripts"][0], id=session, status="completed", control_released=True,
+                       return_reason="reward_handoff", return_value={"character_id": 7, "session": session})
+        goal = {"kind": "idle", "status": "ready", "character_id": 7}
+        observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
+        state = {"scripts": [manager], "observers": [observer], "held_keys": []}
+        wake = self.queue.parent / "reward.request"
+        stop = self.queue.parent / "reward.stop"
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
+             patch("beidou_pilot.quick_move.publish_quick_command") as publish:
+            for signal in (None, "e" * 32 + "\n"):
+                if signal:
+                    wake.write_text(signal)
+                self.assertFalse(quick_idle(self.backend)["manager_running"])
+                self.assertFalse(stop.exists())
+            wake.write_text(session + "\n")
+            for keys, released, cid in (([37], True, 7), ([], False, 7), ([], True, 8)):
+                state["held_keys"], manager["control_released"], manager["return_value"]["character_id"] = keys, released, cid
+                with self.assertRaises(ClientError) as error:
+                    quick_idle(self.backend)
+                self.assertEqual("idle_not_confirmed", error.exception.code)
+                self.assertFalse(stop.exists())
+            manager["return_value"]["character_id"] = 7
+            self.assertEqual("idle", quick_idle(self.backend)["status"])
+            self.assertEqual(stop.read_bytes(), wake.read_bytes())
             publish.assert_not_called()

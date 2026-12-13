@@ -410,7 +410,7 @@ flows:
   - {id: plan, kind: action, name: 查询目标的传送落点, summary: 直达优先，非直达只考虑城镇和练级图作为中转。}
   - {id: candidates, kind: outcome, name: 返回落点与剩余门户路线, summary: 由调用方决定是否前往哪个落点，不发生传送或扣费。}
   - {id: request, kind: decision, name: 可以发起本次操作吗？, summary: 请求未执行，角色已入图、控制空闲且对话和商店已关闭。, notes: 快速转职还要等镜头停稳，避免挂绳或落地后视口仍在变化。等待时不打开菜单；未确认时不提交。}
-  - {id: select, kind: decision, name: 核对首页余额和所请求的菜单项, summary: 只操作当前页面中唯一匹配的选项。}
+  - {id: select, kind: decision, name: 核对首页余额和所请求的菜单项, summary: 只操作当前页面中唯一匹配的选项。, notes: 签到或在线奖励页仅布局变动时可重读同一页，角色、场景、窗口、焦点或内容变化则不补点。异常时只可结束本轮可确认的同一窗口，不重发领取。}
   - {id: offer, kind: decision, name: 角色可领新人福利吗？, summary: 区分已领提示和含具体金币与点券的确认页。}
   - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
   - {id: grant, kind: decision, name: 确认一次后是否收到新人礼包清单？, summary: 只认与确认页金额相符的发奖文字。}

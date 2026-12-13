@@ -138,6 +138,62 @@ class _Service:
         self.check_balance(page, mesos)
         return page, mesos, cash
 
+    def _reward_layout(self, page: JsonObject, link: int | None, button: int | None) -> JsonObject:
+        # 脚本中心首页有时先出现正文，按钮坐标随后才稳定。只重读同一页，不重发开窗或选择。
+        def identity(sample: JsonObject) -> tuple[object, ...]:
+            address, focus = sample.get("dialog_address"), sample.get("focused_window")
+            if (
+                not address
+                or sample.get("dialog_open") is not True
+                or sample.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID
+                or sample.get("focused_talk_dialog_open") is not True
+                or sample.get("registered_talk_count") not in (0, 1)
+                or not isinstance(focus, dict)
+                or focus.get("address") != address
+                or focus.get("type_name") != "CUITalk"
+            ):
+                raise ClientError("dialog_changed", "未能确认本次领奖的唯一聚焦对话。")
+            choices = [(c["link_id"], c["text"]) for c in cast(list[JsonObject], sample["choices"])]
+            return address, sample["dialog_type"], sample["lines"], choices
+
+        original = identity(page)
+        controls = [b["control_id"] for b in cast(list[JsonObject], page["buttons"])]
+        deadline = time.monotonic() + _REWARD_CLOSE_WAIT
+        while True:
+            if self.backend.read("shop").get("open") is not False:
+                raise ClientError("window_blocked", "商店未确认关闭，未点击领奖页面。")
+            current = self.backend.read("dialog")
+            self.check()
+            if identity(current) != original:
+                raise ClientError("dialog_changed", "领奖窗口、正文或选项已变化，未点击。")
+            buttons = cast(list[JsonObject], current["buttons"])
+            # 原生采集期间子控件变动会暂时清空按钮表。空帧不点击，也不据此改绑其他按钮。
+            ids = [b["control_id"] for b in buttons]
+            if len(set(ids)) != len(ids) or (ids and controls and ids != controls):
+                raise ClientError("dialog_changed", "领奖窗口的按钮编号变化或不唯一，未点击。")
+            controls = controls or ids
+            if link is not None:
+                located = _option(current, link).get("game_rect") is not None
+            else:
+                located = any(
+                    b["control_id"] == button and b["game_x"] is not None and b["game_y"] is not None for b in buttons
+                )
+            if (
+                buttons
+                and located
+                and current.get("game_rect")
+                and all(current[k] == page.get(k) for k in ("game_rect", "buttons", "choices"))
+                and not any(b.get("layout_x") == b.get("layout_y") == 0 for b in buttons)
+            ):
+                return current
+            if time.monotonic() >= deadline:
+                # 尚未发布点击。用本轮最后一帧重新核验一次结束按钮，失败时只记 close_error。
+                if button != 2 and ids.count(2) == 1:
+                    self.close(current, verified=True)
+                raise ClientError("reward_layout_changed", "领奖页面布局尚未稳定，未点击。")
+            page = current
+            time.sleep(0.05)
+
     def click(
         self,
         page: JsonObject,
@@ -147,15 +203,18 @@ class _Service:
         commit: bool = False,
         verify_result: Callable[[JsonObject], None] | None = None,
     ) -> None:
-        # 与 quick click 走同一桥。不能仅将序号传给模糊选择器：换页后相同序号可能代表另一个付费目标。
-        current = self.backend.read("dialog")
-        if verify_result:
-            verify_result(current)
-            if current["buttons"] != page["buttons"]:
-                raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
-        fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
-        if any(current.get(key) != page.get(key) for key in fields):
-            raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
+        if self.reward_reset_at is not None and verify_result is None:
+            current = self._reward_layout(page, link, button)
+        else:
+            # 换页后相同序号可能代表另一个付费目标，非领奖入口仍要求完整布局不变。
+            current = self.backend.read("dialog")
+            if verify_result:
+                verify_result(current)
+                if current["buttons"] != page["buttons"]:
+                    raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
+            fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
+            if any(current.get(key) != page.get(key) for key in fields):
+                raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
         # 原生观察优先取焦点 CUITalk；脚本中心可能不在普通对话登记表中。
         if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") not in (0, 1):
             raise ClientError("dialog_changed", "脚本中心不是当前唯一聚焦的对话。")
@@ -174,6 +233,8 @@ class _Service:
         # 长列表含滚动区外的布局项，不能把它们当作当前可点击的目标。
         bounds = cast(dict[str, int] | None, current.get("game_rect"))
         if not bounds or not (bounds["left"] <= x < bounds["right"] and bounds["top"] <= y < bounds["bottom"]):
+            if self.reward_reset_at is not None and not verify_result and button != 2:
+                self.close(current, verified=True)
             raise ClientError("target_offscreen", "目标不在当前对话窗口内。")
         self.check()
         # 在线奖励确认会把打开菜单时的领取标记写回当天。原生点击有效期为两秒，
