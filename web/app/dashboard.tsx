@@ -143,6 +143,8 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
+  if (job.status === "partial") return { title: "补给部分完成", icon: "!" };
+  if (job.status === "succeeded" && job.supplyStatus === "already_full") return { title: "无需补货", icon: "✓" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
 }
@@ -608,8 +610,11 @@ export default function Dashboard() {
                     {quickTab === "supply" && (
                       <div className="tab-actions">
                         <button disabled={!availability.supply}
-                          onClick={() => void submitAction({ action: "supply", ...characterIdentity })}>开始补给</button>
-                        <p className="hint">沿用安全撤退与补货编排；能否补货以作业结果为准。</p>
+                          onClick={() => void submitAction({ action: "supply", ...characterIdentity })}>
+                          {job?.action === "supply" && (job.status === "queued" || job.status === "running")
+                            ? "等待补给结果…" : "开始补给"}
+                        </button>
+                        <p className="hint">新版主控按缺口补充药品、弹药、回城卷和宠物食品。旧版按需撤退补货。</p>
                       </div>
                     )}
                     {quickTab === "revive" && (

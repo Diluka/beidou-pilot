@@ -93,6 +93,7 @@ class PetOffers(unittest.TestCase):
         self.assertEqual(key, 0x22)
         self.page = 1 - self.page
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_quote_only_verified_offers_and_return(self):
         self.disabled.add((0, 0))
         self.pages[1, 0]["secure_value_checksum_valid"] = False
@@ -127,7 +128,7 @@ class PetOffers(unittest.TestCase):
 
     def test_preflight_refusals_do_not_enter(self):
         for target, change in (
-            (os.environ, {"BEIDOU_WORKBENCH_ENV": "live"}),
+            (os.environ, {"BEIDOU_WORKBENCH_ENV": "unknown"}),
             (self.field, {"run_id": "other"}),
             (self.field, {"character": {"id": 43}}),
             (self.field, {"held_keys": [1]}),

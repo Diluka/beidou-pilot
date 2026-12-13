@@ -1,5 +1,6 @@
 """原生打开 NPC，并按客户端当前正文、选项与投影坐标处理对话页。"""
 
+import json
 import os
 import time
 from collections.abc import Callable
@@ -8,7 +9,8 @@ from typing import cast
 from . import win32_input
 from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
-from .bridge import BridgeClient
+from .bridge import BridgeClient, require_input_idle
+from .control_lease import CHARACTER_ENV, TOKEN_ENV, require_maintenance
 from .workflow_window import INTERACTION_ENV, require_interaction_window
 
 
@@ -39,7 +41,9 @@ def click_rect(
     if rect is None:
         raise ClientError("layout_unavailable", "当前目标没有可用的屏幕矩形，请重新 snapshot。")
     stage = backend.read("stage")
-    geometry = cast(JsonObject, stage["game_geometry"])
+    geometry = stage.get("game_geometry")
+    if not isinstance(geometry, dict):
+        raise ClientError("game_geometry_unavailable", "无法核对游戏窗口位置，未发送点击。")
     x = (cast(int, rect["left"]) + cast(int, rect["right"])) // 2
     y = (cast(int, rect["top"]) + cast(int, rect["bottom"])) // 2
     if not (
@@ -96,6 +100,164 @@ def act(
         before_dispatch=(None if before_dispatch is None else lambda: before_dispatch(backend.read("dialog"))),
     )
     return {"action": action, "target": target, "dialog": backend.read("dialog"), "state": backend.read("observe")}
+
+
+def dismiss_notice(backend: Backend, npc_id: int | None) -> JsonObject:
+    """只结束主控交接时遇到的探索说明页，派发一次后只观察。"""
+    attempted = False
+    try:
+        require_maintenance()
+        cid = backend.runtime.character_id
+        token = os.environ.get(TOKEN_ENV)
+        if (
+            npc_id != 9000066
+            or not cid
+            or cid <= 0
+            or not token
+            or os.environ.get(CHARACTER_ENV) != str(cid)
+            or INTERACTION_ENV in os.environ
+        ):
+            raise ClientError("notice_target_invalid", "缺少原角色的主控交接或目标不是探索说明页。")
+        try:
+            lease = json.loads(backend.paths.control_lease.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ClientError("lease_unavailable", "无法核实主控交接租约。") from error
+        bridge = BridgeClient(backend.root, backend.name, backend.instance)
+        source = bridge.snapshot()
+        if (
+            not isinstance(lease, dict)
+            or lease.get("owner") != "supply"
+            or lease.get("sender") != "agent-operation"
+            or lease.get("token") != token
+            or lease.get("run_id") != source["run_id"]
+            or lease.get("instance_id") != source["instance_id"]
+            or source["run_id"] != backend.runtime.run_id
+            or not source["ready"]
+            or not source["character"]
+            or source["character"]["id"] != cid
+        ):
+            raise ClientError("notice_identity_changed", "任务说明页不属于原主控交接的实例或角色。")
+
+        def confirmed_closed(page: JsonObject) -> bool:
+            shop = backend.read("shop")
+            require_input_idle(bridge, source["instance_id"], source["run_id"])
+            state = bridge.snapshot()
+            if (
+                not state["ready"]
+                or not state["character"]
+                or state["character"]["id"] != cid
+                or any(state[k] != source[k] for k in ("pid", "instance_id", "run_id", "map_id", "scene_generation"))
+                or shop.get("open") is not False
+                or shop.get("quantity_dialog") is not None
+            ):
+                raise ClientError("notice_scene_changed", "角色、场景已变化或有商店占用。")
+            for view in (page, shop):
+                client = view.get("client")
+                if (
+                    not isinstance(client, dict)
+                    or client.get("run_id") != source["run_id"]
+                    or view.get("instance_id") != source["instance_id"]
+                    or view.get("scene_generation") != source["scene_generation"]
+                    or view.get("unavailable") != []
+                ):
+                    raise ClientError("notice_observation_changed", "对话或商店观察不完整或不属于当前场景。")
+            # 无 CUITalk 时原版 dialog_open 为 null，三种来源和登记数必须都能确认关闭。
+            return (
+                "dialog_open" in page
+                and (page["dialog_open"] is False or page["dialog_open"] is None)
+                and page.get("script_dialog_open") is False
+                and page.get("focused_talk_dialog_open") is False
+                and page.get("registered_talk_dialog_open") is False
+                and type(page.get("registered_talk_count")) is int
+                and page["registered_talk_count"] == 0
+                and page.get("dialog_address") is None
+                and page.get("npc_id") is None
+                and page.get("dialog_type") is None
+            )
+
+        result: JsonObject = {"npc_id": npc_id, "character_id": cid}
+        original = backend.read("dialog")
+        if confirmed_closed(original):
+            return {**result, "status": "already_closed"}
+        lines = original.get("lines")
+        if (
+            original.get("npc_id") != npc_id
+            or not isinstance(original.get("dialog_address"), str)
+            or not original["dialog_address"]
+            or not isinstance(lines, list)
+            or not lines
+            or not all(isinstance(line, str) and line.strip() for line in lines)
+        ):
+            raise ClientError("notice_unrecognized", "未确认任务说明页的来源和正文。")
+        target = None
+
+        def verify_page(page: JsonObject) -> JsonObject:
+            focus = page.get("focused_window")
+            buttons = page.get("buttons")
+            if (
+                page.get("dialog_open") is not True
+                or page.get("script_dialog_open") is not False
+                or page.get("focused_talk_dialog_open") is not True
+                or page.get("registered_talk_dialog_open") is not True
+                or type(page.get("registered_talk_count")) is not int
+                or page["registered_talk_count"] != 1
+                or page.get("npc_id") != npc_id
+                or type(page.get("dialog_type")) is not int
+                or page["dialog_type"] != 0
+                or page.get("choices") != []
+                or page.get("lines") != lines
+                or page.get("dialog_address") != original["dialog_address"]
+                or not isinstance(focus, dict)
+                or focus.get("address") != original["dialog_address"]
+                or focus.get("type_name") != "CUITalk"
+                or not isinstance(buttons, list)
+                or len(buttons) != 2
+                or not all(isinstance(b, dict) and type(b.get("control_id")) is int for b in buttons)
+                or {b["control_id"] for b in buttons} != {1, 2}
+            ):
+                raise ClientError("notice_changed", "未确认同一张唯一聚焦的无选项探索说明页。")
+            return next(b for b in buttons if b["control_id"] == 2)
+
+        def verify(page: JsonObject) -> None:
+            nonlocal target, attempted
+            if confirmed_closed(page):
+                raise ClientError("no_dialog", "任务说明页已关闭。")
+            end = verify_page(page)
+            rect = end.get("root_rect")
+            if (
+                end.get("click_validation") != "verified-observed-case"
+                or not isinstance(rect, dict)
+                or not all(type(rect.get(k)) is int for k in ("left", "right", "top", "bottom"))
+                or rect["left"] >= rect["right"]
+                or rect["top"] >= rect["bottom"]
+                or (target is not None and rect != target)
+            ):
+                raise ClientError("notice_layout_changed", "说明页的结束按钮无法确认或仍在移动。")
+            # act 选定控件、派发前各核验一次。第二次通过后，回执丢失不再视为未派发。
+            attempted = target is not None
+            target = rect
+
+        verify_page(original)
+        time.sleep(0.6)
+        try:
+            after = cast(JsonObject, act(backend, "end", before_dispatch=verify)["dialog"])
+        except ClientError as error:
+            if not attempted and error.code == "no_dialog" and confirmed_closed(backend.read("dialog")):
+                return {**result, "status": "already_closed"}
+            raise
+        deadline = time.monotonic() + 1.5
+        while not confirmed_closed(after):
+            if time.monotonic() >= deadline or after.get("dialog_address") != original["dialog_address"]:
+                raise ClientError("notice_not_closed", "未确认说明页关闭。")
+            time.sleep(0.1)
+            after = backend.read("dialog")
+        return {**result, "status": "dismissed"}
+    except ClientError as error:
+        if attempted and error.code not in ("win32_input_rejected", "win32_input_pending", "game_geometry_unavailable"):
+            raise ClientError(
+                "agent_notice_unconfirmed", "结束说明页结果未知，勿重放。", {"cause": error.code}
+            ) from error
+        raise ClientError("agent_notice_rejected", error.message, {"cause": error.code}) from error
 
 
 def advance(backend: Backend, *, accept: bool = False, seconds: float = 20) -> JsonObject:

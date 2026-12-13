@@ -136,6 +136,7 @@ class PetWearTest(unittest.TestCase):
         self.open_shop.assert_called_once_with(self.backend)
         self.close_shop.assert_called_once()
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_snowman_first_slot_refreshed_after_return(self):
         result = pet_wear.wear(self.backend, **self.args)
         self.assertEqual(result, dict(status="equipped", character_id=9, **self.args))
@@ -155,7 +156,7 @@ class PetWearTest(unittest.TestCase):
         self.assertEqual(self.clicks, [{"action": "double-click", "x": 142, "y": 256}])
 
     def test_forbidden_or_uncertain_never_open_bag(self):
-        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live"):
+        with patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="unknown"):
             self.failed()
         for data, change in (
             (self.args, dict(item_id=1812008)),

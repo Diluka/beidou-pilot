@@ -12,6 +12,40 @@ from beidou_pilot.quick_supply import quick_supply
 
 
 class QuickSupplyTest(unittest.TestCase):
+    def test_live_agent_reports_only_matching_supply_outcome(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = root / "bot/queue"
+            (queue / "done").mkdir(parents=True)
+            (queue / "rejected").mkdir()
+            (root / "runtime/bridge").mkdir(parents=True)
+            script = {
+                "id": "manager",
+                "status": "running",
+                "module_root": r"Z:\opt\beidou-pilot\bot",
+                "modules": [{"name": "lib.agent.manager"}],
+            }
+            state = {"run_id": "run", "instance_id": "instance", "scripts": [script]}
+            (root / "runtime/bridge/state.json").write_text(json.dumps(state))
+
+            def events():
+                command = dict(line.split("=", 1) for line in (queue / "slot1.cmd").read_text().splitlines())
+                self.assertEqual(command["kind"], "supply")
+                self.assertEqual(command["session_id"], "manager")
+                self.assertEqual(command["character_id"], "7")
+                return [
+                    {"type": "agent/supply", "data": {"request_id": "other", "status": "complete"}},
+                    {"type": "agent/supply", "data": {"request_id": command["id"], "status": "partial_safe"}},
+                ]
+
+            with (
+                patch.dict(os.environ, RUN_ID="run", BEIDOU_WORKBENCH_ENV="live"),
+                patch("beidou_pilot.cli.control", return_value=nullcontext()),
+                patch("beidou_pilot.quick_supply.quick_observe", return_value=(state, {"id": 7})),
+                patch("beidou_pilot.supply_supervisor.SupplySupervisor._events", side_effect=events),
+            ):
+                self.assertEqual(quick_supply(SimpleNamespace(root=root), "instance", 7)["status"], "partial")
+
     def test_mailbox_binding_and_structured_outcome(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

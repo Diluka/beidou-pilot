@@ -111,6 +111,37 @@ class TickCliContract(unittest.TestCase):
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
 
+    def test_only_known_unbounded_default_manager_can_handoff(self):
+        bot = self.files.root / "image/bot"
+        bot.mkdir(parents=True)
+        (bot / "agent_main.lua").write_text(TICK_SOURCE)
+        (bot / "main.lua").write_text(TICK_SOURCE)
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.supply_catalog.prepare", return_value=None) as prepare,
+            patch("beidou_pilot.cli.launch_script", return_value={"status": "completed"}) as launch,
+        ):
+            for env, args, enabled in (
+                (None, [], False),
+                ("unknown", [], False),
+                ("live", ["--legacy"], False),
+                ("live", ["--seconds", "5"], False),
+                ("dev", [], True),
+                ("live", [], True),
+            ):
+                with self.subTest(env=env, args=args):
+                    if env is None:
+                        os.environ.pop("BEIDOU_WORKBENCH_ENV", None)
+                    else:
+                        os.environ["BEIDOU_WORKBENCH_ENV"] = env
+                    code, result = self.cli("script", "start", *args)
+                    self.assertEqual(code, 0, result)
+                    context = launch.call_args.kwargs["extra_context"]
+                    self.assertEqual(context.get("agent_maintenance", False), enabled)
+                    if env in (None, "unknown") or "--legacy" in args:
+                        prepare.assert_not_called()
+                        self.assertNotIn("supply_catalog", context)
+
     def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
         bot = self.files.root / "image" / "bot"
         (bot / "lib").mkdir(parents=True)
@@ -227,6 +258,23 @@ class TickCliContract(unittest.TestCase):
         self.assertTrue(is_growth_script(worker))
         worker["module_root"] = "/work/scripts"
         self.assertFalse(is_growth_script(worker))
+
+    def test_shop_group_quote_requires_a_known_partition(self) -> None:
+        item = {"item_id": 2070000, "bundle_quantity": 1, "unit_price": 500, "raw_price": 500}
+        with (
+            patch("beidou_pilot.shop.read_shop", return_value={"open": True, "buy_items": [item]}) as read,
+            patch("beidou_pilot.recharge_quote.capacities", return_value={2070000: 600}),
+            patch("beidou_pilot.recharge_quote.quotes", return_value=[]),
+        ):
+            os.environ.pop("BEIDOU_WORKBENCH_ENV", None)
+            code, result = self.cli("shop", "read", "--include-recharges")
+            self.assertEqual(code, 2)
+            self.assertEqual(result["error"]["code"], "unsupported_capability")
+            read.assert_not_called()
+            os.environ["BEIDOU_WORKBENCH_ENV"] = "live"
+            code, result = self.cli("shop", "read", "--include-recharges")
+            self.assertEqual(code, 0, result)
+            self.assertEqual(result["data"]["groups"], [{"item_id": 2070000, "capacity": 600, "cost": 500}])
 
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):

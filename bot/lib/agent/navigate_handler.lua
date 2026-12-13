@@ -18,6 +18,7 @@ function M.start(goal, _now)
     end
     local params = {
         goal_kind = kind,
+        maintenance = target.maintenance,
         x = tonumber(target.x),
         y = tonumber(target.y),
         platform = tonumber(target.platform),

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import bot_supply
+from tools.shop_index import build_index
 
 
 WORKFLOW_TOKEN = "a" * 32
@@ -172,6 +173,63 @@ def catalog_weapon(item_id=1452001, *, attack=12, speed=6):
             "stats": {**STATS, "weapon_attack": attack},
         },
     }
+
+
+class SharedShopIndexTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(bot_supply, "REPO_ROOT", root))
+        self.enterContext(patch.object(bot_supply, "CLIENT_ROOT", None))
+        self.enterContext(patch.dict(os.environ, BEIDOU_SHOP_INDEX="", BEIDOU_SHOP_SERVER_VERSION=""))
+        self.plan = self.enterContext(patch.object(bot_supply, "cli_json"))
+        self.plan.return_value = {"shop_server_version": "beidou-server-1.12"}
+        self.path = root / "private/bot-data/shops/beidou-server-1.12.json"
+        self.path.parent.mkdir(parents=True)
+        shop = {
+            "shop_id": 20,
+            "npc_id": 10,
+            "entry": "ordinary",
+            "item_ids": [2000001],
+            "buys": {"status": "unknown", "inventory_types": None, "limits": []},
+        }
+        index = build_index(
+            {"version": "beidou-server-1.12", "shops": [shop]},
+            {
+                "version": "client",
+                "coverage": {"maps_without_static_mobs": [1]},
+                "placements": [{"map_id": mid, "npc_id": 10, "x": 0, "y": 0} for mid in (1, 2)],
+            },
+        )
+        self.path.write_text(json.dumps(index))
+
+    def test_same_version_shares_safe_candidates_across_roles_and_environments(self):
+        for role in ("live/a", "dev/b"):
+            shops = bot_supply.indexed_shops(role)
+            self.plan.assert_called_with(role, "plan")
+            self.assertEqual([(shop.map_id, shop.npc_id) for shop in shops], [(1, 10)])
+
+    def test_unknown_or_invalid_version_never_selects_a_file(self):
+        os.environ["BEIDOU_SHOP_INDEX"] = str(self.path)
+        for version in (None, "", "../beidou-server-1.12"):
+            self.plan.return_value = {"shop_server_version": version}
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "服务器版本未知"):
+                bot_supply.indexed_shops("dev/a")
+
+    def test_missing_version_and_mislabeled_file_cannot_use_other_catalogue(self):
+        os.environ["BEIDOU_SHOP_SERVER_VERSION"] = "beidou-server-1.13.2"
+        with self.assertRaisesRegex(SystemExit, "beidou-server-1.13.2.json"):
+            bot_supply.indexed_shops("live/a")
+        os.environ["BEIDOU_SHOP_INDEX"] = str(self.path)
+        with self.assertRaisesRegex(SystemExit, "来源版本.*不符"):
+            bot_supply.indexed_shops("live/a")
+        self.plan.assert_not_called()
+
+    def test_container_uses_mounted_index_without_host_plan(self):
+        with patch.object(bot_supply, "CLIENT_ROOT", Path("/work")):
+            os.environ["BEIDOU_SHOP_SERVER_VERSION"] = "beidou-server-1.12"
+            os.environ["BEIDOU_SHOP_INDEX"] = str(self.path)
+            self.assertEqual([shop.map_id for shop in bot_supply.indexed_shops("container")], [1])
+            self.plan.assert_not_called()
 
 
 class BotSupplyContract(unittest.TestCase):

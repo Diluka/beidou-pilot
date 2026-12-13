@@ -1,4 +1,4 @@
-"""开发服单笔宠物商品交付。调用方持有 control；不替换报价，不重放购买或取出。"""
+"""单笔宠物商品交付。调用方持有 control；不替换报价，不重放购买或取出。"""
 
 from . import cashshop as shop, pet_offers
 from .backend import Backend, ClientError, JsonObject

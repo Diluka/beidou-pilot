@@ -33,8 +33,12 @@ assert(read((text:gsub("2120000\n$", "2330000\n"))).shops[1].recharge)
 local shop = catalog.shops[1]
 assert(shop.map_id == 1 and shop.npc_id == 10 and shop.shop_id == 20 and shop.recharge == false)
 assert(catalog.sold[2000001] and not catalog.sold[2000002] and catalog.sold[2120000])
+local items_only = "2\t2120000\t7\t0\n" .. text:match("^[^\n]+\n(.*)1\t10\t20\t3\t")
+local care = plan.compile(assert(read(items_only)))
+assert(#care.shops == 0 and #care.medicines == 2 and care.by_id[2120000].stack_max == 200)
 
 for _, invalid in ipairs({
+    "2\t2120000\t0\t0\n", items_only:gsub("^2", "1"),
     "", "return {}\n", text:sub(1, -2), text .. "1\n", text:gsub("^1", "2"), text:gsub("100", "0", 1),
     text:gsub("2000002", "2000001"), text:gsub("150", "1e3"), text:gsub("150", "\t150"),
     text:gsub("150", "2147483648"), text:gsub("2120000\n$", "2120001\n"), (text:gsub("\t3\t", "\t2\t")),

@@ -65,6 +65,18 @@ test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () =>
   assert.throws(() => parseActionRequest({ action: "revive", ...identity, target: "other" }), /未知字段/);
 });
 
+test("两个分区都只提交一次绑定角色的补给，等待期限覆盖撤退、预检与补货", () => {
+  const request = parseActionRequest({ action: "supply", ...identity });
+  for (const environment of ["live", "dev"]) {
+    const role = parseRole(environment, "test-role");
+    const { steps } = actionSteps(role, request);
+    assert.equal(steps.length, 1);
+    assert.deepEqual(steps[0].arguments, [role.id, "quick", "supply", "--instance-id", "20-abc-42", "--character-id", "22"]);
+    assert.equal(steps[0].quickReceipt, true);
+    assert.ok(steps[0].timeoutMs > (60 + 20 + 20) * 60_000);
+  }
+});
+
 test("移动与直接任务只能传结构化目标，CLI 保留单个原样参数", () => {
   const role = parseRole("dev", "test-role");
   const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];

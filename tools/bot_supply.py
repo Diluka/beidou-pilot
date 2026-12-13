@@ -656,21 +656,24 @@ def indexed_route(workbench_name: str, start: int, goal: int) -> list[dict[str, 
 
 
 def indexed_shops(workbench_name: str) -> list[Shop]:
+    expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
+    if not expected and CLIENT_ROOT is None:
+        expected = cli_json(workbench_name, "plan").get("shop_server_version")
+    if not isinstance(expected, str) or not re.fullmatch(r"beidou-server-[0-9]+\.[0-9]+(?:\.[0-9]+)?", expected):
+        raise SystemExit("当前服务器版本未知，无法选择店铺索引；未移动、未交易")
     configured = os.environ.get("BEIDOU_SHOP_INDEX")
-    if configured is not None:
+    if configured:
         path = Path(configured)
+    elif CLIENT_ROOT is not None:
+        raise SystemExit("容器未指定店铺索引；未移动、未交易")
     else:
-        partition, _, _name = workbench_name.partition("/")
-        if partition not in {"dev", "live"} or CLIENT_ROOT is not None:
-            raise SystemExit("未指定当前分区的店铺索引；未移动、未交易")
-        path = REPO_ROOT / "private/workbenches/config/chat" / f"shop-index-{partition}.json"
+        path = REPO_ROOT / "private/bot-data/shops" / f"{expected}.json"
     try:
         index = load_index(path)
     except (OSError, ValueError) as error:
         raise SystemExit(f"店铺索引不可用：{path}（{error}）；未移动、未交易") from error
-    expected = os.environ.get("BEIDOU_SHOP_SERVER_VERSION")
-    actual = index["source_versions"]["shops"]
-    if expected and actual != expected:
+    actual = index["source_versions"].get("shops")
+    if actual != expected:
         raise SystemExit(f"店铺索引来源版本 {actual} 与当前服务器版本 {expected} 不符；未移动、未交易")
     placements = index["source_metadata"].get("placements") or {}
     maps = (placements.get("coverage") or {}).get("maps_without_static_mobs")
