@@ -185,6 +185,7 @@ local function observe(self, context, now)
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
+    self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
     local facts = game.character.pet_care
     if facts and facts.character_id ~= game.character.id then facts = nil end
     self.report.login_hp_item, self.report.login_mp_item = facts and facts.login_hp_item, facts and facts.login_mp_item

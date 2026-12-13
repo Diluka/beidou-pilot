@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from beidou_pilot.backend import Backend
 from beidou_pilot.errors import ClientError
 from beidou_pilot.supply_catalog import prepare
-from test.img_fixture import write_img
+from test.img_fixture import Real, write_img
 from tools.shop_index import build_index
 
 
@@ -37,7 +37,13 @@ class SupplyCatalogTest(unittest.TestCase):
         )
         write_img(consume / "0203.img", {"02030000": {"info": {}}, "02030004": {"info": {}}})
         write_img(consume / "0206.img", {"02060000": {"info": {"slotMax": 2000}}, "02061000": {"info": {}}})
-        write_img(consume / "0207.img", {"02070000": {"info": {"slotMax": 500, "reqLevel": 10}}})
+        write_img(
+            consume / "0207.img",
+            {
+                "02070000": {"info": {"slotMax": 500, "reqLevel": 10, "unitPrice": Real(0.3)}},
+                "02070015": {"info": {"slotMax": 1000, "reqLevel": 10, "price": 1, "notSale": 1}},
+            },
+        )
         write_img(consume / "0212.img", {"02120000": {"info": {"slotMax": 200}}})
         write_img(consume / "0233.img", {"02330000": {"info": {"slotMax": 800, "reqLevel": 10}}})
         shop = {
@@ -74,14 +80,15 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertEqual(
             self.path.read_text(),
             (
-                "1\t2120000\t7\t1\n"
+                "1\t2120000\t8\t1\n"
                 "2000001\t100\t0\t150\t0\t0\t0\n"
                 "2000002\t150\t10\t0\t0\t50\t25\n"
                 "2030000\t100\t0\t0\t0\t0\t0\n"
                 "2060000\t2000\t0\t0\t0\t0\t0\n"
-                "2070000\t500\t10\t0\t0\t0\t0\n"
+                "2070000\t500\t10\t0\t0\t0\t0\t1\n"
+                "2070015\t1000\t10\t0\t0\t0\t0\t0\n"
                 "2120000\t200\t0\t0\t0\t0\t0\n"
-                "2330000\t800\t10\t0\t0\t0\t0\n"
+                "2330000\t800\t10\t0\t0\t0\t0\t0\n"
                 "1\t10\t20\t3\t2000001\t2030000\t2120000\n"
             ),
         )
@@ -115,7 +122,7 @@ class SupplyCatalogTest(unittest.TestCase):
                     coverage["maps_without_static_mobs"] = [] if setting == "no_safe_maps" else [True]
                     self.source.write_text(json.dumps(self.index))
                 self.assertEqual(prepare(self.backend, self.path), "supply_catalog_unavailable")
-                self.assertEqual(self.path.read_text().splitlines(), ["2\t2120000\t7\t0", *items])
+                self.assertEqual(self.path.read_text().splitlines(), ["2\t2120000\t8\t0", *items])
 
     def test_missing_item_data_never_publishes_a_catalog(self) -> None:
         with patch("beidou_pilot.supply_catalog._items", return_value={}), self.assertRaises(ClientError) as caught:

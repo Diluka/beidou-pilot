@@ -242,7 +242,12 @@ local function rechargeable(p, catalog, c, family)
                 gap(p, "ammo", "group_unavailable")
             else
                 ammo.have, ammo.target = ammo.have + quantity, ammo.target + max
-                if quantity < max then
+                if quantity < max and catalog.by_id[id].recharge_priced == false then
+                    -- 例如初学者标：没有 unitPrice，实测原版消费页也不列出。持有量有效，
+                    -- 但没有可执行的补充动作，不能为它多买一组或逐店传送找报价。
+                    ammo.unpriced = (ammo.unpriced or 0) + 1
+                    p.complete = false
+                elseif quantity < max then
                     add_order(p, { kind = "recharge", role = "ammo", slot = slot, item_id = id,
                         have = quantity, target = max, count = max - quantity })
                 end

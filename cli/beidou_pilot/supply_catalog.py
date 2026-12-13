@@ -1,4 +1,4 @@
-"""从当前分区货单和客户端消费品 IMG 生成纯数字目录，不访问角色或决定购买。"""
+"""从同版共享货单和客户端消费品 IMG 生成纯数字目录，不访问角色或决定购买。"""
 
 import os
 from pathlib import Path
@@ -52,6 +52,11 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
                 if not any(recovery) or any(type(value) is not int or value < 0 for value in recovery):
                     continue
             items[item_id] = (item_id, stack, level, *recovery)
+            if group in (207, 233):
+                # 价格属性来自物品本身，换一家店也无法补齐。仅投影事实，具体费用仍逐槽核验。
+                unit = info.get("unitPrice")
+                priced = type(unit) in (int, float) and 0 < unit <= 0x7FFFFFFF
+                items[item_id] += (int(priced),)
     return items
 
 

@@ -176,6 +176,24 @@ do
 end
 
 do
+    local game, data, add, shop = fixture(1472061)
+    data.items[#data.items + 1] = {item_id = 2070015, base_stack_max = 1000, recharge_priced = false}
+    data.items[7].basic, shop.recharge = true, true
+    shop.items[#shop.items + 1] = star
+    add(2070015, 77)
+    local p = supply.plan(game, data, false)
+    assert(p.roles.ammo.groups == 1 and p.roles.ammo.unpriced == 1 and p.roles.ammo.have == 77)
+    assert(#p.orders == 1 and p.orders[1].kind == "buy_group" and p.orders[1].count == 7)
+    for _ = 1, 7 do add(star, 500) end
+    p = supply.plan(game, data, false)
+    assert(#p.orders == 0 and p.safe_to_resume and not p.complete and not p.low)
+    assert(p.roles.ammo.groups == 8 and p.roles.ammo.have == 3577 and not trade.choose(trade.new(), p, data.shops))
+    game.inventory.items[#game.inventory.items].quantity = 30
+    p = supply.plan(game, data, false)
+    assert(#p.orders == 1 and p.orders[1].kind == "recharge" and p.orders[1].item_id == star)
+end
+
+do
     local game, data, add, shop = fixture(1492000)
     local group = add(bullet, 30)
     add(2330002, 800) -- 仅等级 50 以上可用。

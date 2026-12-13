@@ -126,30 +126,47 @@ def _check_scene(
     arrived: bool = False,
     shop_return: bool | None = False,
 ) -> JsonObject:
-    state = supervisor._data(["bridge", "status"])
-    actor, command = state.get("character"), state.get("command")
-    scene = state.get("scene_generation")
     target = cast(JsonObject, handoff["operation"])["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
-    if (
-        state.get("run_id") != request.run_id
-        or state.get("instance_id") != request.instance_id
-        or state.get("ready") is not True
-        or not isinstance(actor, dict)
-        or actor.get("id") != request.character_id
-        or state.get("map_id") != target
-        or type(scene) is not int
-        or scene <= 0
-        or scene < original_scene
-        or ((arrived or shop_return) and scene == original_scene)
-        or (not arrived and shop_return is False and scene != original_scene)
-        or not isinstance(command, dict)
-        or command.get("status") != "completed"
-        or command.get("reason") != "script_returned"
-        or not supervisor._released(state, request.request_id)
-    ):
-        raise SupplySupervisorError("主控交接的实例、角色、场景或放键状态变化。")
-    return {"map_id": target, "scene_generation": scene}
+    # 快捷服务已核实本次传送的落点和精确扣款。独立的后验读取可能撞到过渡帧，
+    # 只重读状态，不重新执行传送；原角色、运行和放键条件始终不变。
+    attempts = 5 if arrived else 1
+    for index in range(attempts):
+        if index:
+            supervisor.sleep(0.15)
+        report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
+        state, error = report.get("data"), report.get("error")
+        if report.get("ok") is not True or not isinstance(state, dict):
+            if isinstance(error, dict) and error.get("code") == "stale_bridge_state" and arrived:
+                continue
+            raise SupplySupervisorError("主控交接无法读取当前客户端状态。")
+        if state.get("run_id") != request.run_id or state.get("instance_id") != request.instance_id:
+            raise SupplySupervisorError("主控交接的客户端实例或运行已变化。")
+        actor, command = state.get("character"), state.get("command")
+        if actor is not None and (not isinstance(actor, dict) or actor.get("id") != request.character_id):
+            raise SupplySupervisorError("主控交接的角色已变化。")
+        if (
+            not isinstance(command, dict)
+            or command.get("status") != "completed"
+            or command.get("reason") != "script_returned"
+            or not supervisor._released(state, request.request_id)
+        ):
+            raise SupplySupervisorError("主控交接的脚本终态或放键状态变化。")
+        scene = state.get("scene_generation")
+        if type(scene) is not int or scene < original_scene:
+            raise SupplySupervisorError("主控交接场景代次无效或回退。")
+        if arrived and state.get("ready") is not True and state.get("map_id") in (None, target, handoff["map_id"]):
+            continue
+        if state.get("ready") is not True or not actor or state.get("map_id") != target:
+            raise SupplySupervisorError(
+                f"主控交接未确认角色就绪或目标地图：期望 {target}，实际 {state.get('map_id')}。"
+            )
+        if ((arrived or shop_return) and scene == original_scene) or (
+            not arrived and shop_return is False and scene != original_scene
+        ):
+            raise SupplySupervisorError(f"主控交接的场景代次不符：{original_scene} → {scene}。")
+        return {"map_id": target, "scene_generation": scene}
+    raise SupplySupervisorError("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
 
 
 def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False) -> JsonObject | None:
