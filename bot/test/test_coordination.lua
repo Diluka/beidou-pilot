@@ -202,6 +202,22 @@ assert(tick(0.6).applied == nil and assignment().generation == 5)
 
 active()
 local live = assignment()
+-- 行走段心跳过期不等于会话退出。保持旧分区，但不能凭旧回执通过续租。
+local movement = facts["agent.state.movement"]
+facts["agent.state.movement"] = nil
+wall = wall + 4
+issue("active", 3)
+assert(tick(0.6).eligible and assignment() == live)
+assert(tick(0.6).applied.revision == 2 and assignment().deadline == live.deadline)
+facts["agent.state.movement"] = movement
+assert(tick(0.6).applied.revision == 2 and assignment().revision == 3)
+adopt(4, "fight")
+assert(tick().applied.revision == 3)
+facts["agent.state.combat"] = nil
+issue("release", 4)
+assert(tick(0.6).applied.result == "released")
+active()
+live = assignment()
 wall = wall - 2
 issue("active", 3)
 assert(tick(0.6).applied.revision == 2 and assignment() == live)

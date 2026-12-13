@@ -77,7 +77,7 @@ end
 
 -- 初次认领要求指挥和两个执行会话都已开始；普通改道时执行反馈可以落后一版。
 -- 加点、补技能会主动停发心跳。保留原认领至原始时钟截止，期间不伪造新回执。
-local function eligible(ctx, manager, world, s, sample, now, paused, handoff)
+local function eligible(ctx, manager, world, s, sample, paused, handoff)
     local request, worker, c = manager.active_request, manager.maintenance, world.character
     if s.policy ~= "auto" then return "disabled" end
     if manager.condition.dead or (c and c.hp == 0) then return "safety_exit" end
@@ -107,35 +107,33 @@ local function eligible(ctx, manager, world, s, sample, now, paused, handoff)
     if live and (live.terrain_left ~= sample.terrain_left or live.terrain_right ~= sample.terrain_right) then
         return "bounds_conflict"
     end
-    if paused then
-        if not live then return "paused" end
-        s.resume_until = now + protocol.STATE_TTL_MS / 1000
-    end
+    if paused and not live then return "paused" end
     local goal = owned(ctx, "agent.goal.status", sessions.scheduler)
     if goal and goal.request_id == request.request_id and goal.state == "active" then sample.goal_id = goal.goal_id end
-    if live and sample.goal_id and live.goal_id ~= sample.goal_id then return "identity_changed" end
+    if live and goal and live.goal_id ~= sample.goal_id then return "identity_changed" end
+    -- 沿途反馈只有 150ms，慢帧时下一次主控回调可能先于执行体刷新。
+    -- 会话仍在运行且身份未变时只沿用旧租约，缺样不能确认、激活或续租。
     local function missing()
-        if live and s.resume_until and now <= s.resume_until then
-            sample.goal_id = live.goal_id
-            return
-        end
-        return "not_running"
+        if not live then return "not_running" end
+        sample.goal_id = live.goal_id
     end
     if paused then return missing() end
     local order = owned(ctx, orders.TOPIC, sessions.scheduler)
-    if not sample.goal_id or not order or order.goal_id ~= sample.goal_id or order.request_id ~= request.request_id
-        or order.map_id ~= world.map_id or order.scene_generation ~= world.scene_generation then return missing() end
+    if not sample.goal_id or not order then return missing() end
+    if order.goal_id ~= sample.goal_id or order.request_id ~= request.request_id
+        or order.map_id ~= world.map_id or order.scene_generation ~= world.scene_generation then return "identity_changed" end
     if not live and (order.phase == "paused" or order.scope_seq) then return "paused" end
     local feedback = {}
     for _, role in ipairs({"movement", "combat"}) do
         local task = owned(ctx, protocol.task_topic(role), sessions.scheduler)
         local state = owned(ctx, protocol.state_topic(role), sessions[role])
+        if not task or not state then return missing() end
         if not same_hunt(task, order) or not task.hunt or not task.task_id or task.task_id ~= order[role .. "_id"]
-            or not same_hunt(state, order) or state.task_id ~= task.task_id or state.phase == "stopped"
-            or not state.hunt_version or state.hunt_version < 1 then return missing() end
+            or not same_hunt(state, order) or state.task_id ~= task.task_id then return "identity_changed" end
+        if state.phase == "stopped" then return "not_running" end
+        if not state.hunt_version or state.hunt_version < 1 then return missing() end
         feedback[role] = state
     end
-    s.resume_until = nil
     return nil, order, feedback
 end
 
@@ -168,7 +166,7 @@ local function close(ctx, s, result, reason, release)
         result, reason = "rejected", "publish_failed"
     end
     s.applied = applied(a, result, reason)
-    s.live, s.hold_seen, s.resume_until = nil, nil, nil
+    s.live, s.hold_seen = nil, nil
 end
 
 local function receive(ctx, s, a, now, wall, sample)
@@ -251,7 +249,7 @@ function M.step(ctx, manager, world, now, paused, handoff)
         terrain_left = nav and nav.terrain_left and math.floor(nav.terrain_left),
         terrain_right = nav and nav.terrain_right and math.ceil(nav.terrain_right),
     }
-    local reason, order, feedback = eligible(ctx, manager, world, s, sample, now, paused, handoff)
+    local reason, order, feedback = eligible(ctx, manager, world, s, sample, paused, handoff)
     local wall = (os.time() + 1) * 1000
     local live = s.live
     if s.pending_release and (now >= s.pending_release.deadline or publish(ctx, s, s.pending_release, "release")) then
@@ -265,7 +263,8 @@ function M.step(ctx, manager, world, now, paused, handoff)
         if now >= (s.next_read or 0) then
             s.next_read = now + 0.5
             local a = read_assignment(root)
-            if a and a.session_id == ctx.tick.script_id and a.character_id == sample.character_id
+            if a and (feedback or a.phase == "release")
+                and a.session_id == ctx.tick.script_id and a.character_id == sample.character_id
                 and a.request_id == sample.request_id and a.goal_id == sample.goal_id
                 and a.map_id == world.map_id and a.scene_generation == world.scene_generation then
                 receive(ctx, s, a, now, wall, sample)
