@@ -24,6 +24,7 @@ local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
+local sampling = require("lib.hunt.sampling")
 
 local M = {}
 
@@ -511,8 +512,7 @@ local function write_targets(context, state, world, graph)
     return true
 end
 
-local function update_targets(context, state)
-    local world = world_module.observe(context)
+local function update_targets(context, state, world)
     if type(world) ~= "table" or world.ready ~= true then return end
     if state.targets and state.targets_map == world.map_id
         and state.targets_generation == world.scene_generation
@@ -522,6 +522,7 @@ local function update_targets(context, state)
     if type(navigation) ~= "table" then return end
     local graph = terrain.build(navigation)
     if not graph then return end
+    state.observed_graph = graph
     write_targets(context, state, world, graph)
 end
 
@@ -1049,7 +1050,7 @@ function M.step(context, state)
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
     end
-    update_targets(context, state)
+    update_targets(context, state, world)
     poll_commands(context, state, now)
     if reward.window_blocked then
         -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
@@ -1059,6 +1060,7 @@ function M.step(context, state)
         context.shared.publish(REQUEST_TOPIC, {kind = "maintenance"}, REQUEST_TTL_MS, "role")
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now, "agent")
+        sampling.step(context, state, world, true)
         return {rewards = context.state.rewards_report}
     end
     if plan.dead then
@@ -1082,10 +1084,12 @@ function M.step(context, state)
         publish_active_request(context, state)
         coordination.step(context, state, world, now)
         io_module.publish(context, world, now, "agent")
+        sampling.step(context, state, world, true, "character_dead")
         return true
     end
     if worker and worker.handoff then
         coordination.step(context, state, world, now)
+        sampling.step(context, state, world, true, "maintenance")
         if #receipts.pending(context) > 0 or context.state.force_publish then
             io_module.publish(context, world, now, "agent")
             if #receipts.pending(context) > 0 then return true end
@@ -1159,6 +1163,7 @@ function M.step(context, state)
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
     io_module.publish(context, world, now, "agent")
+    sampling.step(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end
     if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end
