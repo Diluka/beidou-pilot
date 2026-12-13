@@ -130,6 +130,9 @@ local function finish(self, context, reason)
     if job.kind == "pet" then
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
         self.pet_window, self.report.pet_refuge = nil, nil
+        self.next_wear = context.tick.time + 10
+        -- 未开始双击时原任务仍有效；已发出的未知结果不能按拒绝接续。
+        ok = job.upkeep == true and (reason == "ready" or reason == "pet_wear_rejected")
         self.restocked = reason == "ready" or reason == "active"
         self.medicine.next_at = 0
         self.report.supply = "watching"
@@ -620,9 +623,14 @@ local function check_pet(self, context, busy)
         end
         if self.job.purchase then
             local next_op, reason = startup.step(self.job, game, op, result)
-            if op.kind == "pet_wear_set" and result.ok then
+            if op.kind == "pet_wear_set" then
                 io_module.event(context, "agent/pet_wear", {status = result.status, completed = result.completed,
-                    map_id = game.world.map_id, reason = reason})
+                    map_id = game.world.map_id, reason = reason, cause = result.cause})
+                -- 键位、物品或宠物身份不符不能靠定时开包修复。只有点击前的临时窗口冲突可再检查。
+                if reason == "pet_wear_rejected" and (result.status ~= "rejected"
+                    or result.cause ~= "window_changed" and result.cause ~= "inventory_focus_changed") then
+                    reason = result.cause or "wear_unavailable"
+                end
             end
             if next_op then return next_op end
             return finish(self, context, reason or "purchase_unconfirmed")
@@ -677,6 +685,30 @@ local function check_pet(self, context, busy)
         end
         return {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot}
     end
+end
+
+-- 日常只从当前实物生成续穿操作，不重进首购或召唤。启动失败中只有明确未双击的拒绝可恢复。
+-- 新会话从首次观察重新计时，补给、领奖的交接不会让未决变成可重试。
+local function check_wear(self, context, now)
+    local reason = self.pet.reason
+    if reason ~= "active" and reason ~= "ready" and reason ~= "pet_wear_rejected" then return end
+    if not self.next_wear then self.next_wear = now + 10 end
+    if now < self.next_wear then return end
+    self.next_wear = now + 10
+    local game = context.game
+    local job = {kind = "pet", auto = true, purchase = true, upkeep = true}
+    local op = startup.resume_wear(job, game)
+    if not op then return end
+    local window = {operation = op, character_id = game.character.id}
+    if not pet_refuge.confirm(window, context) then return end
+    -- 有人正在看背包、装备或技能时不抢焦点；实际穿戴前宿主仍会核对全部窗口及遮挡。
+    local ui = game.ui
+    if not ui or ui.status ~= "ok" or not ui.windows then return end
+    for _, win in ipairs(ui.windows) do
+        local kind = win.vtables and win.vtables[1]
+        if win.inventory or win.skills or kind == "0xb389e8" or kind == "0xb38a70" then return end
+    end
+    return {kind = "start_wear", job = job, window = window}
 end
 
 -- 探索任务可在传送已经成交、原脚本中心已退出后弹出说明页。它不是第二个目标。
@@ -772,6 +804,10 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if result then self.pet_window = {operation = result, character_id = game.character.id} end
     end
     if self.pet_window then
+        -- 日常续穿只借用当前安全地面；不能因窗口或危险改变让旧任务无限等待或来回跑图。
+        if self.job.upkeep and not pet_refuge.confirm(self.pet_window, context) then
+            return finish(self, context, "pet_wear_rejected")
+        end
         local dialog = game.dialog
         if dialog and dialog.dialog_open and notice_page(dialog) and not self.pet_window.scroll then
             -- 仅暂存尚未发出的下一步，不得重新处理商城成交回执。
@@ -817,6 +853,10 @@ function M.step(self, context, status, busy, has_request, scheduler)
             self.care_request, self.medicine.pending = nil, nil
             if not busy and not self.suppress then return {kind = "start_care", request = request} end
             self.medicine.checks[request.kind:sub(5)] = "deferred"
+        end
+        if context.agent_maintenance and self.pet.done and not busy and not self.suppress then
+            local wear = check_wear(self, context, now)
+            if wear then return wear end
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage

@@ -654,6 +654,24 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.resumes[0]["result"]["completed"], 2)
         self.assertEqual(self.fence()["step"], "agent:equipped")
 
+    def test_wear_window_rejection_returns_cause_without_replaying(self):
+        self.configure_wear()
+        self.response = {"ok": False, "error": {"code": "pet_wear_rejected", "details": {"cause": "window_changed"}}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.resumes[0]["result"]["cause"], "window_changed")
+        self.assertEqual(self.resumes[0]["result"]["reason"], "pet_wear_rejected")
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_wear_unknown_window_change_never_resumes(self):
+        self.configure_wear()
+        self.response = {"ok": False, "error": {"code": "pet_wear_unconfirmed", "details": {"cause": "window_changed"}}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes)
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
     def test_confirmed_interruption_returns_progress_to_lua_once(self):
         self.configure_wear("interrupted", 1)
         self.assertTrue(poll(self.supervisor))
