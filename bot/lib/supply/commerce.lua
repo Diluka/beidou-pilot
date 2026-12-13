@@ -181,16 +181,18 @@ function M.order(self, shop, buying)
     return op
 end
 
-local function clear(self)
+function M.clear(self)
     local ok, reason = receipt.clear(self.trade_path)
     if not ok then self.trade_error = reason; return reason end
     self.trade_fence = nil
 end
 
--- 唤醒宿主之前保留这一次决定。进程退出后仍未核对的交易不能被下一轮当成新订单。
-function M.stage(self, context, op)
+-- 无论是否需要交接，先记下本笔，再允许提交。未核对的交易不能被下一轮当成新订单。
+function M.stage(self, context, op, quantity)
     local fence = {session = context.tick.script_id, character = context.game.character.id,
-        operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof}
+        operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof, quantity = quantity,
+        map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation,
+        started = quantity and context.tick.time}
     local ok, reason = receipt.record(self.trade_path, fence)
     if not ok then self.trade_error = reason; return reason end
     self.trade_fence = fence
@@ -217,7 +219,7 @@ function M.confirm(self, context, response)
         end
         job.sale_proof = nil
         self.report.trade_rejected = result.reason
-        return clear(self)
+        return M.clear(self)
     end
     local inventory, wallet = context.game.inventory, self.stock.mesos
     if buying then
@@ -246,7 +248,7 @@ function M.confirm(self, context, response)
         job.proceeds = (job.proceeds or 0) + result.proceeds
     end
     job.sale_proof = nil
-    return clear(self)
+    return M.clear(self)
 end
 
 function M.equipped(self)
@@ -254,7 +256,7 @@ function M.equipped(self)
         return "purchase_receipt_mismatch"
     end
     self.job.purchased_ref = nil
-    return clear(self)
+    return M.clear(self)
 end
 
 return M

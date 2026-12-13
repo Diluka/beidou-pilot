@@ -188,6 +188,18 @@ class RechargeTests(unittest.TestCase):
         self.assertEqual(self.store.items[0]["quantity"], 1)
         self.assertEqual(self.store.inputs, [(448, 316), (448, 316), 2004, 6])
 
+    def test_recharge_after_etc_sale_in_same_shop(self):
+        self.store.tab = 3
+        self.store.quote.update(quantity=0, cost=157)
+        self.store.items[0]["quantity"] = 0
+        self.assertEqual(self.charge()["quantity_after"], 500)
+        self.assertEqual(self.store.inputs, [(301, 107), 2000, 6])
+
+    def test_unknown_tab_never_clicks(self):
+        self.store.tab = None
+        self.fail_with("shop_recharge_rejected")
+        self.assertEqual(self.store.inputs, [])
+
     def test_scroll_up_to_bullet_row(self):
         self.store.tab, self.store.first = 1, 2
         self.store.quote.update(item_id=2330000, slot=2, quantity=100, capacity=800, cost=219)

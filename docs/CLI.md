@@ -503,7 +503,7 @@ workbenches/workbench dev/NAME quick party disband --instance-id INSTANCE_ID --c
 
 `workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
-**新版清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。以下为主控交接实际使用的普通商店参数；直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
+**新版清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。新版主控在同一店内通过 `player.shop_trade` 连续清包和补货，不为每格重启；普通商店的 CLI 单笔命令仍可独立使用。直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
 
 ```bash
 workbenches/workbench dev/NAME shop sell 4000000 --slot 3 --count 5 --expect-npc 1011000 --max-proceeds 100000

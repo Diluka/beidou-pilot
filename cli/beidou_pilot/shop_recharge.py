@@ -194,7 +194,8 @@ def recharge(
         shop, window, _ = session.view()
         if npc_id <= 0 or item_id // 10000 not in (207, 233) or slot <= 0 or not 0 <= quantity < capacity or cost <= 0:
             raise ClientError("invalid_recharge", "只接受原槽未满且费用为正的飞镖或子弹。")
-        if shop["sell_tab_index"] == 0:
+        # 卖完材料后仍在“其他”页，不能假定充值总是从刚开店的装备页开始。
+        if shop["sell_tab_index"] in (0, 2, 3, 4):
             if _controls(window) != _BASE or [t for t in shop["sell_tabs"] if t["index"] == 1] != [
                 {"index": 1, "left": 51, "right": 84}
             ]:

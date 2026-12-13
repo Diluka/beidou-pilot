@@ -136,6 +136,7 @@ bool nativeSkillUpActionInvoked = false;
 BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
 std::uint64_t nativeEquipSequence = 0;
 bool nativeEquipInvoked = false;
+BeiDouBridge::NativeShopAction::Request nativeShopAdmission;
 bool nativeShopLaneBusy = false;
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput[ActionSlot::Attack].action,
                                         &tickInput[ActionSlot::Jump].action, &tickInput[ActionSlot::Pickup].action};
@@ -286,7 +287,7 @@ public:
                    && transactionInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
                || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip
-               || kind == MapleControl::ActionKind::SetPetPotion;
+               || kind == MapleControl::ActionKind::SetPetPotion || kind == MapleControl::ActionKind::ShopTrade;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -511,7 +512,7 @@ bool NativeShopEquipmentGuardMatches(const BeiDouBridge::NativeShopAction::Reque
 }
 
 bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& request, const char*& reason,
-                             std::uint32_t& quote, std::uint32_t& restoreSellTab) {
+                             std::uint32_t& quote, std::uint32_t& restoreSellTab, bool wholeSlot) {
     std::uint32_t manager = 0;
     std::uint32_t focused = 0;
     if (!ReadAt(0x00BEC20C, manager) || !manager || !ReadAt(manager + 0x80, focused) || focused != request.window) {
@@ -613,7 +614,8 @@ bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& requ
             }
             if (item == request.item && slot == static_cast<std::int32_t>(request.target)) {
                 ++matches;
-                if (price < 0 || quantity < static_cast<std::int32_t>(request.count)) {
+                if (price < 0 || quantity < static_cast<std::int32_t>(request.count)
+                    || (wholeSlot && quantity != static_cast<std::int32_t>(request.count))) {
                     restoreSellList();
                     reason = "shop_sell_item_changed";
                     return false;
@@ -677,8 +679,9 @@ bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& requ
     return true;
 }
 
+template <class BeforeSend>
 bool SendNativeShop(const BeiDouBridge::NativeShopAction::Request& request, const char*& reason,
-                    std::uint32_t restoreSellTab) {
+                    std::uint32_t restoreSellTab, const BeforeSend& beforeSend) {
     const auto restoreSellList = [&]() {
         if (request.direction != BeiDouBridge::NativeShopAction::Direction::Sell || restoreSellTab >= 5) return;
         std::uint32_t tabControl = 0;
@@ -774,6 +777,10 @@ bool SendNativeShop(const BeiDouBridge::NativeShopAction::Request& request, cons
             reason = "shop_sell_selection_unavailable";
             return false;
         }
+    }
+    if (!beforeSend()) {
+        restoreSellList();
+        return false;
     }
     NativeShopPacket packet{0, {payload.data()}, static_cast<unsigned long>(payload.size()), 0, 0};
     nativeShopSend(reinterpret_cast<void*>(socket), nullptr, &packet);
@@ -1479,14 +1486,18 @@ struct NativeShopLifecycleAdmission {
     std::uint32_t shop = 0;
 };
 
+bool NativeShopInputIdle(const MapleControl::State& state) {
+    if (state.actionIdle != MapleControl::Fact::True) return false;
+    for (unsigned int key = 0; key < 256; ++key)
+        if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
+    return true;
+}
+
 bool NativeShopLifecycleInputIdle(const MapleControl::State& state, const std::string& token, std::uint32_t character,
                                   std::uint64_t scene) {
     const bool allowed =
         token.empty() ? !tickRuntime.Controlling() : tickRuntime.WorkflowInputIdle(token, character, scene);
-    if (!allowed || !tickAdapter.Released() || state.actionIdle != MapleControl::Fact::True) return false;
-    for (unsigned int key = 0; key < 256; ++key)
-        if (nativeKeys.Held(key) || nativeKeys.Owned(key)) return false;
-    return true;
+    return allowed && tickAdapter.Released() && NativeShopInputIdle(state);
 }
 
 bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request& request,
@@ -2552,6 +2563,18 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
         return acceptTransaction();
     }
     if (request.kind == ActionKind::SetPetPotion) return acceptTransaction();
+    if (request.kind == ActionKind::ShopTrade) {
+        if (!BeiDouBridge::NativeShopAction::TickRequest(request, nativeShopAdmission)) {
+            error = "shop_action_invalid";
+            return false;
+        }
+        nativeShopAdmission.instance = instanceId;
+        nativeShopAdmission.run = runId;
+        nativeShopAdmission.character = previousState.character.id;
+        nativeShopAdmission.scene = sceneGeneration;
+        nativeShopAdmission.deadlineMs = UnixMilliseconds() + 2000;
+        return acceptTransaction();
+    }
     if (request.kind == MapleControl::ActionKind::Equip) {
         BeiDouBridge::NativeEquipAction::Reference source;
         if (!BeiDouBridge::NativeEquipAction::ParseReference(request.equipmentReference, source)
@@ -3128,6 +3151,116 @@ const char* PreparePetPotion(const MapleControl::Action& request, std::uint32_t&
     return nullptr;
 }
 
+// A tick trade has no preceding CLI snapshot. Apply the same ordinary-shop checks to a fresh
+// observation, including discount/unknown prices and duplicate rows, before using the shared path.
+bool TickShopMatches(const BeiDouBridge::NativeShopAction::Request& request, const MapleControl::State& state,
+                     const NativeContext& native, const char*& reason) {
+    using namespace BeiDouBridge::NativeShopAction;
+    using MapleControl::Value;
+    std::uint32_t mesos = 0;
+    if (!SecureInteger(native.stats + 0xA5, mesos) || !TickInventoryMatches(request, state, mesos)) {
+        reason = "shop_inventory_or_wallet_changed";
+        return false;
+    }
+    const auto snapshot = NativeObservation::Collect("shop");
+    const auto& shop = snapshot.data;
+    const auto& busy = Member(shop, "busy");
+    const auto& unavailable = Member(shop, "unavailable");
+    if (snapshot.status != "ok" || !Member(shop, "open").Boolean() || busy.Type() != Value::Kind::Boolean
+        || busy.Boolean() || unavailable.Type() != Value::Kind::Array || !unavailable.Elements().empty()
+        || Member(shop, "quantity_dialog").Type() != Value::Kind::Null || Member(shop, "npc_id").Number() != request.npc
+        || Member(Member(shop, "window"), "instance_ref").Text() != transactionInput.Intent().shop.windowRef) {
+        reason = "shop_window_changed";
+        return false;
+    }
+    if (request.direction == Direction::Sell) return true;
+    const Value* match = nullptr;
+    for (const auto& row : Member(shop, "buy_items").Elements()) {
+        if (Member(row, "item_id").Number() != request.item) continue;
+        if (match) {
+            reason = "shop_buy_item_ambiguous";
+            return false;
+        }
+        match = &row;
+    }
+    if (!match || Member(*match, "index").Number() != request.target || Member(*match, "bundle_quantity").Number() != 1
+        || Member(*match, "unit_price").Number() != request.price
+        || Member(*match, "raw_price").Number() != request.price) {
+        reason = "shop_buy_item_changed";
+        return false;
+    }
+    return true;
+}
+
+bool DispatchNativeShop(const BeiDouBridge::NativeShopAction::Request& request, bool resident, const char*& reason,
+                        std::uint32_t& quote) {
+    using namespace BeiDouBridge::NativeShopAction;
+    const auto frame = sequence;
+    const auto revision = transactionInput.IntentRevision();
+    const auto residentReady = [&] {
+        return tickRuntime.Controlling() && transactionInput.Intent().kind == MapleControl::ActionKind::ShopTrade
+               && tickInput.ContinuousReleased() && request.scene == sceneGeneration && request.instance == instanceId
+               && request.run == runId && sequence == frame && transactionInput.IntentRevision() == revision;
+    };
+    if (Expired(request, UnixMilliseconds())) {
+        reason = "shop_action_expired";
+        return false;
+    }
+    const bool inputBusy =
+        resident ? !residentReady()
+        : request.workflowToken.empty()
+            ? tickRuntime.Controlling()
+            : !tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene);
+    if (nativeShopLaneBusy || inputBusy || (!resident && !tickAdapter.Released()) || request.scene != sceneGeneration) {
+        reason = "shop_action_busy_or_scene_changed";
+        return false;
+    }
+    const auto executable = NativeAutoApExecutableMatches();
+    if (executable != NativeAutoApHash::Match) {
+        reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed" : "shop_executable_unavailable";
+        return false;
+    }
+    if (const auto mismatch = NativeShopFingerprintMismatch()) {
+        reason = mismatch;
+        return false;
+    }
+    NativeContext native;
+    const auto state = CaptureState(native);
+    const bool inputChanged =
+        resident ? !residentReady() || !NativeShopInputIdle(state) || native.user != transactionIdentity.native.user
+                       || native.field != transactionIdentity.native.field
+                       || native.stats != transactionIdentity.native.stats || state.mapId != transactionIdentity.map
+        : request.workflowToken.empty()
+            ? tickRuntime.Controlling() || !tickAdapter.Released()
+            : !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene);
+    if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
+        || state.character.id != request.character || request.scene != sceneGeneration || inputChanged) {
+        reason = "shop_action_state_changed";
+        return false;
+    }
+    if (resident && !TickShopMatches(request, state, native, reason)) return false;
+    if (!NativeShopEquipmentGuardMatches(request, native.stats, reason)) return false;
+    std::uint32_t restoreSellTab = UINT32_MAX;
+    NativeDispatchScope lane(nativeShopLaneBusy);
+    if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab, resident)) return false;
+    return SendNativeShop(request, reason, restoreSellTab, [&] {
+        if (!resident) return true;
+        // Rebuilding the sell list can enter native code. Never dispatch a withdrawn or replaced intent.
+        if (!residentReady() || !TickTransactionIdentityMatches() || !residentReady()) {
+            reason = "shop_action_state_changed";
+            return false;
+        }
+        if (Expired(request, UnixMilliseconds())) {
+            reason = "shop_action_expired";
+            return false;
+        }
+        transactionInput.result.shopQuote = quote;
+        transactionInput.result.dispatched = true;
+        transactionInput.result.reason = "shop_trade_dispatched";
+        return true;
+    });
+}
+
 bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
     using MapleControl::ActionKind;
     auto& input = transactionInput;
@@ -3200,6 +3333,15 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         if (!current()) return false;
         nativeAutoApConfirmed = confirmed;
         input.result.reason = confirmed ? "auto_ap_request_dispatched" : "auto_ap_confirmation_pending";
+    } else if (kind == ActionKind::ShopTrade) {
+        input.TakeDispatch(now); // Consumed before entering any client routine, including a sell-list rebuild.
+        const auto request = nativeShopAdmission;
+        const char* reason = "shop_action_rejected";
+        std::uint32_t quote = 0;
+        const bool sent = DispatchNativeShop(request, true, reason, quote);
+        if (!current()) return false;
+        input.result.reason = reason;
+        input.result.effect = sent ? "unknown" : "rejected";
     } else if (kind == ActionKind::SetPetPotion) {
         std::uint32_t manager = 0;
         const auto reason = PreparePetPotion(input.Intent(), manager);
@@ -3807,48 +3949,7 @@ void Tick() {
             BeiDouBridge::NativeShopAction::Tick(
                 directory, instanceId, runId,
                 [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {
-                    using namespace BeiDouBridge::NativeShopAction;
-                    if (Expired(request, UnixMilliseconds())) {
-                        reason = "shop_action_expired";
-                        return false;
-                    }
-                    const bool inputBusy =
-                        request.workflowToken.empty()
-                            ? tickRuntime.Controlling()
-                            : !tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene);
-                    if (inputBusy || !tickAdapter.Released() || request.scene != sceneGeneration) {
-                        reason = "shop_action_busy_or_scene_changed";
-                        return false;
-                    }
-                    const auto executable = NativeAutoApExecutableMatches();
-                    if (executable != NativeAutoApHash::Match) {
-                        reason = executable == NativeAutoApHash::Mismatch ? "shop_executable_changed"
-                                                                          : "shop_executable_unavailable";
-                        return false;
-                    }
-                    if (const auto mismatch = NativeShopFingerprintMismatch()) {
-                        reason = mismatch;
-                        return false;
-                    }
-                    NativeContext native;
-                    const auto state = CaptureState(native);
-                    const bool inputChanged = request.workflowToken.empty()
-                                                  ? tickRuntime.Controlling() || !tickAdapter.Released()
-                                                  : !NativeShopLifecycleInputIdle(state, request.workflowToken,
-                                                                                  request.character, request.scene);
-                    if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
-                        || state.character.id != request.character || request.scene != sceneGeneration
-                        || inputChanged) {
-                        reason = "shop_action_state_changed";
-                        return false;
-                    }
-                    if (!NativeShopEquipmentGuardMatches(request, native.stats, reason)) return false;
-                    std::uint32_t restoreSellTab = UINT32_MAX;
-                    if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab)) return false;
-                    nativeShopLaneBusy = true;
-                    const bool sent = SendNativeShop(request, reason, restoreSellTab);
-                    nativeShopLaneBusy = false;
-                    return sent;
+                    return DispatchNativeShop(request, false, reason, quote);
                 });
     }
     BeiDouBridge::NativeSkillUp::Tick(directory, instanceId, runId,

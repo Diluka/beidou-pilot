@@ -69,7 +69,8 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/shop.py, value: buy_group, description: 每笔只买一组基础商品，核对新增满槽和原有组不变。}
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.confirm, description: 核对金币、数量或原槽及新组的变化。}
-      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、交接普通购买、判断返程。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、处理清包与采购、判断返程。}
+      - {kind: file, value: bot/lib/supply/shop_session.lua, description: 同一窗口内逐笔派发，确认库存与余额后重新盘点。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 自动补给保存原任务，返程后重验恢复条件。}
   - id: agent-care.travel
     kind: scenario
@@ -234,7 +235,8 @@ flows:
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？
-        summary: 逐笔核对原槽或新增数量和金币扣减，明确未成交才跳过该笔。
+        summary: 同店连续清包与普通补货，逐笔核对数量和金币再重算。
+        notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
         concept: world-interaction.trade
       - {id: close, kind: action, name: 关店后重选, summary: 已访商店本轮不再去；钱用尽就结束采购。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
@@ -260,6 +262,7 @@ flows:
       - {from: quote, when: 有, to: trade}
       - {from: quote, when: 没有, to: close}
       - {from: trade, when: 成交, to: quote}
+      - {from: trade, when: 充值操作明确未提交且受阻，本轮略过充值, to: quote}
       - {from: trade, when: 整槽超限，跳过此槽, to: quote}
       - {from: trade, when: 其他出售或购装拒绝，复核剩余补给, to: quote}
       - {from: trade, when: 普通补给明确拒绝, to: close}

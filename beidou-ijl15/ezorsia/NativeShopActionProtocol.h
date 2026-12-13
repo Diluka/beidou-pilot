@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "Contract.h"
 #include "LoginActionProtocol.h"
 
 #include <cstdint>
@@ -69,6 +70,61 @@ inline bool ValidEquipmentGuard(const Request& request) {
            && request.count == 1 && request.target > 0 && request.target <= 0x7fff
            && ValidFingerprint(request.subjectFingerprint) && request.dominatorSlot >= -51 && request.dominatorSlot < 0
            && ValidFingerprint(request.dominatorFingerprint);
+}
+
+// Decode only the exact opaque identity emitted by ObserveUi::CaptureWindow.
+// Tick input does not produce a file request or take a CLI workflow token.
+inline bool TickRequest(const MapleControl::Action& action, Request& request) {
+    if (action.kind != MapleControl::ActionKind::ShopTrade) return false;
+    const auto& trade = action.shop;
+    const auto bag = action.itemId / 1000000;
+    const auto group = action.itemId / 10000;
+    if (trade.npc == 0 || trade.count == 0 || trade.count > 1000 || trade.price == 0 || group == 207 || group == 233)
+        return false;
+    if (trade.selling) {
+        if ((bag != 1 && bag != 2 && bag != 4) || trade.target == 0 || trade.target > 0x7fff || trade.buyTab != 0
+            || (bag == 1 && trade.subjectFingerprint.empty()))
+            return false;
+    } else if (bag != 2 || trade.price > INT32_MAX || trade.buyTab > 1 || trade.target >= 4096) {
+        return false;
+    }
+    request = {};
+    std::istringstream reference(trade.windowRef);
+    char first = 0, second = 0;
+    if (!(reference >> std::hex >> request.window >> first >> request.windowTokenA >> second >> request.windowTokenB)
+        || !request.window || first != ':' || second != ':')
+        return false;
+    std::ostringstream canonical;
+    canonical << std::hex << "0x" << request.window << ":0x" << request.windowTokenA << ":0x" << request.windowTokenB;
+    if (canonical.str() != trade.windowRef) return false;
+    request.direction = trade.selling ? Direction::Sell : Direction::Buy;
+    request.item = action.itemId;
+    request.npc = trade.npc;
+    request.target = trade.target;
+    request.count = trade.count;
+    request.price = trade.price;
+    request.buyTab = trade.buyTab;
+    request.subjectFingerprint = trade.subjectFingerprint;
+    request.dominatorSlot = trade.dominatorSlot;
+    request.dominatorFingerprint = trade.dominatorFingerprint;
+    return ValidEquipmentGuard(request);
+}
+
+// A regular tick sale is always an exact whole-slot sale. The CLI also has
+// manual partial sales; do not apply this stricter contract to those requests.
+inline bool TickInventoryMatches(const Request& request, const MapleControl::State& state, std::uint32_t mesos) {
+    if (!state.inventoryKnown) return false;
+    const auto bag = static_cast<int>(request.item / 1000000);
+    bool found = false;
+    for (const auto& item : state.inventory) {
+        if (item.inventoryType != bag) continue;
+        if (item.itemId == request.item && !item.quantityKnown) return false;
+        if (request.direction == Direction::Sell && item.slot == static_cast<int>(request.target)) {
+            if (found || item.itemId != request.item || item.quantity != static_cast<int>(request.count)) return false;
+            found = true;
+        }
+    }
+    return request.direction == Direction::Sell ? found : std::uint64_t(request.price) * request.count <= mesos;
 }
 
 enum class EquipmentGuardResult { Match, Invalid, SubjectChanged, DominatorChanged };

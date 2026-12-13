@@ -388,6 +388,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
+| `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
 | `player.stop()` / `player.stop("owned")` | 无参清全部方向和动作意图；`"owned"` 只撤调用会话仍拥有的意图，含本次回调尚未提交的草稿。例如移动脚本可用 `context.game.player.stop("owned")` 放开自己的方向和攻击，独立生存脚本的用药槽保持。两者均发起所涉及持键的原生释放，不撤回已派发的一次性事务 |
@@ -477,7 +478,18 @@ end
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
-完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像托管 `resident-map-heat`、`resident-primary-goal` 和 `resident-supply`；用户脚本不能自行声明为受管。补给观察者只评估已有角色计划，不执行移动或购物；其事实绑定角色、当前地图和场景代次。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店交互仍由 CLI 操作；`auto_ap`、`skill_up` 与普通唯一槽装备的 `equip` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像托管 `resident-map-heat`、`resident-primary-goal` 和 `resident-supply`；用户脚本不能自行声明为受管。补给观察者只评估已有角色计划，不执行移动或购物；其事实绑定角色、当前地图和场景代次。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+
+**同店买卖。** `game.player.shop_trade(op)` 的表必须只含对应字段，数字用 Lua 整数（观察值可用 `math.tointeger`）。共用 `kind`、`window_ref`（本拍 `game.shop.window.instance_ref`）、`npc_id`、`item_id`、`count`（1–1000）。例如只在已核验的购买行上调用一次：
+
+```lua
+local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop.window.instance_ref,
+    npc_id=math.tointeger(game.shop.npc_id), item_id=math.tointeger(row.item_id), count=1,
+    index=math.tointeger(row.index), buy_tab_index=math.tointeger(game.shop.buy_tab_index),
+    unit_price=math.tointeger(row.unit_price)})
+```
+
+`shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。`shop_sell` 限消费或其他栏整格，除共用字段只传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限；`shop_sell_equipment` 还必须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，且只售一件。排除 207、233 组。`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（本笔单价，可为 0），以及原店、原场景下的库存与钱包变化，卖出还要确认原槽腾空。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
 
 普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
 

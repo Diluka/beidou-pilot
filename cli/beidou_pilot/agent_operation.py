@@ -182,6 +182,46 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
     return args
 
 
+def _shop_observation(
+    supervisor: SupplySupervisor,
+    request: SupplyRequest,
+    operation: JsonObject,
+    *,
+    quote: bool = False,
+    groups: bool = False,
+) -> JsonObject:
+    # 只在原租约和原交接期限内等待新鲜快照。这里不能接收交易命令，也不能重启主控。
+    args = ["shop", "read"] if quote else ["bridge", "status"]
+    if groups:
+        args.append("--include-recharges")
+    label = f"{operation['kind']} / {' '.join(args)}"
+    code = "handoff_expired"
+    deadline = request.created_ms + _TTL_MS
+    for index in range(5):
+        if index:
+            if not 150 < deadline - supervisor.now_ms() <= _TTL_MS:
+                break
+            supervisor.sleep(0.15)
+        remaining = deadline - supervisor.now_ms()
+        if not 0 < remaining <= _TTL_MS:
+            break
+        try:
+            report = supervisor.runner(args, min(10, remaining / 1000))
+        except SupplySupervisorError as failure:
+            raise SupplySupervisorError(
+                f"{label} 读取失败：{failure.message}",
+                uncertain=failure.uncertain,
+                retain_lease=failure.retain_lease,
+            ) from failure
+        data, error = report.get("data"), report.get("error")
+        if report.get("ok") is True and isinstance(data, dict):
+            return data
+        code = error["code"] if isinstance(error, dict) and isinstance(error.get("code"), str) else "invalid_response"
+        if report.get("ok") is not False or code != "stale_bridge_state":
+            break
+    raise SupplySupervisorError(f"{label} 读取失败：{code}。")
+
+
 def _check_scene(
     supervisor: SupplySupervisor,
     request: SupplyRequest,
@@ -191,7 +231,8 @@ def _check_scene(
     shop_return: bool | None = False,
     potion_script: str | None = None,
 ) -> JsonObject:
-    target = cast(JsonObject, handoff["operation"])["destination"] if arrived else handoff["map_id"]
+    operation = cast(JsonObject, handoff["operation"])
+    target = operation["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
     # 快捷服务已核实本次传送的落点和精确扣款。独立的后验读取可能撞到过渡帧，
     # 只重读状态，不重新执行传送；原角色、运行和放键条件始终不变。
@@ -199,12 +240,16 @@ def _check_scene(
     for index in range(attempts):
         if index:
             supervisor.sleep(0.15)
-        report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
-        state, error = report.get("data"), report.get("error")
-        if report.get("ok") is not True or not isinstance(state, dict):
-            if isinstance(error, dict) and error.get("code") == "stale_bridge_state" and arrived:
-                continue
-            raise SupplySupervisorError("主控交接无法读取当前客户端状态。")
+        if str(operation["kind"]).startswith("shop_"):
+            state = _shop_observation(supervisor, request, operation)
+        else:
+            report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
+            state, error = report.get("data"), report.get("error")
+            if report.get("ok") is not True or not isinstance(state, dict):
+                code = error.get("code") if isinstance(error, dict) else None
+                if code == "stale_bridge_state" and arrived:
+                    continue
+                raise SupplySupervisorError(f"{operation['kind']} / bridge status 读取失败：{code or 'invalid_response'}。")
         if state.get("run_id") != request.run_id or state.get("instance_id") != request.instance_id:
             raise SupplySupervisorError("主控交接的客户端实例或运行已变化。")
         actor, command = state.get("character"), state.get("command")
@@ -241,8 +286,11 @@ def _check_scene(
     raise SupplySupervisorError("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
 
 
-def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False) -> JsonObject | None:
-    shop = supervisor._data(["shop", "read", "--include-recharges"] if groups else ["shop", "read"])
+def _shop(
+    supervisor: SupplySupervisor, request: SupplyRequest, operation: JsonObject, *, groups: bool = False
+) -> JsonObject | None:
+    shop = _shop_observation(supervisor, request, operation, quote=True, groups=groups)
+    npc = operation["npc_id"]
     rows = shop.get("buy_items")
     if (
         shop.get("open") is not True
@@ -253,10 +301,15 @@ def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False)
         or not all(isinstance(row, dict) for row in rows)
     ):
         return None
+    window = shop.get("window")
+    ref = window.get("instance_ref") if isinstance(window, dict) else None
+    tab = shop.get("buy_tab_index")
     return {
         "open": True,
         "npc_id": npc,
         "busy": shop.get("busy"),
+        **({"window_ref": ref} if isinstance(ref, str) and ref else {}),
+        **({"buy_tab_index": tab} if type(tab) is int and tab in (0, 1) else {}),
         **({"recharges": shop.get("recharges"), "groups": shop.get("groups")} if groups else {}),
         "buy_items": [
             {key: item[key] for key in ("item_id", "unit_price", "bundle_quantity", "body_slots") if key in item}
@@ -338,6 +391,15 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         if operation["kind"] == "dismiss_notice" and code in ("agent_notice_rejected", "agent_notice_unconfirmed"):
             # 只恢复观察。原任务会记住这次尝试，不再对该页点击或代答。
             return {"ok": False, "status": "unconfirmed", "reason": code}
+        if operation["kind"] == "shop_recharge" and code == "shop_recharge_rejected":
+            details = error.get("details")
+            cause = details.get("cause") if isinstance(details, dict) else None
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": code,
+                **({"cause": cause} if isinstance(cause, str) and cause else {}),
+            }
         if str(operation["kind"]).startswith("pet_"):
             details = error.get("details")
             cause = details.get("cause") if isinstance(details, dict) else None
@@ -378,7 +440,6 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "shop_sale_subject_changed",
             "shop_sale_dominator_changed",
             "shop_current_equipment_changed",
-            "shop_recharge_rejected",
             "inventory_full",
             "skills_unavailable",
             "shop_lifecycle_rejected",
@@ -408,6 +469,9 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         ):
             return {"ok": False, "status": "rejected", "reason": code}
     if response.get("ok") is not True or not isinstance(data, dict):
+        code = error.get("code") if isinstance(error, dict) else None
+        if str(operation["kind"]).startswith("shop_") and isinstance(code, str):
+            raise SupplySupervisorError(f"{operation['kind']} 未确认：{code}。")
         raise SupplySupervisorError("主控操作缺少明确回执。")
     kind = operation["kind"]
     if kind == "dismiss_notice":
@@ -628,7 +692,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         ):
             raise SupplySupervisorError("待穿清单与主控核实的装备槽不符。")
         args.extend(["--origin", str(origin["x"]), str(origin["y"]), str(origin["hp"])])
-    shop = _shop(supervisor, operation["npc_id"]) if kind == "shop_close" else None
+    shop = _shop(supervisor, request, operation) if kind == "shop_close" else None
     _check_scene(supervisor, request, handoff)
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
         raise SupplySupervisorError("主控交接已过期。")
@@ -644,7 +708,8 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             try:
                 result["shop"] = _shop(
                     supervisor,
-                    operation["npc_id"],
+                    request,
+                    operation,
                     groups=cast(JsonObject, handoff["resume"]).get("needs_groups") is True,
                 )
             except SupplySupervisorError as error:
