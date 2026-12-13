@@ -87,6 +87,16 @@ s = e.step(.01)
 assert(s.phase == "paused" and s.target_id == 0 and not e.held and not s.x and s.scope_seq == 4)
 assert(e.events == 2 and e.audit.primary_sent == 2 and e.audit.scope_seq == 3)
 
+-- 同一个窗口持续刷新，旧目标离场与新目标出现之间可能没有空拍。
+-- 即使没有扣蓝或可比较的 HP，连续换怪也不能误报同一目标停滞。
+e = setup(100, "primary")
+for i = 1, 18 do
+    e.w.mobs = {mob(i, 90)}
+    local step = e.step(1)
+    assert(step.phase == "engaged" and step.target_id == i, step.reason)
+end
+assert(e.casts == 18)
+
 -- 补位带左闭右开。越界、借道、租约过期后都不续攻；不把旧指令当作自由狩猎。
 e = setup(100, "edge")
 e.w.mobs = {mob(1, 100), mob(2, 120)}

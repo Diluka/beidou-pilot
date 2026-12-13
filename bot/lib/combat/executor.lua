@@ -484,7 +484,7 @@ local function prepare_hunt(state, task, world, env)
             or state.jump and (not target.y or target.x < order.region_left or target.x > order.region_right
                 or target.y < order.region_top or target.y > order.region_bottom) then
             release_skill(env)
-            state.pending_hits[state.target_id] = nil
+            -- 只撤输入和站位；旧实例离场仍需由 observe_hit 更新进展时钟。
             state.target_id, state.skill_id, state.jump, state.stance = nil, nil, nil, nil
             state.hunt_blocked, state.tactic, state.last_state_at = nil, nil, nil
         end
