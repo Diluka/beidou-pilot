@@ -1,6 +1,7 @@
 -- 新主控的角色状态管理。只读当前拍的角色和背包，不用来源编号推断效果强度。
 local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
+local items = require("lib.agent.condition_items")
 local supply = require("lib.agent.supply_catalog")
 local config = require("lib.config")
 local defaults = require("defaults")
@@ -40,6 +41,8 @@ local function record(self, ctx, action, status, reason)
         hp = actor and actor.hp,
         mp = actor and actor.mp,
         character_id = self.actor,
+        dispatched = action.dispatched,
+        quantity_before = action.quantity,
     }
     self.report.status, self.report.last = status, event
     io_module.event(ctx, "agent/condition", event)
@@ -229,7 +232,7 @@ local function observe_buffs(actor)
     if not actor or actor.buffs_status ~= "ok" or not actor.buffs then return end
     local active = {}
     for _, entry in ipairs(actor.buffs) do
-        active[entry.stat] = entry
+        if entry.disease or not active[entry.stat] then active[entry.stat] = entry end
     end
     return active
 end
@@ -237,21 +240,29 @@ end
 local function confirm(self, ctx, actor, pending, active, stock)
     local now = ctx.tick.time
     local confirmed, rejected
+    local consumed = pending.quantity and stock and (stock[pending.id] or 0) == pending.quantity - 1
     if pending.resource then
-        confirmed = stock
-            and (stock[pending.id] or 0) == pending.quantity - 1
-            and actor[pending.resource]
-            and actor[pending.resource] > pending.before
+        confirmed = consumed and actor[pending.resource] and actor[pending.resource] > pending.before
+    elseif pending.cleanses then
+        confirmed = consumed and active ~= nil
+        for stat in pairs(pending.cleanses) do
+            if active and active[stat] and active[stat].disease then confirmed = false end
+        end
     elseif active and meets(active, pending.effects) then
         -- 初始值之后可能还有同属性的有效值重发，不能按第一拍的临时峰值结算。
-        confirmed = pending.observed
+        confirmed = pending.observed and (pending.kind == "skill" or consumed)
         pending.observed = true
     else
         pending.observed = nil
     end
     if pending.held then
         local slot = ctx.game.player.status().slots[pending.kind == "skill" and "attack" or "item"]
-        rejected = slot.feedback_session_id == ctx.tick.script_id and slot.effect == "rejected" and slot.reason
+        if slot.feedback_session_id == ctx.tick.script_id then
+            pending.dispatched = slot.dispatched
+            rejected = slot.effect == "rejected"
+                and (pending.kind == "skill" or slot.dispatched == false)
+                and slot.reason
+        end
         withdraw(self, ctx)
     end
     if not confirmed and not rejected and now - pending.sent < 2 then return true end
@@ -284,11 +295,11 @@ function M.step(self, ctx, state, world)
         return false
     end
     local active = observe_buffs(game.character)
-    local stock = self.items and (hp_low or mp_low or self.pending) and counts(game.inventory)
+    local stock = counts(game.inventory)
     local pending = self.pending
     if pending then
         if confirm(self, ctx, c, pending, active, stock) then return true end
-        return state.return_hunt ~= nil and hp_low and self.unknown.hp == nil
+        if not hp_low then return false end
     end
     if (game.dialog and game.dialog.dialog_open) or (game.shop and game.shop.open) then
         release(self, ctx)
@@ -298,9 +309,19 @@ function M.step(self, ctx, state, world)
     if not mp_low then self.unknown.mp = nil end
     local action
     if state.return_hunt and hp_low and stock and now < (self.next_item or 0) then return true end
-    if stock and now >= (self.next_item or 0) then
-        if hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
-        if not action and mp_low and not self.unknown.mp then action = potion(self, c, stock, "mp", 2) end
+    local usable = stock and now >= (self.next_item or 0) and not (state.maintenance and state.maintenance.scroll)
+    if usable then
+        local slot = game.player.status().slots.item
+        usable = not slot.input_action and not slot.protected and not slot.protection_releasing
+    end
+    if usable then
+        if self.items and hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
+        if not action and not self.unknown[2050004] and now >= (self.cooldown[2050004] or 0) then
+            action = items.cleanse(stock, active)
+        end
+        if not action and self.items and mp_low and not self.unknown.mp then
+            action = potion(self, c, stock, "mp", 2)
+        end
     end
     local worker = state.maintenance
     if not action and (self.exclusive or now >= self.next_scan) then
@@ -319,13 +340,33 @@ function M.step(self, ctx, state, world)
         then
             local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
             local candidates = skills.candidates(c, self.catalog, active, game.inventory, floor)
-            local ready = {}
-            for _, option in ipairs(candidates) do
-                local unknown = self.unknown[option.id]
-                if unknown and meets(active, unknown.effects) then self.unknown[option.id] = nil end
-                if not self.unknown[option.id] and now >= (self.cooldown[option.id] or 0) then
-                    ready[#ready + 1] = option
+            if usable then items.add_buffs(candidates, stock) end
+            local ready, blocked = {}, {}
+            -- 上一笔可能已生效但尚未观测到，不能换一个来源覆盖同一属性。
+            for id, unknown in pairs(self.unknown) do
+                if unknown.effects then
+                    if
+                        meets(active, unknown.effects)
+                        and (unknown.kind == "skill" or stock and (stock[id] or 0) == unknown.quantity - 1)
+                    then
+                        self.unknown[id] = nil
+                        self.cooldown[id] = unknown.sent + (unknown.cooltime or 0)
+                    else
+                        for stat in pairs(unknown.effects) do
+                            blocked[stat] = true
+                        end
+                    end
                 end
+            end
+            for _, option in ipairs(candidates) do
+                local conflict = false
+                for stat in pairs(option.effects) do
+                    if blocked[stat] then
+                        conflict = true
+                        break
+                    end
+                end
+                if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
             action = M.choose(ready, active)
         end

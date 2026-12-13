@@ -506,7 +506,13 @@ def _await_agent_sessions(
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
-        scripts = bridge.snapshot().get("scripts", [])
+        # 已受理的主控可能立即复活换图。只重读状态，不能重发 start。
+        try:
+            scripts = bridge.snapshot().get("scripts", [])
+        except ClientError as error:
+            if error.code != "stale_bridge_state" or time.monotonic() >= deadline:
+                raise
+            continue
         found = _agent_session_ids(scripts, package_root)
     return {"agent_sessions": found}
 
@@ -692,7 +698,7 @@ def start_default_bot(
             report.update(
                 _await_agent_sessions(
                     bridge,
-                    bridge.snapshot().get("scripts", []),
+                    [report["script"]] if report.get("script") else [],
                     controller_id=report["script_id"],
                     package_root=package_root,
                 )

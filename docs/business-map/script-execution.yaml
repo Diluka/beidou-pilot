@@ -329,7 +329,7 @@ flows:
       - {id: wait-interrupted, kind: action, name: 重新观察当前会话, summary: CLI 等待结束后查询 script status，并核对相同实例和 script.id；不自动取消也不重放。, concept: script-execution.status}
       - {id: post-wait, kind: decision, name: 当前会话状态是否可确认, summary: 区分匹配脚本仍运行、已达终态或身份/新鲜度不足。}
       - {id: wait-unknown, kind: outcome, name: 保留未确认的等待结果, summary: 状态身份或新鲜度无法确认时不发送旧取消、不重放脚本，并报告结果未确认。, concept: script-execution.status}
-      - {id: async-return, kind: action, name: 异步受理后返回, summary: start 不等待最终终态，返回脚本身份与当前状态；如果仍在运行，Runtime 继续持有。}
+      - {id: async-return, kind: action, name: 异步受理后返回, summary: start 不等待最终终态，返回脚本身份与当前状态；如果仍在运行，Runtime 继续持有。, notes: 新版主控启动即复活时，切图可短时暂停采样。发现子会话期间只在原期限内重读过期快照，不重新启动或重复复活。}
       - {id: async-control, kind: decision, name: 调用方后续如何控制活动会话, summary: 可观察并保留运行中的会话，或按精确 script.id 发出明确取消。}
       - {id: async-active, kind: outcome, name: 脚本继续由 Runtime 持有, summary: 调用方离开或继续观察不停止会话；后续仍可通过状态查询和明确取消核对。}
       - {id: ending, kind: decision, name: 会话因何结束, summary: 入口正常返回 done，或期限、身份变化、离开游戏、明确取消与错误触发停止。}

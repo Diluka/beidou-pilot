@@ -154,6 +154,30 @@ class TickCliContract(unittest.TestCase):
                         self.assertEqual(context["condition_catalog"], str(expected))
                         self.assertEqual(condition.call_args.args[1], expected)
 
+    def test_agent_start_during_revive_only_rereads_stale_state(self):
+        from beidou_pilot.cli import _await_agent_sessions
+
+        root = Path("/opt/beidou-pilot/bot")
+        workers = [
+            {"status": "running", "module_root": str(root), "modules": [{"name": name}], "id": name}
+            for name in ("lib.agent.scheduler", "lib.combat.executor", "lib.movement.executor")
+        ]
+        with (
+            patch.object(
+                self.client, "snapshot", side_effect=[ClientError("stale_bridge_state", "换图"), {"scripts": workers}]
+            ),
+            patch("beidou_pilot.cli.time.sleep"),
+        ):
+            result = _await_agent_sessions(self.client, [], controller_id="manager", package_root=root)
+            self.assertEqual(set(result["agent_sessions"]), {"scheduler", "combat", "movement"})
+        with (
+            patch.object(self.client, "snapshot", side_effect=ClientError("bridge_session_mismatch", "换角色")),
+            patch("beidou_pilot.cli.time.sleep"),
+            self.assertRaises(ClientError) as error,
+        ):
+            _await_agent_sessions(self.client, [], controller_id="manager", package_root=root)
+        self.assertEqual(error.exception.code, "bridge_session_mismatch")
+
     def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
         bot = self.files.root / "image" / "bot"
         (bot / "lib").mkdir(parents=True)

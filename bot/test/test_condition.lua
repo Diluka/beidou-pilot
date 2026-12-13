@@ -168,6 +168,38 @@ c.mp, c.hp = 100, 50
 inv.checksums_valid = false
 assert(not step(15) and uses == 2)
 inv.checksums_valid = true
+-- 负面状态必须是实际疾病；普通同名位、眩晕不能消耗万能药。只能在药品减一且疾病消失后确认。
+c.hp = 100
+local cure = medicine(2050004, 0, 0)
+c.buffs = { { stat = "SLOW", disease = false }, { stat = "STUN", disease = true } }
+assert(not step(16) and uses == 2)
+c.buffs = { { stat = "SEAL", disease = true }, { stat = "POISON", disease = true } }
+assert(step(17) and plan.pending.id == 2050004 and uses == 3)
+cure.quantity = 2
+c.buffs = { { stat = "POISON", disease = true } }
+assert(step(17.1) and plan.pending)
+c.buffs = {}
+assert(not step(17.2) and events[#events].status == "confirmed")
+local low = medicine(2002002, 0, 0)
+local high = medicine(2002003, 0, 0)
+medicine(2022179, 0, 0, true)
+slots.item.input_action = "use_item"
+assert(not step(18) and uses == 3)
+slots.item.input_action = nil
+assert(step(19) and plan.pending.id == 2002003 and uses == 4)
+high.quantity = 2
+assert(step(19.1))
+c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
+assert(step(19.2) and not step(19.3) and events[#events].status == "confirmed")
+assert(not step(20) and low.quantity == 3 and uses == 4)
+c.buffs = {}
+assert(step(21) and plan.pending.id == 2002003)
+high.quantity = 1
+assert(step(21.1) and not step(23.2) and events[#events].status == "unknown")
+assert(not step(24) and uses == 5, "cannot switch to weaker source after uncertain consumption")
+c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
+assert(not step(25) and not plan.unknown[2002003])
+inv.items = {}
 -- 真实主控：死亡时撤旧单，手动请求并入自动复活。未恢复前的停止必须丢掉返程。
 local conf = assert(io.open(ctx.state.bot_root .. "/config.conf", "w"))
 conf:write("target_job=232\nresident_rewards_enabled=0\n")

@@ -150,6 +150,7 @@ nodes:
       - {kind: file, value: bot/lib/agent/manager.lua, description: 停止旧动作、交还控制权，重新核实狩猎目标。}
       - {kind: file, value: bot/lib/agent/condition.lua, description: 根据角色当前状态选择动作并确认效果。}
       - {kind: file, value: bot/lib/agent/condition_skills.lua, description: 从已学技能和本级资料取得增益属性。}
+      - {kind: file, value: bot/lib/agent/condition_items.lua, description: 区分普通怪物掉落药和万能药可解除的疾病。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeBuffs.cpp, description: 读取本角色实际收到和撤销的临时属性。}
   - id: character-care.survival
     kind: scenario
@@ -317,10 +318,10 @@ flows:
       - {id: release, kind: action, name: 结束旧动作并放键, summary: 只记住仍在进行的持续狩猎目标，不重放一次性任务。}
       - {id: revive, kind: decision, name: 同一角色已复活并落地吗？, summary: 手动与自动合并为一次确认，派发未知不再点。, concept: character-care.revive}
       - {id: resume, kind: outcome, name: 恢复生命后再核对原狩猎, summary: 没有新命令且生命高于下限才可返程。到原图后按新场景重建狩猎。, notes: 待命保持待命；停止、新指令、身份不符、恢复未确认或无可用返程路线都不重启旧任务。}
-      - {id: need, kind: decision, name: 现在需要恢复吗？, summary: 先补生命，再补法力；只使用背包中已核实的恢复品。}
-      - {id: buff, kind: decision, name: 有明确更好的增益吗？, summary: 先关键防御，再战斗和收益。按已学等级与当前每项属性比较。, notes: 同值不续，弱效果不替换强效果，多项效果不得降低任一项。资料缺失或时机不合适时跳过。}
+      - {id: need, kind: decision, name: 现在需要恢复吗？, summary: 先补生命，再解可识别的异常、补法力。, notes: 万能药仅用于中毒、黑暗、诅咒、封印、虚弱、减速。无对应疾病时不吃，不对眩晕等使用，不施放解异常技能。}
+      - {id: buff, kind: decision, name: 有明确更好的增益吗？, summary: 先关键防御，再战斗和收益。技能和普通掉落药共同择优。, notes: 按已学等级与背包已有的普通掉落品比较，不采购增益药。同值不续，等效优先技能，弱效果不替换强效果，多项效果不得降低任一项。资料缺失或时机不合适时跳过。}
       - {id: use, kind: action, name: 执行一次并撤下输入, summary: 用药不抢攻击槽，技能等待移动和战斗放键。}
-      - {id: check, kind: decision, name: 观察到了实际效果吗？, summary: 核对药品数量和恢复效果，或核对所需的临时属性。}
+      - {id: check, kind: decision, name: 观察到了实际效果吗？, summary: 核对生命法力回升、目标疾病解除或增益生效。用药还要核对数量减一。}
       - {id: done, kind: outcome, name: 按最新状态继续, summary: 不因缺药、无技能或已有更好效果阻塞正常任务。}
       - {id: unknown, kind: outcome, name: 记录未确认并停止重放, summary: 受理、派发或扣蓝均不能作为效果确认。}
     transitions:
