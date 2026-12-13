@@ -292,6 +292,7 @@ local function accept_task(state, fact, env)
     state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
     state.params = {
         hunt = fact.hunt,
+        maintenance = fact.maintenance,
         goal_kind = fact.goal_kind,
         rope = fact.rope,
         x = tonumber(fact.x),
@@ -975,6 +976,12 @@ local function tick(state, env)
         end
     end
     local portal_pending = portal and portal.pressed_at
+    -- 跨图门户已在上面观察；同图门户按下后也只能先核实结果。其余未完成的
+    -- 接近动作交回维护模块，结束的是当前步行子段，不是父目标。
+    if params.maintenance and env.dialog_open and not portal_pending then
+        finish(state, env, "blocked", "dialog_open")
+        return true
+    end
     if params.hunt or portal_pending then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform

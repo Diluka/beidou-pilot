@@ -25,6 +25,7 @@ local function env_of(context, now)
         now = now,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
+        dialog_open = context.game.dialog and context.game.dialog.dialog_open,
         facing = function()
             local facing = context.game.world.facing
             return facing and facing:lower()

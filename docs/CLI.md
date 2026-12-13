@@ -378,16 +378,17 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
-| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 开发服单宠出战核验和受控召唤。需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
-| `pet offers` | 仅开发服，核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
+| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 单宠出战核验和受控召唤。需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
+| `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
+| `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，重新入图确认新增装备且原槽未丢失。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过原版消费栏喂一次，核对同一实例饱满度上升与库存减一。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏，刷新后确认另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
-| `shop read --include-recharges` | 开发服在普通商店中读取未满组的 `recharges` 和有价基础商品 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
-| `shop recharge ITEM --expect-npc NPC --slot SLOT --quantity-before N --capacity CAP --cost PRICE` | 开发服按消费栏原槽充满一组，核对原版消费页中的可见行、唯一充值确认窗、原组充满和精确扣款。其他同类槽位不能变化。 |
-| `shop buy-group ITEM --expect-npc NPC --capacity CAP --cost PRICE` | 开发服只买一组基础海星镖或子弹，按一个新满槽和整组价格核对，不替换已有组。 |
+| `shop read --include-recharges` | 在普通商店中读取未满组的 `recharges` 和有价基础商品 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
+| `shop recharge ITEM --expect-npc NPC --slot SLOT --quantity-before N --capacity CAP --cost PRICE` | 按消费栏原槽充满一组，核对原版消费页中的可见行、唯一充值确认窗、原组充满和精确扣款。其他同类槽位不能变化。 |
+| `shop buy-group ITEM --expect-npc NPC --capacity CAP --cost PRICE` | 只买一组基础海星镖或子弹，按一个新满槽和整组价格核对，不替换已有组。 |
 | `cashshop read` | 只读商城商品页、三种点券余额、页码、商品与确认窗/提示窗候选 |
 | `cashshop open`、`cashshop close` | 原生进入现金商城；或点击商城 EXIT（Return to Game）退出并确认角色回到游戏场景 |
 | `cashshop expand --type equip\|use\|setup\|etc` | 已校验的点券购买扩容事务；核对点券差额与对应背包栏位 +8 |
@@ -473,11 +474,11 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 ## 机器人补给
 
-**开发服的无限期默认 Bot 在没有宠物时会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，确认整单余额后才会下单；不足时最多尝试一次新人福利并重新核对原单。单品购买仅供已放键的主控交接，独立 `pet offers` 不会下单。未知交付不能自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度和登录时的药品与装备；`cashshop read --debug` 的 `locker` 表示当前已购清单，只有 `complete=true` 才可判断是否为空。
+**`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，确认整单余额后才会下单；不足时最多尝试一次新人福利并重新核对原单。单品购买仅供已放键的主控交接，独立 `pet offers` 不会下单。未知交付不能自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度和登录时的药品与装备；`cashshop read --debug` 的 `locker` 表示当前已购清单，只有 `complete=true` 才可判断是否为空。
 
-**新版开发服**：在 `dev` 的无限期默认 Bot 中，`quick supply --instance-id INSTANCE_ID --character-id CID`、游戏内 `#补给` 及低库存请求均交给同一 Lua 补给模块。每轮检查全部适用物资，按真实库存、金币和商店报价购买；不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
+**新版补给**：Web「开始补给」调用 `quick supply --instance-id INSTANCE_ID --character-id CID`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 
-`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[开发服常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#开发服常驻维护与跨图导航)。
+`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
 **旧版补给工具**：下述 `plan.conf` 和 `supply.conf` 仅用于 legacy 工作流。
 

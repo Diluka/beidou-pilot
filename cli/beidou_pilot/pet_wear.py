@@ -1,11 +1,11 @@
-"""开发服：独占背包穿一件宠物装备，经商城回图后再确认穿戴结果。"""
+"""独占背包穿一件宠物装备，经商城回图后再确认穿戴结果。"""
 
-import os
 import time
 from typing import cast
 
 from . import cashshop, pet, pet_offers, ui
 from .backend import Backend, ClientError, JsonObject
+from .control_lease import require_maintenance
 from .engines.inventory import InventorySnapshot
 from .engines.ui import UIWindow
 from .items import BAG_EQUIP_TAB
@@ -14,8 +14,7 @@ from .items import BAG_EQUIP_TAB
 def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: int) -> JsonObject:
     attempted = False
     try:
-        if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-            raise ClientError("unsupported_capability", "宠物穿戴仅适用于开发服。")
+        require_maintenance()
         if (
             not (item_id // 10000 == 180 or 1812000 <= item_id <= 1812007)
             or not 1 <= slot <= 24

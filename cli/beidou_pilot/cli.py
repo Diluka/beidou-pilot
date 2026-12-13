@@ -28,7 +28,7 @@ from .bot_package import (
     legacy_bot_entry,
 )
 from .catalog import Catalog
-from .control_lease import require_control_lease_owner
+from .control_lease import maintenance_supported, require_control_lease_owner, require_maintenance
 from . import dialogs
 from .quick_rewards import TIERS
 from .rules import advancement
@@ -270,11 +270,12 @@ def parser() -> Parser:
         "action",
         nargs="?",
         default="read",
-        choices=["read", "select", "next", "confirm", "yes", "no", "back", "end", "advance"],
+        choices=["read", "select", "next", "confirm", "yes", "no", "back", "end", "advance", "dismiss-notice"],
     )
     q.add_argument("selector", nargs="?")
+    q.add_argument("--npc-id", type=int, help="dismiss-notice 仅供主控交接时核实任务说明页")
     q.add_argument("--accept", action="store_true", help="advance遇Yes/No时明确接受")
-    q.add_argument("--seconds", type=float, default=20)
+    q.add_argument("--seconds", type=float)
     q = command("notifications", "读取所有原生通知气泡，按当前引用响应真实按钮")
     q.add_argument("action", choices=["read", "respond"], default="read", nargs="?")
     q.add_argument("reference", nargs="?", help="notifications read返回的当前@notification引用")
@@ -285,7 +286,7 @@ def parser() -> Parser:
     q.add_argument("action", choices=["read", "input-status"], default="read", nargs="?")
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
-    q = command("pet", "在开发服通过原版装备窗口核对或激活唯一宠物")
+    q = command("pet", "通过原版窗口核对、激活或照料宠物")
     q.add_argument(
         "action",
         choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed", "hp", "mp"],
@@ -616,7 +617,7 @@ def start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
-    if not use_legacy and os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
+    if not use_legacy and maintenance_supported():
         from . import supply_catalog
         from .control_lease import TOKEN_ENV, require_workflow_character
 
@@ -625,13 +626,15 @@ def start_default_bot(
         extra["agent_login"] = automatic
         catalog_path = backend.runtime.run_dir / "agent-supply.tsv"
         try:
-            supply_catalog.prepare(backend, catalog_path)
+            catalog_error = supply_catalog.prepare(backend, catalog_path)
         except ClientError as error:
             if error.code != "supply_catalog_unavailable":
                 raise
             extra["supply_error"] = error.code
         else:
             extra["supply_catalog"] = str(catalog_path)
+            if catalog_error:
+                extra["supply_error"] = catalog_error
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
         if resume:
             payload = json.loads(resume)
@@ -1242,10 +1245,16 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             control_factory=lambda: control(backend, "ship await"),
         )
     if cmd == "dialog":
+        if args.action == "dismiss-notice":
+            if args.selector is not None or args.accept or args.seconds is not None:
+                raise ClientError("agent_notice_rejected", "结束任务说明页只接受 --npc-id 9000066。")
+            return dialogs.dismiss_notice(backend, args.npc_id)
+        if args.npc_id is not None:
+            raise ClientError("usage", "--npc-id 仅用于 dialog dismiss-notice。")
         if args.action == "read":
             return backend.read("dialog")
         if args.action == "advance":
-            return dialogs.advance(backend, accept=args.accept, seconds=args.seconds)
+            return dialogs.advance(backend, accept=args.accept, seconds=20 if args.seconds is None else args.seconds)
         if args.action == "select" and args.selector is None:
             raise ClientError("usage", "dialog select需要文字、索引或当前引用。")
         return dialogs.act(backend, args.action, args.selector)
@@ -1419,8 +1428,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.include_recharges and args.action != "read":
             raise ClientError("usage", "--include-recharges 仅用于 shop read。")
         if args.action in ("recharge", "buy-group") or args.include_recharges:
-            if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-                raise ClientError("unsupported_capability", "补充式物品报价和交易目前仅支持开发服。")
+            require_maintenance()
         if args.action in ("recharge", "buy-group"):
             if (
                 any(

@@ -35,6 +35,7 @@ workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
 客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
 cache_dir 为角色目录内的宿主绝对路径，默认 <workbench>/cache；容器内固定为 /cache。
 两区只读取主检出 private/workbenches/config 下对应的服务器配置与共享资源路径。
+Bot 商店索引由同版本服务器共用，目录为主检出的 private/bot-data/shops。
 开发服 stop 不清库；角色工作台 close 不停止服务器。脚本相对当前角色的 scripts/。
 EOF
 }
@@ -585,8 +586,15 @@ resource_path() {
 if [ "$command" != build ] && [ "$command" != resources-check ]; then
     read_server
     resolve_target
+    server_ref=$(jq -r '.Config.Image // empty' <<<"$server_info")
+    if [[ "$server_ref" =~ ^ghcr\.io/beidoums/beidou-server-all:v([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+        BEIDOU_SHOP_SERVER_VERSION="beidou-server-${BASH_REMATCH[1]}"
+    elif [[ ! "${BEIDOU_SHOP_SERVER_VERSION:-}" =~ ^beidou-server-[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+        BEIDOU_SHOP_SERVER_VERSION=
+    fi
     if [ "$command" = plan ]; then
-        jq -nc --argjson data "$resolved" '{ok:true,command:"plan",data:$data}'
+        jq -nc --argjson data "$resolved" --arg version "$BEIDOU_SHOP_SERVER_VERSION" \
+            '{ok:true,command:"plan",data:($data + {shop_server_version:$version})}'
         exit 0
     fi
 fi
@@ -938,7 +946,8 @@ if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er
 world=$(jq -er .world <<<"$identity")
 channel=$(jq -er .channel <<<"$identity")
 chat_config_dir="$config_root/chat"
-mkdir -p "$chat_config_dir"
+shop_dir="$main_root/private/bot-data/shops"
+mkdir -p "$chat_config_dir" "$shop_dir"
 exec 7>"$main_root/private/workbenches/.start.lock"
 flock 7
 if [ -f "$record" ]; then
@@ -960,10 +969,7 @@ export MAPLE_LOGIN_MODE=character
 if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
 export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
-server_ref=$(jq -r '.Config.Image // empty' <<<"$server_info")
-if [[ "$server_ref" =~ ^ghcr\.io/beidoums/beidou-server-all:v([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
-    export BEIDOU_SHOP_SERVER_VERSION="beidou-server-${BASH_REMATCH[1]}"
-fi
+export BEIDOU_SHOP_DIR_HOST="$shop_dir" BEIDOU_SHOP_SERVER_VERSION
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')

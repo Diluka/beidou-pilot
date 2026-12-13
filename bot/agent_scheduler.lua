@@ -54,6 +54,7 @@ local function request_spec(request)
     if request.kind == "navigate" then
         local target = {
             kind = request.target_kind or "point",
+            maintenance = request.maintenance,
             tolerance = tonumber(request.tolerance) or 12,
         }
         if type(request.x) == "number" then target.x = request.x end
@@ -202,6 +203,7 @@ function main(context)
         end
     elseif request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
+        cancel_dev_goal(agent, dev, now)
         local spec = request_spec(request)
         state.agent_crossing = spec and spec.target and spec.target.kind == "crossing"
         state.crossing_generation = state.agent_crossing and context.tick.scene_generation or nil
@@ -218,7 +220,6 @@ function main(context)
             else
                 state.agent_request_error = tostring(reason or "submit_failed")
             end
-            dev.file_id, dev.goal_id = nil, nil
             io_module.event(context, "agent/request", {
                 request_id = request.request_id,
                 goal_id = goal_id or "",
@@ -226,6 +227,8 @@ function main(context)
                 reason = state.agent_request_error or "",
             })
         end
+    elseif request and request.kind == "maintenance" then
+        cancel_dev_goal(agent, dev, now)
     elseif not request and now >= dev.next_check_at then
         local current = scheduler.goal_status(agent, state.agent_goal_id)
         if current and current.kind == "hunt" and current.state == "active" then

@@ -75,6 +75,7 @@ class PetTest(unittest.TestCase):
         else:
             self.windows[pet._BAG] = self.bag
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_single_click_then_verify(self):
         self.indicator.side_effect = lambda panel: self.clicks == 1
         result = pet.inspect_pet(self.backend, 5000003, 1, summon=True)
@@ -110,6 +111,7 @@ class PetTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "pet_window_blocked")
         self.backend.desktop.assert_not_called()
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_only_exact_login_guide_can_be_dismissed(self):
         guide = {
             "npc_id": 9010000,

@@ -1,3 +1,5 @@
+import type { ActionRequest } from "./contracts.ts";
+
 export type CharacterIdentity = { instanceId: string; characterId: number };
 export type QuickContext = CharacterIdentity & { hp: number | null; runId: string; mapId?: number };
 export type QuestOption = { id: number; name: string };
@@ -75,14 +77,20 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
   return { ...choices, accepted: choices.accepted.filter(matches), available: choices.available.filter(matches) };
 }
 
-export function quickJobReceipt(payload: unknown, hunt = false): {
-  message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string;
+export type SupplyStatus = "completed" | "already_full" | "partial";
+
+export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"]): {
+  message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
 } | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
-    if (hunt) {
+    if (action === "supply") {
+      if (data.status !== "completed" && data.status !== "already_full" && data.status !== "partial") return null;
+      return { message: data.message, confirmed: true, supplyStatus: data.status };
+    }
+    if (action === "hunt") {
       if (data.status !== "accepted" || typeof data.request_id !== "string" || !data.request_id) return null;
       return { message: data.message, confirmed: true, huntRequestId: data.request_id };
     }

@@ -60,7 +60,7 @@ desktop_pids+=("$quest_supervisor_pid")
 python3 -m beidou_pilot.supply_supervisor >>"$run_dir/supply-supervisor.log" 2>&1 &
 supply_supervisor_pid=$!
 desktop_pids+=("$supply_supervisor_pid")
-if [ "${BEIDOU_WORKBENCH_ENV:-}" = dev ]; then
+if [ "${BEIDOU_WORKBENCH_ENV:-}" = dev ] || [ "${BEIDOU_WORKBENCH_ENV:-}" = live ]; then
   python3 -m beidou_pilot.agent_routes >>"$run_dir/agent-routes.log" 2>&1 &
   routes_pid=$!
   desktop_pids+=("$routes_pid")

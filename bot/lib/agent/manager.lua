@@ -716,7 +716,7 @@ local function handle_command(context, state, command, now)
             worker.job.id = command.id
             return accept_command(context, command)
         end
-        if command.kind == "supply" and not worker.catalog then
+        if command.kind == "supply" and not maintenance.can_supply(worker) then
             return reject_command(context, command, "supply_catalog_unavailable")
         end
         cancel_active(context, state, "superseded")
@@ -792,16 +792,19 @@ local function handle_maintenance(context, state, result)
         local child = result.request
         state.leg = (state.leg or 0) + 1
         child.command_id = worker.job.id or "supply"
+        child.maintenance = true
         child.request_id = context.tick.script_id .. "-leg-" .. state.leg
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
-    elseif result.kind == "start_supply" or result.kind == "start_care" then
+    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice" then
         local previous = state.active_request
         if previous then
             state.pending_moves[previous.request_id] = nil
-            cancel_active(context, state, result.kind == "start_care" and "pet_care" or "restock")
+            cancel_active(context, state, result.kind == "start_supply" and "restock" or "pet_care")
         end
-        if result.kind == "start_care" then
+        if result.kind == "start_notice" then
+            worker.job = {kind = "notice", auto = true}
+        elseif result.kind == "start_care" then
             local kind = result.request.kind == "pet_feed" and "feed" or "potion"
             worker.job = {kind = kind, auto = true, request = result.request}
         else
@@ -891,11 +894,7 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
-    -- 换图后活动 NPC 可能主动弹出对话并拦截移动。保留对话，不向窗口继续发送方向键。
-    if worker and worker.child and context.game.dialog and context.game.dialog.dialog_open then
-        cancel_active(context, state, "dialog_blocked")
-        worker.suppress = true
-    end
+    -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
     local paused, handoff
     if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
     if worker and not paused and not state.profession.refuge then
