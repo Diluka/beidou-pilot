@@ -7,18 +7,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace BeiDouBridge {
 namespace NativePartyFacts {
 
 // BeiDou 1.12 PacketCreator.getCharInfo, partyCreated, updateParty and addPartyStatus.
-// Only the local login and the six member CIDs are retained. Never infer a team from HP or an invite.
+// Never infer membership from HP, a pending invitation or a successfully sent command.
 class State {
     using Slots = std::array<std::uint32_t, 6>;
     std::uint32_t actor = 0;
     std::uint32_t party = 0;
+    std::uint32_t leader = 0;
+    std::uint32_t invitation = 0;
     std::uint64_t generation = 0;
     bool known = false;
+    bool awaitingRoster = false;
     Slots members{};
 
     static std::uint32_t Read(const unsigned char* data) {
@@ -27,7 +31,10 @@ class State {
         return result;
     }
 
-    void Update(bool confirmed, std::uint32_t id = 0, Slots slots = {}) {
+    void Update(bool confirmed, std::uint32_t id = 0, Slots slots = {}, std::uint32_t captain = 0) {
+        awaitingRoster = false;
+        if (id || !confirmed || known) invitation = 0;
+        leader = captain;
         if (known == confirmed && party == id && members == slots) return;
         known = confirmed;
         party = id;
@@ -48,20 +55,42 @@ public:
             Update(false);
             actor = 0;
             if (code == 0x7D && size >= 33 && Read(data + 4) == 0x101 && Read(data + 20) == UINT32_MAX
-                && Read(data + 24) == UINT32_MAX && data[28] == 0)
+                && Read(data + 24) == UINT32_MAX && data[28] == 0) {
                 actor = Read(data + 29);
+                awaitingRoster = actor != 0;
+            }
+            return;
+        }
+        // In 1.12 PlayerLoggedinHandler sends the LOG_ONOFF roster of a returning member
+        // before enableReport. Only close this initial window; never repair a bad roster by absence.
+        if (code == 0x2F && size == 1 && data[0] == 1 && awaitingRoster) {
+            Update(true);
             return;
         }
         if (!actor || code != 0x3E) return;
         if (!size) return Update(false);
         const auto op = data[0];
+        if (op == 4) {
+            if ((known || awaitingRoster) && !party && size > 8 && size == 8u + data[5] + (data[6] << 8)
+                && !data[size - 1]) {
+                const auto id = Read(data + 1);
+                if (id && id <= INT32_MAX) invitation = id;
+            }
+            return;
+        }
+        if (op == 0x1B && party) {
+            const auto next = size == 6 ? Read(data + 1) : 0;
+            if (!next || !Contains(next)) return Update(false);
+            leader = next;
+            return;
+        }
         if (op != 8 && op != 7 && op != 15 && op != 12) return;
         if (size < 5) return Update(false);
         const auto id = Read(data + 1);
         if (!id || id > INT32_MAX) return Update(false);
         if (op == 8) {
             if (size != 21) return Update(false);
-            return Update(true, id, Slots{{actor}});
+            return Update(true, id, Slots{{actor}}, actor);
         }
         std::size_t offset = 5;
         if (op == 12) {
@@ -88,10 +117,27 @@ public:
         if (op == 12 && Read(data + 5) == actor) return Update(true);
         if (std::find(slots.begin(), slots.end(), actor) == slots.end()) return Update(false);
         std::sort(slots.begin(), slots.begin() + count);
-        Update(true, id, slots);
+        const auto captain = Read(data + offset + 6 * (4 + 13 + 3 * 4));
+        if (!captain || std::find(slots.begin(), slots.end(), captain) == slots.end()) return Update(false);
+        Update(true, id, slots, captain);
     }
 
     bool Joined(std::uint32_t cid) const { return cid == actor && party != 0; }
+
+    bool Contains(std::uint32_t cid) const { return std::find(members.begin(), members.end(), cid) != members.end(); }
+
+    bool CanInvite(std::uint32_t cid) const {
+        return known && actor == cid && (party == 0 || (leader == cid && !members.back()));
+    }
+
+    bool IsLeader(std::uint32_t cid) const { return Joined(cid) && cid == leader; }
+
+    std::uint64_t Generation() const { return generation; }
+
+    std::uint32_t TakeInvitation(std::uint32_t cid) {
+        if (cid != actor || !known) return 0;
+        return std::exchange(invitation, 0);
+    }
 
     MapleControl::Value Character(std::uint32_t cid) const {
         using MapleControl::Value;
@@ -99,6 +145,7 @@ public:
         auto result = Value::Object({{"status", party ? "joined" : "none"}, {"generation", generation}});
         if (party) {
             result["id"] = party;
+            result["leader_id"] = leader;
             auto ids = Value::Array();
             for (auto member : members)
                 if (member) ids.Add(member);

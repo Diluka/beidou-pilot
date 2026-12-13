@@ -3,22 +3,23 @@ import ts from "typescript";
 import * as quickActions from "../lib/quick-actions.ts";
 import * as mapSearch from "../lib/map-search.ts";
 
-export function formFixture(file) {
+export function formFixture(file, browser = globalThis) {
   const source = readFileSync(new URL(`../app/${file}.tsx`, import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const hooks = [];
+  let effect;
   let index = 0;
   const jsx = (type, props) => ({ type, props });
   const exports = {};
-  new Function("exports", "require", compiled)(exports, (name) => {
+  new Function("exports", "window", "require", compiled)(exports, browser, (name) => {
     if (name === "react") return {
       useMemo: (calculate) => calculate(),
       useId: () => "picker",
-      useEffect() {},
+      useEffect(callback) { effect = callback; },
       useState(initial) {
         const i = index++;
         if (hooks[i] === undefined) hooks[i] = initial;
-        return [hooks[i], (value) => { hooks[i] = value; }];
+        return [hooks[i], (value) => { hooks[i] = typeof value === "function" ? value(hooks[i]) : value; }];
       },
     };
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
@@ -28,6 +29,7 @@ export function formFixture(file) {
   });
   return {
     render(props) { index = 0; return exports.default(props); },
+    mountEffect() { return effect(); },
     reset() { hooks.length = 0; },
   };
 }

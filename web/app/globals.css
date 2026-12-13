@@ -44,6 +44,7 @@ button:disabled {
 }
 
 input,
+.party-panel select,
 .quest-picker select,
 .move-form select {
   font: inherit;
@@ -78,6 +79,7 @@ input,
 }
 
 input:focus,
+.party-panel select:focus,
 .quest-picker select:focus,
 .move-form select:focus {
   border-color: var(--accent-dark);
@@ -1175,4 +1177,22 @@ details pre {
 .tab-actions {
   display: grid;
   gap: 8px;
+}
+
+.party-panel ul {
+  margin: 0;
+  padding: 0;
+}
+
+.party-panel li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6em 3em;
+  align-items: center;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.party-panel li strong {
+  color: var(--accent);
 }

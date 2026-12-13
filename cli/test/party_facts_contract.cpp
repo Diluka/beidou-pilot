@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#include "NativePartyFacts.h"
+#include "NativeParty.h"
 #include <cassert>
 #include <vector>
 
@@ -49,18 +49,78 @@ int main() {
     observe({0x3E, 0, 4, 1, 0, 0, 0, 1, 0, 'X', 0});
     observe({0xC9, 0, 10, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0});
     assert(status() == "unknown" && !party.Joined(11));
+    assert(!party.CanInvite(11) && !party.TakeInvitation(11));
+    observe({0x2F, 0, 1});
+    assert(status() == "none" && party.CanInvite(11) && !party.CanInvite(12));
+    assert(party.TakeInvitation(11) == 1 && !party.TakeInvitation(11));
+    const Bytes invite{0x3E, 0, 4, 1, 0, 0, 0, 1, 0, 'X', 0};
+    observe(invite);
+    assert(!party.TakeInvitation(12) && party.TakeInvitation(11) == 1 && !party.TakeInvitation(11));
+    assert(status() == "none"); // Sending accept does not count as joining.
+
+    using BeiDouBridge::NativeParty::Request;
+    Request request;
+    const std::string prefix = "1 instance run 11 4 1 0123456789abcdef0123456789abcdef 5000 ";
+    assert(!request.Parse(prefix + "invite X"));
+    assert(!request.Parse(prefix + "invite 12\nleave 0"));
+    assert(!request.Parse(prefix + "create 0"));
+    assert(request.Parse(prefix + "invite 12\n"));
+    MapleControl::State state;
+    state.ready = state.characterKnown = state.playersKnown = true;
+    state.sceneGeneration = 4;
+    state.instanceId = "instance";
+    state.character.id = 11;
+    state.playersComplete = MapleControl::Fact::True;
+    MapleControl::OtherPlayer player;
+    player.characterIdKnown = true;
+    player.characterId = 12;
+    player.name = "Bob";
+    state.players.push_back(player);
+    const auto check = [&](std::string action, unsigned target) {
+        request.action = action;
+        request.target = target;
+        std::string name;
+        const char* error = request.Check(state, party, "run", 2800, name);
+        if (!error && action == "invite") assert(name == "Bob");
+        return error == nullptr;
+    };
+    assert(check("invite", 12) && !check("invite", 11) && !check("invite", 13));
+    assert(!check("leave", 0) && !check("disband", 0));
+    state.players.push_back(player);
+    assert(!check("invite", 12));
+    state.players.pop_back();
+    state.playersComplete = MapleControl::Fact::False;
+    assert(!check("invite", 12));
+    state.playersComplete = MapleControl::Fact::True;
+    state.sceneGeneration++;
+    assert(!check("invite", 12));
+    state.sceneGeneration--;
+    std::string name;
+    assert(request.Check(state, party, "run", 5000, name));
+    assert(request.Check(state, party, "other", 2800, name));
+    observe(invite);
     Bytes created{0x3E, 0, 8};
     Int(created, 1000000001);
     created.insert(created.end(), 16, 0);
     observe(created);
     assert(party.Joined(11) && party.Character(11)["member_ids"].Dump() == "[11]");
+    assert(!party.TakeInvitation(11) && party.IsLeader(11) && !check("invite", 12));
+    request.generation = party.Generation();
+    assert(check("invite", 12) && check("disband", 0) && !check("leave", 0));
     const auto joined = Roster(15, 1000000001, {11, 10});
     observe(joined);
     assert(party.Character(11)["member_ids"].Dump() == "[10,11]");
     const auto first = generation();
     assert(first > 0 && party.Character(10)["status"].Text() == "unknown");
     observe(Roster(7, 1000000001, {10, 11}));
+    request.generation = party.Generation();
+    assert(party.Character(11)["leader_id"].Number() == 10 && !check("invite", 12));
+    assert(check("leave", 0) && !check("disband", 0));
+    observe(invite);
+    assert(!party.TakeInvitation(11));
     observe({0x3E, 0, 0x1B, 11, 0, 0, 0, 0});
+    assert(party.IsLeader(11) && check("invite", 12) && !check("leave", 0));
+    assert(!check("invite", 10));
     Bytes warp{0x7D, 0};
     warp.insert(warp.end(), 25, 0);
     observe(warp);
@@ -81,6 +141,7 @@ int main() {
     assert(status() == "none");
     observe(Roster(7, 23, {11, 20, 21, 22, 23, 24}));
     assert(party.Character(11)["id"].Number() == 23 && party.Character(11)["member_ids"].Elements().size() == 6);
+    assert(!party.CanInvite(11) && party.IsLeader(11));
     observe(Roster(7, 23, {11, 11}));
     assert(status() == "unknown");
     observe(Roster(7, 23, {10}));
@@ -94,7 +155,11 @@ int main() {
     observe(Login(11));
     assert(status() == "unknown");
     observe(Roster(7, 27, {11, 15}));
+    observe({0x2F, 0, 1});
     assert(party.Joined(11));
+    observe({0x3E, 0, 0x1B, 28, 0, 0, 0, 0});
+    observe({0x2F, 0, 1});
+    assert(status() == "unknown" && !party.CanInvite(11));
     observe(Login(12));
     assert(!party.Joined(11) && !party.Joined(12));
     observe(Roster(7, 28, {12, 14}));

@@ -9,12 +9,13 @@ import CombatForm from "./combat-form";
 import HuntForm from "./hunt-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
+import PartyPanel from "./party-panel";
 import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
 
 type Environment = WorkbenchEnvironment;
 
-type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quest" | "bot";
+type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quest" | "party" | "bot";
 
 const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "move", label: "移动" },
@@ -23,6 +24,7 @@ const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "supply", label: "补给" },
   { id: "revive", label: "复活" },
   { id: "quest", label: "任务" },
+  { id: "party", label: "队伍" },
   { id: "bot", label: "机器人" },
 ];
 
@@ -136,7 +138,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗|狩猎)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
   if (job.status === "accepted") return { title: "狩猎请求已受理", icon: "→" };
@@ -144,6 +146,7 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
   if (job.status === "partial") return { title: "补给部分完成", icon: "!" };
+  if (job.status === "succeeded" && job.action === "party-invite") return { title: "邀请已发出", icon: "→" };
   if (job.status === "succeeded" && job.supplyStatus === "already_full") return { title: "无需补货", icon: "✓" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
@@ -636,6 +639,10 @@ export default function Dashboard() {
                         run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
                         runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />
                     )}
+                    {quickTab === "party" && (
+                      <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} identity={characterIdentity}
+                        disabled={busy} run={(action) => void submitAction(action)} />
+                    )}
                     {quickTab === "bot" && (
                       <div className="tab-actions">
                         <div className="shortcut-actions">
@@ -655,7 +662,7 @@ export default function Dashboard() {
                     )}
                   </div>
                 </div>
-              ) : <p className="hint">入图并确认当前角色后，可移动、战斗或执行其它快捷指令。</p>}
+              ) : <p className="hint">入图并确认当前角色后，可移动、战斗、组队或执行其它快捷指令。</p>}
             </section>
 
             <section className="panel terminal-panel">
