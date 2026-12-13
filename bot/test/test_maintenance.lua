@@ -5,7 +5,7 @@ local supply = require("lib.supply.plan")
 local dir = "tmp/bot-test-build"
 local root = dir .. "/agent-operation.request"
 local game = {
-    character = {status="ok", id=42, level=20, max_hp=100, max_mp=60, hp=100, x=10, y=20,
+    character = {status="ok", id=42, level=20, max_hp=100, max_mp=60, hp=100, x=10, y=20, on_ground=true,
         mesos_checksum_valid=true, mesos=50000},
     world = {map_id=100, ready=true, instance_id="test", scene_generation=5},
     inventory = {status="ok", checksums_valid=true, equipped={}, capacities={["2"]=24}, items={
@@ -15,9 +15,10 @@ local game = {
         {inventory_type=5,slot=1,item_id=5000001},
         {inventory_type=2,slot=4,item_id=2120000,quantity=200},
     }},
-    scene = {npcs={{template_id=11,object_id=55,x=10,y=21}}},
+    scene = {monsters_complete=true,monsters={},npcs={{template_id=11,object_id=55,x=10,y=21}}},
 }
-local context = {game=game,state={bot_root=dir},tick={script_id=string.rep("a",32),time=3},plugins={}}
+local context = {game=game,state={bot_root=dir},tick={script_id=string.rep("a",32),time=3,index=1},plugins={},
+    scene={map_id=100,scene_generation=5,character_id=42,terrain={status="available",monster_spawns={}}}}
 local shop = {map_id=100,npc_id=11,items={2030000,2000001,2000003,2120000}}
 local catalog = supply.compile({shops={shop},food_id=2120000,items={
     {item_id=2030000,stack_max=100},{item_id=2120000,stack_max=200},
@@ -46,6 +47,9 @@ context.agent_maintenance=true
 local checking=init()
 game.dialog={dialog_open=true}
 assert(not maintenance.step(checking,context) and not checking.pet.done)
+context.agent_login,game.dialog.npc_id=true,9010000
+assert(action(init(),"pet_login").operation.item_id==5000001)
+context.agent_login,game.dialog.npc_id=nil,nil
 game.dialog.dialog_open=false
 local check=action(checking,"pet_check")
 assert(check.operation.item_id==5000001 and check.operation.slot==1)
@@ -87,7 +91,7 @@ do
     care.pet.done,care.pet.reason=true,"active"
     local row={item_id=5000001,slot=1,instance="4",active=true,fullness=70}
     game.character.pet_care={character_id=42,inventory_complete=true,generation=3,active_count=1,
-        login_hp_item=0,login_mp_item=2000003,pets={row}}
+        login_hp_item=2000001,login_mp_item=0,login_equipment={["24"]=1812002,["25"]=1812003},pets={row}}
     assert(not maintenance.step(care,context) and care.report.fullness==70 and calls==0)
     context.tick.time,row.fullness=13,69
     assert(not maintenance.step(care,context) and calls==1 and not care.job and not care.handoff)
@@ -108,16 +112,37 @@ do
     context.tick.time=14
     assert(not maintenance.step(fed,context))
     context.tick.time=24
-    game.character.pet_care.login_equipment={["24"]=1812002,["25"]=1812003}
+    local facts=game.character.pet_care
+    facts.hp_item,facts.mp_item=0,2000003
+    assert(not maintenance.step(fed,context), "登录装备不能替代当前装备")
+    facts.equipment={["24"]=1812002,["25"]=1812003}
+    facts.mp_item=nil
+    context.tick.time=34
+    assert(not maintenance.step(fed,context), "另一栏不可读时不配置")
+    context.tick.time,facts.mp_item=44,2000003
+    game.scene.monsters_complete=false -- 药栏不弹窗，不要求避险。
     local hp=assert(maintenance.step(fed,context))
     assert(hp.kind=="start_care" and hp.request.kind=="pet_hp" and hp.request.previous==0 and hp.request.slot==2)
+    assert(fed.report.current_hp_item==0 and fed.report.current_mp_item==2000003)
+    assert(fed.report.login_hp_item==2000001 and fed.report.login_mp_item==0)
     fed.job={kind="potion",auto=true,request=hp.request}
     local binding=action(fed,"pet_hp")
-    game.character.pet_care.login_hp_item=2000001
+    local stale=reply(binding,{ok=true,status="bound",instance=4,column="hp"})
+    assert(maintenance.step(stale,context).status=="potion_unconfirmed")
+    facts.hp_item,facts.login_hp_item=2000001,0
     local bound=reply(binding,{ok=true,status="bound",instance=4,column="hp"})
     assert(maintenance.step(bound,context).status=="bound")
     assert(not maintenance.step(bound,context))
     assert(bound.report.medicine.hp=="correct" and bound.report.medicine.mp=="correct")
+    context.tick.time,facts.mp_item=54,0
+    local mp=assert(maintenance.step(bound,context))
+    assert(mp.request.kind=="pet_mp" and mp.request.slot==3 and mp.request.previous==0)
+    bound.job={kind="potion",auto=true,request=mp.request}
+    local blue=action(bound,"pet_mp")
+    facts.mp_item=2000003
+    local corrected=reply(blue,{ok=true,status="bound",instance=4,column="mp"})
+    assert(maintenance.step(corrected,context).status=="bound")
+    game.scene.monsters_complete=true
     game.inventory.items[5].quantity,context.tick.time=200,3
     game.character.pet_care=nil
 end
@@ -206,6 +231,41 @@ local timeout=prepare_scroll(12)
 assert(not maintenance.step(timeout,context))
 context.tick.time=context.tick.time+9
 assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and scroll_calls==2)
+do
+    -- 首购没有安全地面时才考虑已验证的直达回城边；卷不足或怪物事实不全均不消费。
+    local cash=table.remove(game.inventory.items,4)
+    game.character.pet_care={character_id=42,generation=5,active_count=0,inventory_complete=true,pets={},equipment={}}
+    context.agent_maintenance=true
+    context.scene.map_id,context.scene.scene_generation=100030000,7
+    context.scene.terrain.monster_spawns={{x=10,y=20}}
+    local sample={x=10,y=20,reason="no_refuge",ready=false}
+    context.shared={read=function() return {session_id="scheduler",value=sample} end}
+    local function check(count)
+        game.inventory.items[1].quantity=count
+        local state=init()
+        assert(not maintenance.step(state,context))
+        sample.epoch=state.pet_window.request.epoch
+        assert(not maintenance.step(state,context,nil,false,false,{session_id="scheduler"}))
+        return state
+    end
+    assert(not check(10).pet_window.scroll)
+    sample.reason="observation_unavailable"
+    assert(not check(11).pet_window.scroll)
+    sample.reason="no_refuge"
+    local state=check(11)
+    local op=state.pet_window.operation
+    assert(state.pet_window.scroll and not state.pet_window.request and op.kind=="pet_set")
+    assert(not maintenance.step(state,context) and scroll_calls==3 and not state.handoff)
+    game.world.map_id,game.world.scene_generation=100000000,8
+    context.scene.map_id,context.scene.scene_generation=100000000,8
+    context.scene.terrain.monster_spawns={}
+    assert(not maintenance.step(state,context) and not state.handoff)
+    game.inventory.items[1].quantity=10
+    local next_action=action(state,"pet_set")
+    assert(next_action.operation==op and next_action.resume.scroll_used and next_action.map_id==100000000)
+    table.insert(game.inventory.items,4,cash)
+    game.character.pet_care,context.agent_maintenance,context.shared=nil,nil,nil
+end
 -- 续启后不能丢失原组和剩余可购组数；空组充值一笔，下一笔才是补缺组。
 game.world.map_id,game.character.mesos=100,50000
 game.inventory.items[1].quantity,game.inventory.items[5].quantity=19,200

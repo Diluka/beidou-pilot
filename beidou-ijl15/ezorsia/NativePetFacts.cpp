@@ -179,7 +179,15 @@ MapleControl::Value Locker() {
                                      {"quantity", item.quantity},
                                      {"instance", std::to_string(item.serial)}}));
     }
+    const auto& delivered = session.locker.lastWithdrawal;
+    Value withdrawal;
+    if (session.locker.complete && session.locker.destination)
+        withdrawal = Value::Object({{"item_id", delivered.id},
+                                    {"sn", delivered.sn},
+                                    {"instance", std::to_string(delivered.serial)},
+                                    {"slot", session.locker.destination}});
     return Value::Object({{"character_id", session.actor},
+                          {"last_withdrawal", std::move(withdrawal)},
                           {"generation", generation},
                           {"complete", session.locker.complete},
                           {"items", items}});

@@ -54,6 +54,7 @@ const std::string& EquipmentDataRoot();
 std::string EquipmentReference(std::uintptr_t item, std::uint32_t character, std::uint32_t inventoryType,
                                std::int32_t slot, const std::string& fingerprint);
 Value Character();
+bool PotionRestores(const std::string& dataRoot, std::uint32_t item, bool mp);
 Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, std::uint32_t>& levels,
                     const std::map<std::uint32_t, std::uint32_t>& masters);
 Value Quests();

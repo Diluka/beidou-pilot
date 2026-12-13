@@ -5,13 +5,13 @@ local refuge = require("lib.refuge")
 local protocol = require("lib.agent.protocol")
 local movement_graph = require("lib.movement.graph")
 local terrain = require("lib.terrain")
+local world_module = require("lib.world")
 local M = {}
 
 local SCAN_INTERVAL, RETRY_SECONDS = 1, 10
 
-local function choose(idle, env, here_only)
-    local world, scene = env.observe(), env.scene()
-    local c, data = world.character, scene.terrain
+local function choose(idle, world, data, ground_only)
+    local c = world.character
     local target = idle.target
     -- 跳跃或攀绳中途撤销会把角色留在没有地面起点的位置。新指令和换图仍可立即取消。
     if target and c.on_ground == false then return target end
@@ -40,9 +40,9 @@ local function choose(idle, env, here_only)
     if target and target.platform and risk and risk[target.platform] == 1 then return target end
     local here = c.on_ground and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if here and risk and risk[here] == 1 then return nil, "safe_platform", here end
-    if here_only and not c.on_rope then return nil, "unsafe_platform" end
+    if idle.verify and (ground_only or not c.on_rope) then return nil, "unsafe" end
 
-    local motion = env.movement() or {}
+    local motion = c.movement or {}
     local options = {
         start_x = c.x, speed = motion.max_speed, max_jump_height = motion.max_jump_height,
         allow_overhead_drop = true, allow_walkoff_drop = true, current_attributes = true, action_penalty = 0.75,
@@ -65,6 +65,10 @@ local function choose(idle, env, here_only)
         end
     end
 
+    if ground_only then
+        if target then return nil, "target_unsafe" end
+        return nil, here and "no_refuge" or "waiting_landing"
+    end
     -- 绳上不能用脚下的平台投影判定到达。选点也避开尚未刷出的怪物位置。
     for _, spawn in ipairs(data.monster_spawns) do threats[#threats + 1] = spawn end
     local ropes, candidates = refuge.rope_candidates(graph, threats, idle.clearance, idle.failed)
@@ -97,14 +101,29 @@ end
 
 -- 换装只复核脚下或当前挂绳，不夺取狩猎目标去找新的避险点。
 function M.safe_here(ctx, world)
-    local _, reason = choose({clearance = 200, failed = {}}, {
-        observe = function() return world end, scene = function() return ctx.scene end,
-        movement = function() return world.character.movement end,
-    }, true)
+    local _, reason = choose({verify = true, clearance = 200, failed = {}}, world, ctx.scene.terrain, false)
     return reason == "safe_platform" or reason == "safe_rope"
 end
 
-function M.step(ctx, env, epoch, advance)
+-- 调度器放键退出后其事实会被撤销。主控在交接前仍须用这一拍的怪物和地形复核地面落点。
+function M.confirm_ground(ctx, point)
+    local scene, game = ctx.scene, ctx.game
+    local c, world = game.character, game.world
+    if not scene or scene.map_id ~= world.map_id or scene.scene_generation ~= world.scene_generation
+        or scene.character_id ~= c.id or not world.ready or world.dead or not c.hp or c.hp <= 0
+        or not c.on_ground or not c.x or not c.y then return false end
+    local data = scene.terrain
+    if not point then
+        local live = game.scene
+        return data and data.status == "available" and data.monster_spawns and #data.monster_spawns == 0
+            and live and live.monsters_complete and live.monsters and #live.monsters == 0
+    end
+    if c.x ~= point.x or c.y ~= point.y or c.hp < point.hp then return false end
+    local _, reason, anchor = choose({verify = true}, world_module.observe(ctx), data, true)
+    return reason == "clear" or reason == "safe_platform" and (point.check_here or anchor == point.anchor)
+end
+
+function M.step(ctx, env, epoch, advance, ground_only)
     -- CLI 通过已装载模块区分主控和执行体。只读安全复核不能让主控带上调度会话标记。
     local scheduler = require("lib.agent.scheduler")
     local state, now = ctx.state, env.now
@@ -143,10 +162,10 @@ function M.step(ctx, env, epoch, advance)
     for key, expiry in pairs(idle.failed) do
         if now >= expiry then idle.failed[key] = nil end
     end
-    local target, reason, anchor = choose(idle, env)
+    local target, reason, anchor = choose(idle, env.observe(), env.scene().terrain, ground_only)
     if advance then
         -- 击退和镜头跟随都会改变脚本中心读到的按钮位置；连续两轮复核后才允许交接。
-        local safe = reason == "safe_platform" or reason == "safe_rope"
+        local safe = reason == "safe_platform" or reason == "safe_rope" or ground_only and reason == "clear" and c.on_ground
         local last = idle.landing
         local stable = safe and last and last.reason == reason and last.anchor == anchor
             and last.x == c.x and last.y == c.y and c.hp >= last.hp

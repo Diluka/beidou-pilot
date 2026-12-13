@@ -102,6 +102,13 @@ class WorldMapContract(unittest.TestCase):
         self.assertTrue((self.cache / "world-map" / "2" / f"{changed['fingerprint']}.wmap").is_file())
         self.assertTrue(old_path.is_file(), "runtime must not delete old versioned caches")
 
+    def test_client_reuses_verified_snapshot_until_either_root_changes(self) -> None:
+        other = self.data.parent / "other"
+        write_maps(other, {101000000: MAPS[101000000]})
+        self.run_contract("cache", str(self.data), str(self.cache))
+        result = self.run_contract("client", str(self.data), str(self.cache), str(other))
+        self.assertEqual("ok", result["client"])
+
     def test_missing_cache_root_builds_in_memory_only(self) -> None:
         result = self.run_contract("cache", str(self.data), "")
         self.assertEqual("memory", result["cache"])

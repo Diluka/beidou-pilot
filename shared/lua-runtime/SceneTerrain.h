@@ -155,6 +155,9 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
                                 {"ropes", std::move(ropes)},
                                 {"monster_spawns", std::move(monsterSpawns)},
                                 {"portals", std::move(portals)}});
+    std::int64_t returnMap = 0;
+    if (readInteger(map["info"]["returnMap"], returnMap) && returnMap > 0 && returnMap < 999999999)
+        data["return_map"] = returnMap;
     data["navigation"] = SceneNavigationValue(BuildSceneNavigation(footholdData, ropeData));
     return {"ok", std::move(data), {}};
 }

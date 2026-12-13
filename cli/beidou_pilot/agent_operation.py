@@ -26,6 +26,8 @@ _FIELDS = {
     "pet_summon": ("item_id", "slot"),
     "pet_offers": (),
     "pet_offers_login": (),
+    "pet_set": ("manifest",),
+    "pet_set_login": ("manifest",),
     "pet_buy": ("item_id", "sn", "price", "credit", "pet_id"),
     "pet_wear": ("item_id", "slot", "pet_id", "instance"),
     "pet_hp": ("item_id", "slot", "pet_id", "instance", "previous"),
@@ -72,6 +74,11 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
     kind = operation.get("kind")
     if not isinstance(kind, str) or kind not in _FIELDS or set(operation) != {"kind", *_FIELDS[kind]}:
         raise SupplySupervisorError("未知主控操作或字段。")
+    if kind in ("pet_set", "pet_set_login"):
+        manifest = operation["manifest"]
+        if not isinstance(manifest, str) or not re.fullmatch(r"(?:[0-9]{7}:[0-9]{8}:[0-9]{1,10};){10}", manifest):
+            raise SupplySupervisorError("宠物清单格式无效。")
+        return ["pet", "login-buy-set" if kind == "pet_set_login" else "buy-set", "--manifest", manifest]
     for key in _FIELDS[kind]:
         value = operation[key]
         if key.endswith("_fingerprint"):
@@ -166,6 +173,7 @@ def _check_scene(
     *,
     arrived: bool = False,
     shop_return: bool | None = False,
+    potion_script: str | None = None,
 ) -> JsonObject:
     target = cast(JsonObject, handoff["operation"])["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
@@ -190,9 +198,16 @@ def _check_scene(
             not isinstance(command, dict)
             or command.get("status") != "completed"
             or command.get("reason") != "script_returned"
-            or not supervisor._released(state, request.request_id)
+            or not supervisor._released(state, potion_script or request.request_id)
         ):
             raise SupplySupervisorError("主控交接的脚本终态或放键状态变化。")
+        if potion_script and not any(
+            script.get("id") == request.request_id
+            and script.get("return_reason") == "agent_handoff"
+            and script.get("status") == "completed"
+            for script in state["scripts"]
+        ):
+            raise SupplySupervisorError("配药后的原主控交接记录不符。")
         scene = state.get("scene_generation")
         if type(scene) is not int or scene < original_scene:
             raise SupplySupervisorError("主控交接场景代次无效或回退。")
@@ -311,7 +326,13 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             details = error.get("details")
             cause = details.get("cause") if isinstance(details, dict) else None
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
-        if operation["kind"] in ("pet_check", "pet_summon", "pet_login", "pet_offers_login") and code in (
+        if operation["kind"] in (
+            "pet_check",
+            "pet_summon",
+            "pet_login",
+            "pet_offers_login",
+            "pet_set_login",
+        ) and code in (
             "pet_target_invalid",
             "pet_preflight_failed",
             "pet_target_changed",
@@ -326,8 +347,14 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         ):
             print(f"宠物核验停止：{code} {error.get('message', '')}", file=sys.stderr, flush=True)
             return {"ok": False, "status": "unconfirmed", "reason": code}
+        if code == "pet_potion_rejected" and operation["kind"] in ("pet_hp", "pet_mp"):
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": code,
+                "script_id": details.get("script_id") if isinstance(details, dict) else None,
+            }
         if code in (
-            "pet_potion_rejected",
             "pet_purchase_rejected",
             "pet_wear_rejected",
             "shop_action_rejected",
@@ -386,6 +413,48 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
             raise SupplySupervisorError("新人福利结果未确认。")
+    elif kind in ("pet_set", "pet_set_login"):
+        if data.get("character_id") != request.character_id:
+            raise SupplySupervisorError("宠物首购回执角色不符。")
+        if data.get("status") == "stored_in_locker":
+            return {"ok": True, "status": "stored_in_locker", "character_id": request.character_id}
+        credit, manifest = data.get("credit"), data.get("manifest")
+        if (
+            type(credit) is not int
+            or credit < 0
+            or not isinstance(manifest, str)
+            or not re.fullmatch(r"(?:[0-9]{7}:[0-9]{8}:[1-9][0-9]{0,9};){10}", manifest)
+        ):
+            raise SupplySupervisorError("未确认宠物整套报价与余额。")
+        quoted = [tuple(map(int, row.split(":"))) for row in manifest[:-1].split(";")]
+        if operation["manifest"] not in (manifest, "".join(f"{item}:{sn}:0;" for item, sn, _ in quoted)):
+            raise SupplySupervisorError("商城返回的清单与主控预设或原价不符。")
+        remaining = credit - sum(price for _, _, price in quoted)
+        rows = data.get("items")
+        if remaining < 0:
+            if data.get("status") != "insufficient_credit" or rows is not None or "credit_after" in data:
+                raise SupplySupervisorError("整套预算不足时出现不一致的交易记录。")
+        else:
+            if (
+                data.get("status") != "delivered_set"
+                or data.get("credit_after") != remaining
+                or not isinstance(rows, list)
+                or len(rows) != len(quoted)
+            ):
+                raise SupplySupervisorError("未确认宠物整套到账。")
+            for row, (item, sn, price) in zip(rows, quoted):
+                credit -= price
+                if (
+                    not isinstance(row, dict)
+                    or (row.get("item_id"), row.get("sn"), row.get("price"), row.get("credit_after"))
+                    != (item, sn, price, credit)
+                    or type(row.get("slot")) is not int
+                    or not 1 <= row["slot"] <= 24
+                    or not isinstance(row.get("instance"), str)
+                    or not re.fullmatch(r"[1-9][0-9]*", row["instance"])
+                ):
+                    raise SupplySupervisorError("单件取出或扣款与整套清单不符。")
+        return {**data, "ok": True}
     elif kind in ("pet_offers", "pet_offers_login"):
         if data.get("status") == "unavailable":
             return {"ok": False, "status": "unavailable", "reason": data.get("reason")}
@@ -490,6 +559,22 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
     operation = cast(JsonObject, handoff["operation"])
     args = _arguments(operation, session)
     kind = operation["kind"]
+    if kind in ("pet_set", "pet_set_login"):
+        resume = cast(JsonObject, handoff["resume"])
+        startup = resume.get("startup")
+        if (
+            resume.get("kind") != "pet"
+            or resume.get("purchase") is not True
+            or not isinstance(startup, dict)
+            or startup.get("phase") != kind
+            or startup.get("manifest") != operation["manifest"]
+            or startup.get("character_id") != request.character_id
+            or startup.get("instance") is not None
+            or startup.get("resume_only")
+            or not operation["manifest"].startswith(f"{startup.get('pet_id')}:")
+            or bool(startup.get("quoted")) != (":0;" not in operation["manifest"])
+        ):
+            raise SupplySupervisorError("整套首购必须来自同角色主控的未交付原清单。")
     shop = _shop(supervisor, operation["npc_id"]) if kind == "shop_close" else None
     _check_scene(supervisor, request, handoff)
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
@@ -511,7 +596,16 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 )
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
-        shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_wear", "pet_hp", "pet_mp")
+        shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_set", "pet_set_login")
+        potion_script = None
+        if kind in ("pet_hp", "pet_mp"):
+            potion_script = result.get("script_id")
+            if (potion_script is not None or result["ok"]) and (
+                not isinstance(potion_script, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", potion_script)
+                or potion_script == session
+            ):
+                raise SupplySupervisorError("药栏操作缺少独立脚本终态。")
         # 明确拒绝可能发生在入店前，或进入商城核价后正常返回原地图。后者场景代次已增加，
         # 不能把一次未成交的安全退出升级为未知扣款、冻结角色。仍须同一实例、角色、地图和放键终态。
         shop_return = (True if result["ok"] else None) if shopping else False
@@ -522,6 +616,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 handoff,
                 arrived=result["status"] == "arrived",
                 shop_return=shop_return,
+                potion_script=potion_script,
             )
         )
     except SupplySupervisorError as error:

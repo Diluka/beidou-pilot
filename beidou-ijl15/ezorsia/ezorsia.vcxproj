@@ -213,6 +213,7 @@
     <ClInclude Include="CashLockerFacts.h" />
     <ClInclude Include="PetInventoryFacts.h" />
     <ClInclude Include="NativePetFacts.h" />
+    <ClInclude Include="PetLoadout.h" />
     <ClInclude Include="NativeCombatRewards.h" />
     <ClInclude Include="NativeRemoteAttacks.h" />
     <ClInclude Include="NativeChatQueue.h" />
@@ -307,4 +308,3 @@
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>
-

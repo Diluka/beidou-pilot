@@ -417,7 +417,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "completed")
         self.assertFalse(self.supervisor.control_lease_path.exists())
 
-    def test_configure_potion_requires_correct_original_slot_and_new_scene(self):
+    def configure_potion(self):
         self.handoff["operation"] = {
             "kind": "pet_mp",
             "item_id": 2010003,
@@ -436,12 +436,76 @@ class AgentOperationTest(AgentOperationCase):
             "slot": 2,
             "pet_id": 5000020,
             "instance": 4,
+            "script_id": "cd" * 16,
         }
-        self.after = {"scene_generation": 9}
+        tx = {"id": "cd" * 16, "status": "completed", "control_released": True, "return_reason": "dispatched"}
+        self.after = {"script": tx, "scripts": [*self.state["scripts"], tx]}
+
+    def test_potion_uses_the_original_scene_and_its_own_released_script(self):
+        self.configure_potion()
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions[0][:3], ["pet", "mp", "2010003"])
         self.assertEqual(self.resumes[0]["result"]["status"], "bound")
-        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 6)
+
+    def test_potion_does_not_accept_changed_scene(self):
+        self.configure_potion()
+        self.after["scene_generation"] = 9
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def test_potion_rejection_returns_same_scene_without_second_submission(self):
+        self.configure_potion()
+        self.after["script"]["return_reason"] = "rejected"
+        self.response = {"ok": False, "error": {"code": "pet_potion_rejected", "details": {"script_id": "cd" * 16}}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
+
+    def configure_set(self):
+        items = [5000015, *range(1812000, 1812008), 1802006]
+        sns = [60000002, 60100000, 60100004, 60100036, 60100038, 60100041, 60100042, 60100040, 60100064, 60100006]
+        manifest = "".join(f"{item}:{sn}:0;" for item, sn in zip(items, sns))
+        self.handoff["operation"] = {"kind": "pet_set_login", "manifest": manifest}
+        self.handoff["resume"] = {
+            "kind": "pet",
+            "purchase": True,
+            "startup": {"character_id": 7, "pet_id": 5000015, "phase": "pet_set_login", "manifest": manifest},
+        }
+        self.response["data"] = {
+            "character_id": 7,
+            "status": "delivered_set",
+            "credit": 10000,
+            "credit_after": 0,
+            "manifest": manifest.replace(":0;", ":1000;"),
+            "items": [
+                dict(item_id=item, sn=sn, price=1000, credit_after=9000 - 1000 * i, instance=str(i + 1), slot=i or 1)
+                for i, (item, sn) in enumerate(zip(items, sns))
+            ],
+        }
+        self.after = {"scene_generation": 9}
+
+    def test_one_set_runs_once_and_preserves_each_receipt(self):
+        self.configure_set()
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "login-buy-set", "--manifest", self.handoff["operation"]["manifest"]]])
+        self.assertEqual(self.resumes[0]["result"]["items"], self.response["data"]["items"])
+        self.assertEqual(self.resumes[0]["result"]["credit_after"], 0)
+
+    def test_no_checkout_if_preset_mismatches(self):
+        self.configure_set()
+        self.handoff["resume"]["startup"]["pet_id"] = 5000000
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+
+    def test_unknown_set_delivery_not_replayed(self):
+        self.configure_set()
+        self.response["data"]["items"][3]["credit_after"] += 1
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(len(self.actions), 1)
 
     def test_claim_passes_cash_balance(self):
         self.handoff["operation"] = {"kind": "claim_newbie"}

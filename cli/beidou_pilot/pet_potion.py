@@ -1,86 +1,147 @@
-"""独占控制期间拖放一次宠物药品，保留警报设置，回图核对两栏。"""
+"""独占控制期间只提交一次原版宠物药栏配置，在原场景核对两栏和药品库存。"""
 
 import time
 from typing import cast
 
-from . import cashshop, hotkeys, pet, pet_offers, ui
 from .backend import Backend, ClientError, JsonObject
+from .bridge import BridgeClient, require_input_idle
 from .catalog import Catalog
-from .control_lease import require_maintenance
+from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
-from .engines.ui import UIWindow
+from .strategies import compile_strategy
+from .strategy_scene import scene_context
 
 
-_SETTINGS = "0xb38afc"
-# 与宠物穿戴相同：场景层、鼠标层、提示条和小地图不属于待接管的操作窗口。
-_AMBIENT = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28"}
-_SIZES = {pet._EQUIP: (175, 304), pet._PANEL: (177, 181), pet._BAG: (175, 289), _SETTINGS: (299, 365)}
-_COLUMNS = {"hp": ("24", 1812002, 62), "mp": ("25", 1812003, 128)}
+_COLUMNS = {"hp": ("24", 1812002), "mp": ("25", 1812003)}
+_BIND = """local submitted = false
+local function main(context)
+    local game, original = context.game, context.options
+    local player, owner = game.player, context.tick.script_id
+    local status = player.status()
+    local tx = status.slots.transaction
+    if submitted then
+        -- 准入拒绝及派发完成后事务槽都可能已释放，只认本会话的反馈。
+        if tx.feedback_session_id == owner then
+            if tx.dispatched then return "done", "dispatched" end
+            if tx.effect == "rejected" then return "done", "rejected" end
+        end
+        if tx.session_id ~= owner or tx.input_action ~= "set_pet_potion" then return "done", "unknown" end
+        return
+    end
+    if type(player.set_pet_potion) ~= "function" or status.busy ~= false or status.blocked_reason
+        or #status.held > 0 or not tx then return "done", "rejected" end
+    for _, slot in pairs(status.slots) do
+        if slot.input_action or slot.protection_releasing then return "done", "rejected" end
+    end
+    local world, care, inventory = game.world, game.character.pet_care, game.inventory
+    if not world.ready or world.dead or world.instance_id ~= original.instance_id or world.map_id ~= original.map_id
+        or context.tick.scene_generation ~= original.scene_generation or game.character.id ~= original.character_id
+        or not care or care.character_id ~= original.character_id or care.generation ~= original.generation
+        or not care.inventory_complete or care.active_count ~= 1 or not care.pets or not care.equipment
+        or care.equipment[original.pendant_slot] ~= original.pendant
+        or care.hp_item ~= original.hp or care.mp_item ~= original.mp
+        or inventory.status ~= "ok" or not inventory.checksums_valid or #inventory.unavailable > 0 then
+        return "done", "rejected"
+    end
+    local found, cash, seen = false, false, {}
+    for _, pet in ipairs(care.pets) do
+        if pet.active ~= (pet.instance == original.instance) then return "done", "rejected" end
+        if pet.active then
+            if found or pet.slot ~= original.pet_slot or pet.item_id ~= original.pet_id then return "done", "rejected" end
+            found = true
+        end
+    end
+    for _, row in ipairs(inventory.items) do
+        if row.inventory_type == 5 and row.slot == original.pet_slot then
+            if cash or row.item_id ~= original.pet_id then return "done", "rejected" end
+            cash = true
+        elseif row.inventory_type == 2 and row.item_id == original.item_id then
+            local key = tostring(math.tointeger(row.slot))
+            if seen[key] or not row.quantity or original.stacks[key] ~= row.quantity then return "done", "rejected" end
+            seen[key] = true
+        end
+    end
+    for key in pairs(original.stacks) do
+        if not seen[key] then return "done", "rejected" end
+    end
+    if not found or not cash then return "done", "rejected" end
+    submitted = player.set_pet_potion(original.column, original.item_id, original.previous)
+    if not submitted then return "done", "rejected" end
+end
+"""
 
 
 def bind(
     backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: int, column: str, previous: int
 ) -> JsonObject:
     attempted = False
+    script_id = None
     try:
         require_maintenance()
         if (
             column not in _COLUMNS
-            or not 1 <= slot <= 24
+            or slot <= 0
             or item_id // 10000 not in (200, 201, 202)
             or previous < 0
             or previous == item_id
             or pet_id // 10000 != 500
             or instance <= 0
         ):
-            raise ClientError("invalid_target", "需要原出战宠物、有效药栏及普通消费背包前 24 格中的新药品。")
-        pendant_slot, pendant, offset = _COLUMNS[column]
+            raise ClientError("invalid_target", "需要原出战宠物、有效药栏及普通消费背包原槽中的新药品。")
+        pendant_slot, pendant = _COLUMNS[column]
         spec = Catalog(backend.root).item(item_id).get("spec")
         if not isinstance(spec, dict) or not any(
             type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")
         ):
             raise ClientError("wrong_recovery", "药品没有对应栏的恢复属性。")
-        # 复用商城浏览的角色租约、输入空闲检查与暂态快照等待；动作本身不重试。
-        browser = pet_offers._Browser(backend)
-        start, cid = browser.source, browser.cid
-        scene = start["scene_generation"]
+        bridge = BridgeClient(backend.root, backend.name, backend.instance)
+        start = bridge.snapshot()
+        scene = scene_context(start)
+        cid = backend.runtime.character_id
+        if not cid or cid <= 0 or scene["character_id"] != cid or start["run_id"] != backend.runtime.run_id:
+            raise ClientError("character_unavailable", "当前实例未绑定原角色。")
+        require_workflow_character(cid)
 
         def check() -> None:
-            state = browser.check(field=True, returned=scene != start["scene_generation"])
-            if state["scene_generation"] != scene:
-                raise ClientError("scene_changed", "未确认原地图及当前场景。")
-
-        def verify(data: JsonObject) -> None:
-            client = data.get("client")
+            require_input_idle(bridge, start["instance_id"], start["run_id"])
+            current = bridge.snapshot()
             if (
-                not isinstance(client, dict)
-                or client.get("run_id") != start["run_id"]
-                or data.get("instance_id") != start["instance_id"]
-                or data.get("scene_generation") != scene
-                or data.get("unavailable") != []
+                current.get("dead")
+                or current["pid"] != start["pid"]
+                or current["run_id"] != start["run_id"]
+                or scene_context(current) != scene
             ):
-                raise ClientError("observation_changed", "药品配置读数不可用或不属于当前场景。")
+                raise ClientError("identity_changed", "药品配置期间客户端、角色或场景已变化。")
 
         def observe() -> tuple[int, int, dict[int, int], dict[str, int]]:
             check()
             bag = backend.read("inventory", "--type", "2", "--type", "5")
             character = backend.read("character")
-            verify(bag)
-            verify(character)
+            for data in (bag, character):
+                client = data.get("client")
+                if (
+                    not isinstance(client, dict)
+                    or client.get("run_id") != start["run_id"]
+                    or data.get("instance_id") != start["instance_id"]
+                    or data.get("scene_generation") != start["scene_generation"]
+                    or data.get("unavailable") != []
+                ):
+                    raise ClientError("observation_changed", "药品配置读数不可用或不属于原场景。")
             care = character.get("pet_care")
             if (
                 bag.get("native_values_valid") is not True
                 or character.get("character_id") != cid
+                or character.get("action_idle") is not True
                 or not isinstance(care, dict)
                 or care.get("character_id") != cid
                 or care.get("inventory_complete") is not True
                 or type(care.get("generation")) is not int
                 or care.get("active_count") != 1
                 or not isinstance(care.get("pets"), list)
-                or not isinstance(care.get("login_equipment"), dict)
-                or care["login_equipment"].get(pendant_slot) != pendant
+                or not isinstance(care.get("equipment"), dict)
+                or care["equipment"].get(pendant_slot) != pendant
             ):
-                raise ClientError("pet_unavailable", "未确认完整宠物、背包和对应自动用药挂件。")
+                raise ClientError("pet_unavailable", "未确认角色空闲、完整宠物、背包和对应自动用药挂件。")
             pets = care["pets"]
             if any(not isinstance(p, dict) or type(p.get("active")) is not bool for p in pets):
                 raise ClientError("pet_unknown", "宠物出战状态未知。")
@@ -108,197 +169,63 @@ def bind(
                 if n <= 0 or n in stacks or count is None or count <= 0:
                     raise ClientError("quantity_unknown", "背包药品槽位或数量不明确。")
                 stacks[n] = count
-            columns = {key: care.get(f"login_{key}_item") for key in _COLUMNS}
+            columns = {key: care.get(f"{key}_item") for key in _COLUMNS}
             if slot not in stacks or any(type(v) is not int or v < 0 for v in columns.values()):
-                raise ClientError("potion_unknown", "未确认原槽药品和登录时的两栏配置。")
+                raise ClientError("potion_unknown", "未确认原槽药品和当前两栏配置。")
             return care["generation"], pet_slot, stacks, columns
-
-        def keys():
-            state = hotkeys.read_hotkeys(backend)
-            verify(cast(JsonObject, state))
-            if state["character_id"] != cid or state["drag_object"] is not None:
-                raise ClientError("drag_busy", "快捷键身份已变或鼠标仍持有对象。")
-            return state["bindings"]
-
-        owned: dict[str, str] = {}
-
-        def screen(*opening: str, focus: str | None = None) -> dict[str, UIWindow]:
-            state = ui.read_ui(backend)
-            verify(cast(JsonObject, state))
-            current = {}
-            for win in state["windows"]:
-                marker = win["vtables"][0]
-                if marker in _AMBIENT:
-                    continue
-                if (
-                    marker in current
-                    or (marker not in owned and marker not in opening)
-                    or not win.get("instance_ref")
-                    or (win["width"], win["height"]) != _SIZES[marker]
-                    or not win["root_rect"]
-                ):
-                    raise ClientError("window_blocked", "存在外部窗口或窗口布局不可用。")
-                current[marker] = win
-            if any(marker not in current or current[marker]["instance_ref"] != ref for marker, ref in owned.items()):
-                raise ClientError("window_changed", "本次打开的窗口已关闭或替换。")
-            if focus:
-                target, focused = current.get(focus), state["dialog"]["focused_window"]
-                if (
-                    not target
-                    or not focused
-                    or any(focused[k] != target[k] for k in ("address", "vtables", "root_rect"))
-                    or state["windows"][-1] != target
-                ):
-                    raise ClientError("focus_changed", "待操作窗口不在前台。")
-                if focus == pet._BAG:
-                    # 拖动起点位于最上层背包。终点在子窗，逐一排除它上方遮住药栏的窗口。
-                    panel = current[pet._PANEL]
-                    x, y = panel["root_rect"]["left"] + offset, panel["root_rect"]["top"] + 27
-                    for above in state["windows"][state["windows"].index(panel) + 1 :]:
-                        if above["vtables"][0] in ("0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960"):
-                            continue
-                        rect = above["root_rect"]
-                        if not rect or (rect["left"] <= x < rect["right"] and rect["top"] <= y < rect["bottom"]):
-                            raise ClientError("panel_blocked", "宠物药栏存在遮挡。")
-            return current
-
-        def toggle(key: str) -> None:
-            check()
-            screen()
-            if [(b["type"], b["id"]) for b in keys() if b["key"] == key] != [(4, 1 if key == "i" else 0)]:
-                raise ClientError("key_changed", "原版装备或背包键位已改变。")
-            ui.focus_game(backend)
-            screen()
-            check()
-            backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
 
         generation, pet_slot, stacks, columns = observe()
         if columns[column] != previous:
             raise ClientError("previous_changed", "原药栏与请求不一致。")
-        toggle("e")
-        try:
-            windows = screen(pet._EQUIP, pet._PANEL)
-            equip = windows.get(pet._EQUIP)
-            if not equip:
-                raise ClientError("equip_missing", "未打开角色装备窗口。")
-            owned[pet._EQUIP] = equip["instance_ref"]
-            if pet._PANEL not in windows:
-                if not any(b["control_id"] == 3002 and b.get("enabled") is True for b in equip["buttons"]):
-                    raise ClientError("panel_missing", "未确认宠物装备按钮。")
-                check()
-                ui.click_control(backend, equip, 3002)
-                time.sleep(0.25)
-                windows = screen(pet._PANEL)
-            panel = windows.get(pet._PANEL)
-            if not panel or {b["control_id"] for b in panel["buttons"]} != {2000, 2001, 2002, 2003}:
-                raise ClientError("panel_missing", "未确认宠物装备窗口。")
-            owned[pet._PANEL] = panel["instance_ref"]
-            toggle("i")
-            bag = screen(pet._BAG).get(pet._BAG)
-            if not bag:
-                raise ClientError("inventory_missing", "未打开普通背包。")
-            owned[pet._BAG] = bag["instance_ref"]
-            bag = ui.open_window(backend, "inventory")
-            if bag.get("instance_ref") != owned[pet._BAG]:
-                raise ClientError("inventory_changed", "激活后背包已变化。")
-            check()
-            ui.click_window(backend, bag, 54, 34)
-            if observe() != (generation, pet_slot, stacks, columns):
-                raise ClientError("target_changed", "原宠物、药品或药栏已变化。")
-            keys()
-            check()
-            windows = screen(focus=pet._BAG)
-            parent, panel, bag = windows[pet._EQUIP]["root_rect"], windows[pet._PANEL]["root_rect"], windows[pet._BAG]
-            rect, view = bag["root_rect"], bag["inventory"]
-            if (
-                not parent
-                or not panel
-                or not rect
-                or not view
-                or view["expanded"] is not False
-                or view["selected_type"] != 2
-                or not 1 <= view["first_slot"] <= slot
-            ):
-                raise ClientError("layout_changed", "药品原槽不可见。")
-            left, top = parent["right"] - 3, parent["bottom"] - 181
-            x, y = left + offset, top + 27
-            if panel != {"left": left, "top": top, "right": left + 177, "bottom": top + 181}:
-                raise ClientError("panel_blocked", "宠物窗口未完成展开。")
-            index = slot - view["first_slot"]
-            attempted = True
-            backend.desktop(
-                [
-                    {
-                        "action": "drag",
-                        "from_x": rect["left"] + 24 + index % 4 * 36,
-                        "from_y": rect["top"] + 66 + index // 4 * 34,
-                        "to_x": x,
-                        "to_y": y,
-                    },
-                    {"action": "wait", "seconds": 0.2},
-                ]
-            )
-            # 只取消这次拖放新增的系统设置，不确认或改动 HP/MP 警报滑块。
-            deadline = time.monotonic() + 2
-            while not (opened_settings := screen(_SETTINGS).get(_SETTINGS)):
-                if time.monotonic() >= deadline:
-                    raise ClientError("settings_missing", "未确认本次新增的系统设置。")
-                time.sleep(0.1)
-            keys()
-            check()
-            settings = screen(_SETTINGS, focus=_SETTINGS)[_SETTINGS]
-            buttons = [
-                (b["control_id"], b["layout_x"], b["layout_y"], b["width"], b["height"], b.get("enabled"))
-                for b in settings["buttons"]
-            ]
-            if (
-                settings["vtables"] != [_SETTINGS, "0xb38ab0", "0xb38aac"]
-                or settings != opened_settings
-                or settings["instance_ref"] in owned.values()
-                or buttons != [(1, 194, 342, 47, 19, True), (2, 244, 342, 47, 19, True)]
-            ):
-                raise ClientError("settings_changed", "系统设置按钮布局不符，未点击。")
-            ui.click_control(backend, settings, 2)
-            time.sleep(0.25)
-        finally:
-            if pet._BAG in owned:
-                toggle("i")
-                del owned[pet._BAG]
-            if pet._EQUIP in owned:
-                toggle("e")
-                owned.clear()
-                screen()
-
+        code = compile_strategy(
+            _BIND,
+            {
+                **scene,
+                "generation": generation,
+                "pet_slot": pet_slot,
+                "pet_id": pet_id,
+                "instance": str(instance),
+                "pendant_slot": pendant_slot,
+                "pendant": pendant,
+                "column": column,
+                "item_id": item_id,
+                "previous": previous,
+                "stacks": {str(n): count for n, count in stacks.items()},
+                **columns,
+            },
+            scene,
+        )
         check()
-        opened = cashshop.open_shop(backend)
-        if opened.get("opened") is not True or opened.get("already_open") is not False:
-            raise ClientError("shop_changed", "未确认本次进入商城。")
-        shop_scene = browser.check()["scene_generation"]
-
-        def before_exit(page: JsonObject) -> None:
-            client = page.get("client")
-            if (
-                browser.check(page=page)["scene_generation"] != shop_scene
-                or page.get("scene_generation") != shop_scene
-                or page.get("instance_id") != start["instance_id"]
-                or not isinstance(client, dict)
-                or client.get("run_id") != start["run_id"]
-            ):
-                raise ClientError("shop_changed", "商城场景已变化。")
-
-        closed = cashshop.close_shop(backend, before_exit=before_exit)
-        if closed.get("closed") is not True or closed.get("already_closed") is not False:
-            raise ClientError("shop_changed", "未确认本次退出商城。")
-        scene = browser.check(field=True, returned=True)["scene_generation"]
-        epoch, current_slot, after, refreshed = observe()
-        check()
+        # 发布后仅本次脚本明确拒绝可认定未派发；超时或反馈归属不明都不能重放。
+        attempted = True
+        report = bridge.run_script(code=code, seconds=3, timeout=5)
+        script_id = report.get("script_id")
+        script = report.get("script")
         if (
-            epoch <= generation
-            or current_slot != pet_slot
-            or after != stacks
-            or refreshed != {**columns, column: item_id}
+            not isinstance(script_id, str)
+            or not script_id
+            or report.get("status") != "completed"
+            or report.get("reason") != "script_returned"
+            or not isinstance(script, dict)
         ):
-            raise ClientError("potion_changed", "未确认原宠物只更新指定药栏且药品数量不变。")
+            raise ClientError("script_unconfirmed", "未确认药栏配置脚本正常结束。")
+        if script.get("return_reason") == "rejected":
+            attempted = False
+            raise ClientError("potion_rejected", "药栏配置条件不符或客户端不支持，未派发。")
+        if script.get("return_reason") != "dispatched":
+            raise ClientError("script_unconfirmed", "未确认本次药栏配置已派发。")
+        expected = {**columns, column: item_id}
+        deadline = time.monotonic() + 3
+        while True:
+            epoch, current_slot, after, refreshed = observe()
+            if (epoch, current_slot, after) != (generation, pet_slot, stacks) or refreshed not in (columns, expected):
+                raise ClientError("potion_changed", "宠物、药品库存或药栏变化不符。")
+            if refreshed == expected:
+                break
+            if time.monotonic() >= deadline:
+                raise ClientError("effect_unknown", "未确认原宠物只更新指定药栏。")
+            time.sleep(0.1)
+        check()
         return {
             "status": "bound",
             "character_id": cid,
@@ -308,10 +235,13 @@ def bind(
             "column": column,
             "previous": previous,
             "slot": slot,
+            "script_id": script_id,
         }
     except ClientError as error:
+        details: JsonObject = {"cause": error.code}
+        script_id = script_id or error.details.get("script_id")
+        if isinstance(script_id, str) and script_id:
+            details["script_id"] = script_id
         if attempted:
-            raise ClientError(
-                "pet_potion_unconfirmed", "宠物药品配置未确认，不得重放。", {"cause": error.code}
-            ) from error
-        raise ClientError("pet_potion_rejected", error.message, {"cause": error.code}) from error
+            raise ClientError("pet_potion_unconfirmed", "宠物药品配置未确认，不得重放。", details) from error
+        raise ClientError("pet_potion_rejected", error.message, details) from error

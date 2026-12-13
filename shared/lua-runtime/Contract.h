@@ -12,7 +12,19 @@ namespace MapleControl {
 
 // Native player inputs owned by the tick engine. Movement is a held-input
 // direction; action intents are held except for one-shot maintenance, equipment and return-scroll requests.
-enum class ActionKind { Jump, Attack, UseItem, ReturnScroll, Pickup, Stop, Revive, AutoAp, SkillUp, Equip };
+enum class ActionKind {
+    Jump,
+    Attack,
+    UseItem,
+    ReturnScroll,
+    Pickup,
+    Stop,
+    Revive,
+    AutoAp,
+    SkillUp,
+    Equip,
+    SetPetPotion
+};
 
 struct AttackProfile {
     bool known = false;
@@ -189,6 +201,9 @@ struct Action {
     // one-shot request; the destination is the exact negative body slot.
     std::string equipmentReference;
     std::int32_t equipmentDestination = 0;
+    // Compare-and-set a pet auto-potion column. Zero is an explicitly empty previous value.
+    bool potionMp = false;
+    std::uint32_t previousPotion = 0;
 };
 
 struct SkillResult {

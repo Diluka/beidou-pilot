@@ -70,7 +70,7 @@ int main() {
     auto see = [&](const Bytes& event) { state.Observe(event.data(), event.size()); };
     const Bytes gifts{0x45, 1, 0x4D, 0, 0};
     auto enter = [&](unsigned count) {
-        see(list(count)); assert(!state.complete);
+        see(list(count)); assert(!state.complete && !state.destination);
         see(gifts); assert(state.complete && state.items.size() == count);
     };
     Bytes buy{0x45, 1, 0x57}; row(buy, 77, pet, 50100001, 1);
@@ -90,11 +90,15 @@ int main() {
     assert(state.complete && state.items.size() == 2 && state.items[0].serial == serial && state.items[1].serial == 77);
     see(take(pet, serial, 3)); see(take(pet, 77, 3));
     assert(state.complete && state.items.empty());
+    assert(state.destination == 2 && state.lastWithdrawal.serial == 77 && state.lastWithdrawal.sn == 50100001);
     Bytes deposit{0x45, 1, 0x6A}; row(deposit, 34, stack, 0, 100);
     Bytes equip{0x45, 1, 0x57}; row(equip, 35, gear, 51100001, 1);
     see(deposit); see(equip);
     assert(state.complete && state.items.size() == 2 && state.items[0].quantity == 100);
-    see(take(gear, 35, 1)); see(take(stack, 34, 2));
+    assert(state.lastWithdrawal.serial == 77);
+    see(take(gear, 35, 1));
+    assert(state.destination == 2 && state.lastWithdrawal.id == gear && state.lastWithdrawal.serial == 35);
+    see(take(stack, 34, 2));
     assert(state.complete && state.items.empty());
 
     // Truncated/revised messages must not leave either a partial list or a stale complete snapshot.
@@ -104,7 +108,7 @@ int main() {
             enter(1); see(deposit); see(equip);
             if (event[2] == 0x4D) see(baseline);
             state.Observe(event.data(), size);
-            assert(!state.complete && state.items.empty());
+            assert(!state.complete && state.items.empty() && !state.destination);
             see(gifts); assert(!state.complete);
         };
         for (std::size_t n = 0; n < event.size(); ++n) invalid(n);

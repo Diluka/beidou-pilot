@@ -97,6 +97,8 @@ const char* ActionName(const Action& action) {
         return "skill_up";
     case ActionKind::Equip:
         return "equip";
+    case ActionKind::SetPetPotion:
+        return "set_pet_potion";
     default:
         return "stop";
     }
@@ -105,7 +107,8 @@ const char* ActionName(const Action& action) {
 bool SameAction(const Action& left, const Action& right) {
     return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
            && left.equipmentReference == right.equipmentReference
-           && left.equipmentDestination == right.equipmentDestination;
+           && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
+           && left.previousPotion == right.previousPotion;
 }
 
 void PushValue(lua_State* lua, const Value& value) {
@@ -1490,6 +1493,33 @@ struct TickRuntime::Impl {
 
     static int SkillUp(lua_State* lua) { return Submit(lua, ActionKind::SkillUp); }
 
+    static int SetPetPotion(lua_State* lua) {
+        auto& session = Invocation(lua);
+        if (lua_gettop(lua) != 3 || lua_type(lua, 1) != LUA_TSTRING || lua_rawlen(lua, 1) != 2 || !lua_isinteger(lua, 2)
+            || !lua_isinteger(lua, 3))
+            return luaL_error(lua, "set_pet_potion accepts column, item_id and previous");
+        const auto* column = lua_tostring(lua, 1);
+        const auto item = lua_tointeger(lua, 2);
+        const auto previous = lua_tointeger(lua, 3);
+        if ((std::strcmp(column, "hp") && std::strcmp(column, "mp")) || item < 2000000 || item >= 2030000
+            || previous < 0 || previous > 2147483647 || item == previous)
+            return luaL_error(lua, "invalid pet potion column or item");
+        auto& runtime = session.runtime;
+        if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
+        if (!runtime.adapter.Supports(ActionKind::SetPetPotion)) return Reply(lua, false, "unsupported");
+        Action request;
+        request.kind = ActionKind::SetPetPotion;
+        request.sessionId = session.id;
+        request.itemId = static_cast<std::uint32_t>(item);
+        request.potionMp = column[0] == 'm';
+        request.previousPotion = static_cast<std::uint32_t>(previous);
+        const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = std::move(request);
+        runtime.draft.actionOwner[slot] = &session;
+        return Reply(lua, true);
+    }
+
     static int Equip(lua_State* lua) {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 2) return luaL_error(lua, "equip accepts object_ref and destination_slot");
@@ -1935,11 +1965,14 @@ struct TickRuntime::Impl {
         // Standard libraries are provided as-is; the runtime owns scheduling, budgets
         // and native I/O only, with no capability trimming for its own scripts.
         luaL_openlibs(lua);
-        static const luaL_Reg player[]{{"move", Move},           {"jump", Jump},        {"attack", Attack},
-                                       {"skill", Skill},         {"use_item", UseItem}, {"return_scroll", ReturnScroll},
-                                       {"pickup", Pickup},       {"revive", Revive},    {"auto_ap", AutoAp},
-                                       {"skill_up", SkillUp},    {"equip", Equip},      {"stop", Stop},
-                                       {"status", PlayerStatus}, {nullptr, nullptr}};
+        static const luaL_Reg player[]{{"move", Move},           {"jump", Jump},
+                                       {"attack", Attack},       {"skill", Skill},
+                                       {"use_item", UseItem},    {"return_scroll", ReturnScroll},
+                                       {"pickup", Pickup},       {"revive", Revive},
+                                       {"auto_ap", AutoAp},      {"skill_up", SkillUp},
+                                       {"equip", Equip},         {"stop", Stop},
+                                       {"status", PlayerStatus}, {"set_pet_potion", SetPetPotion},
+                                       {nullptr, nullptr}};
         lua_newtable(lua); // backing of game proxy
         if (!session.observer) {
             luaL_newlib(lua, player);
