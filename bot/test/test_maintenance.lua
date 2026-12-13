@@ -57,21 +57,54 @@ local verified=reply(summon,{ok=true,status="active"})
 assert(maintenance.step(verified,context).status=="active" and verified.pet.done)
 local uncertain=reply(summon,{ok=true,status="stored"})
 assert(maintenance.step(uncertain,context).status=="summon_unconfirmed" and not uncertain.handoff)
+local calls, clears, item, events = 0, 0, {}, {}
+local player = {
+    status=function() return {slots={item=item}} end,
+    use_item=function(...)
+        assert(select("#",...)==1)
+        local id=...
+        if id then
+            assert(id==2120000 and not item.input_action)
+            calls=calls+1
+            item={session_id=context.tick.script_id,input_action="use_item",input_item_id=id}
+        else
+            assert(item.session_id==context.tick.script_id and item.input_item_id==2120000)
+            clears=clears+1
+            item={}
+        end
+        return true
+    end,
+}
+game.player=player
+local io_module=require("lib.io")
+local event=io_module.event
+io_module.event=function(ctx,name,data)
+    if name=="agent/feed" then events[#events+1]=data; return true end
+    return event(ctx,name,data)
+end
 do
     local care=init()
     care.pet.done,care.pet.reason=true,"active"
     local row={item_id=5000001,slot=1,instance="4",active=true,fullness=70}
     game.character.pet_care={character_id=42,inventory_complete=true,generation=3,active_count=1,
         login_hp_item=0,login_mp_item=2000003,pets={row}}
-    assert(not maintenance.step(care,context) and care.report.fullness==70)
+    assert(not maintenance.step(care,context) and care.report.fullness==70 and calls==0)
     context.tick.time,row.fullness=13,69
-    local food=maintenance.step(care,context)
-    assert(food.kind=="start_care" and food.request.slot==4 and food.request.before==200 and food.request.instance==4)
-    care.job={kind="feed",auto=true,request=food.request}
-    local serving=action(care,"pet_feed")
-    game.inventory.items[5].quantity,row.fullness=199,99
-    local fed=reply(serving,{ok=true,status="fed",instance=4,fullness_after=99})
-    assert(maintenance.step(fed,context).status=="fed" and fed.medicine.checks.feed=="confirmed")
+    assert(not maintenance.step(care,context) and calls==1 and not care.job and not care.handoff)
+    item.feedback_session_id,item.dispatched,item.effect="other",true,"rejected"
+    context.tick.time=13.1
+    assert(not maintenance.step(care,context) and calls==1 and clears==0)
+    item.feedback_session_id,item.dispatched,item.effect=context.tick.script_id,false,"unknown"
+    assert(not maintenance.step(care,context) and calls==1 and clears==0)
+    item.dispatched=true
+    game.inventory.items[5].quantity=199
+    assert(not maintenance.step(care,context) and clears==1 and #events==0)
+    row.fullness=99
+    assert(not maintenance.step(care,context) and calls==1 and care.medicine.checks.feed=="confirmed")
+    local data=assert(events[1])
+    assert(data.status=="fed" and data.slot==4 and data.before==200 and data.after==199)
+    assert(data.slot_before==200 and data.slot_after==199 and data.fullness_before==69 and data.fullness_after==99)
+    local fed=care
     context.tick.time=14
     assert(not maintenance.step(fed,context))
     context.tick.time=24
@@ -158,21 +191,21 @@ local function prepare_scroll(n)
     maintenance.step(test,context)
     return test
 end
-local calls=0
+local scroll_calls=0
 game.player={status=function() return {busy=false,held={},slots={}} end,
-    return_scroll=function(id) assert(id==2030000); calls=calls+1; return true end}
+    return_scroll=function(id) assert(id==2030000); scroll_calls=scroll_calls+1; return true end}
 assert(prepare_scroll(10).handoff.operation.kind=="teleport")
 local scroll=prepare_scroll(11)
-assert(scroll.scroll and not maintenance.step(scroll,context) and calls==1)
+assert(scroll.scroll and not maintenance.step(scroll,context) and scroll_calls==1)
 game.world.map_id,game.world.scene_generation=100000000,8
 assert(not maintenance.step(scroll,context) and scroll.job)
 game.inventory.items[1].quantity=10
 assert(not maintenance.step(scroll,context))
-assert(maintenance.step(scroll,context).status=="arrived" and calls==1)
+assert(maintenance.step(scroll,context).status=="arrived" and scroll_calls==1)
 local timeout=prepare_scroll(12)
 assert(not maintenance.step(timeout,context))
 context.tick.time=context.tick.time+9
-assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and calls==2)
+assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and scroll_calls==2)
 -- 续启后不能丢失原组和剩余可购组数；空组充值一笔，下一笔才是补缺组。
 game.world.map_id,game.character.mesos=100,50000
 game.inventory.items[1].quantity,game.inventory.items[5].quantity=19,200
@@ -259,9 +292,97 @@ local offline=init()
 offline.catalog=supply.compile({shops={},food_id=2120000,items={catalog.by_id[2000001],catalog.by_id[2000003],catalog.by_id[2120000]}})
 offline.pet.done,offline.pet.reason=true,"active"
 game.inventory.items[5].quantity=4
-game.character.pet_care={character_id=42,inventory_complete=true,active_count=1,
+game.player=player
+game.character.pet_care={character_id=42,inventory_complete=true,generation=4,active_count=1,
     pets={{item_id=5000001,slot=1,instance="4",active=true,fullness=69}}}
-local meal=assert(maintenance.step(offline,context))
-assert(meal.kind=="start_care" and meal.request.kind=="pet_feed" and offline.report.hp_item==2000001)
+assert(not maintenance.step(offline,context) and calls==2 and offline.report.hp_item==2000001)
 assert(not maintenance.start(offline,"supply","unavailable") and not maintenance.step(offline,context))
+maintenance.cancel_feed(offline,context)
+assert(clears==2 and events[2].status=="unconfirmed")
+local care=game.character.pet_care
+local pet,food=care.pets[1],game.inventory.items[5]
+local function run()
+    local state=init()
+    state.catalog,state.pet.done=offline.catalog,true
+    assert(not maintenance.step(state,context))
+    return state
+end
+local function poll(state,seconds)
+    context.tick.time=context.tick.time+seconds
+    assert(not maintenance.step(state,context) and not state.handoff)
+end
+local function dispatch()
+    item.feedback_session_id,item.dispatched=context.tick.script_id,true
+end
+poll(offline,10)
+item={protection_releasing=true}
+run()
+item={session_id="other",input_action="use_item",input_item_id=2000001}
+run()
+item={}
+care.inventory_complete=false
+run()
+care.inventory_complete=true
+care.active_count=2
+care.pets[2]={item_id=5000002,slot=2,instance="5",active=true,fullness=69}
+run() -- 缺少匹配的现金栏槽位
+game.inventory.items[8]={inventory_type=5,slot=2,item_id=5000002}
+run() -- 最低值并列
+assert(calls==2 and clears==2)
+care.pets[2].fullness=71
+food.quantity=1
+local multi=run()
+dispatch()
+pet.fullness=98
+poll(multi,0.1)
+assert(calls==3 and #events==2 and clears==3)
+table.remove(game.inventory.items,5)
+poll(multi,0.1)
+assert(events[3].status=="fed" and events[3].fullness_after==98 and events[3].slot_after==0)
+table.insert(game.inventory.items,5,food)
+care.pets[2],game.inventory.items[8],care.active_count=nil,nil,1
+food.quantity,pet.fullness=4,29
+local rejected=run()
+item.feedback_session_id,item.dispatched,item.reason=context.tick.script_id,false,"item_use_blocked"
+poll(rejected,0.1)
+assert(clears==4 and events[4].status=="not_dispatched")
+poll(rejected,10)
+assert(calls==5)
+item.session_id="other"
+poll(rejected,0.1)
+poll(rejected,10)
+assert(calls==5 and clears==4 and events[5].status=="unconfirmed")
+item={}
+-- SetActionIntent 在准入阶段拒绝后不持有物品槽，只有反馈会话和原因。
+local denied=run()
+item={feedback_session_id=context.tick.script_id,dispatched=false,reason="item_use_blocked"}
+poll(denied,0.1)
+assert(events[6].status=="not_dispatched" and events[6].reason=="item_use_blocked" and clears==4)
+poll(denied,10)
+assert(calls==7 and denied.feeding)
+maintenance.cancel_feed(denied,context)
+item={}
+game.inventory.items[8]={inventory_type=2,slot=8,item_id=2120000,quantity=10}
+for _,change in ipairs({"wrong_slot","wrong_total","partial","scene","pet","inventory","character"}) do
+    local before,logged=calls,#events
+    local state=run()
+    assert(calls==before+1,change)
+    dispatch()
+    local other_food=game.inventory.items[8]
+    food.quantity,pet.fullness=3,59
+    if change=="wrong_slot" then food.quantity,other_food.quantity=4,9 end
+    if change=="wrong_total" then other_food.quantity=9 end
+    if change=="partial" then pet.fullness=29 end
+    if change=="scene" then game.world.scene_generation=game.world.scene_generation+1 end
+    if change=="pet" then pet.instance="6" end
+    if change=="inventory" then game.inventory.checksums_valid=false end
+    if change=="character" then game.character.id=43 end
+    poll(state,0.1)
+    poll(state,4)
+    assert(#events==logged+1 and events[#events].status=="unconfirmed" and state.report.supply~="cancelled",change)
+    food.quantity,other_food.quantity,pet.fullness,pet.instance,game.character.id=4,10,29,"4",42
+    game.inventory.checksums_valid=true
+    poll(state,10)
+    assert(calls==before+1,change)
+end
 print("maintenance: confirmed shop handoff, stock checks and cancellation passed")

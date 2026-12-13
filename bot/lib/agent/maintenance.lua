@@ -5,6 +5,7 @@ local inventory_catalog = require("lib.agent.supply_catalog")
 local pet = require("lib.care.pet")
 local startup = require("lib.care.startup")
 local medicine = require("lib.care.medicine")
+local feeding = require("lib.care.feeding")
 local query = require("lib.navigation.query")
 local route = require("lib.navigation.route")
 local scroll = require("lib.navigation.scroll")
@@ -14,7 +15,7 @@ local M = {}
 
 -- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
 local function ownership(inventory)
-    if inventory.status ~= "ok" or not inventory.checksums_valid then return nil end
+    if not inventory or inventory.status ~= "ok" or not inventory.checksums_valid then return nil end
     local found
     for _, item in ipairs(inventory.items or {}) do
         if item.inventory_type == 5 and item.item_id // 10000 == 500 then
@@ -49,7 +50,7 @@ end
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
     local self = {
-        catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(),
+        catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(), unconfirmed_food = {},
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
@@ -62,6 +63,11 @@ function M.new(context)
         self.report.supply = self.job.kind
     end
     return self
+end
+
+function M.cancel_feed(self, context)
+    local result = feeding.poll(self, context)
+    medicine.step(self.medicine, {now = context.tick.time, result = result})
 end
 
 function M.cancel(self)
@@ -87,17 +93,13 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
-    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "fed"
+    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe"
         or reason == "bound" or reason == "dismissed"
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
         self.restocked = reason == "ready" or reason == "active"
         self.medicine.next_at = 0
-        self.report.supply = "watching"
-    elseif job.kind == "feed" then
-        self.medicine.checks.feed = reason == "fed" and "confirmed" or "unconfirmed"
-        self.medicine.next_at = context.tick.time + self.medicine.interval
         self.report.supply = "watching"
     elseif job.kind == "potion" then
         local column = job.request.kind == "pet_hp" and "hp" or "mp"
@@ -181,7 +183,11 @@ local function observe(self, context, now)
     local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
     self.report.inventory_error = p.error
-    if p.error then self.report.scrolls, self.shortage = nil, nil; return end
+    if p.error then
+        if self.feeding then M.cancel_feed(self, context) end
+        self.report.scrolls, self.shortage = nil, nil
+        return
+    end
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
@@ -190,30 +196,28 @@ local function observe(self, context, now)
     if facts and facts.character_id ~= game.character.id then facts = nil end
     self.report.login_hp_item, self.report.login_mp_item = facts and facts.login_hp_item, facts and facts.login_mp_item
     self.report.active_pets = facts and facts.active_count
-    local target, count = nil, 0
-    if has_pet and facts and facts.inventory_complete and facts.pets then
-        local slots = {}
-        for _, row in ipairs(game.inventory.items) do
-            if row.inventory_type == 5 then slots[row.slot] = row.item_id end
-        end
-        for _, row in ipairs(facts.pets) do
-            if row.active and slots[row.slot] == row.item_id and row.fullness and tonumber(row.instance) then
-                count = count + 1
-                if not target or row.fullness < target.fullness then target = row end
-            end
-        end
-    end
-    if count ~= self.report.active_pets then target = nil end
+    local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
+    local result
+    if self.feeding then
+        result = feeding.poll(self, context, target, original, p)
+        if not result then return end
+    end
+    local blocked = target and self.unconfirmed_food[target.instance] == facts.generation
     local available = self.pet.done and not self.job and not self.suppress and not game.world.dead
         and game.character.hp and game.character.hp > 0 and not (game.dialog and game.dialog.dialog_open)
         and not (game.shop and game.shop.open)
-    local worn = available and target and count == 1 and facts.login_equipment
+    local worn = available and target and facts.active_count == 1 and facts.login_equipment
     local columns = {hp = self.report.login_hp_item, mp = self.report.login_mp_item}
     local action = medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked,
-        active = available and target ~= nil, fullness = self.report.fullness, slots = columns,
+        result = result, active = available and target ~= nil and not blocked,
+        fullness = self.report.fullness, slots = columns,
         configurable = worn and {hp = worn["24"] == 1812002, mp = worn["25"] == 1812003}})
-    if action then
+    if action and action.kind == "feed" then
+        if not feeding.begin(self, context, action, target) then
+            self.medicine.pending, self.medicine.checks.feed = nil, "deferred"
+        end
+    elseif action then
         local slot
         for index, row in pairs(p.slots) do
             if row.item_id == action.item_id and row.quantity and row.quantity > 0 and (not slot or index < slot) then
@@ -222,15 +226,11 @@ local function observe(self, context, now)
         end
         if slot then
             local request = {item_id = action.item_id, slot = slot, pet_id = target.item_id, instance = tonumber(target.instance)}
-            if action.kind == "feed" then
-                request.kind, request.before, request.fullness = "pet_feed", action.before, target.fullness
-            else
-                request.kind, request.previous = "pet_" .. action.slot, columns[action.slot]
-            end
+            request.kind, request.previous = "pet_" .. action.slot, columns[action.slot]
             self.care_request = request
         else
             self.medicine.pending = nil
-            self.medicine.checks[action.slot or "feed"] = "no_target"
+            self.medicine.checks[action.slot] = "no_target"
         end
     end
     self.report.medicine, self.restocked = self.medicine.checks, nil
@@ -586,7 +586,10 @@ end
 
 function M.step(self, context, status, busy, has_request)
     local now, game = context.tick.time, context.game
-    if not game.world.ready or not game.character.id then return end
+    if not game.world.ready or not game.character.id then
+        if self.feeding then M.cancel_feed(self, context) end
+        return
+    end
     if self.job and self.child then
         if not status or status.request_id ~= self.child.request_id then return end
         if status.state == "failed" and status.reason == "dialog_open" then
@@ -597,9 +600,10 @@ function M.step(self, context, status, busy, has_request)
         elseif status.state ~= "done" then return end
         self.child = nil
     end
-    if now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
+    if self.feeding or now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
         observe(self, context, now)
         self.next_check = now + 1
+        if self.feeding then return end
     end
     if not self.pet.done and (not self.job or self.job.kind == "pet") then
         local result = check_pet(self, context, busy or has_request or self.suppress)
@@ -613,15 +617,6 @@ function M.step(self, context, status, busy, has_request)
             and result.map_id == game.world.map_id and result.scene_generation == game.world.scene_generation
             and result.instance == op.instance and result.column == column and self.report["login_"..column.."_item"] == op.item_id
         return finish(self, context, confirmed and "bound" or result.reason or "potion_unconfirmed")
-    end
-    if self.receipt and self.job.kind == "feed" then
-        local receipt = self.receipt
-        local op, result = receipt.operation, receipt.result
-        local confirmed = op.kind == "pet_feed" and result.ok and result.status == "fed"
-            and receipt.character_id == game.character.id and result.map_id == game.world.map_id
-            and result.scene_generation == game.world.scene_generation and result.instance == op.instance
-            and self.report.food == op.before - 1 and result.fullness_after > op.fullness
-        return finish(self, context, confirmed and "fed" or result.reason or "feed_unconfirmed")
     end
     if self.receipt then
         local reason = return_from_operation(self, context)
@@ -652,7 +647,7 @@ function M.step(self, context, status, busy, has_request)
         return
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
-    if job.kind == "feed" or job.kind == "potion" then return handoff(self, context, job.request) end
+    if job.kind == "potion" then return handoff(self, context, job.request) end
     -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
     if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
         local phase, result = scroll.step(self.scroll, context)

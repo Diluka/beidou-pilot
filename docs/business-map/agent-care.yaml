@@ -35,7 +35,10 @@ nodes:
     aliases: [药品与状态, 饥饿度, 宠物食品]
     anchors:
       - {kind: symbol, file: bot/lib/care/medicine.lua, value: M.step, description: 定时和事件复核、逐栏回读、单次喂食与消耗确认。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 原版背包喂食一次，同时检查食品减少和对应宠物饱满度上升。}
+      - {kind: symbol, file: bot/lib/care/feeding.lua, value: M.begin, description: 提交一次物品使用，保持原目标和其他动作槽。}
+      - {kind: symbol, file: bot/lib/care/feeding.lua, value: M.poll, description: 核实原槽、总量和同一宠物饱满度，不重放未决操作。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 独占手动指令的输入检查、一次使用和实际结果核对。}
+      - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickItem, description: 复用物品槽，按物品类别调用原版入口，不借用快捷键或双击窗口。}
       - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 仅在挂件已穿时拖入一个药栏，保留警报设置，重新入图后验证两栏。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
   - id: agent-care.supply
@@ -141,7 +144,7 @@ flows:
       - {id: fix, kind: action, name: 只改这一栏并回读, summary: 只拖放一件已有恢复品。取消随附设置框，不改警报阈值，再回图确认目标栏和另一栏。}
       - {id: checked, kind: outcome, name: 完成该栏检查, summary: 即使配置正确，缺药仍由补给模块统一处理。}
       - {id: hungry, kind: decision, name: 出战宠物饱满度低于 70 且有食品吗？, summary: 取出战宠物中最低值，恰好 70 不喂。}
-      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 背包原槽减一且同一宠物饱满度上升才算成功，剩余食品由补给模块盘点。}
+      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 只按物品号使用，背包原槽减一且同一宠物饱满度上升才算成功。, notes: 不打开背包、不依赖快捷键，也不指定宠物。每次只提交一份；原宠物或库存无法核对时不自动重放。}
       - {id: skip, kind: outcome, name: 本轮不喂, summary: 食品不足仍可触发补给。}
     transitions:
       - {from: timer, to: slot}
