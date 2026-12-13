@@ -248,6 +248,7 @@ local function height_range(platform, left, right, require_floor)
     local segments = platform.segments -- native segments are ordered left to right
     for i = 1, #segments, 4 do
         local a, b, y, end_y = segments[i], segments[i + 1], segments[i + 2], segments[i + 3]
+        if a > right then break end
         if a <= right and b >= left and (a < b or y == end_y) then
             if require_floor and a > covered then return nil end
             covered = math.max(covered, b)
@@ -646,14 +647,18 @@ local function plan(graph, from_index, to_index, options, all_landings)
     local allow_overhead_drop = options.allow_overhead_drop == true
     local blocked = type(options.blocked) == "table" and options.blocked or {}
     local has_blocks = next(blocked) ~= nil
-    -- navigation 数值经后端序列化后可能是浮点（15.0），策略层的禁边键是 "from:to" 整数语义；
-    -- 统一按整数格式化，避免原生边因 "15.0:2.0" 与 "15:2" 不一致而绕过禁边。
+    -- 一次解析禁边；不要在每一对平台上拼两种字符串。15 和 15.0 是同一个节点。
+    local blocked_pairs = {}
+    for key in pairs(blocked) do
+        local from, to = key:match("^([%d.]+):([%d.]+)$")
+        from, to = tonumber(from), tonumber(to)
+        if from and to then
+            blocked_pairs[from] = blocked_pairs[from] or {}
+            blocked_pairs[from][to] = true
+        end
+    end
     local function edge_blocked(from, to)
-        if not has_blocks then return false end
-        -- 同时接受整数语义键和调用方按原始数值 tostring 出的键，兼容主流程的
-        -- memory.blocked["from:to"]（navigation 浮点 id 可能写成 "15.0:2.0"）。
-        return blocked[string.format("%d:%d", from, to)] ~= nil
-            or blocked[tostring(from) .. ":" .. tostring(to)] ~= nil
+        return blocked_pairs[from] and blocked_pairs[from][to]
     end
     local effective_speed = math.max(1, speed)
     local model = graph.model
@@ -1088,15 +1093,20 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
 
     for _, rope in ipairs(ropes) do
+        -- 同一根绳各高度对应的平台落脚点完全相同，只需逐高度复核能否落到那里。
+        local exits = {}
+        for to, target in ipairs(platforms) do
+            local margin = math.min(8, (target.right - target.left) / 4)
+            local x = math.max(target.left + margin, math.min(target.right - margin, rope.x))
+            local y = height_range(target, x, x, true)
+            if y then exits[#exits + 1] = {to = to, x = x, y = y} end
+        end
         for _, entry in ipairs(rope_entries[rope.index] or {}) do
             local rope_y = entry.y
-            for to, target in ipairs(platforms) do
-                local margin = math.min(8, (target.right - target.left) / 4)
-                local destination = math.max(target.left + margin,
-                    math.min(target.right - margin, rope.x))
-                local target_y = height_range(target, destination, destination, true)
-                local rise = target_y and target_y - rope_y
-                if rise and rise >= -19 then
+            for _, exit in ipairs(exits) do
+                local to, destination, target_y = exit.to, exit.x, exit.y
+                local rise = target_y - rope_y
+                if rise >= -19 then
                     local discriminant = hop_up * hop_up + 2 * hop_gravity * rise
                     local airtime = (hop_up + math.sqrt(discriminant)) / hop_gravity
                     local horizontal = math.abs(destination - rope.x)
@@ -1302,10 +1312,18 @@ local function plan(graph, from_index, to_index, options, all_landings)
         local distances = {[first] = 0}
         local open = {{index=origin, key=first, x=positioned and x0 or nil,
             from=origin, to=origin, kind="", cost=0, estimate=heuristic(origin, x0)}}
+        -- 逆序维护候选表，每次只插入新候选，取最低代价时不再整表排序、搬移。
+        local function enqueue(candidate)
+            local lo, hi = 1, #open + 1
+            while lo < hi do
+                local mid = (lo + hi) // 2
+                if entry_before(open[mid], candidate) then hi = mid else lo = mid + 1 end
+            end
+            table.insert(open, lo, candidate)
+        end
         local closed, selected, selected_rank, selected_cost, selected_rope = {}
         while #open > 0 do
-            table.sort(open, entry_before)
-            local current = table.remove(open, 1)
+            local current = table.remove(open)
             if positioned and selected_rank == (best_rank or 1) and current.estimate >= selected_cost then break end
             if not closed[current.key] and current.cost == distances[current.key] then
                 local rope = rope_target_by_node and rope_target_by_node[current.index]
@@ -1348,12 +1366,12 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         local distance = current.cost + cost
                         if distances[key] == nil or distance < distances[key] then
                             distances[key] = distance
-                            open[#open + 1] = {
+                            enqueue({
                                 index=edge.to, key=key, x=positioned and edge.destination or nil,
                                 from=edge.from, to=edge.to, kind=edge.kind, cost=distance,
                                 estimate=distance + heuristic(edge.to, edge.destination),
                                 parent=current, edge=edge,
-                            }
+                            })
                         end
                     end
                 end

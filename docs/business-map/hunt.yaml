@@ -103,7 +103,7 @@ flows:
     summary: 每次用当前活怪和剩余路程比较，先处理原战场失效，再判断是否值得改道。
     startsAt: advance
     steps:
-      - {id: advance, kind: action, name: 沿当前路线推进, summary: 移动负责赶路，战斗只处理当前路段前方的怪。, notes: Hunt 每 0.5 秒复核；局势突变时提前看。停止或危险随时中止。所有阶段共用主图中的安全和暂停条件。}
+      - {id: advance, kind: action, name: 沿当前路线推进, summary: 移动负责赶路，战斗只处理当前路段前方的怪。, notes: 跑向高绳时按移动速度和跳高顺势跳抓，太近或跳空就到绳下再抓。掉血本身不判路断。仍在同一平台或绳上就继续；实际偏离后按落点调整，触及生命下限仍要停手。Hunt 每 0.5 秒复核；局势突变时提前看。所有阶段共用主图中的安全和暂停条件。}
       - {id: valid, kind: decision, name: 原战场还值得去吗, summary: 用最新怪数、可达性和实际接战条件判断。, notes: 列表不全或暂时看不到该处不能证明清空。连续两次可信观察为空、确认无路或整区无攻击站位才判失效。}
       - {id: lost, kind: outcome, name: 作废原目的地，重新选点, summary: 不等冷却，不再朝旧目标发起新路段。, notes: 若正处在跳跃、攀绳等动作中，先安全落脚；不沿用已失效的攻击范围。}
       - {id: arrive, kind: outcome, name: 交给战斗清理目标区, summary: 已能安全接战，不必走到怪群中心。}

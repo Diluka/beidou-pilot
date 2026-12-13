@@ -24,7 +24,6 @@ local MAX_REPLANS = 12
 local TASK_LOST_MS = 2000
 local STATE_INTERVAL = 0
 local AVOID_TTL = 60
-local MAX_INTERRUPTS = 3
 local EDGE_RETRY_OFFSETS = {12, -12, 24, -24}
 local NON_RETRYABLE_FAILURES = {
     runup_unavailable = true,
@@ -323,9 +322,8 @@ local function accept_task(state, fact, env)
             end
         end
     end
-    state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.edge_attempts, state.edge_offset = 0, 0
     state.edge_misses = {}
-    state.last_hp = nil
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     publish(env, protocol.ack_topic("movement"), {
         task_id = state.task_id,
@@ -360,7 +358,7 @@ local function ensure_graph(state, world, scene)
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
     state.avoid = {}
     for _, pair in ipairs(state.block_hints or {}) do state.avoid[pair] = math.huge end
-    state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+    state.edge_attempts, state.edge_offset = 0, 0
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
     return graph
 end
@@ -528,7 +526,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
             platform = character.platform,
             rope_active = state.on_rope == true and 1 or 0,
         })
-        state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+        state.edge_attempts, state.edge_offset = 0, 0
         state.platform_changes = 0
         if state.edge_misses then state.edge_misses[edge_key(edge)] = nil end
         state.edge_index = state.edge_index + 1
@@ -562,6 +560,12 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     end
     if edge.kind:match("^rope") then
         local failure = tostring(reason or "failed")
+        -- 上攀最后一段可能在两拍之间直接翻过绳顶。先按实际落点重定位，不能封掉已爬通的绳。
+        local exit = edge.kind == "rope_climb" and state.plan[state.edge_index + 1] or edge
+        if failure == "rope_mismatch" and exit and exit.kind == "rope_leave" and character.on_rope == false
+            and character.platform == exit.to then
+            return replan(state, env, "rope_exit_observed")
+        end
         local attempts = state.edge_attempts or 0
         -- 源头平台都不对时，偏移重试不会变好；直接避开这条绳边。
         if edge.kind == "rope_grab" and character.on_ground == true and attempts < 2
@@ -848,8 +852,8 @@ local function apply_hunt(state, env, task, world, portal)
         state.plan, state.edge_index, state.edge_state = nil, nil, nil
         state.walk_to, state.retry_x = nil, nil
         state.attempts, state.replans, state.platform_changes, state.edge_misses = 0, 0, 0, {}
-        state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
-        state.last_hp, state.airborne_since = nil, nil
+        state.edge_attempts, state.edge_offset = 0, 0
+        state.airborne_since = nil
         params.goal_kind, params.x, params.y = "point", nil, nil
         params.position_topic, params.avoid_damage, params.leave_rope = nil, false, false
         if not idle then
@@ -978,6 +982,7 @@ local function tick(state, env)
     end
     -- 统计相邻 HP 样本的下降，含空中等待；不把自然回复抵扣为防御收益。
     local hp = world.character.hp
+    local hurt = hp and state.previous_hp and hp < state.previous_hp
     if hp then state.hp_loss = (state.hp_loss or 0) + math.max(0, (state.previous_hp or hp) - hp) end
     state.previous_hp = hp
     local graph, graph_reason = ensure_graph(state, world, scene)
@@ -1003,7 +1008,7 @@ local function tick(state, env)
         state.on_rope, state.rope_index = false, nil
     else
         local rope = rope_at(graph, character)
-        if character.on_rope == true or (rope and not params.hunt) then
+        if character.on_rope == true or (character.on_rope == nil and rope and not params.hunt) then
             state.on_rope, state.rope_index = true, rope and rope.index or state.rope_index
         else
             state.on_rope = false
@@ -1030,7 +1035,6 @@ local function tick(state, env)
         -- 门触发后，即使仍在地面也必须先放键、核对落点，不能被受击或到达判断抢先重算。
         -- 触发前仍按普通行走处理中断。其他狩猎跨平台动作沿用边自身的落点判定。
         if portal_pending or not portal and committed(state) then
-            state.last_hp = character.hp
             if edge_step(state, env, world, character, graph) then publish_state(state, env, "executing") end
             return true
         end
@@ -1052,7 +1056,7 @@ local function tick(state, env)
             if desired and desired.phase == "engaged" then
                 -- 已经到达能出手的站位；同一场战斗下一次走位不累计上一次的失败。
                 state.attempts, state.replans = 0, 0
-                state.edge_attempts, state.edge_offset, state.interrupts = 0, 0, 0
+                state.edge_attempts, state.edge_offset = 0, 0
             end
             if desired and desired.phase == "need_facing"
                 and (desired.reason == "left" or desired.reason == "right") and character.on_ground
@@ -1118,33 +1122,11 @@ local function tick(state, env)
         state.x, state.y, state.platform = character.x, character.y, character.platform
     end
     if not params.hunt then cleanup_avoid(state, env.now) end
-    if type(character.hp) == "number" then
-        if type(state.last_hp) == "number" and character.hp < state.last_hp then
-            -- 受击/击退：不记作边失败；释放输入后从现场重算，重复中断才临时避让。
-            release_move(env)
-            local key = state.plan and state.edge_index and state.plan[state.edge_index]
-                and edge_key(state.plan[state.edge_index]) or nil
-            state.edge_state, state.edge_attempts, state.edge_offset = nil, 0, 0
-            state.plan, state.edge_index = nil, nil
-            state.interrupts = (state.interrupts or 0) + 1
-            event(env, "movement.interrupt", {
-                task_id = state.task_id,
-                count = state.interrupts,
-                x = character.x,
-                y = character.y,
-            })
-            if key and state.interrupts >= MAX_INTERRUPTS then
-                state.avoid[key] = env.now + AVOID_TTL
-                state.interrupts = 0
-                event(env, "movement.edge_avoid", {
-                    task_id = state.task_id,
-                    key = key,
-                    reason = "interrupts",
-                    ttl = AVOID_TTL,
-                })
-            end
-        end
-        state.last_hp = character.hp
+    -- 掉血不代表路线失效。抓绳、爬绳和跳跃各自按真实落点恢复；未按门时重做入口对齐。
+    if hurt and portal and not portal_pending and state.edge_state and state.edge_state.ml == portal then
+        release_move(env)
+        state.edge_state = nil
+        event(env, "movement.interrupt", {task_id = state.task_id, x = character.x, y = character.y})
     end
     local goal_platform, target_reason
     if leg then

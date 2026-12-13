@@ -182,4 +182,22 @@ env.facts[position].x = 230
 step(env, state)
 assert(state.plan == plan and state.params.x == 230, "retarget without losing the active edge")
 
+-- 训练场去顶层：走向跳台时连续受伤不说明 18→19 不可达，不应封锁唯一入口。
+env, state = fake_env(), {avoid = {}}
+local training = dofile("bot/test/fixtures/map_104040000.lua")
+env.scene = function() return {terrain = {status = "available", navigation = training}} end
+env.world.map_id = 104040000
+local c = env.world.character
+c.x, c.y = 248, -565
+set_task(env, {goal_kind = "platform", platform = 23, x = 945, y = -1105})
+step(env, state)
+local ascent = assert(state.plan)
+assert(ascent[1].from == 18 and ascent[1].to == 19)
+for _, x in ipairs({401, 588, 866}) do
+    c.x, c.hp = x, c.hp - 10
+    step(env, state)
+    assert(state.plan == ascent and not next(state.avoid) and state.task_id)
+end
+assert(state.hp_loss == 30)
+
 print("movement executor tests passed")

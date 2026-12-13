@@ -195,7 +195,7 @@ do
     assert(jump.kind == "horizontal_jump" and jump.directional_launch.launch_x > graph.platforms[22].right)
     for _, y in ipairs({-85, -325, -565}) do
         local step, _, player, env, _, task = setup(663, 215, fixture)
-        task.block = "41:6"
+        task.block = "42:41"
         env.movement = function() return {max_speed = 125, max_jump_height = 77.00625} end
         local report = step(1, "travel", 675, y)
         assert(report.phase == "executing" and report.edge == "jumpup" and report.replans == 0 and player.direction)
