@@ -34,7 +34,7 @@ local function scenario(navigation, spawns, mob_ids)
         hp_floor = 0.3, request_id = "hunt1", avoid_damage = true, mob_ids = mob_ids}
     local s, id
     local m, b, events, facts = {}, {}, {}, {}
-    local env = {c = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
+    local env = {c = c, character = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
     function env.restart(session)
         s = scheduler.new({handlers = {hunt = handler}, session_id = session})
         id = assert(scheduler.submit_goal(s, spec, env.now))
@@ -76,12 +76,13 @@ local function scenario(navigation, spawns, mob_ids)
         if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
         env.skill = sid; return true
     end}
+    function env.move_only() env.player = move_api; assert(movement.step(m, env)) end
     function env.step(n, interval, offline)
         for _ = 1, n or 1 do
             env.now = env.now + (interval or 0.05)
             env.player = nil -- 指挥层不持有 player。
             assert(scheduler.step(s, env))
-            if offline ~= "movement" then env.player = move_api; assert(movement.step(m, env)) end
+            if offline ~= "movement" then env.move_only() end
             if offline ~= "combat" then env.player = skill_api; assert(combat.step(b, env)) end
         end
         return facts[orders.TOPIC].value
@@ -347,10 +348,12 @@ e.cancel()
 do
     local band = require("lib.hunt.band")
     local session = scenario()
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
     session.mobs(1, 0, 0)
     local initial = session.step(3)
     assert(session.casts > 0 and not initial.scope_seq)
     local assignment = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = initial.map_id,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
         scene_generation = initial.scene_generation, terrain_left = -2200, terrain_right = 2200,
         generation = 1, phase = "hold", x_min = 0, x_max = 0, x_max_inclusive = false,
         assist_px = 0, scope_seq = 1, revision = 1, deadline = 8}
@@ -375,6 +378,11 @@ do
     pack(session.world.mobs, 60, -1100, 1)
     local home = session.step(13)
     assert(home.target_scope == "primary" and home.x < 0 and session.direction == "left")
+    -- 移动比指挥先读到换队，即使旧计划还没过期也不再向旧区移动。
+    session.c.party.id = 43
+    session.move_only()
+    assert(not session.direction and session.read(protocol.state_topic("movement")).value.reason == "coord_scope_changed")
+    session.c.party.id = 42
     session.real_now = 12 -- 活动时钟尚未到期，实际时钟已跨过截止。
     session.c.x = -35 -- 右区目标已在附近窗口内，解除后可以选。
     session.mobs(1, 0, 0)

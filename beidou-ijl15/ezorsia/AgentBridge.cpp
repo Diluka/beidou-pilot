@@ -250,6 +250,8 @@ public:
             // Active temporary stats come from the GIVE_BUFF/CANCEL_BUFF packets
             // the bridge tracks, not from the skill maps.
             if (BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled()) {
+                observation.data["party"] = BeiDouBridge::NativeChatBroadcast::Party(
+                    previousState.characterKnown ? previousState.character.id : 0);
                 observation.data["buffs"] = BeiDouBridge::NativeBuffs::Snapshot();
                 observation.data["buffs_status"] = "ok";
             } else {

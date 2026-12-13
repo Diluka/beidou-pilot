@@ -53,6 +53,7 @@ local function setup(policy)
     write("coord.conf", "")
     state, facts, sessions, fail_publish = manager.new(), {}, {}, false
     actor.hp, world.scene_generation = 100, 3
+    actor.party = {status = "joined", id = 37.0, generation = 6.0, member_ids = {102.0, 9.0, 101.0}}
     ctx = {
         state = {bot_root = root}, plugin_root = "bot", plugin_package_root = "bot",
         tick = {script_id = ("c"):rep(32), control_release_pending = false, session_status = function(id) return sessions[id] end},
@@ -94,7 +95,8 @@ local function setup(policy)
             {task_id = id, executor = role, hunt_version = 1, phase = "wait"})
     end
     move, combat = facts["agent.state.movement"].value, facts["agent.state.combat"].value
-    packet = {schema = 1, party_id = "alpha", bot_id = "dev/花花", session_id = ctx.tick.script_id, character_id = 101,
+    packet = {schema = 2, party_id = 37, party_generation = 6, participants = "101,102",
+        bot_id = "dev/花花", session_id = ctx.tick.script_id, character_id = 101,
         request_id = "hunt-a", goal_id = goal, map_id = world.map_id, scene_generation = 3,
         epoch = ("b"):rep(32), generation = 4, x_max_inclusive = 0}
 end
@@ -129,6 +131,18 @@ io.open = function(path, mode) assert(not path:match("/coord.conf$")); return op
 assert(tick().reason == "disabled" and not assignment())
 io.open = open
 setup()
+issue("hold", 1)
+actor.party = nil
+assert(not tick().eligible and not assignment() and ctx.state.coordination.goal_id == packet.goal_id)
+assert(disk():find('"party_status":"unknown"', 1, true) and disk():find('"party_generation":null', 1, true))
+assert(disk():find('"party_member_ids":null', 1, true) and disk():find('"party_id":null', 1, true))
+actor.party = {status = "none", generation = 4}
+assert(not tick().eligible and not assignment() and disk():find('"party_status":"none"', 1, true))
+for _, ids in ipairs({{}, {102}, {101, 102, 102}, {0, 101, 102}, {101, 102, 103, 104, 105, 106, 107}}) do
+    actor.party = {status = "joined", id = 37, generation = 6, member_ids = ids}
+    assert(not tick().eligible and not assignment())
+end
+setup()
 local sender = facts["agent.state.movement"].session_id
 facts["agent.state.movement"].session_id = "other"
 assert(not tick().eligible)
@@ -138,13 +152,17 @@ assert(not tick().eligible)
 order.phase = "wait"
 local sample = tick()
 assert(sample.eligible and sample.terrain_left == -669 and sample.terrain_right == 2649)
+assert(sample.schema == 2 and sample.party_status == "joined" and sample.party_id == 37 and sample.party_generation == 6)
+assert(disk():find('"party_member_ids":[102,9,101]', 1, true))
 assert(disk():find('"visible_ids":[102,102]', 1, true) and disk():find('"applied":null', 1, true))
 ctx.game.scene.players = {}
 assert(tick(0.1).sample_seq == sample.sample_seq)
 assert(tick(1).sample_seq == sample.sample_seq + 1 and disk():find('"visible_ids":[]', 1, true))
 for _, bad in ipairs({
-    function(t) return t .. "unknown=1\n" end, function(t) return t .. "schema=1\n" end,
-    function(t) return t:gsub("schema=1", "schema=2") end, function(t) return t:gsub("schema=1\n", "") end,
+    function(t) return t .. "unknown=1\n" end, function(t) return t .. "schema=2\n" end,
+    function(t) return t:gsub("schema=2", "schema=1") end, function(t) return t:gsub("schema=2\n", "") end,
+    function(t) return t:gsub("party_id=37", "party_id=38") end,
+    function(t) return t:gsub("party_generation=6", "party_generation=5") end,
     function(t) return t:gsub("x_min=0", "x_min=-1") end, function(t) return t:gsub("revision=1", "revision=1.2") end,
     function(t) return t:gsub("scene_generation=3", "scene_generation=5") end,
     function(t) return t:gsub("lease_until_ms=%d+", "lease_until_ms=" .. (wall * 1000 + 8001)) end,
@@ -152,6 +170,28 @@ for _, bad in ipairs({
     issue("hold", 1, bad)
     assert(tick(0.6).eligible and not assignment())
 end
+for _, members in ipairs({"101", "101,103", "9,102", "102,101", "101,101", "0101,102", "101,,102", "101,102,"}) do
+    issue("hold", 1, function(t) return t:gsub("101,102", members) end)
+    assert(tick(0.6).eligible and not assignment(), members)
+end
+-- 真人不需要认领。签约后不能替换参与者，或者套用另一个人的区间。
+packet.participants = "9,101"
+issue("hold", 1)
+tick(0.6)
+adopt(2, "paused", "coord_hold")
+assert(not tick().applied and tick().applied.result == "hold")
+packet.participants = "101,102"
+issue("active", 2)
+assert(tick(0.6).applied.result == "hold" and assignment().phase == "hold")
+packet.participants = "9,101"
+issue("active", 2)
+assert(tick(0.6).applied.result == "hold" and assignment().phase == "hold")
+issue("active", 2, function(t)
+    t = t:gsub("x_min=%-669", "x_min=990"):gsub("x_max=990", "x_max=2649")
+    return t:gsub("x_max_inclusive=0", "x_max_inclusive=1")
+end)
+tick(0.6)
+assert(assignment().phase == "active" and assignment().x_min == 990)
 setup()
 hold()
 local first = assignment()
@@ -167,6 +207,7 @@ sessions[sender].control_released, ctx.tick.control_release_pending = true, true
 assert(tick().applied == nil)
 ctx.tick.control_release_pending = false
 assert(tick().applied.result == "hold" and disk():find('"x_max_inclusive":false', 1, true))
+assert(disk():find('"participants":"101,102"', 1, true) and first.party_id == 37 and first.party_generation == 6)
 issue("active", 2)
 tick(0.6)
 assert(assignment().scope_seq > first.scope_seq and assignment().terrain_left == -669)
@@ -199,6 +240,29 @@ assert(tick(0.6).applied == released)
 packet.generation = 5
 issue("hold", 7)
 assert(tick(0.6).applied == nil and assignment().generation == 5)
+
+-- 场景、请求和角色不变：退队、换队、名册变化或同队重入都要在读盘间隔内撤约。
+for _, party in ipairs({
+    {status = "none", generation = 7}, {status = "unknown", generation = 7},
+    {status = "joined", id = 38, generation = 6, member_ids = {101, 102}},
+    {status = "joined", id = 37, generation = 6, member_ids = {101, 9}},
+    {status = "joined", id = 37, generation = 8, member_ids = {101, 102, 9}},
+}) do
+    active()
+    local request = state.active_request
+    actor.party = party
+    local revoked = tick(0.01, true).applied
+    assert(assignment().phase == "release" and revoked.reason == "identity_changed")
+    assert(revoked.party_id == 37 and revoked.party_generation == 6 and revoked.participants == "101,102")
+    order.scope_seq = nil
+    packet.generation = 5
+    issue("hold", 3)
+    assert(tick(0.6).applied == revoked and assignment().phase == "release")
+    assert(state.active_request == request and not facts["agent.goal.cancel"])
+end
+packet.party_generation = 8
+issue("hold", 3)
+assert(tick(0.6).eligible and assignment().phase == "hold" and assignment().party_generation == 8)
 
 active()
 local live = assignment()
