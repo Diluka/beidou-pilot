@@ -10,7 +10,7 @@ local M = {}
 
 local SCAN_INTERVAL, RETRY_SECONDS = 1, 10
 
-local function choose(idle, env)
+local function choose(idle, env, here_only)
     local world, scene = env.observe(), env.scene()
     local c, data = world.character, scene.terrain
     local target = idle.target
@@ -41,6 +41,7 @@ local function choose(idle, env)
     if target and target.platform and risk and risk[target.platform] == 1 then return target end
     local here = c.on_ground and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if here and risk and risk[here] == 1 then return nil, "safe_platform", here end
+    if here_only and not c.on_rope then return nil, "unsafe_platform" end
 
     local motion = env.movement() or {}
     local options = {
@@ -93,6 +94,15 @@ local function choose(idle, env)
         end
     end
     return nil, "no_refuge"
+end
+
+-- 换装只复核脚下或当前挂绳，不夺取狩猎目标去找新的避险点。
+function M.safe_here(ctx, world)
+    local _, reason = choose({clearance = 200, failed = {}}, {
+        observe = function() return world end, scene = function() return ctx.scene end,
+        movement = function() return world.character.movement end,
+    }, true)
+    return reason == "safe_platform" or reason == "safe_rope"
 end
 
 function M.step(ctx, env, epoch, advance)

@@ -13,6 +13,7 @@ M.ACK_TTL_MS = 1000
 M.CONTROL_TTL_MS = 1000
 M.RESULT_TTL_MS = 5000
 M.ALLOCATION_TOPIC = "agent.profession.allocating"
+M.EQUIPMENT_TOPIC = "agent.equipment.changing"
 M.CONDITION_TOPIC = "agent.condition.exclusive"
 M.REFUGE_TOPIC = "agent.profession.refuge"
 
@@ -25,11 +26,12 @@ function M.bounded(run, controller)
     end}
 end
 
--- 加点、复活和补技能期间三个执行会话不互发心跳，不计入失联、等槽或移动卡住的计时。
+-- 加点、换装、复活和补技能期间三个执行会话不互发心跳，不计入失联、等槽或移动卡住的计时。
 function M.active_time(context)
     local state, now = context.state, context.tick.time
     local fact = context.shared.read(M.ALLOCATION_TOPIC)
     if not fact or fact.value ~= true then fact = context.shared.read(M.CONDITION_TOPIC) end
+    if not fact or fact.value ~= true then fact = context.shared.read(M.EQUIPMENT_TOPIC) end
     if fact and fact.value == true then
         state.paused_at = state.paused_at or now
         return nil

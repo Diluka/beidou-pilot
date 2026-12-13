@@ -338,7 +338,8 @@ local current = manager.new()
 current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous",
     mob_ids=maximum,map_id=101000000}
 current.pending_moves["old-fight"] = {}
-current.maintenance = {catalog={shops={{map_id=101000000}}},report={}}
+current.maintenance = worker.new(context)
+current.maintenance.catalog = {shops={{map_id=101000000}}}
 context.tick.script_id = string.rep("b",32)
 context.game.world = {map_id=101000000}
 worker.step = function() return {kind="start_supply"} end

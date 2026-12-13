@@ -18,7 +18,7 @@ SESSION = "ab" * 16
 BUY = {"kind": "shop_buy", "npc_id": 123, "item_id": 2000001, "count": 4, "unit_price": 50}
 
 
-class AgentOperationTest(unittest.TestCase):
+class AgentOperationCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -124,6 +124,8 @@ class AgentOperationTest(unittest.TestCase):
         self.after = {"scene_generation": 7, "map_id": 200}
         return self.supervisor.bot_root / "queue/move-results/move-1"
 
+
+class AgentOperationTest(AgentOperationCase):
     def test_dismiss_landing_notice_preserves_original_supply_and_no_teleport(self):
         self.handoff["operation"] = {"kind": "dismiss_notice", "npc_id": 9000066}
         self.handoff["resume"] = {"kind": "supply", "target": 100, "npc": 123, "no_teleport": True}

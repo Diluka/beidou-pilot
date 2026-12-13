@@ -16,6 +16,7 @@ local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
+local outfit = require("lib.agent.outfit")
 local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
@@ -1019,14 +1020,16 @@ function M.step(context, state)
     end
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
     local paused, handoff = caring
-    if not paused and not (worker and (worker.job or worker.feeding)) then
+    if not paused and not (worker and (worker.job or worker.feeding or worker.gear.state.pending or worker.gear.anchor)) then
         paused, handoff = growth.step(context, state, world)
     end
     if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.mode ~= "area_continuous"
-        local result = maintenance.step(worker, context, status, busy, state.active_request ~= nil)
+        paused = outfit.step(worker, context, world, state.sessions, busy)
+        local result
+        if not paused then result = maintenance.step(worker, context, status, busy, state.active_request ~= nil) end
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)
     end

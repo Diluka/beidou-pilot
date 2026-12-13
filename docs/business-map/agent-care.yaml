@@ -1,12 +1,12 @@
 schemaVersion: 1
 map:
   id: agent-care
-  title: 新版伴游｜宠物、药品与全量补给
+  title: 新版伴游｜装备、宠物、药品与全量补给
   summary: 登录核验宠物，常驻维护药品和库存。补给往返和指定地图移动共用跨图规划。
 nodes:
   - id: agent-care.login
     kind: scenario
-    name: 登录后分别启动三项维护
+    name: 登录后分别启动角色维护
     summary: 宠物只准备一次，药品与补给持续查看各自需要的事实。
     aliases: [新版主控, 日常维护]
     anchors:
@@ -41,12 +41,23 @@ nodes:
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickItem, description: 复用物品槽，按物品类别调用原版入口，不借用快捷键或双击窗口。}
       - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 仅在挂件已穿时拖入一个药栏，保留警报设置，重新入图后验证两栏。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
+  - id: agent-care.equipment
+    kind: scenario
+    name: 比较普通装备并安全穿戴
+    summary: 自动换装、清包和购装使用同一套可穿性与属性比较规则。
+    aliases: [普通装备自动换装, 装备保护, 装备交易]
+    anchors:
+      - {kind: file, value: bot/lib/equipment/init.lua, description: 核对当前可穿的明确升级，确认换装并保护旧件。}
+      - {kind: file, value: bot/lib/equipment/rules.lua, description: 换装、购装和淘汰共用穿戴要求和实例比较规则。}
+      - {kind: file, value: bot/lib/agent/outfit.lua, description: 确认安全位置与放键后才换装。}
   - id: agent-care.supply
     kind: scenario
     name: 统一补足当前角色所需物资
     summary: 独立监测库存，按全量缺口选店、分批成交，确认安全量再恢复任务。
-    aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷]
+    aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
     anchors:
+      - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
+      - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 提供静态物品、收购类别和逐店购装授权。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
       - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
@@ -69,6 +80,8 @@ nodes:
       - {kind: symbol, file: bot/lib/navigation/scroll.lua, value: M.step, description: 单次用卷，核对角色、场景、目标和实际消耗。}
       - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _execute, description: 交接后核验场景，执行单次传送或商店操作，未知时停止。}
 relations:
+  - {from: agent-care.equipment, type: part_of, to: agent-care.login, summary: 背包换装独立检查，不依赖商店。}
+  - {from: agent-care.supply, type: invokes, to: agent-care.equipment, summary: 清包和采购复用装备判断，购后核对新增实例。}
   - {from: agent-care.login, type: part_of, to: companion-bot, summary: 新版主控维护角色，不沿用旧版生存会话。}
   - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 一次登录只尝试一次宠物准备。}
   - {from: agent-care.medicine, type: part_of, to: agent-care.login, summary: 宠物准备结束后仍定时照料。}
@@ -85,12 +98,14 @@ flows:
     scenario: agent-care.login
     startsAt: login
     steps:
-      - {id: login, kind: action, name: 登录入图后启动日常维护, summary: 分别检查三项需求，由主控安排执行顺序。交还控制权后继续原任务，不重复准备宠物。, notes: 相同服务版本共用 Bot 商店目录，实际交易逐笔验价。核实无宠且整套预算足够时，新版主控会实际花费游戏点券。}
+      - {id: login, kind: action, name: 登录入图后启动日常维护, summary: 分别检查各项需求，由主控安排执行顺序。交还控制权后继续原任务，不重复准备宠物。, notes: 相同服务版本共用 Bot 商店目录，实际交易逐笔验价。核实无宠且整套预算足够时，新版主控会实际花费游戏点券。}
+      - {id: equipment, kind: outcome, name: 复核普通装备, summary: 发现升级时等待安全换装机会。, concept: agent-care.equipment}
       - {id: pet, kind: outcome, name: 每次登录确认一次宠物出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
       - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，缺药与其他物资一并补给。, concept: agent-care.medicine}
       - {id: supply, kind: outcome, name: 独立监测库存并全量补给, summary: 不论因何出发都盘点全部需求，补货后通知复核药栏。, concept: agent-care.supply}
     transitions:
       - {from: login, to: pet}
+      - {from: login, to: equipment}
       - {from: login, to: medicine}
       - {from: login, to: supply}
   - id: agent-care.pet.flow
@@ -155,6 +170,26 @@ flows:
       - {from: fix, to: checked}
       - {from: hungry, when: 是, to: feed}
       - {from: hungry, when: 否或未知, to: skip}
+  - id: agent-care.equipment.flow
+    name: 普通装备｜保护、换装与旧件处置
+    summary: 只自动穿戴明确升级或适合补空位的单槽防具，交易不代替换装确认。
+    scenario: agent-care.equipment
+    startsAt: inspect
+    steps:
+      - {id: inspect, kind: decision, name: 有符合要求的升级吗？, summary: 核对实例、同槽用途和换装前后的穿戴要求；购入时只看这次新增实例。}
+      - {id: keep, kind: outcome, name: 保留装备, summary: 未来可用、取舍不明或事实缺失不自动卖出。}
+      - {id: safe, kind: decision, name: 位置安全且已停手吗？, summary: 避开战斗、交互和其他事务。}
+      - {id: wait, kind: outcome, name: 推迟换装, summary: 下一次机会按新观察重算。}
+      - {id: wear, kind: decision, name: 提交一次后，确认这件已穿上吗？, summary: 记录待核事务，复核目标负槽与原背包正槽。}
+      - {id: unknown, kind: outcome, name: 未确认不重发, summary: 不凭受理结果出售旧装。}
+      - {id: proof, kind: outcome, name: 换装确认，旧件按单件处理, summary: 只有确认换下且明确淘汰的旧件才产生一份证明，不扩大到同属性副本。}
+    transitions:
+      - {from: inspect, when: 有, to: safe}
+      - {from: inspect, when: 无, to: keep}
+      - {from: safe, when: 是, to: wear}
+      - {from: safe, when: 否, to: wait}
+      - {from: wear, when: 已确认, to: proof}
+      - {from: wear, when: 无法确认, to: unknown}
   - id: agent-care.supply.flow
     name: 全量补给｜一次出发，按实际缺口补货
     summary: 指令和自动监测共用一轮补给。普通购买、原槽充值与基础组购买逐笔核对。
@@ -164,8 +199,8 @@ flows:
       - id: watch
         kind: decision
         name: 有新的库存预警且能出发吗？
-        summary: 药品或弹药低于安全量、持宠时食品不足 10 个，或通用卷至多 10 张。
-        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活、有金币且不忙、无对话时才自动发起。相同缺货情况不反复往返。
+        summary: 药品、弹药、食品或卷轴短缺，或装备、消费、其他栏空间紧张且有可卖品。
+        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活且不忙、无对话时自动发起。剩余至多一格且该栏有可售物品时，零金币也能清包。相同缺口不反复往返。
       - {id: wait, kind: outcome, name: 继续监测, summary: 缺口变化或收到指令后再判断。}
       - {id: request, kind: action, name: 收到补给指令, summary: 可加入正在进行的自动补给，不重复开单。}
       - id: list
@@ -183,10 +218,10 @@ flows:
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
-      - {id: quote, kind: decision, name: 店内还有可买的物资吗？, summary: 按最新缺口、现场单价、空位和金币分批，先保安全量。, notes: 到店后可改选符合条件的药，不照搬出发时的商品号。}
+      - {id: quote, kind: decision, name: 店里还有可执行的买卖吗？, summary: 先按收购类别和保护规则整槽清包，再按缺口补货；达安全量后才考虑授权装备。, notes: 逐件核对待售装备及身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，关店后确认换装再返程。}
       - id: trade
         kind: decision
-        name: 购买或原槽充值确认成交了吗？
+        name: 买卖或原槽充值确认成交了吗？
         summary: 逐笔核对原槽或新增数量和金币扣减，明确未成交才跳过该笔。
         concept: world-interaction.trade
       - {id: close, kind: action, name: 关店后重选, summary: 已访商店本轮不再去；钱用尽就结束采购。}

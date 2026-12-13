@@ -1,0 +1,120 @@
+-- 版本 3 补给目录的角色部分。只还原资料，不将配置作为脚本装载。
+local M = {}
+local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "onlyEquip", "expireOnLogout",
+    "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType"}
+local requirements = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
+local stats = {"strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp", "weapon_attack", "magic_attack",
+    "weapon_defense", "magic_defense", "accuracy", "avoidability", "hands", "speed", "jump"}
+local effects = { hp=true, mp=true, hpR=true, mpR=true, moveTo=true, buff=true, special=true, other=true }
+
+local function split(line)
+    if not line then return end
+    local fields = {}
+    for value in (line .. "\t"):gmatch("([^\t]*)\t") do fields[#fields + 1] = value end
+    return fields
+end
+
+local function integer(token, minimum, maximum)
+    if not token:match("^%-?%d+$") then return end
+    local n = tonumber(token)
+    if math.type(n) == "integer" and n >= minimum and n <= maximum then return n end
+end
+
+local function equipment(f)
+    -- 固定字段顺序取自 _equipment_projection；FILETIME 不转浮点。
+    if #f ~= 6 + #requirements + #stats or not f[#f]:match("^%d+$") then return end
+    local slot = integer(f[3], -51, -1)
+    local remaining = integer(f[4], 0, 2147483647)
+    local speed = integer(f[5], 0, 2147483647)
+    if not slot or not remaining or not speed or (slot ~= -11 and speed ~= 0) then return end
+    local item = {facts_complete=true, ordinary=true, body_slots={slot}, destination_slot=slot,
+        remaining_upgrade_slots=remaining, upgrade_count=0, expiration=f[#f], requirements_known=true, requirements={}}
+    if slot == -11 then
+        item.weapon_category = tonumber(f[1]) // 10000
+        item.attack_speed = speed
+    end
+    for i, key in ipairs(requirements) do
+        local n = integer(f[5 + i], -2147483648, 2147483647)
+        if not n then return end
+        item.requirements[key] = n
+    end
+    for i, key in ipairs(stats) do
+        local n = integer(f[5 + #requirements + i], -2147483648, 2147483647)
+        if not n then return end
+        item[key] = n
+    end
+    return item
+end
+
+local function add(items, f)
+    if not f or #f < 2 then return end
+    local mask = integer(f[2], 0, (1 << #flags) - 1)
+    if not mask then return end
+    local info = {known = true}
+    for i, key in ipairs(flags) do
+        if mask & (1 << (i - 1)) ~= 0 then info[key] = 1 end
+    end
+    if f[1] == "etc" then
+        -- 同组 ETC 共用只读 info。只登记实际读到的 ID，间隙不补齐。
+        for i = 3, #f do
+            local id = integer(f[i], 4000000, 4999999)
+            if not id or items[id] then return end
+            items[id] = {item_id = id, info = info}
+        end
+        return #f > 2
+    end
+    local id = integer(f[1], 1000000, 2029999)
+    if not id or items[id] then return end
+    local entry = {item_id = id, info = info}
+    if id < 2000000 and #f > 2 then
+        entry.equipment = equipment(f)
+        if not entry.equipment then return end
+    elseif #f > 2 then
+        local spec = {}
+        for i = 3, #f do
+            local key, value = f[i]:match("^(%a+)=(%-?%d+)$")
+            if not effects[key] or spec[key] then return end
+            local n = integer(value, -2147483648, 2147483647)
+            if not n then return end
+            if key == "buff" or key == "special" or key == "other" then
+                if n ~= 1 then return end
+                spec[key] = true
+            else
+                spec[key] = n
+            end
+        end
+        entry.spec = spec
+    end
+    items[id] = entry
+    return true
+end
+
+function M.read(lines)
+    local header = split(lines())
+    if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
+    local c = {reserved = {}, items = {}, item_ids = {}}
+    if header[1] ~= "ok" then c.blocked = header[1] end
+    c.max_count = integer(header[2], 1, math.maxinteger)
+    c.max_proceeds = integer(header[3], 1, 0xffffffff)
+    c.equipment_max_cost = integer(header[4], 0, math.maxinteger)
+    c.equipment_mesos_reserve = integer(header[5], 0, math.maxinteger)
+    local reserved, count = integer(header[6], 0, 2147483647), integer(header[7], 0, 2147483647)
+    if not c.max_count or not c.max_proceeds or not c.equipment_max_cost or not c.equipment_mesos_reserve
+        or not reserved or not count then return end
+    for i = 8, #header do
+        local id = integer(header[i], 1000000, 4999999)
+        if not id or id // 1000000 == 3 or c.item_ids[id] then return end
+        c.item_ids[id] = true
+    end
+    for _ = 1, reserved do
+        local fingerprint = lines()
+        if not fingerprint or #fingerprint ~= 32 or not fingerprint:match("^[0-9a-f]+$") then return end
+        c.reserved[fingerprint] = true
+    end
+    for _ = 1, count do
+        if not add(c.items, split(lines())) then return end
+    end
+    if not lines() then return c end
+end
+
+return M

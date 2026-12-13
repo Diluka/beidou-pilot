@@ -1,4 +1,5 @@
--- 只在装载时读取。首行：协议版本、食品 ID、物品行数、商店行数。只接受十进制数字和 TSV 分隔符。
+-- 只在装载时读取。首行：协议版本、食品 ID、物品行数、商店行数。
+local commerce = require("lib.agent.commerce_catalog")
 local M = {}
 
 local function parse(text)
@@ -20,7 +21,8 @@ local function parse(text)
     local header = row()
     if not header or #header ~= 4 or header[2] ~= 2120000 or header[3] == 0 then return end
     -- 版本 2 只有原版物品，仍能按当前背包核对两栏和喂食，但不能据此导航选店。
-    if not (header[1] == 1 and header[4] > 0 or header[1] == 2 and header[4] == 0) then return end
+    local extended = header[1] == 3
+    if not (extended or header[1] == 1 and header[4] > 0 or header[1] == 2 and header[4] == 0) then return end
     local result = { food_id = header[2], items = {}, shops = {} }
     local known, locations = {}, {}
     for i = 1, header[3] do
@@ -54,18 +56,39 @@ local function parse(text)
     end
     for i = 1, header[4] do
         local fields = row()
-        if not fields or #fields < 5 or fields[4] ~= #fields - 4 then return end
+        if not fields or #fields < 5 then return end
+        local last = 4 + fields[4]
+        if extended and last >= #fields or not extended and last ~= #fields then return end
         local map, npc, shop = fields[1], fields[2], fields[3]
         local location = map .. ":" .. npc
         if npc == 0 or shop == 0 or locations[location] then return end
         locations[location] = true
         local ids, recharge = {}, false
-        for j = 5, #fields do
+        for j = 5, last do
             if not known[fields[j]] or (j > 5 and fields[j] <= fields[j - 1]) then return end
             ids[j - 4] = fields[j]
             if fields[j] == 2070000 or fields[j] == 2330000 then recharge = true end
         end
-        result.shops[i] = { map_id = map, npc_id = npc, shop_id = shop, items = ids, recharge = recharge }
+        local accepts, equipment = {}, {}
+        if extended then
+            local mask = fields[last + 1]
+            if mask > 7 then return end
+            for _, kind in ipairs({1, 2, 4}) do
+                if mask & kind ~= 0 then accepts[kind] = true end
+            end
+            for j = last + 2, #fields do
+                if fields[j] // 1000000 ~= 1 or (j > last + 2 and fields[j] <= fields[j - 1]) then return end
+                equipment[#equipment + 1] = fields[j]
+            end
+            if last == 4 and mask == 0 and #equipment == 0 then return end
+        end
+        result.shops[i] = {map_id=map, npc_id=npc, shop_id=shop, items=ids, recharge=recharge,
+            accepts=accepts, equipment=equipment}
+    end
+    if extended then
+        result.commerce = commerce.read(lines)
+        if not result.commerce then return end
+        return result
     end
     if not lines() then return result end
 end

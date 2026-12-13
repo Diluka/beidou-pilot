@@ -1,0 +1,179 @@
+-- 新版主控：空间预警 → 原生逐笔交接 → 复核 → 只换购入实例 → 下次到店卖一件旧装。
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local maintenance = require("lib.agent.maintenance")
+local protocol = require("lib.agent.protocol")
+local outfit = require("lib.agent.outfit")
+local supply = require("lib.supply.plan")
+local commerce = require("lib.supply.commerce")
+local observe = require("lib.world").observe
+local root = "tmp/bot-test-build/commerce"
+assert(os.execute("mkdir -p tmp/bot-test-build/commerce"))
+local function reset()
+    os.remove(root .. "/equipment.receipt.lua")
+    os.remove(root .. "/equipment-proofs.log")
+    os.remove(root .. "/agent-trade.receipt.lua")
+end
+reset()
+local function hat(id, slot, pointer, defense)
+    local fp = ("%032x"):format(id)
+    return {inventory_type=1.0, slot=slot, item_id=id, quantity=1, info={known=true}, equipment={
+        facts_complete=true, ordinary=true, body_slots={-1}, destination_slot=-1,
+        instance_fingerprint=fp, object_ref=("eq1|client|run|42|7|1|%d|%s|%s"):format(slot, fp, pointer),
+        requirements_known=true, requirements={job=0, level=5, strength=0, dexterity=0, intelligence=0, luck=0, pop=0},
+        expiration="150842304000000000", remaining_upgrade_slots=7, upgrade_count=0,
+        strength=0,dexterity=0,intelligence=0,luck=0,max_hp=0,max_mp=0,weapon_attack=0,magic_attack=0,
+        weapon_defense=defense,magic_defense=0,accuracy=0,avoidability=0,hands=0,speed=0,jump=0,
+    }}
+end
+local items = {
+    {inventory_type=2,slot=1,item_id=2000000,quantity=400},
+    {inventory_type=2,slot=2,item_id=2000003,quantity=400},
+    {inventory_type=2,slot=3,item_id=2030000,quantity=20},
+    {inventory_type=4.0,slot=1.0,item_id=4000003,quantity=1}, -- 明确保留
+    {inventory_type=4.0,slot=2.0,item_id=4000000,quantity=3},
+    hat(1002008,1,"aa",5),
+}
+local held, submitted = {}, {}
+local game = {
+    world={instance_id="client",map_id=100,scene_generation=7,ready=true},
+    character={status="ok",id=42,job=100,level=15,x=0,y=0,hp=100,max_hp=100,max_mp=50,
+        str=50,dex=5,int=4,luk=4,action_idle=true,on_ground=true,mesos_checksum_valid=true,mesos=999},
+    inventory={status="ok",checksums_valid=true,unavailable={},capacities={["1"]=24,["2"]=24,["4"]=3},items=items,equipped={}},
+    scene={monsters_complete=true,monsters={},npcs={{template_id=11,object_id=55,x=10,y=0}}},
+    player={status=function() return {slots={transaction={}}} end,stop=function(scope) assert(scope=="owned") end,
+        equip=function(ref,dest) assert(dest==-1); submitted[#submitted+1]=ref; return true end},
+}
+local ctx = {game=game,agent_maintenance=true,state={bot_root=root},tick={time=4,script_id=("a"):rep(32)},
+    scene={terrain={status="available",monster_spawns={}}},
+    shared={publish=function(key,v) held[key]=v; return true end, read=function(key) return {value=held[key]} end}}
+local shop = {map_id=100,npc_id=11,items={},accepts={[1]=true,[2]=true,[4]=true},equipment={1002033}}
+local policy = {item_ids={},max_count=3,max_proceeds=10,equipment_max_cost=500,equipment_mesos_reserve=500,reserved={},
+    items={[4000003]={info={known=true}},[4000000]={info={known=true}},[1002008]=hat(1002008,1,"aa",5),
+        [1002033]=hat(1002033,2,"bb",8)}}
+local catalog = supply.compile({shops={shop},commerce=policy,food_id=2120000,items={
+    {item_id=2030000,stack_max=100},{item_id=2000000,stack_max=100,recovery={hp=50}},
+    {item_id=2000003,stack_max=100,recovery={mp=50}},
+}})
+local function create(resume)
+    ctx.agent_resume=resume
+    local worker=maintenance.new(ctx)
+    worker.pet.done,worker.pet.reason,worker.catalog=true,"active",catalog
+    ctx.agent_resume=nil
+    return worker
+end
+local worker=create()
+local function dress()
+    ctx.tick.time=ctx.tick.time+1
+    return outfit.step(worker,ctx,observe(ctx),{},false)
+end
+-- 站在未核验野图时不暂停。安全区先放键，交易受理也不代表已经换装。
+ctx.scene.terrain.monster_spawns={{x=1,y=2}}
+assert(not dress() and not held[protocol.EQUIPMENT_TOPIC])
+ctx.scene.terrain.monster_spawns={}
+assert(dress() and held[protocol.EQUIPMENT_TOPIC] and #submitted==0)
+assert(not protocol.active_time(ctx))
+assert(dress() and submitted[1]==items[6].equipment.object_ref)
+game.inventory.equipped[1]=hat(1002008,-1,"aa",5)
+items[6]=nil
+assert(dress() and not held[protocol.EQUIPMENT_TOPIC] and #submitted==1)
+local function step() return maintenance.step(worker,ctx) end
+local function request(kind)
+    local action=assert(step())
+    assert(action.kind=="yield" and worker.handoff.operation.kind==kind,worker.handoff and worker.handoff.operation.kind or action.status)
+    local handoff=assert(maintenance.release(worker,ctx,{}))
+    os.remove(root .. "/agent-operation.request")
+    return handoff.operation
+end
+local live={npc_id=11,open=true,busy=false,buy_items={{item_id=1002033,unit_price=500,bundle_quantity=1}}}
+local function reply(result)
+    local h=worker.handoff
+    result.scene_generation,result.map_id=7,100
+    if h.operation.kind~="shop_close" then result.shop=live end
+    local response={character_id=42,previous_session=ctx.tick.script_id,resume=h.resume,operation=h.operation,result=result}
+    ctx.tick.script_id=("%032x"):format(ctx.tick.time)
+    ctx.tick.time=ctx.tick.time+1
+    worker=create(response)
+end
+local function visit()
+    assert(maintenance.start(worker,"supply","supply"))
+    assert(not step())
+    local q=assert(worker.query)
+    local f=assert(io.open(q.path..".result","wb"))
+    f:write(q.header,"\nG\t100\nend\n");f:close()
+    assert(request("shop_open").npc_id==11)
+    reply({ok=true})
+end
+assert(step().kind=="start_supply" and not worker.stock.low and worker.report.etc_free==1)
+visit()
+local op=request("shop_sell")
+assert(op.item_id==4000000 and op.count==3 and op.max_proceeds==10 and op.slot==2)
+assert(create().trade_error=="trade_unconfirmed", "中断后的普通重启没有本笔回执")
+items[5]=nil
+game.character.mesos=1008
+reply({ok=true,status="sold",proceeds=9})
+op=request("shop_buy_equipment")
+assert(op.current_fingerprint==game.inventory.equipped[1].equipment.instance_fingerprint and op.destination_slot==-1)
+assert(op.unit_price==500 and op.mesos_reserve==500)
+items[5]=hat(1002033,2,"bb",8)
+local bought=items[5].equipment
+game.character.mesos=508
+reply({ok=true,status="bought",object_ref=bought.object_ref,fingerprint=bought.instance_fingerprint,slot=2})
+request("shop_close")
+reply({ok=true})
+assert(not step() and worker.job.purchased_ref and worker.trade_fence)
+assert(dress() and dress() and submitted[2]==bought.object_ref)
+game.inventory.equipped[1],items[5]=hat(1002033,-1,"bb",8),hat(1002008,2,"aa",5)
+items[6]=hat(1002008,3,"cc",5) -- 另一件内容相同的掉落
+assert(dress() and worker.job.equipped and not dress())
+-- 无法确认是否有宠物时，核心补给安全但不宣称全部补齐。
+assert(step().status=="partial_safe" and not worker.trade_fence and worker.report.purchased==1002033)
+assert(worker.report.sold==3 and worker.report.proceeds==9 and #submitted==2)
+visit()
+op=request("shop_sell_equipment")
+assert(op.item_id==1002008 and op.slot==2 and op.count==1 and op.dominator_slot==-1 and worker.job.sale_proof)
+assert(op.subject_fingerprint==items[5].equipment.instance_fingerprint and op.dominator_fingerprint==bought.instance_fingerprint)
+items[5],items[6]=items[6],nil
+game.character.mesos=758
+reply({ok=true,status="sold",proceeds=250})
+request("shop_close") -- 同指纹副本不能再次派发
+reply({ok=true})
+assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
+-- 非装备物品：只售普通整槽；未知、任务、药、增益和超量堆栈均保留。
+local p={mesos=1000,safe_to_resume=true}
+for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{other=true}}) do
+    local id=2010000+i
+    items[i+5]={item_id=id,slot=i+3,inventory_type=2,quantity=1}
+    policy.items[id]={info={known=true},spec=spec}
+end
+items[11]={item_id=4000998,slot=2,inventory_type=4,quantity=1}
+policy.items[4000998]={info={known=true,quest=1}}
+commerce.plan(worker,game,p,{})
+assert(#p.sales==1 and p.sales[1].op.item_id==2010005)
+items[10].quantity=4
+commerce.plan(worker,game,p,{})
+assert(#p.sales==0)
+items[10].quantity=2
+commerce.plan(worker,game,p,{sold=2})
+assert(#p.sales==0)
+policy.blocked="legacy_cleanup_pending"
+commerce.plan(worker,game,p,{})
+assert(not p.sales and not p.can_buy_equipment)
+policy.blocked=nil
+-- 一次性购买机会和保留金额只用本轮真实余额判断；未确认交易不能再下单。
+game.inventory.equipped[1],items[5]=hat(1002008,-1,"aa",5),hat(1002008,3,"cc",5)
+worker.job,worker.live,worker.stock={},live,p
+p.map_id,p.mesos=100,999
+commerce.plan(worker,game,p,worker.job)
+assert(not commerce.order(worker,shop,true))
+p.mesos=1000
+assert(commerce.order(worker,shop,true))
+worker.job.purchase_attempted=true
+commerce.plan(worker,game,p,worker.job)
+assert(not commerce.order(worker,shop,true))
+local sale=assert(commerce.order(worker,shop,false))
+assert(not commerce.stage(worker,ctx,sale))
+assert(commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
+    result={ok=true,proceeds=1}})=="wallet_unconfirmed")
+assert(create().trade_error=="trade_unconfirmed")
+reset()
+print("agent commerce: protected cleanup, single upgrade, purchase and proof handoff passed")

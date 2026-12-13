@@ -21,8 +21,17 @@ class SupplyCatalogTest(unittest.TestCase):
         root = Path(directory.name)
         self.backend = Mock(spec=Backend, root=root)
         self.path = root / "bot/supply.tsv"
+        self.bot = root / "role" / "bot"
+        self.bot.mkdir(parents=True)
         self.source = root / "shops.json"
-        self.enterContext(patch.dict(os.environ, BEIDOU_SHOP_INDEX=str(self.source), BEIDOU_SHOP_SERVER_VERSION="dev"))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                BEIDOU_SHOP_INDEX=str(self.source),
+                BEIDOU_SHOP_SERVER_VERSION="dev",
+                BEIDOU_BOT_ROOT=str(self.bot),
+            )
+        )
         os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
         consume = root / "Data/Item/Consume"
         write_img(
@@ -137,3 +146,188 @@ class SupplyCatalogTest(unittest.TestCase):
         )
         prepare(self.backend, self.path)
         self.assertIn("2020001\t100\t0\t100\t0\t0\t0\t1\n", self.path.read_text())
+
+    def commerce_index(self) -> None:
+        store = {
+            "entry": "ordinary",
+            "npc_id": 10,
+            "shop_id": 20,
+            "item_ids": [2000001],
+            "buys": {"status": "yes", "inventory_types": [1, 2, 3, 4, 5], "limits": []},
+        }
+        index = build_index(
+            {
+                "version": "dev",
+                "shops": [
+                    store,
+                    dict(
+                        store,
+                        npc_id=11,
+                        shop_id=21,
+                        item_ids=[1322007, 1322008],
+                        buys={"status": "unknown", "inventory_types": [1, 4], "limits": []},
+                    ),
+                    dict(
+                        store,
+                        npc_id=12,
+                        shop_id=22,
+                        item_ids=[],
+                        buys={"status": "yes", "inventory_types": [4], "limits": []},
+                    ),
+                    dict(store, npc_id=13, shop_id=23, entry="scripted", item_ids=[1322007]),
+                ],
+            },
+            {
+                "version": "client",
+                "coverage": {"maps_without_static_mobs": [1]},
+                "placements": [{"map_id": 1, "npc_id": npc, "x": 0, "y": 0} for npc in range(10, 14)],
+            },
+        )
+        self.source.write_text(json.dumps(index))
+        self.backend.read.return_value = {"items": [], "equipped": []}
+
+    def test_new_pickups_use_compact_etc_and_consume_facts_without_authorizing_purchases(self) -> None:
+        self.commerce_index()
+        data = self.backend.root / "Data/Item"
+        write_img(
+            data / "Etc/0400.img",
+            {
+                "04000009": {"info": {"price": 100}},
+                "04000011": {"info": {"price": 1, "quest": 0}},
+                "04000012": {"info": {"notSale": 1}},
+                "04000013": {"info": {}},
+                "04000014": {},
+            },
+        )
+        write_img(
+            data / "Consume/0202.img",
+            {
+                "02020001": {"info": {"price": 10}, "spec": {"pad": 4, "time": 300}},
+                "02020002": {"info": {"price": 20}, "spec": {"moveTo": 0}},
+                "02020003": {"info": {"onlyEquip": 1}, "spec": {"foo": 2}},
+                "02020004": {"info": {"price": 40}, "spec": {"hp": "0\t0\n"}},
+                "02020005": {"info": {"price": 30}},
+                "02020006": {"info": {"price": 40}, "spec": {"party": 1, "curse": 1}},
+                "02020007": {"info": {"price": 40}, "spec": {"expinc": 5, "consumeOnPickup": 1}},
+            },
+        )
+        self.assertIsNone(prepare(self.backend, self.path))
+        lines = self.path.read_text().splitlines()
+        self.assertEqual(lines[0], "3\t2120000\t8\t2")
+        self.assertEqual(lines[9:11], ["1\t10\t20\t1\t2000001\t7", "1\t12\t22\t0\t4"])
+        self.assertEqual(lines[11], f"ok\t100\t100000\t0\t0\t0\t{len(lines) - 12}")
+        self.assertIn("etc\t0\t4000009\t4000011", lines)
+        self.assertIn("etc\t16\t4000012", lines)
+        self.assertNotIn("4000013", self.path.read_text())
+        self.assertNotIn("4000014", self.path.read_text())
+        self.assertIn("2000001\t0\thp=150", lines)
+        self.assertIn("2020001\t0\tbuff=1", lines)
+        self.assertIn("2020002\t0\tmoveTo=0", lines)
+        self.assertIn("2020003\t64\tother=1", lines)
+        self.assertIn("2020004\t0", lines)
+        self.assertIn("2020005\t0", lines)
+        self.assertIn("2020006\t0\tspecial=1", lines)
+        self.assertIn("2020007\t0\tbuff=1\tspecial=1", lines)
+
+    def test_exact_authorization_inventory_and_single_file_projection(self) -> None:
+        self.commerce_index()
+        (self.bot / "supply_host.json").write_text(
+            json.dumps(
+                {
+                    "cleanup": {"max_count": 42, "max_proceeds": 4294967295, "item_ids": [4000009, 1322007]},
+                    "equipment_enabled": True,
+                    "equipment_max_cost": 1000,
+                    "equipment_mesos_reserve": 300,
+                    "equipment_shops": [{"map_id": 1, "npc_id": 11, "items": [1322007]}],
+                }
+            )
+        )
+        self.backend.read.return_value = {
+            "items": [{"item_id": i} for i in (1000002, 1000002, 1322009, 4101002)],
+            "equipped": [{"item_id": 1000001}],
+        }
+        data = self.backend.root / "Data"
+        write_img(
+            data / "Character/Weapon/01322007.img",
+            {
+                "info": {"tuc": 7, "attackSpeed": 4, "reqLevel": 10, "reqSTR": 12, "incPAD": 5, "incSpeed": -1},
+            },
+        )
+        write_img(data / "Character/Weapon/01322008.img", {"info": {"tuc": 7, "attackSpeed": 3}})
+        write_img(data / "Character/Weapon/01322009.img", {"info": {"tuc": 7}})  # 攻速未知
+        write_img(data / "Character/Cap/01000001.img", {"info": {"tuc": 3}})
+        write_img(data / "Character/Cap/01000002.img", {"info": {"tuc": 4, "tradeBlock": 1}})
+        (data / "Character/Cap/broken.img").write_bytes(b"invalid")
+        write_img(data / "Item/Etc/0410.img", {"04101002": {"info": {"quest": 1}}})
+        self.assertIsNone(prepare(self.backend, self.path))
+        self.backend.read.assert_called_once_with("inventory", "--type", "1", "--type", "4", "--equipped")
+        lines = self.path.read_text().splitlines()
+        self.assertEqual(lines[0], "3\t2120000\t8\t3")
+        self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
+        self.assertNotIn("1322008", self.path.read_text())
+        self.assertEqual(lines[12], f"ok\t42\t4294967295\t1000\t300\t0\t{len(lines) - 13}\t1322007\t4000009")
+        self.assertIn("etc\t1\t4101002", lines)
+        self.assertIn("1322009\t0", lines)
+        self.assertTrue(any(line.startswith("1000001\t0\t-1\t3\t0\t") for line in lines))
+        self.assertEqual(sum(line.startswith("1000002\t8\t-1\t4\t0\t") for line in lines), 1)
+        self.assertIn(
+            "1322007\t0\t-11\t7\t4\t10\t0\t12\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t5\t0\t0\t0\t0\t0\t0\t-1\t0\t150842304000000000",
+            lines,
+        )
+
+    def test_invalid_config_disables_commerce_only(self) -> None:
+        self.commerce_index()
+        for config in (
+            "{",
+            "[]",
+            '{"cleanup":{"max_count":false}}',
+            '{"cleanup":{"item_ids":[1]}}',
+            '{"equipment_enabled":true}',
+            '{"equipment_max_cost":-1}',
+            '{"unknown":true}',
+            '{"equipment_enabled":true,"equipment_shops":[{"map_id":1,"npc_id":13,"items":[1322007]}]}',
+            '{"equipment_enabled":true,"equipment_shops":[{"map_id":1,"npc_id":11,"items":[1322007,1322009]}]}',
+            '{"equipment_enabled":true,"equipment_shops":[{"map_id":2,"npc_id":11,"items":[1322007]}]}',
+        ):
+            with self.subTest(config=config):
+                (self.bot / "supply_host.json").write_text(config)
+                self.assertIsNone(prepare(self.backend, self.path))
+                text = self.path.read_text()
+                self.assertIn("commerce_config_invalid\t", text)
+                self.assertIn("1\t10\t20\t1\t2000001\t7\n", text)
+                self.assertIn("2120000\t200\t0\t0\t0\t0\t0\n", text)
+                self.assertNotIn("1322007", text)
+        self.backend.read.assert_not_called()
+
+    def test_legacy_proofs_are_read_only_and_unsettled_records_block_new_trades(self) -> None:
+        self.commerce_index()
+        for status, char in (("ready", "a"), ("done", "b")):
+            path = self.bot / f"equipment-sales/{status}/proof.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"content_signature": char * 32}))
+        done = self.bot / "equipment-purchases/done/previous.json"
+        done.parent.mkdir(parents=True)
+        done.write_text('{"status":"resident_equipped"}')
+        self.assertIsNone(prepare(self.backend, self.path))
+        self.assertEqual(self.path.read_text().splitlines()[12:14], ["a" * 32, "b" * 32])
+        for name, reason in (
+            ("cleanup-pending.json", "legacy_cleanup_pending"),
+            ("equipment-sales/pending/a.json", "legacy_equipment_sale_pending"),
+            ("equipment-sales/unknown/a.json", "legacy_equipment_sale_pending"),
+            ("equipment-sales/ready/bad.json", "legacy_commerce_invalid"),
+            ("equipment-purchases/done/b.json", "legacy_equipment_purchase_pending"),
+            ("equipment-purchases/pending/b.json", "legacy_equipment_purchase_pending"),
+            ("equipment-purchases/unknown/b.json", "legacy_equipment_purchase_pending"),
+        ):
+            with (
+                self.subTest(name=name),
+                TemporaryDirectory() as directory,
+                patch.dict(os.environ, BEIDOU_BOT_ROOT=directory),
+            ):
+                record = Path(directory) / name
+                record.parent.mkdir(parents=True, exist_ok=True)
+                record.write_text("{}")
+                self.assertIsNone(prepare(self.backend, self.path))
+                self.assertIn(reason + "\t", self.path.read_text())
+                self.assertEqual(record.read_text(), "{}")
+        self.assertEqual(done.read_text(), '{"status":"resident_equipped"}')

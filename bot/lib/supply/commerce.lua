@@ -1,0 +1,240 @@
+-- 清包和购装共用普通商店行程。装备优劣只由 lib.equipment 判断；这里处理库存、报价和交接。
+local equipment = require("lib.equipment")
+local receipt = require("lib.profession.growth_receipt")
+local M = {}
+
+local protected = {
+    [4000003] = true, [4000004] = true, [4000008] = true, [4000010] = true, [4000016] = true, [4161001] = true,
+}
+local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "onlyEquip", "expireOnLogout",
+    "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType"}
+
+local function ordinary(item)
+    if not item or not item.info or not item.info.known then return false end
+    for _, key in ipairs(flags) do
+        if item.info[key] and item.info[key] ~= 0 then return false end
+    end
+    return true
+end
+
+local function eligible(policy, row, evaluation)
+    local id, kind, n = row.item_id, row.inventory_type, row.quantity
+    if not id or id // 1000000 ~= kind or not n or n < 1 or n > 1000 or n % 1 ~= 0 then return end
+    if protected[id] or (id >= 4030000 and id < 4100000) then return end
+    local facts = policy.items[id]
+    if not ordinary(facts) then return end
+    local sale = {kind = "shop_sell", item_id = id, slot = row.slot, count = n}
+    if kind == 1 then
+        local guard = evaluation and evaluation.sales[row.slot]
+        local template = facts.equipment
+        if not guard or n ~= 1 or not template or not template.facts_complete
+            or template.destination_slot ~= guard.dominator_slot or policy.reserved[guard.subject_fingerprint] then return end
+        for key, value in pairs(guard.requirements) do
+            if template.requirements[key] ~= value then return end
+        end
+        sale.kind, sale.subject_fingerprint = "shop_sell_equipment", guard.subject_fingerprint
+        sale.dominator_slot, sale.dominator_fingerprint = guard.dominator_slot, guard.dominator_fingerprint
+        if guard.proof then return sale, guard.proof end
+    elseif kind == 2 then
+        local spec = facts.spec
+        if id // 10000 < 200 or id // 10000 > 202 or not spec or not next(spec)
+            or spec.hp or spec.mp or spec.hpR or spec.mpR or spec.moveTo or spec.buff or spec.special then return end
+    elseif kind ~= 4 then return end
+    if next(policy.item_ids) and not policy.item_ids[id] then return end
+    return sale
+end
+
+-- 每次只使用本拍槽位。已消费的数量、收入及一次购装机会随本轮 job 跨会话传递。
+function M.plan(self, game, p, job)
+    p.sales, p.pressure, p.can_buy_equipment, p.evaluation = nil, nil, nil, nil
+    local policy = self.catalog.commerce
+    if not policy then return end
+    local report, inventory = self.report, game.inventory
+    local free, slots = {}, {}
+    for _, kind in ipairs({1, 2, 4}) do
+        local capacity = inventory.capacities[tostring(kind)]
+        if capacity and capacity > 0 then free[kind], slots[kind] = capacity, {} end
+    end
+    for _, row in ipairs(inventory.items) do
+        local kind, slot = math.tointeger(row.inventory_type), row.slot
+        if free[kind] then
+            if not slot or slot < 1 or slot > inventory.capacities[tostring(kind)] or slots[kind][slot] then
+                free[kind] = nil
+            else
+                slots[kind][slot], free[kind] = true, free[kind] - 1
+            end
+        end
+    end
+    report.equip_free, report.etc_free, report.consume_free = free[1], free[4], free[2]
+    report.commerce_error = policy.blocked or self.trade_error
+    report.cleanup_candidates = 0
+    if report.commerce_error or not p.mesos then return end
+    local evaluation = self.gear.enabled and equipment.inspect(self.gear.state, game) or nil
+    local sales, pressure = {}, {}
+    for _, row in ipairs(inventory.items) do
+        local kind = row.inventory_type
+        if free[kind] and self.catalog.accepts[kind] then
+            local sale, proof = eligible(policy, row, evaluation)
+            if sale and free[kind] <= 1 and (proof or sale.count <= policy.max_count) then
+                pressure[#pressure + 1] = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
+            end
+            if sale and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
+                and (job and job.proceeds or 0) < policy.max_proceeds)) then
+                sales[#sales + 1] = {op = sale, proof = proof, category = kind}
+            end
+        end
+    end
+    report.cleanup_candidates = #sales
+    p.sales, p.evaluation = sales, evaluation
+    if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
+    if evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
+        and policy.equipment_max_cost > 0 and p.mesos > policy.equipment_mesos_reserve then
+        p.can_buy_equipment = true
+    end
+end
+
+local function upgrade(p, shop, policy, live)
+    if not p.can_buy_equipment or not shop.equipment or #shop.equipment == 0 then return end
+    local offers, prices = {}, {}
+    if live then
+        for _, row in ipairs(live.buy_items) do
+            if prices[row.item_id] ~= nil then prices[row.item_id] = false
+            else prices[row.item_id] = row.bundle_quantity == 1 and row.unit_price or false end
+        end
+    end
+    for _, id in ipairs(shop.equipment) do
+        local price = prices[id]
+        local item = policy.items[id]
+        if ordinary(item) and item.equipment and (not live or (price and price > 0
+            and price <= policy.equipment_max_cost and p.mesos - price >= policy.equipment_mesos_reserve)) then
+            offers[#offers + 1] = item
+        end
+    end
+    local chosen = equipment.purchase(p.evaluation, offers)
+    if chosen then
+        return {kind = "shop_buy_equipment", item_id = chosen.item_id, npc_id = shop.npc_id,
+            unit_price = prices[chosen.item_id], destination_slot = chosen.destination_slot,
+            current_fingerprint = chosen.current_fingerprint, mesos_reserve = policy.equipment_mesos_reserve}
+    end
+end
+
+function M.needs_shop(self, p)
+    if p.sales and #p.sales > 0 then return true end
+    if p.can_buy_equipment then
+        for _, shop in ipairs(self.catalog.shops) do
+            if not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] and upgrade(p, shop, self.catalog.commerce) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function accepted(p, shop)
+    for _, sale in ipairs(p.sales or {}) do
+        if shop.accepts and shop.accepts[sale.category] then return sale end
+    end
+end
+
+-- 优先使用补给选中的同一窗口；仅清包或授权购装时也能选到普通装备店。
+function M.choose(self, p, supplies)
+    if not p.sales then return supplies end
+    if supplies and (not p.pressure or accepted(p, supplies)) then return supplies end
+    local seller, buyer
+    for _, shop in ipairs(self.catalog.shops) do
+        if shop.reachable and not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] then
+            if (not seller or shop.cost < seller.cost) and accepted(p, shop) then seller = shop end
+            if not supplies and (not buyer or shop.cost < buyer.cost) and upgrade(p, shop, self.catalog.commerce) then
+                buyer = shop
+            end
+        end
+    end
+    if buyer and seller and buyer.cost <= seller.cost and accepted(p, buyer) then return buyer end
+    return seller or supplies or buyer
+end
+
+function M.order(self, shop, buying)
+    local job, live, p = self.job, self.live, self.stock
+    if not p.sales or self.trade_error or job.close or job.purchased_ref or live.busy ~= false
+        or live.open ~= true or live.npc_id ~= shop.npc_id or shop.map_id ~= p.map_id then return end
+    local policy = self.catalog.commerce
+    if buying then return upgrade(p, shop, policy, live) end
+    local sale = accepted(p, shop)
+    if not sale then return end
+    job.sale_proof = sale.proof
+    local op = sale.op
+    op.npc_id, op.max_proceeds = shop.npc_id, sale.proof and 0xffffffff or policy.max_proceeds - (job.proceeds or 0)
+    return op
+end
+
+local function clear(self)
+    local ok, reason = receipt.clear(self.trade_path)
+    if not ok then self.trade_error = reason; return reason end
+    self.trade_fence = nil
+end
+
+-- 唤醒宿主之前保留这一次决定。进程退出后仍未核对的交易不能被下一轮当成新订单。
+function M.stage(self, context, op)
+    local fence = {session = context.tick.script_id, character = context.game.character.id,
+        operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof}
+    local ok, reason = receipt.record(self.trade_path, fence)
+    if not ok then self.trade_error = reason; return reason end
+    self.trade_fence = fence
+end
+
+function M.confirm(self, context, response)
+    local fence, job = self.trade_fence, self.job
+    local op, result = response.operation, response.result
+    if not fence or fence.session ~= response.previous_session or fence.character ~= response.character_id then
+        return "trade_receipt_mismatch"
+    end
+    for key, value in pairs(fence.operation) do
+        if op[key] ~= value then return "trade_receipt_mismatch" end
+    end
+    local buying = op.kind == "shop_buy_equipment"
+    if buying then job.purchase_attempted = true end
+    if not result.ok then
+        if result.status ~= "rejected" then return "trade_unconfirmed" end
+        job.sales_done, job.sale_proof = true, nil
+        self.report.trade_rejected = result.reason
+        return clear(self)
+    end
+    local inventory, wallet = context.game.inventory, self.stock.mesos
+    if buying then
+        if wallet ~= fence.mesos - op.unit_price then return "wallet_unconfirmed" end
+        for _, row in ipairs(inventory.items) do
+            if row.slot == result.slot and row.item_id == op.item_id and row.equipment
+                and row.equipment.instance_fingerprint == result.fingerprint and row.equipment.object_ref == result.object_ref then
+                job.purchased_ref, job.close = result.object_ref, true
+                job.purchased = op.item_id
+                return
+            end
+        end
+        return "purchase_unconfirmed"
+    end
+    if not result.proceeds or result.proceeds < 0 or result.proceeds > op.max_proceeds
+        or wallet ~= fence.mesos + result.proceeds then return "wallet_unconfirmed" end
+    for _, row in ipairs(inventory.items) do
+        if row.inventory_type == op.item_id // 1000000 and row.slot == op.slot then return "sale_unconfirmed" end
+    end
+    if fence.proof then
+        local ok, reason = equipment.sold(self.gear.state, fence.proof)
+        if not ok then return reason or "sale_proof_unconfirmed" end
+        job.proofs = (job.proofs or 0) + 1
+    else
+        job.sold = (job.sold or 0) + op.count
+        job.proceeds = (job.proceeds or 0) + result.proceeds
+    end
+    job.sale_proof = nil
+    return clear(self)
+end
+
+function M.equipped(self)
+    if not self.trade_fence or self.trade_fence.operation.kind ~= "shop_buy_equipment" then
+        return "purchase_receipt_mismatch"
+    end
+    self.job.purchased_ref = nil
+    return clear(self)
+end
+
+return M
