@@ -24,6 +24,7 @@ local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
+local sampling = require("lib.hunt.sampling")
 
 local M = {}
 
@@ -515,8 +516,7 @@ local function write_targets(context, state, world, graph)
     return true
 end
 
-local function update_targets(context, state)
-    local world = world_module.observe(context)
+local function update_targets(context, state, world)
     if type(world) ~= "table" or world.ready ~= true then return end
     if state.targets and state.targets_at and state.targets_map == world.map_id
         and state.targets_generation == world.scene_generation
@@ -526,6 +526,7 @@ local function update_targets(context, state)
     if type(navigation) ~= "table" then return end
     local graph = terrain.build(navigation)
     if not graph then return end
+    state.observed_graph = graph
     write_targets(context, state, world, graph)
 end
 
@@ -596,7 +597,7 @@ local cancel_active
 
 local function handle_move(context, state, command, now)
     -- 移动需要先解析本图参照物，其余指令可以在处理完之后再写快照。
-    update_targets(context, state)
+    update_targets(context, state, world_module.observe(context))
     local target, reason = resolve_move(context, state, command)
     if not target then reject_command(context, command, reason) return end
     cancel_active(context, state, "superseded")
@@ -935,7 +936,8 @@ local function handle_maintenance(context, state, result)
         child.request_id = context.tick.script_id .. "-leg-" .. state.leg
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
-    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice" then
+    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice"
+        or result.kind == "start_wear" then
         local previous = state.active_request
         if previous then
             state.pending_moves[previous.request_id] = nil
@@ -943,6 +945,8 @@ local function handle_maintenance(context, state, result)
         end
         if result.kind == "start_notice" then
             worker.job = {kind = "notice", auto = true}
+        elseif result.kind == "start_wear" then
+            worker.job, worker.pet_window = result.job, result.window
         elseif result.kind == "start_care" then
             worker.job = {kind = "potion", auto = true, request = result.request}
         else
@@ -1068,7 +1072,7 @@ function M.step(context, state)
         status = nil
     end
     poll_commands(context, state, now)
-    update_targets(context, state)
+    update_targets(context, state, world)
     if reward.window_blocked then
         -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
         for id, move in pairs(state.pending_moves) do
@@ -1077,6 +1081,7 @@ function M.step(context, state)
         context.shared.publish(REQUEST_TOPIC, {kind = "maintenance"}, REQUEST_TTL_MS, "role")
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now, "agent")
+        sampling.step(context, state, world, true)
         return {rewards = context.state.rewards_report}
     end
     if plan.dead then
@@ -1100,10 +1105,12 @@ function M.step(context, state)
         publish_active_request(context, state)
         coordination.step(context, state, world, now)
         io_module.publish(context, world, now, "agent")
+        sampling.step(context, state, world, true, "character_dead")
         return true
     end
     if worker and worker.handoff then
         coordination.step(context, state, world, now)
+        sampling.step(context, state, world, true, "maintenance")
         if #receipts.pending(context) > 0 or context.state.force_publish then
             io_module.publish(context, world, now, "agent")
             if #receipts.pending(context) > 0 then return true end
@@ -1176,6 +1183,7 @@ function M.step(context, state)
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
     io_module.publish(context, world, now, "agent")
+    sampling.step(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end
     if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end

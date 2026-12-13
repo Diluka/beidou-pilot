@@ -1,0 +1,21 @@
+#!/usr/bin/env node
+// The same read-only projection as the Web dashboard, without a running server.
+import { execFileSync } from "node:child_process";
+import { dirname } from "node:path";
+import { readHuntAnalysis } from "../web/lib/hunt-log.ts";
+
+const [role, ...extra] = process.argv.slice(2);
+if (!role || extra.length || role === "--help" || role.split("/").length !== 2) {
+  console.error("用法：tools/hunt-stats dev/NAME 或 live/NAME");
+  process.exitCode = role === "--help" ? 0 : 2;
+} else {
+  const [environment, name] = role.split("/");
+  try {
+    const common = execFileSync("git", ["-C", import.meta.dirname, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8" }).trim();
+    console.log(JSON.stringify(await readHuntAnalysis(dirname(common), environment, name), null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

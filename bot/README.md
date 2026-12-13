@@ -30,7 +30,7 @@
 
 ## 新框架的角色维护与补给
 
-常驻服和隔离开发服的新版默认无限期主控使用 `lib.equipment`、`lib.care`、`lib.supply` 和 `lib.navigation`，独立检查需求并串行推进当前目标。**无宠时会核对整套预算并消费游戏点券；已有宠物只核对激活，不追加购买。** 同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
+常驻服和隔离开发服的新版默认无限期主控使用 `lib.equipment`、`lib.care`、`lib.supply` 和 `lib.navigation`，独立检查需求并串行推进当前目标。**无宠时会核对整套预算并消费游戏点券；已有宠物只核对激活和续穿已有套装，不追加购买。** 同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
 **普通装备默认自动换装，到店默认按保护规则清包；不默认买装备。** 装备、消费、其他栏中某栏至多剩三格且有可出售物品时，即使不缺药也能发起补给。清包不按回收价挑选，允许零价成交。`resident_equipment_enabled=0` 关闭普通自动换装和装备买卖，不影响非装备清包。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。购装授权与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
 
@@ -59,6 +59,10 @@ Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务
 飞行怪按可达的攻击站位参与选场，不需要脚下有平台。只使用本端怪物动作确认的 `can_fly`，不按地图、模板编号或短时离地猜测。战斗和沿途防御都要在出手前核验本拍受击框与技能条件，不会为了抓住一个飞行目标而打断跳跃、爬绳或过门。
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；自动恢复不降低狩猎安全线。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。
+
+### 单角色狩猎分析
+
+新版主控在全图 Hunt 期间自动采样，独立于组队、协调和网页。选中工作台后展开「狩猎分析」，或用 `tools/hunt-stats dev/NAME` 查看本轮与近期历史。按有效区间比较经验、阶段、移动和平台分布，不将怪物消失当作击杀。详见[采样和统计口径](../docs/HUNT_ANALYSIS.md)。
 
 ### 同图分区狩猎
 
@@ -101,7 +105,7 @@ Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务
 | `legacy.lib.skill_allocator` | `step(ctx, world)` |
 | `skill_templates` | 纯 Lua 表：12 条冒险家一至四转默认路线、阶段预算与有序绝对等级目标 |
 | `legacy.lib.loot` | `select(world, options)`、`step(ctx, world, drop, mover)` |
-| `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)` |
+| `lib.io` | `poll(ctx, now)`、`publish(ctx, world, now, mode)`、`event(ctx, kind, data)`、`encode(value)`、`array(items)`（保留空数组与缺失字段的区别） |
 | `lib.config` | `read(path)`、`read_values(root)`、`flag(root, key, default)`、`root(context)`；集中解析 `config.conf`/`checkpoint.conf` 等行式 `key=value` 配置，缓存时机仍由各调用点持有 |
 | `legacy.lib.state` | `new()`、`apply(state, command)`、`transition(state, mode, reason)` |
 | `lib.receipts` | `offer(ctx, receipt)`、`pending(ctx)`、`drain(ctx)`、`restore(ctx, receipts)` |
@@ -529,6 +533,8 @@ skill_mp_cost=10
 同平台接近时，狩猎只提出满足攻击几何且留有停车余量的落脚点，到位后再次核对实际朝向和弹道。若没有可验证的落脚点，记录 `combat/attack_stance_unavailable` 并换目标。导航仍沿用自己的平台与安全限制。
 
 ## 刷怪指标采集合同
+
+下文是旧版 `legacy` 的平台窗口统计。新版全图 Hunt 使用[单角色采样](../docs/HUNT_ANALYSIS.md)，两者均遵循 `metrics_enabled`，但文件和口径不同。
 
 主流程默认启用 `legacy.lib.metrics` 被动采集，在 `/work/bot/config.conf` 设置 `metrics_enabled=0` 可关闭，默认值为 `1`。初始化失败会记录 `metrics/error` 并在本会话禁用；采集调用异常限频报告，不阻塞原有动作。采集在平台投影后观察、跟踪狩猎目标，并记录明确的卡住事件；平台或场景变化仅记录变化事实，不猜测选择原因与采样策略。当前喝药返回值只表示请求，拾取 `picked` 可能只是掉落消失，均不能证明实际消耗或拾取，故不计为确认事件；死亡和 HP 净下降由模块观察，避免重复计数。它不执行动作或选点评分。退出及异常可能在下次周期写入前发生，不能保证最后一个窗口落盘。
 

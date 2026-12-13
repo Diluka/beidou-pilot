@@ -61,6 +61,76 @@ local verified=reply(summon,{ok=true,status="active"})
 assert(maintenance.step(verified,context).status=="active" and verified.pet.done)
 local uncertain=reply(summon,{ok=true,status="stored"})
 assert(maintenance.step(uncertain,context).status=="summon_unconfirmed" and not uncertain.handoff)
+do
+    -- 真机：组队首购已交付，召唤成功，第一件未双击便因窗口被拒绝。
+    local facts={character_id=42,inventory_complete=true,generation=3,active_count=1,equipment={},
+        hp_item=0,mp_item=0,pets={{item_id=5000001,slot=1,instance="4",active=true,fullness=92}}}
+    game.character.pet_care=facts
+    game.ui={status="ok",windows={{vtables={"0xb3c82c","0xb3c7e0","0xb3c7dc"}}}}
+    local ids={1812000,1812001,1812002,1812003,1812004,1812005,1812006,1812007,1802006}
+    local items=game.inventory.items
+    for i,id in ipairs(ids) do items[#items+1]={inventory_type=1,slot=i,item_id=id,quantity=1} end
+    local initial=action(init(),"pet_wear_set")
+    local w=reply(initial,{ok=false,status="rejected",reason="pet_wear_rejected",cause="window_changed"})
+    assert(maintenance.step(w,context).status=="pet_wear_rejected" and w.pet.done)
+    local function tick(t,busy)
+        context.tick.time=t
+        return maintenance.step(w,context,nil,busy,true)
+    end
+    assert(not tick(12.9) and not tick(13,true))
+    game.ui.windows[2]={vtables={"0xb389e8"}}
+    assert(not tick(13))
+    game.ui.windows[2]=nil
+    game.scene.monsters_complete=false
+    assert(not tick(23) and not w.job)
+    game.scene.monsters_complete=true
+    context.scene.terrain.monster_spawns={{x=20,y=20}}
+    assert(not tick(33) and not w.pet_window and not w.child)
+    context.scene.terrain.monster_spawns={}
+    local last=table.remove(items)
+    assert(not tick(43) and not w.job)
+    items[#items+1]=last
+    local resume=assert(tick(53))
+    assert(resume.kind=="start_wear" and resume.job.startup.resume_only and not resume.job.startup.manifest)
+    assert(resume.window.operation.manifest==initial.operation.manifest and not w.handoff)
+    w.job,w.pet_window=resume.job,resume.window
+    local retry=action(w,"pet_wear_set")
+    local previous={kind="hunt",character_id=42,map_id=100,hp_floor=0.3}
+    retry.resume.previous=previous
+    local rejected=reply(retry,{ok=false,status="rejected",reason="pet_wear_rejected",cause="inventory_focus_changed"})
+    local deferred=maintenance.step(rejected,context)
+    assert(deferred.ok and deferred.previous==previous and not maintenance.step(rejected,context))
+    w=rejected
+    local followup=assert(tick(63))
+    assert(followup.kind=="start_wear")
+    w.job,w.pet_window=followup.job,followup.window
+    retry=action(w,"pet_wear_set")
+    retry.resume.previous=previous
+    for _,reason in ipairs({"equip_unconfirmed","wear_interrupted","cancelled","purchase_unconfirmed"}) do
+        local failed=init()
+        failed.pet.done,failed.pet.reason=true,reason
+        context.tick.time=context.tick.time+15
+        assert(not maintenance.step(failed,context) and not failed.job,reason)
+        context.tick.time=context.tick.time+15
+        assert(not maintenance.step(failed,context) and not failed.job,reason)
+    end
+    local slots={23,22,24,25,26,27,28,46,14}
+    for i,id in ipairs(ids) do facts.equipment[tostring(slots[i])]=id; table.remove(items,6) end
+    local equipped=reply(retry,{ok=true,status="equipped",character_id=42,pet_id=5000001,instance=4,
+        completed=9,manifest=retry.operation.manifest})
+    local done=maintenance.step(equipped,context)
+    assert(done.ok and done.status=="ready" and done.previous==previous,done.status)
+    local hp=assert(maintenance.step(equipped,context))
+    assert(hp.kind=="start_care" and hp.request.kind=="pet_hp" and hp.request.item_id==2000001)
+    equipped.job={kind="potion",auto=true,request=hp.request}
+    local red=action(equipped,"pet_hp")
+    facts.hp_item=2000001
+    local red_done=reply(red,{ok=true,status="bound",column="hp",instance=4})
+    assert(maintenance.step(red_done,context).status=="bound")
+    local mp=assert(maintenance.step(red_done,context))
+    assert(mp.kind=="start_care" and mp.request.kind=="pet_mp" and mp.request.item_id==2000003)
+    game.character.pet_care,game.ui,context.tick.time=nil,nil,3
+end
 local calls, clears, item, events = 0, 0, {}, {}
 local player = {
     status=function() return {slots={item=item}} end,

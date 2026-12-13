@@ -384,7 +384,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
-| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出余下装备的 `物品号:原槽;`，一次开包，逐件确认。受击、离地或移位时停止后续穿戴，`interrupted` 和 `completed` 表示已核实的中断及本批实际穿戴件数，结果不明不重试。 |
+| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出余下装备的 `物品号:原槽;`，一次开包，逐件确认。组队血条可保留，背包仍须在前台。首件双击前的窗口拒绝可由主控日后重新核对；受击、离地或移位时停止后续穿戴，`interrupted` 和 `completed` 表示已核实的中断及本批实际穿戴件数，结果不明不重试。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
@@ -534,6 +534,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
 - `tools/botctl ready dev/NAME` 返回 `stale_bridge_state` 时客户端原生采样过期，不能用缓存判断任务是否还在运行。恢复后，`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
+- `tools/hunt-stats dev/NAME` 只读显示该工作台新版 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 - `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。

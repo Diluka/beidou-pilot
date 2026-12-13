@@ -147,6 +147,7 @@ local expected = {
     },
     io = {
         encode = 1,
+        array = 1,
         poll = 2,
         publish = 4,
         event = 3,

@@ -63,6 +63,12 @@ end
 
 M.encode = encode
 
+-- An empty Lua table otherwise encodes as an object. Only mark known lists.
+function M.array(items)
+    if items and #items == 0 then return EMPTY_ARRAY end
+    return items
+end
+
 local function event_path(root)
     return root .. "/events.jsonl"
 end
@@ -332,7 +338,7 @@ local function coordination_snapshot(sample)
         "terrain_left", "terrain_right", "visible_ids", "players_complete"}) do
         if out[key] == nil then out[key] = JSON_NULL end
     end
-    if sample.visible_ids and #sample.visible_ids == 0 then out.visible_ids = EMPTY_ARRAY end
+    if sample.visible_ids then out.visible_ids = M.array(sample.visible_ids) end
     if sample.applied then
         out.applied = {reason = JSON_NULL, hunt_version = JSON_NULL}
         for key, value in pairs(sample.applied) do out.applied[key] = value end

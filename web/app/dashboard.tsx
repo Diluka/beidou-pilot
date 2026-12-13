@@ -8,6 +8,7 @@ import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type Quic
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import FleetPanel from "./fleet-panel";
+import HuntAnalysisPanel from "./hunt-analysis";
 import HuntForm from "./hunt-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
@@ -559,6 +560,9 @@ export default function Dashboard() {
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
 
         <FleetPanel key={environment} environment={environment} roles={visibleRoles} selectedId={selectedId} />
+        {selected && selected.environment === environment && (
+          <HuntAnalysisPanel key={selected.id} roleId={selected.id} targets={selectedStatus?.targets} />
+        )}
 
         <div className="dashboard-grid">
           <div className="dashboard-column">
