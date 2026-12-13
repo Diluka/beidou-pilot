@@ -227,6 +227,72 @@ class TestQuickRewards(QuickServiceCase):
         self.assertEqual((result["status"], result["claimed_tiers"]), ("already_claimed", [10]))
         self.assertEqual(self.commands, [("open", None, None), ("click", 40, 60), ("click", 70, 190)])
 
+    def test_online_lost_link_ack_uses_exact_menu_and_offer_once(self):
+        # 入口、档位、领后复查均可能在回执超时时已经翻页；只有确认页的“是”发奖。
+        def lost(next_page):
+            def select():
+                self.dialog = next_page
+                raise ClientError("script_center_not_confirmed", "未确认选择。", {"deadline_ms": 1234500})
+
+            return select
+
+        def grant():
+            self.books["quantity"] += 5
+            self.mesos += 10000
+            return page(0, TEN, buttons=(1, 2))
+
+        self.pages = [
+            home(1200, 300),
+            lost(menu(10, "10分钟")),
+            lost(offer(10, TEN)),
+            grant,
+            CLOSED,
+            home(11200, 300),
+            lost(menu(10, "10分钟", (10,))),
+            CLOSED,
+        ]
+        with patch("beidou_pilot.quick_service.time.sleep") as wait:
+            result = claim_online(self.backend, tier=10, request_id=REQUEST)
+        self.assertEqual((result["status"], result["claimed_tiers"]), ("claimed", [10]))
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [0.5, 0.5, 0.6, 0.5])
+        self.assertEqual(self.commands.count(("click", 40, 60)), 2)
+        self.assertEqual(self.commands.count(("click", 30, 60)), 1)
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+        self.assertEqual(claim_online(self.backend, tier=10, request_id=REQUEST)["status"], "duplicate")
+
+    def test_online_lost_selection_does_not_grant_on_unrelated_or_ambiguous_page(self):
+        for after in (
+            offer(60, HOUR),
+            {**offer(10, TEN), "npc_id": 9010000},
+            {**offer(10, TEN), "focused_talk_dialog_open": False},
+            {**offer(10, TEN), "buttons": [{"control_id": 6}]},
+            {**offer(10, TEN), "lines": ["其他交易"]},
+        ):
+            with self.subTest(after=after):
+
+                def lost():
+                    self.dialog = after
+                    raise ClientError("script_center_not_confirmed", "未确认选择。")
+
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [home(1200, 300), menu(10, "10分钟"), lost]
+                result = claim_online(self.backend, tier=10)
+                self.assertEqual(result["reward_submitted"], False)
+                self.assertEqual(len(self.commands), 3)
+
+    def test_unconfirmed_selection_still_on_menu_only_ends_after_expiry(self):
+        def lost():
+            raise ClientError("script_center_publish_failed", "选择结果未知。")
+
+        self.pages = [home(1200, 300), menu(10, "10分钟"), lost, CLOSED]
+        with patch("beidou_pilot.quick_service.time.sleep") as wait:
+            result = claim_online(self.backend, tier=10)
+        wait.assert_called_once_with(2.0)
+        self.assertEqual((result["status"], result["reward_submitted"]), ("unknown", False))
+        self.assertEqual(self.commands[-2:], [("click", 30, 60), ("click", 70, 190)])
+        self.assertEqual(self.dialog, CLOSED)
+
     def test_confirmation_waits_for_receipt_after_short_empty_frame(self):
         def grant():
             self.books["quantity"] += 5
@@ -603,7 +669,7 @@ class TestQuickRewards(QuickServiceCase):
         ):
             for index in range(len(before) + 1):
                 self.dialog = CLOSED
-                self.pages = [*before[:index], lost]
+                self.pages = [*before[:index], lost, CLOSED]
                 result = claim(self.backend)
                 self.assertEqual(result["status"], "unknown")
                 self.assertEqual(result.get("reward_submitted"), False if index < len(before) else None)

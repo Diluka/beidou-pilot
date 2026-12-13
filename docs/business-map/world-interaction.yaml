@@ -416,7 +416,7 @@ flows:
   - {id: grant, kind: decision, name: 确认一次后是否收到新人礼包清单？, summary: 只认与确认页金额相符的发奖文字。}
   - {id: daily, kind: decision, name: 消耗栏有空位吗？, summary: 签到一经点选就会登记，没有二次确认。}
   - {id: sign, kind: decision, name: 点选每日签到后收到什么提示？, summary: 收到成功提示还需核对北斗卫星指导书增加一本。}
-  - {id: online, kind: decision, name: 今天的指定时长档可领吗？, summary: 核实累计时长、档位文字、选项编号与已领标记。}
+  - {id: online, kind: decision, name: 今天的指定时长档可领吗？, summary: 核实累计时长、档位文字、选项编号与已领标记。, notes: 进入列表或选择档位的点击回执不明时，只读取后继页面并核验，不再次点选。没有匹配的下一页就不发起领取。}
   - {id: award, kind: decision, name: 档位和奖励明细相符吗？, summary: 仅确认符合条件的本档，核实发放清单和背包空间提示。, notes: 在线列表按打开时的游戏日计算，点击有效期可能跨过零点时不再确认旧页。}
   - {id: close, kind: decision, name: 本次发奖结果窗口已关闭吗？, summary: 同一清单仍在时重新定位“确定”，再尝试“结束对话”。, notes: 只在本次输入锁内处理同一角色、场景和聚焦窗口的无选项结果页。正文、窗口或焦点变化立即停止；不能重新提交领取。}
   - {id: verify, kind: action, name: 重开菜单核对实际到账, summary: 比较金币和点券，在线奖励还须核对背包与同档已领标记。}

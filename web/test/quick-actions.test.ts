@@ -268,6 +268,8 @@ test("主攻模板按 ID 去重，数量不累加，零只和缺名仍保留，�
   assert.equal(parseMoveTargets({ ...payload, mob_filter_supported: false })?.mobTypes, undefined);
   assert.deepEqual(parseMoveTargets({ ...payload, mob_types: [] })?.mobTypes, []);
   assert.match(combatReason("no_matching_monsters"), /主攻.*刷新/);
+  assert.match(combatReason("window_blocked"), /窗口.*停止/);
+  assert.match(combatReason("reward_scene_changed"), /未恢复/);
 });
 
 test("主攻偏好与地图绑定，全图与区域共用格式，禁止混用实例或代理射程", () => {

@@ -992,6 +992,11 @@ function M.step(context, state)
         if not plan then return false, reason end
         state.profession = plan
         state.rewards = rewards.start(context, world)
+        -- 交接空档的停止不会再启动旧动作，但原移动、战斗命令还在等待各自的终态。
+        local cancelled = state.rewards.cancelled
+        if cancelled and cancelled.kind ~= "hunt" and cancelled.kind ~= "follow" then
+            state.pending_moves[cancelled.request_id] = {command_id = cancelled.command_id, result_reason = "cancelled"}
+        end
         if state.rewards.resume then plan = state.rewards end
         if plan.resume then
             state.active_request = plan.resume
@@ -1000,7 +1005,7 @@ function M.step(context, state)
             elseif plan.resume.kind == "follow" then
                 follow.start(context, state, plan.resume)
             else
-                state.pending_moves[plan.resume.request_id] = {started_at = now}
+                state.pending_moves[plan.resume.request_id] = {started_at = now, command_id = plan.resume.command_id}
             end
         end
     end

@@ -20,6 +20,7 @@ COMBAT_ERRORS = {
     "invalid_map_id": "无法核对主攻类型所属的地图编号",
     "character_changed": "当前角色已变化，请重新选择目标",
     "session_changed": "机器人会话已变化，请重新选择目标",
+    "window_blocked": "领奖后的窗口尚未关闭，未开始新动作，可用停止撤销原目标",
     "no_attack_skill": "没有可用的自动攻击方案",
     "skill_not_learned": "尚未学习该技能",
     "skill_range_unverified": "无法确认技能射程",

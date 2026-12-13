@@ -202,6 +202,8 @@ const combatReasons: Record<string, string> = {
   attack_stance_unavailable: "还没有找到可出手的站位",
   target_not_found: "范围内没有可选的怪物",
   no_matching_monsters: "暂未看到主攻怪物，等待刷新或探路",
+  window_blocked: "领奖后的窗口尚未关闭，可用停止撤销原目标",
+  reward_scene_changed: "领奖期间角色或地图已变化，未恢复原任务",
   invalid_mob_ids: "主攻怪物类型无效，请重新选择",
   attack_stalled: "战斗未取得进展",
   target_gone: "目标已离开",

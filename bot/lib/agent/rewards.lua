@@ -28,14 +28,18 @@ function M.start(ctx, world)
 
     local result = ctx.reward_resume
     if handoff.matches(result, previous, world) then
-        if result.reason ~= "cancelled" then plan.resume, plan.hunt = previous.active_request, previous.hunt end
+        if result.reason == "cancelled" then
+            plan.cancelled = previous.active_request
+        else
+            plan.resume, plan.hunt = previous.active_request, previous.hunt
+        end
         plan.pet_reason = previous.pet_reason
+        -- 领取结果与窗口是否关闭是两件事。即使奖励已确认，也不能带着残留窗口恢复行走。
+        plan.check_window = {map = previous.map_id, generation = previous.scene_generation}
     else
         -- 普通重启不能还原旧目标，也不能把中断当成未发放。
         result = {status = "unknown", reason = "interrupted"}
     end
-    -- 领取结果与窗口是否关闭是两件事。即使奖励已确认，也不能带着残留窗口恢复行走。
-    plan.check_window = {map = previous.map_id, generation = previous.scene_generation}
     local history = previous.history
     if not saved or saved.session ~= previous.session then
         -- 交接最多等待 30 秒，领取命令最长 150 秒。若未决动作可能落在新的一天，

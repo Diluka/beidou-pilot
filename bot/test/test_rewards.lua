@@ -2,7 +2,7 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local receipt = require("lib.profession.growth_receipt")
 local root = "tmp/bot-reward-test"
-assert(os.execute("mkdir -p tmp/bot-reward-test/queue/done tmp/bot-reward-test/queue/rejected"))
+assert(os.execute("mkdir -p " .. root .. "/queue/done " .. root .. "/queue/rejected " .. root .. "/queue/move-results"))
 local path, wake, ledger = root .. "/reward.receipt.lua", root .. "/reward.request", root .. "/reward-state.lua"
 os.remove(path)
 os.remove(wake)
@@ -196,6 +196,23 @@ state.active_request = {kind="hunt", request_id="stopped-before-claim"}
 take(10)
 report = start({status="rejected", reason="cancelled", reward_submitted=false})
 assert(active.kind == "idle" and not state.active_request and report.last.reason == "cancelled")
+-- 旧命令可能已经换过内部请求号，CLI 和 Web 一直等的是最初的命令号。
+for _, kind in ipairs({"navigate", "combat"}) do
+    now = now + 301
+    local command = "original-" .. kind
+    state.active_request = {kind = kind, request_id = "internal-" .. kind, command_id = command}
+    take(10)
+    if kind == "combat" then ctx.game.dialog = {dialog_open = true, npc_id = 9900001} end
+    start({status = "rejected", reason = "cancelled", reward_submitted = false})
+    assert(not state.active_request and not next(state.pending_moves))
+    local name = root .. "/queue/move-results/" .. command
+    local result = assert(io.open(name))
+    assert(result:read("l") == "rejected=cancelled")
+    result:close()
+    assert(os.remove(name))
+    ctx.game.dialog = nil
+    assert(manager.step(ctx, state) and active.kind == "idle" and not io.open(name))
+end
 configure("resident_rewards_enabled=0\n")
 assert(start().status == "disabled")
 now = now + 3600
