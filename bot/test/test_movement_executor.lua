@@ -182,4 +182,57 @@ env.facts[position].x = 230
 step(env, state)
 assert(state.plan == plan and state.params.x == 230, "retarget without losing the active edge")
 
+-- 训练场去顶层：走向跳台时连续受伤不说明 18→19 不可达，不应封锁唯一入口。
+env, state = fake_env(), {avoid = {}}
+local training = dofile("bot/test/fixtures/map_104040000.lua")
+env.scene = function() return {terrain = {status = "available", navigation = training}} end
+env.world.map_id = 104040000
+local c = env.world.character
+c.x, c.y = 248, -565
+set_task(env, {goal_kind = "platform", platform = 23, x = 945, y = -1105})
+step(env, state)
+local ascent = assert(state.plan)
+assert(ascent[1].from == 18 and ascent[1].to == 19)
+for _, x in ipairs({401, 588, 866}) do
+    c.x, c.hp = x, c.hp - 10
+    step(env, state)
+    assert(state.plan == ascent and not next(state.avoid) and state.task_id)
+end
+assert(state.hp_loss == 30)
+-- 已经行走数秒后才受击离地，按连续滞空而非整段耗时判断。
+env.now = 4
+step(env, state)
+c.on_ground, c.y, c.hp = false, -570, 60
+step(env, state)
+c.on_ground, c.y = true, -565
+step(env, state)
+assert(state.plan == ascent and state.phase == "executing" and not next(state.avoid))
+
+-- 训练场底层跳到绳下沿时离地超过 70px。此时没有脚下平台，仍须按住上键才能挂绳。
+env, state = fake_env(), {avoid = {}}
+env.scene = function() return {terrain = {status = "available", navigation = training}} end
+env.world.map_id = 104040000
+env.movement = function() return {max_speed = 125, max_jump_height = 77} end
+env.velocity = function() return 125 end
+env.player.jump = function() return true end
+c = env.world.character
+c.x, c.y, c.on_rope = 640, 215, false
+set_task(env, {goal_kind = "platform", platform = 6, x = 630, y = -85})
+step(env, state)
+assert(state.edge_state.ml.phase == "grab_flight")
+c.x, c.y, c.on_ground = 674, 138, false
+step(env, state)
+assert(not c.platform and env.calls[#env.calls].direction == "up" and state.phase == "executing")
+c.x, c.on_rope = 675, true
+step(env, state)
+assert(state.plan[state.edge_index].kind == "rope_climb" and env.calls[#env.calls].direction == "up")
+for _, y in ipairs({120, 80, 40, 0, -40}) do
+    c.y = y
+    step(env, state)
+    assert(env.calls[#env.calls].direction == "up", "climb continuously through intermediate nodes")
+end
+c.y, c.on_rope, c.on_ground = -85, false, true
+step(env, state)
+assert(not next(state.avoid), "crossing the rope top between ticks must not block a successful climb")
+
 print("movement executor tests passed")

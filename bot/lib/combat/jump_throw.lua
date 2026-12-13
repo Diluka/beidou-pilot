@@ -22,7 +22,7 @@ function M.grounded(graph, c, target, world, facing)
     local height = c.movement and c.movement.max_jump_height
     if not graph or not graph.walls or not height or height < MIN_RISE or not v or v.x ~= 0 or v.y ~= 0
         or c.on_ground ~= true or c.on_rope ~= false or c.action_idle ~= true or c.attacking
-        or not c.hp or c.hp <= 0 or not profile or profile.weapon_id ~= 1472061 or profile.move_action ~= 4
+        or not c.hp or c.hp <= 0 or not profile or profile.weapon_id ~= 1472061
         or profile.family ~= "swordOL" or profile.action_set ~= 7 or world.ready ~= true or not world.map_id
         or not world.scene_generation or world.monsters_complete ~= true or not close(c, target, facing) then
         return nil, "jump_unavailable"
@@ -97,7 +97,7 @@ function M.can_start(graph, c, target, shot, world, facing, terrain_query)
     if not unique(shot, c, target, world, facing, c.y) or not unique(shot, rising, target, world, facing, c.y) then
         return nil, "jump_target"
     end
-    -- 原版物理射线仅能站立查询。此结果只授权起跳，不能作为空中射线或命中凭证。
+    -- 地面射线只授权起跳，不能作为空中射线或命中凭证。
     if terrain_query(shot.skill_id, target.object_id, facing, g.far_x) ~= true then return nil, "jump_terrain" end
     return {x = c.x, y = c.y, hp = c.hp, platform = platform, direction = facing, target_id = target.object_id,
         map_id = world.map_id, scene_generation = world.scene_generation, far_x = g.far_x, graph = graph, shot = shot}

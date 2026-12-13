@@ -423,6 +423,26 @@ assert(horizontal_launch and horizontal_launch.mode=="horizontal_jump"
     and horizontal_launch.runup_distance==24 and horizontal_launch.available_distance==24,
     "derived horizontal edges must select their runup inside the same source corridor")
 
+-- 废都末段几何：普通速度从台内起跳跨不过 64px 且高 33px 的缺口，也不能从相同
+-- 台沿走落到仅低 24px 的窄台。存在通往上层的其它路线时不优先尝试这两种动作。
+do
+    local nav = navigation_with_platforms({
+        {index=1,left=675,right=800,open_left=true,open_right=true,segments={675,800,-54,-54}},
+        {index=2,left=864,right=885,open_left=true,open_right=true,segments={864,885,-87,-87}},
+        {index=3,left=865,right=886,open_left=true,open_right=true,segments={865,886,-30,-30}},
+    })
+    nav.walls = {}
+    nav.candidates.drop = {1,3,792,865,24}
+    nav.candidates.jumpup = {3,2,875,875,57}
+    local g = assert(terrain.build(nav))
+    g.shortcuts = {{kind="portal", shortcut_id="detour", from=1, to=2, x=700, y=-54,
+        destination=875, target_y=-87, name="lower", target_name="upper", map_id=1, activation="up", trigger_cost=30}}
+    local o = {speed=125, max_jump_height=77.00625, allow_walkoff_drop=true}
+    assert(terrain.plan(g,1,2,o)[1].kind == "portal")
+    o.speed, o.max_jump_height = 175, 110.889
+    assert(terrain.plan(g,1,2,o)[1].kind == "horizontal_jump")
+end
+
 -- Ellinia #730 reduced to the original end segments. The 73px uphill
 -- gap falls outside the ordinary reference, but is still a legal fallback.
 for _, sign in ipairs({1, -1}) do

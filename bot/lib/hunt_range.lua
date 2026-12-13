@@ -153,14 +153,14 @@ local function selectable(attack, stance, mob, other)
         or (attack.intervening and attack.intervening(stance, mob, other))
 end
 
--- 选区重叠时，同拍、同技能、同脚点和朝向的挥击与投射几何不变。只缓存
--- 可能被选中的对象，不缓存“可以攻击”：每个窗口仍须核对自己的允许集合。
+-- 选区重叠时只缓存同拍同脚点的挥击与投射几何。狩猎不限制原版替选，仍须避开近身挥击。
 local function cached_candidates(attack, stance, mob, direction)
     local row = attack.scan_cache[direction][stance.x]
     if not row then return end
     local hits = row[stance.y]
     if hits == nil then return end
     if hits == false then return false, "projectile_melee_fallback_possible" end
+    if attack.free_aim then return true end
     for _, other in ipairs(hits) do
         if not selectable(attack, stance, mob, other) then return false, "projectile_target_varies" end
     end
@@ -200,8 +200,12 @@ local function physical_candidates_clear(attack, stance, mob, direction, scene, 
             end
             if right > 0 and left < g.far_x and (hits or other.object_id ~= mob.object_id)
                 and spatial_overlap(attack, stance, other, direction) ~= "outside" then
-                if not other.object_id then return false, "projectile_target_varies" end
-                if not selectable(attack, stance, mob, other) then
+                if attack.free_aim then
+                    -- 可以误中其它怪，但不能把主目标没掉血当作该站位打不到。
+                    attack.may_redirect = true
+                elseif not other.object_id then
+                    return false, "projectile_target_varies"
+                elseif not selectable(attack, stance, mob, other) then
                     if not hits then return false, "projectile_target_varies" end
                     varies = true
                 end
@@ -231,7 +235,6 @@ function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threat
         local clear, why = physical_candidates_clear(attack, stance, mob, direction, scene, threats)
         if not clear then return clear == false and "variable" or "unknown", why end
         if not stance.attack_profile then return "unknown", "projectile_stance_unknown" end
-        if stance.attack_profile.move_action ~= 4 then return "settling", "projectile_stance_settling" end
     end
     if obstruction == "directed_terrain" then
         local terrain_clear
@@ -259,7 +262,6 @@ function M.aim(attack, stance, mob, facing, terrain_query, scene, threats)
     if a == "inside" then return a, nil, first end
     local b, br = M.evaluate(attack, stance, mob, other, terrain_query, scene, threats)
     if b == "inside" then return b, nil, other end
-    if b == "settling" then return b, br end
     if a ~= "outside" then return a, ar end
     if b ~= "outside" then return b, br end
     if ar == "out_of_range_y" or br == "out_of_range_y" then return "outside", "out_of_range_y" end

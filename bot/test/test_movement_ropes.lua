@@ -57,7 +57,7 @@ local player = new_player()
 local state = edges.new(grab, graph, character, 0, {})
 local status, reason = run(state, character, player, function()
     if state.phase == "align" then
-        local target = state.rope_approach_x or grab.destination
+        local target = grab.destination
         if character.x < target then character.x = math.min(character.x + 2, target)
         elseif character.x > target then character.x = math.max(character.x - 2, target) end
     elseif state.phase == "grab_flight" and player.jumps > 0 then
@@ -120,15 +120,29 @@ status, reason = edges.step(state, 0, character, player, 0)
 assert(status == "failed" and reason == "rope_mismatch",
     "climb without rope should fail: " .. tostring(status) .. "/" .. tostring(reason))
 
-print("movement M3 rope tests passed")
-
--- 6) 抓绳统一用绳下停稳垂直跳：不再依赖侧向起跳偏移。
-do
-    local c = {x = grab.destination, y = 120, on_ground = true, on_rope = false, hp = 100}
+-- 训练场中绳：正常速度与轻功都能顺着来路跳抓，落空后回到绳下再试。
+local training = assert(require("lib.movement.graph").build({navigation = dofile("bot/test/fixtures/map_104040000.lua")}, 104040000))
+local high = assert(terrain.plan(training, 1, 6, {start_x = 630, goal_x = 630}))[1]
+assert(high.kind == "rope_grab" and high.destination == 675)
+for _, sample in ipairs({{640, 125, 77, "right"}, {733, -175, 111, "left"}}) do
+    local x, vx, height, direction = table.unpack(sample)
+    local c = {x = x, y = 215, on_ground = true, on_rope = false, hp = 100}
     local p = new_player()
-    local s = edges.new(grab, graph, c, 0, {motion = {max_speed = 180, max_jump_height = 150}})
-    edges.step(s, 0, c, p, 0)
-    assert(s.rope_vertical == true and s.rope_approach_x == nil,
-        "rope grab must use stationary vertical attach regardless of speed/jump")
+    local s = edges.new(high, training, c, 0, {motion = {speed = math.abs(vx), jump = height}})
+    edges.step(s, 0, c, p, vx)
+    assert(p.moves[1] == direction and p.moves[2] == "up" and p.jump_held)
+    c.on_ground, c.y = false, 150
+    edges.step(s, 0.3, c, p, vx)
+    c.x, c.y, c.on_ground = 710, 215, true
+    edges.step(s, 0.6, c, p, 0)
+    assert(not p.jump_held and not p.last_direction)
+    edges.step(s, 0.7, c, p, -125)
+    assert(p.last_direction == "left" and p.jumps == 1)
+    c.x = 675
+    edges.step(s, 1, c, p, 0)
+    assert(p.last_direction == "up" and p.jumps == 2)
+    c.on_ground, c.on_rope, c.y = false, true, high.grab_y
+    assert(edges.step(s, 1.3, c, p, 0) == "done" and not p.jump_held)
 end
 
+print("movement M3 rope tests passed")

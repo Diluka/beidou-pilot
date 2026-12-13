@@ -98,21 +98,17 @@ local function publish_state(state, env, phase, reason)
         phase, reason = "waiting_position", "outside_band"
     end
     local changed = state.phase ~= phase or state.reason ~= reason or state.last_can_engage ~= state.can_engage
-    state.last_can_engage = state.can_engage
+        or state.last_target_id ~= state.target_id or state.last_hits ~= state.hits
+    state.last_can_engage, state.last_target_id, state.last_hits = state.can_engage, state.target_id, state.hits
     state.phase, state.reason = phase, reason
     if phase ~= "positioning" then state.stance = nil end
     if phase ~= "jump_throw" then state.jump = nil end
     if not state.task_id then return end
-    local brake = state.params.escort and reason == "projectile_stance_settling"
-    if not brake and not state.jump and not changed and state.last_state_at
+    if not state.jump and not changed and state.last_state_at
         and env.now - state.last_state_at < STATE_INTERVAL then return end
     state.last_state_at = env.now
     local value = state_value(state, phase, reason)
-    if brake then
-        value.brake_to = state.directive.walk_to
-        value.scene_generation = state.directive.scene_generation
-    end
-    local ok = publish(env, protocol.state_topic("combat"), value, brake and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
+    local ok = publish(env, protocol.state_topic("combat"), value)
     if ok and state.audit and value.x then audit.sent(state, "stance", value.x) end
 end
 
@@ -146,7 +142,7 @@ local function finish(state, env, status, reason)
     state.task_id, state.goal_id, state.status = nil, nil, nil
     state.phase, state.target_id, state.locked_id = "idle", nil, nil
     state.directive, state.attacks, state.hits, state.engaged = nil, 0, 0, false
-    state.pending_hit, state.last_state_at = nil, nil
+    state.pending_hits, state.last_state_at = nil, nil
     state.task_missing_since, state.selection_epoch = nil, nil
 end
 
@@ -175,7 +171,7 @@ local function accept_task(state, fact, env)
     state.hp_floor = tonumber(fact.hp_floor) or HP_FLOOR_DEFAULT
     state.phase, state.attacks, state.hits, state.engaged = "starting", 0, 0, false
     state.target_id, state.locked_id, state.selection_epoch = nil, nil, nil
-    state.directive, state.pending_hit = nil, nil
+    state.directive, state.pending_hits = nil, {}
     state.task_missing_since, state.last_state_at = nil, nil
     state.dead_zone = state.dead_zone or dead_zone.new()
     publish(env, protocol.ack_topic("combat"), {
@@ -254,32 +250,33 @@ local function select_target(state, world, directive, list)
 end
 
 -- 观察窗口内只对同一实例有前后两次血量的下降计数。离开可见列表不是击杀凭据。
-local function observe_hit(state, world, env)
-    local pending = state.pending_hit
-    if not pending or env.now <= pending.since then return end
-    local mob = find_mob(world, pending.target_id)
+local function observe_hit(state, world, env, id, pending)
+    if env.now <= pending.since then return end
+    local mob = find_mob(world, id)
     if not mob or mob.active == false then
         if mob or world.monsters_complete then
-            state.pending_hit = nil
+            state.pending_hits[id] = nil
             state.progress_at = env.now
+        elseif env.now - pending.since >= 1 then
+            state.pending_hits[id] = nil
         end
         return
     end
     local hp = mob.hp_percent
     if hp and pending.hp and hp < pending.hp then
-        state.pending_hit = nil
+        state.pending_hits[id] = nil
         if not state.params.escort then dead_zone.record_hit(state.dead_zone) end
         state.progress_at = env.now
         state.hits = state.hits + 1
-        event(env, "combat.hit", {task_id = state.task_id, target_id = pending.target_id, killed = hp <= 0 and 1 or 0})
+        event(env, "combat.hit", {task_id = state.task_id, target_id = id, killed = hp <= 0 and 1 or 0})
         return
     end
     -- 原版弹道及 HP 回包需要时间，不能把施法后的下一帧当成未命中。
     if (state.params.positioning or state.params.escort) and env.now - pending.since < 1 then return end
-    state.pending_hit = nil
+    state.pending_hits[id] = nil
     if state.params.escort then return end  -- 赶路中不把移动目标的血量用于学习站位死区。
-    if not hp or not pending.hp or pending.ambiguous then return end
-    local skill_id = state.skill_id or 0
+    if id ~= state.target_id or not hp or not pending.hp or pending.ambiguous then return end
+    local skill_id = pending.skill_id or 0
     local caster = pending.caster
     local target = pending.region
     if caster and target and dead_zone.record_miss(state.dead_zone, skill_id, caster, target) then
@@ -289,7 +286,6 @@ local function observe_hit(state, world, env)
             map_id = world.map_id or 0,
         })
     end
-    publish_state(state, env, "engaged", "dead_zone_sample")
 end
 
 local function attack_region(shot, character, target, direction)
@@ -332,16 +328,23 @@ local function swing(state, env, shot, direction, world, target)
     end
     if not state.engaged then state.progress_at = env.now end
     state.engaged = true
-    state.attacks = (state.attacks or 0) + 1
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
     if state.params.escort then state.last_shot_x = world.character.x end
+    -- 每拍写的是当前意图。续按同一技能不重置观察起点，也不把每个 tick 计为一次新请求。
+    local pending = state.pending_hits[state.target_id]
+    local ambiguous = shot.may_redirect or shot.interchangeable ~= nil or shot.intervening ~= nil
+    if pending and not state.jump and state.phase == "engaged" and pending.skill_id == shot.skill_id then
+        pending.ambiguous = pending.ambiguous or ambiguous
+        return true
+    end
+    state.attacks = (state.attacks or 0) + 1
     local caster, target_region = attack_region(shot, world.character, target, direction)
-    state.pending_hit = {
-        target_id = state.target_id,
+    state.pending_hits[state.target_id] = {
+        skill_id = shot.skill_id,
         hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
         since = env.now,
-        ambiguous = shot.interchangeable ~= nil or shot.intervening ~= nil,
+        ambiguous = ambiguous,
         caster = caster,
         region = target_region,
     }
@@ -387,7 +390,7 @@ local function rising_throw(state, world, env, move)
     local matching = move and move.jump_id == jump.id and move.target_id == jump.target_id
     if jump.sent then
         release_skill(env)
-        publish_state(state, env, "engaged", "waiting_hit")
+        publish_state(state, env, "engaged", "jump_released")
         return
     end
     if target and target.active ~= false and (not state.types or state.types[target.template_id])
@@ -414,7 +417,7 @@ local function rising_throw(state, world, env, move)
                 if accepted == nil then return end
                 if not accepted then return blocked(state, env, reason) end
                 jump.sent = true
-                state.pending_hit.ambiguous = true -- 不能用空中结果学习地面死区。
+                state.pending_hits[target.object_id].ambiguous = true -- 不能用空中结果学习地面死区。
                 publish_state(state, env, "jump_throw", "attacking")
                 return
             elseif why == "waiting_rise" then
@@ -444,7 +447,7 @@ local function prepare_hunt(state, task, world, env)
         release_skill(env)
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic = nil, nil, nil
-        state.pending_hit, state.engaged = nil, false
+        state.pending_hits, state.engaged = {}, false
         state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
         if not order then
             publish_state(state, env, "waiting_directive", why)
@@ -462,13 +465,13 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.coord_entry or not band.inside(a, world.character.x) then
-        state.pending_hit, state.tactic = nil, nil
+        state.pending_hits, state.tactic = {}, nil
         travel(state, env, order.coord_entry and "coord_entry" or "outside_band")
         return
     end
     if world.monsters_complete ~= true then
         release_skill(env)
-        if a then state.target_id, state.pending_hit, state.tactic, state.hunt_blocked = nil, nil, nil, nil end
+        if a then state.target_id, state.pending_hits, state.tactic, state.hunt_blocked = nil, {}, nil, nil end
         publish_state(state, env, "waiting_observation", "monsters_incomplete")
         return
     end
@@ -481,7 +484,8 @@ local function prepare_hunt(state, task, world, env)
             or state.jump and (not target.y or target.x < order.region_left or target.x > order.region_right
                 or target.y < order.region_top or target.y > order.region_bottom) then
             release_skill(env)
-            state.target_id, state.skill_id, state.pending_hit, state.jump, state.stance = nil, nil, nil, nil, nil
+            state.pending_hits[state.target_id] = nil
+            state.target_id, state.skill_id, state.jump, state.stance = nil, nil, nil, nil
             state.hunt_blocked, state.tactic, state.last_state_at = nil, nil, nil
         end
     end
@@ -507,11 +511,13 @@ local function prepare_hunt(state, task, world, env)
     local loadout, reason = skills.loadout(c, world.inventory_info, task)
     if not loadout then
         release_skill(env)
-        state.target_id, state.skill_id, state.pending_hit = nil, nil, nil
+        state.target_id, state.skill_id, state.pending_hits = nil, nil, {}
         publish_state(state, env, "paused", reason)
         return
     end
     local shot = loadout.single or loadout.area
+    -- 自由狩猎允许原版替选；分区时只许可本次范围内的候选，保留完整场景判断干扰。
+    if not a and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
     -- 场景恢复可以重新计时；仅一只怪的弹道一直查不到不能让它永久占住战场。
     if state.phase == "paused" or state.phase == "waiting_observation" and state.reason ~= "terrain_clearance_unknown" then
         state.progress_at = env.now
@@ -533,7 +539,7 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.phase ~= "scout" then
-        mob_filter.projectiles(shot, graph, state.types, nil, a)
+        if a then mob_filter.projectiles(shot, graph, state.types, nil, a) end
         local function candidates_for(attack)
             return directive_module.hunt_candidates(order, world, graph, attack, env, state.types, a, state.audit)
         end
@@ -559,21 +565,21 @@ local function prepare_hunt(state, task, world, env)
                 area = area, platform = order.platform, move = move, types = state.types,
                 direct_only = direct_only, flight_point = flight_point}, list, shot
         end
-        -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
+        -- 目的地只用于报告可接战。沿途重新按行走段选目标。
         if area then
             local area_list = area == shot and list or candidates_for(area)
             state.can_engage = space.coverage(area, area_list, c, facing) ~= nil
         end
-        directive_module.interchangeable(shot, list)
+        if a then directive_module.interchangeable(shot, list) end
         for _, mob in ipairs(list) do
             local status = env.aim(shot, c, mob, env.facing(), env.attack_terrain(), world)
-            if status == "inside" or status == "settling" then
+            if status == "inside" then
                 state.can_engage = true
                 break
             end
         end
-        shot.interchangeable, shot.intervening = nil, nil
     end
+    if a then shot.interchangeable, shot.intervening = nil, nil end
     if task.avoid_damage == false or not loadout.single then
         travel(state, env, "movement_priority")
         return
@@ -639,7 +645,7 @@ local function tick(state, env)
         state.progress_at, state.progress_x, state.progress_y = env.now, character.x, character.y
     end
     -- 没有可比较的 HP 样本时，真实的 MP 消耗也表明角色在出手；重复提交意图本身不算进展。
-    if state.pending_hit and character.mp and state.last_mp and character.mp < state.last_mp then
+    if next(state.pending_hits) and character.mp and state.last_mp and character.mp < state.last_mp then
         state.progress_at = env.now
     end
     state.last_mp = character.mp
@@ -677,7 +683,8 @@ local function tick(state, env)
         return true
     end
     state.directive = directive
-    observe_hit(state, world, env)
+    -- 换目标不等上一发，也不把上一只怪稍后收到的伤害记到新目标上。
+    for id, pending in pairs(state.pending_hits) do observe_hit(state, world, env, id, pending) end
     if task.escort and not shot and not task.proximity_range then
         shot, resolve_reason = env.resolve(character, world.inventory_info, task.skill_id)
         if not shot then return travel(state, env, resolve_reason) end
@@ -706,13 +713,7 @@ local function tick(state, env)
         end
         return true
     end
-    if (task.positioning or task.escort) and state.pending_hit then
-        release_skill(env)
-        publish_state(state, env, "engaged", "waiting_hit")
-        return true
-    end
-    if task.escort and (character.action_idle ~= true or character.attacking
-        or (state.last_shot_x and math.abs(character.x - state.last_shot_x) < ESCORT_STRIDE)) then
+    if task.escort and state.last_shot_x and math.abs(character.x - state.last_shot_x) < ESCORT_STRIDE then
         return travel(state, env, "movement_priority")
     end
     state.target_id = target.object_id
@@ -762,7 +763,7 @@ local function tick(state, env)
             range_status = "inside"
         end
     else
-        -- 区域连续允许原版在本轮候选间选一只；锁定/指定模式与选区外的其他怪仍须排除。
+        -- 独立区域战斗仍限定允许替选的对象；全图狩猎的窗口只用于选目标。
         local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
         if continuous and directive.types and not task.hunt and shot.effects[1].geometry.melee_guard then
             mob_filter.projectiles(shot, env.navigation(), directive.types, directive.region)
@@ -815,9 +816,9 @@ local function tick(state, env)
         direction = direction or facing
     end
     if range_status ~= "inside" then
-        if task.escort and range_status ~= "settling" then return travel(state, env, range_reason) end
+        if task.escort then return travel(state, env, range_reason) end
         release_skill(env)
-        if task.positioning and range_status ~= "settling" then
+        if task.positioning then
             -- 几何已覆盖，重新搜索相邻几何点无法证明弹道会通。交给指挥跳过受阻对象，
             -- 未取得射线结果时保留观察，不把预算耗尽解释成遮挡。
             if task.hunt and target.can_fly == true then
@@ -853,8 +854,7 @@ local function tick(state, env)
                 publish_state(state, env, "waiting_position", "attack_stance_unavailable")
             end
         else
-            publish_state(state, env, range_status == "settling" and "waiting_position" or range_status,
-                range_reason)
+            publish_state(state, env, range_status, range_reason)
         end
         return true
     end
@@ -878,11 +878,6 @@ local function tick(state, env)
             if task.hunt and not state.stance then return blocked(state, env, "dead_zone") end
         end
         publish_state(state, env, state.stance and "positioning" or "need_position", "dead_zone")
-        return true
-    end
-    if task.positioning and character.action_idle == false then
-        release_skill(env)
-        publish_state(state, env, "waiting_position", "action_busy")
         return true
     end
     if task.hunt and task.positioning and not clearing then
