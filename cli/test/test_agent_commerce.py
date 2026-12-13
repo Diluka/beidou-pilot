@@ -121,6 +121,15 @@ class AgentCommerceTest(AgentOperationCase):
         )
         self.assertEqual((result["mesos_after"], result["shop"]["npc_id"]), (1050, 123))
 
+    def test_full_material_slot_is_sold_once_with_remaining_proceeds_limit(self):
+        self.handoff["operation"] = {**SALE, "count": 200, "max_proceeds": 2000}
+        self.bag["items"] = [{"slot": 3, "inventory_type": 4, "item_id": 4000000, "quantity": 200}]
+        self.assertTrue(poll(self.supervisor))
+        self.native.assert_called_once()
+        self.assertEqual(self.native.call_args.args[2:7], ("sell", 4000000, 3, 200, 2000))
+        result = self.resumes[0]["result"]
+        self.assertEqual((result["status"], result["proceeds"], result["quantity_after"]), ("sold", 2000, 0))
+
     def test_equipment_sale_transmits_both_guards_and_preserves_proof(self):
         self.handoff["operation"] = {**GEAR_SALE, "max_proceeds": 0xFFFFFFFF}
         self.handoff["resume"]["sale_proof"] = "1-" + SUBJECT_FINGERPRINT

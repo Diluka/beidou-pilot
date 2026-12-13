@@ -77,13 +77,13 @@ local function scenario(navigation, spawns, mob_ids)
         env.skill = sid; return true
     end}
     function env.move_only() env.player = move_api; assert(movement.step(m, env)) end
-    function env.step(n)
+    function env.step(n, interval, offline)
         for _ = 1, n or 1 do
-            env.now = env.now + 0.05
+            env.now = env.now + (interval or 0.05)
             env.player = nil -- 指挥层不持有 player。
             assert(scheduler.step(s, env))
-            env.move_only()
-            env.player = skill_api; assert(combat.step(b, env))
+            if offline ~= "movement" then env.move_only() end
+            if offline ~= "combat" then env.player = skill_api; assert(combat.step(b, env)) end
         end
         return facts[orders.TOPIC].value
     end
@@ -94,6 +94,51 @@ local function scenario(navigation, spawns, mob_ids)
         pack(world.mobs, 0, 100, near); pack(world.mobs, 10, 1100, right); pack(world.mobs, 20, -1100, left)
     end
     return env
+end
+
+-- 相邻两拍跨过沿途攻击反馈的 150ms，不等于移动执行体失联。
+do
+    local slow = scenario()
+    slow.mobs(0, 6, 2)
+    assert(slow.step(24).phase == "travel")
+    local read = slow.read
+    local expired = 0
+    slow.read = function(topic)
+        local fact = read(topic)
+        if not slow.player and topic == protocol.state_topic("movement") and not fact then expired = expired + 1 end
+        return fact
+    end
+    for _ = 1, 30 do
+        slow.c.x = slow.c.x + 6
+        slow.step(1, 0.2)
+        assert(slow.status().state == "active", slow.status().reason)
+    end
+    assert(expired > 0 and slow.moves == 1 and slow.accepts == 1 and slow.direction == "right")
+    slow.cancel()
+end
+
+-- 全程站定接战或按指令停手，慢帧时旧的 500ms 反馈已失效。只保活，不赋予业务权限。
+for _, paused in ipairs({false, true}) do
+    local slow = scenario()
+    slow.mobs(1, 0, 0)
+    assert(slow.step(4).phase == "fight")
+    if paused then slow.world.monsters_complete = false end
+    local casts = slow.casts
+    slow.step(10, 0.55)
+    assert(slow.status().state == "active" and slow.moves == 1 and slow.accepts == 1, slow.status().reason)
+    assert(not slow.direction and (not paused or not slow.skill and slow.casts == casts))
+    slow.cancel()
+end
+
+-- 最后一拍之后只剩旧的 ACK 和状态；重读旧事实不能从读取时刻再多给一次超时。
+for _, offline in ipairs({"movement", "combat"}) do
+    local lost = scenario()
+    lost.mobs(1, 0, 0)
+    lost.step(8, 0.125)
+    lost.step(24, 0.125, offline)
+    assert(lost.status().state == "active", "仅超过三秒才判失联")
+    lost.step(1, 0.125, offline)
+    assert(lost.status().reason == "executor_missing", "不得将旧回执的 TTL 叠加给失联期限")
 end
 
 local e = scenario()

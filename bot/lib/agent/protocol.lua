@@ -65,6 +65,15 @@ function M.ack_topic(executor)
     return topic("ack", executor)
 end
 
+-- 普通任务只在接单时确认。狩猎用同一主题续报本拍正在处理的任务，
+-- 不把只有 150ms 有效期的沿途攻击窗口延长成存活凭证。
+function M.ack(env, task)
+    env.publish(M.ack_topic(task.executor), {
+        task_id = task.task_id, executor = task.executor, session_id = tostring(env.script_id or ""), state = "running",
+        map_id = task.map_id, scene_generation = task.scene_generation, sent_at = env.real_now or env.now,
+    }, M.ACK_TTL_MS)
+end
+
 function M.state_topic(executor)
     return topic("state", executor)
 end

@@ -209,7 +209,8 @@ local function arrows(p, catalog, family, level)
         end
     end
     if not chosen then return gap(p, "ammo", "arrow_capacity_unavailable") end
-    local target = 2 * chosen.stack_max
+    -- 弓、弩各备四组；魔法手套仍按两组混合箭矢计算。交易时按实有容量和余额分批补差。
+    local target = (family == 0 and 2 or 4) * chosen.stack_max
     ordinary(p, "ammo", chosen.item_id, chosen.stack_max, target, have, (target + 19) // 20)
 end
 

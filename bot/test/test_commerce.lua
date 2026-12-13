@@ -62,6 +62,30 @@ local function create(resume)
     return worker
 end
 local worker=create()
+-- 只有紧张的栏位自己有候选才预警；其他栏即使有可卖物品也不能借此触发。
+do
+    local p={mesos=999,safe_to_resume=true}
+    game.inventory.equipped[1]=hat(1002033,-1,"bb",8)
+    policy.items[2020012]={info={known=true},spec={stat=true}}
+    items[7]={inventory_type=2,slot=4,item_id=2020012,quantity=1}
+    local caps=game.inventory.capacities
+    caps["4"]=24
+    for _,case in ipairs({{"1",1,"1:1:1002008"},{"2",4,"2:4:2020012"},{"4",2,"4:2:4000000"}}) do
+        local bag,used,key=table.unpack(case)
+        caps[bag]=used+4
+        commerce.plan(worker,game,p)
+        assert(not p.pressure and #p.sales==3)
+        caps[bag]=used+3
+        commerce.plan(worker,game,p)
+        assert(p.pressure==key)
+        caps[bag]=24
+    end
+    caps["4"],items[5].quantity=5,200
+    commerce.plan(worker,game,p)
+    assert(not p.pressure and #p.sales==2, "超出显式额度的整槽不能触发；保护物品也不能触发")
+    caps["4"],items[5].quantity=3,3
+    game.inventory.equipped[1],items[7],policy.items[2020012]=nil,nil,nil
+end
 local function dress()
     ctx.tick.time=ctx.tick.time+1
     return outfit.step(worker,ctx,observe(ctx),{},false)
@@ -102,6 +126,44 @@ local function visit()
     f:write(q.header,"\nG\t100\nend\n");f:close()
     assert(request("shop_open").npc_id==11)
     reply({ok=true})
+end
+-- 每次续启只提交一格。跨会话累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
+do
+    local previous=worker
+    policy.equipment_max_cost=0
+    policy.max_proceeds=100000
+    for _,limit in ipairs({2000,250}) do
+        policy.max_count=limit
+        local stacks=limit//200+1
+        game.inventory.capacities["4"]=stacks+3
+        for i=1,stacks do items[4+i]={inventory_type=4,slot=i+1,item_id=4000000,quantity=200} end
+        worker=create()
+        assert(step().kind=="start_supply")
+        visit()
+        for i=1,stacks-1 do
+            local order=request("shop_sell")
+            assert(order.slot==i+1 and order.count==200 and order.max_proceeds==100000-(i-1)*600)
+            table.remove(items,5)
+            game.character.mesos=game.character.mesos+600
+            reply({ok=true,status="sold",proceeds=600})
+        end
+        request("shop_close")
+        reply({ok=true})
+        assert(step().status=="partial_safe" and worker.report.sold==(stacks-1)*200)
+        assert(worker.report.proceeds==(stacks-1)*600 and items[5].quantity==200)
+        ctx.tick.time=ctx.tick.time+2
+        assert(not step() and not worker.job)
+        if limit==250 then
+            assert(worker.report.etc_free==3 and worker.stock.pressure and worker.report.cleanup_candidates==1)
+            items[6]={inventory_type=4,slot=2,item_id=4000000,quantity=1}
+            ctx.tick.time=ctx.tick.time+2
+            assert(step().kind=="start_supply", "新占用槽位后重新判断")
+            items[6]=nil
+        end
+    end
+    worker,game.character.mesos=previous,999
+    game.inventory.capacities["4"],items[5].slot,items[5].quantity=3,2,3
+    policy.equipment_max_cost,policy.max_count,policy.max_proceeds=500,3,10
 end
 assert(step().kind=="start_supply" and not worker.stock.low and worker.report.etc_free==1)
 visit()

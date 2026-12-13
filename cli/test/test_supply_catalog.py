@@ -215,7 +215,7 @@ class SupplyCatalogTest(unittest.TestCase):
         lines = self.path.read_text().splitlines()
         self.assertEqual(lines[0], "3\t2120000\t8\t2")
         self.assertEqual(lines[9:11], ["1\t10\t20\t1\t2000001\t7", "1\t12\t22\t0\t4"])
-        self.assertEqual(lines[11], f"ok\t100\t100000\t0\t0\t0\t{len(lines) - 12}")
+        self.assertEqual(lines[11], f"ok\t2000\t100000\t0\t0\t0\t{len(lines) - 12}")
         self.assertIn("etc\t0\t4000009\t4000011", lines)
         self.assertIn("etc\t16\t4000012", lines)
         self.assertNotIn("4000013", self.path.read_text())
@@ -228,6 +228,19 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertIn("2020005\t0", lines)
         self.assertIn("2020006\t0\tspecial=1", lines)
         self.assertIn("2020007\t0\tbuff=1\tspecial=1", lines)
+
+    def test_cleanup_limits_do_not_override_explicit_caps_or_reuse_purchase_budget(self) -> None:
+        self.commerce_index()
+        for cleanup, count, proceeds in (
+            ({}, 2000, 100000),
+            ({"max_count": 100}, 100, 100000),
+            ({"max_proceeds": 20}, 2000, 20),
+        ):
+            with self.subTest(cleanup=cleanup):
+                (self.bot / "supply_host.json").write_text(json.dumps({"max_count": 1, "cleanup": cleanup}))
+                self.assertIsNone(prepare(self.backend, self.path))
+                header = self.path.read_text().splitlines()[11].split("\t")
+                self.assertEqual(header[:3], ["ok", str(count), str(proceeds)])
 
     def test_exact_authorization_inventory_and_single_file_projection(self) -> None:
         self.commerce_index()

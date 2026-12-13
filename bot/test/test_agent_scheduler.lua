@@ -122,6 +122,38 @@ assert(scheduler.step(state, env))
 assert(scheduler.goal_status(state, goal_id).state == "failed")
 assert(scheduler.goal_status(state, goal_id).reason == "executor_missing")
 
+-- Hunt 报活使用真实发布时间，暂停前遗留的反馈、其他任务或其他场景不能续命。
+do
+    local worker = {executor = "movement", slots = {"move"}, params = {hunt = true, map_id = 7, scene_generation = 4}}
+    local function trial()
+        local e = fake_env()
+        local s = scheduler.new({handlers = {hunt = {start = function() return {worker} end}}})
+        local id = assert(scheduler.submit_goal(s, {kind = "hunt"}, 0))
+        e.real_now = 100
+        assert(scheduler.step(s, e))
+        local task = e.facts[protocol.task_topic("movement")].value
+        e.now, e.real_now = 1, 105 -- 已扣除 4 秒的暂停，不能直接拿执行体时钟续期。
+        local ack = {executor = "movement", task_id = task.task_id, session_id = "owner", state = "running",
+            map_id = 7, scene_generation = 4, sent_at = 104.5}
+        e.facts[protocol.ack_topic("movement")] = {session_id = "owner", value = ack}
+        return s, e, id, ack
+    end
+    local s, e, id = trial()
+    assert(scheduler.step(s, e))
+    e.now, e.real_now = 3.5, 107.5
+    assert(scheduler.step(s, e) and scheduler.goal_status(s, id).state == "active")
+    e.now, e.real_now = 3.501, 107.501
+    assert(scheduler.step(s, e) and scheduler.goal_status(s, id).reason == "executor_missing")
+    for key, bad in pairs({task_id="t2", executor="combat", map_id=9, scene_generation=5, session_id="other",
+        sent_at=105.5}) do
+        local state, env, goal, ack = trial()
+        ack[key] = bad
+        assert(scheduler.step(state, env))
+        env.now, env.real_now = 3.01, 107.01
+        assert(scheduler.step(state, env) and scheduler.goal_status(state, goal).reason == "executor_missing", key)
+    end
+end
+
 -- 5) 取消目标：发布 cancel 控制、释放槽、终态 cancelled。
 env, state = fake_env(), new_scheduler()
 goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {kind = "point", x = 1, y = 1}}, env.now))
