@@ -9,7 +9,6 @@ import { Worker } from "node:worker_threads";
 import { FleetStore } from "../lib/fleet/store.ts";
 import { coordinate, FleetBusy } from "../lib/fleet/runtime.ts";
 import { fleetView } from "../lib/fleet/status.ts";
-import { webEnabled } from "../lib/fleet/protocol.ts";
 
 function workspace(t: TestContext) {
   const root = fs.mkdtempSync(join(tmpdir(), "fleet-host-"));
@@ -32,42 +31,52 @@ async function heartbeat(store: FleetStore) {
   }
 }
 
-test("只有指定环境显式启用时才托管；不继承另一区的授权", t => {
-  const saved = process.env;
-  process.env = { ...saved, BEIDOU_FLEET_DEV: "1", BEIDOU_FLEET_LIVE: "0" };
-  t.after(() => { process.env = saved; });
-  assert.ok(webEnabled("dev"));
-  assert.equal(webEnabled("live"), false);
-  process.env.BEIDOU_FLEET_LIVE = "1";
-  delete process.env.BEIDOU_FLEET_DEV;
-  assert.ok(webEnabled("live"));
-  assert.equal(webEnabled("dev"), false);
+test("两区无需浏览器即可同时待命，停止开发区不会释放常驻区的锁", async t => {
+  const root = workspace(t);
+  const [dev, live] = (["dev", "live"] as const).map(environment => {
+    const store = new FleetStore(root, environment);
+    fs.mkdirSync(store.directory, { recursive: true });
+    const worker = new Worker(new URL("../lib/fleet/worker.ts", import.meta.url), {
+      workerData: { root, environment },
+    });
+    return { store, worker, done: once(worker, "exit") };
+  });
+  try {
+    const [a, b] = await Promise.all([heartbeat(dev.store), heartbeat(live.store)]);
+    assert.notEqual(a.epoch, b.epoch);
+    for (const state of [a, b]) {
+      assert.equal(state.owner, "web");
+      assert.deepEqual(state.groups, {});
+    }
+    dev.worker.postMessage("stop");
+    assert.equal((await dev.done)[0], 0);
+    assert.equal(dev.store.loadState()?.stopped, true);
+    assert.equal(fleetView(root, "live").service, "online");
+    assert.throws(() => coordinate(live.store, false, error => { throw error; }), FleetBusy);
+  } finally {
+    live.worker.postMessage("stop");
+    dev.worker.postMessage("stop");
+    await Promise.all([dev.done, live.done]);
+  }
+  assert.equal(live.store.loadState()?.stopped, true);
 });
 
-test("无浏览器时 Web 工作线程也发布心跳；同区独占、关闭释放、重启不继承旧轮", async t => {
-  const root = workspace(t);
-  const store = new FleetStore(root, "dev");
-  fs.mkdirSync(store.directory, { recursive: true });
-  const worker = new Worker(new URL("../lib/fleet/worker.ts", import.meta.url), {
-    workerData: { root, environment: "dev" }, env: { ...process.env, BEIDOU_FLEET_DEV: "1" },
-  });
-  const done = once(worker, "exit");
-  const active = await heartbeat(store).catch(async error => { await worker.terminate(); throw error; });
-  worker.postMessage("stop");
-  assert.equal((await done)[0], 0);
-  assert.equal(active.owner, "web");
-  assert.equal(store.loadState()?.stopped, true);
-  assert.equal(fs.existsSync(join(root, "private/botfleet/live")), false);
+test("协调器同区独占、关闭释放、重启不继承旧轮", async t => {
+  const store = new FleetStore(workspace(t), "dev");
+  const initial = coordinate(store, false, error => { throw error; });
+  initial();
+  const previous = store.loadState();
+  assert.ok(previous?.stopped);
   const stop = coordinate(store, false, error => { throw error; });
   try {
     const other = await heartbeat(store);
-    assert.notEqual(active.epoch, other.epoch);
+    assert.notEqual(previous.epoch, other.epoch);
     assert.throws(() => coordinate(store, false, error => { throw error; }), FleetBusy);
     assert.equal(spawnSync("flock", ["-n", "-E", "3", join(store.directory, ".lock"), "true"]).status, 3);
   } finally {
     stop();
   }
-  assert.equal(fleetView(root, "dev").service, "stopped");
+  assert.equal(store.loadState()?.stopped, true);
   assert.equal(spawnSync("flock", ["-n", join(store.directory, ".lock"), "true"]).status, 0);
 });
 

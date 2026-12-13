@@ -87,8 +87,8 @@ nodes:
     summary: 区分服务是否在线、队友是否合格、哪些区域已确认。浏览器不启动或停止协调。
     aliases: [协调器, 狩猎分区, 协同状态, botfleet]
     anchors:
-      - {kind: file, value: web/server.mjs, description: 服务启动时运行已启用环境的协调循环；关闭网页标签不影响它。}
-      - {kind: file, value: web/compose.yaml, description: 同一个 Web 容器显式选择协调环境，不需要单独部署常驻进程。}
+      - {kind: file, value: web/server.mjs, description: Web 服务启动后自动分别协调常驻服和开发服，切换或关闭网页不影响运行。}
+      - {kind: file, value: web/lib/fleet/worker.ts, description: 每区独立发现角色、持锁和重试，无合格队伍时待命。}
       - {kind: file, value: web/app/fleet-panel.tsx, description: 按当前分区展示心跳、分组、主区及未参与的原因。}
       - {kind: file, value: web/lib/fleet/status.ts, description: 只报告可核实的当前状态，过期或历史分配不算正在协同。}
   - id: web-console.build-proxy
@@ -138,7 +138,7 @@ flows:
     summary: 服务在线不代表已协同。只有全员确认到位的当前计划才显示稳定分区。
     startsAt: heartbeat
     steps:
-      - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 服务端按配置运行，查看状态不会创建协调任务。}
+      - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 两区随 Web 服务自动运行，页面只查看所选分区的心跳。}
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
       - {id: group, kind: decision, name: 同队同图的狩猎角色都到位了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。}
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}

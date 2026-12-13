@@ -3,7 +3,6 @@ import type { Band, Environment, Phase } from "./fleet/protocol.ts";
 // Read-only projection. No request IDs, session IDs, raw messages or paths in the browser.
 export type FleetView = {
   environment: Environment;
-  enabled: boolean; // Web hosting is configured for this environment.
   owner: "web" | "cli" | null;
   service: "online" | "stopped" | "stale" | "absent" | "error";
   error: string | null; // Operator-facing text, never an exception or a path.

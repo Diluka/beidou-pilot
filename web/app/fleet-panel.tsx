@@ -129,7 +129,6 @@ export default function FleetPanel({ environment, roles, selectedId }: {
         {fleet ? <>
           <span className={`pill ${online ? "online" : ""}`}>{services[fleet.service]}</span>
           {fleet.ageMs !== null && <span>上次心跳 {elapsed(fleet.ageMs)}前</span>}
-          <span>{fleet.enabled ? "已启用 Web 托管" : "未启用 Web 托管"}</span>
           {fleet.owner && <span>{online ? "运行方" : "上次运行方"}：{fleet.owner === "web" ? "Web" : "CLI"}</span>}
           <strong className="fleet-state" data-steady={online && stable > 0}>{!online ? "协同状态未知" : !groups.length ? "暂无协同组"
             : groups.length === 1 ? phases[groups[0].phase] : stable ? `${stable} / ${groups.length} 组稳定协同`

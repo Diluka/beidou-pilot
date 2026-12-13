@@ -71,7 +71,7 @@ Web 内置协调器 ◀── state.json ───────────┤
 
 ### 3.1 操作者入口
 
-推荐按 [Web 部署说明](../web/README.md#在-web-服务内运行协调器) 启用内置协调器。在 Compose 使用的 `.env` 中设置 `BEIDOU_FLEET_DEV=1`，常驻服另行授权后设置 `BEIDOU_FLEET_LIVE=1`。两区默认均关闭。重新构建并启动同一 Web 容器即可。工作台顶部的「协调器」区分运行方、心跳和已确认分区。浏览器关闭不影响运行，停止或重启 Web 会短暂解除其托管的分区。
+[Web 工作台](../web/README.md#在-web-服务内运行协调器) 启动后自动分别协调常驻服和开发服，无需额外配置。没有合格队伍时待命；满足条件后自动认领当前 Hunt。顶部的「协调器」显示运行方、心跳和已确认分区。切换分区或关闭浏览器不影响后台运行。停止或重启 Web 会解除其托管的分区。
 
 不使用 Web 时可独立运行宿主命令。独立命令与 Web 工作线程使用[同一实现](../web/lib/fleet/engine.ts)，命令行需要 Node.js 24、Git 和 `flock`（util-linux），无需安装 Web 包。独立运行和 Web 托管二选一，`plan` 和 `status` 随时可用。可以先启动服务再登录、组队或开猎。角色用原有 Web、CLI 或游戏内指令开始狩猎，成员进出时无须重启服务或重发 `hunt`。
 
@@ -88,7 +88,7 @@ workbenches/workbench dev/NAME quick idle
 
 `plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已接管。`status` 读取服务状态和各端反馈；`owner` 表示最近的运行方（`web`、`cli`），旧版状态可能缺失。心跳陈旧或已确认租期不足时不沿用旧 `steady`。只读命令不会发布分配。退出码：成功 0，参数 2，锁冲突 3，路径或持久化不可用 4。
 
-- 每轮只发现主检出 `private/workbenches/<分区>/NAME/bot/state.json`。运行时独占 `private/botfleet/<分区>/.lock`。一个分区可以同时有多队，各组独立握手、续租和退出。`live` 需另行授权及 `run live --allow-live`，开发只用 `dev`。
+- 每轮只发现主检出 `private/workbenches/<分区>/NAME/bot/state.json`。运行时独占 `private/botfleet/<分区>/.lock`。一个分区可以同时有多队，各组独立握手、续租和退出。使用独立命令启动常驻服协调器仍需授权并指定 `run live --allow-live`；开发验证使用隔离环境。
 - 角色 `bot/config.conf` 的 `coordination=auto`（默认）允许该角色随实际队伍协作；`coordination=off` 不读分配、不参加。修改此偏好后重启角色主控，普通入退队不需要重启。
 - **升级**：先停掉旧的名单服务，再更新宿主工具、桥和客户端镜像。新版本不读取 INI，不接受旧协议。旧角色上报 `unsupported`，不回退到按同图或配置认领。旧文件留存不需要迁移。
 
