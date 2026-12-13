@@ -23,7 +23,7 @@ class QuickSupplyTest(unittest.TestCase):
                 "id": "manager",
                 "status": "running",
                 "module_root": r"Z:\opt\beidou-pilot\bot",
-                "modules": [{"name": "lib.agent.manager"}],
+                "modules": [{"name": "lib.agent.manager"}, {"name": "lib.agent.scheduler"}],
             }
             state = {"run_id": "run", "instance_id": "instance", "scripts": [script]}
             (root / "runtime/bridge/state.json").write_text(json.dumps(state))

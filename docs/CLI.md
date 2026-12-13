@@ -501,7 +501,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。在 `bot/plan.conf` 有效指定 `safe_map` 后，用 `tools/botctl plan dev/NAME --hunt-map MAP_ID` 同时准备路线和逐类补给计划。挂载的观察者只消费有效的新计划；任一类库存低于其目标 5% 才发起自动撤退。确认抵达并放键后由容器接续补货，`python3 tools/bot_supply.py supervise dev/NAME` 可跟踪新版自动交接，不会再发起第二笔交易。`bot/supply_host.json` 仍只用于可选的预算等覆盖。
 
-新执行框架要求当前唯一活动机器人。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
+新执行框架要求当前唯一活动机器人。镜像包内加载 `lib.agent.manager` 的会话是主控，即使它同时引用调度模块也只算一次。独立调度、移动和战斗会话不计为主控。快捷移动在提交前和写入邮箱前都要确认唯一主控及其会话 ID；没有主控、主控不唯一或有其他冲突脚本时不提交。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
 `workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 

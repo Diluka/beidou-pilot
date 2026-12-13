@@ -154,6 +154,25 @@ class TickCliContract(unittest.TestCase):
                         self.assertEqual(context["condition_catalog"], str(expected))
                         self.assertEqual(condition.call_args.args[1], expected)
 
+    def test_scheduler_session_is_not_the_manager_that_imports_it(self):
+        from beidou_pilot.bot_package import is_agent_executor, is_agent_manager, is_bot_sidecar
+        from beidou_pilot.cli import _agent_session_ids
+
+        root = Path("/opt/beidou-pilot/bot")
+        manager = {
+            "status": "running",
+            "module_root": str(root),
+            "id": "manager",
+            "modules": [{"name": "lib.agent.manager"}, {"name": "lib.agent.scheduler"}],
+        }
+        scheduler = dict(manager, id="worker", modules=[{"name": "lib.agent.scheduler"}])
+        self.assertTrue(is_agent_manager(manager))
+        self.assertFalse(is_agent_executor(manager))
+        self.assertFalse(is_bot_sidecar(manager))
+        self.assertTrue(is_bot_sidecar(scheduler))
+        self.assertEqual(_agent_session_ids([manager], root), {})
+        self.assertEqual(_agent_session_ids([manager, scheduler], root), {"scheduler": "worker"})
+
     def test_agent_start_during_revive_only_rereads_stale_state(self):
         from beidou_pilot.cli import _await_agent_sessions
 

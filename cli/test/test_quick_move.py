@@ -29,6 +29,59 @@ class QuickMoveTests(unittest.TestCase):
         observed = observed or self.observed
         return state, observed, {"id": char_id}
 
+    def test_manager_importing_scheduler_receives_map_and_stop_not_the_workers(self):
+        manager = self.agent_state["scripts"][0]
+        manager["modules"].append({"name": "lib.agent.scheduler"})
+        workers = [
+            dict(manager, id=name, modules=[{"name": name}])
+            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor")
+        ]
+        state = {"scripts": [*workers, manager]}
+        self.observed["map_id"] = 100000000
+        self.backend.read = lambda _: self.observed
+
+        def publish(queue, kind, request_id, _created, session_id, cid, **kwargs):
+            self.assertEqual((session_id, cid), (manager["id"], 7))
+            (queue / "done" / request_id).write_text("ok\n")
+            if kind == "move":
+                self.assertEqual((kwargs["move_kind"], kwargs["target"]), ("map", "104040000"))
+                (queue / "move-results" / request_id).write_text("ok\n")
+            else:
+                self.assertEqual(kind, "stop")
+
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)),
+            patch("beidou_pilot.quick_move.BridgeClient") as bridge,
+            patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish) as sent,
+        ):
+            bridge.return_value.snapshot.return_value = {"scripts": [manager, *workers]}
+            self.assertEqual(quick_move(self.backend, "map", "104040000")["status"], "arrived")
+            self.assertEqual(quick_idle(self.backend)["status"], "idle")
+            self.assertEqual(sent.call_count, 2)
+
+    def test_move_refuses_missing_duplicate_or_conflicting_manager_even_at_final_check(self):
+        manager = self.agent_state["scripts"][0]
+        mixed = dict(manager, id="mixed", modules=[{"name": "lib.agent.scheduler"}, *manager["modules"]])
+        worker = dict(manager, id="scheduler", modules=[{"name": "lib.agent.scheduler"}])
+        other = dict(worker, id="probe", module_root="/work/scripts/probe")
+        self.backend.read = lambda _: self.observed
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context") as current,
+            patch("beidou_pilot.quick_move.BridgeClient") as bridge,
+            patch("beidou_pilot.quick_move.publish_quick_command", side_effect=AssertionError("误投递")) as sent,
+        ):
+            for scripts in ([worker], [manager, mixed, worker], [mixed, worker, other], [other]):
+                for changed in (False, True):
+                    with self.subTest(scripts=scripts, changed=changed):
+                        current.return_value = self.context({"scripts": [mixed, worker] if changed else scripts})
+                        bridge.return_value.snapshot.return_value = {"scripts": scripts}
+                        with self.assertRaises(ClientError) as error:
+                            quick_move(self.backend, "map", "104040000")
+                        self.assertEqual(error.exception.code, "input_busy")
+            sent.assert_not_called()
+
     def test_move_waits_for_terminal_not_acceptance(self):
         def publish(queue, kind, request_id, *args, **kwargs):
             self.assertEqual("move", kind)

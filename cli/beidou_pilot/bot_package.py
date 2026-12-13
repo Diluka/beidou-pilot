@@ -56,12 +56,18 @@ def is_agent_manager(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) 
     return _bundled_marker(script, ("lib.agent.manager",), package_root)
 
 
+def agent_executor_kind(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> str | None:
+    # Runtime 列出所有传递依赖。主控引用调度代码不等于独立调度会话。
+    if is_agent_manager(script, package_root):
+        return None
+    for kind, (_entry, markers) in AGENT_SESSIONS.items():
+        if _bundled_marker(script, (markers,) if isinstance(markers, str) else markers, package_root):
+            return kind
+    return None
+
+
 def is_agent_executor(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:
-    return _bundled_marker(
-        script,
-        ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor"),
-        package_root,
-    )
+    return agent_executor_kind(script, package_root) is not None
 
 
 def is_growth_script(script: BridgeScript, package_root: Path = IMAGE_BOT_ROOT) -> bool:

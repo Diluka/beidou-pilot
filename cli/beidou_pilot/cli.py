@@ -20,6 +20,7 @@ from .bot_package import (
     GROWTH_WORKERS,
     IMAGE_BOT_ROOT,
     LEGACY_MAIN_MARKERS,
+    agent_executor_kind,
     behavior_worker,
     default_bot_entry,
     is_agent_executor,
@@ -494,18 +495,12 @@ AGENT_SESSION_POLL_SECONDS = 0.1
 
 def _agent_session_ids(scripts: list[JsonObject], package_root: Path) -> JsonObject:
     found: JsonObject = {}
-    for kind, (_entry, markers) in AGENT_SESSIONS.items():
-        if isinstance(markers, str):
-            markers = (markers,)
-        for script in scripts:
-            if (
-                script.get("status") == "running"
-                and script.get("error") is None
-                and script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix()
-                and any(module.get("name") in markers for module in script.get("modules", []))
-            ):
-                found[kind] = script.get("id")
-                break
+    for script in scripts:
+        if script.get("status") != "running" or script.get("error") is not None:
+            continue
+        kind = agent_executor_kind(script, package_root)
+        if kind is not None:
+            found.setdefault(kind, script.get("id"))
     return found
 
 
@@ -545,12 +540,6 @@ def _agent_start_error(script: JsonObject) -> ClientError:
         "bot_start_failed",
         f"新版 Bot 启动失败：{reason}。请核对 /work/bot/config.conf 的唯一冒险家四转目标 target_job 和当前职业。",
         {"reason": reason, "script_id": script.get("id")},
-    )
-
-
-def _is_agent_bot(script: JsonObject, package_root: Path) -> bool:
-    return script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == package_root.as_posix() and any(
-        module.get("name") == "lib.agent.manager" for module in script.get("modules", [])
     )
 
 
