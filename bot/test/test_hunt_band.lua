@@ -18,6 +18,7 @@ local c = {id = 7, x = 800, y = 100, hp = 100, max_hp = 100, on_ground = true, m
     job = 200, mp = 60, skills_complete = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
 local shot = assert(skills.choose(c))
 local world = {character = c, mobs = {}, monsters_complete = true, map_id = 1, scene_generation = 8, ready = true}
+c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
 local function mob(id, x, y)
     y = y or 100
     return {object_id = id, template_id = 10, x = x, y = y,
@@ -25,6 +26,7 @@ local function mob(id, x, y)
 end
 local function assignment(seq, left, right)
     return {goal_id = "goal", request_id = "hunt", map_id = 1, scene_generation = 8, scope_seq = seq, revision = seq,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
         phase = "active", deadline = 100, terrain_left = 0, x_min = left, x_max = right,
         x_max_inclusive = right == 1980, assist_px = 20}
 end
@@ -68,7 +70,7 @@ local goal = {id = "goal", tasks = {"move", "combat"}, spec = {request_id = "hun
     scene_generation = 8, hp_floor = 0.3, mob_ids = "10"}}
 handler.start(goal)
 local a, order
-local env = {now = 0, real_now = 0, observe = function() return world end, event = function() end,
+local env = {now = 0, real_now = 0, character = c, observe = function() return world end, event = function() end,
     scene = function() return {terrain = {status = "available", navigation = nav}} end,
     movement = function() return {max_speed = 125} end}
 function env.read(topic)
@@ -155,6 +157,10 @@ nav.platforms[2].right, nav.platforms[2].segments[2] = 980, 980
 handler.start(goal)
 a = right
 a.deadline = 150
+assert(step().reason == "band_unreachable")
+c.party.generation = 7 -- 主控还没发布解除，但成员已改变。
+assert(step().phase == "fight" and not order.scope_seq)
+a.party_generation, a.scope_seq = 7, 6
 assert(step().reason == "band_unreachable")
 a.phase = "release"
 assert(step().phase == "fight" and not order.scope_seq)

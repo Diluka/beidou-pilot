@@ -2,8 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
-import configparser
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
 import hashlib
@@ -21,67 +20,6 @@ import time
 from typing import NamedTuple
 
 POLL, FRESH, LEASE, MARGIN = 500, 2500, 8000, 1500
-NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
-
-
-@dataclass
-class Party:
-    name: str
-    directory: Path
-    bots: dict[str, Path]
-
-
-def load_party(root: Path, path: Path) -> Party:
-    path = root / path
-    if path.parent != root / "private/botfleet" or path.suffix != ".ini" or not re.fullmatch(NAME, path.stem):
-        raise ValueError("配置路径必须是主检出的 private/botfleet/ID.ini")
-    directory = path.with_suffix("")
-    for item in [
-        path,
-        directory,
-        *(directory / name for name in (".lock", "service-state.json", "events.jsonl", "attach-state.json")),
-    ]:
-        if item.resolve() != item or item.is_symlink():
-            raise OSError(f"不允许链接: {item}")
-    ini = configparser.ConfigParser(interpolation=None, delimiters=("=",))
-    ini.optionxform = str
-    text = path.read_text(encoding="utf-8")
-    if re.search(r"^\s*\[DEFAULT\]", text, re.M):
-        raise ValueError("不允许 DEFAULT")
-    ini.read_string(text)
-    env = ini.get("party", "environment", fallback="")
-    if env not in ("dev", "live") or dict(ini["party"]) != {"id": path.stem, "environment": env, "schema": "1"}:
-        raise ValueError("party 需要 schema=1、与文件名一致的 id 和 environment=dev|live")
-    bots = {}
-    for section in ini.sections():
-        if section == "party":
-            continue
-        if not re.fullmatch(f'bot "{NAME}"', section) or set(ini[section]) != {"workbench"}:
-            raise ValueError(f"无效的角色配置段: {section}")
-        bot = ini[section]["workbench"]
-        if not re.fullmatch(rf"{env}/[^\W_][\w.-]*", bot) or bot in bots:
-            raise ValueError(f"无效、跨区或重复工作台: {bot}")
-        folder = root / "private/workbenches" / bot / "bot"
-        if (
-            not folder.is_dir()
-            or folder.resolve() != folder
-            or any((folder / file).is_symlink() for file in ("state.json", "coord.conf", "coord.lock"))
-        ):
-            raise OSError(f"角色目录不存在或使用链接: {bot}")
-        bots[bot] = folder
-    if not bots:
-        raise ValueError("需要配置工作台")
-    return Party(path.stem, directory, dict(sorted(bots.items())))
-
-
-@contextmanager
-def locked(party: Party):
-    party.directory.mkdir(exist_ok=True)
-    with ExitStack() as stack:
-        for lock in [party.directory / ".lock", *(p / "coord.lock" for p in party.bots.values())]:
-            stream = stack.enter_context(lock.open("a"))
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
 
 
 def replace(path, text):
@@ -110,6 +48,8 @@ class Identity(NamedTuple):
     goal_id: str
     map_id: int
     scene_generation: int
+    party_id: int
+    party_generation: int
 
 
 class Band(NamedTuple):
@@ -140,6 +80,7 @@ class Sample:
     identity: Identity | None = None
     bounds: tuple[int, int] | None = None
     peers: Counter[int] | None = None
+    roster: set[int] | None = None
 
 
 def number(value):
@@ -158,7 +99,7 @@ def observe(folder, previous, now):
         return previous
     c = state.get("coordination")
     session = state.get("session_id")
-    if state.get("mode") != "agent" or not isinstance(c, dict) or type(c.get("schema")) is not int or c["schema"] != 1:
+    if state.get("mode") != "agent" or not isinstance(c, dict) or type(c.get("schema")) is not int or c["schema"] != 2:
         return Sample(session, 0, stamp, "unsupported", None)
     seq = c.get("sample_seq")
     if type(seq) is not int or seq < 1 or (previous and previous.session == session and previous.seq >= seq):
@@ -177,19 +118,33 @@ def observe(folder, previous, now):
             c.get("goal_id"),
             state.get("map_id"),
             state.get("scene_generation"),
+            c.get("party_id"),
+            c.get("party_generation"),
         )
+        roster = c.get("party_member_ids")
+        if (
+            c.get("party_status") != "joined"
+            or not all(type(i) is int and i > 0 for i in (who.party_id, who.party_generation, who.character_id))
+            or not isinstance(roster, list)
+            or not 1 <= len(roster) <= 6
+            or not all(type(i) is int and i > 0 for i in roster)
+            or len(set(roster)) != len(roster)
+            or who.character_id not in roster
+        ):
+            sample.reason = "party_unknown"
+            return sample
         left, right = c.get("terrain_left"), c.get("terrain_right")
         if (
             not all(
                 isinstance(s, str) and re.fullmatch(r"[^\s=\x00]+", s) for s in (session, who.request_id, who.goal_id)
             )
-            or not all(type(i) is int and i >= 0 for i in (who.character_id, who.map_id, who.scene_generation))
-            or who.character_id == 0
+            or not all(type(i) is int and i >= 0 for i in (who.map_id, who.scene_generation))
             or who.scene_generation == 0
             or not all(number(v) for v in (state.get("x"), state.get("y"), left, right))
         ):
             return previous
         sample.identity = who
+        sample.roster = set(roster)
         sample.bounds = math.floor(left), math.ceil(right)
         visible = c.get("visible_ids")
         if c.get("players_complete") is True and isinstance(visible, list) and all(type(i) is int for i in visible):
@@ -203,14 +158,17 @@ def grouping(members):
     if len({s.bounds for s in members.values()}) != 1:
         return {}, "bounds_conflict"
     ids = {s.identity.character_id for s in members.values()}
-    if len(ids) != len(members) or any(
+    if len(ids) != len(members) or any(not ids <= s.roster for s in members.values()):
+        return {}, "party_unconfirmed"
+    if any(
         s.peers is not None and any(s.peers[i] != 1 for i in ids - {s.identity.character_id}) for s in members.values()
     ):
         return {}, "peer_unconfirmed"
     if any(s.peers is None for s in members.values()):
         return {}, "incomplete"
     ranges = bands(*next(iter(members.values())).bounds, len(members))
-    return dict(zip(members, ranges)), None if ranges else "empty_band"
+    ordered = sorted(members, key=lambda b: members[b].identity.character_id)
+    return dict(zip(ordered, ranges)), None if ranges else "empty_band"
 
 
 def matches(ack, sent):
@@ -220,7 +178,7 @@ def matches(ack, sent):
         and all(
             type(ack.get(k)) is type(value) and ack[k] == value
             for k, value in sent.items()
-            if k not in ("party_id", "bot_id", "schema", "issued_ms")
+            if k not in ("bot_id", "schema", "issued_ms")
         )
     )
 
@@ -247,18 +205,50 @@ class Plan:
 
 
 class Fleet:
-    def __init__(self, party: Party):
-        self.party = party
+    def __init__(self, root: Path, environment: str):
+        self.workbenches = root / "private/workbenches" / environment
+        self.directory = root / "private/botfleet" / environment
+        if self.directory.resolve() != self.directory:
+            raise OSError(f"不允许链接: {self.directory}")
+        for name in (".lock", "service-state.json", "events.jsonl", "attach-state.json"):
+            if (self.directory / name).is_symlink():
+                raise OSError(f"不允许链接: {self.directory / name}")
         self.epoch = secrets.token_hex(16)
         self.generation = 0
         self.revisions = Counter()
+        self.folders: dict[str, Path] = {}
         self.samples: dict[str, Sample] = {}
-        self.plans: dict[int, Plan] = {}
+        self.plans: dict[str, Plan] = {}
         self.probes = {}
         self.draining = {}
         self.failures = {}
-        self.history = party.directory / "attach-state.json"
-        self.events = party.directory / "events.jsonl"
+        self.history = self.directory / "attach-state.json"
+        self.events = self.directory / "events.jsonl"
+
+    @contextmanager
+    def locked(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / ".lock").open("a") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def discover(self, filename):
+        if self.workbenches.resolve() != self.workbenches:
+            raise OSError(f"不允许链接: {self.workbenches}")
+        try:
+            entries = sorted(self.workbenches.iterdir())
+        except FileNotFoundError:
+            return
+        for entry in entries:
+            folder = entry / "bot"
+            if (
+                re.fullmatch(r"[^\W_][\w.-]*", entry.name)
+                and not entry.is_symlink()
+                and not folder.is_symlink()
+                and not (folder / "coord.conf").is_symlink()
+                and (folder / filename).is_file(follow_symlinks=False)
+            ):
+                yield f"{self.workbenches.name}/{entry.name}", folder
 
     def start(self, now, retry=False):
         self.failures = {} if retry else read_json(self.history)
@@ -273,10 +263,13 @@ class Fleet:
             raise OSError("无效的认领失败记录")
         replace(self.history, json.dumps(self.failures))
         # A previous epoch may have died between two writes. Never adopt its acknowledgements.
-        for bot, path in self.party.bots.items():
+        self.scan(now)
+        for bot, folder in self.discover("coord.conf"):
             try:
-                lines = (path / "coord.conf").read_text(encoding="utf-8").splitlines()
+                lines = (folder / "coord.conf").read_text(encoding="utf-8").splitlines()
                 old = dict(line.split("=", 1) for line in lines)
+                if old.get("schema") != "2" or old.get("bot_id") != bot:
+                    continue
                 for key in (
                     "revision",
                     "generation",
@@ -285,10 +278,12 @@ class Fleet:
                     "character_id",
                     "map_id",
                     "scene_generation",
+                    "party_id",
+                    "party_generation",
                 ):
                     old[key] = int(old[key])
                 if (
-                    old["bot_id"] != bot
+                    not old.get("participants")
                     or not 0 < old["lease_until_ms"] - old["issued_ms"] <= LEASE
                     or old["lease_until_ms"] > now + LEASE
                 ):
@@ -299,14 +294,22 @@ class Fleet:
                 self.draining[bot] = {"lease_until_ms": now + LEASE}
                 continue
             if old["lease_until_ms"] > now:
-                if old.get("phase") == "release":
+                sample = self.samples.get(bot)
+                if not sample or now - sample.stamp > FRESH or not sample.identity:
+                    self.draining[bot] = old
+                elif any(old.get(k) != v for k, v in sample.identity._asdict().items()):
+                    continue
+                elif old.get("phase") == "release":
                     self.draining[bot] = old | EMPTY._asdict()
                 else:
                     self.release(bot, old, now)
 
     def write(self, bot, msg):
+        folder = self.folders[bot]
+        if folder.resolve() != folder:
+            raise OSError(f"不允许链接: {folder}")
         replace(
-            self.party.bots[bot] / "coord.conf",
+            folder / "coord.conf",
             "".join(f"{k}={int(v) if type(v) is bool else v}\n" for k, v in msg.items()),
         )
 
@@ -315,18 +318,22 @@ class Fleet:
             return
         release = dict(msg, **EMPTY._asdict(), phase="release", issued_ms=now, revision=msg["revision"] + 1)
         self.draining[bot] = release
+        sample = self.samples.get(bot)
+        if not sample or sample.session != msg["session_id"]:
+            return
         try:
             self.write(bot, release)
         except OSError as error:
             print(f"{bot}: release write_failed: {error}", file=sys.stderr)
 
     def publish(self, plan, phase, now):
+        participants = ",".join(str(plan.identities[b].character_id) for b in plan.ranges)
         for bot, identity in plan.identities.items():
             self.revisions[bot] += 1
             band = plan.ranges[bot] if phase == "active" else EMPTY
             msg = dict(
-                schema=1,
-                party_id=self.party.name,
+                schema=2,
+                participants=participants,
                 bot_id=bot,
                 **identity._asdict(),
                 epoch=self.epoch,
@@ -345,16 +352,23 @@ class Fleet:
             plan.sent[bot] = msg
 
     def event(self, now, plan, event, **details):
+        identity = next(iter(plan.identities.values()))
+        record = dict(
+            time_ms=now,
+            epoch=self.epoch,
+            generation=plan.generation,
+            party_id=identity.party_id,
+            map_id=identity.map_id,
+            event=event,
+            **details,
+        )
         if self.events.exists() and self.events.stat().st_size >= 1024 * 1024:
             self.events.replace(self.events.with_suffix(".jsonl.1"))
         with self.events.open("a", encoding="utf-8") as stream:
-            print(
-                json.dumps(dict(time_ms=now, epoch=self.epoch, generation=plan.generation, event=event, **details)),
-                file=stream,
-            )
+            print(json.dumps(record), file=stream)
 
-    def detach(self, map_id, now, reason):
-        plan = self.plans.pop(map_id)
+    def detach(self, group, now, reason):
+        plan = self.plans.pop(group)
         for bot, msg in plan.sent.items():
             self.revisions[bot] += 1
             self.release(bot, msg, now)
@@ -424,7 +438,10 @@ class Fleet:
     def scan(self, now):
         groups = defaultdict(dict)
         bots = {}
-        for bot, path in self.party.bots.items():
+        self.folders = dict(self.discover("state.json"))
+        for bot in self.samples.keys() - self.folders.keys():
+            del self.samples[bot]
+        for bot, path in self.folders.items():
             sample = observe(path, self.samples.get(bot), now)
             if sample:
                 self.samples[bot] = sample
@@ -432,7 +449,7 @@ class Fleet:
             reason = sample.reason if sample and age <= FRESH else "observation_stale"
             bots[bot] = dict(age_ms=age, reason=reason, applied=sample.applied if sample else None)
             if not reason:
-                groups[sample.identity.map_id][bot] = sample
+                groups[f"{sample.identity.party_id}:{sample.identity.map_id}"][bot] = sample
                 bots[bot].update(sample.identity._asdict(), sample_seq=sample.seq)
         return groups, bots
 
@@ -445,18 +462,22 @@ class Fleet:
                 and now - s.stamp <= FRESH
                 and (
                     (s.identity and any(msg[k] != v for k, v in s.identity._asdict().items() if k in msg))
-                    or (matches(s.applied, msg) and s.applied.get("result") == "released")
+                    or (
+                        msg.get("phase") == "release"
+                        and matches(s.applied, msg)
+                        and s.applied.get("result") == "released"
+                    )
                 )
             ):
                 del self.draining[bot]
         # Even after all responsive members released, an absent member may still own its old band.
-        draining_maps = {msg["map_id"] for msg in self.draining.values() if "map_id" in msg}
-        maps = {}
-        for map_id in sorted(groups.keys() | self.plans.keys() | self.probes.keys() | draining_maps):
-            members = groups[map_id]
+        draining_groups = {f"{msg['party_id']}:{msg['map_id']}" for msg in self.draining.values() if "map_id" in msg}
+        details = {}
+        for group in sorted(groups.keys() | self.plans.keys() | self.probes.keys() | draining_groups):
+            members = groups[group]
             identities = {b: s.identity for b, s in members.items()}
             ranges, reason = grouping(members)
-            info = maps[str(map_id)] = dict(
+            info = details[group] = dict(
                 phase="standby",
                 candidates=list(members),
                 reason=reason,
@@ -464,11 +485,11 @@ class Fleet:
             )
             if preview:
                 continue
-            plan = self.plans.get(map_id)
+            plan = self.plans.get(group)
             if plan:
                 if identities != plan.identities:
                     reason = next(
-                        (bots[b]["reason"] for b in plan.identities if bots[b]["reason"]),
+                        (bots[b]["reason"] for b in plan.identities if b in bots and bots[b]["reason"]),
                         "identity_changed" if identities.keys() == plan.identities.keys() else "members_changed",
                     )
                 elif reason == "incomplete":
@@ -482,14 +503,14 @@ class Fleet:
                     plan.last_seen = min(s.stamp for s in members.values())
                 if not reason:
                     reason = self.advance(plan, now)
-            elif map_id in draining_maps or any(
+            elif group in draining_groups or any(
                 b in self.draining or any(b in p.identities for p in self.plans.values()) for b in members
             ):
-                self.probes.pop(map_id, None)
+                self.probes.pop(group, None)
                 info.update(phase="detaching", reason="previous_lease")
                 continue
             elif reason:
-                self.probes.pop(map_id, None)
+                self.probes.pop(group, None)
                 continue
             else:
                 plan = Plan(self.generation + 1, identities, ranges, now)
@@ -501,9 +522,9 @@ class Fleet:
                         retry_ms=None if count == 3 else retry,
                     )
                     continue
-                previous = self.probes.get(map_id)
+                previous = self.probes.get(group)
                 if not previous or previous[:2] != (identities, ranges):
-                    self.probes[map_id] = identities, ranges, members
+                    self.probes[group] = identities, ranges, members
                     info.update(reason="stabilizing")
                     continue
                 if any(
@@ -511,14 +532,14 @@ class Fleet:
                 ):
                     info.update(reason="stabilizing")
                     continue
-                del self.probes[map_id]
+                del self.probes[group]
                 self.generation += 1
                 plan.last_seen = min(s.stamp for s in members.values())
-                self.plans[map_id] = plan
+                self.plans[group] = plan
                 self.event(now, plan, "attaching", members=identities, ranges=info["ranges"])
                 reason = self.publish(plan, "hold", now)
             if reason:
-                self.detach(map_id, now, reason)
+                self.detach(group, now, reason)
                 info.update(phase="detaching", reason=reason)
                 continue
             info.update(
@@ -532,20 +553,22 @@ class Fleet:
                 ranges={b: band._asdict() for b, band in plan.ranges.items()},
             )
         return (
-            dict(bots=bots, maps=maps)
+            dict(bots=bots, groups=details)
             if preview
-            else dict(epoch=self.epoch, heartbeat_ms=now, bots=bots, maps=maps, draining=self.draining)
+            else dict(epoch=self.epoch, heartbeat_ms=now, bots=bots, groups=details, draining=self.draining)
         )
 
     def status(self, now):
-        state = read_json(self.party.directory / "service-state.json")
+        state = read_json(self.directory / "service-state.json")
+        if "groups" not in state:
+            state = {}
         groups, bots = self.scan(now)
         age = now - state.get("heartbeat_ms", 0)
         state.update(age_ms=age if state else None, bots=bots)
-        for map_id, info in state.get("maps", {}).items():
+        for group, info in state.setdefault("groups", {}).items():
             if info["phase"] not in ("steady", "positioning"):
                 continue
-            members = groups[int(map_id)]
+            members = groups[group]
             if not 0 <= age <= FRESH:
                 reason = "heartbeat_stale"
             elif members.keys() != info["confirmed"].keys():
@@ -577,7 +600,7 @@ class Fleet:
 
         signal.signal(signal.SIGINT, stop)
         signal.signal(signal.SIGTERM, stop)
-        path = self.party.directory / "service-state.json"
+        path = self.directory / "service-state.json"
         offset = time.time_ns() - time.monotonic_ns()
 
         def now():
@@ -597,46 +620,38 @@ class Fleet:
                     self.release(bot, msg, now())
             replace(
                 path,
-                json.dumps(dict(epoch=self.epoch, heartbeat_ms=now(), stopped=True, maps={}, draining=self.draining)),
+                json.dumps(dict(epoch=self.epoch, heartbeat_ms=now(), stopped=True, groups={}, draining=self.draining)),
             )
             for plan in self.plans.values():
                 self.event(now(), plan, "detaching", reason="shutdown", renewals=plan.renewals)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="同图 Hunt 分区协调服务")
+    parser = argparse.ArgumentParser(description="按游戏队伍和地图动态协调 Hunt 分区")
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("validate", "plan", "status", "run"):
-        command = sub.add_parser(action)
-        command.add_argument("config", type=Path)
+    for action in ("run", "plan", "status"):
+        command = sub.add_parser(action, allow_abbrev=False)
+        command.add_argument("environment", choices=("dev", "live"))
         if action == "run":
             command.add_argument("--allow-live", action="store_true")
             command.add_argument("--retry-attach", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "run" and args.environment == "live" and not args.allow_live:
+        parser.error("常驻服需要独立授权并指定 --allow-live")
     try:
         common = subprocess.check_output(
             ["git", "-C", Path(__file__).resolve().parent, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             text=True,
         )
-        party = load_party(Path(common.strip()).parent, args.config)
-        fleet = Fleet(party)
-        now = time.time_ns() // 1_000_000
+        fleet = Fleet(Path(common.strip()).parent, args.environment)
         if args.action == "run":
-            if next(iter(party.bots)).startswith("live/") and not args.allow_live:
-                parser.error("常驻服需要独立授权并指定 --allow-live")
-            with locked(party):
+            with fleet.locked():
                 fleet.run(args.retry_attach)
             return 0
-        if args.action == "validate":
-            result = dict(party_id=party.name, bots=list(party.bots))
-        elif args.action == "plan":
-            result = fleet.tick(now, preview=True)
-        else:
-            result = fleet.status(now)
+        now = time.time_ns() // 1_000_000
+        result = fleet.tick(now, preview=True) if args.action == "plan" else fleet.status(now)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (ValueError, configparser.Error) as error:
-        parser.error(str(error))
     except BlockingIOError as error:
         print(f"协调锁冲突: {error}", file=sys.stderr)
         return 3
