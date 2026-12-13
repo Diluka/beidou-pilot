@@ -7,6 +7,20 @@ local KINDS = {point = true, platform = true, crossing = true, rope = true}
 
 function M.start(goal, _now)
     local spec = goal.spec
+    if spec.kind == "follow" then
+        -- 同图只传一次身份和距离；实时坐标由持有移动槽的会话从当拍场景获取。
+        if type(spec.target) ~= "string" or spec.target == "" or type(spec.target_id) ~= "number" or spec.target_id <= 0
+            or type(spec.map_id) ~= "number" or type(spec.scene_generation) ~= "number"
+            or type(spec.stop_distance) ~= "number" or type(spec.follow_distance) ~= "number"
+            or spec.stop_distance <= 0 or spec.follow_distance <= spec.stop_distance then
+            error("invalid_follow_target")
+        end
+        return {{executor = "movement", slots = {"move"}, params = {
+            goal_kind = "follow", request_id = spec.request_id, target = spec.target, target_id = spec.target_id,
+            map_id = spec.map_id, scene_generation = spec.scene_generation,
+            follow_distance = spec.follow_distance, stop_distance = spec.stop_distance,
+        }}}
+    end
     local target = type(spec.target) == "table" and spec.target or {}
     local kind = target.kind or "point"
     if not KINDS[kind] then error("invalid_target_kind:" .. tostring(kind)) end

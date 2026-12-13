@@ -5,15 +5,18 @@ local M = {}
 -- V17 Afterimage resource rectangles, normalized to positive forward X.
 -- Every listed appearance variant has these same values. A verified live
 -- avatar family and action set are required in addition to the inventory ID.
+local arrow_skills = {[3001004] = true, [3001005] = true}
+-- 原生 attack_profile 已逐项限制 V17 有效弩。共享投射起点，但不能沿用弓的第二个挥击框或箭矢。
+local crossbow = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65}, skills = arrow_skills,
+    ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}}
 local weapon_actions = {
     [1322005] = {family = "mace", action_set = 1,
         ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
             {17, -30, 82, -14}, {14, -30, 82, -12}},
         final = {{3, -40, 118, 1}, {36, -32, 108, -10}}},
-    [1452051] = {family = "bow", action_set = 3, near = {30, 65},
-        skills = {[3001004] = true, [3001005] = true},
+    [1452051] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65}, skills = arrow_skills,
         ordinary = {{0, -81, 30, 5}, {0, -73, 30, 14}}},
-    [1472061] = {family = "swordOL", action_set = 7, near = {65}, skills = {[4001344] = true},
+    [1472061] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65}, skills = {[4001344] = true},
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
 }
 
@@ -47,6 +50,7 @@ function M.resolve(config, character, inventory)
         passives = skills, passives_complete = character.skills_complete,
     })
     local effect, profile, actions = attack.effects[1], character.attack_profile, weapon_actions[weapon]
+    if weapon and weapon // 10000 == 146 then actions = crossbow end
     if not effect or not profile or not actions or profile.weapon_id ~= weapon
         or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
     local g = effect.geometry
@@ -59,10 +63,9 @@ function M.resolve(config, character, inventory)
         for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
         effect.obstruction = "ignore_terrain"
     elseif g.kind == "forward_bands" and g.far_x and actions.near and actions.skills[attack.skill_id] then
-        local ammo = weapon == 1452051 and 2060 or 2070
         local available = false
         for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == ammo and item.quantity >= (config.bullet_count or 1) then
+            if item.item_id // 1000 == actions.ammo and item.quantity >= (config.bullet_count or 1) then
                 available = true
                 break
             end

@@ -1,10 +1,10 @@
--- 新版主控的聊天词表和只读答复。保留旧指令的识别，让主控能解释不支持的动作。
+-- 新版主控的聊天词表和只读答复。
 local M = {}
 
 local words = {
     where = "位置 where", status = "状态 status state", help = "帮助 help", skills = "技能 skill skills",
     quest = "任务 task quest", supply = "补给 supply restock", channel = "频道 channel", revive = "复活",
-    summon = "过来 come summon", follow = "跟随 follow", hunt = "打猎 hunt", stop = "停止 停下 stop stay",
+    follow = "跟随 follow", hunt = "打猎 hunt", stop = "停止 停下 stop stay",
 }
 local defaults = {}
 for action, names in pairs(words) do
@@ -22,7 +22,8 @@ local function aliases(config)
     local seen, extra = {}, {}
     for line in (config:gsub("^\u{feff}", "") .. "\n"):gmatch("([^\n]*)\n") do
         line = line:gsub("\r$", "")
-        if line ~= "" and line:sub(1, 1) ~= "#" then
+        -- 全局文件还供旧版使用。旧版专有动作不注册，也不影响其它行。
+        if line ~= "" and line:sub(1, 1) ~= "#" and not line:match("^summon=") then
             local action, names = line:match("^([a-z]+)=(.+)$")
             if not words[action] or seen[action] then return end
             seen[action] = true
@@ -47,7 +48,7 @@ function M.parse(message, config)
         end
         return nil, "", false
     end
-    local verb, argument = text:gsub("[ \r\n\t]+$", ""):match("^#([^ ]*)[ \t]*(.*)$")
+    local verb, argument = text:gsub("[ \r\n\t]+$", ""):match("^#([^ \t]*)[ \t]*(.*)$")
     verb = verb:lower()
     if not config or config == "" then return defaults[verb] or "unknown", argument, false end
     local extra = aliases(config)
@@ -140,6 +141,7 @@ function M.query(action, context, state)
         return {
             "指令：#位置 #状态 #技能 #任务 [ID或名称] #帮助",
             "指令：#频道 数字 #打猎 #停止 #复活" .. (context.agent_maintenance and " #补给" or ""),
+            "用法：#跟随 [角色名]，不填就跟随你；同频道可跨图",
         }
     end
     if action == "skills" then return skills(context.game.character) end
@@ -158,6 +160,7 @@ function M.query(action, context, state)
     local task = (state.profession and state.profession.refuge) or (state.maintenance and state.maintenance.job)
         or state.active_request
     local mode = actor.hp == 0 and "死亡" or task and (modes[task.kind] or task.kind) or "待机"
+    if task and task.kind == "follow" and actor.hp ~= 0 then mode = "跟随 " .. task.target end
     local exp, required = actor.experience, info.exp_required
     local progress = "等级 " .. value(actor.level) .. " 经验 " .. value(exp)
     if exp and required and required > 0 then

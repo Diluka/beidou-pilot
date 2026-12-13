@@ -1,4 +1,4 @@
--- movement 执行体：同图 A→B 的闭环导航，或接近并通过一个指定跨图门户。
+-- movement 执行体：同图定点、持续跟随，或接近并通过一个指定跨图门户。
 --
 -- 只持有 move 槽，只写移动输入；规划与重规划调用 lib.terrain 纯函数，
 -- 执行体负责目标解析、执行位置、观测、偏差/失败恢复和终态上报。
@@ -179,9 +179,10 @@ local function state_value(state, phase, reason)
     if edge then value.edge = tostring(edge.kind) end
     local holder = state.edge_state
     if holder and holder.ml and holder.ml.phase then value.edge_phase = tostring(holder.ml.phase) end
-    if state.params.avoid_damage or state.params.hunt then
+    if state.params.goal_kind == "follow" or state.params.avoid_damage or state.params.hunt then
         value.goal_id, value.request_id = state.params.goal_id, state.params.request_id
-        value.map_id, value.scene_generation = state.task_map_id, state.graph_generation
+        value.map_id, value.scene_generation = state.task_map_id, state.params.scene_generation or state.graph_generation
+        value.target_id = state.params.target_id
         if phase == "executing" then value.walk_to = state.walk_to end
         if value.walk_to and (edge.kind == "jumpup" or edge.kind == "horizontal_jump") then
             value.landing_platform, value.landing_x = edge.to, edge.destination
@@ -223,10 +224,10 @@ local function publish_state(state, env, phase, reason)
         state.walk_to and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
 end
 
--- 狩猎可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
+-- 长期任务可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
 local function wait_for_input(state, env, phase, reason)
     if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
-    if state.params.hunt then release_owned(env) else release_move(env) end
+    if state.params.hunt or state.params.goal_kind == "follow" then release_owned(env) else release_move(env) end
     publish_state(state, env, phase, reason)
     return true
 end
@@ -245,8 +246,14 @@ local function finish(state, env, status, reason)
         end
         status, reason = "failed", "portal_release_unconfirmed"
     end
-    if status == "arrived" and state.params.position_topic then
+    local follow = task_id and state.params.goal_kind == "follow"
+    if status == "arrived" and (follow or state.params.position_topic) then
         state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        if follow then
+            state.params.chasing = false
+            state.attempts, state.replans, state.platform_changes = 0, 0, 0
+            state.edge_attempts, state.edge_offset = 0, 0
+        end
         publish_state(state, env, "holding", "in_position")
         return
     end
@@ -257,7 +264,7 @@ local function finish(state, env, status, reason)
         return
     end
     if task_id then
-        if state.params.avoid_damage or state.params.hunt then publish_state(state, env, "stopped", reason) end
+        if follow or state.params.avoid_damage or state.params.hunt then publish_state(state, env, "stopped", reason) end
         local value = {
             task_id = task_id,
             executor = "movement",
@@ -308,7 +315,12 @@ local function accept_task(state, fact, env)
         request_id = fact.request_id,
     }
     state.task_map_id = fact.map_id
-    if fact.goal_kind == "crossing" then
+    if fact.goal_kind == "follow" then
+        state.params.target, state.params.target_id = fact.target, fact.target_id
+        state.params.scene_generation = fact.scene_generation
+        state.params.follow_distance, state.params.stop_distance = fact.follow_distance, fact.stop_distance
+        state.params.tolerance = math.min(EDGE_TOLERANCE, fact.stop_distance)
+    elseif fact.goal_kind == "crossing" then
         state.crossing = {from = fact.map_id, to = fact.target_map_id, name = fact.portal, x = fact.x, y = fact.y}
         state.params.tolerance = 6
     end
@@ -368,6 +380,7 @@ local function ensure_graph(state, world, scene)
 end
 
 local function target_platform(graph, params)
+    if params.goal_kind == "follow" then return params.platform end
     if params.goal_kind == "platform" then
         if type(params.platform) ~= "number" or not graph.platforms[params.platform] then
             return nil, "target_platform_unknown"
@@ -392,6 +405,11 @@ local function arrived(state, character, platform, goal_platform)
             and math.abs(character.x - params.x) <= 10 and math.abs(character.y - params.y) <= 6
     end
     if character.platform ~= goal_platform then return false end
+    if params.goal_kind == "follow" then
+        -- 进入保持距离后不追小幅走动；拉开才重新靠近。不同平台不能只按水平距离判定。
+        local distance = params.chasing and params.stop_distance or params.follow_distance
+        return character.on_ground == true and math.abs(character.x - params.x) <= distance
+    end
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false end
     return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
@@ -540,6 +558,11 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
         if state.edge_index > #state.plan then
+            if state.params.goal_kind == "follow" then
+                -- 刚完成的跳跃、爬绳或过门可能已把目标留在另一层。下拍按实时位置决定下一步。
+                state.plan, state.edge_index = nil, nil
+                return true
+            end
             if arrived(state, character, character.platform, state.goal_platform) then
                 finish(state, env, "arrived")
                 return false
@@ -899,6 +922,34 @@ local function apply_hunt(state, env, task, world, portal)
     return true
 end
 
+local function apply_follow(state, env, graph, portal)
+    local params, target = state.params
+    for _, other in ipairs(env.players() or {}) do
+        if other.character_id == params.target_id and other.name == params.target then
+            target = other
+            break
+        end
+    end
+    local visible = target and finite(target.x) and finite(target.y)
+    -- 已承诺的跨台边先落脚。丢人时立即放键；按下的门由外层继续核实，不能重按。
+    if visible and not portal and committed(state) then return true end
+    local destination = visible and terrain.platform_at(graph, target.x, target.y, EDGE_TOLERANCE)
+    if not destination or destination ~= params.platform then
+        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        state.edge_attempts, state.edge_offset = 0, 0
+        params.platform, params.x, params.y = destination, nil, nil
+        if not destination then
+            -- 远端没有可靠的接地标记。跳起时没有近脚下平台，等落地再规划，不追旧点。
+            wait_for_input(state, env, "waiting_observation", visible and "target_airborne" or "target_unavailable")
+            return false
+        end
+    end
+    params.x, params.y = target.x, target.y
+    local last = state.plan and state.plan[#state.plan]
+    if last and last.kind == "walk" and last.from == last.to then last.destination = target.x end
+    return true
+end
+
 local function airborne_timeout(state, env)
     state.airborne_since = state.airborne_since or env.now
     if env.now - state.airborne_since <= 10 then return false end
@@ -1043,11 +1094,13 @@ local function tick(state, env)
         return true
     end
     -- 导航跳抓时，接近顶点恰好会失去脚下平台投影；仍须由当前动作保持上键并确认挂绳。
-    if params.hunt or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
+    local follow = params.goal_kind == "follow"
+    if params.hunt or follow or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil
         if params.hunt and not apply_hunt(state, env, task.value, world, portal) then return true end
+        if follow and not portal_pending and not apply_follow(state, env, graph, portal) then return true end
         -- 下落边可能一直等不到接地样本，沿用无路线时的滞空上限，避免指挥永久等候。
         if character.on_ground or state.on_rope then
             state.airborne_since = nil
@@ -1149,7 +1202,7 @@ local function tick(state, env)
     else
         state.x, state.y, state.platform = character.x, character.y, character.platform
     end
-    if not params.hunt then cleanup_avoid(state, env.now) end
+    if not params.hunt and not follow then cleanup_avoid(state, env.now) end
     -- 掉血不代表路线失效。抓绳、爬绳和跳跃各自按真实落点恢复；未按门时重做入口对齐。
     if hurt and portal and not portal_pending and state.edge_state and state.edge_state.ml == portal then
         release_move(env)
@@ -1194,6 +1247,7 @@ local function tick(state, env)
         return true
     end
     if leg then leg.settling = nil end
+    if follow then params.chasing = true end
     if not state.plan then
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
         if not planned then

@@ -26,6 +26,16 @@ nodes:
       - {kind: file, value: beidou-ijl15/ezorsia/NativeChatReply.cpp, description: 将私聊和队聊交给当前接收者，不重复执行旧指令。}
       - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
+  - id: companion-bot.follow
+    kind: scenario
+    name: 持续跟随指定角色
+    summary: 跟随默认选择发令者，指定姓名则跟随另一个角色。同图持续追踪，离图后在同频道通过普通门户寻找。
+    aliases: ["#跟随", "#follow", 指定玩家, 跨图跟随]
+    anchors:
+      - {kind: file, value: bot/lib/agent/chat.lua, description: 从私聊或队聊中选出要跟随的角色。}
+      - {kind: file, value: bot/lib/agent/follow.lua, description: 核对角色身份和找人结果，选择同图跟随或单段过门。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 接受跟随、改目标和停止请求。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 跟进同图角色，靠近时放键，过门后确认落点。}
   - id: companion-bot.travel-defense
     kind: scenario
     name: 前往目的地时尽量少受伤
@@ -177,6 +187,7 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.follow, type: part_of, to: companion-bot, summary: 跟随是一个可随时停止或替换的持续目标。}
   - {from: companion-bot.chat, type: part_of, to: companion-bot, summary: 新版主控在处理角色目标时持续接收指令。}
   - {from: companion-bot.travel-defense, type: part_of, to: companion-bot, summary: 由同一导航目标协调移动和战斗。}
   - {from: companion-bot.travel-defense, type: reads, to: game-observation.facts, summary: 按当前行走段、实际怪物位置和技能资料判断能否清障。}
@@ -218,9 +229,10 @@ flows:
     steps:
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。}
       - {id: ignore, kind: outcome, name: 不响应普通聊天, summary: 不把自由文本当作控制指令。}
-      - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，跟随和召唤明确告知新版暂不支持。}
+      - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
       - {id: service, kind: action, name: 请求任务服务或换频道, summary: 保留各自的处理路径，只报告请求是否提交。}
-      - {id: choose, kind: decision, name: 主控是否受理？, summary: 打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
+      - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
+      - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
       - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。}
@@ -229,12 +241,40 @@ flows:
       - {from: receive, when: 查询、问路或不支持的指令, to: query}
       - {from: receive, when: 任务或切换频道, to: service}
       - {from: receive, when: 控制角色, to: choose}
-      - {from: choose, when: 受理, to: accepted}
+      - {from: choose, when: 受理跟随, to: follow}
+      - {from: follow, to: reply}
+      - {from: choose, when: 受理其他动作, to: accepted}
       - {from: choose, when: 拒绝或被替换, to: rejected}
       - {from: accepted, to: reply}
       - {from: rejected, to: reply}
       - {from: query, to: reply}
       - {from: service, to: reply}
+  - id: companion-bot.follow.flow
+    name: 跨地图持续跟随角色
+    scenario: companion-bot.follow
+    summary: 改目标和停止随时生效。没有可信身份、位置或路线时不猜测去向。
+    startsAt: target
+    steps:
+      - {id: target, kind: action, name: 确定跟随对象, summary: 不带名字用发令者，带名字只用指定角色。}
+      - {id: observe, kind: decision, name: 目标还在当前地图吗？, summary: 按姓名核对角色，首次看见后同时核对角色编号。}
+      - {id: track, kind: action, name: 靠近并保持距离, summary: 靠近后放键，目标走远再跟上，不因一次到达而结束。}
+      - {id: locate, kind: decision, name: 能在同频道找到普通门户路线吗？, summary: 完整观察确认离图后查找本次目标，拒绝旧回信。}
+      - {id: cross, kind: decision, name: 已从指定门户到达下一图吗？, summary: 核对实际落点并放键。换图后重新寻找目标。}
+      - {id: wait, kind: action, name: 放键等待观察, summary: 看不到完整现场时不使用旧坐标。}
+      - {id: end, kind: outcome, name: 停止本次跟随, summary: 失败向发令者说明原因。停止或换目标时撤销旧指令。}
+    transitions:
+      - {from: target, to: observe}
+      - {from: observe, when: 同图可见, to: track}
+      - {from: track, to: observe}
+      - {from: observe, when: 观察不足, to: wait}
+      - {from: wait, to: observe}
+      - {from: observe, when: 确认不在本图, to: locate}
+      - {from: locate, when: 目标同图或重新可见, to: observe}
+      - {from: locate, when: 路线有效, to: cross}
+      - {from: locate, when: 离线、跨频道或无路, to: end}
+      - {from: cross, when: 到达, to: observe}
+      - {from: cross, when: 失败或未确认, to: end}
+      - {from: observe, when: 停止、替换或身份不符, to: end}
   - id: companion-bot.travel-defense.flow
     name: 向目的地行进时处理挡路怪
     scenario: companion-bot.travel-defense

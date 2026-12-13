@@ -44,6 +44,10 @@ local function env_of(context, now)
             return character and character.movement or nil
         end,
         observe = function() return world_module.observe(context) end,
+        players = function()
+            local scene = context.game.scene
+            return scene and scene.players
+        end,
         scene = function() return context.scene end,
         read = function(topic) return context.shared.read(topic) end,
         publish = function(topic, value, ttl_ms)

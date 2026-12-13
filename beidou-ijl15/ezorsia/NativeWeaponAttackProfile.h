@@ -58,7 +58,7 @@ template <class Read> bool LocalUser(const Read& read, std::uintptr_t user) {
 template <class Read> bool Family(const Read& read, std::uintptr_t user, std::string& output) {
     std::uint32_t wrapper = 0, characters = 0, byteLength = 0;
     if (!read(user + 0x508, wrapper) || wrapper == 0 || !read(wrapper, characters) || characters < 4
-        || !read(characters - 4, byteLength) || byteLength == 0 || (byteLength & 1) != 0 || byteLength > 14)
+        || !read(characters - 4, byteLength) || byteLength == 0 || (byteLength & 1) != 0 || byteLength > 16)
         return false;
     output.clear();
     output.reserve(byteLength / 2);
@@ -72,9 +72,17 @@ template <class Read> bool Family(const Read& read, std::uintptr_t user, std::st
     return true;
 }
 
+// The 64 V17 Character/Weapon entries with attack=4 and afterImage=crossBow.
+inline bool VerifiedCrossbow(std::uint32_t id) {
+    return (id >= 1462000 && id <= 1462019) || (id >= 1462021 && id <= 1462037)
+           || (id >= 1462039 && id <= 1462041) || (id >= 1462043 && id <= 1462056)
+           || (id >= 1462059 && id <= 1462063) || id == 1462066 || (id >= 1462069 && id <= 1462071) || id == 1462075;
+}
+
 inline bool VerifiedTuple(std::uint32_t weaponId, std::uint32_t actionSet, const std::string& family) {
     return (weaponId == 1322005 && actionSet == 1 && family == "mace")
            || (weaponId == 1452051 && actionSet == 3 && family == "bow")
+           || (actionSet == 4 && family == "crossBow" && VerifiedCrossbow(weaponId))
            || (weaponId == 1472061 && actionSet == 7 && family == "swordOL");
 }
 

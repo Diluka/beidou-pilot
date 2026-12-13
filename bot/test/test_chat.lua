@@ -15,12 +15,13 @@ local function read(name)
 end
 write("config.conf", "target_job=232\nresident_rewards_enabled=0\n")
 local inbox, replies, facts, channel, revives = {}, {}, {}, nil, 0
-local actor = {id=42, level=72, job=231, hp=100, max_hp=100, mp=90, max_mp=100, skills={}, x=1, y=2}
+local actor = {id=42, name="Bot", level=72, job=231, hp=100, max_hp=100, mp=90, max_mp=100, skills={}, x=1, y=2}
 local context = {
     state = {bot_root=root}, plugin_root="bot", plugin_package_root="bot",
     plugins = {start=function(id) return id end}, events = {publish=function() end},
     tick = {time=0, script_id="main", session_status=function() return {status="running",control_released=true} end},
-    shared = {publish=function(k,v) facts[k] = v; return true end, read=function() end},
+    shared = {publish=function(k,v) facts[k] = v; return true end,
+        read=function(k) if facts[k] then return {value=facts[k]} end end},
     game = {
         character=actor, scene={players={}, npcs={}, monsters={}},
         world={instance_id="test-instance", ready=true, map_id=100, scene_generation=1},
@@ -53,13 +54,13 @@ assert(tick() == "Bob:打猎请求已受理")
 local hunt = state.active_request
 assert(hunt.kind == "hunt" and facts["agent.goal.request"] == hunt)
 assert(read("events.jsonl"):find('"source":"chat"',1,true))
-message("#跟随")
-message("#come", "Bob", "party")
+message("#跟随 Bot")
+message("#过来", "Bob", "party")
 message("#位置")
 message("#复活")
 message("#补给")
 local result = tick()
-assert(result:find("Alice:新版暂不支持跟随") and result:find("Bob:新版暂不支持召唤"))
+assert(result:find("Alice:跟随未完成：不能跟随自己") and result:find("Bob:未知指令"))
 assert(result:find("村庄") and result:find("仍然存活") and result:find("需要常驻主控"))
 assert(state.active_request == hunt and revives == 0)
 message("普通聊天")
@@ -93,6 +94,67 @@ assert(state.active_request.request_id == "new" and read("queue/done/new") == "o
 message("#hunt")
 message("#停下")
 assert(tick():find("已被更新") and not state.active_request and facts["agent.goal.request"].kind == "idle")
+
+-- 同一个意图：私聊默认发令者，队聊可指向第三人，回信仍只给发令者。
+local scene, world = context.game.scene, context.game.world
+local alice = {name="Alice", character_id=7, x=110, y=2}
+local bob = {name="Bob", character_id=8, x=210, y=2}
+scene.players, scene.players_complete = {alice, bob}, true
+message("#跟随")
+assert(tick() == "Alice:跟随请求已受理：Alice")
+local first = facts["agent.goal.request"]
+assert(first.kind == "follow" and first.target_id == 7 and first.target == "Alice")
+facts["agent.state.movement"] = {request_id=first.request_id, phase="holding"}
+message("#状态")
+assert(tick():find("跟随 Alice") and state.follow_report.phase == "holding")
+alice.x = 300
+facts["agent.state.movement"].phase = "executing"
+assert(tick() == "" and facts["agent.goal.request"] == first and state.follow_report.phase == "tracking")
+message("#follow Bob", "Alice", "party")
+message("#跟随 Alice Bob")
+local swapped = tick()
+assert(swapped:find("用法") and swapped:find("Alice:跟随请求已受理：Bob"))
+local second = facts["agent.goal.request"]
+assert(second.target_id == 8 and facts["agent.goal.cancel"].request_id == first.request_id)
+assert(second.request_id ~= first.request_id and second.follow_distance == 80 and second.stop_distance == 40)
+facts["agent.goal.status"] = {request_id=first.request_id, state="failed", reason="no_path"}
+scene.players, scene.players_complete = {alice}, false
+tick(); tick()
+assert(not state.follow.query and state.active_request.target == "Bob")
+scene.players_complete = true
+tick(); tick()
+local lookup = read("follow-find.active")
+local id = assert(lookup:match("^id=([%w_-]+)\ntarget=Bob\n$"))
+assert(facts["agent.goal.cancel"].request_id == second.request_id)
+write("route.follow.json", ('{"request_id":"%s","from":100,"goal":200,"legs":[{"map":100,"portal":"east","x":8,"y":2}]}'):format(id))
+write("follow-find.result", lookup .. "status=route_ready\nfrom=100\ngoal=200\n")
+tick()
+local crossing = facts["agent.goal.request"]
+assert(crossing.kind == "navigate" and crossing.target_kind == "crossing" and crossing.target_map_id == 200)
+world.map_id, world.scene_generation, scene.players = 200, 2, {bob}
+tick()
+assert(facts["agent.goal.request"] == crossing, "landing alone is not confirmation")
+facts["agent.goal.status"] = {request_id=crossing.request_id, state="done"}
+tick()
+local landed = facts["agent.goal.request"]
+assert(landed.kind == "follow" and landed.target_id == 8 and landed.scene_generation == 2)
+assert(state.active_request.target == "Bob" and landed.request_id ~= second.request_id)
+scene.players = {}
+tick(); tick()
+local stale = read("follow-find.active")
+message("#停止")
+assert(tick():find("停止请求已受理") and not state.follow and not io.open(root .. "/follow-find.active"))
+write("follow-find.result", stale .. "status=timeout_or_offline\n")
+message("#跟随 Bob")
+tick(); tick(); tick()
+assert(state.follow.query)
+write("follow-find.result", read("follow-find.active") .. "status=different_channel\n")
+assert(tick() == "Alice:已停止跟随 Bob：不在同一频道" and not state.active_request)
+write("queue/slot1.cmd", "id=host_follow\nsource=host\nkind=follow\ntarget=Bob\nttl=0\n")
+scene.players = {bob}
+assert(tick() == "" and read("queue/done/host_follow") == "ok\n" and state.follow)
+bob.character_id = 99
+assert(tick() == "" and not state.active_request and state.follow_report.reason == "target_changed")
 
 -- 复活只在实际确认后回复一次，不因未收到即时回执再派发。
 actor.hp = 0

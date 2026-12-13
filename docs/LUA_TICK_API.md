@@ -491,10 +491,10 @@ local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop
 
 `shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。`shop_sell` 限消费或其他栏整格，除共用字段只传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限；`shop_sell_equipment` 还必须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，且只售一件。排除 207、233 组。`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（本笔单价，可为 0），以及原店、原场景下的库存与钱包变化，卖出还要确认原槽腾空。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
 
-普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓的两个起点占两条，预算用完则返回 `nil`。
+普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
 
 - 魔法弹 `game.attack_terrain(2001004, mob.object_id, "left")` 使用普通角色原点，不传 `far_x`。
-- V17 装备 `1452051` 的 `3001004` / `3001005`、`1472061` 的 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地。射线取当前原点和脚下落点，行走中、攻击后均可查询，不按 `move_action` 判断施法时机。
+- V17 弓 `1452051` 或[已核验弩](V17_SKILL_RANGE_RESEARCH.md#精确装备的近端候选)（`family="crossBow"`、`action_set=4`）的 `3001004` / `3001005`、拳套 `1472061` 的 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地。射线取当前原点和脚下落点，行走中、攻击后均可查询，不按 `move_action` 判断施法时机。
 
 该查询不模拟未来站位、不派发输入，也不证明目标被原版选中、施法准入或实际命中。
 

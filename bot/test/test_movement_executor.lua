@@ -85,7 +85,7 @@ end
 
 local function step(env, state)
     env.now = env.now + 0.03
-    executor.step(state, env)
+    assert(executor.step(state, env))
 end
 
 -- 1) 同平台走到目标点：方向正确、到达后放键、发布 arrived。
@@ -234,5 +234,122 @@ end
 c.y, c.on_rope, c.on_ground = -85, false, true
 step(env, state)
 assert(not next(state.avoid), "crossing the rope top between ticks must not block a successful climb")
+
+local function follow(e, target)
+    set_task(e, {goal_kind = "follow", request_id = "leg-1", target = "Alice", target_id = 7,
+        follow_distance = 80, stop_distance = 40, map_id = e.world.map_id, scene_generation = 1})
+    e.facts[TASK_TOPIC].x, e.facts[TASK_TOPIC].y = nil, nil
+    e.players = function() return {target} end
+end
+
+-- 目标在同一台上折返只移动终点。靠近后停住，拉开到启动距离以外才重新追。
+env, state = fake_env(), {}
+local target = {character_id = 7, name = "Alice", x = 95, y = 100}
+follow(env, target)
+step(env, state)
+local walk = assert(state.plan)
+c = env.world.character
+c.x, target.x = 35, 87
+step(env, state)
+assert(state.plan == walk and walk[1].destination == 87 and env.calls[#env.calls].direction == "right")
+c.x, target.x = 63, 1
+step(env, state)
+assert(state.plan == walk and env.calls[#env.calls].direction == "left")
+c.x = 41
+step(env, state)
+assert(state.phase == "holding" and not state.plan and env.calls[#env.calls].stop == "owned")
+c.x = 81
+step(env, state)
+assert(state.phase == "holding")
+c.x = 82
+step(env, state)
+assert(env.calls[#env.calls].direction == "left" and state.task_id == "t1" and #state_results(env) == 0)
+
+-- 丢失、改名、同名换人、未知位置和短跳都不向最后一次坐标继续移动。
+for _, missing in ipairs({{}, {{name = "Alice", character_id = 8, x = 1, y = 100}},
+    {{name = "Bob", character_id = 7, x = 1, y = 100}}, {{name = "Alice", character_id = 7, y = 100}},
+    {{name = "Alice", character_id = 7, x = 1, y = 35}}}) do
+    env.players = function() return missing end
+    step(env, state)
+    assert(state.phase == "waiting_observation" and not state.plan and env.calls[#env.calls].stop == "owned")
+    env.players = function() return {target} end
+    step(env, state)
+    assert(env.calls[#env.calls].direction == "left" and #state_results(env) == 0)
+end
+env.world.scene_generation = 2
+step(env, state)
+assert(state_results(env)[1].reason == "scene_changed" and env.calls[#env.calls].stop == "owned")
+
+-- 走向下一层的过程中，目标返回同台时可以立即改道；落点明确但无路径则报告失败。
+env, state = fake_env(), {}
+c = env.world.character
+c.x, c.y, target.x, target.y = 130, 80, 225, 120
+follow(env, target)
+step(env, state)
+assert(state.plan[1].kind == "step" and env.calls[#env.calls].direction == "right")
+target.x, target.y = 135, 80
+step(env, state)
+assert(state.phase == "holding" and env.calls[#env.calls].stop == "owned")
+env, state = fake_env(), {}
+local disconnected = dofile("bot/test/fixtures/synthetic.lua").navigation
+disconnected.candidates = {walk = {}, step = {}, jumpup = {}, drop = {}, rope = {}}
+env.scene = function() return {terrain = {status = "available", navigation = disconnected}} end
+follow(env, target)
+step(env, state)
+assert(state_results(env)[1].reason == "no_path" and env.calls[#env.calls].stop == "owned")
+
+-- 跳抓已经起跳，目标走回原台也不能中途反向，继续同一条绳边至落脚。
+env, state = fake_env(), {}
+env.scene = function() return {terrain = {status = "available", navigation = training}} end
+env.world.map_id = 104040000
+env.movement = function() return {max_speed = 125, max_jump_height = 77} end
+env.velocity = function() return 125 end
+env.player.jump = function() return true end
+c = env.world.character
+c.x, c.y, c.on_rope = 640, 215, false
+target.x, target.y = 630, -85
+follow(env, target)
+step(env, state)
+local climb = assert(state.plan)
+assert(state.edge_state.ml.phase == "grab_flight")
+target.x, target.y = 640, 215
+c.x, c.y, c.on_ground = 674, 138, false
+step(env, state)
+assert(state.plan == climb and env.calls[#env.calls].direction == "up")
+c.x, c.on_rope = 675, true
+step(env, state)
+assert(state.plan == climb and env.calls[#env.calls].direction == "up")
+c.y = 120
+step(env, state)
+assert(state.plan == climb and env.calls[#env.calls].direction == "up" and #state_results(env) == 0)
+
+-- 触发同图门后，即使目标已经回头，也必须等完成本次落地观察，不能再次按门。
+env, state = fake_env(), {}
+local village = dofile("bot/test/fixtures/map_100000000.lua")
+local scene = {terrain = {status = "available", navigation = village.navigation, portals = {
+    {index = 26, name = "hp01", x = -377, y = 273, type = 10, target_map_id = village.map_id, target_name = "hp01_1"},
+    {index = 27, name = "hp01_1", x = 5801, y = 454, type = 10, target_map_id = village.map_id, target_name = "hp01"},
+}}}
+env.scene = function() return scene end
+env.world.map_id = village.map_id
+env.movement = function() return {max_speed = 125, max_jump_height = 77} end
+c = env.world.character
+c.x, c.y, target.x, target.y = 5801, 454, -377, 273
+follow(env, target)
+step(env, state)
+env.now = 0.2
+step(env, state)
+assert(state.edge_state.ml.phase == "press" and env.calls[#env.calls].direction == "up")
+target.x, target.y = 5801, 454
+step(env, state)
+assert(state.edge_state.ml.phase == "wait" and not env.calls[#env.calls].direction)
+c.x, c.y = -377, 274
+step(env, state)
+assert(not state.plan and not state_results(env)[1])
+step(env, state)
+assert(state.params.x == target.x and state.edge_state.ml.phase == "settle")
+env.world.map_id = 104000000
+step(env, state)
+assert(state_results(env)[1].reason == "map_changed" and env.calls[#env.calls].stop == "owned")
 
 print("movement executor tests passed")

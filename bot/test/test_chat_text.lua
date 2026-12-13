@@ -9,7 +9,7 @@ end
 for name, action in pairs({
     ["位置"] = "where", WHERE = "where", ["状态"] = "status", state = "status", ["帮助"] = "help",
     ["技能"] = "skills", skill = "skills", ["补给"] = "supply", restock = "supply", ["复活"] = "revive",
-    ["频道"] = "channel", ["任务"] = "quest", task = "quest", ["过来"] = "summon", come = "summon",
+    ["频道"] = "channel", ["任务"] = "quest", task = "quest", FOLLOW = "follow",
     ["跟随"] = "follow", ["打猎"] = "hunt", ["停止"] = "stop", ["停下"] = "stop", stay = "stop",
 }) do
     local found, arg, invalid = parse("#" .. name, nil, "party")
@@ -21,13 +21,18 @@ assert(action == "quest" and arg == "A B任务" and not invalid)
 assert(parse("#救我", config) == "revive" and parse("#救我") == "unknown")
 assert(parse("#where", config) == "where" and parse("#在哪") == "unknown")
 for _, bad in ipairs({
-    "revive=come", "foo=x", "revive=", "where=,x", "stop=a,,b", "skills=x,", "stop=a,A", "stop=a\nstop=b",
+    "revive=follow", "foo=x", "revive=", "where=,x", "stop=a,,b", "skills=x,", "stop=a,A", "stop=a\nstop=b",
     "stop=HELLO", "hunt=空 格", "stop=#hi", "stop=a=b", "quest=\xff", "#\0", "#" .. string.rep("x", 8192),
 }) do
     local source = "help=hello\n" .. bad
     local fallback, _, failed = parse("#hello", source)
     assert(failed and fallback == "unknown" and parse("#帮助", source) == "help", bad)
 end
+
+local shared = "summon=到这\nfollow=跟我\nstop=别走"
+local follow, name, bad = parse("#跟我\t 小明  ", shared)
+assert(follow == "follow" and name == "小明" and not bad and parse("#别走", shared) == "stop")
+for _, command in ipairs({"#过来", "#come", "#summon", "#到这"}) do assert(parse(command, shared) == "unknown") end
 
 local question = string.rep("哈", 18) .. "在哪"
 assert(parse(question, nil, "whisper", 40) == "location")
@@ -75,7 +80,7 @@ local help = answer("help")
 for _, name in ipairs({"位置", "状态", "技能", "帮助", "频道", "任务", "复活", "停止", "打猎"}) do
     assert(help:find("#" .. name, 1, true))
 end
-assert(not help:find("#跟随") and not help:find("#过来") and not help:find("#补给"))
+assert(help:find("#跟随 [角色名]", 1, true) and not help:find("#补给"))
 ctx.agent_maintenance = true
 assert(answer("help"):find("#补给"))
 assert(answer("where") == "我在射手村（频道 3）" and answer("location") == answer("where"))
