@@ -29,6 +29,8 @@ def page(
     return {
         "npc_id": 9900001,
         "dialog_open": True,
+        "dialog_address": "0x12345678",
+        "focused_window": {"address": "0x12345678", "type_name": "CUITalk"},
         "focused_talk_dialog_open": True,
         "registered_talk_count": 1,
         "dialog_type": kind,

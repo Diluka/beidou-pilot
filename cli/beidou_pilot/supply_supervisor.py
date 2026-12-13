@@ -766,6 +766,8 @@ class SupplySupervisor:
             "status": result["status"],
             "reason": result.get("reason"),
             "reward_submitted": result.get("reward_submitted"),
+            "close_attempts": result.get("close_attempts"),
+            "close_error": result.get("close_error"),
             "online_minutes": minutes,
             "claimed_tiers": claimed,
         }

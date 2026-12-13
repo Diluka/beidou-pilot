@@ -413,12 +413,13 @@ flows:
   - {id: select, kind: decision, name: 核对首页余额和所请求的菜单项, summary: 只操作当前页面中唯一匹配的选项。}
   - {id: offer, kind: decision, name: 角色可领新人福利吗？, summary: 区分已领提示和含具体金币与点券的确认页。}
   - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
-  - {id: grant, kind: action, name: 确认领取一次, summary: 核对发奖文字、金币和重新打开首页后的点券差额。}
+  - {id: grant, kind: decision, name: 确认一次后是否收到新人礼包清单？, summary: 只认与确认页金额相符的发奖文字。}
   - {id: daily, kind: decision, name: 消耗栏有空位吗？, summary: 签到一经点选就会登记，没有二次确认。}
   - {id: sign, kind: decision, name: 点选每日签到后收到什么提示？, summary: 收到成功提示还需核对北斗卫星指导书增加一本。}
   - {id: online, kind: decision, name: 今天的指定时长档可领吗？, summary: 核实累计时长、档位文字、选项编号与已领标记。}
   - {id: award, kind: decision, name: 档位和奖励明细相符吗？, summary: 仅确认符合条件的本档，核实发放清单和背包空间提示。, notes: 在线列表按打开时的游戏日计算，点击有效期可能跨过零点时不再确认旧页。}
-  - {id: verify, kind: action, name: 重开菜单核对同档已领, summary: 同时核对实际金币、点券和背包物品增量。}
+  - {id: close, kind: decision, name: 本次发奖结果窗口已关闭吗？, summary: 同一清单仍在时重新定位“确定”，再尝试“结束对话”。, notes: 只在本次输入锁内处理同一角色、场景和聚焦窗口的无选项结果页。正文、窗口或焦点变化立即停止；不能重新提交领取。}
+  - {id: verify, kind: action, name: 重开菜单核对实际到账, summary: 比较金币和点券，在线奖励还须核对背包与同档已领标记。}
   - {id: denied, kind: outcome, name: 返回未满足的领取条件, summary: 保留游戏提示，未达时长不点查看。}
   - {id: job, kind: decision, name: 转职官的当前选项包含目标职业吗？, summary: 核对引导页、选项编号和文字，等级由游戏判定。}
   - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？, summary: 观察当前转职官的回复及实际职业。, notes: 已变成目标职业且弹出新手传话列表时只结束该列表，不选择任务。}
@@ -447,8 +448,10 @@ flows:
   - {from: online, when: 页面异常, to: stop}
   - {from: award, when: 确认前不符, to: stop}
   - {from: award, when: 确认后提示背包不足, to: denied}
-  - {from: award, when: 收到发放清单, to: verify}
+  - {from: award, when: 收到发放清单, to: close}
   - {from: award, when: 提交后无法确认, to: unknown}
+  - {from: close, when: 已关闭, to: verify}
+  - {from: close, when: 关窗未确认或窗口变化, to: unknown}
   - {from: verify, to: check}
   - {from: select, when: 快速转职, to: job}
   - {from: job, when: 是, to: change}
@@ -462,7 +465,8 @@ flows:
   - {from: offer, when: 其他提示, to: stop}
   - {from: price, when: 是, to: transfer}
   - {from: price, when: 否, to: stop}
-  - {from: grant, to: check}
+  - {from: grant, when: 是, to: close}
+  - {from: grant, when: 否, to: unknown}
   - {from: transfer, to: check}
   - {from: check, when: 相符, to: done}
   - {from: check, when: 无法确认, to: unknown}

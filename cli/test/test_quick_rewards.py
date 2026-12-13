@@ -34,6 +34,7 @@ def offer(tier, lines):
 
 
 TEN = ["     × 10000", "    北斗卫星指导书 × 5"]
+HOUR = ["     × 100000", "    点券 × 1000", "    北斗卫星指导书 × 15"]
 FOUR = ["     × 200000", "    点券 × 4000", "    北斗卫星指导书 × 25", "    绝对音感 × 1"]
 
 
@@ -41,6 +42,7 @@ class TestQuickRewards(QuickServiceCase):
     def setUp(self):
         super().setUp()
         self.enterContext(patch("beidou_pilot.quick_service.time.sleep"))
+        self.enterContext(patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 0))
         self.clock = self.enterContext(patch("beidou_pilot.quick_service.time.time", return_value=1234))
         self.books = {"inventory_type": 2, "item_id": 2430033, "slot": 1, "quantity": 5}
         self.notes = {"inventory_type": 4, "item_id": 4310000, "slot": 1, "quantity": 2}
@@ -138,6 +140,151 @@ class TestQuickRewards(QuickServiceCase):
         with patch("beidou_pilot.quick_service._WAIT", 1):
             self.assertEqual(claim_online(self.backend, tier=10)["status"], "claimed")
         self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def hour_claim(self, *after_confirm):
+        def grant():
+            self.books["quantity"] += 15
+            self.mesos += 100000
+            return page(0, HOUR, buttons=(1, 2))
+
+        self.pages = [
+            home(self.mesos, 300),
+            menu(106, "1小时46分钟", (10, 30)),
+            offer(60, HOUR),
+            grant,
+            *after_confirm,
+            home(self.mesos + 100000, 1300),
+            menu(106, "1小时46分钟", (10, 30, 60)),
+            CLOSED,
+        ]
+        return claim_online(self.backend, tier=60, request_id=REQUEST)
+
+    def test_same_receipt_relocates_confirm_then_ends_without_reclaiming(self):
+        moved = page(0, HOUR, buttons=(1, 2))
+        moved["buttons"][0]["game_x"] = 210
+        moved["buttons"][1]["game_x"] = 80
+        result = self.hour_claim(moved, moved, CLOSED)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 3))
+        self.assertEqual(result["claimed_tiers"], [10, 30, 60])
+        self.assertEqual(self.commands[4:7], [("click", 40, 190), ("click", 220, 190), ("click", 90, 190)])
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+        self.assertEqual((result["quantity_after"], result["mesos_after"], result["cash_after"]), (20, 101200, 1300))
+        self.assertEqual(self.dialog, CLOSED)
+        self.assertFalse(self.pages)
+
+    def test_lost_grant_ack_still_recognizes_and_closes_exact_receipt(self):
+        def grant_without_ack():
+            self.books["quantity"] += 1
+            self.dialog = SIGN
+            raise ClientError("script_center_not_confirmed", "未收到签到点击回执")
+
+        self.pages = [home(1200, 300), grant_without_ack, SIGN, CLOSED]
+        result = claim_daily(self.backend)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 2))
+        self.assertEqual(self.commands.count(("click", 35, 60)), 1)
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_lost_close_ack_observes_closed_before_any_retry(self):
+        def missed_ack():
+            self.dialog = CLOSED
+            raise ClientError("script_center_not_confirmed", "未收到关窗回执")
+
+        result = self.hour_claim(missed_ack)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 1))
+        self.assertEqual(self.commands[5], ("open", None, None))
+        self.assertFalse(self.pages)
+
+    def test_receipt_waits_for_buttons_and_rechecks_moving_layout_before_dispatch(self):
+        # 原生采集中控件列表变动时先有正文，没有按钮；随后按钮还会移动一次。
+        moved = page(0, HOUR, buttons=(1, 2))
+        moved["buttons"][0]["game_x"] = 125
+        frames = iter([page(0, HOUR), page(0, HOUR), page(0, HOUR, buttons=(1, 2)), moved])
+
+        def read(domain):
+            if domain == "dialog" and len(self.commands) == 4:
+                return next(frames, moved)
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 1):
+            result = self.hour_claim(CLOSED)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 1))
+        self.assertEqual(self.commands[4], ("click", 135, 190))
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_null_transition_after_click_can_only_observe_closure(self):
+        transition = {"dialog_open": None, "dialog_address": None, "buttons": [], "lines": [], "choices": []}
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and current is transition:
+                self.dialog = CLOSED
+            return current
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 1):
+            result = self.hour_claim(transition)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 1))
+        self.assertEqual(self.commands[5], ("open", None, None))
+
+    def test_null_transition_does_not_allow_retry_on_reappearing_page(self):
+        transition = {"dialog_open": None, "dialog_address": None, "buttons": [], "lines": [], "choices": []}
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and current is transition:
+                self.dialog = page(0, HOUR, buttons=(1, 2))
+            return current
+
+        self.backend.read.side_effect = read
+        with (
+            patch("beidou_pilot.quick_service.time.monotonic", side_effect=range(100)),
+            patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 2),
+        ):
+            result = self.hour_claim(transition)
+        self.assertEqual((result["status"], result["close_attempts"]), ("unknown", 1))
+        self.assertEqual(self.commands[4:], [("click", 40, 190)])
+
+    def test_persistent_receipt_stops_after_end_and_never_reopens_or_repeats(self):
+        stuck = page(0, HOUR, buttons=(1, 2))
+        result = self.hour_claim(stuck, stuck, stuck)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "reward_close_unconfirmed"))
+        self.assertEqual(result["close_error"], "reward_close_unconfirmed")
+        self.assertNotIn("reward_submitted", result)
+        self.assertEqual(claim_online(self.backend, tier=60, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(self.commands[4:], [("click", 40, 190), ("click", 40, 190), ("click", 70, 190)])
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_replaced_receipt_or_changed_focus_must_not_be_clicked(self):
+        for change in (
+            {"dialog_address": "0x98765432"},
+            {"npc_id": 9010000},
+            {"lines": TEN},
+            {"dialog_type": 1},
+            {"choices": [{"link_id": 0}]},
+            {"focused_talk_dialog_open": False},
+            {"focused_window": {"address": "0x98765432", "type_name": "CUITalk"}},
+            {"registered_talk_count": 2},
+            {"buttons": [{"control_id": 6}]},
+        ):
+            with self.subTest(change=change):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [home(1200, 300), SIGNED, {**SIGNED, **change}]
+                result = claim_daily(self.backend)
+                self.assertEqual(
+                    (result["status"], result["close_error"]), ("already_claimed", "reward_dialog_changed")
+                )
+                self.assertEqual(len(self.commands), 3)
+
+    def test_identity_change_during_close_wait_prevents_more_input(self):
+        def switch_scene():
+            self.state["scene_generation"] += 1
+            return page(0, HOUR, buttons=(1, 2))
+
+        result = self.hour_claim(switch_scene)
+        self.assertEqual((result["status"], result["close_error"]), ("unknown", "scene_changed"))
+        self.assertEqual(len(self.commands), 5)
 
     def test_midnight_cannot_confirm_a_previous_days_offer(self):
         midnight = 86400 - 8 * 3600

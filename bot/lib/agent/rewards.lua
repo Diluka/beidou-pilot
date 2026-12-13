@@ -44,7 +44,8 @@ function M.start(ctx, world)
             result = {status = "unknown", reason = result.reason}
         end
         history.session = previous.session
-        history.last = {reward = previous.reward, tier = previous.tier, status = result.status, reason = result.reason}
+        history.last = {reward = previous.reward, tier = previous.tier, status = result.status, reason = result.reason,
+            close_attempts = result.close_attempts, close_error = result.close_error}
         local deferred = result.status == "rejected" or (result.status == "unknown" and result.reward_submitted == false)
         local retry = deferred and result.reason ~= "insufficient_time" and now + 300 or nil
         if previous.reward == "daily" then

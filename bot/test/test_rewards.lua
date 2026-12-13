@@ -93,8 +93,10 @@ report = start({status = "claimed", online_minutes = 79, claimed_tiers = {10, 30
 assert(report.tier == 60 and report.online["30"] == "already_claimed" and report.online["10"] == "claimed")
 now = now + 2
 take(60)
-report = start({status = "unknown", reason = "receipt_changed"})
+report = start({status = "unknown", reason = "reward_close_unconfirmed", close_attempts = 3,
+    close_error = "reward_close_unconfirmed"})
 assert(report.online["60"] == "unknown" and report.tier == 120)
+assert(report.last.close_attempts == 3 and report.last.close_error == "reward_close_unconfirmed")
 now = report.next_at
 take(120)
 report = start() -- 宿主在提交后中断，没有回执也不能重新请求该档。

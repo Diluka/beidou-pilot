@@ -303,7 +303,7 @@ flows:
       - {id: due, kind: decision, name: 本日是否有待处理的奖励？, summary: 优先签到，再按上次菜单的累计时长估算下一档。}
       - {id: ready, kind: decision, name: 现在可以交接吗？, summary: 角色存活，职业操作已让出控制，对话和商店空闲。}
       - {id: wait, kind: outcome, name: 正常运行，稍后再判断, summary: 跨日重新判断，未到时间不反复打开菜单。}
-      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 核对同一角色和场景，再按实际菜单判断。, concept: world-interaction.quick-service}
+      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 同一发奖清单仍在时只重试关窗，不重复领奖。, notes: 记录关窗次数和失败原因。结果页无法确认关闭时，不把未完成的到账核验记作成功；后续窗口操作等对话空闲。, concept: world-interaction.quick-service}
       - {id: finish, kind: action, name: 本日不再请求该项, summary: 分开标明已领和未确认，未知不能记作成功或自动重发。, notes: 交接跨日时，如果实际发放可能发生在新的一天，只保留本项的未知状态，不继承旧日时长或其他奖励。}
       - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
       - {id: resume, kind: outcome, name: 续启主控并继续原目标, summary: 只恢复同一角色、场景和本次交接的目标。, notes: 按交接会话核对主控，已结束的短脚本不取代它；限时主控只使用剩余时间，到期时调度、移动和战斗也随之退出。}
