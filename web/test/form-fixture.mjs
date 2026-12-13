@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as quickActions from "../lib/quick-actions.ts";
+import * as mapSearch from "../lib/map-search.ts";
 
 export function formFixture(file) {
   const source = readFileSync(new URL(`../app/${file}.tsx`, import.meta.url), "utf8");
@@ -11,6 +12,9 @@ export function formFixture(file) {
   const exports = {};
   new Function("exports", "require", compiled)(exports, (name) => {
     if (name === "react") return {
+      useMemo: (calculate) => calculate(),
+      useId: () => "picker",
+      useEffect() {},
       useState(initial) {
         const i = index++;
         if (hooks[i] === undefined) hooks[i] = initial;
@@ -19,6 +23,7 @@ export function formFixture(file) {
     };
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
     if (name === "@/lib/quick-actions") return quickActions;
+    if (name === "@/lib/map-search") return mapSearch;
     throw new Error(name);
   });
   return {
