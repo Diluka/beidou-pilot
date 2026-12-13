@@ -2,10 +2,6 @@
 export type Environment = "dev" | "live";
 export const POLL = 500, FRESH = 2500, LEASE = 8000, MARGIN = 1500;
 
-export function webEnabled(environment: Environment) {
-  return (environment === "live" ? process.env.BEIDOU_FLEET_LIVE : process.env.BEIDOU_FLEET_DEV) === "1";
-}
-
 export type Identity = {
   session_id: string;
   character_id: number;

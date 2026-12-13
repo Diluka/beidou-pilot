@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import process from "node:process";
 import { Worker } from "node:worker_threads";
-import { webEnabled } from "./lib/fleet/protocol.ts";
 import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
@@ -193,7 +192,7 @@ let shuttingDown = false;
 const coordinators = new Set();
 
 function startCoordinator(environment) {
-  if (shuttingDown || !webEnabled(environment)) return;
+  if (shuttingDown) return;
   const worker = new Worker(new URL("./lib/fleet/worker.ts", import.meta.url), {
     workerData: { root: repositoryRoot, environment },
   });

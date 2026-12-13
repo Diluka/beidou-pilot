@@ -1,11 +1,10 @@
-// A worker thread per enabled environment keeps synchronous snapshot I/O off the HTTP/RFB loop.
+// A worker thread per environment keeps synchronous snapshot I/O off the HTTP/RFB loop.
 import { parentPort, workerData } from "node:worker_threads";
 import { coordinate, FleetBusy } from "./runtime.ts";
 import { FleetStore } from "./store.ts";
-import { webEnabled, type Environment } from "./protocol.ts";
+import type { Environment } from "./protocol.ts";
 
 const { root, environment }: { root: string; environment: Environment } = workerData;
-if (!webEnabled(environment)) throw new Error("未启用该分区的 Web 协调器");
 
 let stop: (() => void) | undefined;
 let retry: NodeJS.Timeout;

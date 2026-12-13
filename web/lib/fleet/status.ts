@@ -1,6 +1,6 @@
 import { Fleet, matches, sameIdentity } from "./engine.ts";
 import { FleetStore } from "./store.ts";
-import { FRESH, MARGIN, webEnabled, type Environment } from "./protocol.ts";
+import { FRESH, MARGIN, type Environment } from "./protocol.ts";
 import type { FleetView } from "../fleet-view.ts";
 
 function code(reason: string | null) {
@@ -10,7 +10,6 @@ function code(reason: string | null) {
 // Recheck the current role observations even when an external CLI is hosting the loop.
 // Opening this view neither acquires a lock nor advances a plan.
 export function fleetView(root: string, environment: Environment, now = Date.now()): FleetView {
-  const enabled = webEnabled(environment);
   const fleet = new Fleet(new FleetStore(root, environment));
   const state = fleet.status(now);
   const age = state.age_ms ?? null;
@@ -18,10 +17,10 @@ export function fleetView(root: string, environment: Environment, now = Date.now
     age === null || age < 0 || age >= FRESH ? "stale" : "online";
   const online = service === "online";
   const view: FleetView = {
-    environment, enabled, service, ageMs: age !== null && age >= 0 ? age : null,
+    environment, service, ageMs: age !== null && age >= 0 ? age : null,
     owner: state.owner === "web" || state.owner === "cli" ? state.owner : null,
     validForMs: online ? FRESH - (age ?? 0) : 0,
-    error: enabled && !online ? "Web 已启用协调，但未收到有效心跳。请检查服务日志及分区锁。" : null,
+    error: online ? null : "未收到有效心跳，当前仅显示候选。请检查协调器日志和分区锁。",
     bots: [], groups: [],
   };
   // A preview can explain member_count even before the first service start, but is never a lease.
