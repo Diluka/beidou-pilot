@@ -332,6 +332,17 @@ class PetWearTest(unittest.TestCase):
         self.assertEqual([call.args[2:] for call in self.tab.call_args_list], [(19, 34), (20, 12)])
         self.assertEqual(self.backend.desktop.call_count, 4)
 
+    def test_initial_inventory_snap_uses_final_rect_without_another_toggle(self):
+        self.prepare_set()
+        opening = dict(self.bag, root_rect={"left": 8, "top": 16})
+        with patch.object(pet_wear.pet, "_window", return_value=opening):
+            result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(result["completed"], 2)
+        self.assertEqual(self.backend.desktop.call_count, 4)
+        self.assertEqual(self.clicks[0]["x"], 34 + 2 * 36)
+        self.assertEqual(self.clicks[0]["y"], 86 + 3 * 34)
+        self.assertNotIn(self.bag, self.windows)
+
     def test_reject_noncanonical_incomplete_or_ambiguous_suffix(self):
         self.prepare_set()
         for manifest in (

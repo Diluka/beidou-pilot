@@ -202,7 +202,8 @@ def _wear(
                 or not bag_ref
                 or windows[0].get("instance_ref") != bag_ref
                 or (windows[0]["width"], windows[0]["height"]) != (spec.width, spec.height)
-                or windows[0]["root_rect"] != original_rect
+                or not windows[0]["root_rect"]
+                or (original_rect is not None and windows[0]["root_rect"] != original_rect)
             ):
                 raise ClientError("window_changed", "存在其他窗口或本次背包已变化。")
             win = windows[0]
@@ -261,6 +262,7 @@ def _wear(
                 report.update(status="equipped", item_id=rows[0][0], slot=rows[0][1])
             return report
 
+        original_rect = None
         generation, pet_slot, worn, refs = observe()
         if refs.keys() != by_slot.keys():
             raise ClientError("equipment_missing", "装备栏没有原物品。")
@@ -272,14 +274,29 @@ def _wear(
         if not opened or not opened["root_rect"]:
             raise ClientError("inventory_missing", "未确认本次打开的背包。")
         bag_ref = opened["instance_ref"]
-        original_rect = opened["root_rect"].copy()
         try:
-            screen(bag_ref)
+            # 原版首次展开或吸附到小地图时，窗口实例未变，但首帧坐标尚未停稳。
+            # 在第一次点装备页前只观察同一背包；锁定后不再跟随任何窗口移动。
+            rect = opened["root_rect"].copy()
+            for _ in range(5):
+                check()
+                if interrupted:
+                    break
+                current = screen(bag_ref)
+                assert current and current["root_rect"]
+                if current["root_rect"] == rect:
+                    break
+                rect = current["root_rect"].copy()
+                time.sleep(0.1)
+            else:
+                raise ClientError("window_changed", "背包位置尚未稳定，未选择装备。")
             check()
             if not interrupted:
                 win = ui.open_window(backend, "inventory")
-                if win.get("instance_ref") != bag_ref or win["root_rect"] != original_rect:
+                if win.get("instance_ref") != bag_ref or not win["root_rect"]:
                     raise ClientError("window_changed", "激活后背包已变化。")
+                original_rect = win["root_rect"].copy()
+                screen(bag_ref, "bag")
                 check()
                 if not interrupted:
                     ui.click_window(backend, win, *BAG_EQUIP_TAB)
