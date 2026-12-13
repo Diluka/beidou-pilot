@@ -353,6 +353,15 @@ poll(rejected,0.1)
 poll(rejected,10)
 assert(calls==5 and clears==4 and events[5].status=="unconfirmed")
 item={}
+-- SetActionIntent 在准入阶段拒绝后不持有物品槽，只有反馈会话和原因。
+local denied=run()
+item={feedback_session_id=context.tick.script_id,dispatched=false,reason="item_use_blocked"}
+poll(denied,0.1)
+assert(events[6].status=="not_dispatched" and events[6].reason=="item_use_blocked" and clears==4)
+poll(denied,10)
+assert(calls==7 and denied.feeding)
+maintenance.cancel_feed(denied,context)
+item={}
 game.inventory.items[8]={inventory_type=2,slot=8,item_id=2120000,quantity=10}
 for _,change in ipairs({"wrong_slot","wrong_total","partial","scene","pet","inventory","character"}) do
     local before,logged=calls,#events

@@ -55,6 +55,7 @@ end
 
 local rejected = {inventory_unavailable = true, item_not_in_inventory = true, active_pet_unavailable = true,
     native_context_unavailable = true, item_use_blocked = true, item_context_changed = true,
+    transaction_input_busy = true, state_unavailable_or_dead = true,
     ["unsupported: pet_food_entry_changed"] = true}
 
 function M.poll(self, context, target, original, stock)
@@ -68,19 +69,23 @@ function M.poll(self, context, target, original, stock)
         after, fullness = stock.roles.food and stock.roles.food.have, original.fullness
         if not row then quantity = 0 elseif row.item_id == tx.item_id then quantity = row.quantity end
     end
-    local age, unsent = now - tx.started, false
+    local age, unsent, reason = now - tx.started, false
     if not tx.dispatched then
         local slot, session = player.status().slots.item, context.tick.script_id
+        local own = slot.feedback_session_id == session
+        local failed = own and (slot.effect == "rejected" or rejected[slot.reason])
         if slot.session_id == session and slot.input_action == "use_item" and slot.input_item_id == tx.item_id then
-            local own = slot.feedback_session_id == session
             tx.dispatched = own and slot.dispatched == true
-            local failed = own and (slot.effect == "rejected" or rejected[slot.reason])
             if not tx.dispatched and not failed and age < 1 and valid and target == original
                 and fullness == tx.fullness and quantity == tx.slot_before and after == tx.before
                 and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then return end
             unsent = own and slot.dispatched == false
             player.use_item(nil)
+        elseif not slot.input_action and failed and slot.dispatched == false then
+            -- 原生准入拒绝会清空意图，但反馈仍属于提交会话。未派发时不锁死后续喂食。
+            unsent = true
         end
+        if unsent then reason = slot.reason end
     end
     local fed = tx.dispatched and after == tx.before - 1 and quantity == tx.slot_before - 1 and fullness > tx.fullness
     if not fed and tx.dispatched and valid and age < 4 then return end
@@ -88,7 +93,7 @@ function M.poll(self, context, target, original, stock)
     -- 仅明确未发才允许下轮再试。归属丢失或效果不全时，同一代次的原宠不再投喂。
     if not fed and not unsent then self.unconfirmed_food[tx.instance] = tx.generation end
     io_module.event(context, "agent/feed", {status = fed and "fed" or unsent and "not_dispatched" or "unconfirmed",
-        automatic = true, dispatched = tx.dispatched,
+        automatic = true, dispatched = tx.dispatched, reason = reason,
         item_id = tx.item_id, instance = tx.instance, slot = tx.slot, slot_before = tx.slot_before, slot_after = quantity,
         before = tx.before, after = after, fullness_before = tx.fullness, fullness_after = fullness})
     return {seq = tx.seq, ok = fed == true}
