@@ -1,4 +1,4 @@
-"""受控商城单件交付的离线回放。只替换原生观察、点击和桌面边界。"""
+"""受控商城单件和整套交付的离线回放。只替换原生观察、点击和桌面边界。"""
 
 from copy import deepcopy
 import os
@@ -14,7 +14,7 @@ BUY, CONFIRM, EXIT = (613, 219), (677, 430), (956, 629)
 CANCEL, DECLINE, DISMISS = (727, 430), (735, 397), (735, 397)
 
 
-class PetPurchase(unittest.TestCase):
+class PurchaseReplay(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev", BEIDOU_CONTROL_LEASE_CHARACTER_ID="42"))
         self.backend = Mock()
@@ -42,7 +42,7 @@ class PetPurchase(unittest.TestCase):
             "inventory_complete": True,
             "pets": [],
             "active_count": 0,
-            "login_equipment": {},
+            "equipment": {},
         }
         self.change = lambda phase, page: None
         self.duplicate = False
@@ -129,13 +129,15 @@ class PetPurchase(unittest.TestCase):
         self.assertEqual((x, y), expected)
         self.advance(destination)
 
-    def checkout(self):
-        return pet_purchase.checkout(self.backend, **self.request)
-
     def fails(self, code="pet_purchase_unconfirmed"):
         with self.assertRaises(ClientError) as error:
             self.checkout()
         self.assertEqual(error.exception.code, code, error.exception.details)
+
+
+class PetPurchase(PurchaseReplay):
+    def checkout(self):
+        return pet_purchase.checkout(self.backend, **self.request)
 
     def equipment(self):
         self.request.update(item_id=1812000, sn=60100011)
@@ -377,3 +379,283 @@ class PetPurchase(unittest.TestCase):
         self.fails()
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, EXIT])
         self.backend.desktop.assert_called_once()
+
+
+class PetSet(PurchaseReplay):
+    offers = [
+        (PET, 60000033, 5100),
+        (1812000, 60100000, 2400),
+        (1812001, 60100004, 2100),
+        (1812002, 60100036, 1300),
+        (1812003, 60100038, 1300),
+        (1812004, 60100041, 1100),
+        (1812005, 60100042, 1300),
+        (1812006, 60100040, 1300),
+        (1812007, 60100064, 1100),
+        (1802026, 60100035, 1500),
+    ]
+    # 现金和装备使用独立编号；保留原装备槽 2、现金槽 1，不能按清单序号推算取出槽。
+    slots = [2, 1, 3, 4, 5, 6, 7, 8, 9, 10]
+    total = 18500
+
+    def setUp(self):
+        super().setUp()
+        self.manifest = "".join(f"{i}:{sn}:0;" for i, sn, _ in self.offers)
+        self.quoted = "".join(f"{i}:{sn}:{p};" for i, sn, p in self.offers)
+        self.bag.update(
+            capacities={"1": 10, "5": 2},
+            items=[dict(inventory_type=1, slot=2, item_id=1000000), dict(inventory_type=5, slot=1, item_id=5240000)],
+            equipped=[dict(inventory_type=1, slot=-1, item_id=1000001)],
+        )
+        self.pages = [[self.offers[0], (PET, 60000099, 300)], self.offers[1:]]
+        self.sub = self.page = 0
+        self.credit = self.total
+        self.withdrawals = []
+        self.instances = ["123", *map(str, range(123, 132))]
+        self.backend.desktop.side_effect = self.withdraw
+        self.enterContext(patch.object(shop.win32_input, "cashshop_key", side_effect=self.next_page))
+
+    def checkout(self):
+        return pet_purchase.checkout_set(self.backend, manifest=self.manifest)
+
+    def read(self, domain, *args):
+        data = super().read(domain, *args)
+        if self.phase == "returned" and domain == "inventory":
+            data["items"] = data["items"][:-1] + [
+                dict(inventory_type=5 if i == 0 else 1, slot=self.slots[i], item_id=code)
+                for i, (code, _, _) in enumerate(self.offers)
+            ]
+        if self.phase == "returned" and domain == "character":
+            data["pet_care"]["pets"][0]["slot"] = self.slots[0]
+        return data
+
+    def observe(self, backend):
+        if self.phase in ("before", "returned"):
+            return state(grid=False)
+        code, sn, price = self.pages[self.sub][self.page]
+        offer = dict(item_id=code, sn=sn, price=price)
+        paid = self.phase in ("paid", "dismissed")
+        items = []
+        if paid:
+            items.append(dict(item_id=code, sn=sn, instance=self.instances[len(self.withdrawals)], quantity=1))
+        report = state(
+            category=6,
+            subcategory=self.sub,
+            page=self.page,
+            items=[item(**offer)] + [None] * 9,
+            nx_credit=self.credit - price if paid else self.credit,
+            modal=modal(**offer) if self.phase == "modal" else None,
+            notice=notice() if self.phase == "paid" else None,
+        )
+        report.update(
+            instance_id="gui",
+            client={"run_id": "run"},
+            scene_generation=3,
+            game_geometry=dict(x=323, y=119, width=1280, height=720),
+            locker=dict(character_id=42, generation=4, complete=True, items=items, last_withdrawal=None),
+        )
+        if self.withdrawals:
+            report["locker"]["last_withdrawal"] = self.withdrawals[-1].copy()
+        self.change(self.phase, report)
+        return report
+
+    def next_page(self, backend, key):
+        self.assertEqual(key, shop.VK_PAGE_DOWN)
+        self.page = (self.page + 1) % len(self.pages[self.sub])
+
+    def click(self, backend, x, y):
+        if (x, y) in ((530, 141), (577, 141)):
+            self.sub, self.page = int(x == 577), 0
+            return
+        if (x, y) == BUY:
+            self.assertEqual(self.pages[self.sub][self.page], self.offers[len(self.withdrawals)])
+        super().click(backend, x, y)
+
+    def withdraw(self, actions):
+        self.assertEqual(self.phase, "dismissed")
+        i = len(self.withdrawals)
+        code, sn, price = self.pages[self.sub][self.page]
+        self.credit -= price
+        self.withdrawals.append(dict(item_id=code, sn=sn, instance=self.instances[i], slot=self.slots[i]))
+        self.advance("page")
+
+    def test_exact_budget_one_visit_full_quote_and_ten_deliveries(self):
+        result = self.checkout()
+        self.assertEqual(result["status"], "delivered_set")
+        self.assertEqual(result["character_id"], 42)
+        self.assertEqual(result["manifest"], self.quoted)
+        self.assertEqual((result["credit"], result["credit_after"]), (self.total, 0))
+        self.assertEqual(len(result["items"]), 10)
+        credit = self.total
+        for i, (code, sn, price) in enumerate(self.offers):
+            credit -= price
+            self.assertEqual(
+                result["items"][i],
+                dict(
+                    item_id=code,
+                    sn=sn,
+                    price=price,
+                    instance=self.instances[i],
+                    slot=self.slots[i],
+                    credit_after=credit,
+                ),
+            )
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.bridge.cashshop_open.assert_called_once_with()
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_insufficient_credit_then_requote_after_claim(self):
+        self.credit -= 1
+        result = self.checkout()
+        self.assertEqual(
+            result, dict(status="insufficient_credit", character_id=42, manifest=self.quoted, credit=self.total - 1)
+        )
+        self.assertEqual(self.clicks, [EXIT])
+        self.backend.desktop.assert_not_called()
+        self.phase = "before"
+        self.credit += 1000
+        self.manifest = result["manifest"]
+        self.assertEqual(self.checkout()["credit_after"], 999)
+        self.assertEqual(self.clicks, [EXIT] + [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+
+    def test_rejects_invalid_manifest_and_unusable_capacity_before_open(self):
+        original = self.manifest
+        for self.manifest in (
+            original[:-1],
+            original.split(";", 1)[1],
+            original.replace("1812002", "1812003"),
+            original.replace("60100000", "60100004"),
+            original.replace("1802026", "1812008"),
+            original.replace(":0;", ":1;", 1),
+            original.replace("5000020", "5000028"),
+            original.replace("60000033", "60100033"),
+        ):
+            self.fails("pet_purchase_rejected")
+        self.manifest = original
+        for target, change in (
+            (self.bag["capacities"], {"1": 9}),
+            (self.bag["capacities"], {"5": 1}),
+            (self.care, {"equipment": {"23": 1812000}}),
+            (self.care, {"equipment": None}),
+            (self.care, {"pets": [{"item_id": PET}]}),
+        ):
+            with patch.dict(target, change):
+                self.fails("pet_purchase_rejected")
+        self.bridge.cashshop_open.assert_not_called()
+
+    def test_stored_pet_never_purchases(self):
+        self.change = lambda phase, page: page["locker"].update(items=[self.new])
+        self.assertEqual(self.checkout(), dict(status="stored_in_locker", character_id=42))
+        self.assertEqual(self.clicks, [EXIT])
+
+    def test_non_pet_locker_never_purchases(self):
+        self.change = lambda phase, page: page["locker"].update(items=[dict(self.new, item_id=1812000)])
+        self.fails("pet_purchase_rejected")
+        self.assertEqual(self.clicks, [EXIT])
+
+    def test_backpack_capacity_beyond_visible_slots_does_not_count(self):
+        self.bag["capacities"]["1"] = 32
+        self.bag["items"] += [dict(inventory_type=1, slot=i, item_id=1000000) for i in range(3, 18)]
+        self.fails("pet_purchase_rejected")
+        self.bridge.cashshop_open.assert_not_called()
+
+    def test_after_claim_rejects_shifted_prices_even_with_same_total(self):
+        self.manifest = self.quoted.replace(":2400;", ":2401;").replace(":1500;", ":1499;")
+        self.fails("pet_purchase_rejected")
+        self.assertEqual(self.clicks, [EXIT])
+
+    def test_missing_last_offer_blocks_first_purchase(self):
+        self.pages[1].pop()
+        self.fails("pet_purchase_rejected")
+        self.assertEqual(self.clicks, [EXIT])
+
+    def test_second_modal_price_change_keeps_first_order_unconfirmed(self):
+        def change(phase, page):
+            if self.withdrawals and phase == "modal":
+                page["modal"]["items"][0].update(price_candidate=1)
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, BUY, CANCEL, EXIT])
+        self.backend.desktop.assert_called_once()
+
+    def test_second_wrong_debit_never_withdraws_or_replays(self):
+        def change(phase, page):
+            if self.withdrawals and phase == "paid":
+                page["grid"]["nx_credit"] -= 1
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, BUY, CONFIRM])
+        self.backend.desktop.assert_called_once()
+
+    def test_wrong_withdrawal_or_reused_slot_stops_before_next_item(self):
+        for change in (
+            None,
+            dict(instance="333"),
+            dict(slot=1),
+            dict(slot=2),
+            dict(sn=60100000),
+            dict(item_id=1812000),
+        ):
+            with self.subTest(change=change):
+                self.phase, self.sub, self.page = "before", 0, 0
+                self.credit, self.clicks, self.withdrawals = self.total, [], []
+
+                def mutate(phase, page):
+                    if len(self.withdrawals) == 3:
+                        if change is None:
+                            page["locker"].pop("last_withdrawal")
+                        else:
+                            page["locker"]["last_withdrawal"].update(change)
+
+                self.change = mutate
+                self.fails()
+                self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 3)
+                self.assertEqual(len(self.withdrawals), 3)
+
+    def test_pet_instance_outside_handoff_range_never_buys_equipment(self):
+        self.instances[0] = "4294967296"
+        self.fails()
+        self.assertEqual(len(self.withdrawals), 1)
+
+    def test_repeated_equipment_instance_never_continues(self):
+        self.instances[2] = self.instances[1]
+        self.fails()
+        self.assertEqual(len(self.withdrawals), 3)
+
+    def test_previous_withdrawal_invalidated_during_next_payment(self):
+        def change(phase, page):
+            if self.withdrawals and phase == "paid":
+                page["locker"]["last_withdrawal"] = None
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS, BUY, CONFIRM])
+        self.backend.desktop.assert_called_once()
+
+    def test_other_cash_pet_instance_on_return_is_not_delivered(self):
+        self.returned_instance = "444"
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+
+    def test_equipment_slot_swap_on_return_is_not_delivered(self):
+        def read(domain, *args):
+            data = self.read(domain, *args)
+            if self.phase == "returned" and domain == "inventory":
+                first, last = data["items"][3], data["items"][-1]
+                first["slot"], last["slot"] = last["slot"], first["slot"]
+            return data
+
+        self.backend.read.side_effect = read
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+
+    def test_original_equipment_changed_on_return_is_not_delivered(self):
+        def change(phase, page):
+            if len(self.withdrawals) == 10:
+                self.bag["equipped"][0]["item_id"] = 1000002
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])

@@ -789,7 +789,8 @@ end
 local function publish_active_request(context, state)
     -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
     -- 等待路线、用卷和商店交接期间不是待机，不能再启动避险移动。
-    local request = state.profession.refuge or state.active_request
+    local window = state.maintenance and state.maintenance.pet_window
+    local request = state.profession.refuge or state.active_request or (window and window.request)
         or (state.maintenance and state.maintenance.job and {kind = "maintenance"})
         or {kind = "idle", epoch = state.idle_epoch or context.tick.script_id}
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
@@ -910,7 +911,8 @@ function M.step(context, state)
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.mode ~= "area_continuous"
-        local result = maintenance.step(worker, context, status, busy, state.active_request ~= nil)
+        local result = maintenance.step(worker, context, status, busy, state.active_request ~= nil,
+            state.sessions["agent:scheduler"])
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)
     end

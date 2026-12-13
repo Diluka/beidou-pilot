@@ -35,7 +35,7 @@ class PetOffers(unittest.TestCase):
             "inventory_complete": True,
             "pets": [],
             "active_count": 0,
-            "login_equipment": {},
+            "equipment": {},
         }
         common = {"native_values_valid": True, "instance_id": "gui", "scene_generation": 2}
         self.actor = dict(common, character_id=42, action_idle=True, pet_care=self.care)
@@ -139,7 +139,8 @@ class PetOffers(unittest.TestCase):
             (self.care, {"active_count": None}),
             (self.care, {"active_count": 1}),
             (self.care, {"pets": [{"item_id": 5000003}]}),
-            (self.care, {"login_equipment": {"-1": 1812001}}),
+            (self.care, {"equipment": {"23": 1812001}}),
+            (self.care, {"equipment": None}),
             (self.bag, {"scene_generation": 3}),
             (self.bag, {"checksums_valid": False}),
             (self.bag, {"items": [{"item_id": 1000000}]}),

@@ -1,4 +1,4 @@
-"""宠物装备只投放一次真实双击，回图后按新登录记录逐槽核对。"""
+"""宠物装备只投放一次真实双击，在原场景按实时装备逐槽核对。"""
 
 import os
 import unittest
@@ -37,7 +37,7 @@ class PetWearTest(unittest.TestCase):
         self.equipped = []
         self.pet = dict(slot=1, item_id=5000020, instance="4", active=True)
         self.care = dict(
-            inventory_complete=True, active_count=1, character_id=9, generation=9, pets=[self.pet], login_equipment={}
+            inventory_complete=True, active_count=1, character_id=9, generation=9, pets=[self.pet], equipment={}
         )
         self.view = dict(selected_type=1, first_slot=1, expanded=False)
         self.bag = dict(
@@ -59,14 +59,20 @@ class PetWearTest(unittest.TestCase):
         self.enterContext(patch.object(ui, "focus_game"))
         self.enterContext(patch.object(ui, "open_window", return_value=self.bag))
         self.tab = self.enterContext(patch.object(ui, "click_window"))
-        self.open_shop = self.enterContext(patch.object(cashshop, "open_shop", side_effect=self.enter))
-        self.close_shop = self.enterContext(patch.object(cashshop, "close_shop", side_effect=self.exit))
+        self.open_shop = self.enterContext(patch.object(cashshop, "open_shop"))
+        self.close_shop = self.enterContext(patch.object(cashshop, "close_shop"))
         self.clicks = []
-        self.effect = lambda: self.items.remove(self.gear)
+        self.effect = self.equip
         self.refreshed = {"23": 1812000}
-        self.returned = {"scene_generation": 11}
-        self.refresh = {"generation": 12}
-        self.shop = dict(instance_id="i", client={"run_id": "r"}, scene_generation=10)
+        self.refresh = {}
+
+    def tearDown(self):
+        self.open_shop.assert_not_called()
+        self.close_shop.assert_not_called()
+
+    def equip(self):
+        self.items.remove(self.gear)
+        self.care.update(equipment=self.refreshed, **self.refresh)
 
     def read(self, domain, *args):
         data = dict(
@@ -100,57 +106,32 @@ class PetWearTest(unittest.TestCase):
         else:
             self.windows.append(self.bag)
 
-    def enter(self, backend):
-        self.assertNotIn(self.bag, self.windows)
-        self.assertNotIn(self.gear, self.items)
-        self.state.update(ready=False, character=None, scene_generation=10)
-        return dict(opened=True, already_open=False)
-
-    def exit(self, backend, *, before_exit):
-        before_exit(self.shop)
-        self.state.update(ready=True, character={"id": 9})
-        self.state.update(self.returned)
-        self.care.update(login_equipment=self.refreshed, **self.refresh)
-        return dict(closed=True, already_closed=False)
-
     def failed(self, attempted=False):
         with self.assertRaises(ClientError) as raised:
             pet_wear.wear(self.backend, **self.args)
         self.assertEqual(raised.exception.code, "pet_wear_unconfirmed" if attempted else "pet_wear_rejected")
         self.assertEqual(len(self.clicks), int(attempted))
 
-    def test_delayed_first_shop_frame_after_equipping_does_not_replay(self):
-        stale = True
-
-        def snapshot():
-            nonlocal stale
-            if self.state["scene_generation"] == 10 and stale:
-                stale = False
-                raise ClientError("stale_bridge_state", "等待切入商城后的第一帧。")
-            return self.state.copy()
-
-        self.bridge.snapshot.side_effect = snapshot
+    def test_delayed_equipment_does_not_replay(self):
+        self.effect = lambda: self.items.remove(self.gear)
+        pet_wear.time.sleep.side_effect = lambda _: self.care.update(equipment=self.refreshed)
         self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
-        self.assertFalse(stale)
+        pet_wear.time.sleep.assert_called_once_with(0.1)
         self.assertEqual(len(self.clicks), 1)
-        self.open_shop.assert_called_once_with(self.backend)
-        self.close_shop.assert_called_once()
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
-    def test_snowman_first_slot_refreshed_after_return(self):
+    def test_snowman_first_slot_in_original_scene(self):
         result = pet_wear.wear(self.backend, **self.args)
         self.assertEqual(result, dict(status="equipped", character_id=9, **self.args))
         self.owner.assert_called_once_with(9)
         self.tab.assert_called_once_with(self.backend, self.bag, 19, 34)
         self.assertEqual(self.clicks, [{"action": "double-click", "x": 34, "y": 86}])
-        self.open_shop.assert_called_once_with(self.backend)
-        self.close_shop.assert_called_once()
         self.assertEqual(self.backend.desktop.call_count, 3)
 
     def test_accessory_in_last_slot_preserves_old_slots(self):
         self.args["item_id"] = self.gear["item_id"] = 1802000
         self.args["slot"] = self.gear["slot"] = 24
-        self.care["login_equipment"] = {"23": 1812000}
+        self.care["equipment"] = {"23": 1812000}
         self.refreshed = {"23": 1812000, "14": 1802000}
         self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
         self.assertEqual(self.clicks, [{"action": "double-click", "x": 142, "y": 256}])
@@ -171,8 +152,8 @@ class PetWearTest(unittest.TestCase):
             (self.pet, dict(instance="5")),
             (self.pet, dict(active=False)),
             (self.care, dict(inventory_complete=False)),
-            (self.care, dict(login_equipment=None)),
-            (self.care, dict(login_equipment={"23": 1812000})),
+            (self.care, dict(equipment=None)),
+            (self.care, dict(equipment={"23": 1812000})),
         ):
             with self.subTest(change=change), patch.dict(data, change):
                 self.failed()
@@ -223,7 +204,7 @@ class PetWearTest(unittest.TestCase):
         self.open_shop.assert_not_called()
 
     def test_old_equipment_must_not_be_removed_or_relocated(self):
-        self.care["login_equipment"] = {"27": 1812001}
+        self.care["equipment"] = {"27": 1812001}
         self.refreshed["28"] = 1812001
         self.failed(attempted=True)
 
@@ -231,40 +212,46 @@ class PetWearTest(unittest.TestCase):
         self.refreshed = {}
         self.failed(attempted=True)
 
-    def test_stale_pet_generation_fails(self):
-        self.refresh["generation"] = 9
+    def test_changed_pet_generation_fails(self):
+        self.refresh["generation"] = 10
         self.failed(attempted=True)
 
-    def test_original_pet_instance_required_on_return(self):
+    def test_original_pet_instance_required_after_click(self):
         self.refresh["pets"] = [dict(self.pet, instance="5")]
         self.failed(attempted=True)
 
-    def test_must_return_to_same_process_character_map_and_new_scene(self):
+    def test_original_process_character_map_and_scene_required(self):
         for change in (
             dict(pid=11),
             dict(instance_id="j"),
             dict(run_id="s"),
             dict(character={"id": 10}),
             dict(map_id=124),
-            dict(scene_generation=8),
+            dict(scene_generation=9),
         ):
-            with (
-                self.subTest(change=change),
-                patch.dict(self.state),
-                patch.dict(self.care),
-                patch.dict(self.returned, change),
-            ):
+            with self.subTest(change=change), patch.dict(self.state), patch.dict(self.care):
+                self.effect = lambda: (self.equip(), self.state.update(change))
                 self.failed(attempted=True)
+                self.assertIn(self.bag, self.windows)
+                self.windows.remove(self.bag)
                 self.items.append(self.gear)
                 self.clicks.clear()
 
-    def test_never_exit_foreign_cashshop(self):
-        self.open_shop.side_effect = None
-        self.open_shop.return_value = dict(opened=True, already_open=True)
-        self.failed(attempted=True)
-        self.close_shop.assert_not_called()
+    def test_login_only_is_not_a_current_snapshot(self):
+        self.care["login_equipment"] = self.care.pop("equipment")
+        self.failed()
+        self.backend.desktop.assert_not_called()
 
-    def test_never_click_exit_after_shop_scene_changed(self):
-        self.shop["scene_generation"] = 11
+    def test_focus_lost_after_click_does_not_send_close(self):
+        def lose_focus():
+            self.equip()
+            self.focus = None
+
+        self.effect = lose_focus
         self.failed(attempted=True)
-        self.assertEqual(self.state["scene_generation"], 10)
+        self.assertEqual(self.backend.desktop.call_count, 2)
+        self.assertIn(self.bag, self.windows)
+
+    def test_equipment_without_bag_removal_is_not_success(self):
+        self.effect = lambda: self.care.update(equipment=self.refreshed)
+        self.failed(attempted=True)

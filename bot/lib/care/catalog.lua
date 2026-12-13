@@ -74,8 +74,8 @@ pet(5000045, "臭鼬", 60001003, 1802055, 60100062)
 pet(5000034, "黑兔", 60001004, 1802013, 60100018)
 pet(5000060, "品克缤", 60001005, 1802062, 60100131)
 
--- quotes 只接收当前可购买的已核验点券单品，按物品 ID 索引。复制报价以便后续逐笔复核。
-function M.plan(preset, quotes)
+-- 进店前和续穿只需要商品身份与顺序；不推测实际售价。
+function M.items(preset)
     local innate = {}
     for _, name in ipairs(preset.innate) do
         innate[name] = true
@@ -91,17 +91,27 @@ function M.plan(preset, quotes)
     for _, id in ipairs(preset.equipment) do
         items[#items + 1] = { kind = "equipment", item_id = id }
     end
+    for _, item in ipairs(items) do
+        item.sn = M.sn[item.item_id]
+        if not item.sn then return nil, "offer_unverified" end
+    end
+    return items
+end
 
+-- quotes 只接收当前可购买的已核验点券单品，按物品 ID 索引。复制报价以便后续逐笔复核。
+function M.plan(preset, quotes)
+    local items, reason = M.items(preset)
+    if not items then return nil, reason end
     local total = 0
     for _, item in ipairs(items) do
         local id = item.item_id
         local quote = quotes and quotes[id]
-        if not quote or quote.item_id ~= id or not M.sn[id] or quote.sn ~= M.sn[id] then
+        if not quote or quote.item_id ~= id or quote.sn ~= item.sn then
             return nil, "offer_unverified"
         end
         local price = type(quote.price) == "number" and math.tointeger(quote.price)
         if not price or price <= 0 or price > math.maxinteger - total then return nil, "price_unavailable" end
-        item.sn, item.price = quote.sn, price
+        item.price = price
         total = total + price
     end
     return { items = items, total = total }
