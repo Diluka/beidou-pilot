@@ -128,3 +128,18 @@ complete.mobs[2] = {object_id=9, active=true}
 assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_scene_rect_unknown")
 assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow)) == "projectile_scene_incomplete")
 assert(rays == 3, "unverified shots never query the native terrain")
+
+-- 同一技能换弩后只能用弩矢。低于脚点 8px 的小框只接触弓的 swingT3，弩不可照搬。
+complete.mobs[2] = mob(9, 120, 208, 129, 212)
+assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_melee_fallback_possible")
+ch.job = 320
+ch.attack_profile = {weapon_id = 1462003, family = "crossBow", action_set = 4, move_action = 4}
+weapon.equipped[1].item_id = 1462003
+assert(range.resolve(bow_config, ch, weapon).reason == "projectile_ammo_unverified")
+weapon.items = {{item_id = 2061000, quantity = 10}}
+local crossbow = range.resolve(bow_config, ch, weapon)
+assert(range.evaluate(crossbow, ch, far_target, "right", clear_bow, complete) == "inside")
+complete.mobs[2] = mob(9, 120, 180, 129, 195)
+assert(select(2, range.evaluate(crossbow, ch, far_target, "right", clear_bow, complete))
+    == "projectile_melee_fallback_possible")
+assert(rays == 4)

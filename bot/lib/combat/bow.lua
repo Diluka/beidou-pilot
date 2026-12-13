@@ -1,10 +1,10 @@
--- 原版自己决定挥弓还是放箭。任一侧有第二只贴身怪就让常规战斗重新挑选站位。
+-- 弓和弩共用贴身策略，原版决定挥击还是放箭。任一侧有第二只贴身怪就回到常规战斗。
 local terrain = require("lib.terrain")
 local M = {name = "bow_contact"}
 
 function M.contact(graph, world, shot, facing)
-    if shot.weapon_id ~= 1452051 then return end
     local guard = shot.effects[1].geometry.melee_guard
+    if not guard then return end
     local c, target = world.character
     for _, mob in ipairs(world.mobs) do
         if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
