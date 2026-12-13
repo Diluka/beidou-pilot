@@ -66,7 +66,7 @@ nodes:
         description: 常驻优先级、命令抢占和 idle 模式接线。
   - id: companion-bot.revive-on-demand
     kind: scenario
-    name: 收到动作指令后按需复活
+    name: 旧版收到动作指令后按需复活
     summary: 死亡时结束旧动作并放键；仅在新的合法指令需要角色存活时尝试复活，确认恢复后执行该指令。
     aliases: [死亡待命, 按需复活]
     anchors:
@@ -75,7 +75,7 @@ nodes:
         value: main
         description: 常驻指令的死亡门禁、放键及恢复后派发。
       - kind: symbol
-        file: bot/legacy/lib/recovery.lua
+        file: bot/lib/care/revive.lua
         value: M.step
         description: 等待原版确认框，区分失败与已派发未确认，并核对同角色恢复。
       - kind: symbol
@@ -231,7 +231,7 @@ flows:
     scenario: companion-bot.quick-combat
     startsAt: request
     steps:
-      - {id: request, kind: action, name: 选择范围和技能, summary: 默认自动选技，可锁定区域目标或指定怪物。}
+      - {id: request, kind: action, name: 选择范围和技能, summary: 区域内可多选主攻类型，或另行指定具体怪物。, notes: 区域连续在本轮范围内重新选取同类；区域锁定只锁一只符合条件的实例。指定对象不与类型混用。区域清空本轮结束，需要持续等新怪时使用全图狩猎。}
       - {id: observe, kind: decision, name: 还能继续战斗吗, summary: 核对指令、地图、血量、目标和进展。}
       - {id: skill, kind: decision, name: 有可用攻击吗, summary: 检查已学等级、职业、装备、弹药、蓝量及射程依据。, notes: 自动时优先选可核验的单体技能。显式选择不可用时说明原因，不换成其他攻击；仅新手无攻击技能时允许已核验普攻。}
       - {id: aim, kind: decision, name: 当前站位能否出手, summary: 比对真实怪物判定框、朝向和弹道。}
@@ -339,7 +339,7 @@ flows:
       - {from: room, to: clear, when: 否}
       - {from: steer, to: clear}
   - id: companion-bot.revive-on-demand.flow
-    name: 从死亡待命到按需恢复
+    name: 旧版从死亡待命到按需恢复
     summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。
     scenario: companion-bot.revive-on-demand
     startsAt: stop

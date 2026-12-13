@@ -157,6 +157,7 @@ bot/
 | `resident_ap_enabled` | `1` |
 | `resident_sp_enabled` | `1` |
 | `resident_rewards_enabled` | `1` |
+| `resident_condition_enabled` | `1` |
 | `target_job` | `0` |
 | `skill_template` | `"auto"` |
 

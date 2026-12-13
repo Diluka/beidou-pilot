@@ -18,6 +18,7 @@ nodes:
       - {kind: file, value: bot/lib/combat/executor.lua, description: 根据本拍指令选怪并报告战斗结果。}
       - {kind: file, value: bot/lib/combat/directive.lua, description: 飞行目标按当前受击框核对，地面怪仍看脚下平台。}
       - {kind: file, value: bot/lib/combat/skills.lua, description: 核对已学单攻与群攻各自的适用条件和消耗。}
+      - {kind: file, value: bot/lib/combat/mob_filter.lua, description: 按类型决定主攻目标，保留其它怪物的现场信息。}
       - {kind: file, value: bot/lib/combat/space.lua, description: 目标平台与附近平台共用站位空间判定。}
       - {kind: file, value: bot/lib/combat/jump_throw.lua, description: 专用战斗起跳与上升窗口。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
@@ -42,6 +43,7 @@ nodes:
       - {kind: file, value: bot/test/test_hunt_integration.lua, description: 从清理到改道、保持任务、暂停与取消。}
 relations:
   - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
+  - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。新版主控确认复活、生命与返程后才重建任务。}
   - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
   - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
   - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
@@ -53,12 +55,12 @@ flows:
     startsAt: start
     steps:
       - {id: start, kind: action, name: 选择单攻和群攻，开始狩猎, summary: 可只选其中一项。都不选则自动搭配可用技能。, notes: 主动指定后不自动补另一个槽。群攻按可攻击对象数识别，不能把多段单体算成群攻。每次核对当前技能等级、装备、耗蓝和生命下限。Hunt 不直接按键。切换战场不重建任务，旧战场反馈不覆盖新决定。}
-      - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 本图的停止条件适用于所有阶段。停止、新命令、换图、死亡或触及 HP 下限立即取消并放键。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
+      - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 停止、新命令、换图、死亡或触及 HP 下限立即结束本图执行并放键。只有死亡时仍在执行的狩猎可在复活后由主控重新安排；已因低血量停止的不重启。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
       - {id: fight, kind: action, name: 先从当前位置打，再找立足点, summary: 能覆盖多只才优先群攻，单只优先单攻。, notes: 只有群攻也能出手。单体不为追求覆盖数挤入怪堆，能近身施法不强制远离。所有职业都可从邻台接战。战斗提出站位和朝向，移动负责执行。只在已授权的拳套战斗起跳后尝试一次初升投镖，贴身先拉距。导航跳跃和攀绳不出镖。原生派发不等于命中。已接战后不因别处多刷几只就折返。}
-      - {id: pick, kind: decision, name: 下一群在哪里, summary: 初选时比较可达区域的活怪数，同数选好走的。, concept: hunt.destination, notes: 只比较当前观察，不统计历史收益，也不预测下次刷新。}
+      - {id: pick, kind: decision, name: 下一群在哪里, summary: 只按主攻类型统计可达怪群，同数选好走的。, concept: hunt.destination, notes: 未选则不限。按本图怪物模板号匹配当拍实例，刷新后新出现的同类也参与。其它怪不吸引转场，不单独追击；挡路时允许清理，群攻覆盖的其它怪也能一起打。}
       - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: Movement 根据最新目的地推进。Combat 沿途只处理当前行走段威胁。Hunt 持续评估；改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
-      - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 仍无活怪就去一处可达刷怪平台看看。, notes: 完整观察只代表客户端当前列表。静态刷怪点仅用于探路，不计入活怪数。每次探索一处，一圈无果就等刷新。}
+      - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 只探查匹配主攻类型的刷怪点。, notes: 完整观察只代表客户端当前列表。静态刷怪点不计入活怪数；没有目标时保留偏好，等待下一次刷新，不放宽类型。探路和转场均按沿途防御开关处理眼前障碍。}
       - {id: pause, kind: action, name: 暂停并说明原因, summary: 不追怪、不盲打，条件恢复后重看现场。}
       - {id: end, kind: outcome, name: 结束本次狩猎, summary: 取消移动和攻击，确认放键并显示原因。}
     transitions:

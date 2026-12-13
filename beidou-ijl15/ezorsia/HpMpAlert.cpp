@@ -145,12 +145,12 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
     // unchanged so field chat behavior keeps working.
     BeiDouBridge::NativeChatReply::OnPacket(packet);
     BeiDouBridge::NativeChatBroadcast::OnPacket(packet);
-    BeiDouBridge::NativeBuffs::OnPacket(packet);
     __try {
         if (packet && !packet->Loopback && packet->Data && packet->DataLen >= 2
             && packet->Size >= 4u + packet->DataLen) {
             const auto* data = static_cast<const unsigned char*>(packet->Data) + 4;
             const auto size = packet->DataLen;
+            BeiDouBridge::NativeBuffs::OnPacket(data, size);
             if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                 BeiDouBridge::NativeCombatRewards::Record(exp);
             BeiDouBridge::NativeRemoteAttacks::OnPacket(data, size);

@@ -189,9 +189,13 @@ end
 | `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
 
+`game.character.buffs` 按属性记录最近收到的状态，不是施放历史。`disease=false` 时，普通技能的 `buff_id` 为技能 ID，物品为负物品 ID；`value` 是有符号 16 位数，`SHARP_EYES` 例外，按无符号 `(x << 8) | y` 读取。多属性效果重发时，某项 `value` 可能来自更强的另一来源，`buff_id` 和剩余毫秒数仍属于该次重发的来源。逐属性比较强度，不用来源 ID 推断施法者或所有属性都由该技能提供。`remaining_ms` 由本地收包时间估算，`duration_ms=0` 时不按时间清除。`ok` 只说明能读收包缓存，不保证入场前的状态或特殊格式包已收全。
+
+`disease=true` 表示疾病，`stat` 为 `SLOW/SEDUCE/ZOMBIFY/CONFUSE/STUN/POISON/SEAL/DARKNESS/WEAKEN/CURSE` 之一。此时 `buff_id` 是 `(怪物技能等级 << 16) | 怪物技能类型`，不能当玩家技能 ID。普通增益和疾病即使复用掩码位也分别撤销。
+
 每条 `game.character.skills["技能ID"]` 还可带 `name`（名称）和 `resource`（当前已学等级的原始整数字段 `mpCon/hpCon/damage/mad/attackCount/mobCount/bulletCount/bulletConsume/range`，只含实际存在的项）。原生桥按需读取本端 `String/Skill.img` 和技能所属职业分组的 IMG；按资源目录、技能 ID 和等级缓存结果，换目录或重启客户端后重新读取。名称与等级资源独立，缺文件、缺等级或字段类型损坏不会抹掉已学等级，不补零。`mobCount` 是技能资源中的目标数，不是已命中的怪数，也不能用攻击段数或投射物数替代。`range` 不是通用命中距离，出手前仍须结合技能分支、被动、装备、怪物判定框和地形核验。
 
-buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok`；没有已跟踪的 buff 时是空列表。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
+buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok` 时没有已跟踪的 buff 才是空列表。收包观察未启用时为 `unavailable`，不应据此补放技能或吃增益药。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
 `game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。
 
@@ -243,7 +247,9 @@ end
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：
 
 - `instance_id/character_id/map_id/scene_generation` 表示这份静态场景的身份；每次稳定回调中，地图和代次与 `game.world`、`context.tick.scene_generation` 一致。初始调用方的身份锚点仍先核验，随后不以调用方旧地形作为回退。
-- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；`monster_spawns` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`。坐标沿用地图原始像素方向，各列表可为空。`portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
+- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留。坐标沿用地图原始像素方向，各列表可为空。
+- `monster_spawns[]` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`、`template_id`、`name`。`life.id` 为整数或纯十进制数字字符串（可有前导零），值在 1～2147483647 时才发布数字 `template_id`；名称取自同端 `String/Mob.img` 中对应模板的非空 `name`。编号缺失或损坏时保留原刷点；名称不可用时仍保留有效编号。同一模板的多个刷点不合并。刷点不代表当前活怪，不能用模板编号替代 `game.scene.monsters[]` 的实例 `object_id`。
+- `portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
 - `terrain.navigation` 是本端共享 C++ 在稳定场景读取时从原始地形一次派生的静态导航数据，不占用 Lua 计算时间，并按客户端场景快照跨会话共享；内容只含环境几何和公开的客户端导航模型常量，不含角色属性、边代价或脚本策略：
   - `model`：派生使用的客户端导航模型常量 `stand_height/wall_margin/min_platform_width/jump_rise/drop_min/drop_max/rope_grab`。脚本重建或复核关系时可读取同一组值。
   - `terrain_left/terrain_right`：本图地形左右边界。

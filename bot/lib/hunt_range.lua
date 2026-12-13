@@ -147,6 +147,12 @@ local function spatial_overlap(attack, stance, mob, direction)
     return "inside", nil, effect.obstruction
 end
 
+local function selectable(attack, stance, mob, other)
+    return other.object_id == mob.object_id
+        or (attack.interchangeable and attack.interchangeable[other.object_id])
+        or (attack.intervening and attack.intervening(stance, mob, other))
+end
+
 -- 选区重叠时，同拍、同技能、同脚点和朝向的挥击与投射几何不变。只缓存
 -- 可能被选中的对象，不缓存“可以攻击”：每个窗口仍须核对自己的允许集合。
 local function cached_candidates(attack, stance, mob, direction)
@@ -155,8 +161,8 @@ local function cached_candidates(attack, stance, mob, direction)
     local hits = row[stance.y]
     if hits == nil then return end
     if hits == false then return false, "projectile_melee_fallback_possible" end
-    for _, id in ipairs(hits) do
-        if id ~= mob.object_id and not attack.interchangeable[id] then return false, "projectile_target_varies" end
+    for _, other in ipairs(hits) do
+        if not selectable(attack, stance, mob, other) then return false, "projectile_target_varies" end
     end
     return true
 end
@@ -192,13 +198,14 @@ local function physical_candidates_clear(attack, stance, mob, direction, scene, 
                     return false, "projectile_melee_fallback_possible"
                 end
             end
-            local allowed = other.object_id == mob.object_id
-                or (attack.interchangeable and attack.interchangeable[other.object_id])
-            if (hits or not allowed) and (not hits or right > 0 and left < g.far_x)
+            if right > 0 and left < g.far_x and (hits or other.object_id ~= mob.object_id)
                 and spatial_overlap(attack, stance, other, direction) ~= "outside" then
-                if not hits or not other.object_id then return false, "projectile_target_varies" end
-                hits[#hits + 1] = other.object_id
-                if not allowed then varies = true end
+                if not other.object_id then return false, "projectile_target_varies" end
+                if not selectable(attack, stance, mob, other) then
+                    if not hits then return false, "projectile_target_varies" end
+                    varies = true
+                end
+                if hits then hits[#hits + 1] = other end
             end
         end
     end

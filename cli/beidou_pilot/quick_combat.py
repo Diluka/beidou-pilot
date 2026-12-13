@@ -16,6 +16,10 @@ from .quick_move import _active_scripts, _current_context
 
 COMBAT_MODES = ("area_continuous", "area_single", "objects")
 COMBAT_ERRORS = {
+    "invalid_mob_ids": "主攻类型须为 1 至 32 个不重复的正整数模板 ID，以英文逗号分隔",
+    "invalid_map_id": "无法核对主攻类型所属的地图编号",
+    "character_changed": "当前角色已变化，请重新选择目标",
+    "session_changed": "机器人会话已变化，请重新选择目标",
     "no_attack_skill": "没有可用的自动攻击方案",
     "skill_not_learned": "尚未学习该技能",
     "skill_range_unverified": "无法确认技能射程",
@@ -39,6 +43,28 @@ COMBAT_ERRORS = {
 }
 
 
+def validate_mob_selection(mob_ids: str | None, target_map_id: int | None) -> None:
+    if target_map_id is not None and (type(target_map_id) is not int or not 0 <= target_map_id <= 2_147_483_647):
+        raise ClientError("invalid_map_id", COMBAT_ERRORS["invalid_map_id"])
+    if mob_ids is None:
+        return
+    # 与 Lua 邮箱使用同一规范十进制格式，不清洗空项、重复项、前导零或控制字符。
+    parts = mob_ids.split(",", 32) if isinstance(mob_ids, str) else []
+    if (
+        not 1 <= len(parts) <= 32
+        or len(set(parts)) != len(parts)
+        or not all(
+            1 <= len(part) <= 10
+            and part.isascii()
+            and part.isdecimal()
+            and part[0] != "0"
+            and int(part) <= 2_147_483_647
+            for part in parts
+        )
+    ):
+        raise ClientError("invalid_mob_ids", COMBAT_ERRORS["invalid_mob_ids"])
+
+
 def quick_combat(
     backend: Backend,
     *,
@@ -46,6 +72,8 @@ def quick_combat(
     half_width: int = 200,
     half_height: int = 120,
     object_ids: str | None = None,
+    mob_ids: str | None = None,
+    target_map_id: int | None = None,
     skill_id: int | None = None,
     proximity_range: int | None = None,
     hp_floor: float | None = None,
@@ -54,10 +82,15 @@ def quick_combat(
 
     if mode not in COMBAT_MODES:
         raise ClientError("invalid_combat_mode", "战斗模式无效。")
+    validate_mob_selection(mob_ids, target_map_id)
+    if mob_ids is not None and (mode == "objects" or object_ids is not None or proximity_range is not None):
+        raise ClientError("invalid_mob_ids", "主攻类型不能与指定对象或代理射程同时使用。")
     if not 16 <= half_width <= 2000 or not 16 <= half_height <= 1000:
         raise ClientError("invalid_combat_region", "战斗区域半宽须为 16 至 2000、半高须为 16 至 1000。")
     if mode == "objects":
-        if not object_ids or not all(part.strip().isdigit() and 0 < int(part) <= 4294967295 for part in object_ids.split(",")):
+        if not object_ids or not all(
+            part.strip().isdigit() and 0 < int(part) <= 4294967295 for part in object_ids.split(",")
+        ):
             raise ClientError("invalid_object_ids", "指定对象模式需要逗号分隔的正整数 object_id。")
     if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
         raise ClientError("invalid_combat_option", "技能 ID 必须是正整数。")
@@ -75,14 +108,21 @@ def quick_combat(
         active = _active_scripts(state)
         if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动的新执行框架机器人，未请求战斗。")
-        if observed.get("map_checksum_valid") is not True or not isinstance(observed.get("map_id"), int):
+        map_id = observed.get("map_id")
+        if observed.get("map_checksum_valid") is not True or type(map_id) is not int or map_id < 0:
             raise ClientError("map_unavailable", "无法确认当前地图，未请求战斗。")
+        if target_map_id is not None and target_map_id != map_id:
+            raise ClientError("map_changed", "角色已换图，请重新选择战斗目标。")
         character_state = state.get("character")
         if not isinstance(character_state, dict) or not all(
             isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
         ):
             raise ClientError("character_unavailable", "无法确认当前角色位置，未请求战斗。")
         extra: dict[str, str | int | float] = {"mode": mode}
+        if mob_ids is not None or target_map_id is not None:
+            extra["map_id"] = map_id
+        if mob_ids is not None:
+            extra["mob_ids"] = mob_ids
         if mode != "objects":
             x, y = character_state["x"], character_state["y"]
             extra.update(
@@ -101,6 +141,10 @@ def quick_combat(
             extra["hp_floor"] = hp_floor
         (queue / "move-results").mkdir(parents=True, exist_ok=True)
         final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        if "map_id" in extra and (
+            state["map_id"] != map_id or not final_state["ready"] or final_state["map_id"] != map_id
+        ):
+            raise ClientError("map_changed", "当前地图已变化或尚未就绪，未请求战斗。")
         final_active = _active_scripts(final_state)
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求战斗。")
@@ -125,6 +169,8 @@ def quick_combat(
             content = result.read_text(encoding="utf-8").strip()
             if content == "ok":
                 message = "区域内已无可见目标。" if mode == "area_continuous" else "所选目标已不在场。"
+                if mob_ids is not None and mode == "area_continuous":
+                    message = "区域内已无所选类型的可见目标。"
                 return {"status": "cleared", "message": message, "request_id": request_id}
             reason = content.removeprefix("rejected=")
             detail = COMBAT_ERRORS.get(reason, "接近目标失败" if reason.startswith("approach_") else "战斗未完成")

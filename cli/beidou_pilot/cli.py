@@ -177,6 +177,9 @@ def parser() -> Parser:
             )
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
+        if name in ("combat", "hunt"):
+            action.add_argument("--mob-ids", help="主攻怪物模板 ID，最多 32 个，英文逗号分隔；省略则不限类型")
+            action.add_argument("--target-map-id", type=int, help="核对选择主攻类型时的地图 ID，换图后不提交")
         if name == "hunt":
             action.add_argument("--skill-id", type=int, help="单体技能 ID；只指定这一项时仅用单体技能")
             action.add_argument(
@@ -520,7 +523,13 @@ def _await_agent_sessions(
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
-        scripts = bridge.snapshot().get("scripts", [])
+        # 已受理的主控可能立即复活换图。只重读状态，不能重发 start。
+        try:
+            scripts = bridge.snapshot().get("scripts", [])
+        except ClientError as error:
+            if error.code != "stale_bridge_state" or time.monotonic() >= deadline:
+                raise
+            continue
         found = _agent_session_ids(scripts, package_root)
     return {"agent_sessions": found}
 
@@ -635,7 +644,7 @@ def start_default_bot(
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
     if not use_legacy and maintenance_supported():
-        from . import supply_catalog
+        from . import condition_catalog, supply_catalog
         from .control_lease import TOKEN_ENV, require_workflow_character
 
         # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
@@ -652,6 +661,15 @@ def start_default_bot(
             extra["supply_catalog"] = str(catalog_path)
             if catalog_error:
                 extra["supply_error"] = catalog_error
+        condition_path = backend.runtime.run_dir / "agent-condition.tsv"
+        try:
+            condition_catalog.prepare(backend, condition_path, (state.get("character") or {}).get("job"))
+        except ClientError as error:
+            if error.code != "condition_catalog_unavailable":
+                raise
+            extra["condition_error"] = error.code
+        else:
+            extra["condition_catalog"] = str(condition_path)
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
         if resume:
             payload = json.loads(resume)
@@ -697,7 +715,7 @@ def start_default_bot(
             report.update(
                 _await_agent_sessions(
                     bridge,
-                    bridge.snapshot().get("scripts", []),
+                    [report["script"]] if report.get("script") else [],
                     controller_id=report["script_id"],
                     package_root=package_root,
                 )
@@ -790,6 +808,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         return quick_hunt(
             backend,
+            mob_ids=args.mob_ids,
+            target_map_id=args.target_map_id,
             skill_id=args.skill_id,
             area_skill_id=args.area_skill_id,
             hp_floor=args.hp_floor,
@@ -804,6 +824,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             half_width=args.half_width,
             half_height=args.half_height,
             object_ids=args.object_ids,
+            mob_ids=args.mob_ids,
+            target_map_id=args.target_map_id,
             skill_id=args.skill_id,
             proximity_range=args.proximity_range,
             hp_floor=args.hp_floor,

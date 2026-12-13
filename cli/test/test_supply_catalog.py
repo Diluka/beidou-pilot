@@ -129,3 +129,11 @@ class SupplyCatalogTest(unittest.TestCase):
             prepare(self.backend, self.path)
         self.assertEqual(caught.exception.code, "supply_catalog_unavailable")
         self.assertFalse(self.path.exists())
+
+    def test_mixed_recovery_is_marked_for_condition(self) -> None:
+        write_img(
+            self.backend.root / "Data/Item/Consume/0202.img",
+            {"02020001": {"info": {}, "spec": {"hp": 100, "pdd": 5, "time": 30000}}},
+        )
+        prepare(self.backend, self.path)
+        self.assertIn("2020001\t100\t0\t100\t0\t0\t0\t1\n", self.path.read_text())

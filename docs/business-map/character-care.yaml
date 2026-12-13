@@ -141,15 +141,26 @@ nodes:
       - kind: document
         value: tools/BOT_SUPPLY.md
         description: 补给目标、部分购买和恢复边界。
+  - id: character-care.condition
+    kind: scenario
+    name: 新版机器人维持角色状态
+    summary: 死亡先复活，存活时优先补血、补蓝，再维持防御、战斗和收益增益。
+    aliases: [状态管理, 自动复活, 增益, Buff, condition]
+    anchors:
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 停止旧动作、交还控制权，重新核实狩猎目标。}
+      - {kind: file, value: bot/lib/agent/condition.lua, description: 根据角色当前状态选择动作并确认效果。}
+      - {kind: file, value: bot/lib/agent/condition_skills.lua, description: 从已学技能和本级资料取得增益属性。}
+      - {kind: file, value: bot/lib/agent/condition_items.lua, description: 区分普通怪物掉落药和万能药可解除的疾病。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeBuffs.cpp, description: 读取本角色实际收到和撤销的临时属性。}
   - id: character-care.survival
     kind: scenario
-    name: 独立维持角色生命和法力
-    summary: 默认 Bot 先启动生存会话，再受理独立养成和动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
+    name: 旧版独立维持角色生命和法力
+    summary: 旧版 Bot 先启动生存会话，再受理独立养成和动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
     aliases: [生存保护, 用药, sustain]
     anchors:
       - kind: file
         value: bot/legacy/survival.lua
-        description: 默认 Bot 的独立用药入口。
+        description: 旧版 Bot 的独立用药入口。
       - kind: file
         value: bot/legacy/lib/sustain.lua
         description: 原有 HP 和 MP 阈值、药品选择及无药处理。
@@ -269,6 +280,9 @@ relations:
   - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.trade, summary: 实际买卖复用原生普通商店交易与库存、金币确认。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
+  - {from: character-care.condition, type: part_of, to: character-care, summary: 新版主控独立于战斗目标维护当前角色。}
+  - {from: character-care.condition, type: invokes, to: character-care.revive, summary: 死亡时自动请求一次普通复活，手动指令共用确认。}
+  - {from: character-care.condition, type: reads, to: game-observation.facts, summary: 以同角色的生命、法力、背包和临时状态为准。}
   - {from: character-care.survival, type: part_of, to: character-care, summary: 独立用药保护归角色维护。}
   - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
@@ -294,6 +308,36 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.condition.flow
+    name: 自动复活、恢复和维持增益
+    scenario: character-care.condition
+    summary: 按实际属性逐项比较；有需要才用，不能因补一项而降低另一项。
+    startsAt: alive
+    steps:
+      - {id: alive, kind: decision, name: 角色现在存活吗？, summary: 仅已确认的零生命触发普通复活。}
+      - {id: release, kind: action, name: 结束旧动作并放键, summary: 只记住仍在进行的持续狩猎目标，不重放一次性任务。}
+      - {id: revive, kind: decision, name: 同一角色已复活并落地吗？, summary: 手动与自动合并为一次确认，派发未知不再点。, concept: character-care.revive}
+      - {id: resume, kind: outcome, name: 恢复生命后再核对原狩猎, summary: 没有新命令且生命高于下限才可返程。到原图后按新场景重建狩猎。, notes: 待命保持待命；停止、新指令、身份不符、恢复未确认或无可用返程路线都不重启旧任务。}
+      - {id: need, kind: decision, name: 现在需要恢复吗？, summary: 先补生命，再解可识别的异常、补法力。, notes: 万能药仅用于中毒、黑暗、诅咒、封印、虚弱、减速。无对应疾病时不吃，不对眩晕等使用，不施放解异常技能。}
+      - {id: buff, kind: decision, name: 有明确更好的增益吗？, summary: 先关键防御，再战斗和收益。技能和普通掉落药共同择优。, notes: 按已学等级与背包已有的普通掉落品比较，不采购增益药。同值不续，等效优先技能，弱效果不替换强效果，多项效果不得降低任一项。资料缺失或时机不合适时跳过。}
+      - {id: use, kind: action, name: 执行一次并撤下输入, summary: 用药不抢攻击槽，技能等待移动和战斗放键。, notes: 有紧急红药时先让低优先级动作撤槽。已经派出的增益和喂食保留未确认保护，不阻塞抢救；同一瓶双恢复药不能换个理由重放。}
+      - {id: check, kind: decision, name: 观察到了实际效果吗？, summary: 核对生命法力回升、目标疾病解除或增益生效。用药还要核对数量减一。}
+      - {id: done, kind: outcome, name: 按最新状态继续, summary: 不因缺药、无技能或已有更好效果阻塞正常任务。}
+      - {id: unknown, kind: outcome, name: 记录未确认并停止重放, summary: 受理、派发或扣蓝均不能作为效果确认。, notes: 未确认的药品不因时间推移再吃。技能经过本级完整冷却和效果周期后，按最新状态重新选取，不补发上一笔。}
+    transitions:
+      - {from: alive, when: 死亡, to: release}
+      - {from: alive, when: 存活, to: need}
+      - {from: alive, when: 未知, to: done}
+      - {from: release, to: revive}
+      - {from: revive, when: 是, to: resume}
+      - {from: revive, when: 未确认, to: unknown}
+      - {from: need, when: 需要且有药, to: use}
+      - {from: need, when: 无可用恢复动作, to: buff}
+      - {from: buff, when: 有且时机合适, to: use}
+      - {from: buff, when: 暂不需要或无法判断, to: done}
+      - {from: use, to: check}
+      - {from: check, when: 已确认, to: done}
+      - {from: check, when: 结果未知, to: unknown}
   - id: character-care.rewards.flow
     name: 自动领取每日签到与在线奖励
     summary: 签到与在线档位各自记录，一项未确认不妨碍后续其他奖励。

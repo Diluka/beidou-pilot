@@ -6,7 +6,7 @@ import uuid
 from .backend import Backend, ClientError, JsonObject
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient
-from .quick_combat import COMBAT_ERRORS
+from .quick_combat import COMBAT_ERRORS, validate_mob_selection
 from .quick_mailbox import bot_mailbox, publish_quick_command
 from .quick_move import _active_scripts, _current_context
 
@@ -25,6 +25,8 @@ HUNT_ERRORS = {
 def quick_hunt(
     backend: Backend,
     *,
+    mob_ids: str | None = None,
+    target_map_id: int | None = None,
     skill_id: int | None = None,
     area_skill_id: int | None = None,
     hp_floor: float = 0.3,
@@ -32,6 +34,7 @@ def quick_hunt(
 ) -> JsonObject:
     from .cli import control
 
+    validate_mob_selection(mob_ids, target_map_id)
     for selected in (skill_id, area_skill_id):
         if selected is not None and not 1 <= selected <= 2_147_483_647:
             raise ClientError("invalid_hunt_option", "技能 ID 必须是正整数且不超过 2147483647。")
@@ -48,6 +51,8 @@ def quick_hunt(
         map_id = observed.get("map_id")
         if observed.get("map_checksum_valid") is not True or type(map_id) is not int or map_id < 0:
             raise ClientError("map_unavailable", "无法确认当前地图，未请求狩猎。")
+        if target_map_id is not None and target_map_id != map_id:
+            raise ClientError("map_changed", "角色已换图，请重新选择狩猎目标。")
         final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
         if final["instance_id"] != state["instance_id"] or final["run_id"] != state["run_id"]:
             raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新后再试。")
@@ -58,7 +63,13 @@ def quick_hunt(
         current = _active_scripts(final)
         if len(current) != 1 or current[0]["id"] != active[0]["id"] or not is_agent_manager(current[0]):
             raise ClientError("input_busy", "机器人会话已变化，未请求狩猎。")
-        extra = {"map_id": map_id, "hp_floor": hp_floor, "avoid_damage": int(avoid_damage)}
+        extra: dict[str, str | int | float] = {
+            "map_id": map_id,
+            "hp_floor": hp_floor,
+            "avoid_damage": int(avoid_damage),
+        }
+        if mob_ids is not None:
+            extra["mob_ids"] = mob_ids
         if skill_id is not None:
             extra["skill_id"] = skill_id
         if area_skill_id is not None:

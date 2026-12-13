@@ -272,11 +272,11 @@ local function request_routes(self, context, goals, batch)
 end
 
 local function plan_route(self, game, target, options)
-    options.teleport_ready = not self.job.no_teleport
+    options.teleport_ready = self.job.kind ~= "revive_return" and not self.job.no_teleport
     local actor = game.character
     options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
     options.scroll_count = self.report.scrolls
-    options.scrolls = not self.scroll_used and scroll.edges or nil
+    options.scrolls = self.job.kind ~= "revive_return" and not self.scroll_used and scroll.edges or nil
     return route.plan(game.world.map_id, target, options)
 end
 

@@ -16,6 +16,7 @@ local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
+local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
@@ -263,6 +264,7 @@ local function write_targets(context, state, world, graph)
         npcs = {},
         players = {},
         mobs = {},
+        mob_types = {},
         portals = {},
         skills = {},
     }
@@ -344,14 +346,36 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
+    -- 刷怪点仅补足可选类型；当前数量只统计本图不同的存活实例。
+    local types, seen = {}, {}
+    local function mob_type(mob)
+        local id = math.tointeger(mob.template_id)
+        if not id or id <= 0 or id > 2147483647 then return end
+        local entry = types[id]
+        if not entry then
+            entry = {template_id = id, count = 0}
+            types[id] = entry
+            targets.mob_types[#targets.mob_types + 1] = entry
+        end
+        if not entry.name and type(mob.name) == "string" and mob.name ~= "" then entry.name = mob.name end
+        return entry
+    end
+    local data = runtime_scene and runtime_scene.terrain
+    if data and (not data.map_id or data.map_id == world.map_id) then
+        for _, spawn in ipairs(data.monster_spawns or {}) do mob_type(spawn) end
+    end
     if type(world.mobs) == "table" then
         for _, mob in ipairs(world.mobs) do
-            local object_id = tonumber(mob.object_id)
-            if object_id and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
-                and type(mob.x) == "number" and type(mob.y) == "number" then
+            local object_id = math.tointeger(mob.object_id)
+            if object_id and object_id > 0 and not seen[object_id] and mob.active ~= false
+                and (not mob.hp_percent or mob.hp_percent > 0) and type(mob.x) == "number" and type(mob.y) == "number" then
+                seen[object_id] = true
+                local entry = mob_type(mob)
+                if entry then entry.count = entry.count + 1 end
                 targets.mobs[#targets.mobs + 1] = {
                     kind = "mob",
                     object_id = object_id,
+                    template_id = entry and entry.template_id,
                     x = mob.x,
                     y = mob.y,
                     hp_percent = tonumber(mob.hp_percent),
@@ -360,11 +384,12 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
+    table.sort(targets.mob_types, function(a, b) return a.template_id < b.template_id end)
     local path = bot_root(context) .. "/targets.json"
     local file = io.open(path .. ".tmp", "w")
     if not file then return false end
     -- 只用于宿主选择列表，JSON 形状由本模块自己保证；失败不影响游戏动作。
-    file:write('{"hunt_supported":true,"hunt_loadout_supported":true,"session_id":',
+    file:write('{"hunt_supported":true,"hunt_loadout_supported":true,"mob_filter_supported":true,"session_id":',
         json_string(context.tick.script_id or ""),
         ',"character_id":', tostring(world.character and world.character.id or 0), ',"map_id":', tostring(world.map_id),
         ',"scene_generation":', tostring(world.scene_generation), ',"platforms":[')
@@ -394,11 +419,17 @@ local function write_targets(context, state, world, graph)
     if world.monsters_complete and character and character.x and character.y then
         file:write(',"character_x":', tostring(character.x), ',"character_y":', tostring(character.y))
     end
-    file:write(',"mobs":[')
+    file:write(',"mob_types":[')
+    for index, entry in ipairs(targets.mob_types) do
+        if index > 1 then file:write(",") end
+        file:write(io_module.encode(entry))
+    end
+    file:write('],"mobs":[')
     for index, entry in ipairs(targets.mobs) do
         if index > 1 then file:write(",") end
         file:write('{"kind":"mob","object_id":', tostring(entry.object_id),
             ',"x":', tostring(entry.x), ',"y":', tostring(entry.y))
+        if entry.template_id then file:write(',"template_id":', tostring(entry.template_id)) end
         if entry.hp_percent ~= nil then
             file:write(',"hp_percent":', tostring(entry.hp_percent))
         end
@@ -451,7 +482,9 @@ local function write_targets(context, state, world, graph)
             file:write(',"', key, '":{"request_id":', json_string(request.request_id),
                 ',"phase":', json_string(combat.phase), ',"reason":', json_string(combat.reason or ""),
                 ',"skill_id":', tostring(combat.skill_id), ',"target_id":', tostring(combat.target_id),
-                ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits), '}')
+                ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits))
+            if request.mob_ids then file:write(',"mob_ids":', json_string(request.mob_ids)) end
+            file:write('}')
         end
     end
     file:write('}\n')
@@ -578,9 +611,25 @@ local function handle_move(context, state, command, now)
     accept_command(context, command)
 end
 
-local function handle_combat(context, state, command, now)
+-- 邮箱里的地图和角色来自提交时的现场。受理前再核对，旧选择不能抢占新地图的任务。
+local function battle_world(context, command)
     local world = world_module.observe(context)
-    if not world or not world.ready then return reject_command(context, command, "world_unavailable") end
+    if not world or not world.ready or not world.character or not world.character.id or not world.map_id then
+        return nil, "world_unavailable"
+    end
+    if command.session_id and command.session_id ~= context.tick.script_id then
+        return nil, "session_changed"
+    end
+    if command.character_id and tonumber(command.character_id) ~= world.character.id then
+        return nil, "character_changed"
+    end
+    if command.map_id and tonumber(command.map_id) ~= world.map_id then return nil, "map_changed" end
+    return world
+end
+
+local function handle_combat(context, state, command, now)
+    local world, why = battle_world(context, command)
+    if not world then return reject_command(context, command, why) end
     local mode = command.mode or "area_continuous"
     local request_id = command.id
     local epoch = now * 1000
@@ -588,6 +637,7 @@ local function handle_combat(context, state, command, now)
         request_id = request_id,
         kind = "combat",
         mode = mode,
+        mob_ids = command.mob_ids,
         selection_epoch = epoch,
         command_id = request_id,
         version = protocol.VERSION,
@@ -626,6 +676,7 @@ local function finish_hunt(state, reason)
 end
 
 cancel_active = function(context, state, reason)
+    state.return_hunt = nil
     if state.maintenance and state.maintenance.feeding then maintenance.cancel_feed(state.maintenance, context) end
     if state.maintenance and state.maintenance.job then
         local job = state.maintenance.job
@@ -660,26 +711,16 @@ end
 local function publish_hunt(context, state, request)
     state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
         hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
-        avoid_damage = request.avoid_damage}
+        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
     state.targets_at = nil
     publish_request(context, state, request)
 end
 
 local function handle_hunt(context, state, command)
-    local world = world_module.observe(context)
+    local world, reason = battle_world(context, command)
+    if not world then return reject_command(context, command, reason) end
+    if not world.scene_generation then return reject_command(context, command, "world_unavailable") end
     local c = world.character
-    if not world.ready or not c or not c.id or not world.map_id or not world.scene_generation then
-        return reject_command(context, command, "world_unavailable")
-    end
-    if command.session_id and command.session_id ~= context.tick.script_id then
-        return reject_command(context, command, "session_changed")
-    end
-    if command.character_id and tonumber(command.character_id) ~= c.id then
-        return reject_command(context, command, "character_changed")
-    end
-    if command.map_id and tonumber(command.map_id) ~= world.map_id then
-        return reject_command(context, command, "map_changed")
-    end
     local floor = tonumber(command.hp_floor) or 0.3
     if not c.hp or not c.max_hp or c.max_hp <= 0 then return reject_command(context, command, "world_unavailable") end
     if c.hp <= 0 then return reject_command(context, command, "character_dead") end
@@ -687,6 +728,7 @@ local function handle_hunt(context, state, command)
     local request = {
         kind = "hunt", request_id = command.id, version = protocol.VERSION,
         map_id = world.map_id, scene_generation = world.scene_generation, character_id = c.id,
+        mob_ids = command.mob_ids,
         skill_id = tonumber(command.skill_id), area_skill_id = tonumber(command.area_skill_id),
         hp_floor = floor, avoid_damage = command.avoid_damage ~= "0",
     }
@@ -713,6 +755,27 @@ local function handle_cancel(context, state, command)
 end
 
 local function handle_command(context, state, command, now)
+    if command.kind == "revive" then
+        local actor, plan = context.game.character, state.condition
+        if command.session_id and command.session_id ~= context.tick.script_id then
+            return reject_command(context, command, "session_changed")
+        end
+        if command.character_id and tonumber(command.character_id) ~= actor.id then
+            return reject_command(context, command, "character_changed")
+        end
+        if actor.id ~= plan.actor or not context.game.world.ready or actor.hp == nil then
+            return reject_command(context, command, "character_unavailable")
+        end
+        if actor.hp ~= 0 then return reject_command(context, command, "character_alive") end
+        if plan.failed then return reject_command(context, command, plan.failed) end
+        if plan.death and plan.death.command then return reject_command(context, command, "revive_busy") end
+        plan.death = plan.death or {kind = "revive", priority = 0, character_id = actor.id}
+        plan.death.command = command -- 等同一笔自动或手动复活的实际结果，再写回执。
+        return
+    end
+    if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
+    if command.kind == "status" then return accept_command(context, command) end
+    if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
         local worker = state.maintenance
         if not worker then return reject_command(context, command, "agent_maintenance_unavailable") end
@@ -737,8 +800,6 @@ local function handle_command(context, state, command, now)
     if command.kind == "hunt" then return handle_hunt(context, state, command) end
     if command.kind == "move" then return handle_move(context, state, command, now) end
     if command.kind == "combat" then return handle_combat(context, state, command, now) end
-    if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
-    if command.kind == "status" then return accept_command(context, command) end
     reject_command(context, command, "unsupported_in_agent_framework")
 end
 
@@ -889,9 +950,48 @@ function M.step(context, state)
         local reason = state.rewards.pet_reason or state.profession.pet_reason
         if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
     end
-    local worker = state.maintenance
+    local worker, actor = state.maintenance, world.character
+    state.condition = state.condition or condition.new(context, worker, state.profession.character_id)
+    local plan = state.condition
+    if not plan.dead and world.ready and actor and actor.id == plan.actor and actor.hp == 0 then
+        -- 调度器可能先看到了死亡，也可能在上一拍已经按生命下限结束狩猎。
+        local terminal = read_status(context)
+        if terminal and not (terminal.state == "failed" and terminal.reason == "character_dead") then
+            finish_pending(context, state, terminal)
+        end
+        local previous = state.active_request
+        cancel_active(context, state, "character_dead")
+        state.profession.refuge, state.profession.landing = nil, nil
+        plan.dead = true
+        if plan.enabled then
+            plan.death = {kind = "revive", priority = 0, character_id = actor.id}
+            if previous and previous.kind == "hunt" then state.return_hunt = previous end
+        end
+    end
     update_targets(context, state)
     poll_commands(context, state, now)
+    if plan.dead then
+        local death = plan.death
+        if death then
+            local ok, reason = condition.recover(plan, context, state.sessions, world)
+            if ok ~= nil then
+                if death.command then
+                    if ok then accept_command(context, death.command) else reject_command(context, death.command, reason) end
+                end
+                if not ok then state.return_hunt = nil end
+            end
+        end
+        if not plan.death and world.ready and actor and actor.id == plan.actor and actor.hp and actor.hp > 0 then
+            plan.dead, plan.failed = nil, nil
+            plan.unknown.hp, plan.unknown.mp = nil, nil -- 复活后的缺口属于新一条命。
+        end
+        for id, move in pairs(state.pending_moves) do
+            if move.result_reason then finish_pending(context, state, {request_id = id}) end
+        end
+        publish_active_request(context, state)
+        io_module.publish(context, world, now, "agent")
+        return true
+    end
     if worker and worker.handoff then
         if #receipts.pending(context) > 0 then
             io_module.publish(context, world, now, "agent")
@@ -904,9 +1004,25 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
+    local caring = condition.step(plan, context, state, world)
+    if not caring and state.return_hunt and world.ready then
+        local previous = state.return_hunt
+        state.return_hunt = nil
+        if actor and actor.id == previous.character_id and actor.hp and actor.max_hp
+            and actor.hp > previous.hp_floor * actor.max_hp then
+            if world.map_id == previous.map_id then
+                handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
+            elseif worker then
+                maintenance.start(worker, "revive_return", nil, previous.map_id)
+                worker.job.previous = previous
+            end
+        end
+    end
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
-    local paused, handoff
-    if not worker or not (worker.job or worker.feeding) then paused, handoff = growth.step(context, state, world) end
+    local paused, handoff = caring
+    if not paused and not (worker and (worker.job or worker.feeding)) then
+        paused, handoff = growth.step(context, state, world)
+    end
     if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
@@ -926,10 +1042,11 @@ function M.step(context, state)
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end
-    if not paused and not (worker and worker.handoff) then step_sessions(context, state, now) end
+    if (not paused or caring) and not (worker and worker.handoff) then step_sessions(context, state, now) end
     publish_active_request(context, state)
     io_module.publish(context, world, now, "agent")
     if handoff then return handoff, service .. "_handoff" end
+    if caring then return true end
     if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end
     return true
 end

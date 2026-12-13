@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import type { HuntPreference } from "@/lib/contracts";
-import { attackSkillChoices, combatReason, temporarySkillIssue, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { attackSkillChoices, combatReason, mobTypeNames, temporarySkillIssue, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import type { MobSelection } from "./combat-form";
 
 const phases: Record<string, string> = {
   starting: "准备狩猎", fight: "清理当前区域", travel: "前往下一群", scout: "探查刷怪点",
@@ -11,6 +12,7 @@ const phases: Record<string, string> = {
 
 const tactics: Record<string, string> = {
   single: "单体攻击", area: "群体攻击", jump_throw: "跳镖", cross_platform: "跨台攻击", spacing: "拉开距离",
+  clear_path: "清理挡路怪",
 };
 
 const reasons: Record<string, string> = {
@@ -27,13 +29,14 @@ const reasons: Record<string, string> = {
   handler_error: "狩猎指挥异常，请查看机器人日志", failed: "狩猎任务失败，请查看机器人日志",
 };
 
-export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, run }: {
+export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, run, selection }: {
   disabled: boolean;
   botReady: boolean;
   quick: QuickContext;
   targets: MoveTargets | null;
   acceptedId?: string;
   submittedRun?: string;
+  selection: MobSelection;
   run: (preference: HuntPreference) => void;
 }) {
   const [skillText, setSkillText] = useState("");
@@ -69,13 +72,15 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
   const hpValid = hpFloor === undefined || (hpFloor >= 0 && hpFloor <= 1);
   const canWait = (!manual || dual) && temporarySkillIssue(unavailable);
   const hpPreview = area?.unavailable === "hp_floor" && !hardError;
-  const canStart = !disabled && !pending && !active && (!unavailable || canWait || hpPreview) && hpValid && quick.hp !== 0;
+  const canStart = !disabled && !pending && !active && selection.valid &&
+    (!unavailable || canWait || hpPreview) && hpValid && quick.hp !== 0;
 
   return (
     <form className="combat-form" onSubmit={(event) => {
       event.preventDefault();
       if (canStart) run({
         avoidDamage,
+        ...selection.preference,
         ...(single.skillId !== undefined && { skillId: single.skillId }),
         ...(area?.skillId !== undefined && { areaSkillId: area.skillId }),
         ...(hpFloor !== undefined && { hpFloor }),
@@ -86,10 +91,11 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
         {acceptedId && acceptedId !== hunt.requestId && <p className="hint warning">以下状态来自另一轮狩猎，与上次网页受理的请求不同。</p>}
         <strong>{phases[hunt.phase] ?? "等待狩猎状态"}</strong>
         {hunt.reason && ` · ${reasons[hunt.reason] ?? combatReason(hunt.reason)}`}
+        {hunt.mobIds && <p className="hint">主攻：{mobTypeNames(hunt.mobIds, targets.mobTypes)}</p>}
         <p className="hint">
           {hunt.platform !== undefined && `平台 ${hunt.platform} · `}
-          {hunt.phase === "fight" && `区内可选 ${hunt.count} 只 · `}
-          {hunt.phase === "travel" && `目标区域 ${hunt.count} 只 · `}
+          {hunt.phase === "fight" && `区内${hunt.mobIds ? "主攻" : "可选"} ${hunt.count} 只 · `}
+          {hunt.phase === "travel" && `目标区域${hunt.mobIds ? "主攻" : ""} ${hunt.count} 只 · `}
           {travelling && hunt.x !== undefined && `目的地 (${hunt.x}, ${hunt.y}) · `}
           {travelling && hunt.avoidDamage !== undefined && (hunt.avoidDamage ? "沿途防御 · " : "只赶路 · ")}
           {hunt.hpFloor !== undefined && `HP 下限 ${Number((hunt.hpFloor * 100).toFixed(2))}% · `}
@@ -104,6 +110,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
       </div>}
       {active ? <p className="hint">点击上方「停止」结束本轮狩猎。切换标签页不会停止狩猎。</p> : <>
         <p className="hint">先清附近，再前往当前地图上怪物集中的区域。没有合适目标时等待刷新或探路。</p>
+        {selection.control}
         {dual && <p className="hint">两栏都留空时自动选技。手选后只用选中的技能，另一栏留空就不使用。</p>}
         <div className="preference-fields">
           <label className="field-label">

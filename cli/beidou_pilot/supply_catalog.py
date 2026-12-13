@@ -52,6 +52,9 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
                 if not any(recovery) or any(type(value) is not int or value < 0 for value in recovery):
                     continue
             items[item_id] = (item_id, stack, level, *recovery)
+            if group in MEDICINE_GROUPS and spec.keys() - {"hp", "mp", "hpR", "mpR"}:
+                # 附带状态的恢复品不能在紧急用药时绕过强度比较。保留原补给清单。
+                items[item_id] += (1,)
             if group in (207, 233):
                 # 价格属性来自物品本身，换一家店也无法补齐。仅投影事实，具体费用仍逐槽核验。
                 unit = info.get("unitPrice")

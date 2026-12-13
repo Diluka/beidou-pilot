@@ -29,12 +29,36 @@ class QuickReviveTests(unittest.TestCase):
                 patch("beidou_pilot.quick_revive.revive") as fallback,
             ):
                 self.assertEqual(quick_revive(backend, "instance-1", 22)["status"], "revived")
+                root = r"Z:\opt\beidou-pilot\bot"
+                state["scripts"] = [
+                    {
+                        "id": "session-1",
+                        "status": "running",
+                        "module_root": root,
+                        "modules": [{"name": "lib.agent.manager"}],
+                    },
+                    {
+                        "id": "worker",
+                        "status": "running",
+                        "module_root": root,
+                        "modules": [{"name": "lib.combat.executor"}],
+                    },
+                ]
+                self.assertEqual(quick_revive(backend, "instance-1", 22)["status"], "revived")
+                state["scripts"].pop(0)
+                with self.assertRaises(ClientError) as busy:
+                    quick_revive(backend, "instance-1", 22)
+                self.assertEqual(busy.exception.code, "input_busy")
                 fallback.assert_not_called()
 
     def test_survival_only_uses_native_revive_without_cancelling_it(self) -> None:
         backend = MagicMock(root=Path("not-used"))
-        guard = {"id": "guard", "status": "running", "module_root": r"Z:\opt\beidou-pilot\bot",
-                 "modules": [{"name": "lib.survival"}]}
+        guard = {
+            "id": "guard",
+            "status": "running",
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.survival"}],
+        }
         state = {"run_id": "dev-run", "scripts": [guard]}
         with (
             patch("beidou_pilot.cli.control", return_value=nullcontext()),

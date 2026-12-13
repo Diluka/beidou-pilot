@@ -249,8 +249,12 @@ public:
             observation.data = TickCharacterView(observation.data);
             // Active temporary stats come from the GIVE_BUFF/CANCEL_BUFF packets
             // the bridge tracks, not from the skill maps.
-            observation.data["buffs"] = BeiDouBridge::NativeBuffs::Snapshot();
-            observation.data["buffs_status"] = "ok";
+            if (BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled()) {
+                observation.data["buffs"] = BeiDouBridge::NativeBuffs::Snapshot();
+                observation.data["buffs_status"] = "ok";
+            } else {
+                observation.data["buffs_status"] = "unavailable";
+            }
         }
         return observation;
     }
