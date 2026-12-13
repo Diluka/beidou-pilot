@@ -32,7 +32,9 @@ local function execution(ctx, manager, sample)
         or not combat.task_id or combat.task_id ~= order.combat_id then return end
     sample.combat_task = entry.session_id .. ":" .. combat.task_id
     sample.attacks = combat.attacks
-    if combat.skill_id and combat.skill_id > 0 then sample.skill = combat.skill_id end
+    -- 0 also represents no skill while waiting. It is a basic attack only on an engaged target.
+    if combat.skill_id and (combat.skill_id > 0 or combat.skill_id == 0 and combat.phase == "engaged"
+        and combat.target_id and combat.target_id > 0) then sample.skill = combat.skill_id end
 end
 
 local function inventory(inv, sample)

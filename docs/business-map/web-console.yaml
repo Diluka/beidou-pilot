@@ -81,6 +81,15 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/quick_party.py, value: quick_party, description: 查询当前队伍和同图列表，提交一次操作并核实回执。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.h, description: 游戏线程复核当前角色、队长、请求期限及邀请目标。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.cpp, description: 发送队伍请求，自动接受有效邀请，不接管移动或战斗。}
+  - id: web-console.hunt-analysis
+    kind: scenario
+    name: 查看角色本轮和历史狩猎
+    summary: 选中工作台后，查看角色自身的狩猎收益、时间和平台情况；不需要角色正在运行或已组队。
+    aliases: [狩猎分析, 历史狩猎, 经验趋势, 平台热点]
+    anchors:
+      - {kind: file, value: web/app/hunt-analysis.tsx, description: 展开才读取，切角色清除旧数据，区分近期、已结束和过期。}
+      - {kind: file, value: web/lib/hunt-log.ts, description: 只读所选工作台的轮转记录，跳过损坏行并标出可用范围。}
+      - {kind: file, value: tools/hunt-stats, description: 在宿主离线查看同口径的报告。}
   - id: web-console.coordinator
     kind: scenario
     name: 查看当前分区的狩猎协同
@@ -131,7 +140,23 @@ relations:
   - {from: web-console.party, type: constrained_by, to: web-console.access-boundary, summary: 查询和作业均需认证，变更请求校验同源。}
   - {from: web-console.coordinator, type: part_of, to: web-console, summary: 分区状态不依赖选中具体角色，浏览器仅供观察。}
   - {from: web-console.coordinator, type: constrained_by, to: web-console.access-boundary, summary: 仅登录后可查看指定环境的协同状态。}
+  - {from: web-console.hunt-analysis, type: part_of, to: web-console, summary: 按所选角色查看历史。}
+  - {from: web-console.hunt-analysis, type: constrained_by, to: web-console.access-boundary, summary: 登录后按工作台身份查阅报告。}
 flows:
+  - id: web-console.hunt-analysis.flow
+    name: 狩猎分析｜这轮数据是否值得比较
+    scenario: web-console.hunt-analysis
+    summary: 查看选中工作台的本轮或历史数据，先确认样本时效、覆盖和运行条件。
+    startsAt: select
+    steps:
+      - {id: select, kind: action, name: 选择工作台并展开分析, summary: 默认跟随最新，可锁定历史。切区和切角色不能沿用上一角色的记录。}
+      - {id: available, kind: decision, name: 有可读的狩猎记录吗, concept: hunt.analysis, summary: 只读两代本地采样，在浏览器展示汇总而非原始会话。}
+      - {id: missing, kind: outcome, name: 区分没有样本与读取失败, summary: 不把无数据判为零收益或仍在运行。}
+      - {id: compare, kind: outcome, name: 对照收益与移动代价, summary: 看有效覆盖、阶段占比、经验趋势、平台驻留和轨迹；不跨缺口补算。}
+    transitions:
+      - {from: select, to: available}
+      - {from: available, to: missing, when: 记录为空或读取失败}
+      - {from: available, to: compare, when: 有可用数据}
   - id: web-console.coordinator.flow
     name: 协调器｜两人是否真的分开打
     scenario: web-console.coordinator

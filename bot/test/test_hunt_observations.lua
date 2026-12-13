@@ -52,6 +52,11 @@ end
 
 local p = capture(false, true)
 assert(p.phase == "fight" and p.combat_task == "c:s:t2" and p.attacks == 11 and p.skill == 1001004)
+combat.skill_id, combat.target_id = 0, 55
+assert(capture().skill == 0)
+combat.phase = "positioning"
+assert(capture().skill == nil)
+combat.phase, combat.target_id, combat.skill_id = "engaged", nil, 1001004
 assert(p.mode == "solo" and p.party_generation == 3 and not p.party_id and not p.scope)
 assert(p.hp == 209 and p.mp == 0 and p.exp == 123 and p.mesos == 500 and p.level == 30 and p.job == 0)
 assert(p.weapon == 1452051 and p.ammo == 6 and p.potions == 22)

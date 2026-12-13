@@ -26,6 +26,17 @@ nodes:
       - {kind: file, value: bot/lib/hunt_range.lua, description: 按实际弓弩形象、弹药和动作框判断近身与投射。}
       - {kind: file, value: bot/lib/combat/jump_throw.lua, description: 专用战斗起跳与上升窗口。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
+  - id: hunt.analysis
+    kind: scenario
+    name: 单个角色的狩猎采样与分析
+    summary: 每个角色独立记录狩猎，区分单人、组队和已采纳分区。分析不控制移动、战斗或组队。
+    aliases: [狩猎分析, 单人采样, 收益统计, 平台热度, 狩猎轨迹]
+    anchors:
+      - {kind: document, value: docs/HUNT_ANALYSIS.md, description: 样本边界、收益口径和使用方式。}
+      - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
+      - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
+      - {kind: file, value: web/lib/hunt-statistics.ts, description: 按连续有效区间核算收益、时间和平台间的转移。}
+      - {kind: file, value: web/app/hunt-analysis.tsx, description: 可查看当前和历史狩猎，不依赖网页常开。}
   - id: hunt.coordination
     kind: scenario
     name: 多角色同图分区狩猎
@@ -65,9 +76,31 @@ relations:
   - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。新版主控确认复活、生命与返程后才重建任务。}
   - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
   - {from: hunt.coordination, type: part_of, to: hunt.loop, summary: 只有正在狩猎的角色才参与分区。失联不重发原任务。}
+  - {from: hunt.analysis, type: part_of, to: hunt.loop, summary: 新版狩猎开始后被动采样。未组队、未协调或无人查看时仍可记录。}
+  - {from: hunt.analysis, type: reads, to: game-observation.facts, summary: 只取本端事实，不把列表消失、经验变化或攻击意图当作本人击杀。}
   - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
   - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
 flows:
+  - id: hunt.analysis.flow
+    name: 狩猎分析｜一个角色这一轮的收益与时间去了哪里
+    scenario: hunt.analysis
+    summary: 先分清角色和狩猎轮次，再看连续观测内的收益、时间分布、驻留和移动。分析不反向调度角色。
+    startsAt: request
+    steps:
+      - {id: request, kind: decision, name: 仍是同一轮有效狩猎吗, summary: 按主控会话、请求、角色、地图和场景区分。停止、替换或交接不延续旧轮。}
+      - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。}
+      - {id: window, kind: decision, name: 相邻观察可以比较吗, summary: 核对时间、序号和运行条件，分别判断每项数据是否可用。}
+      - {id: skip, kind: action, name: 标出缺口, summary: 不能证明的收益不填零，不能确认的区间不连接轨迹。}
+      - {id: aggregate, kind: action, name: 累计有效区间, summary: 按有效时间计算速率，观察平台驻留、移动和怪物分布。}
+      - {id: view, kind: outcome, name: 查看本轮或历史样本, summary: 同时检查覆盖度和结束原因，未收到后续样本不宣称仍在狩猎。}
+    transitions:
+      - {from: request, to: record, when: 正在狩猎}
+      - {from: request, to: view, when: 停止或换轮}
+      - {from: record, to: window}
+      - {from: window, to: skip, when: 缺样或条件改变}
+      - {from: window, to: aggregate, when: 证据连续}
+      - {from: skip, to: view}
+      - {from: aggregate, to: view}
   - id: hunt.loop.flow
     name: 全图狩猎｜先清附近，顺路接下一群
     scenario: hunt.loop

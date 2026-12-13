@@ -1,0 +1,49 @@
+// Private per-workbench log format. A line is a point-in-time observation, not a delta.
+export type HuntMode = "solo" | "party" | "coordinated" | "unknown";
+export type HuntPhase = "fight" | "travel" | "wait" | "paused" | "unknown";
+export type HuntSample = {
+  schema: 1; run: string; seq: number; ts_ms: number; elapsed_ms: number;
+  character_id: number; map_id: number; scene_generation: number;
+  end_reason?: string; // Terminal marker only. No metrics on that line.
+  phase?: HuntPhase; mode?: HuntMode; party_id?: number; party_generation?: number;
+  scope?: string; // Stable for one assignment, not renewed revisions.
+  level?: number; job?: number; weapon?: number; skill?: number;
+  x?: number; y?: number; platform?: number; rope?: boolean;
+  hp?: number; mp?: number; exp?: number; mesos?: number; ammo?: number; potions?: number;
+  attacks?: number; combat_task?: string;
+  reward_exp?: number; reward_seq?: number;
+  // Sparse complete observation: [platform (0 = unassigned), template, visible count].
+  mobs?: [number, number, number][];
+  // Static geometry repeated periodically: [platform, left, right, reference y, spawn points].
+  platforms?: [number, number, number, number, number][];
+  gap?: boolean; // No continuous interval from the previous sample.
+};
+
+export type ObservedMetric = { value: number | null; coveredMs: number; perMinute: number | null };
+export type HuntReport = {
+  id: string; characterId: number; mapId: number; level: number | null; job: number | null;
+  weapon: number | null; skills: number[];
+  startMs: number; lastMs: number; durationMs: number; samples: number;
+  status: "recent" | "stale" | "ended"; endReason: string | null; partial: boolean;
+  lastPhase: HuntPhase; lastMode: HuntMode;
+  coveredMs: number; gapMs: number; gaps: number;
+  phases: Record<HuntPhase, number>; // ms
+  modes: Record<HuntMode, { durationMs: number; exp: ObservedMetric }>;
+  exp: ObservedMetric; mesos: ObservedMetric; rewards: ObservedMetric; rewardExp: ObservedMetric;
+  attacks: ObservedMetric; ammo: ObservedMetric; potions: ObservedMetric;
+  ropeMs: number; mobSamples: number;
+  platforms: { id: number; left: number | null; right: number | null; y: number | null;
+    spawns: number | null; dwellMs: number; avgVisible: number | null; exp: ObservedMetric }[];
+  monsters: { templateId: number; avgVisible: number; peak: number }[];
+  transfers: { from: number; to: number; count: number; elapsedMs: number }[];
+  track: { x: number; y: number; elapsedMs: number; breakBefore: boolean }[];
+  trend: { elapsedMs: number; exp: number | null }[]; // Cumulative observed character EXP.
+};
+
+export type HuntAnalysis = {
+  role: string;
+  validForMs: number; // Remaining freshness of the latest sample at read time.
+  runs: HuntReport[]; // newest first
+  skipped: number; // Malformed or incomplete records.
+  truncated: boolean;
+};
