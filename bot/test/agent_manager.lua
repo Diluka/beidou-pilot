@@ -411,6 +411,32 @@ commands={{id="stop-meal",kind="stop",_ok=true}}
 assert(manager.step(context,current) and not item.input_item_id and not current.active_request)
 assert(feed.status=="unconfirmed" and not current.maintenance.feeding)
 
+-- 危险地图上只提交一个宠物避险请求；停止和新命令会同时撤掉待发操作与移动。
+context.agent_maintenance=true
+context.tick.index=42
+-- 已经出战且没有整套待穿装备时，只读快照就足够，不需要野图开窗或移动。
+current.maintenance=worker.new(context)
+assert(manager.step(context,current) and current.maintenance.pet.reason=="active")
+assert(not current.maintenance.pet_window and not current.maintenance.handoff)
+pet.active,context.game.character.pet_care.active_count=false,0
+for _,command in ipairs({{id="stop-pet",kind="stop",_ok=true},
+    {id="move-now",kind="move",move_kind="npc",target='A\n"B',_ok=true}}) do
+    current.maintenance=worker.new(context)
+    assert(manager.step(context,current))
+    local request=published["agent.goal.request"]
+    assert(request.ground_only and not current.maintenance.handoff and not current.active_request)
+    assert(manager.step(context,current) and published["agent.goal.request"].epoch==request.epoch)
+    commands={command}
+    assert(manager.step(context,current))
+    local next_request=published["agent.goal.request"]
+    assert(not current.maintenance.pet_window and not current.maintenance.job and not current.maintenance.handoff)
+    if command.kind=="stop" then
+        assert(next_request.kind=="idle" and next_request.epoch==command.id)
+    else
+        assert(next_request.kind=="navigate" and next_request.request_id==command.id)
+    end
+end
+
 -- 穿过实际邮箱边界：两个技能号都需为正 int32，群攻不能漏进普通战斗或赶路命令。
 assert(os.execute("mkdir -p tmp/bot-test-build/hunt-cli/queue"))
 local inbox = {state = {bot_root = "tmp/bot-test-build/hunt-cli"}}

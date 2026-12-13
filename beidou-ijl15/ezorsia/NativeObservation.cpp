@@ -3,6 +3,7 @@
 #include "NativeObservation.h"
 #include "NativeEquipAction.h"
 #include "NativePetFacts.h"
+#include "PetLoadout.h"
 #include "NativeRemoteAttacks.h"
 #include "../../shared/lua-runtime/WorldMapImage.h"
 
@@ -130,8 +131,22 @@ MapleControl::Observation Collect(const std::string& domain) {
         try {
             result.data = selected();
             if (domain == "character" && equipmentCharacter != 0
-                && result.data["character_id"].Number() == equipmentCharacter)
-                result.data["pet_care"] = BeiDouBridge::NativePetFacts::Character(equipmentCharacter, GetTickCount64());
+                && result.data["character_id"].Number() == equipmentCharacter) {
+                auto care = BeiDouBridge::NativePetFacts::Character(equipmentCharacter, GetTickCount64());
+                if (care.Type() == Value::Kind::Object) {
+                    try {
+                        care["equipment"] = PetEquipment(equipmentCharacter);
+                        const auto current = PetPotions();
+                        if (current.manager) {
+                            if (care["login_hp_item"].Type() == Value::Kind::Number) care["hp_item"] = current.hp;
+                            if (care["login_mp_item"].Type() == Value::Kind::Number) care["mp_item"] = current.mp;
+                        }
+                    } catch (const ReadError&) {
+                        // A missing live reading is unknown, never a request to replace a column.
+                    }
+                }
+                result.data["pet_care"] = std::move(care);
+            }
             if (domain == "cashshop" && result.data["grid_count"].Number() == 1)
                 result.data["locker"] = BeiDouBridge::NativePetFacts::Locker();
             result.data["read_seconds"] =
@@ -159,11 +174,11 @@ MapleControl::Observation WorldRoute(const std::string& dataRoot, std::int64_t s
                                {"goal", goal}}),
                 "world_map_data_root_unavailable"};
     }
-    MapleControl::WorldMapModel model;
     std::string cacheState;
     std::string buildError;
-    if (!MapleControl::LoadOrBuildWorldMap(dataRoot, MapleControl::WorldMapCacheRootFromEnvironment(), model,
-                                           cacheState, buildError)) {
+    const auto* cached = MapleControl::WorldMapForClient(dataRoot, MapleControl::WorldMapCacheRootFromEnvironment(),
+                                                         cacheState, buildError);
+    if (!cached) {
         return {"unavailable",
                 Value::Object({{"source", "native_world_map"},
                                {"status", "unavailable"},
@@ -172,6 +187,7 @@ MapleControl::Observation WorldRoute(const std::string& dataRoot, std::int64_t s
                                {"goal", goal}}),
                 "world_map_unavailable"};
     }
+    const auto& model = *cached;
     const auto route = MapleControl::FindWorldRoute(model, start, goal);
     std::size_t edges = 0;
     for (const auto& scene : model.edges) edges += scene.second.size();

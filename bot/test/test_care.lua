@@ -5,25 +5,7 @@ local pet = require("lib.care.pet")
 local medicine = require("lib.care.medicine")
 local supply = require("lib.supply.plan")
 
--- 小怪猫、八件功能装备与配饰。报价是观测夹具，非静态商城价格。
 local cat = 5000003
-local bundle = {cat, 1812000, 1812001, 1812002, 1812003, 1812004, 1812005, 1812006, 1812007, 1802014}
-local function startup(credit)
-    local chosen = false
-    local state = pet.new(function(n)
-        assert(not chosen and n == #catalog.presets)
-        chosen = true
-        for i, preset in ipairs(catalog.presets) do
-            if preset.pet_id == cat then return i end
-        end
-        error("缺少小怪猫预设")
-    end)
-    local obs = {owned = false, nx_credit = credit, offers = {}}
-    for i, id in ipairs(bundle) do
-        obs.offers[id] = {item_id = id, sn = catalog.sn[id], price = i * 10}
-    end
-    return state, obs
-end
 
 for _, case in ipairs({
     {{}, "ownership_unknown"},
@@ -33,7 +15,7 @@ for _, case in ipairs({
     {{owned = true, active = false}, "pet_unconfirmed"},
     {{owned = true, active = false, pet_id = 0}, "pet_unconfirmed"},
 }) do
-    local state = pet.new(function() error("不能选购") end)
+    local state = pet.new()
     assert(not pet.step(state, case[1]) and state.done and state.reason == case[2])
     assert(not pet.step(state, {owned = false}))
 end
@@ -47,121 +29,28 @@ for _, case in ipairs({
     {{owned = false}, "pet_unconfirmed"},
     {{}, "pet_unconfirmed"},
 }) do
-    local state = pet.new(function() error("已有宠物不能选购") end)
+    local state = pet.new()
     local obs = {owned = true, active = false, pet_id = cat}
     local summon = pet.step(state, obs)
     assert(summon.kind == "summon" and summon.pet_id == cat and not state.done)
     assert(not pet.step(state, obs))
     obs = case[1]
-    obs.result = {seq = summon.seq, ok = true}
+    obs.result = {ok = true}
     assert(not pet.step(state, obs) and state.done and state.reason == case[2])
-    assert(not pet.step(state, {owned = false}) and state.seq == 1)
+    assert(not pet.step(state, {owned = false}))
 end
 
 do
-    local state, obs = startup(550)
-    obs.offers[1802014] = nil
-    assert(not pet.step(state, obs) and state.done and state.seq == 0)
-    state, obs = startup(nil)
-    assert(not pet.step(state, obs) and state.reason == "credit_unknown" and state.seq == 0)
-end
-
-for _, balance in ipairs({549, false}) do
-    local state, obs = startup(10)
-    local claim = pet.step(state, obs)
-    assert(claim.kind == "claim_newbie" and state.plan.total == 550)
-    assert(not pet.step(state, obs))
-    obs.result = {seq = claim.seq, ok = true}
-    obs.nx_credit = balance or nil
-    assert(not pet.step(state, obs) and state.done and state.seq == 1)
-    obs.nx_credit = 1000
-    assert(not pet.step(state, obs) and state.seq == 1)
-end
-
-do
-    local state, obs = startup(549)
-    local claim = pet.step(state, obs)
-    obs.result, obs.nx_credit = {seq = claim.seq, ok = true}, 600
-    obs.offers[1802014].price = 150
-    assert(not pet.step(state, obs) and state.reason == "offer_changed")
-    state, obs = startup(549)
-    claim = pet.step(state, obs)
-    obs.result, obs.nx_credit, obs.active = {seq = claim.seq, ok = true}, 600, true
-    assert(not pet.step(state, obs) and state.reason == "ownership_changed")
-end
-
-local function settle(obs, action)
-    obs.result = {seq = action.seq, ok = true, item_id = action.item_id, sn = action.sn,
-        price = action.price, delivered = true}
-    obs.nx_credit = obs.nx_credit - action.price
-    obs.pet_id, obs.owned, obs.active = cat, true, false
-end
-
-for _, missing in ipairs({"delivered", "sn", "item_id", "price", "ok", "debit"}) do
-    local state, obs = startup(550)
-    local buy = pet.step(state, obs)
-    assert(buy.kind == "buy" and buy.item_id == cat)
-    settle(obs, buy)
-    if missing == "debit" then obs.nx_credit = 550 else obs.result[missing] = nil end
-    assert(not pet.step(state, obs) and state.reason == "purchase_unconfirmed")
-    assert(not pet.step(state, obs) and state.seq == 1)
-end
-
-for _, matches in ipairs({true, false}) do
-    local state, obs = startup(550)
-    local purchase = pet.step(state, obs)
-    settle(obs, purchase)
-    obs.result.delivery, obs.result.instance = "locker", "pet-receipt"
-    local transfer = pet.step(state, obs)
-    assert(transfer.kind == "withdraw" and transfer.item_id == cat and transfer.instance == "pet-receipt")
-    assert(not pet.step(state, obs))
-    obs.result = {seq = transfer.seq, ok = true, in_inventory = true, item_id = cat,
-        instance = matches and "pet-receipt" or "other-receipt"}
-    local next_action = pet.step(state, obs)
-    if matches then
-        assert(next_action.kind == "buy" and next_action.item_id == bundle[2])
-    else
-        assert(not next_action and state.reason == "withdraw_unconfirmed")
+    local state = pet.new()
+    local action = pet.step(state, {owned = false, purchase = true, login = true})
+    assert(action.kind == "pet_set_login" and action.manifest == state.manifest)
+    local rows = 0
+    for id, sn in action.manifest:gmatch("(%d+):(%d+):0;") do
+        rows = rows + 1
+        assert(catalog.sn[tonumber(id)] == tonumber(sn))
+        if rows == 1 then assert(tonumber(id) == state.pet_id) end
     end
-end
-
-local function buy_all()
-    local state, obs = startup(549)
-    local claim = pet.step(state, obs)
-    obs.result, obs.nx_credit = {seq = claim.seq, ok = true}, 550
-    for i, id in ipairs(bundle) do
-        local buy = pet.step(state, obs)
-        assert(buy.kind == "buy" and buy.item_id == id and buy.price == i * 10)
-        assert(not pet.step(state, obs)) -- 上一单回执不能重复推进
-        settle(obs, buy)
-    end
-    assert(obs.nx_credit == 0)
-    local summon = pet.step(state, obs)
-    assert(summon.kind == "summon" and summon.pet_id == cat)
-    obs.result, obs.active, obs.equipment = {seq = summon.seq, ok = true}, true, {}
-    for i = 2, #bundle do obs.equipment[bundle[i]] = false end
-    return state, obs
-end
-
-do
-    local state, obs = buy_all()
-    for i = 2, #bundle do
-        local equip = pet.step(state, obs)
-        assert(equip.kind == "equip" and equip.pet_id == cat and equip.item_id == bundle[i])
-        obs.result = {seq = equip.seq, ok = true}
-        obs.equipment[equip.item_id] = true
-    end
-    assert(not pet.step(state, obs) and state.done and state.reason == "ready")
-    state, obs = buy_all()
-    obs.active = false
-    assert(not pet.step(state, obs) and state.reason == "summon_unconfirmed")
-    state, obs = buy_all()
-    obs.equipment = nil
-    assert(not pet.step(state, obs) and state.reason == "equip_unconfirmed")
-    state, obs = buy_all()
-    local equip = pet.step(state, obs)
-    obs.result = {seq = equip.seq, ok = true}
-    assert(not pet.step(state, obs) and state.reason == "equip_unconfirmed")
+    assert(rows == 10 and not pet.step(state, {owned = false, purchase = true}))
 end
 
 -- 直接使用统一补给的计划，验证在包用药、低库存和采购目标是不同事实。

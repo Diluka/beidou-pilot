@@ -41,6 +41,7 @@ local function scenario(root)
         poll = function() local batch = queue; queue = {}; return {events = batch} end,
     }
     game.player = {
+        status = function() return {slots={item={}}} end,
         move = function(dir) e.held = dir; return true end,
         jump = function(held) e.jump = held ~= false; return true end,
         stop = function(scope) assert(scope == "owned"); e.held, e.jump = nil, false; return true end,
@@ -61,6 +62,18 @@ local function scenario(root)
 end
 
 local e = scenario()
+do
+    -- 原图刷点高于平台 97 像素；落脚点编号能确认来源，不能放宽实时怪物判断。
+    local high = scenario()
+    high.data.navigation.platforms[1].foothold_ids = {45}
+    high.data.monster_spawns = {{x = 20, y = 3, foothold = 45}}
+    high.tick(0)
+    assert(high.tick(5).platform == 2)
+    local unknown = scenario()
+    unknown.data.monster_spawns = {{x = 20, y = 3, foothold = 45}}
+    unknown.tick(0)
+    assert(not unknown.tick(5) and unknown.reason == "monster_unlocated")
+end
 assert(not e.tick(0) and not e.tick(4.99))
 local first = e.tick(5)
 assert(first.platform == 2 and first.slots == "move" and e.reason == "moving_platform")
@@ -202,6 +215,52 @@ do
     assert(os.remove(root .. "/advance.request"))
     assert(os.remove(path))
 end
+-- 宠物准备复用同一条调度目标；待放键时即使角色没有移位，怪物到达也要重新避险。
+do
+    local manager = require("lib.agent.manager")
+    local f = scenario(root)
+    local ctx, state = f.context(string.rep("b", 32)), manager.new()
+    local stopped, released = {}, false
+    ctx.agent_maintenance, ctx.plugin_root, ctx.plugin_package_root = true, "bot", "bot"
+    ctx.plugins = {
+        start = function(id) return id end,
+        stop = function(id, why) assert(why == "agent_handoff"); stopped[id] = true; return true end,
+    }
+    ctx.tick.session_status = function(id)
+        return {status = stopped[id] and "cancelled" or "running", control_released = released}
+    end
+    local function control(t)
+        ctx.tick.time, ctx.tick.index = t, (ctx.tick.index or 0) + 1
+        local result = manager.step(ctx, state)
+        f.scheduler_id = state.sessions["agent:scheduler"].session_id
+        return result
+    end
+    f.c.level, f.c.job = 29, 200
+    f.game.inventory = {status = "ok", checksums_valid = true, items = {{inventory_type = 5, slot = 1, item_id = 5000001}}}
+    assert(control(0) and not state.maintenance.handoff)
+    assert(f.facts["agent.goal.request"].ground_only and f.tick(0).platform == 2)
+    f.c.x, f.c.y = 150, 40
+    f.tick(0.2); f.tick(0.3); f.tick(0.4)
+    assert(control(0.4) and not state.maintenance.handoff)
+    f.tick(1.5)
+    local publisher = f.scheduler_id
+    f.scheduler_id = "stale"
+    assert(control(1.5) and not state.maintenance.handoff)
+    assert(f.scheduler_id == publisher and control(1.6) and state.maintenance.handoff.operation.kind == "pet_check")
+    assert(control(1.7) and next(stopped))
+    f.mobs[2], released = {x = 140, y = 40}, true
+    assert(control(1.8) and not state.maintenance.handoff and not io.open(root .. "/agent-operation.request"))
+    assert(control(2) and f.scheduler_id ~= publisher)
+    f.tick(2)
+    assert(f.reason == "no_refuge" and control(2.1) and not state.maintenance.handoff)
+    f.mobs[2] = nil
+    f.tick(3.2); f.tick(4.3)
+    assert(control(4.3) and state.maintenance.handoff and f.accepts == 1)
+    assert(control(4.4))
+    local action = control(4.5)
+    assert(action.kind == "agent_operation" and action.operation.kind == "pet_check")
+    assert(os.remove(root .. "/agent-operation.request"))
+end
 do
     -- 仅有刷怪平台且无绳：不能把「没有输入」误作安全；换图后旧请求也不能授权。
     local f = scenario(root)
@@ -215,6 +274,113 @@ do
     f.data.monster_spawns = {}
     f.facts["agent.profession.refuge"] = nil
     assert(not f.tick(2.2) and not f.facts["agent.profession.refuge"])
+end
+-- 商城回到同一张图会改变落点。整套已到账时只接续召唤、穿戴，不重选清单。
+do
+    local maintenance = require("lib.agent.maintenance")
+    local f = scenario(root)
+    local ctx = f.context(string.rep("c", 32))
+    ctx.agent_maintenance, ctx.agent_login = true, true
+    ctx.tick.time, ctx.tick.index = 0, 1
+    f.c.x, f.c.y = 150, 40
+    f.scheduler_id = "pet-scheduler"
+    local scheduler = {session_id = f.scheduler_id}
+    local care = {character_id = 7, generation = 1, pets = {}, active_count = 0, inventory_complete = true, equipment = {}}
+    f.c.pet_care = care
+    f.game.inventory = {status = "ok", checksums_valid = true, items = {}, equipped = {}}
+    local worker = maintenance.new(ctx)
+    local function step(t)
+        ctx.tick.time, ctx.tick.index = t, ctx.tick.index + 1
+        return maintenance.step(worker, ctx, nil, false, false, scheduler)
+    end
+    local function send(kind)
+        local action = assert(maintenance.release(worker, ctx, {}))
+        assert(action.operation.kind == kind and os.remove(root .. "/agent-operation.request"))
+        return action
+    end
+    local function resume(action, result)
+        result.map_id, result.scene_generation = f.scene.map_id, f.scene.scene_generation
+        ctx.agent_resume = {character_id = 7, operation = action.operation, result = result, resume = action.resume}
+        worker = maintenance.new(ctx)
+        ctx.agent_resume = nil
+    end
+    assert(not step(0) and not worker.handoff)
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    f.tick(0); f.tick(1.1)
+    assert(step(1.1).kind == "yield")
+    local purchase = send("pet_set_login")
+    local manifest = purchase.operation.manifest:gsub(":0;", ":1;")
+    local delivered = {ok = true, status = "delivered_set", character_id = 7, manifest = manifest,
+        credit = 10, credit_after = 0, items = {}}
+    for item, sn in manifest:gmatch("(%d+):(%d+):1;") do
+        local i = #delivered.items + 1
+        local slot = i == 1 and 1 or i - 1
+        delivered.items[i] = {item_id = tonumber(item), sn = tonumber(sn), price = 1, slot = slot,
+            instance = tostring(i), credit_after = 10 - i}
+        f.game.inventory.items[i] = {item_id = tonumber(item), inventory_type = i == 1 and 5 or 1, slot = slot}
+    end
+    local id = delivered.items[1].item_id
+    care.generation, f.scene.scene_generation = 2, 2
+    care.pets[1] = {item_id = id, slot = 1, instance = "1", active = false, fullness = 90}
+    f.c.x, f.c.y = 20, 100
+    resume(purchase, delivered)
+    assert(not step(2) and not worker.handoff and worker.pet_window.operation.kind == "pet_summon")
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    assert(f.tick(2).platform == 2 and not step(2.1) and not worker.handoff)
+    f.c.x, f.c.y = 150, 40
+    f.tick(2.2); f.tick(2.3); f.tick(2.4); f.tick(3.5)
+    assert(step(3.5).kind == "yield")
+    -- 同一场景放键过程中再次被击退，旧落点也不能授权。
+    f.c.x, f.c.y = 20, 100
+    assert(not maintenance.release(worker, ctx, {}) and not worker.handoff)
+    assert(not step(4) and worker.pet_window.operation.item_id == id)
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    assert(f.tick(4).platform == 2)
+    f.c.x, f.c.y = 150, 40
+    f.tick(4.2); f.tick(4.3); f.tick(4.4); f.tick(5.5)
+    assert(step(5.5).kind == "yield")
+    local summon = send("pet_summon")
+    care.active_count, care.pets[1].active = 1, true
+    resume(summon, {ok = true, status = "active"})
+    assert(not step(6) and worker.pet_window.operation.kind == "pet_wear")
+    local pending = worker.pet_window.operation.item_id
+    maintenance.cancel(worker)
+    -- 有直通本图回城点的普通门时，避免再跨过危险刷怪层。保留原物品，不重做购买。
+    f.c.x, f.c.y = 20, 100
+    f.data.return_map = 2
+    f.data.monster_spawns = {{x=60,y=100}}
+    f.data.portals = {{name="east",type=2,x=250,y=99,target_map_id=2}}
+    resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},
+        {ok = true, status = "active"})
+    local crossing = assert(step(6.1))
+    assert(crossing.kind=="move" and crossing.request.portal=="east" and crossing.request.target_map_id==2)
+    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    maintenance.cancel(worker)
+    worker = maintenance.new(ctx)
+    local direct = assert(step(6.2))
+    assert(direct.kind=="move" and direct.request.target_map_id==2 and not worker.handoff)
+    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    direct.request.request_id = "town"
+    f.scene.map_id, f.scene.scene_generation = 2, 3
+    f.data.monster_spawns, f.mobs[1] = {}, nil
+    f.game.dialog = {dialog_open=true, npc_id=9000066,dialog_type=0,script_dialog_open=false,
+        registered_talk_count=1,focused_talk_dialog_open=true,choices={},lines={"exploration"}}
+    assert(maintenance.step(worker,ctx,{request_id="town",state="done"}).kind=="yield")
+    local notice=send("dismiss_notice")
+    f.game.dialog=nil
+    resume(notice,{ok=true,status="dismissed"})
+    assert(step(6.3).kind=="yield" and send("pet_wear").operation.item_id==pending)
+    f.scene.map_id, f.scene.scene_generation, f.mobs[1] = 1, 2, {x=60,y=100,active=true}
+    f.data.return_map, f.data.monster_spawns, f.data.portals = nil, {}, nil
+    f.c.x, f.c.y = 150, 40
+    -- 新会话只凭本次完整库存和出战回执续穿，登录快照并不能证明已经穿好。
+    care.login_equipment = {["23"] = pending}
+    resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},
+        {ok = true, status = "active"})
+    assert(not step(7) and worker.pet_window.operation.kind == "pet_wear")
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    f.tick(7); f.tick(8.1)
+    assert(step(8.1).kind == "yield" and send("pet_wear").operation.item_id == pending)
 end
 assert(os.remove(root .. "/config.conf"))
 
@@ -245,6 +411,13 @@ e.data.monster_spawns = {{x = 110, y = -60}}
 e.tick(0)
 local rope = e.tick(5)
 assert(rope.goal_kind == "rope" and rope.y == 20 and rope.rope == 1, "no safe platform; choose clear rope")
+do
+    local f = scenario()
+    f.data.navigation, f.data.monster_spawns = nav, e.data.monster_spawns
+    f.facts["agent.goal.request"] = {kind = "advance_refuge", epoch = "pet", map_id = 1,
+        scene_generation = 1, character_id = 7, ground_only = true}
+    assert(not f.tick(0) and f.reason == "no_refuge", "宠物操作不能借用绳上落点")
+end
 e.c.x, e.c.y, e.c.on_ground, e.c.on_rope = 150, 20, false, true
 e.tick(5.1); e.tick(5.2); e.tick(5.3)
 assert(e.result == "arrived" and e.reason == "safe_rope" and not e.held and not e.jump)

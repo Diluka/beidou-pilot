@@ -124,6 +124,31 @@ void CacheContract(const std::string& data, const std::string& cache) {
               << "}\n";
 }
 
+void ClientContract(const std::string& data, const std::string& cache, const std::string& otherData) {
+    std::string state;
+    std::string error;
+    const auto* first = WorldMapForClient(data, cache, state, error);
+    Check(first && state == "hit", "first client load verifies the disk cache");
+
+    // An empty higher-priority Map002 hides the fixture's Map tree. A fresh
+    // inventory must fail, even though a verified disk cache exists.
+    std::filesystem::create_directories(std::filesystem::path(data) / "Map002");
+    WorldMapModel fresh;
+    Check(!LoadOrBuildWorldMap(data, cache, fresh, state, error) && error == "world_map_data_unavailable",
+          "explicit load still checks the source");
+    const auto* warm = WorldMapForClient(data, cache, state, error);
+    Check(warm == first && state == "memory" && error.empty(), "reuse the verified snapshot without scanning");
+    Check(FindWorldRoute(*warm, 101000000, 103000000).legs.size() == 2, "warm route remains usable");
+
+    Check(!WorldMapForClient(data, "", state, error) && state.empty() && error == "world_map_data_unavailable",
+          "changing only the cache root triggers validation");
+    Check(!WorldMapForClient(data, cache, state, error), "failed switch evicts the previous model");
+    const auto* other = WorldMapForClient(otherData, cache, state, error);
+    Check(other && error.empty() && other->scenes.size() == 1, "load a different source after failure");
+    Check(!WorldMapForClient(data, cache, state, error), "data root alone invalidates the snapshot");
+    std::cout << "{\"client\":\"ok\"}\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -132,6 +157,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc == 4 && std::string(argv[1]) == "cache") return CacheContract(argv[2], argv[3]), 0;
-    std::cerr << "usage: world_map_contract model | cache DATA CACHE\n";
+    if (argc == 5 && std::string(argv[1]) == "client") return ClientContract(argv[2], argv[3], argv[4]), 0;
+    std::cerr << "usage: world_map_contract model | cache DATA CACHE | client FIXTURE CACHE OTHER_DATA\n";
     return 2;
 }

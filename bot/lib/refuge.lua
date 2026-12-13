@@ -81,8 +81,13 @@ function M.ranged_risk(graph, spawns, mobs)
         local sources = {}
         for _, spawn in ipairs(spawns) do
             local index = terrain.platform_at(graph, spawn.x, spawn.y, graph.model.stand_height)
-            if not index then return nil end
-            sources[index] = true
+            -- 地图里的出生坐标可以在站立高度以上。只接受地形中唯一对应的原始落脚点，
+            -- 不扩大活怪的定位容差。两种定位均有效时，把两处都当成有风险。
+            local mapped = graph.foothold_platform and graph.foothold_platform[spawn.foothold]
+            local floor = mapped and graph.platforms[mapped]
+            if floor and spawn.x >= floor.left and spawn.x <= floor.right then sources[mapped] = true
+            elseif not index then return nil end
+            if index then sources[index] = true end
         end
         local edges = {}
         for from, source in ipairs(graph.platforms) do

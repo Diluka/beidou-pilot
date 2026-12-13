@@ -19,6 +19,8 @@ struct Item {
 struct State {
     bool complete = false;
     std::vector<Item> items; // Only authoritative when complete, including for an empty list.
+    Item lastWithdrawal{};
+    std::uint16_t destination = 0;
 
     void Observe(const unsigned char* data, std::size_t size) {
         if (!data || size < 2) {
@@ -89,6 +91,8 @@ private:
             const auto characterSlots = U16(p + size - 2);
             if (!storageSlots || storageSlots > INT8_MAX || !characterSlots || characterSlots > INT8_MAX) return false;
             complete = false;
+            lastWithdrawal = {};
+            destination = 0;
             items.clear();
             items.reserve(count);
             for (std::size_t i = 0; i < count; ++i)
@@ -112,6 +116,8 @@ private:
             if (!complete) return false;
             for (auto it = items.begin(); it != items.end(); ++it) {
                 if (!MatchesWithdrawal(*it, p, size)) continue;
+                lastWithdrawal = *it;
+                destination = U16(p);
                 items.erase(it);
                 return true;
             }

@@ -1,129 +1,167 @@
--- 每次启动一个状态；由调用方交接动作，并在收到终局回执时提供新的观测。
--- owned=false 必须能排除所有已有宠物；未出战、背包未命中均不足以判定。
+-- 每次登录一次准备。商城只发整套请求；出战和穿戴共用同一套实物核验。
 local catalog = require("lib.care.catalog")
 local M = {}
 
-function M.new(random)
-    return {random = random or math.random, seq = 0, done = false}
+function M.new()
+    return {done = false}
 end
 
 local function finish(state, reason)
     state.done, state.reason = true, reason
 end
 
-local function issue(state, action)
-    state.seq = state.seq + 1
-    action.seq = state.seq
-    state.pending = action
-    return action
+-- 清单经过原生终态；只传一个字符串。价格 0 只用于首次询价，不能用来核算余额。
+local function manifest(items)
+    local entries = {}
+    for i, item in ipairs(items) do
+        entries[i] = ("%d:%d:%d;"):format(item.item_id, item.sn, item.price or 0)
+    end
+    return table.concat(entries)
 end
 
--- 已有和新购宠物共用出战核验。pet_id 只在能唯一确定召唤目标时提供。
-local function prepare(state, obs)
-    local target = state.summon_target or (state.preset and state.preset.pet_id)
-    if obs.owned ~= true or (target and obs.pet_id ~= target) then return finish(state, "pet_unconfirmed") end
-    if obs.active == false and not state.summon_target then
-        local id = obs.pet_id
-        if type(id) ~= "number" or id <= 0 or id % 1 ~= 0 then return finish(state, "pet_unconfirmed") end
-        state.summon_target = id
-        return issue(state, {kind = "summon", pet_id = id})
+local function quoted(preset, text)
+    if type(text) ~= "string" then return end
+    local offers = {}
+    for id, sn, price in text:gmatch("(%d+):(%d+):(%d+);") do
+        offers[tonumber(id)] = {item_id = tonumber(id), sn = tonumber(sn), price = tonumber(price)}
     end
-    if obs.active ~= true then return finish(state, "summon_unconfirmed") end
-    if not state.preset then return finish(state, "active") end
+    local plan = catalog.plan(preset, offers)
+    if plan and manifest(plan.items) == text then return plan end
+end
 
-    -- 除自带能力外，技能与配饰都以对应装备实际穿戴为准。每次推进都复核前面的槽位。
-    local equipment = obs.equipment or {}
-    for _, item in ipairs(state.plan.items) do
-        if item.kind ~= "pet" then
-            local id = item.item_id
-            local equipped = equipment[id]
-            if equipped == false and not state.attempted[id] then
-                state.attempted[id] = true
-                return issue(state, {kind = "equip", pet_id = target, item_id = id, skill = item.skill})
+local function preset_for(id)
+    for _, preset in ipairs(catalog.presets) do
+        if preset.pet_id == id then return preset end
+    end
+end
+
+-- 正数是装备栏原槽，负数是实时穿戴槽。只允许本次目标从原槽穿上，其余均须留在原位。
+local function prepare(state, obs, items)
+    if obs.owned ~= true or obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot then
+        return finish(state, "pet_changed")
+    end
+    if obs.count ~= #items - 1 then return finish(state, "equipment_changed") end
+    local worn = 0
+    for i = 2, #items do
+        local pos = obs.positions[tostring(items[i].item_id)]
+        if not pos then return finish(state, "equipment_changed") end
+        if pos < 0 then
+            if worn ~= i - 2 then return finish(state, "equip_unconfirmed") end
+            worn = worn + 1
+        end
+        if state.positions then
+            local original = state.positions[tostring(items[i].item_id)]
+            if obs.wearing and i == state.worn + 2 then
+                if pos >= 0 or obs.occupied[original] then return finish(state, "equip_unconfirmed") end
+            elseif pos ~= original then
+                return finish(state, "equipment_changed")
             end
-            if equipped ~= true then return finish(state, "equip_unconfirmed") end
         end
     end
-    return finish(state, "ready")
+    state.positions, state.worn = obs.positions, worn
+    if not obs.active then
+        if state.resume_only or obs.wearing then return finish(state, "summon_unconfirmed") end
+        return {kind = "pet_summon", item_id = state.pet_id, slot = state.slot}
+    end
+    local next_item = items[worn + 2]
+    if not next_item then return finish(state, "ready") end
+    return {kind = "pet_wear", item_id = next_item.item_id, slot = obs.positions[tostring(next_item.item_id)],
+        pet_id = state.pet_id, instance = tonumber(state.instance)}
+end
+
+-- 核验上次发出的动作，不从进度重发。预设可以跨会话重建，实际价格必须与上次完全一致。
+function M.matches(state, op)
+    local preset = preset_for(state.pet_id)
+    if not preset or op.kind ~= state.phase then return false end
+    local items = catalog.items(preset)
+    if not items then return false end
+    if not state.resume_only then
+        if state.quoted then
+            if not quoted(preset, state.manifest) then return false end
+        elseif state.manifest ~= manifest(items) then return false end
+        if not state.instance then
+            if op.kind == "claim_newbie" then return state.quoted end
+            return (op.kind == "pet_set" or op.kind == "pet_set_login") and op.manifest == state.manifest
+        end
+        if op.kind == "pet_summon" then return op.item_id == state.pet_id and op.slot == state.slot end
+    end
+    if op.kind ~= "pet_wear" or not state.positions or not state.worn then return false end
+    local item = items[state.worn + 2]
+    return item and op.item_id == item.item_id and op.slot == state.positions[tostring(item.item_id)]
+        and op.pet_id == state.pet_id and op.instance == tonumber(state.instance)
 end
 
 function M.step(state, obs)
     if state.done then return end
-    local pending = state.pending
-    if pending then
-        local result = obs.result
-        if not result or result.seq ~= pending.seq then return end
-        state.pending = nil
-        if pending.kind == "buy" then
-            -- 商城扣费不能证明物品已到账。任一后验不成立都不继续花钱，也不重发。
-            if result.ok ~= true or result.delivered ~= true or result.item_id ~= pending.item_id
-                or result.sn ~= pending.sn or result.price ~= pending.price
-                or obs.nx_credit ~= pending.credit_before - pending.price then
-                return finish(state, "purchase_unconfirmed")
+    local result = obs.result
+    if not state.pet_id then
+        if obs.purchase and obs.owned == false and not obs.active then
+            if #catalog.presets == 0 then return finish(state, "no_preset") end
+            local preset = catalog.presets[math.random(#catalog.presets)]
+            local items, reason = catalog.items(preset)
+            if not items then return finish(state, reason) end
+            state.pet_id, state.manifest = preset.pet_id, manifest(items)
+            return {kind = obs.login and "pet_set_login" or "pet_set", manifest = state.manifest}
+        end
+        if obs.owned ~= true then return finish(state, "ownership_unknown") end
+        if obs.active == false then
+            if type(obs.pet_id) ~= "number" or obs.pet_id <= 0 or obs.pet_id % 1 ~= 0 then
+                return finish(state, "pet_unconfirmed")
             end
-            -- 商城只确认保管箱到账时，先绑定实际物品实例取出；未进背包不继续消费。
-            if result.delivery == "locker" then
-                if type(result.instance) ~= "string" or result.instance == "" then
-                    return finish(state, "withdraw_unconfirmed")
-                end
-                return issue(state, {kind = "withdraw", item_id = pending.item_id, instance = result.instance,
-                    price = pending.price, credit = obs.nx_credit})
-            elseif result.delivery and result.delivery ~= "inventory" then
-                return finish(state, "purchase_unconfirmed")
-            end
-            state.remaining = state.remaining - pending.price
-            state.index = state.index + 1
-        elseif pending.kind == "withdraw" then
-            if result.ok ~= true or result.in_inventory ~= true or result.item_id ~= pending.item_id
-                or result.instance ~= pending.instance or obs.nx_credit ~= pending.credit then
-                return finish(state, "withdraw_unconfirmed")
-            end
-            state.remaining = state.remaining - pending.price
-            state.index = state.index + 1
-        elseif pending.kind ~= "claim_newbie" and result.ok ~= true then
-            return finish(state, pending.kind .. "_unconfirmed")
+            state.pet_id = obs.pet_id
+            return {kind = "summon", pet_id = obs.pet_id}
+        end
+        return finish(state, obs.active == true and "active" or "summon_unconfirmed")
+    end
+    if not state.manifest and not state.resume_only then
+        if not result then return end
+        if not obs.owned or obs.pet_id ~= state.pet_id then return finish(state, "pet_unconfirmed") end
+        return finish(state, result.ok == true and obs.active == true and "active" or "summon_unconfirmed")
+    end
+    local preset = preset_for(state.pet_id)
+    if not preset then return finish(state, "no_preset") end
+    if state.instance then
+        local items, reason = catalog.items(preset)
+        if not items then return finish(state, reason) end
+        return prepare(state, obs, items)
+    end
+    if not result then return end
+    if obs.claimed then
+        if obs.owned then return finish(state, "ownership_changed") end
+        return {kind = "pet_set", manifest = state.manifest}
+    end
+    if result.status == "stored_in_locker" then return finish(state, "stored_in_locker") end
+    local plan = quoted(preset, result.manifest)
+    if not plan or (state.quoted and result.manifest ~= state.manifest) then return finish(state, "offer_changed") end
+    local credit = type(result.credit) == "number" and math.tointeger(result.credit)
+    if not credit or credit < 0 then return finish(state, "credit_unknown") end
+    if result.status == "insufficient_credit" then
+        if obs.owned or result.items or result.credit_after or credit >= plan.total then
+            return finish(state, "purchase_unconfirmed")
+        end
+        if state.quoted then return finish(state, "insufficient_credit") end
+        state.quoted, state.manifest = true, result.manifest
+        return {kind = "claim_newbie"}
+    end
+    if result.status ~= "delivered_set" or credit < plan.total or type(result.items) ~= "table"
+        or #result.items ~= #plan.items or result.credit_after ~= credit - plan.total then
+        return finish(state, "purchase_unconfirmed")
+    end
+    for i, item in ipairs(plan.items) do
+        local row = result.items[i]
+        credit = credit - item.price
+        if type(row) ~= "table" or row.item_id ~= item.item_id or row.sn ~= item.sn or row.price ~= item.price
+            or row.credit_after ~= credit or type(row.instance) ~= "string" or not row.instance:match("^[1-9]%d*$") then
+            return finish(state, "purchase_unconfirmed")
+        end
+        if i == 1 then
+            if row.slot ~= obs.slot or row.instance ~= obs.instance then return finish(state, "pet_changed") end
+        elseif not row.slot or row.slot ~= obs.positions[tostring(item.item_id)] or row.slot <= 0 then
+            return finish(state, "delivery_mismatch")
         end
     end
-
-    if not state.preset then
-        -- 召唤后即使所有权变得不可读或出现矛盾，也只能核验原目标，不得转入首购。
-        if state.summon_target or obs.owned == true then return prepare(state, obs) end
-        if obs.owned ~= false or obs.active == true then return finish(state, "ownership_unknown") end
-        if #catalog.presets == 0 then return finish(state, "no_preset") end
-        state.preset = catalog.presets[state.random(#catalog.presets)]
-        local plan, reason = catalog.plan(state.preset, obs.offers)
-        if not plan then return finish(state, reason) end
-        state.plan, state.index, state.remaining = plan, 1, plan.total
-        state.attempted = {}
-    end
-
-    local item = state.plan.items[state.index]
-    if not item then return prepare(state, obs) end
-    if state.index == 1 and (obs.owned ~= false or obs.active == true) then
-        return finish(state, "ownership_changed")
-    end
-    local credit = obs.nx_credit
-    if type(credit) ~= "number" or credit < 0 or credit % 1 ~= 0 then return finish(state, "credit_unknown") end
-    if credit < state.remaining then
-        if state.claim_requested or state.index > 1 then return finish(state, "insufficient_credit") end
-        state.claim_requested = true
-        return issue(state, {kind = "claim_newbie"})
-    end
-    -- 福利只以重读的实际点券为准。按原清单复核所有未买商品，不换宠、不改价。
-    for i = state.index, #state.plan.items do
-        local expected = state.plan.items[i]
-        local offer = obs.offers and obs.offers[expected.item_id]
-        if not offer or offer.item_id ~= expected.item_id or offer.sn ~= expected.sn or offer.price ~= expected.price then
-            return finish(state, "offer_changed")
-        end
-    end
-    return issue(state, {
-        kind = "buy",
-        item_id = item.item_id,
-        sn = item.sn,
-        price = item.price,
-        credit_before = credit,
-    })
+    state.quoted, state.manifest, state.instance, state.slot = true, result.manifest, obs.instance, obs.slot
+    return prepare(state, obs, plan.items)
 end
 
 return M

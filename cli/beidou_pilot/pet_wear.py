@@ -1,9 +1,9 @@
-"""独占背包穿一件宠物装备，经商城回图后再确认穿戴结果。"""
+"""独占背包穿一件宠物装备，在原场景核对背包和实时装备。"""
 
 import time
 from typing import cast
 
-from . import cashshop, pet, pet_offers, ui
+from . import pet, pet_offers, ui
 from .backend import Backend, ClientError, JsonObject
 from .control_lease import require_maintenance
 from .engines.inventory import InventorySnapshot
@@ -27,9 +27,7 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
         scene = start["scene_generation"]
 
         def check() -> None:
-            state = browser.check(field=True, returned=scene != start["scene_generation"])
-            if state["scene_generation"] != scene:
-                raise ClientError("scene_changed", "穿戴期间角色不在原地图或场景已变化。")
+            browser.check(field=True)
 
         def verify(data: JsonObject) -> None:
             client = data.get("client")
@@ -58,10 +56,10 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
                 or type(care.get("generation")) is not int
                 or care.get("active_count") != 1
                 or not isinstance(care.get("pets"), list)
-                or not isinstance(care.get("login_equipment"), dict)
+                or not isinstance(care.get("equipment"), dict)
             ):
                 raise ClientError("pet_unavailable", "未确认完整背包、宠物装备和唯一出战宠物。")
-            worn = care["login_equipment"]
+            worn = care["equipment"]
             if any(
                 not key.isdecimal()
                 or not 1 <= int(key) <= 100
@@ -69,7 +67,7 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
                 or code // 10000 not in (180, 181)
                 for key, code in worn.items()
             ):
-                raise ClientError("equipment_unknown", "登录宠物装备槽位或物品身份未知。")
+                raise ClientError("equipment_unknown", "实时宠物装备槽位或物品身份未知。")
             pets = care["pets"]
             if any(not isinstance(p, dict) or type(p.get("active")) is not bool for p in pets):
                 raise ClientError("pet_unavailable", "宠物出战状态未知。")
@@ -114,7 +112,7 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             state = ui.read_ui(backend)
             verify(cast(JsonObject, state))
             # 除常驻场景外，原版还有小地图、提示条和鼠标层；它们不是交互框。
-            # 下单前仍要求背包位于最上层且实际持有焦点。
+            # 穿戴前必须由背包接收双击；穿戴后客户端可主动把键盘焦点交回场景。
             ambient = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28"}
             windows = [w for w in state["windows"] if w["vtables"][0] not in ambient]
             if not windows and bag_ref is None:
@@ -131,6 +129,16 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             win = windows[0]
             if focused:
                 focus = state["dialog"]["focused_window"]
+                handler = state["dialog"].get("keyboard_handler")
+                if (
+                    attempted
+                    and focus
+                    and focus["vtables"][0] == "0xb3f13c"
+                    and handler
+                    and handler["type_name"] == "CWndMan::IUIMsgHandler"
+                    and state["windows"][-1] == win
+                ):
+                    return win
                 if (
                     state["windows"][-1] != win
                     or not focus
@@ -141,12 +149,12 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
 
         def toggle(bag_ref: str | None = None) -> None:
             check()
-            screen(bag_ref)
+            screen(bag_ref, focused=attempted)
             bindings = backend.read("hotkeys")["bindings"]
             if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
                 raise ClientError("inventory_key_changed", "背包键位已改变。")
             ui.focus_game(backend)
-            screen(bag_ref)
+            screen(bag_ref, focused=attempted)
             check()
             backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
 
@@ -192,52 +200,26 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             )
             deadline = time.monotonic() + 3
             while True:
-                epoch, current_slot, _, current_ref = observe()
+                screen(bag_ref, focused=True)
+                epoch, current_slot, refreshed, current_ref = observe()
                 if epoch != generation or current_slot != pet_slot or current_ref not in (None, ref):
                     raise ClientError("equipment_changed", "双击后原宠物或装备身份变化。")
-                if current_ref is None:
+                # 背包和宠物装备可能先后更新；只等待两者在原场景中同时确认。
+                if (
+                    current_ref is None
+                    and worn.items() <= refreshed.items()
+                    and len(refreshed) == len(worn) + 1
+                    and item_id in refreshed.values()
+                ):
                     break
                 if time.monotonic() >= deadline:
-                    raise ClientError("equipment_pending", "未确认原装备从背包移除。")
+                    raise ClientError("equipment_pending", "未确认原槽清空、保留全部旧件并新增目标装备。")
                 time.sleep(0.1)
         finally:
             toggle(bag_ref)
             screen()
 
-        # 背包少一件并不能证明穿戴；登录装备快照只在重新入图时刷新。
         check()
-        opened_shop = cashshop.open_shop(backend)
-        if opened_shop.get("opened") is not True or opened_shop.get("already_open") is not False:
-            raise ClientError("cashshop_changed", "未确认本次进入商城。")
-        shop_scene = browser.check()["scene_generation"]
-
-        def before_exit(page: JsonObject) -> None:
-            current = browser.check(page=page)
-            client = page.get("client")
-            if (
-                not isinstance(client, dict)
-                or client.get("run_id") != start["run_id"]
-                or page.get("instance_id") != start["instance_id"]
-                or current["scene_generation"] != shop_scene
-                or page.get("scene_generation") != shop_scene
-            ):
-                raise ClientError("cashshop_changed", "原商城场景已变化，不点击退出。")
-
-        closed = cashshop.close_shop(backend, before_exit=before_exit)
-        if closed.get("closed") is not True or closed.get("already_closed") is not False:
-            raise ClientError("cashshop_changed", "未确认本次退出商城。")
-        scene = browser.check(field=True, returned=True)["scene_generation"]
-        epoch, current_slot, refreshed, current_ref = observe()
-        check()
-        if (
-            epoch <= generation
-            or current_slot != pet_slot
-            or current_ref is not None
-            or not worn.items() <= refreshed.items()
-            or len(refreshed) != len(worn) + 1
-            or item_id not in refreshed.values()
-        ):
-            raise ClientError("equipment_not_confirmed", "新快照未确认原宠物保留全部原槽并新增目标装备。")
         return {
             "status": "equipped",
             "character_id": cid,

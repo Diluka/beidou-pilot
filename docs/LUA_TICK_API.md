@@ -199,7 +199,7 @@ buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANC
 
 `game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。
 
-`login_hp_item`、`login_mp_item` 是登录时同步的自动药品 ID（0 为空、`nil` 为未知）；`login_equipment` 是同次完整快照的宠物装备，键为 `abs(负槽位) - 100` 的十进制字符串。三者**不是实时变更回执**，拖放或穿戴后需要新的完整登录代次核实。
+`hp_item`、`mp_item` 是当前客户端宠物自动药栏（0 为空、`nil` 为未知）。`equipment` 是当前已穿的宠物装备，键为 `abs(负槽位) - 100` 的十进制字符串。首购、穿戴和药栏配置只以原角色的实时数据为准。`login_hp_item`、`login_mp_item`、`login_equipment` 保留登录同步值供诊断，不用来确认改栏或穿戴；原版客户端收到药品号 0 时可能沿用本地配置。
 
 `player.use_item(2120000)` 只需物品号。GUI 桥对 212 类采用原版客户端的宠物食品入口，无需打开背包、绑定键位或指定目标。游戏决定哪只出战宠物进食；主控只在能确认唯一最低饱满度且低于 70 时提交。原槽和食品总数各减一、同一宠物实例饱满度上升才算成功。**须使用配套原生桥**：旧版普通用药入口可能只消耗食品而不增加饱满度。
 
@@ -363,6 +363,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
+| `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
 | `player.stop()` / `player.stop("owned")` | 无参清全部方向和动作意图；`"owned"` 只撤调用会话仍拥有的意图，含本次回调尚未提交的草稿。例如移动脚本可用 `context.game.player.stop("owned")` 放开自己的方向和攻击，独立生存脚本的用药槽保持。两者均发起所涉及持键的原生释放，不撤回已派发的一次性事务 |
 | `player.status()` | 只读共享快照，见下表；角色动画忙闲另看 `game.character.action_idle` |

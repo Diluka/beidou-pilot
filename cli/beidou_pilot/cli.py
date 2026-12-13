@@ -295,9 +295,23 @@ def parser() -> Parser:
     q = command("pet", "通过原版客户端核对、激活或照料宠物")
     q.add_argument(
         "action",
-        choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed", "hp", "mp"],
+        choices=[
+            "check",
+            "summon",
+            "login-check",
+            "offers",
+            "login-offers",
+            "buy",
+            "buy-set",
+            "login-buy-set",
+            "wear",
+            "feed",
+            "hp",
+            "mp",
+        ],
     )
     q.add_argument("item", type=int, nargs="?")
+    q.add_argument("--manifest", help="主控选定的宠物整套清单，仅供受控交接")
     for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before", "previous"):
         q.add_argument("--" + name, type=int)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
@@ -1379,12 +1393,15 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 "fullness",
                 "before",
                 "previous",
+                "manifest",
             )
             if getattr(args, name) is not None
         }
         required = {
             "offers": set(),
             "login-offers": set(),
+            "buy-set": {"manifest"},
+            "login-buy-set": {"manifest"},
             "buy": {"item", "sn", "price", "credit", "pet_id"},
             "wear": {"item", "slot", "pet_id", "pet_instance"},
             "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
@@ -1393,8 +1410,14 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         }
         if set(provided) != required.get(args.action, {"item", "slot"}):
             raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
-        if args.action in ("buy", "login-offers") and not os.environ.get(TOKEN_ENV):
+        if args.action in ("buy", "buy-set", "login-buy-set", "login-offers") and not os.environ.get(TOKEN_ENV):
             raise ClientError("pet_preflight_failed", "首次购买必须由原主控的整套预算交接。")
+        if args.action in ("buy-set", "login-buy-set"):
+            from .pet_purchase import checkout_set
+
+            if args.action == "login-buy-set":
+                check_login_guide(backend)
+            return checkout_set(backend, manifest=args.manifest)
         if args.action in ("offers", "login-offers"):
             from .pet_offers import scan
 

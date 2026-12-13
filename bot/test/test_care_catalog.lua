@@ -32,6 +32,11 @@ for _, preset in ipairs(catalog.presets) do
         quotes[item_id] = { item_id = item_id, sn = sn, price = i }
     end
     local plan = assert(catalog.plan(preset, quotes))
+    local items = assert(catalog.items(preset))
+    assert(#items == 10)
+    for i, item in ipairs(items) do
+        assert(item.item_id == plan.items[i].item_id and item.sn == plan.items[i].sn and item.price == nil)
+    end
     assert(#plan.items == 10 and plan.total == 66)
     assert(plan.items[1].kind == "pet" and plan.items[1].item_id == id)
     assert(plan.items[10].kind == "equipment" and plan.items[10].item_id == outfit)
