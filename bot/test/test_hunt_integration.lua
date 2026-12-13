@@ -49,7 +49,7 @@ local function scenario(navigation, spawns, mob_ids)
     env.attack_terrain = function() return nil end
     env.read = function(topic)
         local fact = facts[topic]
-        if fact and fact.expires > env.now then
+        if fact and fact.expires > (env.real_now or env.now) then
             local result = {}
             for k,v in pairs(fact.value) do result[k] = v end
             return {value = result}
@@ -57,7 +57,7 @@ local function scenario(navigation, spawns, mob_ids)
     end
     env.publish = function(topic, value, ttl)
         assert(protocol.flat(value) and #require("lib.io").encode(value) <= 1024)
-        facts[topic] = {value = value, expires = env.now+ttl/1000}
+        facts[topic] = {value = value, expires = (env.real_now or env.now)+ttl/1000}
         return true
     end
     env.event = function(topic, value, options)
@@ -80,6 +80,7 @@ local function scenario(navigation, spawns, mob_ids)
     function env.step(n, interval, offline)
         for _ = 1, n or 1 do
             env.now = env.now + (interval or 0.05)
+            if env.real_now then env.real_now = env.real_now + (interval or 0.05) end
             env.player = nil -- 指挥层不持有 player。
             assert(scheduler.step(s, env))
             if offline ~= "movement" and offline ~= "both" then env.move_only() end
@@ -183,6 +184,25 @@ do
     delayed.mobs(1, 6, 2)
     assert(delayed.step(1, 40).reason == "executor_recheck")
     assert(delayed.step(2).reason == "nearby" and delayed.skill and not delayed.direction)
+end
+
+-- 窗口暂停会扣掉业务时钟，但原生共享确认仍会过期。恢复的第一拍不能续发旧路线或攻击。
+for _, nearby in ipairs({0, 1}) do
+    local delayed = scenario()
+    delayed.mobs(nearby, 6, 2)
+    local old = delayed.step(24, 0.05)
+    local casts = delayed.casts
+    local clock = {state = {}, tick = {time = delayed.now + 0.05}, shared = {read = delayed.read},
+        game = {dialog = {dialog_open = true, npc_id = 9900001}}}
+    assert(not protocol.active_time(clock))
+    clock.tick.time, clock.game.dialog = 107, nil
+    delayed.real_now = clock.tick.time - 0.05
+    delayed.c.x = -1000
+    local paused = delayed.step(1, 0.05)
+    assert(math.abs(protocol.active_time(clock) - delayed.now) < 0.001)
+    assert(paused.reason == "executor_recheck" and paused.version > old.version)
+    assert(not delayed.skill and not delayed.direction and delayed.casts == casts)
+    assert(delayed.step(2).phase == "fight" and delayed.status().state == "active")
 end
 
 -- 单侧早已失联 2 秒；跨过两段不可观察时间，不能把旧缺席记录重置为零。

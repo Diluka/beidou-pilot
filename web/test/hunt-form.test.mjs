@@ -171,7 +171,7 @@ test("未就绪、旧版、角色或地图不匹配时，不显示残留进度�
 
 test("受理不代表出手；显示最新一轮的真实改道、战斗、等待、暂停与停止原因", () => {
   reset();
-  const options = { ...props, acceptedId: "hunt1", submittedRun: "run" };
+  const options = { ...props, acceptedId: "hunt1", submittedRun: "run", previousId: "older" };
   const rebuilt = render({ ...options, quick: { ...quick, runId: "new-run" } });
   assert.doesNotMatch(JSON.stringify(rebuilt), /尚未读到进展/);
   assert.equal(nodes(rebuilt, "button")[0].props.disabled, false);
@@ -219,5 +219,10 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
   }
   const other = render({ ...options, targets: parseMoveTargets({ ...scene, hunt: { ...progress, request_id: "hunt2" } }) });
   assert.match(JSON.stringify(other), /另一轮狩猎/);
-  assert.doesNotMatch(JSON.stringify(other), /清理当前区域|已请求攻击|准备狩猎/);
+  assert.match(JSON.stringify(other), /清理当前区域.*已请求攻击/);
+  assert.doesNotMatch(JSON.stringify(other), /尚未读到进展|准备狩猎/);
+  const stopped = render({ ...options, targets: parseMoveTargets({ ...scene,
+    hunt: { ...progress, request_id: "resumed-hunt-2", phase: "stopped", reason: "executor_missing" } }) });
+  assert.match(JSON.stringify(stopped), /另一轮狩猎.*已停止.*执行器未就绪/);
+  assert.equal(nodes(stopped, "button")[0].props.disabled, false);
 });

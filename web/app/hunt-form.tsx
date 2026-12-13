@@ -30,13 +30,14 @@ const reasons: Record<string, string> = {
   handler_error: "狩猎指挥异常，请查看机器人日志", failed: "狩猎任务失败，请查看机器人日志",
 };
 
-export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, run, selection }: {
+export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, previousId, run, selection }: {
   disabled: boolean;
   botReady: boolean;
   quick: QuickContext;
   targets: MoveTargets | null;
   acceptedId?: string;
   submittedRun?: string;
+  previousId?: string;
   selection: MobSelection;
   run: (preference: HuntPreference) => void;
 }) {
@@ -53,9 +54,9 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
 
   // 同名工作台重建后，旧运行的受理回执不能再阻止新实例启动狩猎。
   const acceptedId = submittedRun === quick.runId ? receiptId : undefined;
-  // 新一轮刚受理时，上一轮的进度或终态可能还在目标快照里。
+  // 只屏蔽点击前已知的旧请求。补给归来或聊天接管会产生新号，不能一直等原网页请求。
   const another = acceptedId && targets.hunt && targets.hunt.requestId !== acceptedId;
-  const hunt = another ? undefined : targets.hunt;
+  const hunt = another && targets.hunt?.requestId === previousId ? undefined : targets.hunt;
   const pending = !!acceptedId && !hunt;
   const active = hunt && hunt.phase !== "stopped";
   const rechecking = hunt?.phase === "paused" && (hunt.reason === "progress_stale" || hunt.reason === "executor_recheck");
@@ -92,6 +93,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
         {another && "当前快照来自另一轮狩猎。"}狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。
       </p>}
       {hunt && <div role="status">
+        {another && <p className="hint warning">以下是主控报告的另一轮狩猎，与上次网页受理的请求不同。</p>}
         <strong>{phases[hunt.phase] ?? "等待狩猎状态"}</strong>
         {hunt.reason && ` · ${reasons[hunt.reason] ?? combatReason(hunt.reason)}`}
         {hunt.mobIds && <p className="hint">主攻：{mobTypeNames(hunt.mobIds, targets.mobTypes)}</p>}

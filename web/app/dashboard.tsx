@@ -174,7 +174,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext>>({});
+  const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, IdleFeedback | undefined>>({});
@@ -441,7 +441,8 @@ export default function Dashboard() {
         void refreshStatus();
       } else {
         if (body.action === "hunt" && quick) {
-          setHuntRuns((current) => ({ ...current, [roleId]: quick }));
+          const previousId = selectedStatus?.targets?.hunt?.requestId;
+          setHuntRuns((current) => ({ ...current, [roleId]: { ...quick, previousId } }));
         }
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
@@ -661,6 +662,7 @@ export default function Dashboard() {
                         renderHunt={(selection, showHunt) => (
                           <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick} selection={selection}
                             targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={currentHuntRun}
+                            previousId={submitted?.previousId}
                             run={(preference) => {
                               showHunt();
                               void submitAction({ action: "hunt", ...preference });

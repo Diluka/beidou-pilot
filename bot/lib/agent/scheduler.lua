@@ -275,16 +275,19 @@ end
 
 local function check_liveness(state, env)
     local stale_ms = state.config.executor_stale_ms
+    -- ACK 有效期走原生时钟；失联预算只扣还没被加点、窗口等暂停排除的活动时间。
+    local now = env.real_now or env.now
+    local expired = state.last_real_step and now - state.last_real_step >= protocol.ACK_TTL_MS / 1000
     local gap = env.now - (state.last_step or env.now)
-    state.last_step = env.now
+    state.last_step, state.last_real_step = env.now, now
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
             local goal = state.goals[task.goal_id]
             -- 双执行体狩猎中，调度本身整段错过了 ACK 的有效期。仅扣除无法交换确认的间隔，
             -- 不清零之前已累计的失联时间，也不把停顿或会话存活算作新 ACK。
-            if task.params.hunt and #goal.tasks > 1 and gap >= protocol.ACK_TTL_MS / 1000 then
-                goal.recheck_at = env.real_now or env.now
+            if task.params.hunt and #goal.tasks > 1 and expired then
+                goal.recheck_at = now
                 task.unobserved = (task.unobserved or 0) + gap
             end
             local seen, session = last_signal(task, env, goal.recheck_at)
