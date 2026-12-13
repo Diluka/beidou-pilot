@@ -84,7 +84,9 @@ nodes:
     name: 当前客户端事实
     summary: 原生阶段、角色、场景、背包、任务与适用GUI领域的取样值，携带运行身份、序列、时间、来源和不可用说明。
     aliases: [原生状态, observations, live_updates]
+    notes: 角色临时属性以客户端实际收到的增减消息为准。按两组掩码和疾病标记分别更新，值为当前效果，不用来源编号推断强度。空列表不证明入场前的效果已收全。
     anchors:
+      - {kind: file, value: beidou-ijl15/ezorsia/BuffFacts.h, description: 按收到的完整消息读取、区分和撤销普通增益与疾病。}
       - kind: symbol
         file: cli/beidou_pilot/observations.py
         value: NativeObserver.metadata
