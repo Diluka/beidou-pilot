@@ -457,12 +457,6 @@ def _dismiss_notice(backend: Backend, *, timeout: float = 5.0, wait: float = 0.0
         guard(state, "paid")
         if _notice_controls(window) != {1}:
             return False
-        # 原版首帧已登记控件时仍可能不响应点击。沿用商品页的稳定间隔，只重读，不补点。
-        time.sleep(0.25)
-        fresh = _observe_retry(backend)
-        guard(fresh, "paid")
-        if _count(fresh, "notice_count") != 1 or fresh.get("notice") != notice:
-            return False
     rect = _rect(window)
     x, y = _button_center(window, 1)
     _click(backend, cast(int, rect["left"]) + x, cast(int, rect["top"]) + y)
@@ -735,12 +729,6 @@ def _purchase(
     x, y = _button_center(window, buy_control)
     _click(backend, grid_left + x, grid_top + y)
     state, modal = _wait_modal(backend, sn, item_id, price, timeout=8.0, guard=guard)
-    if guard:
-        # 商品确认窗与成交提示均只允许一次点击。窗口更换时不能沿用原按钮坐标。
-        time.sleep(0.25)
-        state = _observe_retry(backend)
-        if _count(state, "modal_count") != 1 or state.get("modal") != modal:
-            raise ClientError("cashshop_modal_changed", "确认窗已变化，未提交购买。")
     modal_window = _window_of(modal, "window")
     modal_rect = _rect(modal_window)
     confirm_x, confirm_y = _button_center(modal_window, 1)
