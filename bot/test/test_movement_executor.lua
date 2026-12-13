@@ -199,6 +199,14 @@ for _, x in ipairs({401, 588, 866}) do
     assert(state.plan == ascent and not next(state.avoid) and state.task_id)
 end
 assert(state.hp_loss == 30)
+-- 已经行走数秒后才受击离地，按连续滞空而非整段耗时判断。
+env.now = 4
+step(env, state)
+c.on_ground, c.y, c.hp = false, -570, 60
+step(env, state)
+c.on_ground, c.y = true, -565
+step(env, state)
+assert(state.plan == ascent and state.phase == "executing" and not next(state.avoid))
 
 -- 训练场底层跳到绳下沿时离地超过 70px。此时没有脚下平台，仍须按住上键才能挂绳。
 env, state = fake_env(), {avoid = {}}

@@ -189,7 +189,7 @@ local function step_jump(state, now, character, player, velocity)
     if state.phase == "align" then
         if character.on_ground ~= true then
             release(player)
-            if now - state.started_at > 3 then return fail(state, player, "runup_unavailable") end
+            if now - state.phase_at > 3 then return fail(state, player, "runup_unavailable") end
             return "running"
         end
         local platform = platform_at(state.graph, character)
@@ -211,6 +211,11 @@ local function step_jump(state, now, character, player, velocity)
     end
     if state.phase == "settle" then
         release(player)
+        if character.on_ground ~= true then
+            state.phase, state.phase_at = "align", now
+            return "running"
+        end
+        if platform_at(state.graph, character) ~= edge.from then return fail(state, player, "source_mismatch") end
         local stable = velocity == nil or (finite(velocity) and math.abs(velocity) < 1)
         if stable and now - state.phase_at >= SETTLE_MIN then
             if mode == "vertical" then
@@ -358,7 +363,7 @@ local function step_downjump(state, now, character, player, velocity)
     if state.phase == "align" then
         if character.on_ground ~= true then
             release(player)
-            if now - state.started_at > 3 then return fail(state, player, "downjump_unavailable") end
+            if now - state.phase_at > 3 then return fail(state, player, "downjump_unavailable") end
             return "running"
         end
         local platform = platform_at(state.graph, character)
@@ -490,7 +495,7 @@ local function step_rope_grab(state, now, character, player, velocity)
         end
         if character.on_ground ~= true then
             release(player)
-            if now - state.started_at > 3 then return fail(state, player, "rope_source_mismatch") end
+            if now - state.phase_at > 3 then return fail(state, player, "rope_source_mismatch") end
             return "running"
         end
         local platform = platform_at(state.graph, character)
@@ -830,6 +835,8 @@ function M.step(state, now, character, player, velocity, await_vertical, world)
     end
     sample(state, now, character, velocity)
     local kind = state.edge.kind
+    -- 对齐时短暂被撞离地，只计算连续离地时间，不把走到起跳点的路程算作滞空。
+    if state.phase == "align" and character.on_ground then state.phase_at = now end
     if JUMP_KINDS[kind] then return step_jump(state, now, character, player, velocity) end
     if kind == "drop" then return step_drop(state, now, character, player, velocity) end
     if kind == "downjump" then return step_downjump(state, now, character, player, velocity) end
