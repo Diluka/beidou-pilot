@@ -191,7 +191,8 @@ end
 function M.stage(self, context, op, quantity)
     local fence = {session = context.tick.script_id, character = context.game.character.id,
         operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof, quantity = quantity,
-        map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation}
+        map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation,
+        started = quantity and context.tick.time}
     local ok, reason = receipt.record(self.trade_path, fence)
     if not ok then self.trade_error = reason; return reason end
     self.trade_fence = fence

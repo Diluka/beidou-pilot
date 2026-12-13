@@ -1070,7 +1070,7 @@ function M.step(context, state)
             cancel_goal(context, state, previous)
         end
     end
-    local caring = not (worker and worker.trading) and condition.step(plan, context, state, world)
+    local caring = not (worker and maintenance.trading(worker)) and condition.step(plan, context, state, world)
     if not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil

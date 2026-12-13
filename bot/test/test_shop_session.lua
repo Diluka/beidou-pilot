@@ -118,7 +118,22 @@ do
     assert(step().kind=="yield" and w.handoff.operation.kind=="shop_close")
 end
 
-for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","purchase"}) do
+-- 原版遇过单拍超时：第十格已到账、收据已清，写事件被跳过。下一拍应按新库存接着清。
+do
+    local w,ctx,orders,step,dispatch=fixture()
+    assert(not step() and maintenance.trading(w))
+    dispatch(0)
+    table.remove(ctx.game.inventory.items,5)
+    local log=require("lib.io")
+    local event=log.event
+    log.event=function() error("tick execution budget exceeded") end
+    local ok,message=pcall(step)
+    log.event=event
+    assert(not ok and message:find("budget exceeded") and not maintenance.trading(w))
+    assert(not step() and #orders==2 and orders[2].slot==3 and w.job.sold==200)
+end
+
+for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","purchase","interrupted"}) do
     local w,ctx,orders,step,dispatch=fixture()
     local g=ctx.game
     if change=="purchase" then table.remove(g.inventory.items,6); table.remove(g.inventory.items,5) end
@@ -134,6 +149,7 @@ for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","p
         if change=="quantity" then g.inventory.items[5].slot=7; g.character.mesos=9600 end
         if change=="wallet" then table.remove(g.inventory.items,5) end
         if change=="purchase" then g.character.mesos=8600 end
+        if change=="interrupted" then w.trade_fence.settling=true end
         local result=assert(step(2.1))
         assert(not result.ok and not w.job)
     end

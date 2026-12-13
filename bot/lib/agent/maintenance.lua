@@ -88,11 +88,15 @@ function M.cancel_feed(self, context)
     medicine.step(self.medicine, {now = context.tick.time, result = result})
 end
 
+function M.trading(self)
+    -- 只用当前会话已落盘的本笔收据判定在途；不另设可能被跳帧打断的等待标记。
+    return self.shop_identity and self.trade_fence and self.trade_fence.started and not self.trade_error
+end
+
 function M.cancel(self, context)
-    if self.trading then
+    if M.trading(self) then
         -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
         context.game.player.stop("owned")
-        self.trading = nil
     end
     if self.trade_fence then self.trade_error = "trade_unconfirmed" end
     if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason = true, "cancelled" end
@@ -724,15 +728,14 @@ end
 
 function M.step(self, context, status, busy, has_request, scheduler)
     local now, game = context.tick.time, context.game
-    if self.trading then
+    if M.trading(self) then
         -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
         local has_pet = ownership(game.inventory)
         self.stock = supplies.plan(game, self.catalog, has_pet)
         local done, reason = session.poll(self, context)
-        if done then
+        if done and reason then
             game.player.stop("owned")
-            self.trading, self.next_check = nil, 0
-            if reason then return finish(self, context, reason) end
+            return finish(self, context, reason)
         end
         return
     end

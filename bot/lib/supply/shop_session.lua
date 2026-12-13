@@ -33,6 +33,9 @@ end
 
 local function settle(self, ctx, result)
     local fence, job = self.trade_fence, self.job
+    -- 超时跳帧可能发生在记账、收据清理或写事件之间。先撤销意图，不能重复累计同一笔。
+    fence.settling = true
+    ctx.game.player.stop("owned")
     local op, reason = fence.operation
     if op.kind == "shop_buy" then
         if result.ok then
@@ -48,7 +51,7 @@ local function settle(self, ctx, result)
         reason = commerce.confirm(self, ctx, {operation = op, result = result,
             character_id = ctx.game.character.id, previous_session = ctx.tick.script_id})
     end
-    local start = self.trading
+    local start = fence.started
     log.event(ctx, "agent/trade", {kind = op.kind, item_id = op.item_id, slot = op.slot, count = op.count,
         status = reason or result.status, reason = result.reason, proceeds = result.proceeds, cost = result.cost,
         started_ms = math.floor(start * 1000), elapsed_ms = math.floor((ctx.tick.time - start) * 1000)})
@@ -78,11 +81,9 @@ function M.submit(self, ctx, op, view)
     end
     local reason = commerce.stage(self, ctx, op, total)
     if reason then return reason end
-    self.trading = ctx.tick.time
     local ok, why = ctx.game.player.shop_trade(op)
     if not ok then
         reason = settle(self, ctx, {ok = false, status = "rejected", reason = why})
-        self.trading = nil
         return reason or why or "shop_trade_rejected"
     end
 end
@@ -91,6 +92,7 @@ end
 function M.poll(self, ctx)
     local game, fence = ctx.game, self.trade_fence
     local op, p = fence.operation, self.stock
+    if fence.settling then return true, "trade_unconfirmed" end
     if not game.world.ready or game.world.map_id ~= fence.map_id or game.world.scene_generation ~= fence.scene_generation
         or game.character.id ~= fence.character or ctx.tick.script_id ~= fence.session then
         return true, "trade_identity_changed"
@@ -116,7 +118,7 @@ function M.poll(self, ctx)
             return true, settle(self, ctx, {ok = true, status = "sold", proceeds = amount})
         end
     end
-    if ctx.tick.time - self.trading >= 2 then return true, "trade_unconfirmed" end
+    if ctx.tick.time - fence.started >= 2 then return true, "trade_unconfirmed" end
     return false
 end
 
