@@ -24,6 +24,7 @@
 #include "NativeEquipAction.h"
 #include "NativeObservation.h"
 #include "NativeMotion.h"
+#include "NativeHostProfile.h"
 #include "NativeMobHp.h"
 #include "NativeHuntTrajectory.h"
 #include "NativeWeaponAttackProfile.h"
@@ -53,6 +54,8 @@
 #include <string>
 #include <vector>
 #include <utility>
+
+thread_local BeiDouBridge::NativeHostProfile BeiDouBridge::hostProfile;
 
 // These addresses and layouts belong to BeiDou Client V17, EXE SHA256
 // 1198fa57ca5a7c489bae43ec13c69681d9cabe0f96762f3dc0357facf2e7d4df.
@@ -2852,6 +2855,8 @@ bool Publish(const MapleControl::State& state) {
     projectObserver(residentSupply, kSupplyObserverId);
     out << ",\"observers\":" << observers.Dump();
     out << ",\"tick_profile\":" << tickRuntime.Profile().Dump();
+    out << ",\"host_profile\":";
+    BeiDouBridge::hostProfile.Write(out);
     out << ",\"input_events\":" << inputEvents << "}\n";
     const std::string bytes = out.str();
     const std::string temporary = directory + "\\state.tmp";
@@ -4091,7 +4096,11 @@ void DriveAutoApModal() {
 }
 
 void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
+    using Clock = BeiDouBridge::NativeHostProfile::Clock;
+    const auto start = Clock::now();
+    const auto before = characterUpdates;
     originalUpdate(app, now);
+    const auto updated = Clock::now();
     if (nativeAutoApActive) {
         DriveAutoApModal();
         return;
@@ -4099,6 +4108,7 @@ void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
     Tick();
     BeiDouBridge::NativeChatReply::Tick();
     BeiDouBridge::NativeChatQueue::Tick();
+    BeiDouBridge::hostProfile.Complete(sequence, characterUpdates - before, start, updated, Clock::now());
 }
 }
 
@@ -4251,6 +4261,8 @@ bool NativeLogs(const std::string& scriptId, const std::vector<std::string>& lin
 }
 
 void AgentBridge::CharacterUpdated(std::uintptr_t player) {
+    using Clock = BeiDouBridge::NativeHostProfile::Clock;
+    const auto start = Clock::now();
     std::uint32_t current = 0;
     if (ReadAt(0x00BEBF98, current) && current == player) {
         updatedCharacter = current;
@@ -4259,6 +4271,7 @@ void AgentBridge::CharacterUpdated(std::uintptr_t player) {
         // frames and CLI character reads reuse it with this update identity.
         NativeMotion::RecordLocalPhysics(current, characterUpdates);
     }
+    BeiDouBridge::hostProfile.physicsTime += Clock::now() - start;
 }
 
 void AgentBridge::AddMobHealth(std::uint32_t address, MapleControl::Monster& monster) {

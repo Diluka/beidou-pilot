@@ -195,6 +195,8 @@ end
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
 
+`bridge status` 的可选 `host_profile` 记录 GUI 最近一次完整更新，`seq` 通常落后外层快照一帧，首帧为 0。`steps/total_steps/max_steps` 为该帧、累计和单帧最多的本地角色更新次数。`interval` 为相邻更新入口间隔；`original` 为原版更新耗时，其中 `local` 是本地角色原版更新，`physics` 是桥在每个角色步末采样的耗时；`bridge` 为原版更新返回后的桥处理（含运行时、状态发布和输入投递）。各项的 `last_us/total_us/max_us` 均为单调墙钟微秒。用本次运行内累计值的差分对照步数和帧数；追赶多步不代表 Lua 补跑。不要用历史峰值判断当前是否就绪。
+
 需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用与预算相同的 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。
 
 会话状态的 `tick.session_profile` 是该 session 独有的累计结果，终态后仍可读取：`scope="session"`，`last_overrun_phase` 为最近一次超限时所在阶段或 null，`phases` 固定包含上述名称。每阶段提供 `samples/total_us/max_us` 及非累计 histogram：`0_10ms`、`10_25ms`、`25_50ms`、`50_100ms`、`100_200ms`、`200_500ms`、`500_1000ms`、`gte_1000ms`。相邻 marker 之间的时间完整归前一阶段；同一阶段可在一次回调中出现多段，因此阶段 `samples` 不等于 tick 数。它与 runtime 生命周期 `tick.profile` 是两套不同作用域，不得混合求差或把阶段和完整 `lua` 时间相加。
