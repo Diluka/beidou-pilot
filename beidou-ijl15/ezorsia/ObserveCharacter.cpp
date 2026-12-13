@@ -443,13 +443,16 @@ Value Shop() {
             const auto group = id / 10000;
             const bool priceUnknown = (buying && discount != 0 && (group == 200 || group == 201 || group == 202)) ||
                 (!buying && (group == 207 || group == 233));
-            items.Add(Value::Object({{"index", index}, {"item_id", id},
+            auto row = Value::Object({{"index", index}, {"item_id", id},
                 {"unit_price", priceUnknown ? Value{} : Value(rawPrice)}, {"raw_price", rawPrice},
                 {"quantity", At<std::int32_t>(records, record + (buying ? 0x30 : 0x34))},
                 // The V17 sell handler (0x756A04) sends item counts without a buy-set multiplier.
                 {"bundle_quantity", buying ? At<std::int32_t>(records, record + 0x38) : 1},
                 {"inventory_type", buying ? Value{} : Value(id / 1000000)},
-                {"inventory_slot", buying ? Value{} : Value(At<std::int32_t>(records, record + 0x0C))}}));
+                {"inventory_slot", buying ? Value{} : Value(At<std::int32_t>(records, record + 0x0C))}});
+            if (buying && id / 1000000 == 1)
+                row["body_slots"] = EquipmentBodySlots(CurrentCharacter(), id);
+            items.Add(std::move(row));
         }
         result[buying ? "buy_items" : "sell_items"] = std::move(items);
     }

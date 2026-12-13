@@ -39,6 +39,59 @@ assert(catalog.sold[2000001] and not catalog.sold[2000002] and catalog.sold[2120
 local items_only = "2\t2120000\t7\t0\n" .. text:match("^[^\n]+\n(.*)1\t10\t20\t3\t")
 local care = plan.compile(assert(read(items_only)))
 assert(#care.shops == 0 and #care.medicines == 2 and care.by_id[2120000].stack_max == 200)
+assert(not data.commerce and not next(shop.accepts) and #shop.equipment == 0)
+
+-- 真实目录的交易行仅增加到版本 3；只有收购或只卖装备的普通店均保留。
+local fingerprint = ("0a"):rep(16)
+local projection = "3\t2120000\t1\t3\n"
+    .. "2120000\t200\t0\t0\t0\t0\t0\n"
+    .. "1\t10\t20\t1\t2120000\t7\n"
+    .. "1\t11\t21\t0\t0\t1322007\n"
+    .. "1\t12\t22\t0\t4\n"
+local extra = "ok\t42\t4294967295\t1000\t300\t1\t9\t1322007\t4000009\n" .. fingerprint .. "\n"
+    .. "2000001\t0\thp=150\tmpR=50\n"
+    .. "2020001\t0\tbuff=1\tspecial=1\n"
+    .. "2020002\t0\tmoveTo=0\n"
+    .. "2020003\t64\tother=1\n"
+    .. "2020005\t0\n"
+    .. "1322007\t0\t-11\t7\t4\t10\t0\t12\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t5\t0\t0\t0\t0\t0\t0\t-1\t0\t150842304000000000\n"
+    .. "1322009\t8\n"
+    .. "etc\t0\t4000009\t4000011\n"
+    .. "etc\t16\t4000012\n"
+local extended = assert(read(projection .. extra))
+local supply, equipment, etc = table.unpack(extended.shops)
+assert(supply.accepts[1] and supply.accepts[2] and supply.accepts[4] and not supply.accepts[3])
+assert(#equipment.items == 0 and not next(equipment.accepts) and equipment.equipment[1] == 1322007)
+assert(etc.accepts[4] and not etc.accepts[1] and #etc.equipment == 0)
+local c = extended.commerce
+assert(not c.blocked and c.reserved[fingerprint] and c.item_ids[1322007] and c.item_ids[4000009])
+assert(c.max_count == 42 and c.max_proceeds == 4294967295 and c.equipment_max_cost == 1000
+    and c.equipment_mesos_reserve == 300)
+local facts = c.items
+assert(facts[4000009].info.known and not facts[4000010] and facts[4000011].info.known and facts[4000012].info.notSale == 1)
+assert(facts[2000001].spec.hp == 150 and facts[2000001].spec.mpR == 50 and not facts[2000001].spec.buff)
+assert(facts[2020001].spec.buff and facts[2020001].spec.special and facts[2020002].spec.moveTo == 0 and facts[2020003].spec.other)
+assert(facts[2020003].info.onlyEquip == 1 and not facts[2020005].spec)
+local gear = facts[1322007].equipment
+assert(facts[1322007].item_id == 1322007 and gear.ordinary and gear.facts_complete and gear.requirements_known)
+assert(gear.body_slots[1] == -11 and gear.destination_slot == -11 and gear.weapon_category == 132)
+assert(gear.remaining_upgrade_slots == 7 and gear.upgrade_count == 0 and gear.attack_speed == 4)
+assert(gear.requirements.level == 10 and gear.requirements.strength == 12 and gear.requirements.pop == 0)
+assert(gear.weapon_attack == 5 and gear.speed == -1 and gear.strength == 0 and gear.expiration == "150842304000000000")
+assert(not facts[1322009].equipment and facts[1322009].info.tradeBlock == 1)
+local blocked = assert(read(projection .. "legacy_cleanup_pending\t100\t100000\t0\t0\t0\t0\n"))
+assert(blocked.commerce.blocked == "legacy_cleanup_pending" and blocked.items[1].item_id == 2120000)
+
+for _, invalid in ipairs({
+    projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t8\n") .. extra,
+    projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
+    projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("4294967295", "4294967296"),
+    projection .. extra:gsub(fingerprint, "123"), projection .. extra:gsub("4000011", "4000009"),
+    projection .. extra:gsub("150842304000000000", "?"), projection .. extra:gsub("\t9\t1322007", "\t10\t1322007"),
+}) do
+    local result, reason = read(invalid)
+    assert(result == nil and reason == "supply_catalog_invalid")
+end
 
 for _, invalid in ipairs({
     text:gsub("0\t1\n2120000", "0\t2\n2120000"), text:gsub("0\t1\n2120000", "0\n2120000"),
