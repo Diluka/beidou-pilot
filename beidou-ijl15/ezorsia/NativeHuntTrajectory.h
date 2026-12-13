@@ -282,7 +282,7 @@ inline bool MagicSelection(const Point& origin, Direction direction, Rect& outpu
     return true;
 }
 
-// For an already verified normal standing attack profile, 0x950921 starts at
+// For an already verified ground attack profile, 0x950921 starts at
 // 65 and replaces it with the action-RECT result when available. Every verified
 // bow action yields 30; its pre-RECT exits retain 65. Every verified claw action
 // and pre-RECT exit yields 65.
@@ -423,7 +423,7 @@ Result EvaluateMagicBullet(const Context& context, std::uintptr_t user, std::uin
 }
 
 // The caller must already have verified the exact equipment attack profile and
-// a normal standing stance. This function deliberately does not decide whether
+// ground contact. This function deliberately does not decide whether
 // the original client would switch to a melee action or choose this target.
 // It only evaluates every statically possible directed physical ray for the
 // validated skill/equipment/range tuple. Callers must gate solely on the top-

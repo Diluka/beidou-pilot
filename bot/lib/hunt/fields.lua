@@ -3,7 +3,6 @@
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
-local mob_filter = require("lib.combat.mob_filter")
 local M = {}
 
 local function group(graph, world, field, skip, types)
@@ -94,7 +93,7 @@ function M.same(a, b)
 end
 
 -- 用技能外包框先排除肯定碰不到的坡段和其他怪，避免逐站位扫描整张图。
--- 这里只做粗筛，真正的分段、近身挥击和多目标歧义仍交给 hunt_range。
+-- 这里只做粗筛，分段和近身挥击仍交给 hunt_range。
 local function envelope(g)
     local reach, top, bottom = g.far_x, g.min_y, g.max_y
     if g.kind == "forward_bands" then
@@ -147,7 +146,7 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
     if not only or terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == only then
         for _, direction in ipairs({"left", "right"}) do
             local status, reason = range.evaluate(attack, c, mob, direction, nil, world, threats)
-            if status == "inside" or status == "settling" or reason == "terrain_clearance_unknown" then
+            if status == "inside" or reason == "terrain_clearance_unknown" then
                 return {x = c.x, y = c.y, eta = 0}
             end
         end
@@ -174,13 +173,10 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
 end
 
 local function assess(graph, world, shot, field, mobs, options, arrivals, stances, minimum)
-    -- 只统计主攻。和实际出手一样，已选主攻类型时允许同一发带到挡在前面的怪。
+    -- 选区只决定主动瞄准谁，不为排除同一发可能打中的其它怪而换位。
     local attack = shot
     if shot.effects[1].geometry.melee_guard then
-        attack = {effects = shot.effects, interchangeable = {}, scan_cache = stances.scan_cache}
-        mob_filter.projectiles(attack, graph, options.types)
-        for _, mob in ipairs(mobs) do attack.interchangeable[mob.object_id] = true end
-        stances = {}
+        attack = {effects = shot.effects, free_aim = true, scan_cache = stances.scan_cache}
     end
     local ids, count, best = {}, 0
     for i, mob in ipairs(mobs) do
@@ -236,7 +232,7 @@ function M.scan(graph, world, shot, options)
     local arrivals = routes(graph, world.character, options)
     if #flying > 0 then
         -- 只扩展受击框和技能外包框能相交的可达平台。每个窗口仍由 assess
-        -- 校验实际分带、站位和物理投射的替选限制，不把粗筛数量作为怪群分数。
+        -- 校验实际分带、站位和近身挥击，不把粗筛数量作为怪群分数。
         local reach, top, bottom = envelope(shot.effects[1].geometry)
         if shot.alternate then
             local x, y1, y2 = envelope(shot.alternate.effects[1].geometry)
