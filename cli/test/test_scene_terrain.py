@@ -147,15 +147,32 @@ class SceneTerrainContract(unittest.TestCase):
     def test_monster_life_records_publish_static_spawn_coordinates(self) -> None:
         properties = map_properties()
         properties["life"] = {
-            "0": {"type": "m", "x": -20, "y": 335, "fh": 5},
-            "1": {"type": "n", "x": 10, "y": 335, "fh": 5},
+            "0": {"type": "m", "id": "0100100", "x": -20, "y": 335, "fh": 5},
+            "1": {"type": "n", "id": "100100", "x": 10, "y": 335, "fh": 5},
             "2": {"type": "m", "x": 200, "y": 290},
+            "3": {"type": "m", "id": 100100, "x": 100, "y": 335},
         }
         for result in self.query(properties):
             self.assertEqual("ok", result["status"])
             self.assertEqual(
-                [{"x": -20, "y": 335, "foothold": 5}, {"x": 200, "y": 290}],
+                [
+                    {"x": -20, "y": 335, "foothold": 5, "template_id": 100100},
+                    {"x": 200, "y": 290},
+                    {"x": 100, "y": 335, "template_id": 100100},
+                ],
                 result["data"]["monster_spawns"],
+            )
+
+    def test_bad_monster_template_does_not_erase_static_spawns(self) -> None:
+        properties = map_properties()
+        invalid = [0, -1, "0000", "", " 1", "1 ", "+1", "-1", "1.2", "1e2", "2147483648", "9" * 64, {}]
+        properties["life"] = {
+            str(i): {"type": "m", "id": value, "x": i, "y": 335, "fh": 5} for i, value in enumerate(invalid)
+        }
+        for result in self.query(properties):
+            self.assertEqual("ok", result["status"])
+            self.assertCountEqual(
+                [{"x": i, "y": 335, "foothold": 5} for i in range(len(invalid))], result["data"]["monster_spawns"]
             )
 
     def test_malformed_life_record_invalidates_terrain(self) -> None:

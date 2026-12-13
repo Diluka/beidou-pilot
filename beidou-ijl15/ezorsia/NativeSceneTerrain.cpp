@@ -6,6 +6,7 @@
 #include <array>
 #include <filesystem>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <sstream>
 
@@ -35,10 +36,24 @@ MapleControl::Observation BeiDouBridge::ObserveSceneTerrain(const MapleControl::
     BeidouImgDirectory* opened = nullptr;
     if (!beidou_img_file_open(imagePath.u8string().c_str(), &opened, message.data(), message.size()))
         return unavailable("hunt_terrain_unavailable", message.data());
-    const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(opened,
-                                                                                           beidou_img_directory_close);
+    using Image = std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)>;
+    const Image image(opened, beidou_img_directory_close);
+    Image strings(nullptr, beidou_img_directory_close);
+    std::map<std::int64_t, std::string> names;
+    const auto monsterName = [&](std::int64_t id) {
+        // Decode the optional local dictionary only on the first valid spawn of this scene.
+        if (names.empty()) {
+            BeidouImgDirectory* dictionary = nullptr;
+            const auto path = (root / "String" / "Mob.img").u8string();
+            if (beidou_img_file_open(path.c_str(), &dictionary, message.data(), message.size()))
+                strings.reset(dictionary);
+        }
+        const auto [entry, fresh] = names.try_emplace(id);
+        if (fresh && strings) ImgNode(strings.get(), 0)[std::to_string(id)]["name"].String(entry->second);
+        return entry->second;
+    };
     return MapleControl::ReadSceneTerrain(
         ImgNode(image.get(), 0), state.mapId, source,
         [](const ImgNode& node, std::int64_t& value) { return node.Integer(value); },
-        [](const ImgNode& node, std::string& value) { return node.String(value); });
+        [](const ImgNode& node, std::string& value) { return node.String(value); }, monsterName);
 }
