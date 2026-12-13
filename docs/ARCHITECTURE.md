@@ -112,7 +112,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 通用控件交互 | 原版 GUI 激活当前引用 |
 | AP 自动分配 | CLI 或 tick Lua 无参数直接调用原版 Auto Assign workflow；不打开窗口或发送快捷键，不支持的版本明确拒绝 |
 | 装备/AP/SP 养成 | 常驻 bot 在生存之后依次处理安全换装、原版 auto-ap 和冒险家模板 `player.skill_up`；未来可用与未知装备默认保护。宿主补给周期可自动出售 resident 的单件严格支配证明，并从已核验商店按预算购买至多一件静态明确升级，最终仍由 resident 对实际实例复核；不提供手动 AP |
-| 聊天与队伍 | 独立 [NativeParty](../beidou-ijl15/ezorsia/NativeParty.cpp) 处理自动接受、邀请、退队和解散；Web 通过 [quick party](CLI.md#游戏队伍) 操作。GUI 的 tick `game.character.party` 只读队号、队长、成员 ID 和本地代次，Lua 没有公开聊天或组队动作 |
+| 聊天与队伍 | 独立 [NativeParty](../beidou-ijl15/ezorsia/NativeParty.cpp) 处理自动接受、邀请、退队和解散；Web 通过 [quick party](CLI.md#游戏队伍) 操作。GUI 的 tick [context.chat](LUA_TICK_API.md#游戏聊天) 收发私聊和队聊；`game.character.party` 只读队号、队长、成员 ID 和本地代次，Lua 没有组队动作 |
 | 必要 GUI 窗口 | 原版 GUI 命令内部使用背包等必要窗口；只提供 `ui read` 读取 |
 | 内容专属 NPC 命令、快捷键、普通商店 | 专属对话与快捷键走既有 GUI 工作流；普通商店开关和买卖走串行的游戏线程原版语义函数，不依赖桌面或图形输入 |
 | 截图、录制 | 当前游戏窗口采集 |

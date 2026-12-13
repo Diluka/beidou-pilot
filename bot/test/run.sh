@@ -17,6 +17,10 @@ cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/run.lua
 "$BUILD_DIR/lua" bot/legacy/test/run.lua
 "$BUILD_DIR/lua" bot/test/agent_manager.lua
+"$BUILD_DIR/lua" bot/test/test_chat_text.lua
+CHAT_DIR=$(mktemp -d "$BUILD_DIR/chat.XXXXXX")
+mkdir -p "$CHAT_DIR"/queue/{done,rejected,move-results} "$CHAT_DIR"/{quest,supply}
+RUN_ID=chat-test "$BUILD_DIR/lua" bot/test/test_chat.lua "$CHAT_DIR"
 "$BUILD_DIR/lua" bot/test/test_coordination.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_band.lua
 "$BUILD_DIR/lua" bot/test/test_combat_band.lua

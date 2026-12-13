@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <functional>
 
@@ -8,6 +10,8 @@ namespace BeiDouBridge {
 namespace NativeChatQueue {
 
 enum class Channel { Public, Party, Whisper, Find, ChangeChannel };
+// CP936 byte cap, also below the server's 127-character limit.
+constexpr std::size_t MaxTextBytes = 120;
 
 // Queues one chat line for delivery through the client's native send routine.
 //

@@ -12,8 +12,8 @@
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 | [CLI](docs/CLI.md) |
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
 | Web 工作台控制台：按同图玩家列表组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
-| 原生桥聊天/队伍指令、Lua 当前队伍观察、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
-| Lua 内聊天和组队动作、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
+| tick Lua 私聊与队聊、当前队伍观察、原生组队指令、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
+| Lua 内组队动作、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 
 能力以当前 `capabilities`、领域响应和真实结果为准。文档没有写到的能力不等于已支持。
 

@@ -27,6 +27,26 @@ public:
     // in the current scene. Unknown is distinct from an unobstructed trajectory.
     virtual Fact AttackTerrain(std::uint32_t, std::uint32_t, bool, std::int32_t) const { return Fact::Unknown; }
 
+    // Poll drains messages in arrival order. An empty array still claims reception;
+    // null means unsupported. Drop unread messages when the owning session ends.
+    virtual Value PollChat() { return {}; }
+
+    virtual void ReleaseChat() {}
+
+    virtual Value ChatInfo() const { return {}; }
+
+    // UTF-8, empty target for party chat. Channels are one-based as displayed.
+    // Success means queued, not delivered; these are not held player inputs.
+    virtual bool SendChat(const std::string&, const std::string&, std::string& error) {
+        error = "unsupported";
+        return false;
+    }
+
+    virtual bool ChangeChannel(std::uint32_t, std::string& error) {
+        error = "unsupported";
+        return false;
+    }
+
     // Stop clears only the action input. Repeating the same input is idempotent;
     // replacing it never overwrites an already-started native action.
     virtual bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) = 0;

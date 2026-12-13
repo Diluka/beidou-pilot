@@ -17,6 +17,15 @@ nodes:
       - kind: document
         value: bot/README.md
         description: 当前已实现模块、配置、事件和运行限制。
+  - id: companion-bot.chat
+    kind: scenario
+    name: 用游戏聊天指挥新版机器人
+    summary: 私聊和队聊共用固定指令，机器人私聊回复发件人。查询不打断动作，控制指令由当前主控裁决。
+    aliases: [聊天指令, 私聊, 队聊, 游戏内指令]
+    anchors:
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeChatReply.cpp, description: 将私聊和队聊交给当前接收者，不重复执行旧指令。}
+      - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
   - id: companion-bot.travel-defense
     kind: scenario
     name: 前往目的地时尽量少受伤
@@ -168,6 +177,7 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.chat, type: part_of, to: companion-bot, summary: 新版主控在处理角色目标时持续接收指令。}
   - {from: companion-bot.travel-defense, type: part_of, to: companion-bot, summary: 由同一导航目标协调移动和战斗。}
   - {from: companion-bot.travel-defense, type: reads, to: game-observation.facts, summary: 按当前行走段、实际怪物位置和技能资料判断能否清障。}
   - {from: companion-bot.travel-defense, type: constrained_by, to: field-play.effect, summary: 减伤是偏好，提交攻击不等于命中或无伤。}
@@ -200,6 +210,31 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.chat.flow
+    scenario: companion-bot.chat
+    name: 用游戏聊天指挥新版机器人
+    summary: 新版主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
+    startsAt: receive
+    steps:
+      - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。}
+      - {id: ignore, kind: outcome, name: 不响应普通聊天, summary: 不把自由文本当作控制指令。}
+      - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，跟随和召唤明确告知新版暂不支持。}
+      - {id: service, kind: action, name: 请求任务服务或换频道, summary: 保留各自的处理路径，只报告请求是否提交。}
+      - {id: choose, kind: decision, name: 主控是否受理？, summary: 打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
+      - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
+      - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
+      - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。}
+    transitions:
+      - {from: receive, when: 普通聊天, to: ignore}
+      - {from: receive, when: 查询、问路或不支持的指令, to: query}
+      - {from: receive, when: 任务或切换频道, to: service}
+      - {from: receive, when: 控制角色, to: choose}
+      - {from: choose, when: 受理, to: accepted}
+      - {from: choose, when: 拒绝或被替换, to: rejected}
+      - {from: accepted, to: reply}
+      - {from: rejected, to: reply}
+      - {from: query, to: reply}
+      - {from: service, to: reply}
   - id: companion-bot.travel-defense.flow
     name: 向目的地行进时处理挡路怪
     scenario: companion-bot.travel-defense

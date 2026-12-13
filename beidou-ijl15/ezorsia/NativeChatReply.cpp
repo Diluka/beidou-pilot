@@ -1,13 +1,12 @@
 ﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Native whisper location reply.
+// Native chat transport and legacy command handler.
 //
 // The client dispatches every decoded channel packet through one routine. The
 // whisper opcode is part of the field packet set, so an incoming whisper passes
-// that routine before the field handler. This module only reads the packet,
-// recognizes the whisper-receive form, and answers a location question through
-// the client's own send packet routine. It never changes the packet or the
-// client's dispatch order.
+// that routine before the field handler. This module reads the packet,
+// forwarding whispers and party messages to the active Lua reader. Without a
+// reader the original native commands remain available for the legacy bot.
 #include "stdafx.h"
 #include "NativeChatReply.h"
 #include "ChatShortcuts.h"
@@ -26,10 +25,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace BeiDouBridge {
@@ -361,6 +362,30 @@ std::string UniquePublicationId(const char* prefix, std::uint64_t created) {
     const LONG next = InterlockedIncrement(&sequence);
     return std::string(prefix) + "_" + std::to_string(created) + "_" + std::to_string(GetCurrentProcessId()) + "_"
            + std::to_string(GetCurrentThreadId()) + "_" + std::to_string(next);
+}
+
+// Packet dispatch and tick callbacks run on the game thread. An active reader
+// owns even invalid/overflow messages: never execute them via the legacy path.
+bool chatActive = false;
+std::deque<MapleControl::Value> inbox;
+
+bool RouteToLua(const char* channel, const std::string& sender, const std::string& text, std::size_t bytes) {
+    if (!chatActive) return false;
+    if (sender.empty() || text.empty() || sender.find_first_of("\r\n\0", 0, 3) != std::string::npos
+        || text.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+        return true;
+    if (inbox.size() == 64) {
+        inbox.pop_front();
+        AppendLog(Timestamp() + " chat inbox full: oldest message dropped");
+    }
+    const auto created = NowMilliseconds();
+    inbox.push_back(MapleControl::Value::Object({{"id", UniquePublicationId("chat", created)},
+                                                 {"created_ms", created},
+                                                 {"channel", channel},
+                                                 {"sender", sender},
+                                                 {"text", text},
+                                                 {"bytes", bytes}}));
+    return true;
 }
 
 bool WriteQuestRequest(const std::string& senderUtf8, const std::string& selectorUtf8) {
@@ -1191,6 +1216,7 @@ void HandlePartyChat(const unsigned char* data, std::size_t size) {
     const std::string senderUtf8 = GbkToUtf8(sender);
     const std::string messageUtf8 = GbkToUtf8(message);
     AppendLog(Timestamp() + " party chat from " + (senderUtf8.empty() ? sender : senderUtf8) + ": " + messageUtf8);
+    if (RouteToLua("party", senderUtf8, messageUtf8, message.size())) return;
     if (senderUtf8.empty()) return;
     HandleChatCommand(sender, message, senderUtf8, true);
 }
@@ -1210,6 +1236,7 @@ void HandleReceiveWhisper(const unsigned char* data, std::size_t size) {
     const std::string senderUtf8 = GbkToUtf8(sender);
     const std::string messageUtf8 = GbkToUtf8(message);
     AppendLog(Timestamp() + " whisper from " + (senderUtf8.empty() ? sender : senderUtf8) + ": " + messageUtf8);
+    if (RouteToLua("whisper", senderUtf8, messageUtf8, message.size())) return;
     if (!senderUtf8.empty() && HandleChatCommand(sender, message, senderUtf8)) return;
     if (!AsksLocation(message)) return;
     const std::uint32_t mapId = AgentBridge::CurrentMapId();
@@ -1259,6 +1286,49 @@ void HandleLocationResult(const unsigned char* data, std::size_t size) {
 }
 
 } // namespace
+
+MapleControl::Value PollChat() {
+    chatActive = true;
+    auto messages = MapleControl::Value::Array();
+    for (auto& message : inbox) messages.Add(std::move(message));
+    inbox.clear();
+    return messages;
+}
+
+void ReleaseChat() {
+    chatActive = false;
+    inbox.clear();
+}
+
+MapleControl::Value ChatInfo() {
+    auto info = MapleControl::Value::Object();
+    const auto map = AgentBridge::CurrentMapId();
+    if (map) info["map_name"] = MapDescription(map);
+    const auto stats = AgentBridge::CurrentCharacterStats();
+    if (stats.known && stats.level < sizeof(kExpTable) / sizeof(kExpTable[0]))
+        info["exp_required"] = kExpTable[stats.level];
+    const auto stage = NativeObservation::Stage();
+    const auto* channel = Member(stage, "channel");
+    if (channel) info["channel"] = *channel;
+    return info;
+}
+
+bool SendChat(const std::string& target, const std::string& text, std::string& error) {
+    const auto name = Utf8ToGbk(target);
+    const auto body = Utf8ToGbk(text);
+    if (GbkToUtf8(name) != target || GbkToUtf8(body) != text) {
+        error = "chat_encoding";
+        return false;
+    }
+    if (body.size() > NativeChatQueue::MaxTextBytes) {
+        error = "chat_too_long";
+        return false;
+    }
+    if (target.empty() ? NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, body) : SendWhisper(name, body))
+        return true;
+    error = "chat_queue_full";
+    return false;
+}
 
 void OnPacket(void* packet) {
     if (packet == nullptr) return;
