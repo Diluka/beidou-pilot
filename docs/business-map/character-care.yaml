@@ -323,7 +323,7 @@ flows:
       - {id: use, kind: action, name: 执行一次并撤下输入, summary: 用药不抢攻击槽，技能等待移动和战斗放键。, notes: 有紧急红药时先让低优先级动作撤槽。已经派出的增益和喂食保留未确认保护，不阻塞抢救；同一瓶双恢复药不能换个理由重放。}
       - {id: check, kind: decision, name: 观察到了实际效果吗？, summary: 核对生命法力回升、目标疾病解除或增益生效。用药还要核对数量减一。}
       - {id: done, kind: outcome, name: 按最新状态继续, summary: 不因缺药、无技能或已有更好效果阻塞正常任务。}
-      - {id: unknown, kind: outcome, name: 记录未确认并停止重放, summary: 受理、派发或扣蓝均不能作为效果确认。}
+      - {id: unknown, kind: outcome, name: 记录未确认并停止重放, summary: 受理、派发或扣蓝均不能作为效果确认。, notes: 未确认的药品不因时间推移再吃。技能经过本级完整冷却和效果周期后，按最新状态重新选取，不补发上一笔。}
     transitions:
       - {from: alive, when: 死亡, to: release}
       - {from: alive, when: 存活, to: need}

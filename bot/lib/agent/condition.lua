@@ -362,9 +362,15 @@ function M.step(self, ctx, state, world)
             -- 上一笔可能已生效但尚未观测到，不能换一个来源覆盖同一属性。
             for id, unknown in pairs(self.unknown) do
                 if unknown.effects then
+                    -- 重启主控不会清除游戏冷却。跨过整个技能周期后按新需求选取，不永久锁死该属性。
+                    local cycle_ended = unknown.kind == "skill"
+                        and now - unknown.sent >= math.max(unknown.duration, unknown.cooltime)
                     if
-                        meets(active, unknown.effects)
-                        and (unknown.kind == "skill" or stock and (stock[id] or 0) == unknown.quantity - 1)
+                        cycle_ended
+                        or (
+                            meets(active, unknown.effects)
+                            and (unknown.kind == "skill" or stock and (stock[id] or 0) == unknown.quantity - 1)
+                        )
                     then
                         self.unknown[id] = nil
                         self.cooldown[id] = unknown.sent + (unknown.cooltime or 0)

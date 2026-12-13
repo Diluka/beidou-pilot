@@ -200,7 +200,33 @@ assert(not step(24) and uses == 5, "cannot switch to weaker source after uncerta
 c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
 assert(not step(25) and not plan.unknown[2002003])
 inv.items = {}
+-- 重启时游戏仍在冷却，单次未确认不能令移速类永久锁死；冷却和持续期都要过完。
+do
+    local old_skill = ctx.game.player.skill
+    local casts = 0
+    ctx.game.player.skill = function(id)
+        if id then
+            assert(id == 1002)
+            casts = casts + 1
+        end
+        return true
+    end
+    c.skills = { ["1002"] = { level = 3 } }
+    plan = condition.new(ctx, nil, c.id)
+    plan.catalog = { skills = { [1002] = { [3] = { mpCon = 10, time = 12, cooltime = 60, speed = 20 } } } }
+    assert(step(0) and step(0.1) and casts == 1)
+    assert(step(0.2) and not step(2.2) and plan.unknown[1002])
+    assert(not step(59) and casts == 1)
+    assert(step(61) and step(61.1) and casts == 2)
+    c.buffs = { { stat = "SPEED", value = 20 } }
+    assert(step(61.2) and not step(61.3) and not plan.unknown[1002])
+    c.buffs = {}
+    assert(not step(80) and casts == 2)
+    ctx.game.player.skill = old_skill
+    c.skills = { ["2001002"] = { level = 20 } }
+end
 -- 同一双恢复药不能以另一个资源为理由重放，包括回蓝途中突然低血。
+plan.items = {}
 local both = medicine(2000005, 100, 100)
 for _, first in ipairs({ "hp", "mp" }) do
     c.hp, c.mp, c.skills_complete = first == "hp" and 8 or 100, 5, false

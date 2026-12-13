@@ -148,7 +148,14 @@ local function candidate(id, rule, row, character, active, percent, hp_floor)
         end
         effects[stat] = value
     end
-    return { kind = "skill", id = id, priority = rule.priority, effects = effects, cooltime = row.cooltime or 0 }
+    return {
+        kind = "skill",
+        id = id,
+        priority = rule.priority,
+        effects = effects,
+        cooltime = row.cooltime or 0,
+        duration = row.time,
+    }
 end
 
 function M.candidates(character, catalog, active, inventory, hp_floor)
