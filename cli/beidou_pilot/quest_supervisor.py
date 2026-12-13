@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消费游戏内 ``#任务`` 固定槽请求并按原版任务事实编排当前可执行步骤。"""
+"""聊天固定槽只读任务列表，工作台快捷任务单独按原版事实编排步骤。"""
 
 from __future__ import annotations
 
@@ -1797,7 +1797,10 @@ class QuestSupervisor:
             self.active.add(processing)
             try:
                 request = parse_request(processing)
-                message = self.process(request)
+                # 聊天槽不取得控制权，旧请求也不能启动任务脚本。
+                message = self._request_error(request)
+                if message is None:
+                    message = "聊天只支持查询任务列表，请发送 #任务" if request.selector else self._list_message()
                 self._write_reply(slot, request, message)
                 processing.unlink(missing_ok=True)
                 handled += 1

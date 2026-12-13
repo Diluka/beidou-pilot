@@ -69,11 +69,6 @@ function M.apply(state, command)
     elseif command.kind == "supply" then
         if state.supply_requested or state.supply_inflight then return false, "supply_busy" end
         state.supply_requested = command.id
-    elseif command.kind == "travel" then
-        -- Summon: walk the route written by the bridge, then follow the caller.
-        state.phase = "travel"
-        state.target = command.target
-        state.path = nil
     else
         return false, "unknown_kind"
     end

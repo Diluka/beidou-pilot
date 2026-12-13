@@ -4,9 +4,7 @@
 //
 // Chats go through the client's own send routine. The server drops a second
 // chat packet that arrives within 200 ms of the previous one, so callers only
-// enqueue and this queue paces delivery. The gap also keeps unrelated replies
-// (whispers, announcements) from cancelling each other under the server
-// throttle.
+// enqueue and this queue paces delivery.
 #include "stdafx.h"
 #include "NativeChatQueue.h"
 
@@ -43,7 +41,6 @@ constexpr std::uint32_t kClientSocketAddress = 0x00BE7914;
 constexpr std::uint32_t kSendPacketAddress = 0x0049637B;
 
 // Client-to-server chat opcodes from the server packet handlers.
-constexpr unsigned short kGeneralChatOpcode = 0x0031;
 constexpr unsigned short kMultiChatOpcode = 0x0077;
 constexpr unsigned short kChangeChannelOpcode = 0x0027;
 constexpr unsigned short kWhisperSendOpcode = 0x0078;
@@ -58,7 +55,7 @@ constexpr std::uint64_t kSendIntervalMs = 1000;
 SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
 
 struct Entry {
-    Channel channel = Channel::Public;
+    Channel channel = Channel::Whisper;
     std::string text;
     std::string target;
     std::function<bool()> stillValid;
@@ -100,8 +97,6 @@ void AppendLog(const std::string& line) {
 
 const char* ChannelName(Channel channel) {
     switch (channel) {
-    case Channel::Public:
-        return "public";
     case Channel::Party:
         return "party";
     case Channel::Whisper:
@@ -136,19 +131,10 @@ bool SendPayload(const std::vector<unsigned char>& payload) {
     return true;
 }
 
-// Server handlers read one string then a style byte (public chat), a recipient
-// list (party chat) or a target string (whisper). The party variant sends an
-// empty recipient list: the server still broadcasts to every party member.
+// The server broadcasts party chat to all members even with an empty recipient list.
 bool SendEntry(const Entry& entry) {
     std::vector<unsigned char> payload;
     switch (entry.channel) {
-    case Channel::Public:
-        payload.push_back(static_cast<unsigned char>(kGeneralChatOpcode & 0xFF));
-        payload.push_back(static_cast<unsigned char>((kGeneralChatOpcode >> 8) & 0xFF));
-        AppendU16(payload, entry.text.size());
-        AppendBytes(payload, entry.text);
-        payload.push_back(0); // chat style
-        break;
     case Channel::Party:
         payload.push_back(static_cast<unsigned char>(kMultiChatOpcode & 0xFF));
         payload.push_back(static_cast<unsigned char>((kMultiChatOpcode >> 8) & 0xFF));

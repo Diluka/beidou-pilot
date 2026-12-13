@@ -76,7 +76,7 @@ for index, event in ipairs(bus.events) do
 end
 
 -- 2) status/revive 等只读或生命优先命令与未知 kind 不在命令事件范围。
-for _, kind in ipairs({"status", "revive", "travel", "unknown"}) do
+for _, kind in ipairs({"status", "revive", "unknown"}) do
     command_facts.publish_event(context, {id = "cmd-" .. kind, kind = kind, source = "host", ttl = 0}, 13)
     assert(bus.count("command." .. kind) == 0, kind .. " must not publish a command event")
 end
@@ -169,7 +169,7 @@ for _, command_kind in ipairs({"stop", "stay", "move"}) do
     kind, target = command_facts.behavior_for({kind = command_kind, target = "ignored"})
     assert(kind == "idle" and target == nil, command_kind .. " must map to idle")
 end
-for _, command_kind in ipairs({"status", "revive", "travel", "supply", "unknown"}) do
+for _, command_kind in ipairs({"status", "revive", "supply", "unknown"}) do
     assert(command_facts.behavior_for({kind = command_kind}) == nil,
         command_kind .. " must not change the behavior fact")
 end

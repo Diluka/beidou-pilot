@@ -72,21 +72,14 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn("state.supply_requested = command.id", state)
         self.assertIn("request_id = request_id", main)
 
-    def test_native_chat_publishes_bound_request_and_polls_final_reply(self) -> None:
+    def test_native_chat_binds_final_reply_to_the_processing_request(self) -> None:
         repo = Path(__file__).resolve().parents[2]
         source = (repo / "beidou-ijl15/ezorsia/NativeChatReply.cpp").read_text(encoding="utf-8-sig")
-        self.assertIn("bool WriteSupplyRequest", source)
         self.assertIn('ReadJsonString(bridge + "\\\\state.json", "instance_id")', source)
         self.assertIn('base + ".processing"', source)
         self.assertIn('base + ".reply"', source)
-        self.assertIn('WriteBotCommand("supply", {}, requestId)', source)
-        self.assertIn("InterlockedIncrement", source)
-        self.assertIn("CREATE_NEW", source)
-        command_writer = source[
-            source.index("bool WriteBotCommand") : source.index("const MapleControl::Value* Member")
-        ]
-        self.assertNotIn("MOVEFILE_REPLACE_EXISTING", command_writer)
-        self.assertIn('base + ".processing"', source)
+        self.assertIn('reply["request_id"] == pending.requestId', source)
+        self.assertIn('reply["sender"] == pending.senderUtf8', source)
         self.assertIn("request_created_ms", source)
         self.assertIn("reply_created_ms", source)
         self.assertIn("ValidateSupplyBinding(pending)", source)

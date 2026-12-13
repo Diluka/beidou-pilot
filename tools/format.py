@@ -96,8 +96,6 @@ SOURCES = {
         "beidou-ijl15/ezorsia/NativeSkillData.cpp",
         "beidou-ijl15/ezorsia/NativeMobFlight.cpp",
         "beidou-ijl15/ezorsia/ObserveNotifications.cpp",
-        "beidou-ijl15/ezorsia/NativeChatBroadcast.cpp",
-        "beidou-ijl15/ezorsia/NativeChatBroadcast.h",
         "beidou-ijl15/ezorsia/NativePartyFacts.h",
         "beidou-ijl15/ezorsia/NativeParty.h",
         "beidou-ijl15/ezorsia/NativeParty.cpp",

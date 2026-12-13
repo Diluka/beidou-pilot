@@ -65,7 +65,7 @@ Docker 部署的浏览器入口见 [Web 工作台控制台](../web/README.md)。
 
 在主检出的 `private/workbenches/config/chat/chat-shortcuts.conf` 写入 UTF-8 配置；[示例](examples/chat-shortcuts.conf.example) 中的 `revive=救我` 会让 `#救我` 和默认的 `#复活` 执行同一动作。`live`、`dev` 共用这一份配置，不能在角色目录覆盖。新版客户端由工作台只读挂载该目录，下一条指令读取最新内容，不用重建或重启已使用新挂载的实例。未提供文件时使用默认词表。
 
-每行 `动作ID=别名1,别名2`，别名不带 `#` 且不能含空白。新版支持动作 `where`、`status`、`help`、`quest`、`skills`、`supply`、`channel`、`follow`、`hunt`、`stop`、`revive`。`follow` 可省略名字跟随发令者，也可指定角色名。新版忽略旧版专用的 `summon=` 行，不为它注册别名；其余未知动作、别名冲突和格式错误会让客户端忽略此文件并继续使用默认词表，原因记入客户端日志。别名只能指向已有动作，不能添加脚本、改变动作规则或放宽复活确认。
+每行 `动作ID=别名1,别名2`，别名不带 `#` 且不能含空白。新版主控支持 `where`、`status`、`help`、`quest`、`skills`、`supply`、`channel`、`follow`、`hunt`、`stop`、`revive`。`follow` 可省略名字跟随发令者，也可指定角色名。`quest` 只查列表。原生桥不读取别名。Lua 忽略历史配置中的 `summon=` 行；其余未知动作、别名冲突和格式错误会让主控忽略此文件并继续使用默认词表，原因记入客户端日志。别名只能指向已有动作，不能添加脚本、改变动作规则或放宽复活确认。
 
 ## 半常驻开发服
 

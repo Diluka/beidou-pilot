@@ -58,7 +58,7 @@ function M.new(context, target)
     return query
 end
 
--- WriteSummonRoute 的紧凑格式只写每段的出发图。第二段出发图就是第一段的落点；
+-- 原生跟随路线只写每段的出发图。第二段出发图就是第一段的落点；
 -- 只有一段时落点才是最终地图。先核对完整序列，不能把截断的路线当成直达。
 local function first_leg(query, goal)
     local data = read(query.root .. "/route.follow.json")

@@ -119,11 +119,10 @@ flowchart TB
 
 ### 3.4 统一外部意图入口（Intake，T7 已实现）
 
-CLI、游戏内聊天指令、Web 控制台快捷指令都先落到 Bot 邮箱队列，由主控内的 Intake（`bot/legacy/lib/intake.lua`）读取并统一为同一条 latest-only 意图序列，再经仲裁器外部通道强制切换。当前载体仍是扩展后的 Bot 邮箱协议；独立 Intake 进程、`actor` 身份与跨 bot 编排留后续。
+本节记录旧框架的邮箱仲裁，供参考。新版游戏内消息只由 [Lua 聊天模块](BOT_EXECUTION_MODEL.md#游戏内指令) 解析，原生桥不写行为邮箱。旧主控内的 Intake（`bot/legacy/lib/intake.lua`）读取宿主邮箱，再经仲裁器外部通道切换。
 
-- 三源适配器只做翻译：CLI（`cli/beidou_pilot/quick_mailbox.py`，写 `source=cli`）、聊天（原生桥 `WriteBotCommand`，写 `source=host`，命令 id 前缀 `chat_`/`revive_`）、Web 控制台与 `tools/botctl`（当前共用 host 适配器，写 `source=host`）。邮箱 `source` 白名单为 `host|cli|web|chat`，`web`/`chat` 预留给后续独立适配器。
-- 来源识别（三源同权，只用于审计与回执定位）：id 匹配 `^chat_`/`^revive_` → `chat`；否则 `source=cli` → `cli`、`source=web` → `web`、`source=host` → `host`。`actor` 字段只保留位置，当前邮箱协议不携带操作者；不设 owner，不做身份门槛，来源也不决定优先级。
-- 命令分类与优先级边界：`kind=status`（只读）与 `kind=revive`（生命优先，含其取消/事务未知/复活等待流程）不进意图序列，保持主控旧立即路径；其余 `_ok=true` 的 `hunt/follow/travel/move/supply/stop/stay` 进入 Intake；`_ok=false` 的非法命令继续保持立即路径以返回原有拒绝回执。
+- 邮箱 `source` 白名单为 `host|cli|web|chat`，直接按该字段审计来源，不根据 ID 推断。来源不决定优先级。
+- 命令分类与优先级边界：`kind=status`（只读）与 `kind=revive`（生命优先，含其取消/事务未知/复活等待流程）不进意图序列，保持主控旧立即路径；其余 `_ok=true` 的 `hunt/follow/move/supply/stop/stay` 进入 Intake；`_ok=false` 的非法命令继续保持立即路径以返回原有拒绝回执。
 - 容量 1（latest-only）：Intake 状态在 `context.state.intake`，按全局到达序号分配 `request_id=external:<seq>`，只在真正提交时发布一次 `intent.external`（value 为浅层标量 `plugin/request_id/intent/score/ttl_ms`）。新意图到达即覆盖旧意图：排队中的旧意图与已授予但未应用完的旧命令都写 `rejected=superseded` 回执并记 `intake/superseded`，不排队、不插队、不恢复。
 - 外部仲裁：仲裁器每 tick 的 poll 处理 `intent.external`，同一批多条只认最后一条；无紧急事件时立即抢占当前 normal/exclusive holder 并授予 external（被抢占者不恢复旧状态）；紧急（urgent）持有期间只保留最新一条 pending，不打断紧急处理，紧急结束后执行。grant/preempt/release payload 带 `plugin=external`、`request_id`、`intent`、`level=external`、`score`、`slots`（wildcard 空串），与 `M.submit_external` 的既有直调契约一致。
 - TTL 与回执：`command.ttl>0` 的排队意图超时后撤销——发布 `intent.release`、写 `rejected=expired`、记 `intake/preempt`；`ttl=0` 不过期。granted 命令回执经 `lib.receipts` outbox，由应用结果决定 `done/rejected`（`intake/apply`）；主控在应用/拒绝结果确定后调用 `intake.settle`，由 Intake 内部 `complete` 发布 `intent.release`。外部意图在紧急期间可能延迟，`tools/botctl send` 的 3 秒回执等待可能超时；超时不代表未执行，先按命令 ID 查回执与状态，不重发。

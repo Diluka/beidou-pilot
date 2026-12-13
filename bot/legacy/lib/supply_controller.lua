@@ -44,8 +44,7 @@ end
 --   "leave"   自动补给交接已完成/失败后允许离开 supply_hold。
 -- check_supply 是主控传入的低水位观察回调，仅在原判定条件满足时调用。
 function M.command_gate(command_kind, retreat, supply_requested, retreat_observed, check_supply)
-    if command_kind ~= "hunt" and command_kind ~= "follow" and command_kind ~= "travel"
-        and command_kind ~= "move" then
+    if command_kind ~= "hunt" and command_kind ~= "follow" and command_kind ~= "move" then
         return "ignore"
     end
     local resume_scoped = retreat and retreat.handoff_id and retreat.status == "arrived"

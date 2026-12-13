@@ -294,12 +294,10 @@ do
     assert(intake.complete(context, second) == true)
 end
 
--- 6) 来源识别：chat_/revive_ 前缀（原生聊天桥写 source=host）为 chat；source=cli
---    为 cli；source=host 为宿主适配器；source=web/chat 预留给独立适配器。
+-- 6) 来源识别：按 source 记录。
 do
     local cases = {
-        {name = "chat", cmd = command("chat_1", "hunt", {source = "host"}), origin = "chat"},
-        {name = "revive", cmd = command("revive_1", "hunt", {source = "host"}), origin = "chat"},
+        {name = "chat", cmd = command("message_1", "hunt", {source = "chat"}), origin = "chat"},
         {name = "cli", cmd = command("cli_1", "hunt", {source = "cli"}), origin = "cli"},
         {name = "host", cmd = command("host_1", "hunt", {source = "host"}), origin = "host"},
         {name = "web", cmd = command("web_1", "hunt", {source = "web"}), origin = "web"},
@@ -321,7 +319,7 @@ do
     assert(intake.eligible(context, command("r1", "revive")) == false, "revive stays immediate")
     assert(intake.eligible(context, command("b1", "hunt", {_ok = false})) == false, "invalid commands stay immediate")
     assert(intake.eligible(context, command("b2", "unknown_kind")) == false)
-    for _, kind in ipairs({"hunt", "follow", "travel", "move", "supply", "stop", "stay"}) do
+    for _, kind in ipairs({"hunt", "follow", "move", "supply", "stop", "stay"}) do
         assert(intake.eligible(context, command("x-" .. kind, kind)) == true, kind .. " must enter Intake")
     end
     assert(intake.submit(context, command("s2", "status")) == false, "submit must reject immediate kinds")

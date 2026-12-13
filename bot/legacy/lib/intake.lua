@@ -1,11 +1,8 @@
--- 统一外部意图入口（T7）：CLI、Web（host 邮箱）与游戏内聊天指令进入同一条
+-- 统一外部意图入口（T7）：CLI、Web（host 邮箱）指令进入同一条
 -- latest-only 意图序列，经仲裁器 external 通道强制切换。紧急事件持有期间外部
 -- 意图不打断，紧急结束后执行最新一条；不设 owner，actor 只保留字段位置用于审计。
 --
--- 来源识别（三源同权，只用于审计与调试）：id 前缀 chat_/revive_ 是原生聊天桥
--- 写入的 source=host 命令，按 id 识别为 chat；其余 source=cli 为 CLI，source=host
--- 为宿主适配器（当前 Web 控制台与 tools/botctl 共用 host 适配器），source=web/chat
--- 留给后续独立适配器；不做身份门槛，也不决定优先级。
+-- 来源取自命令的 source，只用于审计与调试，不决定优先级。
 --
 -- 容量 1：新意图到达即覆盖旧意图（排队中的意图与已授予但未应用完的旧命令），
 -- 旧命令写 rejected=superseded 回执；command.ttl>0 的排队意图超时后撤销并写
@@ -25,7 +22,6 @@ local EVENT_TTL_MS = 2000
 local ELIGIBLE_KINDS = {
     hunt = true,
     follow = true,
-    travel = true,
     move = true,
     supply = true,
     stop = true,
@@ -53,10 +49,6 @@ local function publish_event(context, topic, value, level)
 end
 
 local function origin_of(command)
-    local id = command.id
-    if type(id) == "string" and (id:match("^chat_") ~= nil or id:match("^revive_") ~= nil) then
-        return "chat"
-    end
     local source = command.source
     if source == "cli" or source == "web" or source == "chat" then return source end
     return "host"

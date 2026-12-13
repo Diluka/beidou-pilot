@@ -5,14 +5,12 @@
 #include "BuffFacts.h"
 
 #include <mutex>
-#include <string>
 #include <vector>
 
 namespace BeiDouBridge {
 namespace NativeBuffs {
 namespace {
 
-constexpr std::size_t kMaxSummaryLabels = 4;
 std::mutex cacheMutex;
 std::vector<BuffEntry> cachedBuffs;
 
@@ -54,25 +52,6 @@ MapleControl::Value Snapshot() {
         ++iterator;
     }
     return result;
-}
-
-std::string Summary() {
-    const std::uint64_t now = NowMilliseconds();
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    std::string labels;
-    std::size_t count = 0;
-    for (const auto& buff : cachedBuffs) {
-        const std::uint64_t elapsed = now > buff.startedAt ? now - buff.startedAt : 0;
-        if (buff.durationMs != 0 && elapsed >= buff.durationMs) continue;
-        ++count;
-        if (labels.empty())
-            labels = buff.label;
-        else if (count <= kMaxSummaryLabels + 1)
-            labels += "/" + buff.label;
-    }
-    std::string text = "buff " + std::to_string(count) + " 个";
-    if (!labels.empty()) text += "：" + labels;
-    return text;
 }
 
 } // namespace NativeBuffs

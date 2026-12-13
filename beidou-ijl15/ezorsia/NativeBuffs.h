@@ -4,7 +4,6 @@
 #include "Contract.h"
 
 #include <cstddef>
-#include <string>
 
 namespace BeiDouBridge {
 namespace NativeBuffs {
@@ -17,9 +16,6 @@ void OnPacket(const unsigned char* data, std::size_t size);
 // Current buffs as an observation value (array of objects). Remaining time is
 // derived from the server-sent duration.
 MapleControl::Value Snapshot();
-
-// GBK summary for chat replies, e.g. "2 个：攻击/移动速度", or "0 个".
-std::string Summary();
 
 } // namespace NativeBuffs
 } // namespace BeiDouBridge

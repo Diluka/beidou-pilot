@@ -9,7 +9,7 @@
 namespace BeiDouBridge {
 namespace NativeChatQueue {
 
-enum class Channel { Public, Party, Whisper, Find, ChangeChannel };
+enum class Channel { Party, Whisper, Find, ChangeChannel };
 // CP936 byte cap, also below the server's 127-character limit.
 constexpr std::size_t MaxTextBytes = 120;
 
