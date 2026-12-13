@@ -194,6 +194,57 @@ class TestQuickRewards(QuickServiceCase):
         self.assertEqual(self.commands[5], ("open", None, None))
         self.assertFalse(self.pages)
 
+    def test_receipt_waits_for_buttons_and_rechecks_moving_layout_before_dispatch(self):
+        # 原生采集中控件列表变动时先有正文，没有按钮；随后按钮还会移动一次。
+        moved = page(0, HOUR, buttons=(1, 2))
+        moved["buttons"][0]["game_x"] = 125
+        frames = iter([page(0, HOUR), page(0, HOUR), page(0, HOUR, buttons=(1, 2)), moved])
+
+        def read(domain):
+            if domain == "dialog" and len(self.commands) == 4:
+                return next(frames, moved)
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 1):
+            result = self.hour_claim(CLOSED)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 1))
+        self.assertEqual(self.commands[4], ("click", 135, 190))
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_null_transition_after_click_can_only_observe_closure(self):
+        transition = {"dialog_open": None, "dialog_address": None, "buttons": [], "lines": [], "choices": []}
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and current is transition:
+                self.dialog = CLOSED
+            return current
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 1):
+            result = self.hour_claim(transition)
+        self.assertEqual((result["status"], result["close_attempts"]), ("claimed", 1))
+        self.assertEqual(self.commands[5], ("open", None, None))
+
+    def test_null_transition_does_not_allow_retry_on_reappearing_page(self):
+        transition = {"dialog_open": None, "dialog_address": None, "buttons": [], "lines": [], "choices": []}
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and current is transition:
+                self.dialog = page(0, HOUR, buttons=(1, 2))
+            return current
+
+        self.backend.read.side_effect = read
+        with (
+            patch("beidou_pilot.quick_service.time.monotonic", side_effect=range(100)),
+            patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 2),
+        ):
+            result = self.hour_claim(transition)
+        self.assertEqual((result["status"], result["close_attempts"]), ("unknown", 1))
+        self.assertEqual(self.commands[4:], [("click", 40, 190)])
+
     def test_persistent_receipt_stops_after_end_and_never_reopens_or_repeats(self):
         stuck = page(0, HOUR, buttons=(1, 2))
         result = self.hour_claim(stuck, stuck, stuck)

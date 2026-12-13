@@ -139,10 +139,20 @@ class _Service:
         return page, mesos, cash
 
     def click(
-        self, page: JsonObject, *, link: int | None = None, button: int | None = None, commit: bool = False
+        self,
+        page: JsonObject,
+        *,
+        link: int | None = None,
+        button: int | None = None,
+        commit: bool = False,
+        verify_result: Callable[[JsonObject], None] | None = None,
     ) -> None:
         # 与 quick click 走同一桥。不能仅将序号传给模糊选择器：换页后相同序号可能代表另一个付费目标。
         current = self.backend.read("dialog")
+        if verify_result:
+            verify_result(current)
+            if current["buttons"] != page["buttons"]:
+                raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
         fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
         if any(current.get(key) != page.get(key) for key in fields):
             raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
@@ -217,7 +227,7 @@ class _Service:
                 if not closing and page.get("lines") and page["lines"] != previous["lines"]:
                     # 转职页首帧文字先到，结束按钮的局部坐标仍为 (0, 0)。等布局就绪后
                     # 才锁定本页，click 仍逐项复核，不能把后续真实漂移当作初始化。
-                    if not any(
+                    if (reward_result and page.get("dialog_type") == 0) or not any(
                         b.get("layout_x") == b.get("layout_y") == 0 for b in cast(list[JsonObject], page["buttons"])
                     ):
                         self.check()
@@ -231,10 +241,7 @@ class _Service:
     def _close_reward_result(self, receipt: JsonObject) -> None:
         # 原生 click 成功只代表投递。仅在本次领取的输入锁内，针对已核实的结果页重试关闭。
         address = receipt.get("dialog_address")
-        buttons = [b["control_id"] for b in cast(list[JsonObject], receipt["buttons"])]
-        if not buttons:
-            raise ClientError("button_unavailable", "奖励结果页没有可定位的关闭按钮。")
-        if not address or sorted(buttons) not in ([1], [2], [1, 2]):
+        if not address:
             raise ClientError("reward_dialog_changed", "未能绑定唯一的奖励结果窗口。")
 
         def check_page(page: JsonObject) -> None:
@@ -251,40 +258,65 @@ class _Service:
                 or not isinstance(focus, dict)
                 or focus.get("address") != address
                 or focus.get("type_name") != "CUITalk"
-                or [b["control_id"] for b in cast(list[JsonObject], page["buttons"])] != buttons
+                or any(b["control_id"] not in (1, 2) for b in cast(list[JsonObject], page["buttons"]))
             ):
                 raise ClientError("reward_dialog_changed", "奖励结果窗口或焦点已变化，未继续点击。")
 
         check_page(receipt)
-        attempts = ([1, 1] if 1 in buttons else []) + ([2] if 2 in buttons else [])
-        for attempt, button in enumerate(attempts, 1):
-            if self.backend.read("shop").get("open") is not False:
-                raise ClientError("window_blocked", "商店未确认关闭，停止处理奖励结果页。")
-            # 首帧之后布局可能变化；用新坐标，click 再复核一遍，绝不沿用上次点击位置。
-            page = self.backend.read("dialog")
-            self.check()
-            if _closed(page):
-                return
-            check_page(page)
-            self.result["close_attempts"] = attempt
-            wait = _REWARD_CLOSE_WAIT
-            try:
-                self.click(page, button=button)
-            except ClientError as error:
-                if error.code not in _UNCONFIRMED:
-                    raise
-                # 回执丢失时，至少等原生点击的两秒有效期过去再决定是否重试。
-                wait = 2.0
-            deadline = time.monotonic() + wait
+        for attempt in range(1, 4):
+            # 采集时子控件变化会清空按钮而保留正文。只在已绑定的同一窗口内等新布局。
+            layout_deadline = time.monotonic() + _REWARD_CLOSE_WAIT
             while True:
+                if self.backend.read("shop").get("open") is not False:
+                    raise ClientError("window_blocked", "商店未确认关闭，停止处理奖励结果页。")
                 page = self.backend.read("dialog")
                 self.check()
                 if _closed(page):
                     return
                 check_page(page)
+                buttons = cast(list[JsonObject], page["buttons"])
+                ids = [b["control_id"] for b in buttons]
+                button = 1 if attempt < 3 and 1 in ids else 2
+                if ids.count(button) == 1 and all(
+                    b.get("game_x") is not None
+                    and b.get("game_y") is not None
+                    and not (b.get("layout_x") == b.get("layout_y") == 0)
+                    for b in buttons
+                ):
+                    try:
+                        self.click(page, button=button, verify_result=check_page)
+                    except ClientError as error:
+                        if error.code in _UNCONFIRMED:
+                            # 回执丢失时，至少等原生点击的两秒有效期过去再决定是否重试。
+                            wait = 2.0
+                            break
+                        if error.code != "reward_layout_changed":
+                            raise
+                    else:
+                        wait = _REWARD_CLOSE_WAIT
+                        break
+                if time.monotonic() >= layout_deadline:
+                    raise ClientError("button_unavailable", "没有稳定、可定位的奖励结果页关闭按钮。")
+                time.sleep(0.05)
+            self.result["close_attempts"] = attempt
+            deadline = time.monotonic() + wait
+            transition = False
+            while True:
+                page = self.backend.read("dialog")
+                self.check()
+                if _closed(page):
+                    return
+                # 原生采集中焦点或登记表恰好变化会使所有引用暂时为 null。
+                # 此后只等确认关闭，不再把重新出现的窗口当成本次结果页。
+                if page.get("dialog_open") is None and page.get("dialog_address") is None:
+                    transition = True
+                else:
+                    check_page(page)
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.05)
+            if transition or button == 2:
+                break
         raise ClientError("reward_close_unconfirmed", "奖励结果窗口仍未关闭，未重发领取。")
 
     def close(self, page: JsonObject, *, verified: bool = False) -> None:
