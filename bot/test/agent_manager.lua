@@ -43,6 +43,10 @@ package.loaded["lib.terrain"] = {
     portal_stands = function() return {{x = 5, index = 1, score = 0}} end,
 }
 local manager = require("lib.agent.manager")
+-- quick supply 只接受唯一主控，带执行体标记的会话会被过滤掉。
+for _, marker in ipairs({"lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor"}) do
+    assert(not package.loaded[marker], "主控加载了执行体标记：" .. marker)
+end
 local context = {
     state = {bot_root = "tmp/bot-test-build"},
     tick = {time = 1, script_id = "main", session_status = function() return {status = "running"} end},

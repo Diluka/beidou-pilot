@@ -3,7 +3,6 @@ local config = require("lib.config")
 local defaults = require("defaults")
 local refuge = require("lib.refuge")
 local protocol = require("lib.agent.protocol")
-local scheduler = require("lib.agent.scheduler")
 local movement_graph = require("lib.movement.graph")
 local terrain = require("lib.terrain")
 local M = {}
@@ -106,6 +105,8 @@ function M.safe_here(ctx, world)
 end
 
 function M.step(ctx, env, epoch, advance)
+    -- CLI 通过已装载模块区分主控和执行体。只读安全复核不能让主控带上调度会话标记。
+    local scheduler = require("lib.agent.scheduler")
     local state, now = ctx.state, env.now
     local idle, agent = state.idle_refuge, state.agent
     if not epoch and not idle then return end
